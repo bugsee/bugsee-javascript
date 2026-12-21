@@ -4,8 +4,11 @@ import { collectHttpSpans, type NetworkSource } from './http-spans';
 import type { ResourceServerTiming } from './resource-server-timing';
 import type { RecordChildSpanOptions } from './span';
 
+const TRACE = '0af7651916cd43dd8448eb211c80319c';
+// By default a request carries a `traceparent` of TRACE, as when the SDK propagates the active trace (#579).
 const netEvent = (over: Partial<NetworkEvent>): NetworkEvent =>
   ({
+    custom: { headers: { traceparent: `00-${TRACE}-1111111111111111-01` } },
     timestamp: 0,
     id: '',
     sequence: '',
@@ -412,6 +415,124 @@ describe('concurrent requests', () => {
   });
 });
 
+describe('trace-id verification of the return headers (#579)', () => {
+  const MY = '0af7651916cd43dd8448eb211c80319c';
+  const OTHER = '1bf7651916cd43dd8448eb211c80319d';
+  const SPAN = 'b7ad6b7169203331';
+  const tp = (trace: string, span = SPAN) => `00-${trace}-${span}-01`;
+
+  function spanIdFor(
+    response: Record<string, string>,
+    request: Record<string, string> | null = { traceparent: tp(MY, '1111111111111111') },
+  ): unknown {
+    const { source, emit } = fakeNetworkSource();
+    const { span, calls } = fakeActive();
+    collectHttpSpans({ source, getActiveSpan: () => span as never });
+    emit(
+      'before',
+      netEvent({
+        id: 'r',
+        timestamp: 1,
+        ...(request !== null ? { custom: { headers: request } } : { custom: {} }),
+      }),
+    );
+    emit('complete', netEvent({ id: 'r', timestamp: 2, custom: { headers: response } }));
+    return calls[0]?.opts.attributes?.['bugsee.server_span_id'];
+  }
+
+  it('adopts the span id of a traceresponse / Server-Timing that carries the propagated trace id', () => {
+    expect(spanIdFor({ traceresponse: tp(MY) })).toBe(SPAN);
+    expect(spanIdFor({ 'server-timing': `traceparent;desc="${tp(MY)}"` })).toBe(SPAN);
+  });
+
+  it('adopts nothing from a traceresponse / Server-Timing of another trace (replayed, cached, CDN)', () => {
+    expect(spanIdFor({ traceresponse: tp(OTHER) })).toBeUndefined();
+    expect(spanIdFor({ 'server-timing': `traceparent;desc="${tp(OTHER)}"` })).toBeUndefined();
+  });
+
+  it('a foreign traceresponse does not block a matching Server-Timing, and vice versa', () => {
+    expect(
+      spanIdFor({
+        traceresponse: tp(OTHER, 'aaaaaaaaaaaaaaaa'),
+        'server-timing': `traceparent;desc="${tp(MY)}"`,
+      }),
+    ).toBe(SPAN);
+    expect(
+      spanIdFor({
+        traceresponse: tp(MY),
+        'server-timing': `traceparent;desc="${tp(OTHER, 'aaaaaaaaaaaaaaaa')}"`,
+      }),
+    ).toBe(SPAN);
+  });
+
+  it('compares the trace ids case-insensitively and finds the request header whatever its case', () => {
+    expect(
+      spanIdFor(
+        { traceresponse: tp(MY.toUpperCase()) },
+        { TraceParent: tp(MY, '1111111111111111') },
+      ),
+    ).toBe(SPAN);
+  });
+
+  it('adopts nothing when the request propagated no (or a malformed) traceparent', () => {
+    expect(spanIdFor({ traceresponse: tp(MY) }, null)).toBeUndefined();
+    expect(spanIdFor({ traceresponse: tp(MY) }, { accept: '*/*' })).toBeUndefined();
+    expect(spanIdFor({ traceresponse: tp(MY) }, { traceparent: 'garbage' })).toBeUndefined();
+    expect(spanIdFor({ traceresponse: tp(MY) }, { traceparent: '' })).toBeUndefined();
+  });
+
+  it('adopts nothing from a response that exposes no headers at all', () => {
+    const { source, emit } = fakeNetworkSource();
+    const { span, calls } = fakeActive();
+    collectHttpSpans({ source, getActiveSpan: () => span as never });
+    emit('before', netEvent({ id: 'r', timestamp: 1 }));
+    emit('complete', netEvent({ id: 'r', timestamp: 2, custom: {} }));
+    expect(calls[0]?.opts.attributes).not.toHaveProperty('bugsee.server_span_id');
+  });
+
+  it('ignores malformed return headers', () => {
+    expect(spanIdFor({ traceresponse: 'garbage' })).toBeUndefined();
+    expect(spanIdFor({ traceresponse: `00-${MY}-xyz-01` })).toBeUndefined();
+    expect(spanIdFor({ 'server-timing': 'traceparent;desc="nope"' })).toBeUndefined();
+  });
+
+  it('asks Resource Timing for the span id with the propagated trace id, and never when none was propagated', () => {
+    const answer = () => ({ status: 'found', spanId: SPAN }) as const;
+    const run = (request: Record<string, string> | undefined) => {
+      const { source, emit } = fakeNetworkSource();
+      const { span, calls } = fakeActive();
+      const asked: Array<string | undefined> = [];
+      const timing = {
+        noteStart: () => {},
+        match: (_r: unknown, t: string | undefined) => {
+          asked.push(t);
+          return answer();
+        },
+        matchResource: () => ({ status: 'none' }),
+        onEntries: () => () => {},
+        dispose: () => {},
+      } as unknown as ResourceServerTiming;
+      collectHttpSpans({
+        source,
+        getActiveSpan: () => span as never,
+        resourceServerTiming: timing,
+      });
+      emit(
+        'before',
+        netEvent({
+          id: 'r',
+          timestamp: 1,
+          custom: request === undefined ? {} : { headers: request },
+        }),
+      );
+      emit('complete', netEvent({ id: 'r', timestamp: 2, custom: { headers: {} } }));
+      return { asked, id: calls[0]?.opts.attributes?.['bugsee.server_span_id'] };
+    };
+    expect(run({ traceparent: tp(MY, '1111111111111111') })).toEqual({ asked: [MY], id: SPAN });
+    expect(run(undefined)).toEqual({ asked: [], id: undefined });
+  });
+});
+
 describe('Resource Timing matcher: cross-origin backend span id and diagnostic fields', () => {
   type Match = ReturnType<ResourceServerTiming['match']>;
   type ResMatch = ReturnType<ResourceServerTiming['matchResource']>;
@@ -420,13 +541,15 @@ describe('Resource Timing matcher: cross-origin backend span id and diagnostic f
     const listeners = new Set<() => void>();
     const starts: Array<[string, string]> = [];
     const matched: Array<Record<string, unknown>> = [];
+    const matchedTrace: Array<string | undefined> = [];
     const matchedResource: Array<Record<string, unknown>> = [];
     const timing = {
       noteStart: (id: string, url: string) => {
         starts.push([id, url]);
       },
-      match: (r: Record<string, unknown>) => {
+      match: (r: Record<string, unknown>, expectedTraceId?: string) => {
         matched.push(r);
+        matchedTrace.push(expectedTraceId);
         return answer();
       },
       matchResource: (r: Record<string, unknown>) => {
@@ -447,6 +570,7 @@ describe('Resource Timing matcher: cross-origin backend span id and diagnostic f
       timing,
       starts,
       matched,
+      matchedTrace,
       matchedResource,
       fire: () => {
         for (const l of [...listeners]) l();

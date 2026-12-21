@@ -87,14 +87,8 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
   let page: Page;
   let traceId: string;
 
-  beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'bugsee-same-origin-'));
-    const scenarioFile = join(dir, 'scenario.js');
-    writeFileSync(scenarioFile, await bundleEntry(scenarioPath));
-    collector = await startMockCollector();
-    backend = await startBackend(collector.url, scenarioFile);
-    browser = await launch();
-    page = await (await browser.newContext()).newPage();
+  // Load the page and start the SDK on it; every call is a fresh pageload, so a fresh trace.
+  async function boot(): Promise<void> {
     await page.goto(backend.url);
     await page.evaluate(
       ([c, b]) => {
@@ -111,6 +105,17 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
       { timeout: 45_000 },
     );
     traceId = await page.evaluate(() => (window as unknown as { __traceId: string }).__traceId);
+  }
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'bugsee-same-origin-'));
+    const scenarioFile = join(dir, 'scenario.js');
+    writeFileSync(scenarioFile, await bundleEntry(scenarioPath));
+    collector = await startMockCollector();
+    backend = await startBackend(collector.url, scenarioFile);
+    browser = await launch();
+    page = await (await browser.newContext()).newPage();
+    await boot();
   }, 120_000);
 
   afterAll(async () => {
@@ -145,5 +150,46 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
       if (stamped === undefined) await new Promise((r) => setTimeout(r, 50));
     }
     expect(stamped).toBe(serverSpanId);
+  });
+
+  it("a response replayed from the HTTP cache of an EARLIER trace is not adopted as this request's backend span (#579)", async () => {
+    const fetchIt = (u: string) =>
+      page.evaluate(
+        (x) => (window as unknown as { __fetch: (y: string) => Promise<string> }).__fetch(x),
+        u,
+      );
+    // Page load 1 populates the HTTP cache with the response and ITS ids.
+    await fetchIt(`${backend.url}/api/cached`);
+    const firstTrace = traceId;
+    const served = () =>
+      (collector.transactions as Array<Record<string, unknown>>).filter(
+        (t) => t.operation === 'http.server' && String(t.name).includes('/api/cached'),
+      );
+    const deadline = Date.now() + 15_000;
+    while (served().length < 1 && Date.now() < deadline)
+      await new Promise((r) => setTimeout(r, 50));
+    expect(served()).toHaveLength(1);
+    const firstSpanId = String(served()[0]?.spanId);
+
+    // Page load 2 (a NEW trace) asks again and is answered by the cache, so the server never sees it.
+    await boot();
+    expect(traceId).not.toBe(firstTrace);
+    await fetchIt(`${backend.url}/api/cached`);
+    // Wait until the client span exists, then give any (wrongly) late enrichment time to land.
+    let span: { attributes?: Record<string, unknown> } | undefined;
+    while (span === undefined && Date.now() < deadline) {
+      span = (await httpSpans(page)).find((s) => s.description?.endsWith('/api/cached'));
+      if (span === undefined) await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(span).toBeDefined();
+    await new Promise((r) => setTimeout(r, 500));
+    const after = (await httpSpans(page)).find((s) => s.description?.endsWith('/api/cached'));
+    // Whatever the engine did, the first request's span id must never be adopted for the second request:
+    // replayed from the cache (the server saw one request) -> nothing adopted; revalidated/refetched (the
+    // server saw two; WebKit headless does this) -> the SECOND request's own span id.
+    const adopted = after?.attributes?.[SERVER_SPAN_ATTR];
+    expect(adopted).not.toBe(firstSpanId);
+    if (served().length === 1) expect(adopted).toBeUndefined();
+    else expect(adopted).toBe(String(served()[1]?.spanId));
   });
 });

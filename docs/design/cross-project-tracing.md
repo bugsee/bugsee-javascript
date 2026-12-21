@@ -116,12 +116,22 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
    network-span child. Written with the head (the span id is known from request-open), so it survives streaming responses;
    a singleton header → `set` (never appended).
 
-> **Caching caveat (#573).** The return headers carry per-request ids and are now on by default, so a CACHEABLE response
+> **Caching caveat (#573, closed by #579).** The return headers carry per-request ids, so a CACHEABLE response
 > (`Cache-Control: max-age`, ETag revalidation, a CDN or service-worker cache) replays the ids of the request that
-> populated the cache. A browser span served from such a cache can adopt the original request's backend span id. The
-> frontend does not yet check that the header's trace id equals its own request's. Opt out with
-> `traceResponse: false` for deployments where this matters, and a trace-id equality check in the frontend reader
-> (`packages/performance/src/http-spans.ts`) is the proper follow-up.
+> populated the cache. The frontend reader (`packages/performance/src/http-spans.ts`, and the Resource Timing path
+> `resource-server-timing.ts`) therefore adopts a backend span id ONLY when the header's trace id equals the trace id
+> of the `traceparent` the request itself propagated; a foreign trace (another page load's cached copy, a CDN, an
+> unrelated server), a request that propagated no `traceparent`, and a malformed header all adopt nothing. Residual
+> case: a replay within the SAME trace (same page load, same trace id) still carries the earlier request's span id.
+> `traceResponse: false` opts out of the headers entirely.
+
+> **Behaviour caveats of the default-on headers (#579).**
+> 1. Our headers are added when the response head is written, so an app can no longer suppress them for one response
+>    with `res.removeHeader(...)` (it runs before the head is written, and the removal is not seen at that point).
+>    Opt out with `traceResponse: false`, or a per-switch `false` (`serverTiming: false` / `traceresponse: false`).
+> 2. An app-set `Timing-Allow-Origin` now also exposes our `Server-Timing` trace entry (the `traceparent` metric:
+>    trace id and backend span id) to the origins that policy allows, not only the app's own metrics. If that is not
+>    wanted, set `traceResponse.serverTiming: false`.
 
 ### Config surface (launch options)
 - `propagateTrace?: boolean` — the kill-switch (T2). **Per-platform default:** `true` on the `@bugsee/node`

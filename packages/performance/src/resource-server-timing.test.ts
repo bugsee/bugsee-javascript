@@ -8,6 +8,7 @@ import type { WebVitalsEnv } from './web-vitals/env';
 
 const ORIGIN = 0; // entry.startTime and performance.now() share one clock; the wall clock is never compared
 const TP = (span: string) => `00-0af7651916cd43dd8448eb211c80319c-${span}-01`;
+const TRACE = '0af7651916cd43dd8448eb211c80319c';
 const A = 'b7ad6b7169203331';
 const B = 'c1c1c1c1c1c1c1c1';
 
@@ -106,7 +107,7 @@ describe('createResourceServerTiming', () => {
     f.clock.t = 5000;
     r.noteStart('r1', '/api/x');
     f.po().emit([entry('https://app.example.com/api/x', 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('a traceparent metric with no description yields none; no URL global yields none', () => {
@@ -115,10 +116,10 @@ describe('createResourceServerTiming', () => {
     const e = entry(URL_, 5001, A);
     (e as { serverTiming: unknown }).serverTiming = [{ name: 'traceparent' }];
     po().emit([e]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
     vi.stubGlobal('URL', undefined);
     r.noteStart('r9', URL_, 5000); // no URL global: cannot be keyed, so it is simply not tracked
-    expect(r.match(req('r9', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r9', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('prefers document.baseURI (a <base href> page) over location.href', () => {
@@ -129,7 +130,7 @@ describe('createResourceServerTiming', () => {
     f.clock.t = 5000;
     r.noteStart('r1', 'x');
     f.po().emit([entry('https://cdn.example.com/base/x', 5001, A)]);
-    expect(r.match(req('r1', 0))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 0), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('survives a throwing location getter (relative URLs then simply do not match)', () => {
@@ -141,7 +142,7 @@ describe('createResourceServerTiming', () => {
     const f = fakeEnv();
     const r = createResourceServerTiming(f.env, {}) as ResourceServerTiming;
     expect(() => r.noteStart('r1', '/api/x')).not.toThrow();
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('observes `resource` entries buffered', () => {
@@ -159,7 +160,7 @@ describe('createResourceServerTiming', () => {
     const { r, po } = setup();
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5002, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('says `wait` until the entry shows up, notifies listeners, then finds it', () => {
@@ -167,10 +168,10 @@ describe('createResourceServerTiming', () => {
     r.noteStart('r1', URL_, 5000);
     const seen = vi.fn();
     r.onEntries(seen);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'wait' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'wait' });
     po().emit([entry(URL_, 5001, A)]);
     expect(seen).toHaveBeenCalledTimes(1);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('onEntries returns an unsubscribe', () => {
@@ -187,8 +188,8 @@ describe('createResourceServerTiming', () => {
     r.noteStart('r1', URL_, 5000);
     r.noteStart('r2', URL_, 5003);
     po().emit([entry(URL_, 5001, A), entry(URL_, 5004, B)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
-    expect(r.match(req('r2', 5003))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
+    expect(r.match(req('r2', 5003), TRACE)).toEqual({ status: 'none' });
   });
 
   it('a same-URL request that had no active transaction (noteStart only) still makes its neighbour ambiguous', () => {
@@ -196,7 +197,7 @@ describe('createResourceServerTiming', () => {
     r.noteStart('other', URL_, 5030); // never recorded as a span, but it IS a competing request
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('a concurrent request to a DIFFERENT URL is not a competitor', () => {
@@ -204,14 +205,14 @@ describe('createResourceServerTiming', () => {
     r.noteStart('r1', URL_, 5000);
     r.noteStart('r2', 'https://api.example.com/other', 5001);
     po().emit([entry(URL_, 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('two candidate entries inside one request window is ambiguous even with a single request', () => {
     const { r, po } = setup();
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5001, A), entry(URL_, 5010, B)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('sequential same-URL requests far apart each match their OWN entry', () => {
@@ -219,8 +220,8 @@ describe('createResourceServerTiming', () => {
     r.noteStart('r1', URL_, 5000);
     r.noteStart('r2', URL_, 6000);
     po().emit([entry(URL_, 5001, A), entry(URL_, 6001, B)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
-    expect(r.match(req('r2', 6000))).toEqual({ status: 'found', spanId: B });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r2', 6000), TRACE)).toEqual({ status: 'found', spanId: B });
   });
 
   it('requests at the ambiguity radius boundary: 101ms apart attach, 100ms apart (windows touch) do not', () => {
@@ -229,7 +230,7 @@ describe('createResourceServerTiming', () => {
       r.noteStart('r1', URL_, 5000);
       r.noteStart('r2', URL_, 5000 + gap);
       po().emit([entry(URL_, 5001, A), entry(URL_, 5001 + gap, B)]);
-      return r.match(req('r1', 5000));
+      return r.match(req('r1', 5000), TRACE);
     };
     expect(edge(101)).toEqual({ status: 'found', spanId: A });
     expect(edge(100)).toEqual({ status: 'none' });
@@ -240,7 +241,7 @@ describe('createResourceServerTiming', () => {
       const { r, po } = setup();
       r.noteStart('r1', URL_, 5000);
       po().emit([entry(URL_, 5000 + offset, A)]);
-      return r.match(req('r1', 5000));
+      return r.match(req('r1', 5000), TRACE);
     };
     expect(at(50)).toEqual({ status: 'found', spanId: A });
     expect(at(-50)).toEqual({ status: 'found', spanId: A });
@@ -252,7 +253,7 @@ describe('createResourceServerTiming', () => {
     const { r, po } = setup();
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5001, undefined)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('`none` when serverTiming is absent entirely (older engines)', () => {
@@ -261,7 +262,7 @@ describe('createResourceServerTiming', () => {
     const e = entry(URL_, 5001, A);
     delete (e as { serverTiming?: unknown }).serverTiming;
     po().emit([e]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('ignores a throwing serverTiming getter (hostile / revoked)', () => {
@@ -274,7 +275,7 @@ describe('createResourceServerTiming', () => {
       },
     });
     po().emit([e]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('validates the traceparent like the header path (malformed / zero ids / forbidden version rejected)', () => {
@@ -290,7 +291,7 @@ describe('createResourceServerTiming', () => {
       const e = entry(URL_, 5001, A);
       (e as { serverTiming: unknown }).serverTiming = [{ name: 'traceparent', description: desc }];
       po().emit([e]);
-      expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+      expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
     }
   });
 
@@ -303,7 +304,7 @@ describe('createResourceServerTiming', () => {
       { name: 'TraceParent', description: TP(A) },
     ];
     po().emit([e]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('two different traceparent metrics on one response is ambiguous -> none', () => {
@@ -315,29 +316,32 @@ describe('createResourceServerTiming', () => {
       { name: 'traceparent', description: TP(B) },
     ];
     po().emit([e]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('an entry for a different URL is not a candidate', () => {
     const { r, po } = setup();
     r.noteStart('r1', URL_, 5000);
     po().emit([entry('https://api.example.com/other', 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'wait' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'wait' });
   });
 
   it('pairs xhr with xmlhttprequest entries and fetch with fetch entries only', () => {
     const { r, po } = setup();
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5001, A, { initiatorType: 'xmlhttprequest' })]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'wait' }); // fetch vs xhr entry
-    expect(r.match(req('r1', 5000, { mechanism: 'xhr' }))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'wait' }); // fetch vs xhr entry
+    expect(r.match(req('r1', 5000, { mechanism: 'xhr' }), TRACE)).toEqual({
+      status: 'found',
+      spanId: A,
+    });
   });
 
   it('non-http mechanisms (ws/sse/…) never match -> none', () => {
     const { r, po } = setup();
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5001, A)]);
-    expect(r.match(req('r1', 5000, { mechanism: 'ws' }))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000, { mechanism: 'ws' }), TRACE)).toEqual({ status: 'none' });
   });
 
   it('does not retain non-fetch/xhr resource entries (img/script/…) and tolerates malformed entries', () => {
@@ -355,7 +359,7 @@ describe('createResourceServerTiming', () => {
       },
       entry(URL_, Number.NaN, A),
     ]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'wait' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'wait' });
   });
 
   it('resolves a relative request URL against the page base and strips the fragment on both sides', () => {
@@ -363,9 +367,9 @@ describe('createResourceServerTiming', () => {
     r.noteStart('r1', '/api/x#frag', 5000);
     po().emit([entry('https://app.example.com/api/x?q=1', 5001, A)]);
     // query is part of the resource name: a different query is a different URL
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'wait' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'wait' });
     po().emit([entry('https://app.example.com/api/x', 5001, B)]);
-    expect(r.match(req('r1', 5000))).toEqual({
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({
       status: 'found',
       spanId: B,
     });
@@ -373,7 +377,7 @@ describe('createResourceServerTiming', () => {
     const second = setup({}, 'https://app.example.com/page');
     second.r.noteStart('r1', '/api/x', 5000);
     second.po().emit([entry('https://app.example.com/api/x#h', 5001, A)]);
-    expect(second.r.match(req('r1', 5000))).toEqual({
+    expect(second.r.match(req('r1', 5000), TRACE)).toEqual({
       status: 'found',
       spanId: A,
     });
@@ -383,14 +387,14 @@ describe('createResourceServerTiming', () => {
     const { r, po } = setup();
     r.noteStart('r1', `${URL_}?a=1`, 5000);
     po().emit([entry(`${URL_}?a=2`, 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'wait' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'wait' });
   });
 
   it('an unparsable / base-less relative URL never matches -> none (and never throws)', () => {
     const { r, po } = setup({}, '');
     r.noteStart('r1', '/rel', 5000);
     po().emit([entry('/rel', 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
     expect(() => r.noteStart('r2', '::::', 1)).not.toThrow();
   });
 
@@ -399,11 +403,11 @@ describe('createResourceServerTiming', () => {
     r.noteStart('first', URL_, 1000);
     const flood = Array.from({ length: 200 }, (_, i) => entry(`https://x/${i}`, 100 + i, A));
     po().emit([entry(URL_, 1001, A), ...flood]); // 201: the first entry is evicted
-    expect(r.match(req('first', 1000))).toEqual({ status: 'none' });
+    expect(r.match(req('first', 1000), TRACE)).toEqual({ status: 'none' });
     // a request far from anything evicted is unaffected
     r.noteStart('later', URL_, 3000);
     po().emit([entry(URL_, 3001, B)]);
-    expect(r.match(req('later', 3000))).toEqual({ status: 'found', spanId: B });
+    expect(r.match(req('later', 3000), TRACE)).toEqual({ status: 'found', spanId: B });
   });
 
   it('keeps exactly 200 entries (the 200th is retained, the 201st evicts the oldest)', () => {
@@ -411,7 +415,7 @@ describe('createResourceServerTiming', () => {
     r.noteStart('first', URL_, 1000);
     const flood = Array.from({ length: 199 }, (_, i) => entry(`https://x/${i}`, 9000 + i, A));
     po().emit([entry(URL_, 1001, A), ...flood]); // exactly 200
-    expect(r.match(req('first', 1000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('first', 1000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('keeps exactly 256 starts (the 256th is retained as a competitor)', () => {
@@ -420,7 +424,7 @@ describe('createResourceServerTiming', () => {
     for (let i = 0; i < 254; i++) r.noteStart(`n${i}`, `https://y/${i}`, 100 + i);
     r.noteStart('r1', URL_, 5000); // 256 starts in total, nb still inside the ring
     po().emit([entry(URL_, 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('a nameless metric does not hide a valid sibling traceparent', () => {
@@ -432,7 +436,7 @@ describe('createResourceServerTiming', () => {
       { name: 'traceparent', description: TP(A) },
     ];
     po().emit([e]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('an image-only batch does not wake waiting requests', () => {
@@ -449,11 +453,11 @@ describe('createResourceServerTiming', () => {
     for (let i = 0; i < 256; i++) r.noteStart(`n${i}`, `https://y/${i}`, 100 + i);
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
     // far from the evicted slot (>100ms later) the ring is no obstacle
     r.noteStart('r2', URL_, 9000);
     po().emit([entry(URL_, 9001, B)]);
-    expect(r.match(req('r2', 9000))).toEqual({ status: 'found', spanId: B });
+    expect(r.match(req('r2', 9000), TRACE)).toEqual({ status: 'found', spanId: B });
   });
 
   it('reads the base URL per call (a SPA navigation moves path-relative resolution)', () => {
@@ -465,7 +469,7 @@ describe('createResourceServerTiming', () => {
     f.clock.t = 5000;
     r.noteStart('r1', 'x');
     f.po().emit([entry('https://app.example.com/b/x', 5001, A)]);
-    expect(r.match(req('r1', 0))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 0), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('pulls entries the observer has queued but not yet delivered (takeRecords) and tells other waiters', () => {
@@ -474,11 +478,11 @@ describe('createResourceServerTiming', () => {
     f.r.noteStart('r2', URL_, 7000);
     const seen = vi.fn();
     f.r.onEntries(seen);
-    expect(f.r.match(req('r1', 5000))).toEqual({ status: 'wait' });
+    expect(f.r.match(req('r1', 5000), TRACE)).toEqual({ status: 'wait' });
     f.queued.push(entry(URL_, 5001, A), entry(URL_, 7001, B));
-    expect(f.r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(f.r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
     expect(seen).toHaveBeenCalledTimes(1); // r2 (waiting elsewhere) is told its entry arrived
-    expect(f.r.match(req('r2', 7000))).toEqual({ status: 'found', spanId: B });
+    expect(f.r.match(req('r2', 7000), TRACE)).toEqual({ status: 'found', spanId: B });
     expect(seen).toHaveBeenCalledTimes(1); // nothing new drained -> no extra notification
   });
 
@@ -486,13 +490,13 @@ describe('createResourceServerTiming', () => {
     const f = setup({ throwOnTakeRecords: true });
     f.r.noteStart('r1', URL_, 5000);
     f.po().emit([entry(URL_, 5001, A)]);
-    expect(f.r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(f.r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('an unknown request id (never noted, or evicted) is none', () => {
     const f = setup();
     f.po().emit([entry(URL_, 5001, A)]);
-    expect(f.r.match(req('ghost', 5000))).toEqual({ status: 'none' });
+    expect(f.r.match(req('ghost', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('matches on the monotonic clock only: a wall clock far from timeOrigin changes nothing', () => {
@@ -501,7 +505,7 @@ describe('createResourceServerTiming', () => {
     const r = createResourceServerTiming(f.env, {}) as ResourceServerTiming;
     r.noteStart('r1', URL_);
     f.instances.at(-1)?.emit([entry(URL_, 5010, A)]);
-    expect(r.match(req('r1', 0))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 0), TRACE)).toEqual({ status: 'found', spanId: A });
   });
 
   it('noteStart ignores a request when performance.now is unusable', () => {
@@ -509,10 +513,10 @@ describe('createResourceServerTiming', () => {
     f.env.performance = undefined;
     const r = createResourceServerTiming(f.env, {}) as ResourceServerTiming;
     r.noteStart('r1', URL_);
-    expect(r.match(req('r1', 0))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 0), TRACE)).toEqual({ status: 'none' });
     f.env.performance = { now: () => Number.NaN, getEntriesByType: () => [] };
     r.noteStart('r2', URL_);
-    expect(r.match(req('r2', 0))).toEqual({ status: 'none' });
+    expect(r.match(req('r2', 0), TRACE)).toEqual({ status: 'none' });
   });
 
   it('evicted-entry guard is exactly the match window (50ms), and keeps the MAX over evictions', () => {
@@ -525,7 +529,7 @@ describe('createResourceServerTiming', () => {
       po().emit([entry('https://x/e1', 5000 - offset, A), ...fill(200, 1)]); // evicts e1
       po().emit([entry('https://x/e2', 100, A)]); // evicts a filler (startTime 1): max must stay at e1's
       po().emit([entry(URL_, 5001, B)]);
-      return r.match(req('r1', 5000));
+      return r.match(req('r1', 5000), TRACE);
     };
     expect(at(50)).toEqual({ status: 'none' }); // evicted entry 50ms before: within the window
     expect(at(51)).toEqual({ status: 'found', spanId: B }); // 51ms before: just outside
@@ -538,7 +542,7 @@ describe('createResourceServerTiming', () => {
       for (let i = 0; i < 256; i++) r.noteStart(`n${i}`, `https://y/${i}`, 1);
       r.noteStart('r1', URL_, 5000);
       po().emit([entry(URL_, 5001, A)]);
-      return r.match(req('r1', 5000));
+      return r.match(req('r1', 5000), TRACE);
     };
     expect(at(100)).toEqual({ status: 'none' });
     expect(at(101)).toEqual({ status: 'found', spanId: A });
@@ -551,7 +555,7 @@ describe('createResourceServerTiming', () => {
     const seen = vi.fn();
     f.r.onEntries(seen);
     f.queued.push(entry(URL_, 5001, A));
-    expect(f.r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(f.r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
     expect(seen).not.toHaveBeenCalled(); // deferred, never re-entrant
     await Promise.resolve();
     expect(seen).toHaveBeenCalledTimes(1);
@@ -564,7 +568,7 @@ describe('createResourceServerTiming', () => {
     // the competitor (1010) and a much later entry (5000) both leave the ring: high-water mark is 5000
     po().emit([entry(URL_, 1010, B), entry('https://x/late', 5000, A), ...fillers]);
     po().emit([entry(URL_, 1001, A)]);
-    expect(r.match(req('r1', 1000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 1000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('a non-finite startTime is never stored (it would poison the eviction high-water mark with NaN)', () => {
@@ -574,7 +578,7 @@ describe('createResourceServerTiming', () => {
     // the competitor (1010) is evicted from a full ring; a stored NaN entry would turn the guard off for good
     po().emit([entry(URL_, Number.NaN, A), entry(URL_, 1010, B), ...fillers]);
     po().emit([entry(URL_, 1001, A)]);
-    expect(r.match(req('r1', 1000))).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 1000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('an explicit empty baseUrl means "no base": absolute URLs still match, ignoring location', () => {
@@ -582,11 +586,11 @@ describe('createResourceServerTiming', () => {
     const { r, po } = setup({}, '');
     r.noteStart('r1', URL_, 5000);
     po().emit([entry(URL_, 5001, A)]);
-    expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
     // and a relative URL is NOT silently resolved against location (an explicit '' wins over the default)
     r.noteStart('r2', '/rel', 7000);
     po().emit([entry('https://other.example.com/rel', 7001, B)]);
-    expect(r.match(req('r2', 7000))).toEqual({ status: 'none' });
+    expect(r.match(req('r2', 7000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('a cache-served entry (transferSize 0) is never trusted, empty body or not: its serverTiming is a stored copy', () => {
@@ -599,7 +603,7 @@ describe('createResourceServerTiming', () => {
           ...(decodedBodySize !== undefined ? { decodedBodySize } : {}),
         }),
       ]);
-      expect(f.r.match(req('r1', 5000))).toEqual({ status: 'none' });
+      expect(f.r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
     }
   });
 
@@ -613,7 +617,7 @@ describe('createResourceServerTiming', () => {
       const { r, po } = setup();
       r.noteStart('r1', URL_, 5000);
       po().emit([entry(URL_, 5001, A, sizes)]);
-      expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+      expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
     }
   });
 
@@ -664,7 +668,7 @@ describe('createResourceServerTiming', () => {
       const { r, po } = setup();
       r.noteStart('r1', URL_, 1000);
       po().emit([entry(URL_, 1001, A, fields({ transferSize: 0 }))]);
-      expect(r.match(req('r1', 1000))).toEqual({ status: 'none' });
+      expect(r.match(req('r1', 1000), TRACE)).toEqual({ status: 'none' });
       expect(r.matchResource(req('r1', 1000)).status).toBe('found');
     });
 
@@ -717,7 +721,27 @@ describe('createResourceServerTiming', () => {
       });
       po().emit([bad]);
       expect(r.matchResource(req('r1', 1000))).toEqual({ status: 'found', attributes: {} });
-      expect(r.match(req('r1', 1000))).toEqual({ status: 'found', spanId: A });
+      expect(r.match(req('r1', 1000), TRACE)).toEqual({ status: 'found', spanId: A });
     });
+  });
+});
+
+describe('trace-id verification (#579)', () => {
+  const OTHER = '1bf7651916cd43dd8448eb211c80319d';
+
+  it('answers found only for the propagated trace id', () => {
+    const { r, po } = setup();
+    r.noteStart('r1', URL_, 5000);
+    po().emit([entry(URL_, 5001, A)]);
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
+    expect(r.match(req('r1', 5000), OTHER)).toEqual({ status: 'none' });
+    expect(r.match(req('r1', 5000), undefined)).toEqual({ status: 'none' });
+  });
+
+  it('the entry diagnostic fields do not depend on the trace id', () => {
+    const { r, po } = setup();
+    r.noteStart('r1', URL_, 5000);
+    po().emit([entry(URL_, 5001, A)]);
+    expect(r.matchResource(req('r1', 5000)).status).toBe('found');
   });
 });

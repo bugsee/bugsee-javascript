@@ -1,6 +1,6 @@
 import { MathAbs, MathMax, NumberIsFinite } from '@bugsee/util';
 import { type ResourceFieldsEntry, resourceTimingFields } from './resource-fields';
-import { spanIdFromTraceContext } from './trace-context';
+import { parseTraceContext } from './trace-context';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { observe } from './web-vitals/observe';
 
@@ -64,7 +64,9 @@ export interface ResourceMatchRequest {
 export interface ResourceServerTiming {
   /** Register a request the moment it is issued (whether or not it will become a span). */
   noteStart(id: string, url: string): void;
-  match(request: ResourceMatchRequest): ServerTimingMatch;
+  /** The span id is returned only when the entry's `traceparent` carries `expectedTraceId` (the trace the request
+   *  propagated); a foreign trace (replayed/cached/CDN response) or an undefined expectation answers `none`. */
+  match(request: ResourceMatchRequest, expectedTraceId: string | undefined): ServerTimingMatch;
   /** Same matching (and same refusal to guess) as `match`, answering with the entry's diagnostic fields. */
   matchResource(request: ResourceMatchRequest): ResourceFieldsMatch;
   /** Called after each batch of new resource entries; returns an unsubscribe. */
@@ -114,27 +116,34 @@ interface Stored {
   startTime: number;
   /** The backend span id; undefined when absent/invalid/ambiguous (the entry still counts as a candidate). */
   spanId: string | undefined;
+  /** The trace id of that same `traceparent` metric. */
+  traceId: string | undefined;
   /** Free diagnostic fields (protocol, delivery type, …) as span attributes. */
   fields: Record<string, string | number>;
 }
 
-/** The single valid backend span id advertised by the entry's `traceparent` metric, if exactly one. */
-function readSpanId(entry: ResourceEntryLike): string | undefined {
-  let ids: Array<string | undefined>;
+const NO_CONTEXT = { spanId: undefined, traceId: undefined } as const;
+
+/** The single valid backend trace context advertised by the entry's `traceparent` metric, if exactly one. */
+function readTraceContext(entry: ResourceEntryLike): {
+  spanId: string | undefined;
+  traceId: string | undefined;
+} {
+  let ids: Array<{ traceId: string; spanId: string } | undefined>;
   try {
     const timings = entry.serverTiming;
-    if (timings === undefined) return undefined;
+    if (timings === undefined) return NO_CONTEXT;
     ids = [];
     for (const t of timings) {
       if (typeof t.name === 'string' && t.name.toLowerCase() === 'traceparent') {
-        ids.push(spanIdFromTraceContext(t.description));
+        ids.push(parseTraceContext(t.description));
       }
     }
   } catch {
-    return undefined;
+    return NO_CONTEXT;
   }
-  if (ids.length !== 1) return undefined; // none, or several claims on one response
-  return ids[0];
+  if (ids.length !== 1) return NO_CONTEXT; // none, or several claims on one response
+  return { spanId: ids[0]?.spanId, traceId: ids[0]?.traceId };
 }
 
 /** Served from the local HTTP cache: with Timing-Allow-Origin (which serverTiming needs) a network response has
@@ -191,7 +200,7 @@ export function createResourceServerTiming(
         name,
         initiatorType,
         startTime: raw.startTime,
-        spanId: isCacheHit(raw) ? undefined : readSpanId(raw),
+        ...(isCacheHit(raw) ? NO_CONTEXT : readTraceContext(raw)),
         fields: readFields(raw),
       });
       added += 1;
@@ -263,11 +272,18 @@ export function createResourceServerTiming(
         evictedStart = MathMax(evictedStart, (starts.shift() as { startTime: number }).startTime);
       }
     },
-    match(request) {
+    match(request, expectedTraceId) {
       const found = find(request);
       if (found.status !== 'found') return found;
-      const spanId = found.entry.spanId;
-      if (found.competing || spanId === undefined) return { status: 'none' };
+      const { spanId, traceId } = found.entry;
+      if (
+        found.competing ||
+        spanId === undefined ||
+        expectedTraceId === undefined ||
+        traceId !== expectedTraceId
+      ) {
+        return { status: 'none' };
+      }
       return { status: 'found', spanId };
     },
     matchResource(request) {

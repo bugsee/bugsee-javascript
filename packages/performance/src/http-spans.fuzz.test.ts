@@ -53,10 +53,38 @@ function harness() {
   return { emit, calls };
 }
 
-/** Run one request whose response carries `headers`, and return the stamped backend span id (if any). */
-function serverSpanIdFor(headers: Record<string, string>): unknown {
+const FALLBACK_TRACE = 'c'.repeat(32);
+
+/** The trace id the response header claims (2nd dash segment of its traceparent-format value), if it has one. */
+function claimedTrace(headers: Record<string, string>): string | undefined {
+  for (const raw of Object.values(headers)) {
+    const value = /traceparent\s*;\s*desc="([^"]*)"/.exec(raw)?.[1] ?? raw;
+    const id = value.trim().toLowerCase().split('-')[1];
+    if (id !== undefined && /^[0-9a-f]{32}$/.test(id)) return id;
+  }
+  return undefined;
+}
+
+/**
+ * Run one request whose response carries `headers`, and return the stamped backend span id (if any).
+ * The request propagates `traceId`, by default the very trace the response claims, so these properties
+ * exercise the header FORMAT validation in isolation; the trace-id check (#579) has its own properties below.
+ */
+function serverSpanIdFor(
+  headers: Record<string, string>,
+  traceId: string | undefined = claimedTrace(headers) ?? FALLBACK_TRACE,
+): unknown {
   const { emit, calls } = harness();
-  emit('before', netEvent({ id: 'r', timestamp: 1, method: 'GET', url: 'https://x/a' }));
+  emit(
+    'before',
+    netEvent({
+      id: 'r',
+      timestamp: 1,
+      method: 'GET',
+      url: 'https://x/a',
+      custom: { headers: { traceparent: `00-${traceId}-1111111111111111-01` } },
+    }),
+  );
   emit('complete', netEvent({ id: 'r', timestamp: 2, custom: { headers } as never }));
   return calls[0]?.opts.attributes?.['bugsee.server_span_id'];
 }
@@ -316,5 +344,24 @@ describe('Server-Timing fallback (fuzz)', () => {
       ).toBeUndefined();
     }
     expect(HEX).toContain('f'); // guard against the generator alphabet drifting
+  });
+});
+
+describe('trace-id verification (fuzz, #579)', () => {
+  it('adopts a span id only when the response trace id equals the propagated one', () => {
+    fc.assert(
+      fc.property(validTraceparent, hex(32), (p, other) => {
+        fc.pre(other !== p.traceId && other !== '0'.repeat(32));
+        const sources: Array<Record<string, string>> = [
+          { traceresponse: p.value },
+          { 'server-timing': `traceparent;desc="${p.value}"` },
+        ];
+        for (const headers of sources) {
+          expect(serverSpanIdFor(headers, p.traceId)).toBe(p.spanId);
+          expect(serverSpanIdFor(headers, other), 'a foreign trace was adopted').toBeUndefined();
+        }
+      }),
+      { numRuns: 300 },
+    );
   });
 });
