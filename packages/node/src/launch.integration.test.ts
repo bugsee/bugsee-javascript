@@ -3,15 +3,22 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createMemoryCaptureStore, serializeBundle } from '@bugsee/core';
+import { ChunkStorageToken, createMemoryCaptureStore, serializeBundle } from '@bugsee/core';
 import { createNodeBundleStore } from '@bugsee/node-utils';
 import { type RequestJson, Severity } from '@bugsee/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launch, type NodeRuntime } from './launch';
+import * as livenessHeartbeat from './liveness-heartbeat';
 
 // Every buffer node:crypto SHA-256-hashes, recorded by passing through to the real implementation. The
 // upload checksum is not sent on the wire, so this is the only way to see node's injected digest run.
 const nodeSha256Inputs = vi.hoisted((): Buffer[] => []);
+// Pass-through spy on the heartbeat; a test can replace it once (mockImplementationOnce) to observe the stop handle.
+vi.mock('./liveness-heartbeat', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./liveness-heartbeat')>();
+  return { ...actual, startLivenessHeartbeat: vi.fn(actual.startLivenessHeartbeat) };
+});
+
 vi.mock('node:crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:crypto')>();
   return {
@@ -383,6 +390,90 @@ describe('launch — loopback end-to-end', () => {
       expect(cpuProfiler.start).toHaveBeenCalledTimes(1);
       expect(cpuProfiler.collect).toHaveBeenCalledTimes(collectedByTheReport); // no profile assembled afterwards
     } finally {
+      await server.close();
+    }
+  });
+
+  // Same verdict, the node-side timers: the disk-pressure poll, the capture-flush timer and the `.live`
+  // heartbeat all kept running until a stop() that a killed app never makes.
+  it.each([
+    { threadId: 0, heartbeatStopped: false }, // main thread: pid-protected, keeps beating (Android parity)
+    { threadId: 3, heartbeatStopped: true }, // worker thread: stops, so the subtree becomes recoverable
+  ])('a KILL_SDK verdict stops the disk-pressure feed and the flush timer; heartbeat stopped=$heartbeatStopped for threadId $threadId', async ({
+    threadId,
+    heartbeatStopped,
+  }) => {
+    const server = await controlPlane((url) =>
+      url.endsWith('/v2/sessions')
+        ? {
+            status: 200,
+            body: { ok: false, error: { type: 'KillSdkError', message: 'off', code: 99099 } },
+          }
+        : { status: 200 },
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-kill-timers-'));
+    try {
+      const live = new Map<string, number>(); // handle -> interval ms, while armed
+      const callbacks = new Map<string, () => void>();
+      let n = 0;
+      const scheduler = {
+        setInterval: (cb: () => void, ms: number) => {
+          const h = `h${n++}`;
+          live.set(h, ms);
+          callbacks.set(h, cb);
+          return h;
+        },
+        clearInterval: (h: unknown) => {
+          live.delete(h as string);
+        },
+      };
+      const armed = (ms: number): number => [...live.values()].filter((v) => v === ms).length;
+      const beatStops: ReturnType<typeof vi.fn>[] = [];
+      vi.mocked(livenessHeartbeat.startLivenessHeartbeat).mockImplementationOnce(() => {
+        const stop = vi.fn();
+        beatStops.push(stop);
+        return { stop };
+      });
+      const client = launch('killed-token', {
+        endpoint: server.origin,
+        process: fakeProcess(),
+        dataDir: dir,
+        scheduler,
+        diskStatfs: async () => ({ bsize: 1, bavail: 500_000_000, blocks: 10_000_000_000 }),
+        captureNetwork: false,
+        captureSystemTraces: false,
+        captureSystemEvents: false,
+        detectHangs: false,
+        systemMetricsSampler: () => [],
+        instanceIdentity: { pid: 9, threadId, nonce: () => 'kill' },
+      });
+      expect(armed(5000)).toBeGreaterThan(0); // the disk-pressure poll
+      // The flush timer is the 1000 ms interval whose callback flushes the batched writer.
+      const writer = client.getService(ChunkStorageToken) as { flushSync: () => void };
+      const flushSync = vi.spyOn(writer, 'flushSync');
+      const flushHandle = [...live.entries()]
+        .filter(([, ms]) => ms === 1000)
+        .map(([h]) => h)
+        .find((h) => {
+          flushSync.mockClear();
+          callbacks.get(h)?.();
+          return flushSync.mock.calls.length > 0;
+        }) as string;
+      expect(flushHandle).toBeDefined();
+      expect(live.has(flushHandle)).toBe(true);
+      expect(beatStops).toHaveLength(1);
+      expect(beatStops[0]).not.toHaveBeenCalled();
+
+      await client.logException(new Error('boom')); // -> kill verdict
+      expect(client.isLaunched()).toBe(false);
+      expect(armed(5000)).toBe(0); // poll released
+      expect(live.has(flushHandle)).toBe(false); // the flush timer cleared
+      expect(beatStops[0]).toHaveBeenCalledTimes(heartbeatStopped ? 1 : 0);
+
+      await client.stop(0); // later stop(): no throw, nothing re-armed
+      expect(armed(5000)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
       await server.close();
     }
   });

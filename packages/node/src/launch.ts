@@ -1374,6 +1374,21 @@ function buildLaunch(
         }, CAPTURE_FLUSH_MS)
       : undefined;
 
+    // A collector kill verdict switches the SDK off WITHOUT stop(): release the disk-pressure poll, the flush timer
+    // and (worker threads only) the `.live` heartbeat then too (all idempotent, so a later stop() is harmless).
+    // Android keeps its process-lifetime `.live` lock after a kill verdict, so a killed MAIN-thread instance keeps
+    // beating too: its subtree stays fresh for as long as its process lives (also against the 7-day age sweep).
+    // A killed WORKER-thread instance stops beating, so its subtree ages into recoverable by a peer.
+    asInternalClient(client).onKill(() => {
+      stopDiskFeed?.();
+      if (instanceLayout?.threadId !== 0) {
+        heartbeat?.stop();
+      }
+      if (captureFlushTimer !== undefined) {
+        client.getService(SchedulerToken).clearInterval(captureFlushTimer);
+      }
+    });
+
     // Disk hygiene: with disk capture default-on, reclaim ABANDONED sibling subtrees (a dead process,
     // aged past the TTL) so os.tmpdir()/bugsee doesn't accumulate. Runs synchronously BEFORE recovery (so the
     // two never race on the same subtree) and regardless of `recoverEnabled` — it's pure hygiene. The TTL is
