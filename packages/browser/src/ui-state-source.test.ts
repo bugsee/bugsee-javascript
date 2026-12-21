@@ -240,6 +240,9 @@ describe('uiStateSourceFor', () => {
   it('self-skips when the window offers nothing to listen to', () => {
     expect(uiStateSourceFor(undefined, undefined)).toBeUndefined();
     expect(uiStateSourceFor({}, {})).toBeUndefined();
+    const onError = vi.fn();
+    expect(uiStateSourceFor(null as never, null as never, {}, onError)).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled(); // null is "absent", not a hostile window
     // an object that can add but not remove listeners cannot be detached cleanly: not listened to
     expect(uiStateSourceFor({ addEventListener() {} }, undefined)).toBeUndefined();
   });

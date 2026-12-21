@@ -23,7 +23,7 @@ import { describeTarget } from './input-source';
 //
 //  - `fullscreenchange` (document, capture)           -> `ui.fullscreen` { state: 'enter' | 'exit', view.* }
 //    (the Fullscreen API is independent of the manifest display mode behind `display_mode_changed`, so an element going
-//    fullscreen is recorded here with the element; the state is read from the event's document, never guessed)
+//    fullscreen is recorded here with the element; the state is read from the injected document, never guessed)
 //
 // LIMITS: only the unprefixed `fullscreenchange` is observed (Safari before 16.4 fires `webkitfullscreenchange`; iPhone
 // Safari has no element fullscreen, only `webkitbeginfullscreen` on a <video>), and Firefox has no picture-in-picture events,
