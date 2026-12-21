@@ -298,16 +298,20 @@ function describeFontFailures(
   perf: PerformanceLike | undefined,
   now: () => number,
   claimed: ReadonlySet<string> | undefined,
+  /** How many faces the EVENT reported (an address needs exactly one), whether or not they are new. */
+  eventSize: number,
+  /** A stable number per `FontFace` object: two distinct faces with identical descriptors (other `src`/`unicode-range`) are two failures. */
+  idOf: (face: FontFaceLike) => number,
 ): ResourceFailure[] {
   // `claimed` undefined: the face failed BEFORE the source started, so no entry can be tied to it.
-  const resolved = claimed === undefined ? undefined : fontUrlOf(perf, faces.length, claimed);
+  const resolved = claimed === undefined ? undefined : fontUrlOf(perf, eventSize, claimed);
   return faces.map((face) => {
     const family = fontText(face.family, 'unknown').replace(/^["']|["']$/g, '');
     const style = fontText(face.style, 'normal');
     const weight = fontText(face.weight, 'normal');
     const font = `FontFace "${family}" style=${style} weight=${weight}`;
     const url = resolved?.slice(0, MAX_URL_LENGTH) ?? `font-face:${safeEncode(family)}`;
-    const key = resolved ?? `font-face:${family}|${style}|${weight}`;
+    const key = resolved ?? `font-face:${family}|${style}|${weight}#${idOf(face)}`;
     const status = statusOf(perf, key);
     return { kind: 'font', url, key, at: now(), font, ...(status !== undefined ? { status } : {}) };
   });
@@ -388,6 +392,8 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
   /** Font addresses already credited to a failure, and faces already reported (across a stop/start). */
   readonly #claimedFonts = new Set<string>();
   readonly #reportedFaces = new WeakSet<object>();
+  readonly #faceIds = new WeakMap<object, number>();
+  #faceCounter = 0;
 
   readonly #fontHandler = (event: Event): void => {
     // A page script can dispatch its own `loadingerror`: only the browser's is a failure.
@@ -460,11 +466,28 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
     });
   }
 
+  #faceIdOf(face: FontFaceLike): number {
+    let id = this.#faceIds.get(face);
+    if (id === undefined) {
+      this.#faceCounter += 1;
+      id = this.#faceCounter;
+      this.#faceIds.set(face, id);
+    }
+    return id;
+  }
+
   #reportFaces(faces: FontFaceLike[], claimed: ReadonlySet<string> | undefined): void {
     const fresh = faces.filter(
       (f) => typeof f === 'object' && f !== null && !this.#reportedFaces.has(f),
     );
-    for (const failure of describeFontFailures(fresh, this.#env.performance, this.#now, claimed)) {
+    for (const failure of describeFontFailures(
+      fresh,
+      this.#env.performance,
+      this.#now,
+      claimed,
+      faces.length,
+      (face) => this.#faceIdOf(face),
+    )) {
       neverThrow(() => this.#report(failure));
     }
     // Every failed font entry seen now is spoken for: an entry left over from an ambiguous or pre-start failure must not be

@@ -794,6 +794,29 @@ describe('resource error source: web fonts (#505)', () => {
     expect(events).toEqual([]);
   });
 
+  it('two distinct faces with identical descriptors are two failures (the placeholder key carries face identity)', () => {
+    const { events, fire } = fontSetup();
+    fire([
+      { family: 'Inter', weight: '400' },
+      { family: 'Inter', weight: '400' },
+    ]);
+    const errors = events.filter(([s]) => s === 'error');
+    expect(errors).toHaveLength(2);
+    expect(errors[0]?.[1].url).toBe('font-face:Inter');
+    expect(errors[1]?.[1].url).toBe('font-face:Inter');
+  });
+
+  it('the event size, not the new-face count, decides address eligibility (an already-reported face in the event)', () => {
+    const e = entry('https://f.test/a.woff2');
+    const { events, fire } = fontSetup({ entries: [e] });
+    const a = { family: 'A' };
+    const b = { family: 'B' };
+    fire([a, b]); // two faces: placeholders for both
+    fire([a, b, { family: 'C' }]); // a and b already reported; C alone is new, but the event had three faces
+    const urls = events.filter(([s]) => s === 'error').map(([, x]) => x.url);
+    expect(urls).toEqual(['font-face:A', 'font-face:B', 'font-face:C']);
+  });
+
   it('treats 400 as a failure and 399 as not', () => {
     const at = (status: number) => {
       const { events, fire } = fontSetup({
