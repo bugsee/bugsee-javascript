@@ -200,6 +200,15 @@ describe('createSignalReportProvider (the generic hook)', () => {
     provider.stop();
     source.emit('s', 'b');
     expect(report).toHaveBeenCalledTimes(1);
+    // restarted: the keys (reported and held) were forgotten
+    const again = run(provider, false);
+    source.emit('s', 'a');
+    source.emit('s', 'a');
+    expect(again).toHaveBeenCalledTimes(1); // reported once, then held
+    provider.stop();
+    const fresh = run(provider);
+    source.emit('s', 'a');
+    expect(fresh).toHaveBeenCalledTimes(1); // the hold was cleared too
     const boom = spec({
       describe: () => {
         throw new Error('x');
@@ -470,6 +479,15 @@ describe('browser reports', () => {
       },
     });
     expect(JSON.stringify(r)).not.toMatch(/bob@|12345/);
+  });
+
+  it('the same id with a different message is another report', () => {
+    const source = src();
+    const report = run(createBrowserReportErrorProvider(source));
+    source.emit('report', rep({ message: 'one' }));
+    source.emit('report', rep({ message: 'one' }));
+    source.emit('report', rep({ message: 'two' }));
+    expect(report).toHaveBeenCalledTimes(2);
   });
 
   it('an intervention is medium; with no id the message labels it; no file adds no attribute', () => {

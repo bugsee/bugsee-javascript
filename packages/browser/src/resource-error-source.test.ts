@@ -59,6 +59,23 @@ describe('resource error source: activationReplay (for a subscriber that joins a
     off();
     expect(source.activationReplay()).toEqual([]);
   });
+
+  it('includes the fonts that had already failed when the source started', () => {
+    const source = createResourceErrorSource({
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      fonts: {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        forEach: (cb: (face: { family: string; status: string }) => void) =>
+          cb({ family: 'Gone', status: 'error' }),
+      },
+    } as unknown as ResourceErrorEnv);
+    source.onAny(() => undefined);
+    expect(source.activationReplay().map((e) => [e.url, e.customError])).toEqual([
+      ['font-face:Gone', 'font load failed'],
+    ]);
+  });
 });
 
 describe('resource error source: failures from before the listener existed', () => {
