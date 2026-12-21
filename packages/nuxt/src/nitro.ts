@@ -8,9 +8,11 @@
 // The logic is a pure function over a structural `NitroAppLike` so it is fully unit-testable; the U3 runtime
 // file wraps it with `defineNitroPlugin` (from `nitropack/runtime`) + `useRuntimeConfig()`.
 import {
-  applyJsProfilingPolicyToRecord,
-  type HeaderRecord,
+  applyNitroDocumentPolicy,
+  type NitroEventLike,
+  type NitroResponseLike,
   reportServerError,
+  resolveJsProfilingDocumentPolicy,
   traceMetaTag,
 } from '@bugsee/adapter-kit';
 import {
@@ -41,9 +43,7 @@ export interface NitroRenderHtmlContext {
 }
 
 /** The Nitro `render:response` payload subset we mutate (structural; no `nitropack` dep). */
-export interface NitroRenderResponse {
-  headers: HeaderRecord;
-}
+export type NitroRenderResponse = NitroResponseLike;
 
 /** The Nitro app subset we use — its `hooks.hook(…)` seams for `error` (report) + `render:html` (trace
  *  `<meta>` injection) (structural; no `nitropack` dep). */
@@ -51,7 +51,10 @@ export interface NitroAppLike {
   hooks: {
     hook(event: 'error', handler: (error: unknown, context?: NitroErrorContext) => void): void;
     hook(event: 'render:html', handler: (html: NitroRenderHtmlContext) => void): void;
-    hook(event: 'render:response', handler: (response: NitroRenderResponse) => void): void;
+    hook(
+      event: 'render:response',
+      handler: (response: NitroRenderResponse, context?: { event?: NitroEventLike }) => void,
+    ): void;
   };
 }
 
@@ -132,16 +135,10 @@ export function installBugseeNitro(
       ),
     );
   }
-  // Opt-in: only boolean `true` adds the header, so `'false'`, `1`, `0`, `null` are OFF and reported.
-  const documentPolicy = resolveFailClosedBoolean(jsProfilingDocumentPolicy, false);
-  if (jsProfilingDocumentPolicy !== undefined && typeof jsProfilingDocumentPolicy !== 'boolean') {
-    reportGuarded(
-      launchOptions.onError,
-      new Error(
-        `Bugsee: jsProfilingDocumentPolicy must be a boolean (got ${describeValue(jsProfilingDocumentPolicy)}); the Document-Policy header stays OFF`,
-      ),
-    );
-  }
+  const documentPolicy = resolveJsProfilingDocumentPolicy(
+    jsProfilingDocumentPolicy,
+    launchOptions.onError,
+  );
   // A missing token is the launch's to answer (the disabled client, told), as with any other launch.
   const client = launch(appToken as string, launchOptions);
   // The hooks outlive this client: `relaunch()` stops it and starts another. Resolve the CURRENT client per
@@ -176,8 +173,8 @@ export function installBugseeNitro(
 
   if (documentPolicy) {
     // Never breaks the response: the helper is total (a record that refuses the write is left as it was).
-    nitroApp.hooks.hook('render:response', (response) => {
-      applyJsProfilingPolicyToRecord(response?.headers);
+    nitroApp.hooks.hook('render:response', (response, context) => {
+      applyNitroDocumentPolicy(response, context);
     });
   }
 

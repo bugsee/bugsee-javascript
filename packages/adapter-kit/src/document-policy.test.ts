@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyJsProfilingPolicy,
   applyJsProfilingPolicyToRecord,
+  applyNitroDocumentPolicy,
   isHtmlContentType,
   mergeDocumentPolicy,
+  resolveJsProfilingDocumentPolicy,
 } from './document-policy';
 
 /** A case-insensitive header bag (this package has no DOM lib, so no global `Headers`). */
@@ -146,5 +148,91 @@ describe('applyJsProfilingPolicyToRecord', () => {
     expect(applyJsProfilingPolicyToRecord(null)).toBe(false);
     const frozen = Object.freeze({ 'content-type': 'text/html' });
     expect(applyJsProfilingPolicyToRecord(frozen as never)).toBe(false);
+  });
+});
+
+describe('applyJsProfilingPolicyToRecord with an already-set policy', () => {
+  it('merges the already-set value when the record has none', () => {
+    const record: Record<string, string> = { 'content-type': 'text/html' };
+    expect(applyJsProfilingPolicyToRecord(record, 'force-load-at-top')).toBe(true);
+    expect(record['Document-Policy']).toBe('force-load-at-top, js-profiling');
+  });
+  it("prefers the record's own value over the already-set one", () => {
+    const record: Record<string, string> = { 'content-type': 'text/html', 'document-policy': 'a' };
+    applyJsProfilingPolicyToRecord(record, 'b');
+    expect(record['document-policy']).toBe('a, js-profiling');
+  });
+  it('does not add anything to a non-HTML record', () => {
+    const record: Record<string, string> = { 'content-type': 'application/json' };
+    expect(applyJsProfilingPolicyToRecord(record, 'b')).toBe(false);
+    expect(record).toEqual({ 'content-type': 'application/json' });
+  });
+});
+
+describe('applyNitroDocumentPolicy', () => {
+  const html = () => ({ headers: { 'content-type': 'text/html' } as Record<string, string> });
+  it('reads a policy set earlier from an h3 v1 event (node.res.getHeader)', () => {
+    const response = html();
+    const event = {
+      node: { res: { getHeader: (n: string) => (n === 'Document-Policy' ? 'a' : undefined) } },
+    };
+    expect(applyNitroDocumentPolicy(response, { event })).toBe(true);
+    expect(response.headers['Document-Policy']).toBe('a, js-profiling');
+  });
+  it('reads a policy set earlier from an h3 v2 event (res.headers)', () => {
+    const response = html();
+    const event = { res: { headers: { get: () => 'b' } } };
+    applyNitroDocumentPolicy(response, { event });
+    expect(response.headers['Document-Policy']).toBe('b, js-profiling');
+  });
+  it('works without an event, and with an event that throws', () => {
+    const plain = html();
+    expect(applyNitroDocumentPolicy(plain)).toBe(true);
+    expect(plain.headers['Document-Policy']).toBe('js-profiling');
+    const hostile = html();
+    const event = {
+      node: {
+        res: {
+          getHeader: () => {
+            throw new Error('boom');
+          },
+        },
+      },
+    };
+    expect(applyNitroDocumentPolicy(hostile, { event })).toBe(true);
+    expect(hostile.headers['Document-Policy']).toBe('js-profiling');
+  });
+  it('leaves non-HTML responses and missing responses alone', () => {
+    const json = { headers: { 'content-type': 'application/json' } as Record<string, string> };
+    expect(
+      applyNitroDocumentPolicy(json, { event: { res: { headers: { get: () => 'x' } } } }),
+    ).toBe(false);
+    expect(json.headers).toEqual({ 'content-type': 'application/json' });
+    expect(applyNitroDocumentPolicy(undefined)).toBe(false);
+  });
+  it('never throws on a hostile response', () => {
+    const hostile = {
+      get headers(): never {
+        throw new Error('boom');
+      },
+    };
+    expect(applyNitroDocumentPolicy(hostile)).toBe(false);
+  });
+});
+
+describe('resolveJsProfilingDocumentPolicy', () => {
+  it('is on only for true, silently', () => {
+    const onError = vi.fn();
+    expect(resolveJsProfilingDocumentPolicy(true, onError)).toBe(true);
+    expect(resolveJsProfilingDocumentPolicy(false, onError)).toBe(false);
+    expect(resolveJsProfilingDocumentPolicy(undefined, onError)).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+  it('is OFF for anything else and reports it', () => {
+    const onError = vi.fn();
+    expect(resolveJsProfilingDocumentPolicy('true', onError)).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toContain('got "true"');
+    expect(resolveJsProfilingDocumentPolicy(1, undefined)).toBe(false);
   });
 });

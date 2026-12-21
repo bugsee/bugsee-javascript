@@ -1076,6 +1076,9 @@ importers:
       '@bugsee/react':
         specifier: workspace:*
         version: link:../react
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
       '@bugsee/vercel-edge':
         specifier: workspace:*
         version: link:../vercel-edge

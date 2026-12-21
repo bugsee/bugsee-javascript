@@ -5,12 +5,16 @@
 export {
   applyJsProfilingPolicy,
   applyJsProfilingPolicyToRecord,
+  applyNitroDocumentPolicy,
   DOCUMENT_POLICY_HEADER,
   type HeaderRecord,
   type HeadersLike,
   isHtmlContentType,
   JS_PROFILING_POLICY,
   mergeDocumentPolicy,
+  type NitroEventLike,
+  type NitroResponseLike,
+  resolveJsProfilingDocumentPolicy,
 } from './document-policy';
 export {
   type ReportServerErrorOptions,

@@ -1,4 +1,4 @@
-import { renderAttribution } from '@bugsee/adapter-kit';
+import { type NitroEventLike, renderAttribution } from '@bugsee/adapter-kit';
 import { setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +23,9 @@ import {
 function fakeNitro() {
   let errorHandler: ((error: unknown, context?: unknown) => void) | undefined;
   let renderHandler: ((html: NitroRenderHtmlContext) => void) | undefined;
-  let responseHandler: ((response: NitroRenderResponse) => void) | undefined;
+  let responseHandler:
+    | ((response: NitroRenderResponse, context?: { event?: NitroEventLike }) => void)
+    | undefined;
   const nitroApp: NitroAppLike = {
     hooks: {
       hook(event, handler) {
@@ -39,7 +41,8 @@ function fakeNitro() {
     hasRenderHook: () => renderHandler !== undefined,
     fireRender: (html: NitroRenderHtmlContext) => renderHandler?.(html),
     hasResponseHook: () => responseHandler !== undefined,
-    fireResponse: (response: NitroRenderResponse) => responseHandler?.(response),
+    fireResponse: (response: NitroRenderResponse, context?: { event?: NitroEventLike }) =>
+      responseHandler?.(response, context),
   };
 }
 
@@ -425,6 +428,15 @@ describe('installBugseeNitro: jsProfilingDocumentPolicy (Document-Policy: js-pro
     fireResponse(response);
     expect(response.headers['document-policy']).toBe('force-load-at-top, js-profiling');
     expect(Object.keys(response.headers)).toHaveLength(2);
+  });
+
+  it('keeps a Document-Policy set earlier on the event (route rules / middleware) when the record lacks it', () => {
+    const { fireResponse } = install(true);
+    const response = { headers: { 'content-type': 'text/html' } as Record<string, string> };
+    fireResponse(response, {
+      event: { node: { res: { getHeader: () => 'force-load-at-top' } } },
+    });
+    expect(response.headers['Document-Policy']).toBe('force-load-at-top, js-profiling');
   });
 
   it('leaves a non-HTML response alone', () => {

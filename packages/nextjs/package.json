@@ -52,6 +52,7 @@
     "@bugsee/core": "workspace:*",
     "@bugsee/protocol": "workspace:*",
     "@bugsee/react": "workspace:*",
+    "@bugsee/util": "workspace:*",
     "@bugsee/vercel-edge": "workspace:*",
     "@bugsee/bugsee": "workspace:*",
     "@bugsee/bundler-plugin-core": "workspace:*"

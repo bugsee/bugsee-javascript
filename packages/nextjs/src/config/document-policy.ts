@@ -7,9 +7,10 @@
 //
 // Merging, not overwriting: Next applies the LAST matching rule when two rules set the same header, so our rule is
 // put FIRST and every rule of the app's own that sets a `Document-Policy` gets `js-profiling` appended to ITS value
-// (kept as written when it already names `js-profiling`, `=?0` included). A policy set elsewhere (middleware, a
+// (whatever that rule's `source`; kept as written when it already names `js-profiling`, `=?0` included). A policy set elsewhere (middleware, a
 // route handler, a CDN) is outside this config and must add the token itself.
 import { DOCUMENT_POLICY_HEADER, mergeDocumentPolicy } from '@bugsee/adapter-kit';
+import { ArrayIsArray } from '@bugsee/util';
 
 // Local structural copies of `with-bugsee`'s config shapes (that file imports this one: a type import back would be a cycle).
 // biome-ignore lint/suspicious/noExplicitAny: a user's Next config is open-ended; only `headers` matters here.
@@ -42,7 +43,7 @@ const OWN_RULE: HeaderRule = {
 /** The app's own rule with `js-profiling` appended to any `Document-Policy` it sets; anything else as it was. */
 function mergeRule(rule: unknown): unknown {
   const entries = (rule as HeaderRule | null | undefined)?.headers;
-  if (!Array.isArray(entries)) {
+  if (!ArrayIsArray(entries)) {
     return rule;
   }
   return {
@@ -68,7 +69,7 @@ function extend<C extends NextConfigObject>(config: C): C {
     ...config,
     headers: async () => {
       const rules = typeof userHeaders === 'function' ? await userHeaders.call(config) : [];
-      return [OWN_RULE, ...(Array.isArray(rules) ? rules.map(mergeRule) : [])];
+      return [OWN_RULE, ...(ArrayIsArray(rules) ? rules.map(mergeRule) : [])];
     },
   };
   EXTENDED.add(next);
