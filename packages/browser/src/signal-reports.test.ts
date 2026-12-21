@@ -158,68 +158,15 @@ describe('createSignalReportProvider (the generic hook)', () => {
     expect(report).toHaveBeenCalledTimes(1);
   });
 
-  it('a report the client DROPPED is held for a minute, spends no limiter slot, then retried', () => {
-    const t = { now: 0 };
-    const { source, spec: s } = spec({
-      clock: clockAt(t),
-      rateLimit: { limit: 1, windowMs: 1000 },
-    });
+  it('spends a limiter slot whatever the client answers, and never retries a key', () => {
+    const { source, spec: s } = spec({ rateLimit: { limit: 2, windowMs: 1000 } });
     const report = run(createSignalReportProvider(s), false);
     source.emit('s', 'a');
-    source.emit('s', 'a'); // held
+    source.emit('s', 'a');
     expect(report).toHaveBeenCalledTimes(1);
-    source.emit('s', 'b'); // the limiter slot was never spent by the drop
-    expect(report).toHaveBeenCalledTimes(2);
-    t.now = 59_000;
-    source.emit('s', 'a');
-    expect(report).toHaveBeenCalledTimes(2);
-    t.now = 60_000;
-    source.emit('s', 'a'); // the hold lasts a full minute from the drop at 0
-    expect(report).toHaveBeenCalledTimes(3);
-    t.now = 61_000;
-    source.emit('s', 'a'); // hold renewed at 60 000, so held again
-    expect(report).toHaveBeenCalledTimes(3);
-    t.now = 121_000;
-    source.emit('s', 'a'); // hold over
-    expect(report).toHaveBeenCalledTimes(4);
-  });
-
-  it('bounds the hold map: the oldest hold goes first', () => {
-    const t = { now: 0 };
-    const { source, spec: s } = spec({
-      clock: clockAt(t),
-      maxKeys: 2,
-      rateLimit: { limit: 100, windowMs: 1000 },
-    });
-    const report = run(createSignalReportProvider(s), false);
-    for (const k of ['a', 'b', 'c']) source.emit('s', k);
-    expect(report).toHaveBeenCalledTimes(3);
-    source.emit('s', 'a'); // its hold was evicted by 'c'
-    expect(report).toHaveBeenCalledTimes(4);
-    source.emit('s', 'c'); // still held
-    expect(report).toHaveBeenCalledTimes(4);
-  });
-
-  it('a renewed hold moves to the END of the eviction order', () => {
-    const t = { now: 0 };
-    const { source, spec: s } = spec({
-      clock: clockAt(t),
-      maxKeys: 4,
-      rateLimit: { limit: 100, windowMs: 1000 },
-    });
-    const report = run(createSignalReportProvider(s), false);
-    source.emit('s', 'a'); // held until 60 000
-    t.now = 1000;
     source.emit('s', 'b');
-    source.emit('s', 'c');
-    t.now = 60_500;
-    source.emit('s', 'a'); // hold over: dropped again, renewed (now the newest hold)
-    expect(report).toHaveBeenCalledTimes(4);
-    source.emit('s', 'd'); // holds: b, c, a, d (full)
-    source.emit('s', 'e'); // the oldest hold goes: b, not the renewed a
-    expect(report).toHaveBeenCalledTimes(6);
-    source.emit('s', 'a');
-    expect(report).toHaveBeenCalledTimes(6); // still held
+    source.emit('s', 'c'); // the two slots are spent
+    expect(report).toHaveBeenCalledTimes(2);
   });
 
   it('stop() unsubscribes and forgets the keys; a throwing describe never escapes the source', () => {
@@ -230,15 +177,10 @@ describe('createSignalReportProvider (the generic hook)', () => {
     provider.stop();
     source.emit('s', 'b');
     expect(report).toHaveBeenCalledTimes(1);
-    // restarted: the keys (reported and held) were forgotten
-    const again = run(provider, false);
+    // restarted: the keys were forgotten
+    const again = run(provider);
     source.emit('s', 'a');
-    source.emit('s', 'a');
-    expect(again).toHaveBeenCalledTimes(1); // reported once, then held
-    provider.stop();
-    const fresh = run(provider);
-    source.emit('s', 'a');
-    expect(fresh).toHaveBeenCalledTimes(1); // the hold was cleared too
+    expect(again).toHaveBeenCalledTimes(1);
     const boom = spec({
       describe: () => {
         throw new Error('x');
@@ -346,6 +288,13 @@ describe('de-duplication keys keep every distinguishing part', () => {
 });
 
 describe('free text', () => {
+  it('is not cut inside a surrogate pair', () => {
+    const source = navSource();
+    const report = run(createNavigationErrorReportProvider(source));
+    source.emit('error', nav({ message: `${'x'.repeat(199)}\u{1F600}` }));
+    expect(req(report).report.summary).toBe(`Navigation failed: TypeError: ${'x'.repeat(199)}`);
+  });
+
   it('is clipped to 200 characters', () => {
     const source = navSource();
     const report = run(createNavigationErrorReportProvider(source));

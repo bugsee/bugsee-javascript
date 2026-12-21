@@ -31,10 +31,9 @@ import type { BrowserReportDetail, BrowserReportSource } from './reporting-obser
 // VOLUME. A per-session de-duplication set keyed by the signal's identity (urls templated, so a list of broken images is
 // one issue), a per-signal rate limiter as a backstop behind it. The client's `limitDetectedReports` flood control does NOT cover these (it limits only
 // the `uncaught` / `unhandledrejection` / `http-error` mechanisms, and a new mechanism is a backend contract change), so these two
-// limits are the whole budget (at most 10 per minute and 200 per session, per signal). A report the client DROPPED (a full queue) is held for a
-// minute before the same signal is submitted again, and does not spend a limiter slot.
+// limits are the whole budget (at most 10 per minute and 200 per session, per signal). The client's answer is never read.
 //
-// NOT YET: late-caught rejections (#499) are not a source of a NEW failure (the rejection was already filed as a crash when it was
+// NOT YET: late-caught rejections (#499) are not a source of a NEW failure (the rejection was already filed as an error report when it was
 // reported unhandled), and lost graphics contexts (#502) have no source on `main` yet; both are follow-ups on this hook.
 //
 // PLUGGING IN ANOTHER SIGNAL (lost graphics contexts, #502): build a `SignalReportSpec` (`subscribe` to the source, `describe`
@@ -106,7 +105,7 @@ export interface SignalReportSpec<D> {
   subscribe(listener: (detail: D) => void): () => void;
   /** The report for one detail, or `undefined` when it is not report-worthy (the application-visible filter of the signal). */
   describe(detail: D): SignalReport | undefined;
-  /** Monotonic time source for the limiter and the hold; injectable. Default the system clock. */
+  /** Monotonic time source for the limiter; injectable. Default the system clock. */
   clock?: Clock;
   /** Reports per rolling window. Default {@link DEFAULT_SIGNAL_RATE_LIMIT}. */
   rateLimit?: RateLimiterOptions;
@@ -117,18 +116,14 @@ export interface SignalReportSpec<D> {
 /** A backstop behind the de-duplication: a storm of DISTINCT signals must not exhaust the budget for real crashes. */
 export const DEFAULT_SIGNAL_RATE_LIMIT: RateLimiterOptions = { limit: 10, windowMs: 60_000 };
 const DEFAULT_MAX_KEYS = 200;
-/** A signal whose report the client dropped waits this long before it is submitted again. */
-const DROPPED_HOLD_MS = 60_000;
 
 class SignalReportProvider<D> extends DetectionProviderBase {
   readonly name: string;
   readonly controllingOption: string;
   readonly #spec: SignalReportSpec<D>;
-  readonly #clock: Clock;
   readonly #limiter: RateLimiter;
   readonly #maxKeys: number;
   readonly #reported = new Set<string>();
-  readonly #held = new Map<string, number>();
   #off: (() => void) | null = null;
 
   constructor(spec: SignalReportSpec<D>) {
@@ -137,8 +132,10 @@ class SignalReportProvider<D> extends DetectionProviderBase {
     this.controllingOption = spec.controllingOption;
     this.#spec = spec;
     this.#maxKeys = spec.maxKeys ?? DEFAULT_MAX_KEYS;
-    this.#clock = spec.clock ?? createSystemClock();
-    this.#limiter = createRateLimiter(this.#clock, spec.rateLimit ?? DEFAULT_SIGNAL_RATE_LIMIT);
+    this.#limiter = createRateLimiter(
+      spec.clock ?? createSystemClock(),
+      spec.rateLimit ?? DEFAULT_SIGNAL_RATE_LIMIT,
+    );
   }
 
   protected onStart(): void {
@@ -150,7 +147,6 @@ class SignalReportProvider<D> extends DetectionProviderBase {
     this.#off?.();
     this.#off = null;
     this.#reported.clear();
-    this.#held.clear();
   }
 
   #onSignal(detail: D): void {
@@ -158,10 +154,7 @@ class SignalReportProvider<D> extends DetectionProviderBase {
     if (signal === undefined) return;
     const { key } = signal;
     if (this.#reported.has(key) || this.#reported.size >= this.#maxKeys) return;
-    const now = this.#clock.monotonicNow();
-    const heldUntil = this.#held.get(key);
-    if (heldUntil !== undefined && now < heldUntil) return;
-    if (!this.#limiter.canAcquire()) return;
+    if (!this.#limiter.tryAcquire()) return;
     this.#reported.add(key);
 
     const crash: CrashJson = {
@@ -186,17 +179,8 @@ class SignalReportProvider<D> extends DetectionProviderBase {
     for (const [name, value] of ObjectEntries(signal.attributes ?? {})) {
       attributes[name] = value;
     }
-    if (this.handleReportingRequest(request)) {
-      this.#limiter.tryAcquire();
-      return;
-    }
-    // Dropped by the client: forget it and hold it (see the file header).
-    this.#reported.delete(key);
-    this.#held.delete(key);
-    if (this.#held.size >= this.#maxKeys) {
-      this.#held.delete(this.#held.keys().next().value as string);
-    }
-    this.#held.set(key, now + DROPPED_HOLD_MS);
+    // The client's answer is not read: it never flood-controls these (see the file header), so there is nothing to retry.
+    this.handleReportingRequest(request);
   }
 }
 
@@ -210,9 +194,13 @@ export type SignalReportOptions = Pick<SignalReportSpec<never>, 'clock' | 'rateL
 /** An address as a report may carry it: scheme + host + templated path, then the default redaction. */
 const reportableUrl = (raw: string): string => sanitizeUrl(sanitizeDetectorUrl(raw));
 
-/** A short free-text value for a summary or an attribute: server-text sanitized, one line, clipped. */
+/** A short free-text value for a summary or an attribute: server-text sanitized, clipped (never inside a surrogate pair). */
 const MAX_TEXT = 200;
-const text = (raw: string): string => sanitizeServerText(raw).slice(0, MAX_TEXT);
+const text = (raw: string): string => {
+  const clipped = sanitizeServerText(raw).slice(0, MAX_TEXT);
+  // A cut between the halves of a surrogate pair leaves half a character: drop the orphaned high surrogate.
+  return /[\uD800-\uDBFF]$/.test(clipped) ? clipped.slice(0, -1) : clipped;
+};
 
 /** Failed Navigation-API navigation → `NavigationError::<errorName>`. */
 export function createNavigationErrorReportProvider(
