@@ -9,7 +9,7 @@ import { type NextTaskGlobals, nextTask } from './next-task';
 //  * `yield()`: `scheduler.yield()` (Chromium 129+, Firefox 142+; the continuation runs ahead of other queued work, but after
 //    input), else the next task by a MessageChannel message (`nextTask`: not a clamped timer).
 //
-// A HIDDEN page is never deferred: a page hide is the last moment anything runs, so work that may be the flush of a report or the
+// A HIDDEN (or leaving: `pagehide` seen) page is never deferred: a page hide is the last moment anything runs, so work that may be the flush of a report or the
 // store must not wait behind the idle queue (or a throttled timer). `postBackground` runs the callback at once and `yield` resolves
 // at once. Crash handling does not use either member at all (see the client).
 
@@ -24,6 +24,7 @@ export interface BackgroundSchedulerGlobals extends NextTaskGlobals {
   setInterval?: (callback: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   document?: { visibilityState?: string };
+  addEventListener?: (type: string, listener: () => void) => void;
 }
 
 /** How long an idle callback may be postponed by a busy page before it is forced to run. */
@@ -34,7 +35,24 @@ const TASK_DEADLINE_MS = IDLE_TIMEOUT_MS;
 export function createBackgroundScheduler(
   globals: BackgroundSchedulerGlobals = globalThis as unknown as BackgroundSchedulerGlobals,
 ): Scheduler {
+  // `pagehide` fires BEFORE the document's visibility becomes `hidden` on a navigation away, and the SDK's page-hide flush runs on it:
+  // a page that is leaving counts as hidden from that event on (until a `pageshow`, the bfcache restore). Registered here, at launch,
+  // so this runs ahead of the flush's own listener.
+  let leaving = false;
+  try {
+    globals.addEventListener?.('pagehide', () => {
+      leaving = true;
+    });
+    globals.addEventListener?.('pageshow', () => {
+      leaving = false;
+    });
+  } catch {
+    // a host that refuses listeners: visibility alone decides
+  }
   const hidden = (): boolean => {
+    if (leaving) {
+      return true;
+    }
     try {
       return globals.document?.visibilityState === 'hidden';
     } catch {

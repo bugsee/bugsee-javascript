@@ -208,6 +208,24 @@ describe('createBackgroundScheduler: a postponed background task has a deadline'
     expect(ran).toHaveBeenCalledTimes(1);
   });
 
+  it('a postTask that is refused while its deadline is pending runs the callback once and clears the deadline', async () => {
+    const t = fakeTimers();
+    const idle = vi.fn((cb: () => void) => cb());
+    const s = createBackgroundScheduler({
+      scheduler: { postTask: () => Promise.reject(new Error('aborted')) },
+      requestIdleCallback: idle as never,
+      setTimeout: t.setTimeout,
+      clearTimeout: t.clearTimeout,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(t.cleared).toEqual([1]);
+    expect(t.pending.size).toBe(0);
+  });
+
   it('a task that runs in time cancels its deadline', () => {
     const t = fakeTimers();
     const s = createBackgroundScheduler({
@@ -220,6 +238,58 @@ describe('createBackgroundScheduler: a postponed background task has a deadline'
     expect(ran).toHaveBeenCalledTimes(1);
     expect(t.cleared).toEqual([1]);
     expect(t.pending.size).toBe(0);
+  });
+});
+
+describe('createBackgroundScheduler: a page that is leaving', () => {
+  const target = () => {
+    const handlers = new Map<string, () => void>();
+    return {
+      handlers,
+      addEventListener: (type: string, fn: () => void) => {
+        handlers.set(type, fn);
+      },
+    };
+  };
+
+  it('pagehide (which fires BEFORE visibility turns hidden) stops all deferral until a pageshow', async () => {
+    const t = target();
+    const postTask = vi.fn(() => Promise.resolve());
+    const y = vi.fn(() => Promise.resolve());
+    const s = createBackgroundScheduler({
+      scheduler: { postTask, yield: y },
+      document: { visibilityState: 'visible' },
+      addEventListener: t.addEventListener,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(postTask).toHaveBeenCalledTimes(1); // still visible: deferred
+    expect(ran).not.toHaveBeenCalled();
+
+    t.handlers.get('pagehide')?.();
+    s.postBackground?.(ran);
+    expect(ran).toHaveBeenCalledTimes(1); // at once
+    expect(postTask).toHaveBeenCalledTimes(1);
+    await s.yield?.();
+    expect(y).not.toHaveBeenCalled();
+
+    t.handlers.get('pageshow')?.(); // restored from the bfcache
+    s.postBackground?.(ran);
+    expect(postTask).toHaveBeenCalledTimes(2);
+    await s.yield?.();
+    expect(y).toHaveBeenCalledTimes(1);
+  });
+
+  it('a host that refuses listeners does not break the scheduler', () => {
+    const postTask = vi.fn(() => Promise.resolve());
+    const s = createBackgroundScheduler({
+      scheduler: { postTask },
+      addEventListener: () => {
+        throw new Error('refused');
+      },
+    });
+    s.postBackground?.(() => undefined);
+    expect(postTask).toHaveBeenCalledTimes(1);
   });
 });
 
