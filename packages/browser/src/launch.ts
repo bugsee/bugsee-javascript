@@ -165,6 +165,7 @@ import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
 import { browserTraceEnvFrom, createBrowserSystemTraceProducers } from './trace-producers';
 import { createUiBreadcrumbProvider, createUiBreadcrumbSource } from './ui-breadcrumb-source';
+import { createUiStateProvider, uiStateSourceFor } from './ui-state-source';
 import { type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
 import { createUserIdentifierStore } from './user-identifier-store';
 import { createBrowserViewportSource } from './viewport-source';
@@ -1797,6 +1798,16 @@ async function buildLaunch(
     if (navigationApiSource !== undefined) {
       client.addCaptureProvider(
         createNavigationApiProvider(navigationApiSource, (crumb) => {
+          client.addBreadcrumb(crumb);
+        }),
+      );
+    }
+
+    // Print / picture-in-picture / multi-monitor state as breadcrumbs (fullscreen is already `display_mode_changed`).
+    const uiStateSource = uiStateSourceFor(win, domDocument, carrier, options.onError);
+    if (uiStateSource !== undefined) {
+      client.addCaptureProvider(
+        createUiStateProvider(uiStateSource, (crumb) => {
           client.addBreadcrumb(crumb);
         }),
       );

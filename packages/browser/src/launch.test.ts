@@ -971,6 +971,23 @@ describe('launch', () => {
     expect(JSON.stringify(crumbs)).not.toContain('secret inline code');
   });
 
+  it('records print and picture-in-picture state as breadcrumbs through the launch wiring', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({ captureStore: store, document: doc.win as unknown as Document }),
+    );
+    doc.emit('enterpictureinpicture', { target: { tagName: 'VIDEO', id: 'player' } });
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => e.data)).toStrictEqual([
+      expect.objectContaining({
+        category: 'ui.pip',
+        data: { state: 'enter', 'view.id': 'player', 'view.tag': 'video' },
+      }),
+    ]);
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {
@@ -4600,10 +4617,10 @@ describe('launch', () => {
     expect(reg.get('browser-viewport')).toBeDefined();
     // The navigation source behind the `url` trace: shared so `history` is patched once per process.
     expect(reg.get('browser-navigation')).toBeDefined();
-    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + browser-reporting-observer + the 6
-    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 13. No node-http.
+    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + browser-reporting-observer + browser-ui-state + the 6
+    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 14. No node-http.
     expect(reg.get('sendbeacon')).toBeDefined();
-    expect(reg.size).toBe(13);
+    expect(reg.size).toBe(14);
   });
 
   it('is a per-process singleton: a second launch() warns, is ignored, and returns the first', async () => {
