@@ -123,6 +123,12 @@ describe('media health source', () => {
     expect(src).not.toContain('SECRETTOKEN123456');
   });
 
+  it('rounds the playback position to a tenth of a second', () => {
+    const { doc, crumbs } = setup();
+    doc.emit('waiting', ev(video({ currentTime: 12.36 }).el));
+    expect((crumbs[0]?.data as { currentTime: number }).currentTime).toBe(12.4);
+  });
+
   it('works for audio elements and ignores other targets and untrusted events', () => {
     const { doc, crumbs } = setup();
     doc.emit(
@@ -180,6 +186,79 @@ describe('media health source', () => {
     expect(c.data).toMatchObject({ code: 4, codeName: 'MEDIA_ERR_SRC_NOT_SUPPORTED' });
     expect(JSON.stringify(c)).not.toContain('SECRETTOKEN123456');
     expect(c.message).toContain('MEDIA_ERR_SRC_NOT_SUPPORTED');
+  });
+
+  it('sanitizes credentials embedded in the MediaError message text', () => {
+    const { doc, crumbs } = setup();
+    doc.emit(
+      'error',
+      ev(
+        video({
+          error: {
+            code: 3,
+            message: 'Format error loading https://bob:HUNTER2PW@cdn.example.com/x.mp4',
+          },
+        }).el,
+      ),
+    );
+    expect(JSON.stringify(crumbs)).not.toContain('HUNTER2PW');
+    expect((crumbs[0]?.data as { errorMessage?: string }).errorMessage).toContain(
+      'cdn.example.com',
+    );
+  });
+
+  it('ignores the error an app causes by clearing the source on purpose', () => {
+    const { doc, crumbs } = setup();
+    for (const blank of ['', '  ']) {
+      doc.emit(
+        'error',
+        ev(
+          video({ error: { code: 4 }, getAttribute: (n: string) => (n === 'src' ? blank : null) })
+            .el,
+        ),
+      );
+    }
+    expect(crumbs).toEqual([]);
+    // an ABSENT attribute (a <source>-fed element) is a real error
+    doc.emit('error', ev(video({ error: { code: 3 } }).el));
+    expect(crumbs).toHaveLength(1);
+  });
+
+  it('reports a failing <source> child against its parent media element, with the child address', () => {
+    const { doc, crumbs } = setup();
+    const parent = video({ currentSrc: '' }).el;
+    const child = {
+      tagName: 'SOURCE',
+      src: 'https://cdn.example.com/a.webm?token=SECRETTOKEN123456',
+      parentElement: parent,
+      getAttribute: () => null,
+      closest: () => null,
+    };
+    doc.emit('error', ev(child));
+    const c = crumbs[0] as BreadcrumbInput;
+    expect(c.category).toBe('media.error');
+    expect(c.data).toMatchObject({ 'view.tag': 'video', 'view.id': 'player' });
+    expect((c.data as { src: string }).src).toContain('a.webm');
+    expect(JSON.stringify(c)).not.toContain('SECRETTOKEN123456');
+    // orphan, non-media parent, masked parent and masked child are all ignored
+    doc.emit('error', ev({ ...child, parentElement: null }));
+    doc.emit('error', ev({ ...child, parentElement: { tagName: 'DIV' } }));
+    doc.emit(
+      'error',
+      ev({ ...child, closest: (s: string) => (s.includes('data-bugsee-hidden') ? {} : null) }),
+    );
+    doc.emit(
+      'error',
+      ev({
+        ...child,
+        parentElement: video({
+          closest: (s: string) => (s.includes('data-bugsee-hidden') ? {} : null),
+        }).el,
+      }),
+    );
+    // a <source> only counts for `error`
+    doc.emit('waiting', ev(child));
+    expect(crumbs).toHaveLength(1);
   });
 
   it('names each MediaError code and tolerates an absent or odd error', () => {
@@ -375,6 +454,37 @@ describe('media health source', () => {
       expect(scheduler.active()).toBe(0);
     });
 
+    it('samples a video that kept playing across a stop and start of the source', () => {
+      const doc = fakeDoc();
+      const scheduler = fakeScheduler();
+      const source = createMediaHealthSource({ document: doc, scheduler });
+      const off = source.on('breadcrumb', () => {});
+      const { el, quality } = video();
+      doc.emit('playing', ev(el));
+      off();
+      const crumbs: BreadcrumbInput[] = [];
+      source.on('breadcrumb', (c) => crumbs.push(c));
+      doc.emit('playing', ev(el)); // the element never paused: its `playing` after re-activation must track again
+      quality.droppedVideoFrames = 50;
+      quality.totalVideoFrames = 100;
+      scheduler.fire();
+      expect(crumbs).toHaveLength(1);
+    });
+
+    it('reports exactly the minimum burst and not one frame less', () => {
+      const { doc, crumbs, scheduler } = setup();
+      const { el, quality } = video();
+      doc.emit('playing', ev(el));
+      quality.droppedVideoFrames = 4;
+      quality.totalVideoFrames = 40;
+      scheduler.fire();
+      expect(crumbs).toEqual([]);
+      quality.droppedVideoFrames = 9; // 5 of 50: both thresholds met exactly
+      quality.totalVideoFrames = 90;
+      scheduler.fire();
+      expect(crumbs).toHaveLength(1);
+    });
+
     it('caps the sampled videos', () => {
       const { doc, scheduler, crumbs } = setup();
       const all = Array.from({ length: 12 }, () => video());
@@ -543,5 +653,26 @@ describe('media health provider', () => {
     expect(sink).toHaveLength(21);
     expect((sink[20]?.data as { suppressed?: number }).suppressed).toBe(5);
     expect(sink[0]?.data).not.toHaveProperty('suppressed');
+  });
+
+  it('opens the first window at its own start, not at zero', () => {
+    const { doc, sink, provider, setNow } = rig();
+    provider.start({} as OptionsContainer);
+    setNow(5000);
+    for (let i = 0; i < 20; i++) doc.emit('waiting', ev(video().el));
+    setNow(12_000); // 7 s into the window that opened at 5 s
+    doc.emit('waiting', ev(video().el));
+    expect(sink).toHaveLength(20);
+  });
+
+  it('forgets suppressed counts across a restart', () => {
+    const { doc, sink, provider } = rig();
+    provider.start({} as OptionsContainer);
+    for (let i = 0; i < 25; i++) doc.emit('waiting', ev(video().el));
+    provider.stop();
+    provider.start({} as OptionsContainer);
+    doc.emit('waiting', ev(video().el));
+    expect(sink).toHaveLength(21);
+    expect(sink[20]?.data).not.toHaveProperty('suppressed');
   });
 });

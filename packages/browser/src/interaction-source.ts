@@ -96,7 +96,7 @@ const SPAN_RETENTION_MS = 5 * 60_000;
 const MAX_SPANS = 64;
 
 const DEFAULT_DURATION_THRESHOLD = 40;
-const DEFAULT_MASK = '[data-bugsee-hidden]';
+export const DEFAULT_MASK = '[data-bugsee-hidden]';
 
 /** A PII-safe label for the interaction target: the one-level selector, else the (masked) tag, else none.
  *  Observe-only: `describeTarget` reaches `Element.closest(maskSelector)`, which THROWS on an

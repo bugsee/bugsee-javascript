@@ -9,11 +9,11 @@ import {
   InterceptorBase,
   type Scheduler,
 } from '@bugsee/core';
-import { BugseeOption, sanitizeUrl } from '@bugsee/protocol';
+import { BugseeOption, sanitizeErrorMessage, sanitizeUrl } from '@bugsee/protocol';
 import { MathRound, NumberIsFinite, reportGuarded } from '@bugsee/util';
 import { hostRead } from './host-global';
 import { describeTarget } from './input-source';
-import { isMaskedTarget } from './interaction-source';
+import { DEFAULT_MASK, isMaskedTarget } from './interaction-source';
 
 // Browser MEDIA-HEALTH SOURCE (opt-in, `captureMediaHealth`): "the video stutters" made diagnosable, as BREADCRUMBS (no new
 // wire name; the viewer needs the moment, not a curve).
@@ -22,8 +22,11 @@ import { isMaskedTarget } from './interaction-source';
 //  - `error` (+ the element's `MediaError`)                 -> `media.error`          { code, codeName, errorMessage, ... }
 //  - dropped frames, sampled while a <video> plays          -> `media.dropped-frames` { dropped, total, droppedTotal, totalTotal }
 //
-// Media events do NOT bubble, so one capture-phase listener per event type on the document sees every element, including
-// ones added later. A <video> is sampled (`getVideoPlaybackQuality()`) only between `playing` and `pause`/`ended`/`emptied`/
+// Media events do NOT bubble, so one capture-phase listener per event type on the document sees every element in the document,
+// including ones added later. NOT seen: media inside a shadow root (the events are not composed). When the media is fed by
+// <source> children, a failing child fires `error` on the <source> (the media element's own `error` stays null and none fires on
+// it), so an `error` on a <source> whose parent is a <video>/<audio> is reported against the PARENT, with the child's address.
+// Not reported: an `error` after the app cleared the source on purpose (`el.src = ''`, a blank attribute). A <video> is sampled (`getVideoPlaybackQuality()`) only between `playing` and `pause`/`ended`/`emptied`/
 // `error`, one shared timer, and only an INTERVAL with a visible burst (>= MIN_DROPPED frames and >= MIN_RATIO of that
 // interval's frames) is reported: a healthy stream writes nothing. Counters that move backwards (a new source) re-baseline.
 //
@@ -83,6 +86,8 @@ interface MediaLike {
   readyState?: unknown;
   networkState?: unknown;
   error?: unknown;
+  parentElement?: unknown;
+  getAttribute?: (name: string) => string | null;
   getVideoPlaybackQuality?: () => unknown;
 }
 
@@ -130,11 +135,21 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   }
 
   /** Observe-only: nothing a hostile event or element does may reach the app's dispatch. */
-  #guard(handler: (el: MediaLike, event: Event) => void): (event: Event) => void {
+  #guard(
+    handler: (el: MediaLike, event: Event) => void,
+    allowSource = false,
+  ): (event: Event) => void {
     return (event) => {
       try {
-        const target = (event as { target?: unknown }).target as MediaLike | null | undefined;
+        let target = (event as { target?: unknown }).target as MediaLike | null | undefined;
         if ((event as { isTrusted?: unknown }).isTrusted === false || target == null) return;
+        if (allowSource && target.tagName === 'SOURCE') {
+          const source = target;
+          const parent = source.parentElement as MediaLike | null | undefined;
+          // A masked <source> is masked as itself too (its own markers), not only through the parent.
+          if (parent == null || isMaskedTarget(source, this.#env.maskSelector)) return;
+          target = parent;
+        }
         const tag = target.tagName;
         if (tag !== 'VIDEO' && tag !== 'AUDIO') return;
         if (isMaskedTarget(target, this.#env.maskSelector)) return;
@@ -145,13 +160,13 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     };
   }
 
-  #describe(el: MediaLike): Record<string, unknown> {
-    const desc = describeTarget(el, this.#env.maskSelector ?? '[data-bugsee-hidden]');
+  #describe(el: MediaLike, address?: unknown): Record<string, unknown> {
+    const desc = describeTarget(el, this.#env.maskSelector ?? DEFAULT_MASK);
     const data: Record<string, unknown> = {};
     if (desc.tag !== undefined) data['view.tag'] = desc.tag;
     if (desc.id !== undefined) data['view.id'] = desc.id;
     if (desc.class !== undefined) data['view.class'] = desc.class;
-    const src = hostRead(() => el.currentSrc || el.src);
+    const src = address ?? hostRead(() => el.currentSrc || el.src);
     if (typeof src === 'string' && src !== '') {
       data['src'] = src.startsWith('blob:') ? 'blob:' : sanitizeUrl(src.slice(0, MAX_SRC));
     }
@@ -198,8 +213,16 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   readonly #onWaiting = this.#onStall('waiting');
   readonly #onStalled = this.#onStall('stalled');
 
-  readonly #onError = this.#guard((el) => {
+  readonly #onError = this.#guard((el, event) => {
     this.#untrack(el);
+    // A blank `src` attribute is the app clearing the source on purpose (`el.src = ''` fires `error`), and `currentSrc` still
+    // names the old, working URL: nothing failed.
+    const attr = hostRead(() => el.getAttribute?.('src'));
+    if (typeof attr === 'string' && attr.trim() === '') return;
+    const failed = (event as { target?: MediaLike | null }).target;
+    const child = failed !== undefined && failed !== null && failed !== el ? failed : undefined;
+    const childSrc =
+      child !== undefined ? hostRead(() => child.currentSrc || child.src) : undefined;
     const error = el.error as { code?: unknown; message?: unknown } | null;
     const code = asNumber(error?.code);
     const codeName = code === undefined ? undefined : CODE_NAMES[code];
@@ -213,12 +236,12 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
         ...(code !== undefined ? { code } : {}),
         ...(codeName !== undefined ? { codeName } : {}),
         ...(message !== undefined && message !== ''
-          ? { errorMessage: sanitizeUrl(message.slice(0, MAX_MESSAGE)) }
+          ? { errorMessage: sanitizeErrorMessage(message.slice(0, MAX_MESSAGE)) }
           : {}),
-        ...this.#describe(el),
+        ...this.#describe(el, childSrc),
       },
     });
-  });
+  }, true);
 
   readonly #onPlaying = this.#guard((el) => {
     // Only a <video> has playback quality; without WeakRef nothing can be sampled without retaining the element.
@@ -309,6 +332,11 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     doc.removeEventListener('pause', this.#onStop, true);
     doc.removeEventListener('ended', this.#onStop, true);
     doc.removeEventListener('emptied', this.#onStop, true);
+    // The per-element state outlives the set: forget the refs, or a video still playing on re-activation is never sampled again.
+    for (const ref of this.#tracked) {
+      const el = ref.deref();
+      if (el !== undefined) delete this.#states.get(el)?.ref;
+    }
     this.#tracked.clear();
     this.#stopTimerIfIdle();
   }
