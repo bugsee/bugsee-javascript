@@ -73,6 +73,11 @@ describe.each(ENGINES)('soft-navigation cross-check - $name (#510)', ({ name, la
     const txn = await waitForNavigation('/route-a');
     expect(txn.attributes?.['nav.source']).toBe('url'); // the detector is still the one that opened it
     const soft = Object.keys(txn.attributes ?? {}).filter((k) => k.startsWith('nav.soft_'));
+    expect(
+      await page.evaluate(() => (window as unknown as { __sdkErrors: string[] }).__sdkErrors),
+    ).toEqual([]);
+    // no URL leaves through the enrichment (the transaction name is the path only; secrets stay out)
+    expect(JSON.stringify(txn)).not.toContain('secret1');
     if (!supported) {
       expect(soft).toEqual([]);
       return;
@@ -84,10 +89,13 @@ describe.each(ENGINES)('soft-navigation cross-check - $name (#510)', ({ name, la
     expect(txn.attributes?.['nav.soft_type']).toBe('push');
     expect(txn.attributes?.['nav.soft_paint_ms']).toEqual(expect.any(Number));
     expect(txn.attributes?.['nav.soft_missed_total']).toBeUndefined(); // the detector saw it too
-    expect(
-      await page.evaluate(() => (window as unknown as { __sdkErrors: string[] }).__sdkErrors),
-    ).toEqual([]);
-    // no URL leaves through the enrichment (the transaction name is the path only; secrets stay out)
-    expect(JSON.stringify(txn)).not.toContain('secret1');
+    const now = await page.evaluate(() => performance.now());
+    const start = Number(txn.attributes?.['nav.soft_start_ms']);
+    expect(start).toBeGreaterThan(0);
+    expect(start).toBeLessThan(now);
+    expect(Number(txn.attributes?.['nav.soft_lead_ms'])).toBeGreaterThanOrEqual(0);
+    expect(Number(txn.attributes?.['nav.soft_lead_ms'])).toBeLessThan(now);
+    expect(Number(txn.attributes?.['nav.soft_paint_ms'])).toBeGreaterThanOrEqual(0);
+    expect(Number(txn.attributes?.['nav.soft_paint_ms'])).toBeLessThan(now);
   }, 60_000);
 });

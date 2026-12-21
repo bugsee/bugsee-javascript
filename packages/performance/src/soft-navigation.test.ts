@@ -420,6 +420,10 @@ describe('createSoftNavigationTracker', () => {
     s.deliver(entry({ name: 'https://app.test/second', startTime: 990 }));
     expect(second.attrs).toEqual({}); // evicted: a disagreement, never a wrong match
     expect(s.tracker?.missedTotal()).toBe(1);
+    const newest = txn();
+    s.tracker?.noteNavigation(newest, 'https://app.test/newest');
+    s.deliver(entry({ name: 'https://app.test/newest', startTime: 990 }));
+    expect(newest.attrs['nav.soft_start_ms']).toBe(990); // the newest is never the one evicted
   });
 
   it('dispose disconnects and ignores later input', () => {
