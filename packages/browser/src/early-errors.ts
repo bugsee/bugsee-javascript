@@ -12,9 +12,9 @@ interface WindowEvents {
   removeEventListener(type: string, listener: (event: Event) => void): void;
 }
 
-type EarlyType = 'error' | 'unhandledrejection';
+type EarlyType = 'error' | 'unhandledrejection' | 'rejectionhandled';
 
-const TYPES: readonly EarlyType[] = ['error', 'unhandledrejection'];
+const TYPES: readonly EarlyType[] = ['error', 'unhandledrejection', 'rejectionhandled'];
 
 /** The most events held per type: a burst this large is a loop, and the first ones carry the cause. */
 export const MAX_EARLY_EVENTS = 20;
@@ -26,6 +26,20 @@ export interface EarlyErrorBuffer {
   release(): void;
 }
 
+/**
+ * Whether zone.js is loaded in `win`. A page with zone.js must not get a `rejectionhandled` listener from the SDK: measured in real
+ * Chromium and WebKit with zone.js 0.16.3 in its wrapping mode, merely having one registered makes the page deliver an unhandled rejection
+ * a further time (a third report of one primitive rejection). The late-catch handling therefore steps aside where zone.js is present.
+ */
+export function hasZoneJs(win: object | undefined): boolean {
+  try {
+    // A function: a named element (`<div id="Zone">`) is also exposed as `window.Zone`, and is not zone.js.
+    return typeof (win as { Zone?: unknown } | undefined)?.Zone === 'function';
+  } catch {
+    return false; // a window whose property read throws (cross-origin) is not one we can ask
+  }
+}
+
 /** Start buffering on `win`. A window without an event surface (SSR, a worker) yields an inert buffer. */
 export function bufferEarlyWindowErrors(win: Partial<WindowEvents> | undefined): EarlyErrorBuffer {
   const held = new Map<EarlyType, Event[]>(TYPES.map((type) => [type, []]));
@@ -35,7 +49,11 @@ export function bufferEarlyWindowErrors(win: Partial<WindowEvents> | undefined):
   try {
     // Inside the guard: reading a property of a window can itself throw (a cross-origin WindowProxy).
     target = win?.addEventListener !== undefined ? (win as WindowEvents) : undefined;
+    const zone = hasZoneJs(win);
     for (const type of TYPES) {
+      if (zone && type === 'rejectionhandled') {
+        continue; // see hasZoneJs
+      }
       const listener = (event: Event): void => {
         const events = held.get(type) as Event[];
         if (events.length < MAX_EARLY_EVENTS) {

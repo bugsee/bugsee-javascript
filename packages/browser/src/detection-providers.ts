@@ -20,6 +20,7 @@ import {
 import { BugseeOption } from '@bugsee/protocol';
 import { createFailureTracker, describeOpaqueScriptError } from './cross-origin-attribution';
 import type { EarlyErrorBuffer } from './early-errors';
+import type { LateRejections } from './late-rejections';
 import { describeUnlocatedRejection, type RejectionContextEnv } from './rejection-context';
 import { parseStack } from './stack';
 import {
@@ -263,11 +264,9 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
     this.#win.removeEventListener(this.event, this.#handler);
   }
 
-  /** Whether a buffered early event is replayed. Default yes; the window error provider declines the one shape
-   *  it cannot classify yet (see there). */
-  protected shouldReplay(_event: Event): boolean {
-    return true;
-  }
+  /** Whether a buffered early event is replayed: the window error provider declines the one shape it cannot classify yet, the
+   *  rejection provider a rejection the page already caught (see there). */
+  protected abstract shouldReplay(event: Event): boolean;
 
   protected abstract onDetected(event: Event): void;
 }
@@ -375,6 +374,12 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   }
 }
 
+/** Builds the late-catch handling for a window (and its early buffer); `undefined` where there is none to build. */
+export type LateHandlingFactory = (
+  win: WindowEvents,
+  early: EarlyErrorBuffer | undefined,
+) => LateRejections | undefined;
+
 class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
   readonly name = 'browser-unhandled-rejection';
   readonly controllingOption = BugseeOption.DetectCrash;
@@ -383,14 +388,17 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
   readonly #network: NetworkSource | undefined;
   readonly #failures: ReturnType<typeof createFailureTracker>;
   #offNetwork: (() => void) | undefined;
+  readonly #late: LateRejections | undefined;
 
   constructor(
     win: WindowEvents,
     origins?: AsyncOriginReporting,
     early?: EarlyErrorBuffer,
     network?: NetworkSource,
+    late?: LateHandlingFactory,
   ) {
     super(win, origins, early);
+    this.#late = late?.(win, early);
     this.#window = win;
     this.#network = network;
     this.#failures = createFailureTracker(undefined, () => {
@@ -402,11 +410,21 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
   protected override onStart(): void {
     // Feeds the context of a rejection nothing located: the hosts of requests that failed just before it.
     this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
+    // Before the early replay: the rejections the page already caught while nothing listened are not replayed (see shouldReplay).
+    this.#late?.start();
     super.onStart();
+    this.#late?.replayDone();
+  }
+
+  /** A rejection the page handled before this provider started was not unhandled for long enough to report: it is dropped before it is built,
+   *  the one place a late catch can still withdraw a report. */
+  protected override shouldReplay(event: Event): boolean {
+    return this.#late?.shouldReplay(event) ?? true;
   }
 
   protected override onStop(): void {
     super.onStop();
+    this.#late?.stop();
     this.#offNetwork?.();
     this.#offNetwork = undefined;
     this.#failures.clear();
@@ -446,7 +464,7 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
       : where;
     // The label classifies what the rejection CARRIED (a CustomEvent's inner reason), not the wrapper it arrived in.
     const label = own === undefined ? rejectionLabel(carried) : undefined;
-    this.handleReportingRequest(
+    const taken = this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',
         summary,
@@ -456,6 +474,11 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
         thrown: reason, // the object itself: one already reported with logException is not reported again
       }),
     );
+    // A report the client dropped is not one a late handler contradicts. The report itself cannot be withdrawn (it is submitted
+    // synchronously), so a late handler is told as a breadcrumb (see late-rejection-registry).
+    if (taken) {
+      this.#late?.reported((event as PromiseRejectionEvent).promise);
+    }
   }
 }
 
@@ -478,6 +501,8 @@ export function createUnhandledRejectionProvider(
   early?: EarlyErrorBuffer,
   /** The network capture, for the recently failed requests a rejection nothing located is reported with. */
   network?: NetworkSource,
+  /** Late-catch handling (`rejectionhandled`), built by the caller so a bundle that does not use it (the WebView) omits it. */
+  late?: LateHandlingFactory,
 ): DetectionProvider {
-  return new WindowUnhandledRejectionProvider(win, origins, early, network);
+  return new WindowUnhandledRejectionProvider(win, origins, early, network, late);
 }
