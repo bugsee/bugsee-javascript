@@ -1247,6 +1247,147 @@ describe('launch', () => {
     });
   });
 
+  describe('captureMediaHealth (opt-in)', () => {
+    const fakeDocument = () => {
+      const w = fakeWindow();
+      return { w, doc: w.win as unknown as Document };
+    };
+    const emitOn = (w: ReturnType<typeof fakeWindow>, type: string) =>
+      w.emit(type, {
+        isTrusted: true,
+        target: {
+          tagName: 'VIDEO',
+          id: 'hero',
+          currentSrc: 'https://cdn.example.com/v.mp4?token=LEAKYTOKEN123456',
+          getAttribute: () => null,
+          closest: () => null,
+        },
+      });
+
+    it('records media stalls with a sanitized source when on', async () => {
+      const store = memStore();
+      const { w, doc } = fakeDocument();
+      const carrier = {};
+      await launchTracked(
+        'tok',
+        baseOptions({ captureStore: store, carrier, document: doc, captureMediaHealth: true }),
+      );
+      expect(getCarrier(carrier).interceptors.get('browser-media-health')).toBeDefined();
+      emitOn(w, 'stalled');
+      const crumbs = await drain(store, 'breadcrumbs');
+      const json = JSON.stringify(crumbs);
+      expect(json).toContain('media.stall');
+      // the test launch has `captureNetwork` off, so the address is hidden along with it (the veto covers media addresses)
+      expect(json).not.toContain('cdn.example.com');
+      expect(json).not.toContain('LEAKYTOKEN123456');
+    });
+
+    it('is off by default, and for a non-boolean value', async () => {
+      for (const extra of [{}, { captureMediaHealth: 'yes' as unknown as boolean }]) {
+        const { w, doc } = fakeDocument();
+        const store = memStore();
+        await launchTracked(
+          'tok',
+          baseOptions({ captureStore: store, document: doc, carrier: {}, ...extra }),
+        );
+        emitOn(w, 'stalled');
+        expect(JSON.stringify((await drain(store, 'breadcrumbs')) ?? [])).not.toContain(
+          'media.stall',
+        );
+      }
+    });
+
+    it('honours the network veto: captureNetwork false and a filter hide the media address and the error text', async () => {
+      const launchWith = async (extra: Partial<BugseeLaunchOptions>) => {
+        const store = memStore();
+        const { w, doc } = fakeDocument();
+        const client = await launchTracked(
+          'tok',
+          baseOptions({
+            captureStore: store,
+            document: doc,
+            carrier: {},
+            captureMediaHealth: true,
+            ...extra,
+          }),
+        );
+        return { store, w, client };
+      };
+      const fire = (w: ReturnType<typeof fakeWindow>) =>
+        w.emit('error', {
+          isTrusted: true,
+          target: {
+            tagName: 'VIDEO',
+            currentSrc: 'https://payroll.corp.internal/v.mp4',
+            error: { code: 4, message: 'cannot load https://payroll.corp.internal/v.mp4' },
+            getAttribute: () => null,
+            closest: () => null,
+          },
+        });
+      const off = await launchWith({ captureNetwork: false });
+      fire(off.w);
+      const offText = JSON.stringify(await drain(off.store, 'breadcrumbs'));
+      expect(offText).toContain('media.error');
+      expect(offText).not.toContain('payroll.corp.internal');
+
+      const open = await launchWith({ captureNetwork: true }); // no filter: the address is reported (sanitized)
+      fire(open.w);
+      expect(JSON.stringify(await drain(open.store, 'breadcrumbs'))).toContain(
+        'payroll.corp.internal',
+      );
+
+      const probes: Array<Record<string, unknown>> = [];
+      const probed = await launchWith({ captureNetwork: true });
+      probed.client.setNetworkEventFilter((e) => {
+        probes.push(e as unknown as Record<string, unknown>);
+        return e;
+      });
+      fire(probed.w);
+      fire(probed.w);
+      expect(probes).toHaveLength(2);
+      expect(probes[0]).toMatchObject({
+        mechanism: 'fetch',
+        method: 'GET',
+        type: 'error',
+        customError: 'media playback',
+        custom: { error: 'media' },
+        url: 'https://payroll.corp.internal/v.mp4',
+      });
+      expect(probes[0]?.id).not.toBe(probes[1]?.id); // unique per address, so a filter that remembers vetoed ids cannot over-hide
+      probed.client.setNetworkEventFilter(null as never);
+
+      const vetoed = await launchWith({ captureNetwork: true });
+      vetoed.client.setNetworkEventFilter((e) =>
+        String((e as { url?: unknown }).url).includes('payroll') ? null : e,
+      );
+      fire(vetoed.w);
+      const vetoText = JSON.stringify(await drain(vetoed.store, 'breadcrumbs'));
+      expect(vetoText).toContain('media.error');
+      expect(vetoText).not.toContain('payroll.corp.internal');
+
+      const rewritten = await launchWith({ captureNetwork: true });
+      rewritten.client.setNetworkEventFilter((e) => ({ ...e, url: 'https://redacted.example/x' }));
+      fire(rewritten.w);
+      const rewrittenText = JSON.stringify(await drain(rewritten.store, 'breadcrumbs'));
+      expect(rewrittenText).toContain('redacted.example');
+      expect(rewrittenText).not.toContain('payroll.corp.internal'); // not even in the quoted error text
+      rewritten.client.setNetworkEventFilter(null as never);
+    });
+
+    it('self-skips without a document', async () => {
+      const onError = vi.fn();
+      const carrier = {};
+      await expect(
+        launchTracked(
+          'tok',
+          baseOptions({ captureStore: memStore(), carrier, captureMediaHealth: true, onError }),
+        ),
+      ).resolves.toBeDefined();
+      expect(onError).not.toHaveBeenCalled();
+      expect(getCarrier(carrier).interceptors.get('browser-media-health')).toBeUndefined();
+    });
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {
