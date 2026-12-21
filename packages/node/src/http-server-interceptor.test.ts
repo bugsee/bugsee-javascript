@@ -648,6 +648,37 @@ describe('createHttpServerInterceptor', () => {
       expect(typeof res.writeHead).toBe('function');
     });
 
+    it('per-header tracking: a retry after a head that carried only SOME of our headers still writes the missing one', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({
+        target: asTarget(target),
+        getClient: () => client,
+        traceResponse: { traceresponse: false },
+      });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      res.getHeaderNames = () => ['x-app'];
+      let first = true;
+      res.writeHead = () => {
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(99, { 'Server-Timing': 'app' })).toThrow();
+        res.writeHead?.(200);
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      expect(res.headers['Server-Timing']).toBe(
+        `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`,
+      );
+    });
+
     it('traceResponse:false leaves the response completely untouched (no writeHead wrapper installed)', () => {
       const { client } = launchedClient();
       const target = makeTarget();

@@ -1,4 +1,4 @@
-import { ObjectEntries, readCallerOptions } from '@bugsee/util';
+import { ObjectEntries, ObjectKeys, readCallerOptions } from '@bugsee/util';
 import {
   runServerRequest,
   type ServerInstrumentOptions,
@@ -29,6 +29,7 @@ export interface FetchResponseLike {
     append?(name: string, value: string): void;
     has?(name: string): boolean;
     get?(name: string): string | null;
+    delete?(name: string): void;
   };
 }
 
@@ -46,6 +47,38 @@ const LIST_RESPONSE_HEADERS = new Set([
  * gets our entry REPLACED (current trace context, no unbounded growth) instead of appended or left stale. */
 const writtenByUs = new WeakMap<object, Record<string, string>>();
 
+/** The comma-list parts of `value` minus the parts of `ours` (each removed once): our earlier, possibly multi-part,
+ * entry taken out of a header that may also carry the app's own entries. */
+const withoutParts = (value: string | null, ours: string): string[] => {
+  const owned = ours.split(', ');
+  return (value ?? '').split(', ').filter((part) => {
+    const at = owned.indexOf(part);
+    if (at === -1) {
+      return part !== '';
+    }
+    owned.splice(at, 1);
+    return false;
+  });
+};
+
+/** Take our earlier entry for `name` off a reused Response (a list header keeps the app's own parts). */
+const removeOurs = (
+  target: NonNullable<FetchResponseLike['headers']>,
+  name: string,
+  ours: string,
+): void => {
+  if (LIST_RESPONSE_HEADERS.has(name)) {
+    const kept = withoutParts(target.get?.(name) ?? null, ours);
+    if (kept.length > 0) {
+      target.set(name, kept.join(', '));
+    } else {
+      target.delete?.(name);
+    }
+  } else if (target.get?.(name) === ours) {
+    target.delete?.(name);
+  }
+};
+
 /** Decorate the returned Response with the span's configured return headers. Guarded: a
  * Response with no/immutable headers, or a hostile `set`/`append`, must never break the response — the
  * headers are best-effort RUM correlation. Set just before the runtime sends the Response, so streaming is
@@ -58,26 +91,35 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | un
       return;
     }
     const mine = writtenByUs.get(target) ?? {};
-    for (const [name, value] of ObjectEntries(span.responseHeaders())) {
+    writtenByUs.set(target, mine); // before any write: a later failing header must not erase ownership of earlier ones
+    const current = span.responseHeaders();
+    // a REUSED Response: take back what a previous request wrote and this one does not carry (ids of another request)
+    for (const name of ObjectKeys(mine)) {
+      if (!(name in current)) {
+        removeOurs(target, name, mine[name] as string);
+        delete mine[name];
+      }
+    }
+    for (const [name, value] of ObjectEntries(current)) {
       const previous = mine[name];
       if (LIST_RESPONSE_HEADERS.has(name) && typeof target.append === 'function') {
         if (previous !== undefined && typeof target.get === 'function') {
           // a REUSED Response: swap our earlier entry for the current one, keeping the app's own entries
-          const kept = (target.get(name) ?? '').split(', ').filter((part) => part !== previous);
-          target.set(name, [...kept, value].join(', '));
+          target.set(name, [...withoutParts(target.get(name), previous), value].join(', '));
         } else {
           target.append(name, value);
         }
-      } else if (previous !== undefined || target.has?.(name) !== true) {
-        // a singleton (`traceresponse`) the app already set (e.g. forwarded from upstream) is left as the app
-        // set it; one WE set on an earlier request of a reused Response is refreshed
+      } else if (
+        previous !== undefined ? target.get?.(name) === previous : target.has?.(name) !== true
+      ) {
+        // a singleton (`traceresponse`) the app set (e.g. forwarded from upstream, or changed since we wrote it)
+        // is left as the app set it; one WE set on an earlier request of a reused Response is refreshed
         target.set(name, value);
       } else {
         continue;
       }
       mine[name] = value;
     }
-    writtenByUs.set(target, mine);
   } catch {
     // best-effort: never break the response over a correlation header
   }

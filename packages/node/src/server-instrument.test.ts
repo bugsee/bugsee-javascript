@@ -1109,6 +1109,22 @@ describe('responseHeaders — BE→FE return path', () => {
     expect(headers['Timing-Allow-Origin']).toBe('https://a.test, https://b.test');
   });
 
+  it('a timingAllowOrigin node would reject (CR/LF, control chars) is dropped so it cannot break the response head', () => {
+    for (const bad of [
+      'https://a.test\r\nX: y',
+      ['https://a.test', 'b\nc'],
+      'a\u0000b',
+      'ünï\u2603',
+    ]) {
+      const headers = ownerSpan({ timingAllowOrigin: bad }).responseHeaders();
+      expect(headers).not.toHaveProperty('Timing-Allow-Origin');
+      expect(headers['Server-Timing']).toBeDefined(); // the rest is unaffected
+    }
+    expect(
+      ownerSpan({ timingAllowOrigin: 'https://a.test' }).responseHeaders()['Timing-Allow-Origin'],
+    ).toBe('https://a.test');
+  });
+
   it('timingAllowOrigin is IGNORED when serverTiming is off (only expose what we emit)', () => {
     expect(
       ownerSpan({

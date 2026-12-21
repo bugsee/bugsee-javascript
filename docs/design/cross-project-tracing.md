@@ -116,6 +116,13 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
    network-span child. Written with the head (the span id is known from request-open), so it survives streaming responses;
    a singleton header → `set` (never appended).
 
+> **Caching caveat (#573).** The return headers carry per-request ids and are now on by default, so a CACHEABLE response
+> (`Cache-Control: max-age`, ETag revalidation, a CDN or service-worker cache) replays the ids of the request that
+> populated the cache. A browser span served from such a cache can adopt the original request's backend span id. The
+> frontend does not yet check that the header's trace id equals its own request's. Opt out with
+> `traceResponse: false` for deployments where this matters, and a trace-id equality check in the frontend reader
+> (`packages/performance/src/http-spans.ts`) is the proper follow-up.
+
 ### Config surface (launch options)
 - `propagateTrace?: boolean` — the kill-switch (T2). **Per-platform default:** `true` on the `@bugsee/node`
   launch (allowlist-gated, so inert without `tracePropagationTargets` — a backend has no same-origin to leak
@@ -124,7 +131,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
   bare `@bugsee/browser` package** (it needs the performance extension's active span; X3b).
 - `tracePropagationTargets?: Array<string | RegExp | URLPattern | URLPatternInit>` — cross-origin allowlist (same-origin always on; on Node,
   the ONLY way anything propagates — no same-origin there).
-- `traceResponse?: { serverTiming?: boolean; traceresponse?: boolean; timingAllowOrigin?: string | string[]; exposeTraceresponse?: boolean } | false` — the BE→FE return headers (T3). `serverTiming` and `traceresponse` default **ON** (T9); `timingAllowOrigin` / `exposeTraceresponse` (cross-origin exposure) default OFF; `false` per switch, or `traceResponse: false`, opts out. Streaming/SSE responses are unaffected (on node:http they are written as the head is written, only when not yet flushed; on the Bun/fetch path they are added to the returned Response). They are emitted only for requests the incoming-server auto-instrumentation covers: not with `instrumentIncomingRequests: false`, not on the edge SDKs, not on un-wrapped Bun.serve `routes` handlers. A hand-wrapped `wrapFetchHandler(handler, options)` reads only ITS options (it does not inherit the launch `traceResponse`), so pass `traceResponse` there to opt out.
+- `traceResponse?: { serverTiming?: boolean; traceresponse?: boolean; timingAllowOrigin?: string | string[]; exposeTraceresponse?: boolean } | false` — the BE→FE return headers (T3). `serverTiming` and `traceresponse` default **ON** (T9); `timingAllowOrigin` / `exposeTraceresponse` (cross-origin exposure) default OFF; `false` per switch, or `traceResponse: false`, opts out. Streaming/SSE responses are unaffected (on node:http they are written as the head is written, only when not yet flushed; on the Bun/fetch path they are added to the returned Response). They are emitted only for requests the incoming-server auto-instrumentation covers: not with `instrumentIncomingRequests: false`, not on the edge SDKs, not on un-wrapped Bun.serve `routes` handlers. A `timingAllowOrigin` node would reject (CR/LF, control characters) is dropped rather than emitted, so it can never make a response throw. A hand-wrapped `wrapFetchHandler(handler, options) reads only ITS options (it does not inherit the launch `traceResponse`), so pass `traceResponse` there to opt out.
 - (Frontend, next milestone) the FE reads `Server-Timing`/`traceresponse` off responses to refine its network span.
 
 ## Data-model changes (backend slices)

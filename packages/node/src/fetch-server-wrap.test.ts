@@ -273,6 +273,92 @@ describe('wrapFetchHandler', () => {
     );
   });
 
+  describe('a reused Response (real Headers)', () => {
+    it('request B without a transaction takes request A ids back off the shared Response', async () => {
+      let has = true;
+      const real = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const none = fakeClient({});
+      const shared = new Response(null, {
+        status: 404,
+        headers: { 'Server-Timing': 'app;dur=1' },
+      });
+      const handler = wrapFetchHandler(async () => shared, {
+        getClient: () => (has ? real : none),
+      });
+      await handler(makeReq('GET', '/a'));
+      expect(shared.headers.get('traceresponse')).toBe('00-trace-1-span-1-01');
+      has = false;
+      await handler(makeReq('GET', '/b'));
+      expect(shared.headers.has('traceresponse')).toBe(false);
+      expect(shared.headers.get('Server-Timing')).toBe('app;dur=1'); // the app's own entry survives
+      // a Server-Timing that was ONLY ours is deleted, not left empty
+      const only = new Response(null, { status: 404 });
+      const h2 = wrapFetchHandler(async () => only, { getClient: () => (has ? real : none) });
+      has = true;
+      await h2(makeReq('GET', '/a'));
+      has = false;
+      await h2(makeReq('GET', '/b'));
+      expect(only.headers.has('Server-Timing')).toBe(false);
+    });
+
+    it('an app that changed traceresponse since we wrote it keeps its value', async () => {
+      const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const shared = new Response(null, { status: 404 });
+      const handler = wrapFetchHandler(async () => shared, { getClient: () => client });
+      await handler(makeReq('GET', '/a'));
+      shared.headers.set('traceresponse', 'app-own');
+      await handler(makeReq('GET', '/b'));
+      expect(shared.headers.get('traceresponse')).toBe('app-own');
+    });
+
+    it('a multi-origin Timing-Allow-Origin on a reused Response is replaced, not accumulated', async () => {
+      const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const shared = new Response(null, { status: 404 });
+      const handler = wrapFetchHandler(async () => shared, {
+        getClient: () => client,
+        traceResponse: { timingAllowOrigin: ['https://a.test', 'https://b.test'] },
+      });
+      for (let i = 0; i < 3; i++) await handler(makeReq('GET', '/x'));
+      expect(shared.headers.get('Timing-Allow-Origin')).toBe('https://a.test, https://b.test');
+    });
+
+    it('ownership survives a later header write that fails (invalid value rejected by Headers)', async () => {
+      let n = 0;
+      const client = fakeClient({
+        perf: {
+          startTransaction: vi.fn(() => {
+            n += 1;
+            return { ...fakeTxn(), getSpanId: () => `span-${n}` };
+          }),
+        },
+      });
+      const shared = new Response(null, { status: 404 });
+      const hostile = {
+        status: 404,
+        headers: {
+          get: (k: string) => shared.headers.get(k),
+          has: (k: string) => shared.headers.has(k),
+          set: (k: string, v: string) => {
+            if (k === 'Timing-Allow-Origin') throw new Error('rejected');
+            shared.headers.set(k, v);
+          },
+          append: (k: string, v: string) => {
+            if (k === 'Timing-Allow-Origin') throw new Error('rejected');
+            shared.headers.append(k, v);
+          },
+        },
+      };
+      // the SAME headers object is returned each time (the WeakMap key)
+      const handler = wrapFetchHandler(async () => hostile, {
+        getClient: () => client,
+        traceResponse: { timingAllowOrigin: '*' },
+      });
+      await handler(makeReq('GET', '/a'));
+      await handler(makeReq('GET', '/b'));
+      expect(shared.headers.get('traceresponse')).toBe('00-trace-1-span-2-01');
+    });
+  });
+
   it('writes NO return headers when traceResponse is false', async () => {
     const txn = fakeTxn();
     const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });

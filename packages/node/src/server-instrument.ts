@@ -197,6 +197,9 @@ const spanName = (info: ServerRequestInfo, route: string | undefined): string =>
  * `Server-Timing` entry carries that same trace context as a `traceparent` metric `desc`, the de-facto
  * browser-RUM channel for surfacing it via PerformanceObserver. Both default ON; returns `{}` when both are off (or the whole config is `false`).
  */
+/** Characters node refuses in a header value (anything but tab, printable ASCII and latin-1 high bytes). */
+const INVALID_HEADER_VALUE_CHAR = /[^\t\x20-\x7e\x80-\xff]/;
+
 function buildTraceResponseHeaders(
   trace: { traceId: string; spanId: string; sampled: boolean },
   config: TraceResponseConfig | false,
@@ -218,10 +221,15 @@ function buildTraceResponseHeaders(
     // expose Server-Timing to a cross-origin FE (it reads it via PerformanceResourceTiming.serverTiming;
     // without `Timing-Allow-Origin` the entry is opaque). Only meaningful alongside the Server-Timing header.
     if (config.timingAllowOrigin !== undefined) {
-      headers['Timing-Allow-Origin'] =
+      const origins =
         typeof config.timingAllowOrigin === 'string'
           ? config.timingAllowOrigin
           : config.timingAllowOrigin.join(', ');
+      // A value node would reject (CR/LF, control chars) is dropped here: it would otherwise make `writeHead` throw
+      // for EVERY response (the headers now ride the head), instead of failing quietly as a `setHeader` did.
+      if (!INVALID_HEADER_VALUE_CHAR.test(origins)) {
+        headers['Timing-Allow-Origin'] = origins;
+      }
     }
   }
   return headers;

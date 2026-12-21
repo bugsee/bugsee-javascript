@@ -233,13 +233,17 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
       return;
     }
     let done = false;
-    let wroteProgressive = false;
-    // setHeader is not idempotent for list headers (it appends to an existing value): write once per response
+    const wrote = new Set<string>();
+    // setHeader is not idempotent for list headers (it appends to an existing value): write each header once per response
     const writeOnce = (subset: Record<string, string>): void => {
-      if (!wroteProgressive) {
-        wroteProgressive = true;
-        setProgressive(res, subset);
+      const fresh: Record<string, string> = {};
+      for (const [name, value] of ObjectEntries(subset)) {
+        if (!wrote.has(name)) {
+          wrote.add(name);
+          fresh[name] = value;
+        }
       }
+      setProgressive(res, fresh);
     };
     const wrapped = function (this: unknown, ...args: unknown[]): unknown {
       let finalArgs = args;
