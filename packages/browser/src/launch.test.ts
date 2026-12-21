@@ -1038,6 +1038,23 @@ describe('launch', () => {
     expect(JSON.stringify(crumbs)).not.toContain('player');
   });
 
+  it('reports a window whose screen read throws through onError, and still launches', async () => {
+    const win = fakeWindow();
+    Object.defineProperty(win.win, 'screen', {
+      get() {
+        throw new Error('blocked screen');
+      },
+    });
+    const onError = vi.fn();
+    await launchTracked(
+      'tok',
+      baseOptions({ captureStore: memStore(), window: win.win as unknown as Window, onError }),
+    );
+    expect(
+      onError.mock.calls.filter((c) => (c[0] as Error)?.message === 'blocked screen').length,
+    ).toBe(3); // the UI-state source's own report is one of them (other readers of window.screen report too)
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {
