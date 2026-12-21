@@ -225,7 +225,14 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
       return;
     }
     let done = false;
-    let usedFold = false;
+    let wroteProgressive = false;
+    // setHeader is not idempotent for list headers (it appends to an existing value): write once per response
+    const writeOnce = (subset: Record<string, string>): void => {
+      if (!wroteProgressive) {
+        wroteProgressive = true;
+        setProgressive(res, subset);
+      }
+    };
     res.writeHead = function (this: unknown, ...args: unknown[]): unknown {
       let finalArgs = args;
       if (!done) {
@@ -233,13 +240,12 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
         try {
           if (!res.headersSent) {
             const index =
-              asObject(args[1]) !== undefined ? 1 : asObject(args[2]) !== undefined ? 2 : -1;
+              asObject(args[2]) !== undefined ? 2 : asObject(args[1]) !== undefined ? 1 : -1; // node: `obj ??= reason`
             const progressive = (res.getHeaderNames?.().length ?? 0) > 0;
             if (index === -1) {
-              setProgressive(res, headers);
+              writeOnce(headers);
             } else if (!progressive) {
               finalArgs = foldIntoHeadersArg(args, index, headers);
-              usedFold = true;
             } else {
               // The app set progressive headers AND passes a headers argument: node applies that argument with
               // `setHeader`, replacing same-named entries. A header the argument names is folded INTO it (so
@@ -250,7 +256,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
               for (const [name, value] of ObjectEntries(headers)) {
                 (named.has(name.toLowerCase()) ? inArg : rest)[name] = value;
               }
-              setProgressive(res, rest);
+              writeOnce(rest);
               finalArgs = foldIntoHeadersArg(args, index, inArg);
             }
           }
@@ -261,11 +267,9 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
       try {
         return ReflectApply(original, this, finalArgs);
       } catch (error) {
-        // a head that failed before it was written (an invalid status the app catches and retries): nothing was
-        // set on the response by the fold, so the retry carries our headers too
-        if (usedFold) {
-          done = false;
-        }
+        // a head that failed before it was written (an invalid status the app catches and retries): let the
+        // retry carry our headers too (what was already `setHeader`-ed is not written twice)
+        done = false;
         throw error;
       }
     };

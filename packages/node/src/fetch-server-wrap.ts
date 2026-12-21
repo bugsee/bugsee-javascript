@@ -42,14 +42,15 @@ const LIST_RESPONSE_HEADERS = new Set([
   'Access-Control-Expose-Headers',
 ]);
 
-/** Decorate the returned Response with the span's configured return headers. Guarded: a
- * Response with no/immutable headers, or a hostile `set`/`append`, must never break the response — the
- * headers are best-effort RUM correlation. Set just before the runtime sends the Response, so streaming is
- * unaffected. List headers are appended (coexist with the app's); singletons are set. */
 /** What we last wrote onto a given Response headers object, so an app that REUSES one Response across requests
  * gets our entry REPLACED (current trace context, no unbounded growth) instead of appended or left stale. */
 const writtenByUs = new WeakMap<object, Record<string, string>>();
 
+/** Decorate the returned Response with the span's configured return headers. Guarded: a
+ * Response with no/immutable headers, or a hostile `set`/`append`, must never break the response — the
+ * headers are best-effort RUM correlation. Set just before the runtime sends the Response, so streaming is
+ * unaffected. List headers are appended (coexist with the app's); a singleton (`traceresponse`) is set unless
+ * the app already set one. */
 const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | undefined): void => {
   try {
     const target = res?.headers;

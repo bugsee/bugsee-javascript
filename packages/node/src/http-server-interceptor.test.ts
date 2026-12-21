@@ -556,6 +556,60 @@ describe('createHttpServerInterceptor', () => {
       ]);
     });
 
+    it('writeHead(status, objA, objB): node uses the LAST object, so ours is folded into it', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'x-a': '1' }, { 'x-b': '2' });
+        },
+      );
+      expect(seen[0]?.[1]).toEqual({ 'x-a': '1' });
+      expect(seen[0]?.[2]).toEqual({
+        'x-b': '2',
+        traceresponse: ctx,
+        'Server-Timing': `traceparent;desc="${ctx}"`,
+      });
+    });
+
+    it('a retried writeHead (first call throws) after the MIXED path does not write setHeader entries twice', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({
+        target: asTarget(target),
+        getClient: () => client,
+        traceResponse: { timingAllowOrigin: '*' },
+      });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      res.getHeaderNames = () => ['x-set'];
+      const writes: Array<[string, unknown]> = [];
+      res.setHeader = (name, value) => {
+        writes.push([name, value]);
+      };
+      const seen: unknown[][] = [];
+      let first = true;
+      res.writeHead = (...args: unknown[]) => {
+        seen.push(args);
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(99, { 'Server-Timing': 'app' })).toThrow();
+        res.writeHead?.(200, { 'Server-Timing': 'app' });
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+      // the setHeader-written entries (traceresponse, Timing-Allow-Origin) were written exactly once
+      expect(writes.map(([n]) => n)).toEqual(['traceresponse', 'Timing-Allow-Origin']);
+      // and the retry still carries our Server-Timing, folded into the app's argument
+      expect(seen[1]?.[1]).toEqual({ 'Server-Timing': `app, traceparent;desc="${ctx}"` });
+    });
+
     it('traceResponse:false leaves the response completely untouched (no writeHead wrapper installed)', () => {
       const { client } = launchedClient();
       const target = makeTarget();
