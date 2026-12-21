@@ -43,5 +43,46 @@
         "organizeImports": "on"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "packages/browser/src/**",
+        "packages/browser-utils/src/**",
+        "packages/capture/src/**",
+        "packages/core/src/**",
+        "packages/replay/src/**",
+        "packages/replay-canvas/src/**",
+        "packages/webview/src/**",
+        "packages/rrweb/src/**",
+        "packages/webworker/src/**",
+        "packages/web-adapter/src/**",
+        "packages/adapter-kit/src/**",
+        "packages/bugsee/src/**",
+        "packages/performance/src/**",
+        "packages/opentelemetry/src/**",
+        "packages/integration-shims/src/**",
+        "packages/react/src/**",
+        "packages/vue/src/**",
+        "packages/svelte/src/**",
+        "packages/solid/src/**",
+        "packages/angular/src/**",
+        "packages/nextjs/src/**",
+        "packages/nuxt/src/**",
+        "packages/remix/src/**",
+        "packages/sveltekit/src/**",
+        "packages/astro/src/**",
+        "packages/trackers/src/**",
+        "packages/electron/src/**",
+        "packages/util/src/**",
+        "packages/protocol/src/**",
+        "packages/types/src/**",
+        "packages/logger/src/**",
+        "packages/service/src/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx"
+      ],
+      "plugins": ["./scripts/lint/no-trusted-types-sinks.grit"]
+    }
+  ]
 }
