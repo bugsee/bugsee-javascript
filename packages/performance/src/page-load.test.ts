@@ -558,6 +558,64 @@ describe('collectPageLoadVitals', () => {
     expect(attrsFor()).toEqual({}); // no navigation entry → nothing
   });
 
+  it('navigation timing confidence: tags nav.confidence + trigger rate only when well-formed', () => {
+    const attrsFor = (confidence: unknown, hostile = false) => {
+      const attrs: Record<string, unknown> = {};
+      const span = {
+        setAttribute: (k: string, v: unknown) => {
+          attrs[k] = v;
+          return span;
+        },
+      };
+      const nav = entry({ entryType: 'navigation' }) as unknown as Record<string, unknown>;
+      if (hostile) {
+        Object.defineProperty(nav, 'confidence', {
+          get() {
+            throw new Error('boom');
+          },
+        });
+      } else {
+        nav.confidence = confidence;
+      }
+      const env: WebVitalsEnv = {
+        performance: {
+          now: () => 0,
+          getEntriesByType: (type: string) => (type === 'navigation' ? [nav] : []),
+        } as never,
+      };
+      collectNavigationTiming(env, span as never);
+      return attrs;
+    };
+    const expected = (value: string, rate: number) => ({
+      'nav.confidence': value,
+      'nav.confidence_randomized_trigger_rate': rate,
+    });
+    expect(attrsFor({ value: 'high', randomizedTriggerRate: 0.1 })).toEqual(expected('high', 0.1));
+    expect(attrsFor({ value: 'low', randomizedTriggerRate: 0 })).toEqual(expected('low', 0));
+    // absent / null (spec: null when domInteractive is 0) → nothing
+    expect(attrsFor(undefined)).toEqual({});
+    expect(attrsFor(null)).toEqual({});
+    // malformed → nothing (both omitted)
+    expect(attrsFor('high')).toEqual({});
+    expect(attrsFor({ value: 'medium', randomizedTriggerRate: 0.1 })).toEqual({});
+    expect(attrsFor({ value: 1, randomizedTriggerRate: 0.1 })).toEqual({});
+    expect(attrsFor({ value: 'high' })).toEqual({});
+    expect(attrsFor({ value: 'high', randomizedTriggerRate: '0.1' })).toEqual({});
+    expect(attrsFor({ value: 'high', randomizedTriggerRate: Number.NaN })).toEqual({});
+    expect(attrsFor({ value: 'high', randomizedTriggerRate: 1 })).toEqual({});
+    expect(attrsFor({ value: 'high', randomizedTriggerRate: -0.1 })).toEqual({});
+    // hostile getter never throws
+    expect(attrsFor(undefined, true)).toEqual({});
+    // hostile nested getter
+    const nested = {
+      get value(): string {
+        throw new Error('boom');
+      },
+      randomizedTriggerRate: 0.1,
+    };
+    expect(attrsFor(nested)).toEqual({});
+  });
+
   it('resource timing: records resource.<initiatorType> spans with normalized url + size/status attrs', () => {
     const recordOn = (resources: Record<string, unknown>[], timeOrigin = 1000) => {
       const calls: { op: string; opts: RecordChildSpanOptions }[] = [];
