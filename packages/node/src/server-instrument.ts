@@ -191,15 +191,15 @@ const urlPath = sanitizeUrlPath;
 const spanName = (info: ServerRequestInfo, route: string | undefined): string =>
   `${info.method} ${route || urlPath(info.url)}`;
 
+/** Characters node refuses in a header value (anything but tab, printable ASCII and latin-1 high bytes). */
+const INVALID_HEADER_VALUE_CHAR = /[^\t\x20-\x7e\x80-\xff]/;
+
 /**
  * Pure: the BE→FE return headers from the active trace, per the configured policy. `traceresponse` is the
  * W3C trace-context-L2 draft format `00-<traceId>-<beSpanId>-<flags>` (flags = the sampling bit). The
  * `Server-Timing` entry carries that same trace context as a `traceparent` metric `desc`, the de-facto
  * browser-RUM channel for surfacing it via PerformanceObserver. Both default ON; returns `{}` when both are off (or the whole config is `false`).
  */
-/** Characters node refuses in a header value (anything but tab, printable ASCII and latin-1 high bytes). */
-const INVALID_HEADER_VALUE_CHAR = /[^\t\x20-\x7e\x80-\xff]/;
-
 function buildTraceResponseHeaders(
   trace: { traceId: string; spanId: string; sampled: boolean },
   config: TraceResponseConfig | false,
