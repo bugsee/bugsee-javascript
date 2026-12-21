@@ -591,6 +591,56 @@ describe('collectPageLoadVitals', () => {
       },
     ]);
 
+    // #496: the free diagnostic fields ride along; absent / wrong-typed ones are omitted
+    expect(
+      recordOn([
+        {
+          name: 'https://x.test/a.css',
+          startTime: 10,
+          duration: 5,
+          initiatorType: 'link',
+          nextHopProtocol: 'h3',
+          deliveryType: 'cache',
+          renderBlockingStatus: 'blocking',
+          firstInterimResponseStart: 12,
+          finalResponseHeadersStart: 14,
+          contentEncoding: 'br',
+          responseStatus: 200,
+        },
+        {
+          name: 'https://x.test/b.css',
+          startTime: 10,
+          duration: 5,
+          nextHopProtocol: 7,
+          contentEncoding: '',
+        },
+      ]).map((c) => c.opts.attributes),
+    ).toEqual([
+      {
+        'network.protocol.name': 'http',
+        'network.protocol.version': '3',
+        'resource.delivery_type': 'cache',
+        'resource.render_blocking_status': 'blocking',
+        'resource.first_interim_response_ms': 2,
+        'resource.final_response_headers_ms': 4,
+        'resource.content_encoding': 'br',
+        'http.status_code': 200,
+      },
+      {},
+    ]);
+
+    // responseStatus: only a positive number is a status (wrong types and 0 omitted)
+    expect(
+      recordOn(
+        ['200', 'abc', {}, 0, -1, Number.NaN, 404].map((responseStatus) => ({
+          name: 'https://x.test/s.js',
+          startTime: 0,
+          duration: 1,
+          responseStatus,
+        })),
+      ).map((c) => c.opts.attributes),
+    ).toEqual([{}, {}, {}, {}, {}, {}, { 'http.status_code': 404 }]);
+
     // fetch/xhr are skipped (deduped by the http instrumentation); a no-initiatorType resource → other.
     expect(
       recordOn([

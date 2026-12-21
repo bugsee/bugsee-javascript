@@ -19,8 +19,9 @@ export interface HttpSpanCollectorDeps {
   /** The currently active span/transaction to attach the http span to. */
   getActiveSpan: () => Span | undefined;
   /**
-   * Cross-origin backend-span-id reader (Resource Timing `serverTiming`). Optional: absent → only the
-   * response-header path runs. Owned by the collector once passed (disposed on teardown).
+   * Resource Timing matcher: the cross-origin backend span id (`serverTiming`) and the entry's free
+   * diagnostic fields for every fetch/XHR span. Optional: absent → only the response-header path runs and
+   * the spans carry no Resource Timing fields. Owned by the collector once passed (disposed on teardown).
    */
   resourceServerTiming?: ResourceServerTiming;
   /** Wall clock for expiring requests still waiting for their entry. Default `Date.now`. */
@@ -98,12 +99,14 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
   const recordedByTxn = new WeakMap<Span, number>();
   const timing = deps.resourceServerTiming;
   const now = deps.now ?? (() => Date.now());
-  // Recorded spans still waiting for their Resource Timing entry (cross-origin serverTiming path).
+  // Recorded spans still waiting for their Resource Timing entry (for the span id and/or the diagnostic fields; see `needSpan`).
   let waiting: Array<{
     request: { id: string; mechanism: string };
     endMs: number;
     owner: Span;
     handle: RecordedChildSpan;
+    /** The span id is still wanted (headers gave none); false when only the diagnostic fields are awaited. */
+    needSpan: boolean;
   }> = [];
   // Expired, or the transaction already finished (its spans were serialized: a late stamp would land on a wire
   // that is never sent again, so stop waiting and release the references).
@@ -139,13 +142,21 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     // read the backend's http.server span from the response's return headers and stamp it on the
     // FE client span — the FE↔BE link completed on the frontend side.
     let backendSpanId = backendSpanIdFromHeaders(e.custom?.headers);
-    // Headers gave nothing (always so cross-origin): ask Resource Timing. `wait` = entry not published yet.
+    // Ask Resource Timing: for the span id when the headers gave none (usual cross-origin), and always for the
+    // entry's diagnostic fields. `wait` = entry not published yet.
     const request = { id: e.id, mechanism: e.mechanism };
+    const needSpan = backendSpanId === undefined;
     let awaiting = false;
-    if (backendSpanId === undefined && timing !== undefined) {
-      const m = timing.match(request);
-      if (m.status === 'found') backendSpanId = m.spanId;
-      else awaiting = m.status === 'wait';
+    let resourceAttributes: Record<string, string | number> = {};
+    if (timing !== undefined) {
+      if (needSpan) {
+        const m = timing.match(request);
+        if (m.status === 'found') backendSpanId = m.spanId;
+      }
+      // The entry's free diagnostic fields (#496): same matcher, so a wrong entry is never guessed.
+      const r = timing.matchResource(request);
+      if (r.status === 'found') resourceAttributes = r.attributes;
+      else awaiting = r.status === 'wait';
     }
     const handle = active.recordChildSpan('http.client', {
       startTimestampMs: start.startTimestampMs,
@@ -154,6 +165,7 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
       // supports; the description is uploaded like any other attribute.
       description: `${start.method} ${sanitizeUrl(start.url.replace(/[?#].*$/, ''))}`,
       attributes: {
+        ...resourceAttributes,
         'http.method': start.method,
         'http.mechanism': e.mechanism,
         ...(e.status ? { 'http.status_code': e.status } : {}), // 0 = cross-origin opaque → omit
@@ -164,8 +176,12 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     if (awaiting && typeof handle?.setAttribute === 'function') {
       const t = now();
       waiting = waiting.filter((w) => !isStale(t, w.endMs, w.owner)); // bounded; stale ones are dropped whenever a new one queues
-      waiting.push({ request, endMs: e.timestamp, owner: active, handle });
-      if (waiting.length > MAX_WAITING) waiting.shift();
+      waiting.push({ request, endMs: e.timestamp, owner: active, handle, needSpan });
+      if (waiting.length > MAX_WAITING) {
+        // Prefer dropping a fields-only waiter: a span-id waiter carries the FE<->BE link.
+        const fieldsOnly = waiting.findIndex((w) => !w.needSpan);
+        waiting.splice(fieldsOnly === -1 ? 0 : fieldsOnly, 1);
+      }
     }
   };
   for (const stage of END_STAGES) offs.push(deps.source.on(stage, finish));
@@ -174,11 +190,17 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     offs.push(
       timing.onEntries(() => {
         const t = now();
-        waiting = waiting.filter(({ request, endMs, owner, handle }) => {
+        waiting = waiting.filter(({ request, endMs, owner, handle, needSpan }) => {
           if (isStale(t, endMs, owner)) return false;
-          const m = timing.match(request);
-          if (m.status === 'found') handle.setAttribute('bugsee.server_span_id', m.spanId);
-          return m.status === 'wait';
+          const r = timing.matchResource(request);
+          if (r.status === 'found') {
+            for (const [key, value] of ObjectEntries(r.attributes)) handle.setAttribute(key, value);
+            if (needSpan) {
+              const m = timing.match(request);
+              if (m.status === 'found') handle.setAttribute('bugsee.server_span_id', m.spanId);
+            }
+          }
+          return r.status === 'wait';
         });
       }),
     );

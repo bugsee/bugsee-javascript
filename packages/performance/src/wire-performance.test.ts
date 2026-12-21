@@ -326,6 +326,38 @@ describe('wirePerformance', () => {
       ],
     };
 
+    it("stamps the entry's Resource Timing fields on the serialized http.client span (late entry, no render-blocking)", () => {
+      const { client, perf } = fakeClient();
+      const { source, emit } = fakeNetworkSource();
+      const { env, resource } = resourceEnv();
+      wirePerformance(base({ client, networkSource: source, env }));
+      const T = Date.now();
+      emit('before', netEvent({ id: 'r1', timestamp: T, url: 'https://api.other.example/items' }));
+      emit('complete', netEvent({ id: 'r1', timestamp: T + 40, status: 200 }));
+      const attrs = () =>
+        serializeTransaction(perf()?.getActiveSpan() as Transaction).spans.find(
+          (s) => s.operation === 'http.client',
+        )?.attributes;
+      expect(attrs()).not.toHaveProperty('network.protocol.name');
+      resource()?.emit([
+        {
+          ...entry,
+          nextHopProtocol: 'h3',
+          contentEncoding: 'br',
+          renderBlockingStatus: 'non-blocking',
+          finalResponseHeadersStart: 18,
+        },
+      ]);
+      expect(attrs()).toMatchObject({
+        'network.protocol.name': 'http',
+        'network.protocol.version': '3',
+        'resource.content_encoding': 'br',
+        'resource.final_response_headers_ms': 10,
+        'http.status_code': 200,
+      });
+      expect(attrs()).not.toHaveProperty('resource.render_blocking_status');
+    });
+
     it('stamps the backend span id from the later-published entry on a cross-origin fetch span', () => {
       const { client, perf } = fakeClient();
       const { source, emit } = fakeNetworkSource();

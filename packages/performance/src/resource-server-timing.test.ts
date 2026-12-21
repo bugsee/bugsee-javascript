@@ -626,4 +626,98 @@ describe('createResourceServerTiming', () => {
     po().emit([entry(URL_, 1, A)]);
     expect(seen).not.toHaveBeenCalled();
   });
+
+  describe('matchResource (free Resource Timing fields, #496)', () => {
+    const fields = (over: Partial<ResourceEntryLike>) => ({
+      nextHopProtocol: 'h2',
+      contentEncoding: 'br',
+      ...over,
+    });
+
+    it("answers with the matched entry's fields as attributes", () => {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 1000);
+      po().emit([entry(URL_, 1001, undefined, fields({ deliveryType: 'cache' }))]);
+      expect(r.matchResource(req('r1', 1000))).toEqual({
+        status: 'found',
+        attributes: {
+          'network.protocol.name': 'http',
+          'network.protocol.version': '2',
+          'resource.content_encoding': 'br',
+          'resource.delivery_type': 'cache',
+        },
+      });
+    });
+
+    it('omits render_blocking_status (fetch/xhr are never render-blocking)', () => {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 1000);
+      po().emit([entry(URL_, 1001, undefined, fields({ renderBlockingStatus: 'non-blocking' }))]);
+      const m = r.matchResource(req('r1', 1000));
+      expect(m.status === 'found' && m.attributes).not.toHaveProperty(
+        'resource.render_blocking_status',
+      );
+      expect(m.status === 'found' && m.attributes['network.protocol.version']).toBe('2');
+    });
+
+    it('does not need a Server-Timing span id (a cache hit still reports its fields)', () => {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 1000);
+      po().emit([entry(URL_, 1001, A, fields({ transferSize: 0 }))]);
+      expect(r.match(req('r1', 1000))).toEqual({ status: 'none' });
+      expect(r.matchResource(req('r1', 1000)).status).toBe('found');
+    });
+
+    it('waits while the entry is missing, then finds it', () => {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 1000);
+      expect(r.matchResource(req('r1', 1000))).toEqual({ status: 'wait' });
+      po().emit([entry(URL_, 1001, undefined, fields({}))]);
+      expect(r.matchResource(req('r1', 1000)).status).toBe('found');
+    });
+
+    it('never guesses: two candidate entries, or a competing same-URL request, give none', () => {
+      const two = setup();
+      two.r.noteStart('r1', URL_, 1000);
+      two
+        .po()
+        .emit([entry(URL_, 1001, undefined, fields({})), entry(URL_, 1002, undefined, fields({}))]);
+      expect(two.r.matchResource(req('r1', 1000))).toEqual({ status: 'none' });
+
+      const rival = setup();
+      rival.r.noteStart('r1', URL_, 1000);
+      rival.r.noteStart('r2', URL_, 1010);
+      rival.po().emit([entry(URL_, 1001, undefined, fields({}))]);
+      expect(rival.r.matchResource(req('r1', 1000))).toEqual({ status: 'none' });
+    });
+
+    it('is none for an unknown request id or a non fetch/xhr mechanism', () => {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 1000);
+      po().emit([entry(URL_, 1001, undefined, fields({}))]);
+      expect(r.matchResource(req('nope', 1000))).toEqual({ status: 'none' });
+      expect(r.matchResource(req('r1', 1000, { mechanism: 'ws' }))).toEqual({ status: 'none' });
+    });
+
+    it('an entry with no usable fields matches with empty attributes', () => {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 1000);
+      po().emit([entry(URL_, 1001, undefined)]);
+      expect(r.matchResource(req('r1', 1000))).toEqual({ status: 'found', attributes: {} });
+    });
+
+    it('an entry whose field getters throw still matches (empty fields) and keeps its span id', () => {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 1000);
+      const bad = entry(URL_, 1001, A);
+      Object.defineProperty(bad, 'nextHopProtocol', {
+        get() {
+          throw new Error('boom');
+        },
+      });
+      po().emit([bad]);
+      expect(r.matchResource(req('r1', 1000))).toEqual({ status: 'found', attributes: {} });
+      expect(r.match(req('r1', 1000))).toEqual({ status: 'found', spanId: A });
+    });
+  });
 });

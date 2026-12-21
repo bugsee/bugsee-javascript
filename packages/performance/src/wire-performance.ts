@@ -122,7 +122,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
 
   let offHttp: (() => void) | undefined;
   if (options.networkSource !== undefined) {
-    // Cross-origin backend span id via Resource Timing serverTiming: browser only (the same `pageload`
+    // Resource Timing matcher (cross-origin backend span id via serverTiming, plus the entry's diagnostic fields): browser only (the same `pageload`
     // switch that gates the other Performance-API collectors; Node has no cross-origin header redaction).
     const resourceServerTiming =
       options.pageload !== false
