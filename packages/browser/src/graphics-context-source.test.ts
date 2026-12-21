@@ -1,4 +1,8 @@
-import type { SystemEvent, SystemEventSource } from '@bugsee/capture';
+import {
+  createSystemEventsProvider,
+  type SystemEvent,
+  type SystemEventSource,
+} from '@bugsee/capture';
 import { EventName, eventParamProblems } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -328,7 +332,7 @@ describe('graphics context source', () => {
     }
   });
 
-  it('a source that throws on subscribe does not leak the earlier subscription', () => {
+  it('a source that throws on subscribe releases the earlier subscription itself', () => {
     const a = fakeWindow();
     const primary = createGraphicsContextSource({ window: a.win });
     const failing = {
@@ -339,12 +343,11 @@ describe('graphics context source', () => {
     const merged = mergeSystemEventSources(primary, failing);
     const listener = () => {};
     expect(() => merged.on('event', listener)).toThrow('subscribe failed');
-    expect(a.count('contextlost')).toBe(1);
-    merged.off('event', listener);
+    // released by the failed activation itself: the caller got no unsubscribe handle to do it
     expect(a.count('contextlost')).toBe(0);
   });
 
-  it('a window that throws on a later registration does not leak the earlier listeners', () => {
+  it('a window that throws on a later registration releases the earlier listeners itself', () => {
     const w = fakeWindow();
     let calls = 0;
     const win: GraphicsEventTarget = {
@@ -357,8 +360,6 @@ describe('graphics context source', () => {
     const src = createGraphicsContextSource({ window: win });
     const listener = () => {};
     expect(() => src.on('event', listener)).toThrow('rejected');
-    expect(w.count('webglcontextlost') + w.count('webglcontextrestored')).toBe(2);
-    src.off('event', listener);
     expect(w.count('webglcontextlost') + w.count('webglcontextrestored')).toBe(0);
   });
 
@@ -398,6 +399,21 @@ describe('graphics context source', () => {
     second();
     expect(w.count('contextlost')).toBe(0);
     expect(onSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failed start through the real events provider leaves nothing attached after stop()', () => {
+    const a = fakeWindow();
+    const failing = {
+      on: () => {
+        throw new Error('subscribe failed');
+      },
+    } as unknown as SystemEventSource;
+    const provider = createSystemEventsProvider(
+      mergeSystemEventSources(createGraphicsContextSource({ window: a.win }), failing),
+    );
+    expect(() => provider.start(undefined as never)).toThrow('subscribe failed');
+    provider.stop();
+    expect(a.count('contextlost')).toBe(0);
   });
 
   it('falls back to the host window when none is injected', () => {

@@ -77,10 +77,16 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
     if (win === undefined) return;
     this.#sentLost = 0;
     this.#sentRestored = 0;
-    for (const [type, api, lost] of SIGNALS) {
-      const listener = (event: Event): void => this.#handle(event, api, lost);
-      win.addEventListener(type, listener, true);
-      this.#off.push(() => win.removeEventListener(type, listener, true));
+    try {
+      for (const [type, api, lost] of SIGNALS) {
+        const listener = (event: Event): void => this.#handle(event, api, lost);
+        win.addEventListener(type, listener, true);
+        this.#off.push(() => win.removeEventListener(type, listener, true));
+      }
+    } catch (error) {
+      // `on()` throws, so the caller never receives an unsubscribe handle: unwind what was attached before rethrowing.
+      this.onDeactivate();
+      throw error;
     }
   }
 
@@ -138,10 +144,15 @@ class MergedSystemEvents extends InterceptorBase<{ event: SystemEvent }> {
   }
 
   protected onActivate(): void {
-    // Pushed one by one: if a later source throws on subscribe, the earlier handles are already held and `onDeactivate`
-    // (run when the source is stopped) releases them.
-    for (const source of this.#sources)
-      this.#off.push(source.on('event', (e) => this.emit('event', e)));
+    // Pushed one by one so a later failure can unwind the earlier handles.
+    try {
+      for (const source of this.#sources)
+        this.#off.push(source.on('event', (e) => this.emit('event', e)));
+    } catch (error) {
+      // `on()` throws, so the caller never receives an unsubscribe handle: unwind before rethrowing.
+      this.onDeactivate();
+      throw error;
+    }
   }
 
   protected override onDeactivate(): void {
