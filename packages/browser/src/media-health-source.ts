@@ -67,11 +67,10 @@ interface Listenable {
 }
 
 export interface MediaHealthEnv {
-  /** Where the capture-phase media events are observed. */
-  document: Listenable;
+  /** Where the capture-phase media events are observed (and where already-playing videos are found on activation). */
+  document: Listenable & { querySelectorAll?: (selector: string) => ArrayLike<unknown> };
   scheduler?: Scheduler;
   now?: () => number;
-  maskSelector?: string;
 }
 
 export type MediaHealthSource = EventSubscribable<{ breadcrumb: BreadcrumbInput }>;
@@ -104,6 +103,9 @@ const defaultScheduler: Scheduler = {
   setInterval: (cb, ms) => globalTimers.setInterval(cb, ms),
   clearInterval: (handle) => globalTimers.clearInterval(handle),
 };
+
+/** An XHTML document reports lower-case tag names. */
+const upper = (tag: unknown): string => (typeof tag === 'string' ? tag.toUpperCase() : '');
 
 const asNumber = (value: unknown): number | undefined =>
   typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
@@ -143,16 +145,16 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
       try {
         let target = (event as { target?: unknown }).target as MediaLike | null | undefined;
         if ((event as { isTrusted?: unknown }).isTrusted === false || target == null) return;
-        if (allowSource && target.tagName === 'SOURCE') {
+        if (allowSource && upper(target.tagName) === 'SOURCE') {
           const source = target;
           const parent = source.parentElement as MediaLike | null | undefined;
           // A masked <source> is masked as itself too (its own markers), not only through the parent.
-          if (parent == null || isMaskedTarget(source, this.#env.maskSelector)) return;
+          if (parent == null || isMaskedTarget(source)) return;
           target = parent;
         }
-        const tag = target.tagName;
+        const tag = upper(target.tagName);
         if (tag !== 'VIDEO' && tag !== 'AUDIO') return;
-        if (isMaskedTarget(target, this.#env.maskSelector)) return;
+        if (isMaskedTarget(target)) return;
         handler(target, event);
       } catch {
         // observe-only
@@ -161,7 +163,7 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   }
 
   #describe(el: MediaLike, address?: unknown): Record<string, unknown> {
-    const desc = describeTarget(el, this.#env.maskSelector ?? DEFAULT_MASK);
+    const desc = describeTarget(el, DEFAULT_MASK);
     const data: Record<string, unknown> = {};
     if (desc.tag !== undefined) data['view.tag'] = desc.tag;
     if (desc.id !== undefined) data['view.id'] = desc.id;
@@ -243,9 +245,11 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     });
   }, true);
 
-  readonly #onPlaying = this.#guard((el) => {
+  readonly #onPlaying = this.#guard((el) => this.#track(el));
+
+  #track(el: MediaLike): void {
     // Only a <video> has playback quality; without WeakRef nothing can be sampled without retaining the element.
-    if (el.tagName !== 'VIDEO' || typeof el.getVideoPlaybackQuality !== 'function') return;
+    if (upper(el.tagName) !== 'VIDEO' || typeof el.getVideoPlaybackQuality !== 'function') return;
     if (typeof WeakRef !== 'function') return;
     const state = this.#stateOf(el);
     if (state.ref !== undefined || this.#tracked.size >= MAX_TRACKED) return;
@@ -258,7 +262,7 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
       this.#timerOn = true;
       this.#timer = this.#scheduler.setInterval(() => this.#sample(), SAMPLE_MS);
     }
-  });
+  }
 
   readonly #onStop = this.#guard((el) => this.#untrack(el));
 
@@ -279,7 +283,7 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
           this.#tracked.delete(ref);
           continue;
         }
-        if (el.paused === true || el.ended === true || isMaskedTarget(el, this.#env.maskSelector)) {
+        if (el.paused === true || el.ended === true || isMaskedTarget(el)) {
           this.#untrack(el);
           continue;
         }
@@ -321,6 +325,25 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     doc.addEventListener('pause', this.#onStop, true);
     doc.addEventListener('ended', this.#onStop, true);
     doc.addEventListener('emptied', this.#onStop, true);
+    this.#discover();
+  }
+
+  /** A video already playing when capture starts (autoplay before launch, a restart) fires no `playing` again: find it. */
+  #discover(): void {
+    const found = hostRead(() => this.#env.document.querySelectorAll?.('video'));
+    if (found == null) return;
+    for (let i = 0; i < found.length && i < MAX_TRACKED * 4; i++) {
+      try {
+        const el = found[i] as MediaLike;
+        // HAVE_FUTURE_DATA or more, not paused or ended: it is playing now
+        if (el.paused !== false || el.ended === true || (asNumber(el.readyState) ?? 0) < 3)
+          continue;
+        if (isMaskedTarget(el)) continue;
+        this.#track(el);
+      } catch {
+        // observe-only
+      }
+    }
   }
 
   protected override onDeactivate(): void {
@@ -361,7 +384,6 @@ export function mediaHealthSourceFor(
     carrier?: object;
     onError?: (error: unknown) => void;
     scheduler?: Scheduler;
-    maskSelector?: string;
   } = {},
 ): (Interceptor<{ breadcrumb: BreadcrumbInput }> & MediaHealthSource) | undefined {
   try {
@@ -372,7 +394,6 @@ export function mediaHealthSourceFor(
         createMediaHealthSource({
           document: doc,
           ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-          ...(options.maskSelector !== undefined ? { maskSelector: options.maskSelector } : {}),
         }),
       options.carrier,
     );
@@ -390,6 +411,7 @@ class MediaHealthProvider extends CaptureProviderBase {
   readonly #sink: (breadcrumb: BreadcrumbInput) => void;
   readonly #blackout: BlackoutGate | undefined;
   readonly #now: () => number;
+  readonly #srcFilter: SrcFilter | undefined;
   #off: (() => void) | undefined;
   #windowStart = 0;
   #sent = 0;
@@ -400,20 +422,34 @@ class MediaHealthProvider extends CaptureProviderBase {
     sink: (breadcrumb: BreadcrumbInput) => void,
     blackout: BlackoutGate | undefined,
     now: () => number,
+    srcFilter: SrcFilter | undefined,
   ) {
     super();
+    this.#srcFilter = srcFilter;
     this.#source = source;
     this.#sink = sink;
     this.#blackout = blackout;
     this.#now = now;
   }
 
+  /** The app's network veto over an address: the `src` it hides is dropped, and so is the error text (it can quote it). */
+  #filtered(crumb: BreadcrumbInput): BreadcrumbInput {
+    const data = crumb.data as Record<string, unknown> | undefined;
+    const src = data?.src;
+    if (this.#srcFilter === undefined || typeof src !== 'string' || src === 'blob:') return crumb;
+    const next = this.#srcFilter(src);
+    if (next !== undefined) return { ...crumb, data: { ...data, src: next } };
+    const { src: _src, errorMessage: _message, ...rest } = data as Record<string, unknown>;
+    return { ...crumb, data: rest };
+  }
+
   protected onStart(): void {
     this.#windowStart = 0;
     this.#sent = 0;
     this.#dropped = 0;
-    this.#off = this.#source.on('breadcrumb', (crumb) => {
+    this.#off = this.#source.on('breadcrumb', (original) => {
       if (this.#blackout?.isActive() === true) return;
+      const crumb = this.#filtered(original);
       const at = this.#now();
       if (this.#sent === 0 || at - this.#windowStart >= WINDOW_MS) {
         this.#windowStart = at;
@@ -436,11 +472,15 @@ class MediaHealthProvider extends CaptureProviderBase {
   }
 }
 
+/** The app's network veto for an address: the (possibly rewritten) address, or undefined when it must not be reported. */
+export type SrcFilter = (url: string) => string | undefined;
+
 export function createMediaHealthProvider(
   source: MediaHealthSource,
   sink: (breadcrumb: BreadcrumbInput) => void,
   blackout?: BlackoutGate,
   now: () => number = () => Date.now(),
+  srcFilter?: SrcFilter,
 ): CaptureProvider {
-  return new MediaHealthProvider(source, sink, blackout, now);
+  return new MediaHealthProvider(source, sink, blackout, now, srcFilter);
 }

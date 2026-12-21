@@ -129,6 +129,12 @@ describe('media health source', () => {
     expect((crumbs[0]?.data as { currentTime: number }).currentTime).toBe(12.4);
   });
 
+  it('works in an XHTML document, whose tag names are lower-case', () => {
+    const { doc, crumbs } = setup();
+    doc.emit('waiting', ev(video({ tagName: 'video' }).el));
+    expect(crumbs).toHaveLength(1);
+  });
+
   it('works for audio elements and ignores other targets and untrusted events', () => {
     const { doc, crumbs } = setup();
     doc.emit(
@@ -471,6 +477,96 @@ describe('media health source', () => {
       expect(crumbs).toHaveLength(1);
     });
 
+    it('samples a video again after it paused and resumed', () => {
+      const { doc, scheduler, crumbs } = setup();
+      const { el, quality } = video();
+      doc.emit('playing', ev(el));
+      doc.emit('pause', ev(el));
+      doc.emit('playing', ev(el));
+      expect(scheduler.setInterval).toHaveBeenCalledTimes(2);
+      quality.droppedVideoFrames = 50;
+      quality.totalVideoFrames = 100;
+      scheduler.fire();
+      expect(crumbs).toHaveLength(1);
+    });
+
+    describe('discovery of videos already playing', () => {
+      const withDoc = (videos: unknown[]) => {
+        const doc = { ...fakeDoc(), querySelectorAll: vi.fn(() => videos) };
+        const scheduler = fakeScheduler();
+        const source = createMediaHealthSource({ document: doc, scheduler });
+        const crumbs: BreadcrumbInput[] = [];
+        source.on('breadcrumb', (c) => crumbs.push(c));
+        return { doc, scheduler, crumbs };
+      };
+      it('samples a video that was playing before activation', () => {
+        const a = video();
+        const { doc, scheduler, crumbs } = withDoc([a.el]);
+        expect(doc.querySelectorAll).toHaveBeenCalledWith('video');
+        a.quality.droppedVideoFrames = 50;
+        a.quality.totalVideoFrames = 100;
+        scheduler.fire();
+        expect(crumbs).toHaveLength(1);
+      });
+      it('skips paused, ended, not-yet-ready, masked and throwing videos', () => {
+        const masked = video({
+          closest: (s: string) => (s.includes('data-bugsee-hidden') ? {} : null),
+        }).el;
+        const hostile = {
+          get paused(): boolean {
+            throw new Error('boom');
+          },
+        };
+        const { scheduler } = withDoc([
+          video({ paused: true }).el,
+          video({ paused: undefined }).el,
+          video({ ended: true }).el,
+          video({ readyState: 2 }).el,
+          video({ readyState: undefined }).el,
+          masked,
+          hostile,
+        ]);
+        expect(scheduler.setInterval).not.toHaveBeenCalled();
+      });
+      it('tolerates a document without querySelectorAll or one that throws, and bounds the scan', () => {
+        const doc = fakeDoc();
+        const scheduler = fakeScheduler();
+        createMediaHealthSource({ document: doc, scheduler }).on('breadcrumb', () => {});
+        expect(scheduler.setInterval).not.toHaveBeenCalled();
+        const thrower = {
+          ...fakeDoc(),
+          querySelectorAll: () => {
+            throw new Error('boom');
+          },
+        };
+        expect(() =>
+          createMediaHealthSource({ document: thrower, scheduler }).on('breadcrumb', () => {}),
+        ).not.toThrow();
+        const many = Array.from({ length: 100 }, () => video().el);
+        const probe = { ...many[0] } as { getVideoPlaybackQuality: () => unknown };
+        let reads = 0;
+        const counted = many.map((m) => ({
+          ...m,
+          getVideoPlaybackQuality: () => {
+            reads += 1;
+            return probe.getVideoPlaybackQuality();
+          },
+        }));
+        withDoc(counted);
+        expect(reads).toBeLessThanOrEqual(8); // only the tracked cap is baselined
+        let inspected = 0;
+        withDoc(
+          Array.from({ length: 100 }, () => ({
+            get paused() {
+              inspected += 1;
+              return true;
+            },
+          })),
+        );
+        expect(inspected).toBe(32); // the scan itself is bounded
+      });
+    });
+
     it('reports exactly the minimum burst and not one frame less', () => {
       const { doc, crumbs, scheduler } = setup();
       const { el, quality } = video();
@@ -663,6 +759,64 @@ describe('media health provider', () => {
     setNow(12_000); // 7 s into the window that opened at 5 s
     doc.emit('waiting', ev(video().el));
     expect(sink).toHaveLength(20);
+  });
+
+  it('reports the suppressed count once, not on every later crumb', () => {
+    const { doc, sink, provider, setNow } = rig();
+    provider.start({} as OptionsContainer);
+    for (let i = 0; i < 25; i++) doc.emit('waiting', ev(video().el));
+    setNow(10_000);
+    doc.emit('waiting', ev(video().el));
+    doc.emit('waiting', ev(video().el));
+    expect((sink[20]?.data as { suppressed?: number }).suppressed).toBe(5);
+    expect(sink[21]?.data).not.toHaveProperty('suppressed');
+  });
+
+  it('applies the address veto to the source and drops the error text it can quote', () => {
+    const doc = fakeDoc();
+    const source = createMediaHealthSource({ document: doc, scheduler: fakeScheduler() });
+    const sink: BreadcrumbInput[] = [];
+    const seen: string[] = [];
+    const provider = createMediaHealthProvider(
+      source,
+      (c) => sink.push(c),
+      undefined,
+      () => 0,
+      (url) => {
+        seen.push(url);
+        if (url.includes('secret-host')) return undefined;
+        return url.replace('cdn', 'edge');
+      },
+    );
+    provider.start({} as OptionsContainer);
+    doc.emit(
+      'error',
+      ev(
+        video({
+          currentSrc: 'https://secret-host.example/a.mp4',
+          error: { code: 3, message: 'Fail secret-host.example' },
+        }).el,
+      ),
+    );
+    doc.emit(
+      'error',
+      ev(
+        video({ currentSrc: 'https://cdn.example/a.mp4', error: { code: 3, message: 'Fail' } }).el,
+      ),
+    );
+    doc.emit('waiting', ev(video({ currentSrc: 'blob:https://a.example/id' }).el));
+    doc.emit('waiting', ev(video({ currentSrc: '', src: '' }).el)); // no address: nothing to filter
+    const [hidden, rewritten, blob, none] = sink.map((c) => c.data as Record<string, unknown>);
+    expect(hidden).not.toHaveProperty('src');
+    expect(hidden).not.toHaveProperty('errorMessage');
+    expect(hidden).toMatchObject({ code: 3, 'view.tag': 'video' });
+    expect(rewritten).toMatchObject({
+      src: expect.stringContaining('edge.example'),
+      errorMessage: 'Fail',
+    });
+    expect(blob?.src).toBe('blob:');
+    expect(none).not.toHaveProperty('src');
+    expect(seen).toHaveLength(2);
   });
 
   it('forgets suppressed counts across a restart', () => {

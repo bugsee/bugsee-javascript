@@ -73,6 +73,7 @@ import {
   getCarrierOwnRelaunchClaim,
   getCarrierPendingLaunch,
   getCarrierStatus,
+  getFilters,
   getForeignCarrierRelaunchClaim,
   getOrCreateInterceptor,
   getProcessStatus,
@@ -88,6 +89,7 @@ import {
   resolveAppIdentity,
   resolveFailOnBoolean,
   resolveLaunchOptions,
+  runFilter,
   runLaunchRecovery,
   type Scheduler,
   screenTrackerFor,
@@ -603,7 +605,7 @@ export interface BugseeLaunchOptions {
    * Record media playback health as breadcrumbs: `media.stall` (`waiting` / `stalled` on a `<video>` / `<audio>`), `media.error`
    * (with the element's `MediaError` code) and `media.dropped-frames` (a burst of dropped frames, from
    * `getVideoPlaybackQuality()` sampled every 5 s per PLAYING video only). The element is described by tag / id / class, never its
-   * content; an element under the mask selector or replay's block / mask markers is skipped, the source URL is sanitized, and
+   * content; an element under `[data-bugsee-hidden]`, replay's block / mask markers or a sensitive field is skipped (a custom replay selector is not consulted), the source URL is sanitized and goes through the network veto (`captureNetwork: false` / `setNetworkEventFilter` hide it), and
    * volume is capped. No `mediaCapabilities` results: those exist only for queries the app made. Default FALSE. Only boolean
    * `true` enables it. Needs `captureBreadcrumbs`.
    */
@@ -1967,6 +1969,27 @@ async function buildLaunch(
               client.addBreadcrumb(crumb);
             },
             blackout,
+            undefined,
+            // The app's network veto (`captureNetwork: false`, `setNetworkEventFilter`) covers the media address too.
+            (url) => {
+              if (!resolved.options.get(BugseeOption.CaptureNetwork, true)) return undefined;
+              const store = getFilters(carrier);
+              if (store?.network == null) return url;
+              const out = runFilter(
+                store.network,
+                {
+                  timestamp: 0,
+                  id: 'media',
+                  sequence: 'media',
+                  mechanism: 'fetch',
+                  url,
+                  method: 'GET',
+                  type: 'error',
+                },
+                store.onError,
+              );
+              return out === null ? undefined : out.url;
+            },
           ),
         );
       }

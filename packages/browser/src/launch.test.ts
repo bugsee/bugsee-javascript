@@ -1277,7 +1277,8 @@ describe('launch', () => {
       const crumbs = await drain(store, 'breadcrumbs');
       const json = JSON.stringify(crumbs);
       expect(json).toContain('media.stall');
-      expect(json).toContain('cdn.example.com');
+      // the test launch has `captureNetwork` off, so the address is hidden along with it (the veto covers media addresses)
+      expect(json).not.toContain('cdn.example.com');
       expect(json).not.toContain('LEAKYTOKEN123456');
     });
 
@@ -1291,6 +1292,63 @@ describe('launch', () => {
           'media.stall',
         );
       }
+    });
+
+    it('honours the network veto: captureNetwork false and a filter hide the media address and the error text', async () => {
+      const launchWith = async (extra: Partial<BugseeLaunchOptions>) => {
+        const store = memStore();
+        const { w, doc } = fakeDocument();
+        const client = await launchTracked(
+          'tok',
+          baseOptions({
+            captureStore: store,
+            document: doc,
+            carrier: {},
+            captureMediaHealth: true,
+            ...extra,
+          }),
+        );
+        return { store, w, client };
+      };
+      const fire = (w: ReturnType<typeof fakeWindow>) =>
+        w.emit('error', {
+          isTrusted: true,
+          target: {
+            tagName: 'VIDEO',
+            currentSrc: 'https://payroll.corp.internal/v.mp4',
+            error: { code: 4, message: 'cannot load https://payroll.corp.internal/v.mp4' },
+            getAttribute: () => null,
+            closest: () => null,
+          },
+        });
+      const off = await launchWith({ captureNetwork: false });
+      fire(off.w);
+      const offText = JSON.stringify(await drain(off.store, 'breadcrumbs'));
+      expect(offText).toContain('media.error');
+      expect(offText).not.toContain('payroll.corp.internal');
+
+      const open = await launchWith({ captureNetwork: true }); // no filter: the address is reported (sanitized)
+      fire(open.w);
+      expect(JSON.stringify(await drain(open.store, 'breadcrumbs'))).toContain(
+        'payroll.corp.internal',
+      );
+
+      const vetoed = await launchWith({ captureNetwork: true });
+      vetoed.client.setNetworkEventFilter((e) =>
+        String((e as { url?: unknown }).url).includes('payroll') ? null : e,
+      );
+      fire(vetoed.w);
+      const vetoText = JSON.stringify(await drain(vetoed.store, 'breadcrumbs'));
+      expect(vetoText).toContain('media.error');
+      expect(vetoText).not.toContain('payroll.corp.internal');
+
+      const rewritten = await launchWith({ captureNetwork: true });
+      rewritten.client.setNetworkEventFilter((e) => ({ ...e, url: 'https://redacted.example/x' }));
+      fire(rewritten.w);
+      expect(JSON.stringify(await drain(rewritten.store, 'breadcrumbs'))).toContain(
+        'redacted.example',
+      );
+      rewritten.client.setNetworkEventFilter(null as never);
     });
 
     it('self-skips without a document', async () => {
