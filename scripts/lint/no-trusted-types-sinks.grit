@@ -1,0 +1,106 @@
+language js
+
+// Trusted Types: a string handed to an HTML / script sink throws on a page that enforces
+// `require-trusted-types-for 'script'`. See docs/PROGRESS.md (2026-12-21, #522).
+or {
+  `$obj.innerHTML = $_`,
+  `$obj.outerHTML = $_`,
+  `$obj.srcdoc = $_`,
+  `$obj.innerHTML += $_`,
+  `$obj.outerHTML += $_`,
+  `$obj.innerHTML ||= $_`,
+  `$obj.outerHTML ||= $_`,
+  `$obj.srcdoc += $_`,
+  `$obj.srcdoc ||= $_`,
+  `$obj.parseFromString($_, $_)`,
+  `$obj.insertAdjacentHTML($_, $_)`,
+  `$obj.createContextualFragment($_)`,
+  `$obj.setHTMLUnsafe($_)`,
+  `$obj.innerHTML &&= $_`,
+  `$obj.innerHTML ??= $_`,
+  `$obj.outerHTML &&= $_`,
+  `$obj.outerHTML ??= $_`,
+  `$obj.srcdoc &&= $_`,
+  `$obj.srcdoc ??= $_`,
+  `$obj?.insertAdjacentHTML($_, $_)`,
+  `$obj?.createContextualFragment($_)`,
+  `$obj?.setHTMLUnsafe($_)`,
+  `$obj?.parseFromString($_, $_)`,
+  `document?.write($...)`,
+  `document?.writeln($...)`,
+  `eval?.($_)`,
+  `(0, eval)($_)`,
+  `new window.Function($...)`,
+  `new globalThis.Function($...)`,
+  `$obj.contentDocument?.write($...)`,
+  `$obj.contentDocument?.writeln($...)`,
+  `$obj.contentDocument!.write($...)`,
+  `$obj.contentDocument!.writeln($...)`,
+  `$obj.contentDocument.write($...)`,
+  `$obj.contentDocument.writeln($...)`,
+  `Document.parseHTMLUnsafe($_)`,
+  `window.Function($...)`,
+  `self.Function($...)`,
+  `globalThis.Function($...)`,
+  `new self.Function($...)`,
+  `$obj.insertAdjacentHTML?.($_, $_)`,
+  `setTimeout?.($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  },
+  `setInterval?.($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  },
+  `dangerouslySetInnerHTML={$_}`,
+  `document.write($...)`,
+  `document.writeln($...)`,
+  `$obj?.document.write($...)`,
+  `$obj?.document.writeln($...)`,
+  `$obj.document?.write($...)`,
+  `$obj.document?.writeln($...)`,
+  `$obj.ownerDocument.write($...)`,
+  `$obj.ownerDocument.writeln($...)`,
+  `importScripts($...)`,
+  `self.importScripts($...)`,
+  `globalThis.importScripts($...)`,
+  `$obj.ownerDocument?.write($...)`,
+  `$obj.ownerDocument?.writeln($...)`,
+  `$obj.ownerDocument!.write($...)`,
+  `$obj.ownerDocument!.writeln($...)`,
+  `window.eval?.($_)`,
+  `$obj.document.write($...)`,
+  `$obj.document.writeln($...)`,
+  `new Function($...)`,
+  `Function($...)`,
+  `eval($_)`,
+  `window.eval($_)`,
+  `globalThis.eval($_)`,
+  `self.eval($_)`,
+  `setTimeout($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  },
+  `setInterval($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  },
+  `$o.setTimeout?.($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  },
+  `$o.setInterval?.($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  },
+  `$o.setTimeout($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  },
+  `$o.setInterval($s, $...)` where $s <: or {
+    string(),
+    `$_ + $_`
+  }
+} as $sink where {
+  register_diagnostic(span=$sink, message="Trusted Types: this sink throws under `require-trusted-types-for 'script'`. Build DOM with createElement/textContent/setAttribute instead, or justify with `// biome-ignore lint/plugin: <reason>`.", severity="error")
+}
