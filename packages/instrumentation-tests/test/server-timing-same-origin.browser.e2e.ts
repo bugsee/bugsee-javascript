@@ -1,5 +1,5 @@
-// REAL-BROWSER e2e of the SAME-ORIGIN BE->FE span link with NO configuration (issue #573): a real
-// `@bugsee/bugsee` NODE server (default options: `traceResponse` untouched) serves the page AND its API on one
+// REAL-BROWSER e2e of the SAME-ORIGIN BE->FE span link with NO BACKEND configuration (issue #573; the page
+// propagates its trace, #579): a real `@bugsee/bugsee` NODE server (default options: `traceResponse` untouched) serves the page AND its API on one
 // origin, so the browser reads `traceresponse` / `Server-Timing` straight off the response. The page's
 // `http.client` span must adopt EXACTLY the backend `http.server` span id of its request, in Chromium, Firefox
 // and WebKit.
@@ -78,6 +78,7 @@ async function httpSpans(
 }
 
 describe.each(ENGINES)('same-origin default traceResponse backend span id — $name', ({
+  name,
   launch,
 }) => {
   let browser: Browser;
@@ -125,7 +126,7 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it('with no configuration the browser http.client span adopts the backend http.server span id', async () => {
+  it('with a default backend (the page propagates its trace) the browser http.client span adopts the backend http.server span id', async () => {
     await page.evaluate(
       (u) => (window as unknown as { __fetch: (x: string) => Promise<string> }).__fetch(u),
       `${backend.url}/api/one`,
@@ -184,16 +185,22 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
     }
     expect(span).toBeDefined();
     await new Promise((r) => setTimeout(r, 1500));
-    // An engine that refetched has its second server transaction in flight to the collector: wait for it.
-    const settle = Date.now() + 3000;
-    while (served().length < 2 && Date.now() < settle) await new Promise((r) => setTimeout(r, 100));
     const after = (await httpSpans(page)).find((s) => s.description?.endsWith('/api/cached'));
-    // Whatever the engine did, the first request's span id must never be adopted for the second request:
-    // replayed from the cache (the server saw one request) -> nothing adopted; revalidated/refetched (the
-    // server saw two; WebKit headless does this) -> the SECOND request's own span id.
+    // The first request's span id must never be adopted for the second request.
     const adopted = after?.attributes?.[SERVER_SPAN_ATTR];
     expect(adopted).not.toBe(firstSpanId);
-    if (served().length === 1) expect(adopted).toBeUndefined();
-    else expect(adopted).toBe(String(served()[1]?.spanId));
+    if (adopted !== undefined) {
+      // The engine refetched (WebKit headless does): the id must be the SECOND request's own, which the
+      // backend reports to the collector asynchronously.
+      const until = Date.now() + 15_000;
+      while (!served().some((t) => t.spanId === adopted) && Date.now() < until)
+        await new Promise((r) => setTimeout(r, 100));
+      expect(served().find((t) => t.spanId === adopted)?.traceId).toBe(traceId);
+    } else {
+      expect(served()).toHaveLength(1); // replayed from the cache: the server never saw the second request
+    }
+    // Chromium reliably serves max-age responses from its cache, so the replay branch must really run there
+    // (otherwise this test would pass without exercising #579).
+    if (name === 'Chromium') expect(adopted).toBeUndefined();
   });
 });
