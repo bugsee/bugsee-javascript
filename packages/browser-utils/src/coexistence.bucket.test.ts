@@ -114,6 +114,34 @@ const memoryStorage = () => {
     },
   };
 };
+/** `idb`, except that `name` reports its open success `ms` late (a slow database). */
+const delayOpen = (idb: IDBFactory, name: string, ms: number): IDBFactory =>
+  new Proxy(idb, {
+    get(target, key, receiver) {
+      if (key === 'open') {
+        return (dbName: string, ...rest: unknown[]) => {
+          const request = (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
+            target,
+            dbName,
+            ...rest,
+          );
+          return dbName === name
+            ? new Proxy(request, {
+                set(req, prop, value) {
+                  if (prop === 'onsuccess' && typeof value === 'function') {
+                    return Reflect.set(req, prop, (event: unknown) =>
+                      setTimeout(() => value.call(req, event), ms),
+                    );
+                  }
+                  return Reflect.set(req, prop, value);
+                },
+              })
+            : request;
+        };
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  }) as IDBFactory;
 const dbNames = async (idb: IDBFactory) => (await idb.databases()).map((d) => d.name).sort();
 
 describe('createCoexistence - Storage Bucket', () => {
@@ -528,7 +556,7 @@ describe('createCoexistence - migration with the marker journal', () => {
 
   it('a default marker database that was silent at the journal deadline is recovered again once it answers', async () => {
     const legacy = new IDBFactory();
-    vi.stubGlobal('indexedDB', legacy);
+    vi.stubGlobal('indexedDB', delayOpen(legacy, markerDatabaseName(TOK), 60)); // answers after the deadline
     try {
       const markers = markerStore(legacy);
       await markers.put('olddead/mk1', marker('mk1'));
