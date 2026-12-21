@@ -261,6 +261,17 @@ describe('graphics context source', () => {
     off();
   });
 
+  it('a throwing listener on the source is reported through onError', () => {
+    const onError = vi.fn();
+    const { fire, src } = setup(onError);
+    src.on('event', () => {
+      throw new Error('downstream');
+    });
+    fire('contextlost', { target: canvas() });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String(onError.mock.calls[0]?.[0])).toContain('downstream');
+  });
+
   it('a reporter that itself throws never escapes into the event dispatch', () => {
     const { fire, src } = setup(() => {
       throw new Error('reporter down');
