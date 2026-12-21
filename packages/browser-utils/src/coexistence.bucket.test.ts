@@ -1157,6 +1157,47 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  it('a launch released while a dead sibling’s bundles are replayed does not reconcile its outside queue', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const bundles = bundleStore(legacy);
+      await bundles.put('olddead/b1', serializeBundle(aBundle('staged')));
+      bundles.close?.();
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+      });
+      const reconcile = vi.fn((_m: unknown, _c: boolean) => Promise.resolve(new Set<string>()));
+      await coex.recoverDeadSiblings({
+        uploadPipeline: {
+          enqueue: () => {
+            coex.release(); // the launch stops while the staged bundle is uploading
+            return Promise.resolve({ ok: true });
+          },
+          flush: () => Promise.resolve(true),
+          drop: vi.fn(),
+        },
+        reconcileOwnQueue: reconcile,
+        recoverReportsForSibling: () => Promise.resolve(),
+      });
+      await coex.lateRecovery();
+      expect(reconcile).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
