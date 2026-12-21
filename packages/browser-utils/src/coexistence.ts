@@ -320,8 +320,8 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
         undefined,
         bounded ? 1 : OWNED_QUEUE_LISTING_FACTOR,
       );
-      legacyListingTimedOut = listed === undefined;
-      if (legacyListingTimedOut) {
+      if (listed === undefined) {
+        legacyListingTimedOut = true;
         return undefined; // unknown, not absent: nothing is opened on a default IndexedDB that just hung
       }
       const present = listed;
