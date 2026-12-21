@@ -637,10 +637,14 @@ describe('media health source', () => {
       expect(crumbs).toEqual([]);
       expect(scheduler.active()).toBe(1); // still tracked
       masked = false;
+      quality.totalVideoFrames = 200; // a healthy interval after the mask lifts: the masked drops are not folded in
+      scheduler.fire();
+      expect(crumbs).toEqual([]);
       quality.droppedVideoFrames = 100;
-      quality.totalVideoFrames = 200;
+      quality.totalVideoFrames = 300;
       scheduler.fire();
       expect(crumbs).toHaveLength(1);
+      expect(crumbs[0]?.data).toMatchObject({ dropped: 50, total: 100 });
     });
 
     it('samples a video that kept playing across a stop and start of the source', () => {

@@ -319,8 +319,6 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
           this.#untrack(el);
           continue;
         }
-        // A masked video stays tracked (nothing says when it is unmasked) but is neither described nor reported meanwhile.
-        if (isMaskedTarget(el)) continue;
         const quality = this.#quality(el);
         const state = this.#stateOf(el);
         if (quality === undefined) continue;
@@ -328,6 +326,9 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
         const total = quality.total - state.total;
         state.dropped = quality.dropped;
         state.total = quality.total;
+        // A masked video stays tracked (nothing says when it is unmasked) but is neither described nor reported meanwhile; its
+        // baseline still moves, so frames dropped while masked are never folded into the first interval after the mask lifts.
+        if (isMaskedTarget(el)) continue;
         // A counter that went backwards is a new source: a new baseline, nothing to report.
         if (dropped < MIN_DROPPED || total <= 0 || dropped / total < MIN_RATIO) continue;
         this.emit('breadcrumb', {
