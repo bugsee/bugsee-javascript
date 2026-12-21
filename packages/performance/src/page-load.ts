@@ -49,9 +49,9 @@ export function collectNavigationTiming(env: WebVitalsEnv, transaction: Span): v
 // the raw pair and computes nothing. Null/absent/malformed or a throwing host getter → omitted.
 function collectNavigationConfidence(nav: NavigationTimingLike, transaction: Span): void {
   try {
-    const confidence = nav.confidence;
-    if (typeof confidence !== 'object' || confidence === null) return;
-    const { value, randomizedTriggerRate: rate } = confidence;
+    // optional chaining covers null/undefined/primitive `confidence` (no own `.value` → rejected below)
+    const value = nav.confidence?.value;
+    const rate = nav.confidence?.randomizedTriggerRate;
     if (value !== 'high' && value !== 'low') return;
     if (typeof rate !== 'number' || !NumberIsFinite(rate) || rate < 0 || rate >= 1) return;
     transaction.setAttribute('nav.confidence', value);
