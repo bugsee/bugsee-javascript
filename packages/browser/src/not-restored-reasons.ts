@@ -19,7 +19,8 @@ const MAX_REASON_LENGTH = 64;
 
 /**
  * The sanitized tree for a raw `notRestoredReasons` value, or undefined when it is not an object (a successful
- * restore and engines without the API give null / undefined). Never throws on a hostile shape.
+ * restore and engines without the API give null / undefined). Tolerates hostile VALUES (wrong types, nulls); a throwing getter is the
+ * caller's to contain (it runs inside `hostRead`).
  */
 export function sanitizeNotRestoredReasons(raw: unknown): NotRestoredReasonsWire | undefined {
   const budget = { nodes: MAX_NODES };

@@ -468,11 +468,18 @@ describe('createBrowserSystemEventsSource: page_restored and page_discarded', ()
   }
   const names = (events: SystemEvent[]) => events.map((e) => e.name);
 
-  it('a bfcache restore (pageshow persisted=true) is page_restored {persisted: true}, with no reasons', () => {
-    const { env, win } = envWith({ entries: [{ type: 'back_forward', notRestoredReasons: null }] });
+  it('a bfcache restore (pageshow persisted=true) is page_restored {persisted: true}, with NO reasons even when the entry still carries a refused restore', () => {
+    const { env, win } = envWith({
+      entries: [{ type: 'back_forward', notRestoredReasons: RAW_TREE }],
+    });
     const { events } = activate(env);
     win.emit('pageshow', { persisted: true });
-    expect(events).toEqual([
+    expect(events).toHaveLength(3); // process_started, the launch-time refused restore, the live restore
+    expect(events[2]).toStrictEqual({ name: 'page_restored', params: { persisted: true } });
+    const live = envWith({ entries: [{ type: 'back_forward', notRestoredReasons: null }] });
+    const only = activate(live.env);
+    live.win.emit('pageshow', { persisted: true });
+    expect(only.events).toStrictEqual([
       { name: 'process_started' },
       { name: 'page_restored', params: { persisted: true } },
     ]);
