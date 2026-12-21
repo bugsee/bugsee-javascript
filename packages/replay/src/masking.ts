@@ -32,6 +32,8 @@
 // masking + sensitive-input hardening + opt-out selectors; this config stays fail-closed on upstream in the
 // meantime.
 import {
+  BUGSEE_BLOCK_SELECTOR,
+  BUGSEE_MASK_SELECTOR,
   SENSITIVE_INPUT_MATCHERS as CORE_SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR as CORE_SENSITIVE_INPUT_SELECTOR,
 } from '@bugsee/core';
@@ -93,8 +95,8 @@ function blockAllCanvasSelector(
 }
 
 /** Bugsee-namespaced opt-in selectors, additive to rrweb's `rr-*` class defaults. */
-const BUGSEE_MASK = '.bugsee-mask,[data-bugsee-mask]';
-const BUGSEE_BLOCK = '.bugsee-block,[data-bugsee-block]';
+const BUGSEE_MASK = BUGSEE_MASK_SELECTOR;
+const BUGSEE_BLOCK = BUGSEE_BLOCK_SELECTOR;
 const BUGSEE_IGNORE = '.bugsee-ignore,[data-bugsee-ignore]';
 
 /**

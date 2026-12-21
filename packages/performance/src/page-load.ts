@@ -2,12 +2,12 @@ import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { MathRound, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import type { Span } from './span';
-import { onCLS } from './web-vitals/cls';
+import { type ClsAttribution, onCLS } from './web-vitals/cls';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { onFCP } from './web-vitals/fcp';
 import { onINP } from './web-vitals/inp';
 import { inpSubParts } from './web-vitals/interaction-timing';
-import { onLCP } from './web-vitals/lcp';
+import { type LcpAttribution, onLCP } from './web-vitals/lcp';
 import type { Metric } from './web-vitals/metric';
 import { getNavigationEntry } from './web-vitals/navigation';
 import { observe, onHidden } from './web-vitals/observe';
@@ -125,6 +125,35 @@ export function collectResourceTiming(env: WebVitalsEnv, transaction: Span): voi
 // vital onHidden listeners are registered before this one, so they run first). The finished transaction
 // is buffered by the controller for delivery (bundle / continuous upload).
 
+// LCP / CLS attribution as `web_vital.*` attributes (scalars, ms rounded; the CLS sources a string list,
+// flattened at the wire). Stamped on EVERY report: a field the current candidate lacks is written as
+// `undefined` (dropped at serialization) so it clears an earlier candidate's value instead of leaving a
+// `url` / `element` / `sources` next to a `value` that belongs to another candidate.
+const ms = (value: number | undefined): number | undefined =>
+  value === undefined ? undefined : MathRound(value);
+
+/** @internal exported for tests. */
+export function stampLcpAttribution(transaction: Span, a: LcpAttribution): void {
+  transaction.setAttribute('web_vital.lcp.element', a.element);
+  transaction.setAttribute('web_vital.lcp.url', a.url);
+  transaction.setAttribute('web_vital.lcp.size', a.size);
+  transaction.setAttribute('web_vital.lcp.ttfb_ms', ms(a.timeToFirstByte));
+  transaction.setAttribute('web_vital.lcp.resource_load_delay_ms', ms(a.resourceLoadDelay));
+  transaction.setAttribute('web_vital.lcp.resource_load_time_ms', ms(a.resourceLoadDuration));
+  transaction.setAttribute('web_vital.lcp.render_delay_ms', ms(a.elementRenderDelay));
+}
+
+/** @internal exported for tests. */
+export function stampClsAttribution(transaction: Span, a: ClsAttribution): void {
+  transaction.setAttribute('web_vital.cls.largest_shift_value', a.largestShiftValue);
+  transaction.setAttribute('web_vital.cls.largest_shift_time_ms', ms(a.largestShiftTime));
+  // Chromium only (LayoutShiftAttribution) and only with a describer: otherwise there is nothing to name.
+  transaction.setAttribute(
+    'web_vital.cls.largest_shift_sources',
+    a.largestShiftSources.length > 0 ? a.largestShiftSources : undefined,
+  );
+}
+
 export interface PageLoadVitalsOptions {
   /** The page name (URL / route) used as the transaction name. */
   name: string;
@@ -151,8 +180,14 @@ export function collectPageLoadVitals(
     };
   onTTFB(env, stamp('ttfb'));
   onFCP(env, stamp('fcp'));
-  onLCP(env, stamp('lcp'));
-  onCLS(env, stamp('cls'));
+  onLCP(env, (metric, attribution) => {
+    stamp('lcp')(metric);
+    if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
+  });
+  onCLS(env, (metric, attribution) => {
+    stamp('cls')(metric);
+    if (attribution !== undefined) stampClsAttribution(transaction, attribution);
+  });
   onINP(env, (metric) => {
     stamp('inp')(metric);
     // INP sub-parts across the interaction's entries. Stamped on EVERY report so they always match the

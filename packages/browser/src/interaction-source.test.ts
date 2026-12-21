@@ -2,8 +2,11 @@ import { createBlackoutState } from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import {
   createBrowserInteractionSource,
+  describeNodeLabel,
   type InteractionDetail,
   type InteractionEnv,
+  isMaskedTarget,
+  targetLabel,
 } from './interaction-source';
 
 // A fake PerformanceObserver: records the observe() options and lets the test push Event Timing entries.
@@ -547,5 +550,118 @@ describe('createBrowserInteractionSource', () => {
       h.blackout.end();
       expect(h.seen).toEqual([]);
     });
+  });
+});
+
+describe('targetLabel (exported for performance attribution)', () => {
+  it('labels an element by its selector, never its text or value', () => {
+    const el = { tagName: 'BUTTON', id: 'pay', textContent: 'Pay 4111 1111', closest: () => null };
+    expect(targetLabel(el)).toBe('button#pay');
+  });
+
+  it('masks a sensitive field and the DEFAULT [data-bugsee-hidden] subtree to the bare tag', () => {
+    expect(targetLabel({ tagName: 'INPUT', type: 'password', id: 'pw', value: 'hunter2' })).toBe(
+      'input',
+    );
+    const hidden = {
+      tagName: 'IMG',
+      id: 'avatar',
+      closest: (sel: string) => (sel === '[data-bugsee-hidden]' ? {} : null),
+    };
+    expect(targetLabel(hidden)).toBe('img');
+  });
+
+  it('is undefined for a non-element or when the describer throws (invalid mask selector)', () => {
+    expect(targetLabel(null)).toBeUndefined();
+    const throwing = {
+      tagName: 'DIV',
+      closest: () => {
+        throw new Error('bad selector');
+      },
+    };
+    expect(targetLabel(throwing)).toBeUndefined();
+  });
+});
+
+describe('isMaskedTarget', () => {
+  it('is true for a sensitive field and for the default hidden subtree, false for a plain element', () => {
+    expect(isMaskedTarget({ tagName: 'INPUT', type: 'password' })).toBe(true);
+    expect(
+      isMaskedTarget({
+        tagName: 'IMG',
+        closest: (s: string) => (s === '[data-bugsee-hidden]' ? {} : null),
+      }),
+    ).toBe(true);
+    expect(isMaskedTarget({ tagName: 'IMG', closest: () => null })).toBe(false);
+  });
+
+  it('also treats the replay block / mask markers as masked', () => {
+    const marked = (selector: string) => ({
+      tagName: 'IMG',
+      closest: (s: string) => (s.split(',').includes(selector) ? {} : null),
+    });
+    for (const m of [
+      '.bugsee-block',
+      '[data-bugsee-block]',
+      '.bugsee-mask',
+      '[data-bugsee-mask]',
+      '.rr-block',
+      '.rr-mask',
+    ]) {
+      expect(isMaskedTarget(marked(m)), m).toBe(true);
+    }
+    expect(isMaskedTarget({ tagName: 'IMG' })).toBe(false); // no closest at all
+  });
+
+  it('honours a custom mask selector', () => {
+    const el = { tagName: 'DIV', closest: (s: string) => (s === '.private' ? {} : null) };
+    expect(isMaskedTarget(el, '.private')).toBe(true);
+    expect(isMaskedTarget(el)).toBe(false);
+  });
+
+  it('fails CLOSED for a non-element (no tag): masking cannot be established', () => {
+    expect(isMaskedTarget(null)).toBe(true);
+    expect(isMaskedTarget({})).toBe(true);
+  });
+
+  it('fails CLOSED: a throwing describer (invalid mask selector) reads as masked', () => {
+    expect(
+      isMaskedTarget({
+        tagName: 'DIV',
+        closest: () => {
+          throw new Error('bad selector');
+        },
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('describeNodeLabel', () => {
+  it('gives the selector hint for an unmasked element', () => {
+    expect(describeNodeLabel({ tagName: 'IMG', id: 'hero', closest: () => null })).toBe('img#hero');
+  });
+
+  it('gives the BARE TAG (no id / class) for a masked element, incl. replay markers', () => {
+    const attrs = (n: string) => (n === 'class' ? 'user-4711 bugsee-block' : null);
+    const blocked = {
+      tagName: 'IMG',
+      id: 'user-4711-avatar',
+      getAttribute: attrs,
+      closest: (s: string) => (s.includes('.bugsee-block') ? {} : null),
+    };
+    expect(describeNodeLabel(blocked)).toBe('img');
+    expect(
+      describeNodeLabel({ tagName: 'INPUT', type: 'password', id: 'card', closest: () => null }),
+    ).toBe('input');
+  });
+
+  it('is undefined for a non-element, and never throws (hostile node)', () => {
+    expect(describeNodeLabel(null)).toBeUndefined();
+    const hostile = {
+      get tagName(): string {
+        throw new Error('boom');
+      },
+    };
+    expect(describeNodeLabel(hostile)).toBeUndefined();
   });
 });

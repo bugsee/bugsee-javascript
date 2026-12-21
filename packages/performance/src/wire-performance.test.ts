@@ -529,6 +529,152 @@ describe('wirePerformance', () => {
     expect(perf()?.getActiveSpan()).toBeDefined(); // pageload transaction still started
   });
 
+  describe('describeNode (LCP element / CLS node attribution)', () => {
+    // A PerformanceObserver fake that records instances per observed entry type + a window whose pagehide
+    // we can fire; enough to drive LCP + CLS to finalization through the real wiring.
+    function vitalsEnv() {
+      const observers: { type?: string; cb: (l: { getEntries(): unknown[] }) => void }[] = [];
+      class PO {
+        static supportedEntryTypes = ['largest-contentful-paint', 'layout-shift'];
+        o: (typeof observers)[number];
+        constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+          this.o = { cb };
+          observers.push(this.o);
+        }
+        observe(opts: { type: string }) {
+          this.o.type = opts.type;
+        }
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      }
+      const hidden: (() => void)[] = [];
+      const env = {
+        PerformanceObserver: PO as never,
+        performance: { now: () => 0, getEntriesByType: () => [] },
+        queueMicrotask: (cb: () => void) => cb(),
+        window: {
+          addEventListener: (t: string, l: () => void) => {
+            if (t === 'pagehide') hidden.push(l);
+          },
+        } as never,
+      } as WebVitalsEnv;
+      const emit = (type: string, entries: unknown[]) =>
+        observers.find((o) => o.type === type)?.cb({ getEntries: () => entries });
+      return {
+        env,
+        emit,
+        hide: () => {
+          for (const l of hidden) l();
+        },
+      };
+    }
+    const run = (
+      opts: {
+        describeNode?: (n: unknown) => string | undefined;
+        isNodeMasked?: (n: unknown) => boolean;
+        envMasked?: (n: unknown) => boolean;
+      } = {},
+    ) => {
+      const { client, perf } = fakeClient();
+      const v = vitalsEnv();
+      if (opts.envMasked) v.env.isNodeMasked = opts.envMasked;
+      wirePerformance(
+        base({
+          client,
+          env: v.env,
+          ...(opts.describeNode ? { describeNode: opts.describeNode } : {}),
+          ...(opts.isNodeMasked ? { isNodeMasked: opts.isNodeMasked } : {}),
+        }),
+      );
+      v.emit('largest-contentful-paint', [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 10,
+          duration: 0,
+          element: {},
+          size: 9,
+          url: 'https://x/hero.png',
+        },
+      ]);
+      v.emit('layout-shift', [
+        {
+          name: '',
+          entryType: 'layout-shift',
+          startTime: 5,
+          duration: 0,
+          value: 0.2,
+          hadRecentInput: false,
+          sources: [{ node: {} }],
+        },
+      ]);
+      const txn = perf()?.getActiveSpan() as Transaction;
+      v.hide();
+      return serializeTransaction(txn).attributes;
+    };
+
+    it('threads isNodeMasked: an unmasked element keeps its url, a masked one loses it', () => {
+      expect(run({ isNodeMasked: () => false })).toMatchObject({
+        'web_vital.lcp.url': 'https://x/hero.png',
+      });
+      const masked = run({ isNodeMasked: () => true }) as Record<string, unknown> | undefined;
+      expect(masked?.['web_vital.lcp.size']).toBe(9); // the LCP WAS stamped (anchor)
+      expect(masked?.['web_vital.lcp.url']).toBeUndefined();
+    });
+
+    it('the explicit isNodeMasked option wins over one already on the env', () => {
+      const attrs = run({ isNodeMasked: () => true, envMasked: () => false });
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.size']).toBe(9);
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.url']).toBeUndefined();
+    });
+
+    it('threads the injected describer into the vitals: element + shifted node are named', () => {
+      const attrs = run({ describeNode: () => 'img#hero' });
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.element': 'img#hero',
+        'web_vital.lcp.size': 9,
+        'web_vital.cls.largest_shift_sources': ['img#hero'],
+      });
+    });
+
+    it('the explicit describeNode option wins over one already on the env', () => {
+      const { client, perf } = fakeClient();
+      const v = vitalsEnv();
+      v.env.describeNode = () => 'from-env';
+      wirePerformance(base({ client, env: v.env, describeNode: () => 'from-option' }));
+      v.emit('largest-contentful-paint', [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 10,
+          duration: 0,
+          element: {},
+        },
+      ]);
+      const txn = perf()?.getActiveSpan() as Transaction;
+      v.hide();
+      expect(serializeTransaction(txn).attributes).toMatchObject({
+        'web_vital.lcp.element': 'from-option',
+      });
+    });
+
+    it('without a describer no element is ever named (the SDK never describes a node on its own)', () => {
+      const attrs = run();
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.element'],
+      ).toBeUndefined();
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.cls.largest_shift_sources'],
+      ).toBeUndefined();
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.size': 9,
+        'web_vital.cls.largest_shift_value': 0.2,
+      });
+    });
+  });
+
   it('stop() tears down the uploader interval and unsubscribes http spans', () => {
     const { scheduler, cleared } = fakeScheduler();
     const unsubscribed: string[] = [];

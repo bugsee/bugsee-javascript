@@ -1,4 +1,11 @@
-import { type BlackoutGate, type Interceptor, InterceptorBase } from '@bugsee/core';
+import {
+  type BlackoutGate,
+  BUGSEE_BLOCK_SELECTOR,
+  BUGSEE_MASK_SELECTOR,
+  type Interceptor,
+  InterceptorBase,
+  RRWEB_MARKER_SELECTOR,
+} from '@bugsee/core';
 import { aggregateInteractionTiming } from '@bugsee/util';
 import { componentNameFromElement } from './component-name';
 import { describeTarget } from './input-source';
@@ -94,12 +101,45 @@ const DEFAULT_MASK = '[data-bugsee-hidden]';
 /** A PII-safe label for the interaction target: the one-level selector, else the (masked) tag, else none.
  *  Observe-only: `describeTarget` reaches `Element.closest(maskSelector)`, which THROWS on an
  *  app-supplied invalid CSS selector — swallow it so the observer callback never surfaces an error. */
-const targetLabel = (node: unknown, mask: string): string | undefined => {
+export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string | undefined => {
   try {
     const desc = describeTarget(node, mask);
     return desc.selector ?? desc.tag; // masked → tag only (no selector); non-element → both undefined
   } catch {
     return undefined; // a hostile getter / invalid maskSelector must never disrupt observation
+  }
+};
+
+const REPLAY_MASK_MARKERS = `${BUGSEE_BLOCK_SELECTOR},${BUGSEE_MASK_SELECTOR},${RRWEB_MARKER_SELECTOR}`;
+
+/** Whether the node is masked: a sensitive field (the shared definition), a `[data-bugsee-hidden]` subtree, or
+ *  under replay's `.bugsee-block` / `.bugsee-mask` markers or rrweb's `.rr-block` / `.rr-mask` classes.
+ *  FAILS CLOSED: a describer that throws (invalid mask selector, hostile getter) reads as masked. */
+export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): boolean => {
+  try {
+    const desc = describeTarget(node, mask);
+    // Not an element at all (no tag) cannot be shown to be unmasked → fail closed too.
+    if (desc.masked === true || desc.tag === undefined) return true;
+    // Replay's namespaced opt-in markers: an element the app marked to be blocked / masked in the recording
+    // must not have its identifying data (an image URL) uploaded either.
+    const el = node as { closest?: (selector: string) => unknown } | null | undefined;
+    return typeof el?.closest === 'function' && el.closest(REPLAY_MASK_MARKERS) != null;
+  } catch {
+    return true;
+  }
+};
+
+/** A PII-safe label for ANY node-describing consumer (web-vitals attribution): the selector hint for an
+ *  unmasked element, the BARE TAG for a masked one (so an id / class of a hidden element never uploads). */
+export const describeNodeLabel = (
+  node: unknown,
+  mask: string = DEFAULT_MASK,
+): string | undefined => {
+  if (!isMaskedTarget(node, mask)) return targetLabel(node, mask);
+  try {
+    return describeTarget(node, mask).tag;
+  } catch {
+    return undefined;
   }
 };
 

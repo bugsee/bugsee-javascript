@@ -50,6 +50,11 @@ export interface WirePerformanceOptions {
   interactionSource?: InteractionSource;
   /** Web-vitals env override (tests). Default the real globals. */
   env?: WebVitalsEnv;
+  /** Masked, selector-like label for a DOM node (the browser's shared sensitive-field describer). Enables
+   *  LCP-element / CLS-shifted-node attribution; omitted → those vitals carry no element names. */
+  describeNode?: (node: unknown) => string | undefined;
+  /** Whether a node is masked (same definition); the LCP image URL is reported only for an unmasked element. */
+  isNodeMasked?: (node: unknown) => boolean;
   onError?: (error: unknown) => void;
   /**
    * Where the controller's active transaction lives. Default the process-wide single slot. A server
@@ -95,12 +100,21 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   // The browser pageload transaction + web-vitals (default). Node opts out (`pageload: false`) — it has
   // no pageload/hidden lifecycle and records a startup transaction of its own instead.
   if (options.pageload !== false) {
-    collectPageLoadVitals(options.env ?? realWebVitalsEnv(), api, {
-      name: options.pageName,
-      ...(options.pageloadContinuation !== undefined
-        ? { continuation: options.pageloadContinuation }
-        : {}),
-    });
+    const vitalsEnv = options.env ?? realWebVitalsEnv();
+    collectPageLoadVitals(
+      {
+        ...vitalsEnv,
+        ...(options.describeNode !== undefined ? { describeNode: options.describeNode } : {}),
+        ...(options.isNodeMasked !== undefined ? { isNodeMasked: options.isNodeMasked } : {}),
+      },
+      api,
+      {
+        name: options.pageName,
+        ...(options.pageloadContinuation !== undefined
+          ? { continuation: options.pageloadContinuation }
+          : {}),
+      },
+    );
   }
 
   let offHttp: (() => void) | undefined;

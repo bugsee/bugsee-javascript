@@ -76,9 +76,11 @@ export {
 } from './input-source';
 export {
   createBrowserInteractionSource,
+  describeNodeLabel,
   type InteractionDetail,
   type InteractionEnv,
   type InteractionSource,
+  isMaskedTarget,
 } from './interaction-source';
 export {
   type Bugsee,
