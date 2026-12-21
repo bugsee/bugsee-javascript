@@ -123,7 +123,8 @@ jobs:
   # `sdk-metadata` environment. `allow-prerelease` while the SDK only ships pre-releases (until 1.0).
   # This workflow can be dispatched from any branch, so the `sdk-metadata` environment is what limits who
   # can move `latest`: it must allow only `main` (its AWS role trusts any job in that environment). A
-  # release dispatched from another branch publishes, then this job is refused: re-run it from `main`.
+  # release dispatched from another branch publishes, then this job is refused (a re-run keeps the branch),
+  # so dispatch real releases from `main`.
   update-sdk-metadata:
     needs: publish
     # versions.json `latest` follows npm `latest`, so a publish under `beta` alone does not advertise it.
