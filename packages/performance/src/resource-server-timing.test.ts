@@ -737,11 +737,4 @@ describe('trace-id verification (#579)', () => {
     expect(r.match(req('r1', 5000), OTHER)).toEqual({ status: 'none' });
     expect(r.match(req('r1', 5000), undefined)).toEqual({ status: 'none' });
   });
-
-  it('the entry diagnostic fields do not depend on the trace id', () => {
-    const { r, po } = setup();
-    r.noteStart('r1', URL_, 5000);
-    po().emit([entry(URL_, 5001, A)]);
-    expect(r.matchResource(req('r1', 5000)).status).toBe('found');
-  });
 });

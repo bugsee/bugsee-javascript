@@ -132,7 +132,7 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     handle: RecordedChildSpan;
     /** The span id is still wanted (headers gave none); false when only the diagnostic fields are awaited. */
     needSpan: boolean;
-    /** The propagated trace id the awaited span id must belong to (only set while `needSpan`). */
+    /** The propagated trace id the awaited span id must belong to (read only while `needSpan`). */
     traceId: string | undefined;
   }> = [];
   // Expired, or the transaction already finished (its spans were serialized: a late stamp would land on a wire

@@ -127,7 +127,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
 
 > **Behaviour caveats of the default-on headers (#579).**
 > 1. Our headers are added when the response head is written, so an app can no longer suppress them for one response
->    with `res.removeHeader(...)` (it runs before the head is written, and the removal is not seen at that point).
+>    with `res.removeHeader(...)` (our headers do not exist yet when `removeHeader` runs; they are added afterwards, at `writeHead`).
 >    Opt out with `traceResponse: false`, or a per-switch `false` (`serverTiming: false` / `traceresponse: false`).
 > 2. An app-set `Timing-Allow-Origin` now also exposes our `Server-Timing` trace entry (the `traceparent` metric:
 >    trace id and backend span id) to the origins that policy allows, not only the app's own metrics. If that is not
