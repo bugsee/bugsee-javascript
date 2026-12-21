@@ -42,8 +42,18 @@ const sensitiveKey = fc
   .map(([base, prefix, suffix]) => `${prefix}${base}${suffix}`)
   .filter((k) => isSensitiveKey(k));
 
-/** Keys that carry no sensitive substring — used for the preservation half. */
-const benignKey = fc.stringMatching(/^[a-z][a-z0-9_]{2,10}$/).filter((k) => !isSensitiveKey(k));
+/**
+ * Keys that carry no sensitive substring — used for the preservation half. Form, multipart and param
+ * bodies are ALSO redacted through the URL-key rule (the exact keys `code`, `key`, `xkey`, `xcode`, `sig` plus compound names such as `appkey`/`smscode`),
+ * so a key is only benign when neither rule claims it (#537; same family as #388).
+ */
+const isBenignKey = (k: string): boolean => !isSensitiveKey(k) && !isSensitiveUrlKey(k);
+// The URL-only keys are mixed into the source so the filter is exercised on every run: a bare
+// `stringMatching` hits them ~1 in 80000 keys, so a dropped filter would otherwise go unnoticed.
+const URL_ONLY_KEYS = ['code', 'key', 'xkey', 'xcode', 'sig', 'appkey', 'app_key', 'smscode'];
+const benignKey = fc
+  .oneof(fc.stringMatching(/^[a-z][a-z0-9_]{2,10}$/), fc.constantFrom(...URL_ONLY_KEYS))
+  .filter(isBenignKey);
 
 const jsonString = (v: string): string => JSON.stringify(v);
 
@@ -182,6 +192,40 @@ describe('sanitizeBody — a secret under a sensitive key never survives (fuzz)'
       );
     });
   }
+
+  // #537: the URL-only keys (five exact + compounds like `appkey`) are not `isSensitiveKey`, yet form/multipart bodies redact them.
+  // The oracle once treated them as benign and flaked rarely (about 1 in 80000 generated keys, `_` is ignored so `k_e_y` counts); pin the contract deterministically.
+  describe('URL-only keys (code, key, xkey, xcode, sig + compounds)', () => {
+    it('are claimed by the URL rule, so the benign generator rejects them', () => {
+      for (const k of URL_ONLY_KEYS) {
+        expect(isSensitiveUrlKey(k), k).toBe(true);
+        expect(isBenignKey(k), `${k} must not be benign`).toBe(false);
+      }
+      expect(isBenignKey('zzzz')).toBe(true);
+      fc.assert(
+        fc.property(benignKey, (k) => {
+          expect(URL_ONLY_KEYS).not.toContain(k);
+          expect(isSensitiveUrlKey(k)).toBe(false);
+        }),
+        { numRuns: 300 },
+      );
+    });
+
+    it('are redacted in form and multipart bodies', () => {
+      const encodings = ENCODINGS.filter(
+        (e) =>
+          e.contentType?.startsWith('multipart/form-data') ||
+          e.contentType === 'application/x-www-form-urlencoded',
+      );
+      expect(encodings.length).toBeGreaterThan(0);
+      for (const encoding of encodings) {
+        for (const k of URL_ONLY_KEYS) {
+          const out = sanitizeBody(encoding.build(k, 'SECRETvalue12345'), encoding.contentType);
+          expect(out, `${encoding.name} leaked ${k}`).not.toContain('SECRETvalue12345');
+        }
+      }
+    });
+  });
 
   // The other half of the guarantee. A sanitizer that returned `<redacted>` for everything would satisfy
   // every property above and destroy the debugging value the capture exists for — and over-redaction has
@@ -344,7 +388,6 @@ describe('sanitizeHeaders / sanitizeParams / sanitizeJson (fuzz)', () => {
     fc.assert(
       fc.property(sensitiveKey, secret, benignKey, (key, value, keep) => {
         fc.pre(key !== keep);
-        fc.pre(!isSensitiveUrlKey(keep)); // params use the URL rule: a benign key that is `code` / `key` is redacted too
         const out = sanitizeParams({ [key]: value, [keep]: 'kept' });
         expect(JSON.stringify(out)).not.toContain(value);
         expect(out[keep]).toBe('kept');
