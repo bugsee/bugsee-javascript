@@ -283,7 +283,41 @@ describe('createHttpServerInterceptor', () => {
     res.getHeader = () => '';
     server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
     ic.uninstall();
-    expect(typeof res.headers['Server-Timing']).toBe('string');
+    expect(res.headers['Server-Timing']).toMatch(/^traceparent;desc="00-/);
+  });
+
+  it('an EMPTY existing array, and existing cross-origin list headers, are handled (no blank entry; coexist)', () => {
+    const { txn, client } = launchedClient();
+    const target = makeTarget();
+    const ic = createHttpServerInterceptor({
+      target: asTarget(target),
+      getClient: () => client,
+      traceResponse: { timingAllowOrigin: 'https://a.test', exposeTraceresponse: true },
+    });
+    ic.install();
+    const server = new target.http.Server();
+    server.requestHandler = () => {};
+    const res = makeRes();
+    const existing: Record<string, unknown> = {
+      'Server-Timing': [],
+      'Timing-Allow-Origin': 'https://b.test',
+      'Access-Control-Expose-Headers': 'x-app',
+      traceresponse: 'app-value',
+    };
+    res.getHeader = (name) => existing[name];
+    const written: Record<string, unknown> = {};
+    res.setHeader = (name, value) => {
+      written[name] = value;
+    };
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+    ic.uninstall();
+    expect(written['Server-Timing']).toBe(
+      `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`,
+    );
+    expect(written['Timing-Allow-Origin']).toEqual(['https://b.test', 'https://a.test']);
+    expect(written['Access-Control-Expose-Headers']).toEqual(['x-app', 'traceresponse']);
+    // the singleton is SET (not appended): an array here would be a malformed duplicate
+    expect(written.traceresponse).toBe(`00-${txn.getTraceId()}-${txn.getSpanId()}-01`);
   });
 
   it('writes NO return headers when traceResponse is false', () => {

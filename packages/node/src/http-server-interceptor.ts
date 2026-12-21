@@ -61,7 +61,7 @@ export interface HttpServerInterceptorOptions {
   newContextId?: () => string;
   /** Skip instrumenting a request (self-isolation). Default: the inbound `x-bugsee-internal` header. */
   isInternal?: (headers: IncomingHeaders) => boolean;
-  /** BE→FE return headers (traceresponse / Server-Timing), default both off; forwarded to the core. */
+  /** BE→FE return headers (traceresponse / Server-Timing), `serverTiming`/`traceresponse` default ON (#573), `false` opts out; forwarded to the core. */
   traceResponse?: TraceResponseConfig | false;
 }
 
@@ -182,7 +182,7 @@ export function createHttpServerInterceptor(
 
       return runServerRequest(request, runOptions, (span) => {
         // Write the BE→FE return headers NOW (before the handler runs) so they survive a streaming
-        // response that flushes headers early. A no-op unless traceResponse opted in.
+        // response that flushes headers early. A no-op when `traceResponse: false` (or both switches are off).
         applyReturnHeaders(span, res);
         // Finish on 'close' — it fires AFTER 'finish' (and after any dedicated adapter's own 'finish'
         // listener), so when this span is the OWNER and an adapter refines it (re-entrancy), the adapter's
