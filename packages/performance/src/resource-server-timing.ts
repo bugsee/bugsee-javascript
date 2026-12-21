@@ -66,7 +66,7 @@ export interface ResourceServerTiming {
   /** Register a request the moment it is issued (whether or not it will become a span). */
   noteStart(id: string, url: string): void;
   /** The span id is returned only when the entry's `traceparent` carries `expectedTraceId` (the trace the request
-   *  propagated); a foreign trace (replayed/cached/CDN response) or an undefined expectation answers `none`. */
+   *  propagated); a foreign trace (replayed/cached/CDN response) answers `none`. */
   match(request: ResourceMatchRequest, expectedTraceId: string): ServerTimingMatch;
   /** For a request that propagated NO `traceparent` (nothing to verify a trace id against, #579): the entry as
    *  evidence that the response came over the network, not from a cache. `found` only when the entry is
@@ -304,7 +304,6 @@ export function createResourceServerTiming(
       const found = find(request);
       if (found.status !== 'found') return found;
       const { spanId, traceId } = found.entry;
-      // (`traceId` is defined whenever `spanId` is, so an undefined expectation can never equal it)
       if (found.competing || spanId === undefined || traceId !== expectedTraceId) {
         return { status: 'none' };
       }

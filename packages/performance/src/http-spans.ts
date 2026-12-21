@@ -20,8 +20,9 @@ export interface HttpSpanCollectorDeps {
   getActiveSpan: () => Span | undefined;
   /**
    * Resource Timing matcher: the cross-origin backend span id (`serverTiming`) and the entry's free
-   * diagnostic fields for every fetch/XHR span. Optional: absent → only the response-header path runs and
-   * the spans carry no Resource Timing fields. Owned by the collector once passed (disposed on teardown).
+   * diagnostic fields for every fetch/XHR span, plus the network-delivery proof that a request with no propagated
+   * `traceparent` needs (#579). Optional: absent → a request that propagated a trace id still adopts a verified
+   * response-header span id, one that propagated none adopts nothing, and the spans carry no Resource Timing fields. Owned by the collector once passed (disposed on teardown).
    */
   resourceServerTiming?: ResourceServerTiming;
   /** Wall clock for expiring requests still waiting for their entry. Default `Date.now`. */

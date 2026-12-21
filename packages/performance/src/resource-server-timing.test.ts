@@ -771,6 +771,11 @@ describe('matchNetwork: network-delivery evidence when no traceparent was propag
       },
     });
     expect(ask(throwing)).toEqual({ status: 'none' });
+    // ...and a throwing transferSize getter is treated as a cache hit: its span id is not trusted either
+    const { r, po } = setup();
+    r.noteStart('r1', URL_, 5000);
+    po().emit([throwing]);
+    expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'none' });
   });
 
   it('accepts other deliveryType values (Chromium reports "" for the network)', () => {

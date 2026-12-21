@@ -128,7 +128,9 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
 >    `serverTiming`) is adopted only when the matching Resource Timing entry is unambiguous, has `transferSize > 0`
 >    and no `deliveryType: 'cache'` (an extra reject only where the browser provides it; a missing `transferSize` is
 >    no proof). This is a WEAKER guarantee: a CDN or shared cache replaying over the network (`transferSize > 0`), a
->    304 revalidation and a service-worker response can still be adopted. Enable `propagateTrace` for the strict check.
+>    304 revalidation and a service-worker response can still be adopted. Enable `propagateTrace` for the strict check. `transferSize` is 0 for a cross-origin entry without
+>    `Timing-Allow-Origin`, so a cross-origin deployment that only sets `exposeTraceresponse` (no `timingAllowOrigin`,
+>    no `propagateTrace`) no longer links: set `timingAllowOrigin` or enable `propagateTrace`.
 >
 > Residual in both tiers: a replay within the SAME trace (same page load) carries the earlier request's span id.
 > Node/Bun `http.client` spans have no Resource Timing, so without an outgoing `traceparent` they adopt nothing.

@@ -169,7 +169,7 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
     const firstTrace = traceId;
     const served = () =>
       (collector.transactions as Array<Record<string, unknown>>).filter(
-        (t) => t.operation === 'http.server' && String(t.name).includes('/api/cached'),
+        (t) => t.operation === 'http.server' && String(t.name).endsWith('/api/cached'),
       );
     const deadline = Date.now() + 15_000;
     while (served().length < 1 && Date.now() < deadline)
@@ -218,7 +218,7 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
       );
     const served = (needle: string) =>
       (collector.transactions as Array<Record<string, unknown>>).filter(
-        (t) => t.operation === 'http.server' && String(t.name).includes(needle),
+        (t) => t.operation === 'http.server' && String(t.name).endsWith(needle),
       );
     const spanFor = async (needle: string) =>
       (await httpSpans(page)).find((s) => s.description?.endsWith(needle));
