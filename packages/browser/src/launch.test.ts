@@ -1286,7 +1286,10 @@ describe('launch', () => {
       for (const extra of [{}, { captureMediaHealth: 'yes' as unknown as boolean }]) {
         const { w, doc } = fakeDocument();
         const store = memStore();
-        await launchTracked('tok', baseOptions({ captureStore: store, document: doc, ...extra }));
+        await launchTracked(
+          'tok',
+          baseOptions({ captureStore: store, document: doc, carrier: {}, ...extra }),
+        );
         emitOn(w, 'stalled');
         expect(JSON.stringify((await drain(store, 'breadcrumbs')) ?? [])).not.toContain(
           'media.stall',

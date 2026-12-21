@@ -623,7 +623,7 @@ describe('media health source', () => {
       expect(scheduler.active()).toBe(0);
     });
 
-    it('stops sampling a video that became masked after it started playing', () => {
+    it('does not report a video while it is masked, and resumes when it is unmasked', () => {
       const { doc, scheduler, crumbs } = setup();
       let masked = false;
       const { el, quality } = video({
@@ -635,7 +635,12 @@ describe('media health source', () => {
       quality.totalVideoFrames = 100;
       scheduler.fire();
       expect(crumbs).toEqual([]);
-      expect(scheduler.active()).toBe(0);
+      expect(scheduler.active()).toBe(1); // still tracked
+      masked = false;
+      quality.droppedVideoFrames = 100;
+      quality.totalVideoFrames = 200;
+      scheduler.fire();
+      expect(crumbs).toHaveLength(1);
     });
 
     it('samples a video that kept playing across a stop and start of the source', () => {

@@ -315,10 +315,12 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
           this.#tracked.delete(ref);
           continue;
         }
-        if (el.paused === true || el.ended === true || isMaskedTarget(el)) {
+        if (el.paused === true || el.ended === true) {
           this.#untrack(el);
           continue;
         }
+        // A masked video stays tracked (nothing says when it is unmasked) but is neither described nor reported meanwhile.
+        if (isMaskedTarget(el)) continue;
         const quality = this.#quality(el);
         const state = this.#stateOf(el);
         if (quality === undefined) continue;
