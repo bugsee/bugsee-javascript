@@ -244,7 +244,8 @@ class UiStateProvider extends CaptureProviderBase {
   protected onStart(): void {
     this.#off = this.#source.on('breadcrumb', (crumb) => {
       // Blackout: these name the element the user was on, so they are visual capture like the `ui.*` crumbs
-      if (INTERACTION_CATEGORIES.has(crumb.category ?? '') !== (this.#kind === 'interaction')) return;
+      if (INTERACTION_CATEGORIES.has(crumb.category ?? '') !== (this.#kind === 'interaction'))
+        return;
       if (this.#blackout?.isActive() !== true) this.#sink(crumb);
     });
   }

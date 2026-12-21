@@ -35,6 +35,7 @@ import {
   asInternalClient,
   BlackoutToken,
   BOOLEAN_OPTION,
+  type BreadcrumbInput,
   BUGSEE_SDK_VERSION,
   type BugseeApi,
   type BugseeClient,
@@ -1806,7 +1807,7 @@ async function buildLaunch(
     // Print / picture-in-picture / fullscreen-element / multi-monitor state as breadcrumbs (dropped during a blackout).
     const uiStateSource = uiStateSourceFor(win, domDocument, carrier, options.onError);
     if (uiStateSource !== undefined) {
-      const sink = (crumb: Parameters<typeof client.addBreadcrumb>[0]): void => {
+      const sink = (crumb: BreadcrumbInput): void => {
         client.addBreadcrumb(crumb);
       };
       // pip / fullscreen name the element the user was on: also under `captureInteractions`, like ui.dialog / ui.popover

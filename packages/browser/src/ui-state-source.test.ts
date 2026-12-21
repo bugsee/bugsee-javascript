@@ -326,7 +326,12 @@ describe('createUiStateProvider', () => {
       const h = setup(false);
       const sink = vi.fn();
       let active = true;
-      const provider = createUiStateProvider(h.source, sink, { isActive: () => active } as never, kind);
+      const provider = createUiStateProvider(
+        h.source,
+        sink,
+        { isActive: () => active } as never,
+        kind,
+      );
       provider.start({} as OptionsContainer);
       emitAll(h);
       expect(sink).not.toHaveBeenCalled();
