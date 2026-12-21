@@ -679,6 +679,41 @@ describe('createHttpServerInterceptor', () => {
       );
     });
 
+    it('a header whose setHeader threw is written on the app retry (recorded only after it succeeded)', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      res.getHeaderNames = () => ['x-app'];
+      let failServerTiming = true;
+      res.setHeader = (name, value) => {
+        if (name === 'Server-Timing' && failServerTiming) {
+          failServerTiming = false;
+          throw new Error('transient');
+        }
+        res.headers[name] = value as string;
+      };
+      let first = true;
+      res.writeHead = () => {
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(99)).toThrow();
+        res.writeHead?.(200);
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+      expect(res.headers.traceresponse).toBe(ctx);
+      expect(res.headers['Server-Timing']).toBe(`traceparent;desc="${ctx}"`);
+    });
+
     it('traceResponse:false leaves the response completely untouched (no writeHead wrapper installed)', () => {
       const { client } = launchedClient();
       const target = makeTarget();

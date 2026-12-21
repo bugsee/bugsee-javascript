@@ -221,13 +221,18 @@ function buildTraceResponseHeaders(
     // expose Server-Timing to a cross-origin FE (it reads it via PerformanceResourceTiming.serverTiming;
     // without `Timing-Allow-Origin` the entry is opaque). Only meaningful alongside the Server-Timing header.
     if (config.timingAllowOrigin !== undefined) {
-      const origins =
+      // trimmed, no blank entries: `Headers` stores values trimmed, so an untrimmed value could never be matched again
+      const origins = (
         typeof config.timingAllowOrigin === 'string'
-          ? config.timingAllowOrigin
-          : config.timingAllowOrigin.join(', ');
+          ? [config.timingAllowOrigin]
+          : config.timingAllowOrigin
+      )
+        .map((origin) => origin.trim())
+        .filter((origin) => origin !== '')
+        .join(', ');
       // A value node would reject (CR/LF, control chars) is dropped here: it would otherwise make `writeHead` throw
       // for EVERY response (the headers now ride the head), instead of failing quietly as a `setHeader` did.
-      if (!INVALID_HEADER_VALUE_CHAR.test(origins)) {
+      if (origins !== '' && !INVALID_HEADER_VALUE_CHAR.test(origins)) {
         headers['Timing-Allow-Origin'] = origins;
       }
     }

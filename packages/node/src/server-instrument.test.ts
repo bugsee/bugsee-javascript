@@ -1125,6 +1125,18 @@ describe('responseHeaders — BE→FE return path', () => {
     ).toBe('https://a.test');
   });
 
+  it('timingAllowOrigin is trimmed, blanks are dropped, tab and latin-1 are kept; all-blank is dropped', () => {
+    const tao = (v: Parameters<typeof ownerSpan>[0]) =>
+      ownerSpan(v).responseHeaders()['Timing-Allow-Origin'];
+    expect(tao({ timingAllowOrigin: ' https://a.test ' })).toBe('https://a.test');
+    expect(tao({ timingAllowOrigin: ['https://a.test ', '', '  ', 'https://b.test'] })).toBe(
+      'https://a.test, https://b.test',
+    );
+    expect(tao({ timingAllowOrigin: 'a\tb\u00fc' })).toBe('a\tb\u00fc');
+    expect(tao({ timingAllowOrigin: ['', ' '] })).toBeUndefined();
+    expect(tao({ timingAllowOrigin: '   ' })).toBeUndefined();
+  });
+
   it('timingAllowOrigin is IGNORED when serverTiming is off (only expose what we emit)', () => {
     expect(
       ownerSpan({

@@ -209,7 +209,7 @@ mutator/review discipline.
 > string | readonly string[]` (emits `Timing-Allow-Origin` alongside `Server-Timing`, list-joined) and
 > `exposeTraceresponse?: boolean` (appends `traceresponse` to `Access-Control-Expose-Headers`). Each is gated
 > on its trace header being on (only expose what we emit). The native-fetch path APPENDS the CORS list headers
-> (coexist with the app's own); node:http writes with the head (#573). Flows through all three launches via the existing
+> (coexist with the app's own); node:http writes with the head (#573). Flows through both launches (node, bun) via the existing
 > `traceResponse` forwarding (no launch change). Mutation-verified; node 100%/98.6%, repo green.
 
 ---

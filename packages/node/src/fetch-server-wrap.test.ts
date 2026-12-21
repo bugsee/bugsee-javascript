@@ -333,6 +333,32 @@ describe('wrapFetchHandler', () => {
       expect(shared.headers.get('Server-Timing')).toBe('app;dur=1');
     });
 
+    it('an app traceresponse set after ours is NOT deleted when a later request carries no headers', async () => {
+      let has = true;
+      const real = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const none = fakeClient({});
+      const shared = new Response(null, { status: 404 });
+      const handler = wrapFetchHandler(async () => shared, {
+        getClient: () => (has ? real : none),
+      });
+      await handler(makeReq('GET', '/a'));
+      shared.headers.set('traceresponse', 'app-own');
+      has = false;
+      await handler(makeReq('GET', '/b'));
+      expect(shared.headers.get('traceresponse')).toBe('app-own');
+    });
+
+    it('a Timing-Allow-Origin with surrounding blanks still does not accumulate on a reused Response', async () => {
+      const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const shared = new Response(null, { status: 404 });
+      const handler = wrapFetchHandler(async () => shared, {
+        getClient: () => client,
+        traceResponse: { timingAllowOrigin: 'https://a.test ' },
+      });
+      for (let i = 0; i < 3; i++) await handler(makeReq('GET', '/x'));
+      expect(shared.headers.get('Timing-Allow-Origin')).toBe('https://a.test');
+    });
+
     it('an app that changed traceresponse since we wrote it keeps its value', async () => {
       const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
       const shared = new Response(null, { status: 404 });
