@@ -971,6 +971,30 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  it('a launch without capture recovery leaves the default capture and marker databases alone', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const before = await dbNames(legacy);
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: false,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+      });
+      await coex.recoverDeadSiblings({ uploadPipeline: okPipeline() });
+      await coex.lateRecovery();
+      expect(await dbNames(legacy)).toEqual(before); // no empty marker database created
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
