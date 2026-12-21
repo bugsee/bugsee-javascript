@@ -152,6 +152,40 @@ describe('media health source', () => {
     expect(crumbs[0]?.data).not.toHaveProperty('errorMessage');
   });
 
+  it('hides the address of an element with a masked <source> child, but not an unmasked one', () => {
+    const { doc, crumbs } = setup();
+    const child = (masked: boolean) => ({
+      tagName: 'SOURCE',
+      closest: (sel: string) => (masked && sel.includes('data-bugsee-hidden') ? {} : null),
+      getAttribute: () => null,
+    });
+    const withChildren = (children: unknown[]) => video({ querySelectorAll: () => children }).el;
+    doc.emit('waiting', ev(withChildren([child(false), child(true)])));
+    doc.emit('waiting', ev(withChildren([child(false)])));
+    doc.emit('waiting', ev(video({ querySelectorAll: undefined }).el));
+    doc.emit(
+      'waiting',
+      ev(
+        video({
+          querySelectorAll: () => {
+            throw new Error('boom');
+          },
+        }).el,
+      ),
+    );
+    // only the first 16 children are looked at
+    doc.emit(
+      'waiting',
+      ev(withChildren([...Array.from({ length: 16 }, () => child(false)), child(true)])),
+    );
+    const srcs = crumbs.map((c) => (c.data as { src?: string }).src);
+    expect(srcs[0]).toBeUndefined();
+    expect(srcs[1]).toContain('cdn.example.com');
+    expect(srcs[2]).toContain('cdn.example.com');
+    expect(srcs[3]).toContain('cdn.example.com');
+    expect(srcs[4]).toContain('cdn.example.com');
+  });
+
   it('works in an XHTML document, whose tag names are lower-case', () => {
     const { doc, crumbs } = setup();
     doc.emit('waiting', ev(video({ tagName: 'video' }).el));
@@ -754,6 +788,44 @@ describe('media health source', () => {
       });
     });
 
+    it('only re-baselines the sample after a rebaseline (a blackout overlapped the interval)', () => {
+      const doc = fakeDoc();
+      const scheduler = fakeScheduler();
+      const source = createMediaHealthSource({ document: doc, scheduler }) as ReturnType<
+        typeof createMediaHealthSource
+      > & { rebaseline(): void };
+      const crumbs: BreadcrumbInput[] = [];
+      source.on('breadcrumb', (c) => crumbs.push(c));
+      const { el, quality } = video();
+      doc.emit('playing', ev(el));
+      source.rebaseline();
+      quality.droppedVideoFrames = 50;
+      quality.totalVideoFrames = 100;
+      scheduler.fire();
+      expect(crumbs).toEqual([]);
+      quality.droppedVideoFrames = 100;
+      quality.totalVideoFrames = 200;
+      scheduler.fire();
+      expect(crumbs).toHaveLength(1);
+      expect(crumbs[0]?.data).toMatchObject({ dropped: 50, total: 100 });
+      // a video that starts after a rebaseline belongs to the new epoch: its first interval is reported
+      source.rebaseline();
+      const later = video();
+      doc.emit('playing', ev(later.el));
+      later.quality.droppedVideoFrames = 50;
+      later.quality.totalVideoFrames = 100;
+      scheduler.fire();
+      expect(crumbs).toHaveLength(2);
+      // a video that played before, paused, and resumes after a rebaseline starts a fresh interval too
+      doc.emit('pause', ev(el));
+      source.rebaseline();
+      doc.emit('playing', ev(el));
+      quality.droppedVideoFrames = 200;
+      quality.totalVideoFrames = 300;
+      scheduler.fire();
+      expect(crumbs).toHaveLength(3);
+    });
+
     it('reports exactly the minimum burst and not one frame less', () => {
       const { doc, crumbs, scheduler } = setup();
       const { el, quality } = video();
@@ -1089,6 +1161,28 @@ describe('media health provider', () => {
     setNow(9_999); // 9998 ms into the window: still full
     doc.emit('waiting', ev(video().el));
     expect(sink).toHaveLength(20);
+  });
+
+  it('tells the source to re-baseline on every blackout transition, until stopped', () => {
+    const listeners = new Set<(on: boolean) => void>();
+    const gate: BlackoutGate = {
+      isActive: () => false,
+      onChange: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    };
+    const doc = fakeDoc();
+    const source = createMediaHealthSource({ document: doc, scheduler: fakeScheduler() });
+    const rebaseline = vi.fn();
+    (source as unknown as { rebaseline: () => void }).rebaseline = rebaseline;
+    const provider = createMediaHealthProvider(source, () => {}, gate);
+    provider.start({} as OptionsContainer);
+    for (const l of listeners) l(true);
+    for (const l of listeners) l(false);
+    expect(rebaseline).toHaveBeenCalledTimes(2);
+    provider.stop();
+    expect(listeners.size).toBe(0);
   });
 
   it('forgets suppressed counts across a restart', () => {

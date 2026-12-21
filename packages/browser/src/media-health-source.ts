@@ -56,6 +56,7 @@ const MAX_MESSAGE = 200;
 /** Longer raw text is not reported at all: clipping BEFORE sanitizing could cut a secret into a shape the sanitizers miss. */
 const MAX_RAW_SRC = 8192;
 const MAX_RAW_MESSAGE = 2000;
+const MAX_CHILD_SCAN = 16;
 /** At most this many breadcrumbs per {@link WINDOW_MS}; the rest are counted and reported on the next one. */
 const MAX_PER_WINDOW = 20;
 const WINDOW_MS = 10_000;
@@ -79,7 +80,10 @@ export interface MediaHealthEnv {
   now?: () => number;
 }
 
-export type MediaHealthSource = EventSubscribable<{ breadcrumb: BreadcrumbInput }>;
+export type MediaHealthSource = EventSubscribable<{ breadcrumb: BreadcrumbInput }> & {
+  /** The next dropped-frame sample of every video only re-baselines (a blackout began or ended in the interval). */
+  rebaseline?(): void;
+};
 
 interface MediaLike {
   tagName?: unknown;
@@ -95,6 +99,7 @@ interface MediaLike {
   parentElement?: unknown;
   nextElementSibling?: unknown;
   getAttribute?: (name: string) => string | null;
+  querySelectorAll?: (selector: string) => ArrayLike<unknown>;
   getVideoPlaybackQuality?: () => unknown;
 }
 
@@ -104,6 +109,8 @@ interface ElementState {
   total: number;
   /** Time of the last stall breadcrumb, per event type. */
   stalledAt: Record<string, number>;
+  /** The {@link MediaHealthSourceImpl.rebaseline} epoch the baseline belongs to. */
+  epoch: number;
 }
 
 const globalTimers = globalThis as unknown as Scheduler;
@@ -127,6 +134,7 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   readonly #tracked = new Set<WeakRef<object>>();
   #timer: unknown;
   #timerOn = false;
+  #epoch = 0;
 
   constructor(env: MediaHealthEnv) {
     super();
@@ -138,7 +146,7 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   #stateOf(el: object): ElementState {
     let state = this.#states.get(el);
     if (state === undefined) {
-      state = { dropped: 0, total: 0, stalledAt: {} };
+      state = { dropped: 0, total: 0, stalledAt: {}, epoch: this.#epoch };
       this.#states.set(el, state);
     }
     return state;
@@ -176,7 +184,9 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     if (desc.tag !== undefined) data['view.tag'] = desc.tag;
     if (desc.id !== undefined) data['view.id'] = desc.id;
     if (desc.class !== undefined) data['view.class'] = desc.class;
-    const src = address ?? hostRead(() => el.currentSrc || el.src);
+    // `currentSrc` is whichever <source> child the browser picked, so a masked child hides the address of the whole element.
+    const src =
+      address ?? (this.#hasMaskedChild(el) ? undefined : hostRead(() => el.currentSrc || el.src));
     if (typeof src === 'string' && src !== '' && src.length <= MAX_RAW_SRC) {
       data.src = src.startsWith('blob:') ? 'blob:' : sanitizeUrl(src).slice(0, MAX_SRC);
     }
@@ -189,6 +199,20 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     const networkState = asNumber(el.networkState);
     if (networkState !== undefined) data['networkState'] = networkState;
     return data;
+  }
+
+  #hasMaskedChild(el: MediaLike): boolean {
+    const children = hostRead(() => el.querySelectorAll?.('source'));
+    if (children == null) return false;
+    for (let i = 0; i < children.length && i < MAX_CHILD_SCAN; i++) {
+      if (isMaskedTarget(children[i])) return true;
+    }
+    return false;
+  }
+
+  /** A blackout began or ended: whatever interval is in flight overlaps it, so the next sample only re-baselines. */
+  rebaseline(): void {
+    this.#epoch += 1;
   }
 
   #untrack(el: object): void {
@@ -288,6 +312,7 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     const quality = this.#quality(el);
     state.dropped = quality?.dropped ?? 0;
     state.total = quality?.total ?? 0;
+    state.epoch = this.#epoch;
     state.ref = new WeakRef(el);
     this.#tracked.add(state.ref);
     if (!this.#timerOn) {
@@ -326,6 +351,10 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
         const total = quality.total - state.total;
         state.dropped = quality.dropped;
         state.total = quality.total;
+        if (state.epoch !== this.#epoch) {
+          state.epoch = this.#epoch;
+          continue; // a blackout began or ended within this interval: not reported, baseline only
+        }
         // A masked video stays tracked (nothing says when it is unmasked) but is neither described nor reported meanwhile; its
         // baseline still moves, so frames dropped while masked are never folded into the first interval after the mask lifts.
         if (isMaskedTarget(el)) continue;
@@ -448,6 +477,7 @@ class MediaHealthProvider extends CaptureProviderBase {
   readonly #now: () => number;
   readonly #srcFilter: SrcFilter | undefined;
   #off: (() => void) | undefined;
+  #offBlackout: (() => void) | undefined;
   #windowStart = 0;
   #sent = 0;
   #dropped = 0;
@@ -496,6 +526,8 @@ class MediaHealthProvider extends CaptureProviderBase {
     this.#windowStart = 0;
     this.#sent = 0;
     this.#dropped = 0;
+    // An interval of dropped frames that overlaps a blackout is never reported: the source re-baselines on each transition.
+    this.#offBlackout = this.#blackout?.onChange(() => this.#source.rebaseline?.());
     this.#off = this.#source.on('breadcrumb', (original) => {
       if (this.#blackout?.isActive() === true) return;
       const at = this.#now();
@@ -518,6 +550,8 @@ class MediaHealthProvider extends CaptureProviderBase {
   protected override onStop(): void {
     this.#off?.();
     this.#off = undefined;
+    this.#offBlackout?.();
+    this.#offBlackout = undefined;
   }
 }
 
