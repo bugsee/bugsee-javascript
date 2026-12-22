@@ -1401,11 +1401,11 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
   ])('stop(%s) is no bound at all (#603): it waits for the finalize', async (_n, value) => {
     const { scheduler, fire, intervals } = fakeScheduler();
     const client = await track(launch('tok', base({ carrier: {}, scheduler })));
+    const armedBefore = intervals.length;
     const stopped = client.stop(value);
-    expect(intervals.some((i) => i.ms === value)).toBe(false); // the raw value never reaches a timer
-    // ...and no deadline of ANY kind was armed (an undefined or 0 ms one would fire at once on a real scheduler)
-    expect(intervals.some((i) => !(typeof i.ms === 'number' && i.ms > 0))).toBe(false);
-    expect(intervals.every((i) => i.ms !== 0)).toBe(true);
+    // The only timer stop() arms is the finalize grace period: no deadline of any kind (not the raw value, not an
+    // undefined / 0 / clamped one, which a real scheduler would fire at once) is armed for an unbounded timeout.
+    expect(intervals.slice(armedBefore).map((i) => i.ms)).toEqual([STOP_GRACE_MS]);
     let settled = false;
     void stopped.then(() => {
       settled = true;

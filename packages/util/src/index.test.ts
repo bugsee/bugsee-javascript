@@ -41,5 +41,6 @@ describe('@bugsee/util public surface', () => {
     for (const name of expected) {
       expect(typeof surface[name]).toBe('function');
     }
+    expect(util.MAX_TIMER_DELAY_MS).toBe(2 ** 31 - 1);
   });
 });

@@ -193,7 +193,7 @@ export async function runInEdgeContext<T>(
     // to await. Both are async failures of the upload, which must never become the request's outcome.
     const flushed = async (timeoutMs: number): Promise<void> => {
       try {
-        // A non-finite deadline means NO deadline, as documented on `flushTimeoutMs` (this option keeps NaN and
+        // A non-finite deadline means NO deadline (this option keeps NaN and
         // -Infinity unbounded too; `client.flush` itself reads NaN as "do not wait"). `undefined` is the unbounded form.
         const delivered = await client.flush(
           NumberIsFinite(timeoutMs) ? timeoutMs : (undefined as unknown as number),
