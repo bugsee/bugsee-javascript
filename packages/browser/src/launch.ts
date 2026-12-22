@@ -144,7 +144,7 @@ import { createLateRejections } from './late-rejections';
 import { createMediaHealthProvider, mediaHealthSourceFor } from './media-health-source';
 import { createNavigationApiProvider, navigationApiSourceFor } from './navigation-api-source';
 import { nextTask } from './next-task';
-import { installPageHideFlush } from './page-lifecycle';
+import { documentVisibility, installPageHideFlush } from './page-lifecycle';
 import { createCpuPressureProducers } from './pressure-producer';
 import {
   createReportDialogLauncher,
@@ -2306,6 +2306,7 @@ async function buildLaunch(
         ),
         scheduler: options.scheduler ?? defaultScheduler,
         windowMs: maxRecordingTime * 1000,
+        ...(domDocument !== undefined ? { visibility: documentVisibility(domDocument) } : {}),
         sampleIntervalMs:
           resolved.options.get(
             BrowserProfilingOption.SamplingInterval,

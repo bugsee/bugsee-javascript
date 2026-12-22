@@ -12,15 +12,37 @@ import {
   startMockCollector,
 } from '@bugsee/e2e-kit';
 import { build } from 'esbuild';
-import { type Browser, chromium } from 'playwright';
+import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const scenarioPath = fileURLToPath(new URL('../app/report-dialog-scenario.ts', import.meta.url));
+
+const HEAVY_MS = Number(process.env.HEAVY_MS ?? 125_000);
+const HEAVY_SOURCE = (() => {
+  let seed = 12345;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const fns: string[] = [];
+  for (let i = 0; i < 300; i++) {
+    const a = Math.floor(rnd() * 300);
+    const b = Math.floor(rnd() * 300);
+    fns.push(
+      `function heavy${i}(d){ if (d <= 0) { return i0 = (i0 + 1) | 0; } return Math.random() < .5 ? heavy${a}(d - 1) : heavy${b}(d - 1); }`,
+    );
+  }
+  return `var i0 = 0; ${fns.join('\n')}
+window.runHeavy = function (ms) { const end = performance.now() + ms; while (performance.now() < end) { window['heavy' + Math.floor(Math.random() * 300)](2 + Math.floor(Math.random() * 8)); } };`;
+})();
 
 const PAGE = `<!doctype html><html><head><title>profiling e2e</title></head><body>
 <script>
 function spinForProfile(ms) { const end = performance.now() + ms; while (performance.now() < end) {} }
 window.spinForProfile = spinForProfile;
+// A stack-diverse workload (#568): 300 named functions with a fixed random call graph, depth up to 9, walked along a
+// random path, so nearly every sample is a NEW call stack (the worst case for the retained size).
+${HEAVY_SOURCE}
 </script>
 <script src="/scenario.js"></script></body></html>`;
 
@@ -89,7 +111,11 @@ describe('CPU profiling - real Chromium (#508)', () => {
     await browser?.close();
   });
 
-  async function run(path: string, options: Record<string, unknown>) {
+  async function run(
+    path: string,
+    options: Record<string, unknown>,
+    work?: (page: Page) => Promise<unknown>,
+  ) {
     const collector = await startMockCollector();
     const server = await startPageServer(script);
     const context = await browser.newContext();
@@ -107,23 +133,24 @@ describe('CPU profiling - real Chromium (#508)', () => {
       await page.waitForFunction(
         () => (window as unknown as { __ready?: boolean }).__ready === true,
       );
-      const sdkErrors = await page.evaluate(async () => {
+      const extra = await work?.(page);
+      const sdkErrors = await page.evaluate(async (spin) => {
         const w = window as unknown as {
           spinForProfile(ms: number): void;
           __sdkErrors: string[];
           __bugsee: { logException(e: unknown): Promise<unknown>; flush(): Promise<unknown> };
         };
-        w.spinForProfile(250);
+        if (spin) w.spinForProfile(250);
         await w.__bugsee.logException(new Error('profile me'));
         await w.__bugsee.flush();
         return w.__sdkErrors;
-      });
+      }, work === undefined);
       const bundles = parseBundles(collector);
       expect(bundles).toHaveLength(1);
       assertNoContractViolations(collector);
       const bundle = bundles[0];
       if (bundle === undefined) throw new Error('no bundle');
-      return { bundle, sdkErrors };
+      return { bundle, sdkErrors, extra };
     } finally {
       await context.close();
       await server.close();
@@ -162,4 +189,92 @@ describe('CPU profiling - real Chromium (#508)', () => {
     const { bundle } = await run('/policy', {});
     expect(bundle.files['profile.json']).toBeUndefined();
   }, 120_000);
+
+  // Hide / show the tab the way the page sees it (the SDK listens to `visibilitychange` on the document).
+  const setVisibility = (page: Page, state: 'hidden' | 'visible') =>
+    page.evaluate((st) => {
+      Object.defineProperty(document, 'visibilityState', { value: st, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+
+  it('pauses while the tab is hidden: the gap shows as one real interval, and nothing is sampled meanwhile (#568)', async () => {
+    const { bundle } = await run(
+      '/policy',
+      { profiling: true, profilingSamplingIntervalMicros: 10_000 },
+      async (page) => {
+        await page.evaluate(() =>
+          (window as never as { spinForProfile(ms: number): void }).spinForProfile(5500),
+        );
+        await setVisibility(page, 'hidden');
+        await page.waitForTimeout(2500);
+        await setVisibility(page, 'visible');
+        await page.evaluate(() =>
+          (window as never as { spinForProfile(ms: number): void }).spinForProfile(300),
+        );
+      },
+    );
+    const profile = readJson<CpuProfile>(bundle, 'profile.json');
+    const biggestGapUs = Math.max(...profile.timeDeltas);
+    expect(biggestGapUs).toBeGreaterThan(2_000_000); // ~2.5 s hidden, no samples in it
+    expect(biggestGapUs).toBeLessThan(5_000_000);
+    expect(profile.samples.length).toBeGreaterThan(300); // both sides of the gap
+    const ids = new Set(profile.nodes.map((n) => n.id));
+    for (const id of profile.samples) expect(ids.has(id)).toBe(true);
+    expect(profile.timeDeltas.every((d) => d >= 0)).toBe(true);
+  }, 120_000);
+
+  it('a report right after a resume still carries the samples from just before the hide (#568)', async () => {
+    const { bundle } = await run(
+      '/policy',
+      { profiling: true, profilingSamplingIntervalMicros: 10_000 },
+      async (page) => {
+        await page.evaluate(() =>
+          (window as never as { spinForProfile(ms: number): void }).spinForProfile(400),
+        );
+        await setVisibility(page, 'hidden');
+        await page.waitForTimeout(200);
+        await setVisibility(page, 'visible');
+      },
+    );
+    const profile = readJson<CpuProfile>(bundle, 'profile.json');
+    const spin = profile.nodes.find((n) => n.callFrame.functionName === 'spinForProfile');
+    expect(spin?.hitCount).toBeGreaterThan(10);
+  }, 120_000);
+
+  it('stack-diverse worst case over TWO 60 s chunks stays under the memory backstop: untruncated, bounded profile.json and heap (#568)', async () => {
+    const { bundle, extra } = await run(
+      '/policy',
+      { profiling: true, profilingSamplingIntervalMicros: 10_000, maxRecordingTime: 600 },
+      async (page) => {
+        const cdp = await page.context().newCDPSession(page);
+        const heap = async () => {
+          await cdp.send('HeapProfiler.collectGarbage');
+          return ((await cdp.send('Runtime.getHeapUsage')) as { usedSize: number }).usedSize;
+        };
+        const before = await heap();
+        // In 1 s slices from Node, so the page's event loop turns between them: a single long synchronous block
+        // would hold back the 60 s chunk timer and the buffer-full rotation, and only ONE chunk would ever exist.
+        for (let spent = 0; spent < HEAVY_MS; spent += 1000) {
+          await page.evaluate(
+            (ms) => (window as never as { runHeavy(ms: number): void }).runHeavy(ms),
+            1000,
+          );
+        }
+        const after = await heap();
+        return { before, after };
+      },
+    );
+    const profile = readJson<CpuProfile & { bugsee?: unknown }>(bundle, 'profile.json');
+    const bytes = (bundle.files['profile.json'] as Uint8Array).byteLength;
+    const heap = extra as { before: number; after: number };
+    console.log(
+      `[#568 measurement] run=${HEAVY_MS / 1000}s samples=${profile.samples.length} nodes=${profile.nodes.length} profile.json=${(bytes / 1024).toFixed(0)}KB retainedHeap=${((heap.after - heap.before) / 1024).toFixed(0)}KB`,
+    );
+    expect(profile.bugsee).toBeUndefined();
+    // The profile really spans more than one chunk: losing the earlier chunks would fail this.
+    expect((profile.endTime - profile.startTime) / 1e6).toBeGreaterThan(HEAVY_MS / 1000 - 20);
+    expect(profile.samples.length).toBeGreaterThan(500);
+    expect(bytes).toBeLessThan(30 * 1024 * 1024);
+    expect(heap.after - heap.before).toBeLessThan(30 * 1024 * 1024);
+  }, 300_000);
 });

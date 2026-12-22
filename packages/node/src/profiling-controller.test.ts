@@ -1,7 +1,13 @@
 import type { Scheduler } from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
-import { createProfilingController, MAX_ROLLING_INTERVAL_MS } from './profiling-controller';
+import {
+  CHUNK_MS,
+  createProfilingController,
+  MAX_RETAINED_NODES,
+  MAX_RETAINED_SAMPLES,
+  MAX_ROLLING_INTERVAL_MS,
+} from './profiling-controller';
 
 // Drain microtasks (the serialization chain settles across several `.then` hops + promise adoption).
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -68,16 +74,17 @@ function fakeScheduler() {
 
 describe('createProfilingController', () => {
   it.each([
-    [2 ** 31 - 1, 2 ** 31 - 1],
-    [2 ** 31, 2 ** 31 - 1],
-    [2 ** 40, 2 ** 31 - 1],
-    [3_600_000, 3_600_000],
+    [2 ** 31 - 1, 60_000],
+    [2 ** 31, 60_000],
+    [2 ** 40, 60_000],
+    [3_600_000, 60_000],
+    [60_000, 60_000],
     [1000, 1000],
     [0, 60_000],
     [-5, 60_000],
     [Number.NaN, 60_000],
     [Number.POSITIVE_INFINITY, 60_000],
-  ])('a rolling interval of %f ms schedules the timer at %i (never a delay Node runs as 1 ms)', (given, expected) => {
+  ])('a window of %f ms ticks every min(window, 60 s) = %i ms (never a delay Node runs as 1 ms)', (given, expected) => {
     const s = fakeScheduler();
     createProfilingController({
       profiler: fakeProfiler().profiler,
@@ -180,8 +187,11 @@ describe('createProfilingController', () => {
     p.resolveNext(aProfile()); // resolve #1
     await flush();
     expect(p.calls.collect).toBe(2); // now the snapshot's collect runs
-    p.resolveNext(aProfile({ endTime: 99 }));
-    expect((await snap)[0]?.data).toEqual(aProfile({ endTime: 99 }));
+    p.resolveNext(aProfile({ startTime: 50, endTime: 99, samples: [1, 1], timeDeltas: [0, 10] }));
+    // the report carries the chunk the tick cut AND its own, merged in order
+    const merged = (await snap)[0]?.data as CpuProfile;
+    expect(merged.samples).toEqual([1, 1, 1]);
+    expect(merged.endTime).toBe(99);
   });
 
   it('stop() clears the rolling timer and stops the profiler', () => {
@@ -623,5 +633,212 @@ describe('createProfilingController', () => {
       await c.hold(STALL);
       expect(p.calls.collect).toBe(2);
     });
+  });
+});
+
+describe('chunked retention', () => {
+  // A profiler that hands out the given segments in order (then empty ones).
+  const sequence = (profiles: CpuProfile[]) => {
+    const queue = [...profiles];
+    const profiler: CpuProfiler = {
+      running: true,
+      async start() {},
+      async collect() {
+        return queue.shift();
+      },
+      async stop() {
+        return undefined;
+      },
+    };
+    return profiler;
+  };
+  // `count` samples of node 1, 1 ms apart, starting at `start` (microseconds).
+  const chunk = (start: number, count: number, nodes = 1): CpuProfile => ({
+    nodes: Array.from({ length: nodes }, (_, i) => ({ id: i + 1, hitCount: 0, children: [] })),
+    startTime: start,
+    endTime: start + count * 1000,
+    samples: Array.from({ length: count }, () => 1),
+    timeDeltas: Array.from({ length: count }, (_, i) => (i === 0 ? 0 : 1000)),
+  });
+  const make = (profiles: CpuProfile[], windowMs: number, chunkMs?: number) => {
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence(profiles),
+      scheduler: s.scheduler,
+      rollingIntervalMs: windowMs,
+      ...(chunkMs !== undefined ? { chunkMs } : {}),
+      now: () => (t += 10_000), // every read is past the hold TTL
+    });
+    c.start();
+    return { c, s };
+  };
+  const tick = async (s: ReturnType<typeof fakeScheduler>) => {
+    s.fire();
+    await flush();
+  };
+  const snap = async (c: ReturnType<typeof createProfilingController>) =>
+    (await c.snapshot(1))[0]?.data as (CpuProfile & { bugsee?: unknown }) | undefined;
+
+  it('exports the 60 s chunk length', () => {
+    expect(CHUNK_MS).toBe(60_000);
+  });
+
+  it('keeps the chunks of the whole window and merges them with the report segment', async () => {
+    const { c, s } = make([chunk(0, 3), chunk(10_000_000, 2), chunk(20_000_000, 1)], 3_600_000);
+    await tick(s);
+    await tick(s);
+    const p = await snap(c);
+    expect(p?.samples).toHaveLength(6);
+    expect(p?.startTime).toBe(0);
+    expect(p?.endTime).toBe(20_001_000);
+    expect(p?.bugsee).toBeUndefined();
+    expect((p?.nodes as unknown[]).length).toBe(1); // each chunk is a lone root: they share the merged one
+  });
+
+  it('cuts at the window: a chunk that ended before it is gone, and a chunk straddling it is trimmed', async () => {
+    // window 15 s: the newest ends at 30_001_000 us, so the cutoff is 15_001_000
+    const { c, s } = make([chunk(0, 3), chunk(10_000_000, 7_000), chunk(30_000_000, 1)], 15_000);
+    await tick(s);
+    await tick(s);
+    const p = await snap(c);
+    // chunk 1 ended at 3 ms: out. chunk 2 (10 s .. 17 s) keeps the samples from 15.001 s on (1,999). chunk 3: one.
+    expect(p?.samples).toHaveLength(2_000);
+    expect(p?.startTime).toBe(15_001_000);
+    expect((p?.timeDeltas ?? []).every((d) => d >= 0)).toBe(true);
+  });
+
+  it('drops the OLDEST chunk when retained samples pass the backstop, never the newest, and marks it', async () => {
+    const half = MAX_RETAINED_SAMPLES / 2 + 1;
+    const { c, s } = make([chunk(0, half), chunk(1e9, half), chunk(2e9, half)], 1e9);
+    await tick(s);
+    await tick(s);
+    const p = await snap(c);
+    expect(p?.samples).toHaveLength(half); // only the newest survives
+    expect(p?.startTime).toBe(2e9);
+    expect(p?.bugsee).toEqual({
+      truncated: true,
+      reason: 'samples',
+      droppedChunks: 2,
+      droppedSamples: 2 * half,
+    });
+  });
+
+  it('keeps the newer of two chunks that fit, dropping only the oldest', async () => {
+    const third = Math.floor(MAX_RETAINED_SAMPLES / 3) + 1;
+    const { c, s } = make(
+      [chunk(0, third), chunk(1e9, third), chunk(2e9, third), chunk(3e9, 1)],
+      1e12,
+    );
+    await tick(s);
+    await tick(s);
+    await tick(s);
+    const p = await snap(c);
+    // 3 * third > limit: the oldest goes; the two newest + the report's one sample fit
+    expect(p?.startTime).toBe(1e9);
+    expect(p?.samples).toHaveLength(2 * third + 1);
+    expect(p?.bugsee).toMatchObject({ droppedChunks: 1, droppedSamples: third });
+  });
+
+  it('backstop on nodes: few samples but many unique stacks still trips it', async () => {
+    const { c, s } = make(
+      [chunk(0, 2, MAX_RETAINED_NODES / 2 + 1), chunk(1e6, 2, MAX_RETAINED_NODES / 2 + 1)],
+      1e9,
+    );
+    await tick(s);
+    const p = await snap(c);
+    expect(p?.samples).toHaveLength(2);
+    expect(p?.startTime).toBe(1e6);
+    expect(p?.bugsee).toMatchObject({ reason: 'stacks', droppedChunks: 1, droppedSamples: 2 });
+  });
+
+  it('the truncation marker goes on a copy: a retained lone chunk is never mutated', async () => {
+    const big = chunk(1e6, 2, MAX_RETAINED_NODES + 1);
+    const { c, s } = make([chunk(0, 2, 2), big], 1e9);
+    await tick(s);
+    const p = await snap(c);
+    expect(p?.bugsee).toMatchObject({ droppedChunks: 1 });
+    expect(p).not.toBe(big);
+    expect('bugsee' in big).toBe(false);
+  });
+
+  it('a lone chunk over the budget is kept, unmarked', async () => {
+    const { c } = make([chunk(0, MAX_RETAINED_SAMPLES + 3)], 1e9);
+    const p = await snap(c);
+    expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES + 3);
+    expect(p?.bugsee).toBeUndefined();
+  });
+
+  it('a drop that has left the window is not reported as truncation', async () => {
+    const half = MAX_RETAINED_SAMPLES / 2 + 1;
+    // window 10 s: the drop happens at the 2nd collect, a far later chunk then makes the dropped one irrelevant
+    const { c, s } = make([chunk(0, half), chunk(1000, half), chunk(1e12, 1)], 10_000);
+    await tick(s);
+    await tick(s);
+    const p = await snap(c);
+    expect(p?.bugsee).toBeUndefined();
+  });
+
+  it('retains a chunk once: a held segment reused by a later report is not merged twice', async () => {
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, 5)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => (t += 1),
+    });
+    c.start();
+    await c.hold(5);
+    const p = (await c.snapshot(1))[0]?.data as CpuProfile;
+    expect(p.samples).toHaveLength(5);
+  });
+
+  it('retains nothing after stop(): a collect that lands later does not resurrect the window', async () => {
+    const s = fakeScheduler();
+    let release: (p: CpuProfile) => void = () => undefined;
+    let calls = 0;
+    const profiler: CpuProfiler = {
+      running: true,
+      async start() {},
+      collect: () => {
+        if (calls++ > 0) return Promise.resolve(undefined);
+        return new Promise<CpuProfile>((resolve) => (release = resolve));
+      },
+      async stop() {
+        return undefined;
+      },
+    };
+    const c = createProfilingController({
+      profiler,
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+    });
+    c.start();
+    const pending = c.snapshot(1);
+    await flush();
+    c.stop();
+    release(chunk(0, 2));
+    // the report in flight still answers with its own segment alone
+    expect(((await pending)[0]?.data as CpuProfile).samples).toHaveLength(2);
+    expect(await c.snapshot(2)).toEqual([]);
+  });
+
+  it('a report whose window holds no sample yields no profile', async () => {
+    // the segment ended 1,000 s after its only sample; the window is 1 s
+    const { c } = make([{ ...chunk(0, 1), endTime: 1e9 }], 1_000);
+    expect(await c.snapshot(1)).toEqual([]);
+  });
+
+  it('counts a segment without a samples array as empty for the backstop', async () => {
+    const { c, s } = make([{ ...chunk(0, 1), samples: undefined }, chunk(1e6, 2)], 1e9);
+    await tick(s);
+    expect((await snap(c))?.bugsee).toBeUndefined();
+  });
+
+  it('ticks at the given chunk length when shorter than the window', () => {
+    expect(make([], 3_600_000, 5_000).s.intervalMs()).toBe(5_000);
+    expect(make([], 1_000, 5_000).s.intervalMs()).toBe(1_000);
+    expect(make([], 3_600_000, -1).s.intervalMs()).toBe(60_000);
   });
 });

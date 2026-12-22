@@ -1,12 +1,14 @@
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
 import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
+import { type MergedCpuProfile, mergeCpuProfiles } from './cpu-profile-merge';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
 
-// The rolling CPU-profiling controller (node diagnostics). It runs the V8 sampling profiler
-// continuously and exposes a pull-at-report SNAPSHOT source that attaches the current segment to the
-// incident bundle as `profile.json`. A rolling-restart timer (every recording window) discards the
-// accreting segment so a long-lived process never accumulates an unbounded profile; the segment the
-// report pulls always ENDS at the report, so the just-occurred incident's frames are in it.
+// The rolling CPU-profiling controller (node diagnostics). It runs the V8 sampling profiler continuously and
+// exposes a pull-at-report SNAPSHOT source that attaches the profile to the incident bundle as `profile.json`.
+// A rolling-restart timer cuts the profile into CHUNKS of at most 60 s; the chunks are retained for the whole
+// recording window (`rollingIntervalMs`), bounded by a memory backstop (oldest chunk dropped first, the newest
+// never), and a report merges them into ONE profile that ENDS at the report, so the just-occurred incident's
+// frames are in it. A truncated profile carries a top-level `bugsee` marker.
 //
 // Both the rolling timer and the report snapshot call profiler.collect() (which stop+restarts the
 // session), so they MUST be serialized — two concurrent Profiler.stop calls would corrupt the inspector
@@ -15,8 +17,10 @@ import type { CpuProfile, CpuProfiler } from './cpu-profiler';
 export interface ProfilingControllerDeps {
   profiler: CpuProfiler;
   scheduler: Scheduler;
-  /** Rolling-restart interval (ms) — the cap on a single segment; typically the recording window. */
+  /** The retention window (ms), `maxRecordingTime`: chunks are kept for all of it and a report holds at most this much. */
   rollingIntervalMs: number;
+  /** The longest a single chunk runs (ms). Default 60 s; the rolling tick is `min(window, chunkMs)`. */
+  chunkMs?: number;
   /** Wall-clock ms; injectable for tests. Default `Date.now`. */
   now?: () => number;
 }
@@ -33,11 +37,25 @@ const LATE_TICK_MS = 250;
 
 /**
  * The longest timer delay: above 2^31-1 ms (~24.8 days) Node fires the timer every 1 ms (TimeoutOverflowWarning), so a
- * huge `maxRecordingTime` would restart the profiler continuously. Node's segment IS the report's window (there is no
- * separate report-time cutoff), so the interval is clamped only at the overflow limit, not shortened further.
+ * huge `maxRecordingTime` would restart the profiler continuously. The retention window is clamped only at that limit;
+ * the tick itself is `min(window, chunkMs)`.
  */
 export const MAX_ROLLING_INTERVAL_MS = 2_147_483_647;
 const DEFAULT_ROLLING_INTERVAL_MS = 60_000;
+/** One chunk is at most 60 s (same unit as the browser profiler). */
+export const CHUNK_MS = 60_000;
+
+/**
+ * The memory backstop on everything retained, sized to about 25 MB of heap at the limits. Derived from the
+ * measurements on #568: a cpuprofile node (a unique stack) costs about 170 B, and a sample about 16 B parsed (a
+ * `samples` and a `timeDeltas` number, 8 B each; about 8 B serialized):
+ *   1,000,000 samples * 16 B  = ~16 MB  (~21 min at the measured ~46,000 samples/min of the 1 ms default)
+ *      50,000 nodes   * 170 B = ~8.5 MB
+ * Samples grow with time, nodes with call-path diversity, so BOTH are capped. Over either, the OLDEST chunk goes
+ * first; the newest never does.
+ */
+export const MAX_RETAINED_SAMPLES = 1_000_000;
+export const MAX_RETAINED_NODES = 50_000;
 
 /** A collected profile segment: when it began (the previous collect, or the start) and ended (wall clock). */
 interface Segment {
@@ -75,11 +93,17 @@ export interface ProfilingController {
 export function createProfilingController(deps: ProfilingControllerDeps): ProfilingController {
   const { profiler, scheduler } = deps;
   // A non-positive or non-finite interval would also fire every 1 ms: fall back to the default window.
-  const rollingIntervalMs = MathMin(
+  const windowMs = MathMin(
     NumberIsFinite(deps.rollingIntervalMs) && deps.rollingIntervalMs > 0
       ? deps.rollingIntervalMs
       : DEFAULT_ROLLING_INTERVAL_MS,
     MAX_ROLLING_INTERVAL_MS,
+  );
+  const rollingIntervalMs = MathMin(
+    windowMs,
+    NumberIsFinite(deps.chunkMs) && (deps.chunkMs as number) > 0
+      ? (deps.chunkMs as number)
+      : CHUNK_MS,
   );
   const now = deps.now ?? Date.now;
   let handle: unknown;
@@ -92,8 +116,34 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
    * it, and the watchdog's later hold() would collect an empty segment and lose the stall's frames.
    */
   let recent: Segment[] = [];
+  /** The chunks retained for the window (every segment collected, oldest first), bounded by the backstop. */
+  let chunks: Segment[] = [];
+  /** Chunks the backstop dropped that were still in the window: the profile-clock time each ended, and its samples. */
+  let dropped: { endUs: number; samples: number; reason: 'samples' | 'stacks' }[] = [];
   let segmentSince = now();
   let epoch = 0; // bumped by stop(): a collect still in flight then must not record its segment
+
+  const samplesOf = (s: Segment): number => s.profile.samples?.length ?? 0;
+  const cutoffUs = (newest: Segment): number => newest.profile.endTime - windowMs * 1000;
+
+  // Keep a freshly collected segment: expire chunks that ended before the window, then enforce the backstop by
+  // dropping the OLDEST chunk first (never the newest, the one just collected).
+  const retainChunk = (segment: Segment): void => {
+    chunks.push(segment);
+    const cutoff = cutoffUs(segment);
+    chunks = chunks.filter((c) => c.profile.endTime >= cutoff);
+    dropped = dropped.filter((d) => d.endUs >= cutoff);
+    const reason = (): 'samples' | 'stacks' | undefined =>
+      chunks.reduce((n, c) => n + samplesOf(c), 0) > MAX_RETAINED_SAMPLES
+        ? 'samples'
+        : chunks.reduce((n, c) => n + c.profile.nodes.length, 0) > MAX_RETAINED_NODES
+          ? 'stacks'
+          : undefined;
+    for (let why = reason(); why !== undefined && chunks.length > 1; why = reason()) {
+      const oldest = chunks.shift() as Segment;
+      dropped.push({ endUs: oldest.profile.endTime, samples: samplesOf(oldest), reason: why });
+    }
+  };
 
   // Serialize every collect() so the rolling tick and a report never stop+restart the session at once.
   // profiler.collect() resolves (never rejects), so the chain stays settled.
@@ -137,6 +187,9 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       if (retain) {
         held = segment;
       }
+      if (generation === epoch) {
+        retainChunk(segment);
+      }
       return segment;
     });
     chain = next;
@@ -167,7 +220,30 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
 
     async snapshot(now: number): Promise<CaptureDataEntry[]> {
       const segment = await collect(false);
-      return segment ? [new CaptureDataEntryBase('profile', now, segment.profile)] : [];
+      if (!segment) return [];
+      // The chunks of the window, ending with this segment (a stop() meanwhile emptied them: this one alone).
+      const parts = chunks.includes(segment) ? chunks : [segment];
+      const cutoff = cutoffUs(parts[parts.length - 1] as Segment); // the NEWEST chunk bounds the window (a reused held segment may be older)
+      const merged: MergedCpuProfile | undefined = mergeCpuProfiles(
+        parts.map((c) => c.profile),
+        cutoff,
+      );
+      if (merged === undefined) return [];
+      const lost = dropped; // pruned against the newest chunk's window, the one used above
+      // A COPY carries the marker: a lone chunk comes back from the merge as the retained object itself.
+      const out: MergedCpuProfile =
+        lost.length === 0
+          ? merged
+          : {
+              ...merged,
+              bugsee: {
+                truncated: true,
+                reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
+                droppedChunks: lost.length,
+                droppedSamples: lost.reduce((n, d) => n + d.samples, 0),
+              },
+            };
+      return [new CaptureDataEntryBase('profile', now, out)];
     },
 
     hold: async (stallMs, startedAt) => {
@@ -191,6 +267,8 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
     stop() {
       held = undefined;
       recent = [];
+      chunks = [];
+      dropped = [];
       epoch += 1;
       if (handle !== undefined) {
         scheduler.clearInterval(handle);

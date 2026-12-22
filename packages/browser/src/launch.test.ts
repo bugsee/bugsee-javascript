@@ -2043,13 +2043,13 @@ describe('launch', () => {
         'tok',
         baseOptions({ transport: uploadTransport(), captureStore: memStore(), profiling: true }),
       );
-      // The buffer holds one maxRecordingTime window (60 s) of 10 ms samples, plus headroom.
-      expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 7500 });
+      // The buffer holds 1.5 chunks (60 s each) of 10 ms samples.
+      expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
       await client.stop();
       expect(made[0]?.stop).toHaveBeenCalledTimes(1);
     });
 
-    it('rolls the profiler on the injected scheduler, every maxRecordingTime window', async () => {
+    it('rolls the profiler on the injected scheduler in 60 s chunks, whatever maxRecordingTime is', async () => {
       vi.stubGlobal('Profiler', FakeProfiler);
       const setInterval = vi.fn((_cb: () => void, _ms: number) => 1);
       const clearInterval = vi.fn();
@@ -2063,7 +2063,41 @@ describe('launch', () => {
           scheduler: { setInterval, clearInterval },
         }),
       );
-      expect(setInterval.mock.calls.some(([, ms]) => ms === 30_000)).toBe(true);
+      expect(setInterval.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true);
+      expect(setInterval.mock.calls.some(([, ms]) => ms === 30_000)).toBe(false);
+      await client.stop();
+    });
+
+    it('pauses the profiler while the document is hidden and starts a new chunk when visible', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const doc = fakeDocument(undefined) as unknown as {
+        visibilityState: string;
+        addEventListener: (t: string, l: () => void) => void;
+        removeEventListener: (t: string, l: () => void) => void;
+      };
+      const listeners: Array<() => void> = [];
+      doc.visibilityState = 'visible';
+      doc.addEventListener = (t, l) => {
+        if (t === 'visibilitychange') listeners.push(l);
+      };
+      doc.removeEventListener = () => undefined;
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport: uploadTransport(),
+          captureStore: memStore(),
+          document: doc as never,
+          profiling: true,
+        }),
+      );
+      expect(made).toHaveLength(1);
+      doc.visibilityState = 'hidden';
+      for (const l of listeners) l();
+      await vi.waitFor(() => expect(made[0]?.stop).toHaveBeenCalledTimes(1));
+      expect(made).toHaveLength(1);
+      doc.visibilityState = 'visible';
+      for (const l of listeners) l();
+      await vi.waitFor(() => expect(made).toHaveLength(2));
       await client.stop();
     });
 
@@ -2102,7 +2136,7 @@ describe('launch', () => {
       expect(order.indexOf('viewtree')).toBeLessThan(order.indexOf('profiler-stop'));
     });
 
-    it('sizes the profiler buffer from maxRecordingTime', async () => {
+    it('sizes the profiler buffer from the 60 s chunk, not maxRecordingTime', async () => {
       vi.stubGlobal('Profiler', FakeProfiler);
       await launchTracked(
         'tok',
@@ -2113,7 +2147,7 @@ describe('launch', () => {
           maxRecordingTime: 30,
         }),
       );
-      expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 3750 });
+      expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
     });
 
     it('a KILL_SDK verdict stops the profiler and nothing restarts it; a later stop() is idempotent', async () => {

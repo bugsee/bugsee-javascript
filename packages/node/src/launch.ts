@@ -1168,7 +1168,7 @@ function buildLaunch(
             samplingIntervalMicros: resolved.options.get(ProfilingOption.SamplingInterval, 1000),
           }),
         scheduler: client.getService(SchedulerToken),
-        rollingIntervalMs: maxRecordingTime * 1000, // bound a single segment to the recording window
+        rollingIntervalMs: maxRecordingTime * 1000, // the retention window: chunks of 60 s are kept for all of it
       });
     }
 

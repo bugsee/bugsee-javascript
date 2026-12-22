@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CHUNK_MS,
   convertProfilerTraces,
   createSelfProfiler,
-  MAX_ROTATION_WINDOW_MS,
+  MAX_RETAINED_SAMPLES,
+  MAX_RETAINED_STACKS,
+  MIN_CHUNK_MS,
   type ProfilerLike,
   type ProfilerTrace,
   SELF_PROFILING_POLICY_HINT,
@@ -117,6 +120,502 @@ describe('convertProfilerTraces', () => {
   });
 });
 
+const samplesAt = (from: number, count: number, step = 10, stackId = 0) =>
+  Array.from({ length: count }, (_, i) => ({ timestamp: from + i * step, stackId }));
+
+function fakeVisibility(hiddenAtStart = false) {
+  let hidden = hiddenAtStart;
+  const listeners = new Set<() => void>();
+  const unsubscribe = vi.fn();
+  return {
+    unsubscribe,
+    visibility: {
+      isHidden: () => hidden,
+      subscribe: (l: () => void) => {
+        listeners.add(l);
+        return () => {
+          unsubscribe();
+          listeners.delete(l);
+        };
+      },
+    },
+    set(h: boolean) {
+      hidden = h;
+      for (const l of listeners) l();
+    },
+  };
+}
+
+describe('chunked retention', () => {
+  const setup = (traces: ProfilerTrace[], over: Record<string, unknown> = {}) => {
+    const { P, made } = fakeProfilers(traces);
+    const { scheduler, ticks } = fakeScheduler();
+    let now = 0;
+    const sp = createSelfProfiler({
+      profilerCtor: P as never,
+      scheduler,
+      windowMs: 3_600_000,
+      sampleIntervalMs: 10,
+      perfNow: () => now,
+      ...over,
+    });
+    return {
+      sp,
+      made,
+      ticks,
+      scheduler,
+      setNow: (n: number) => {
+        now = n;
+      },
+    };
+  };
+  const profileOf = async (sp: ReturnType<typeof createSelfProfiler>) =>
+    (await sp.snapshot(1))[0]?.data as
+      | {
+          samples: number[];
+          timeDeltas: number[];
+          startTime: number;
+          endTime: number;
+          nodes: { id: number; children: number[]; hitCount: number }[];
+          bugsee?: unknown;
+        }
+      | undefined;
+
+  it('merges chunk boundaries into one time-ordered profile with consistent nodes', async () => {
+    const c1 = trace({ samples: samplesAt(0, 3, 10_000) }); // 0, 10 s, 20 s
+    const c2 = trace({ samples: samplesAt(60_000, 2, 10_000) });
+    const { sp, ticks, setNow } = setup([c1, c2, trace({ samples: samplesAt(120_000, 1) })]);
+    sp.start();
+    setNow(60_000);
+    ticks[0]?.();
+    await flush();
+    setNow(120_000);
+    ticks[0]?.();
+    await flush();
+    setNow(121_000);
+    const p = await profileOf(sp);
+    expect(p?.samples).toHaveLength(6);
+    expect(p?.startTime).toBe(0);
+    expect(p?.endTime).toBe(120_000 * 1000);
+    // the deltas include the real 40 s / 50 s gaps between chunks, and add up to the span
+    expect(p?.timeDeltas.every((d) => d >= 0)).toBe(true);
+    expect(p?.timeDeltas.reduce((a, b) => a + b, 0)).toBe(120_000 * 1000);
+    // every node id is unique and every child / sample refers to an existing node
+    const ids = new Set(p?.nodes.map((n) => n.id));
+    expect(ids.size).toBe(p?.nodes.length);
+    for (const n of p?.nodes ?? []) for (const c of n.children) expect(ids.has(c)).toBe(true);
+    for (const id of p?.samples ?? []) expect(ids.has(id)).toBe(true);
+    expect(p?.nodes.reduce((a, n) => a + n.hitCount, 0)).toBe(6);
+    expect(p?.bugsee).toBeUndefined();
+  });
+
+  it('drops a chunk shorter than 5 s that a timer ended, but not one at exactly 5 s', async () => {
+    const short = trace({ samples: samplesAt(0, 2, MIN_CHUNK_MS - 1) });
+    const exact = trace({ samples: samplesAt(100_000, 2, MIN_CHUNK_MS) });
+    const { sp, ticks, setNow } = setup([short, exact, trace({ samples: samplesAt(200_000, 1) })]);
+    sp.start();
+    setNow(60_000);
+    ticks[0]?.();
+    await flush();
+    setNow(120_000);
+    ticks[0]?.();
+    await flush();
+    setNow(200_001);
+    expect((await profileOf(sp))?.samples).toHaveLength(3); // exact (2) + the report's chunk (1)
+  });
+
+  it('keeps a short chunk that a REPORT ended: the moments before an incident', async () => {
+    const { sp, setNow } = setup([trace({ samples: samplesAt(10, 3) })]);
+    sp.start();
+    setNow(100);
+    expect((await profileOf(sp))?.samples).toHaveLength(3);
+  });
+
+  it('a report right after a resume still carries the samples leading up to the hide (the fresh chunk is empty)', async () => {
+    const v = fakeVisibility();
+    const { sp, setNow } = setup(
+      [trace({ samples: samplesAt(0, 3) }), trace({ samples: [] })], // 30 ms before the hide; nothing yet since the resume
+      { visibility: v.visibility },
+    );
+    sp.start();
+    setNow(30);
+    v.set(true);
+    await flush();
+    setNow(100_000);
+    v.set(false);
+    await flush();
+    const p = await profileOf(sp);
+    expect(p?.samples).toHaveLength(3); // the short hide-cut chunk is newer than any substantial one
+  });
+
+  it('keeps EVERY short chunk newer than the newest substantial one (the lead-up), even when a resume chunk has samples', async () => {
+    const v = fakeVisibility();
+    const { sp, setNow } = setup(
+      [trace({ samples: samplesAt(0, 3) }), trace({ samples: samplesAt(1000, 2) })],
+      { visibility: v.visibility },
+    );
+    sp.start();
+    setNow(30);
+    v.set(true);
+    await flush();
+    setNow(1000);
+    v.set(false);
+    await flush();
+    setNow(1100);
+    expect((await profileOf(sp))?.samples).toHaveLength(5);
+  });
+
+  it('but an older short hide-cut chunk is dropped once a newer chunk has samples', async () => {
+    const v = fakeVisibility();
+    const { sp, setNow } = setup(
+      [trace({ samples: samplesAt(0, 3) }), trace({ samples: samplesAt(100_000, 2, 10_000) })],
+      { visibility: v.visibility },
+    );
+    sp.start();
+    setNow(30);
+    v.set(true);
+    await flush();
+    setNow(100_000);
+    v.set(false);
+    await flush();
+    setNow(120_000);
+    expect((await profileOf(sp))?.samples).toHaveLength(2);
+  });
+
+  it('pauses while hidden: the chunk stops, no profiler runs, the timer is cleared; visible starts a new chunk', async () => {
+    const v = fakeVisibility();
+    const { sp, made, ticks, scheduler } = setup([trace({ samples: samplesAt(0, 2, 10_000) })], {
+      visibility: v.visibility,
+    });
+    sp.start();
+    expect(made).toHaveLength(1);
+    v.set(true);
+    await flush();
+    expect(made[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(made).toHaveLength(1); // no replacement while hidden
+    expect(scheduler.clearInterval).toHaveBeenCalledTimes(1);
+    expect(scheduler.clearInterval).toHaveBeenLastCalledWith(1);
+    ticks[0]?.(); // a tick the cleared timer still delivers is ignored
+    await flush();
+    expect(made[0]?.stop).toHaveBeenCalledTimes(1);
+    v.set(true); // a repeated hidden is a no-op
+    await flush();
+    expect(made[0]?.stop).toHaveBeenCalledTimes(1);
+    v.set(false);
+    await flush();
+    expect(made).toHaveLength(2);
+    expect(ticks).toHaveLength(2); // a fresh chunk timer
+    v.set(false); // a repeated visible does not stack a second profiler
+    await flush();
+    expect(made).toHaveLength(2);
+  });
+
+  it('a gap while hidden shows as one real interval in the merged profile', async () => {
+    const v = fakeVisibility();
+    const { sp, setNow } = setup(
+      [
+        trace({ samples: samplesAt(0, 2, 10_000) }),
+        trace({ samples: samplesAt(500_000, 2, 10_000) }),
+      ],
+      { visibility: v.visibility },
+    );
+    sp.start();
+    setNow(10_000);
+    v.set(true);
+    await flush();
+    setNow(500_000);
+    v.set(false);
+    await flush();
+    setNow(510_001);
+    const p = await profileOf(sp);
+    expect(p?.timeDeltas).toEqual([0, 10_000_000, 490_000_000, 10_000_000]);
+  });
+
+  it('starts hidden: nothing runs until the first visible; a report meanwhile is empty', async () => {
+    const v = fakeVisibility(true);
+    const { sp, made } = setup([], { visibility: v.visibility });
+    sp.start();
+    expect(made).toHaveLength(0);
+    expect(await sp.snapshot(1)).toEqual([]);
+    v.set(false);
+    await flush();
+    expect(made).toHaveLength(1);
+  });
+
+  it('stop() unsubscribes from visibility and later changes do nothing', async () => {
+    const v = fakeVisibility();
+    const { sp, made } = setup([], { visibility: v.visibility });
+    sp.start();
+    sp.stop();
+    expect(v.unsubscribe).toHaveBeenCalledTimes(1);
+    v.set(true);
+    v.set(false);
+    await flush();
+    expect(made).toHaveLength(1);
+  });
+
+  it('a visibility change racing stop() starts nothing', async () => {
+    const v = fakeVisibility();
+    const { sp, made } = setup([], { visibility: v.visibility });
+    sp.start();
+    v.set(true); // queued
+    sp.stop();
+    await flush();
+    v.set(false);
+    await flush();
+    expect(made).toHaveLength(1);
+  });
+
+  it('with no Profiler API it reports once and never subscribes', () => {
+    const v = fakeVisibility();
+    const onError = vi.fn();
+    const { sp } = setup([], { profilerCtor: undefined, visibility: v.visibility, onError });
+    sp.start();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(v.unsubscribe).not.toHaveBeenCalled();
+    v.set(true);
+  });
+
+  it('backstop on samples: drops the OLDEST chunk first, never the newest, and marks the profile', async () => {
+    const big = (from: number) =>
+      trace({ samples: samplesAt(from, MAX_RETAINED_SAMPLES / 2 + 1, 10_000) });
+    const { sp, ticks, setNow } = setup([big(0), big(1e11), big(2e11)], { windowMs: 1e13 });
+    sp.start();
+    for (const t of [1, 2]) {
+      setNow(t * 60_000);
+      ticks[0]?.();
+      await flush();
+    }
+    setNow(2e11 + 1);
+    const p = await profileOf(sp);
+    // c1 + c2 > limit -> c1 dropped at the 2nd keep; c3 (report) + c2 > limit -> c2 dropped; c3 stays
+    expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES / 2 + 1);
+    expect(p?.startTime).toBe(2e11 * 1000);
+    expect(p?.bugsee).toEqual({
+      truncated: true,
+      reason: 'samples',
+      droppedChunks: 2,
+      droppedSamples: 2 * (MAX_RETAINED_SAMPLES / 2 + 1),
+    });
+  });
+
+  it('backstop on stacks: a few samples but many unique stacks still trips it', async () => {
+    const stacky = (from: number) =>
+      trace({
+        frames: [{ name: 'f' }],
+        stacks: Array.from({ length: MAX_RETAINED_STACKS / 2 + 1 }, () => ({ frameId: 0 })),
+        samples: samplesAt(from, 2, 10_000),
+      });
+    const { sp, ticks, setNow } = setup([stacky(0), stacky(100_000)], { windowMs: 1e9 });
+    sp.start();
+    setNow(60_000);
+    ticks[0]?.();
+    await flush();
+    setNow(120_000);
+    const p = await profileOf(sp);
+    expect(p?.samples).toHaveLength(2);
+    expect(p?.startTime).toBe(100_000_000);
+    expect(p?.bugsee).toMatchObject({
+      truncated: true,
+      reason: 'stacks',
+      droppedChunks: 1,
+      droppedSamples: 2,
+    });
+  });
+
+  it('a lone chunk over the budget is kept (the newest is never dropped), unmarked', async () => {
+    const huge = trace({ samples: samplesAt(0, MAX_RETAINED_SAMPLES + 5) });
+    const { sp, setNow } = setup([huge]);
+    sp.start();
+    setNow(1);
+    const p = await profileOf(sp);
+    expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES + 5);
+    expect(p?.bugsee).toBeUndefined();
+  });
+
+  it('a chunk the backstop dropped that has since left the window is not a truncation', async () => {
+    const big = (from: number) =>
+      trace({ samples: samplesAt(from, MAX_RETAINED_SAMPLES / 2 + 1, 1) });
+    const { sp, ticks, setNow } = setup(
+      [big(0), big(100_000), trace({ samples: samplesAt(5_000_000, 1) })],
+      {
+        windowMs: 1_000_000,
+      },
+    );
+    sp.start();
+    setNow(60_000);
+    ticks[0]?.();
+    await flush();
+    setNow(120_000);
+    ticks[0]?.(); // drops chunk 1 (ended ~75 k): inside the window now
+    await flush();
+    setNow(5_000_000); // far later: chunk 1's end is outside the 1 000 s window
+    const p = await profileOf(sp);
+    expect(p?.bugsee).toBeUndefined();
+  });
+
+  it('a chunk a report ended stays even when it is not the newest and is under 5 s', async () => {
+    const { sp, ticks, setNow } = setup([
+      trace({ samples: samplesAt(10, 3) }), // ended by the first report
+      trace({ samples: samplesAt(100_000, 2, 10_000) }), // a full timer chunk, newer
+    ]);
+    sp.start();
+    setNow(100);
+    expect((await profileOf(sp))?.samples).toHaveLength(3);
+    setNow(120_000);
+    ticks[0]?.();
+    await flush();
+    setNow(120_001);
+    expect((await profileOf(sp))?.samples).toHaveLength(5);
+  });
+
+  it('a hidden tab reports no truncation for a drop that has left the window (no rotation prunes it)', async () => {
+    const v = fakeVisibility();
+    const big = (from: number) =>
+      trace({ samples: samplesAt(from, MAX_RETAINED_SAMPLES / 2 + 1, 1) });
+    const { sp, ticks, setNow } = setup([big(0), big(100_000)], {
+      windowMs: 1_000_000,
+      visibility: v.visibility,
+    });
+    sp.start();
+    setNow(60_000);
+    ticks[0]?.();
+    await flush();
+    setNow(120_000);
+    v.set(true); // closes chunk 2: drops chunk 1
+    await flush();
+    setNow(100_000_000);
+    expect(await sp.snapshot(1)).toEqual([]); // everything is outside the window
+    setNow(300_000);
+    const p = await profileOf(sp);
+    expect(p?.bugsee).toMatchObject({ droppedChunks: 1 });
+    setNow(1_150_000); // chunk 1 ended ~75 k..: out of window; chunk 2 (ended 100 k + 75 k) is in
+    expect((await profileOf(sp))?.bugsee).toBeUndefined();
+  });
+
+  it('a report restarts the chunk timer: the sliver the old timer would have cut never exists', async () => {
+    const { sp, ticks, scheduler, made, setNow } = setup([trace({ samples: samplesAt(10, 3) })]);
+    sp.start();
+    expect(ticks).toHaveLength(1);
+    setNow(100);
+    await profileOf(sp);
+    expect(scheduler.clearInterval).toHaveBeenCalledTimes(1);
+    expect(scheduler.clearInterval).toHaveBeenLastCalledWith(1); // the OLD timer
+    expect(ticks).toHaveLength(2); // a fresh 60 s timer starts with the fresh chunk
+    ticks[1]?.(); // and it rotates like the first
+    await flush();
+    expect(made).toHaveLength(3);
+    sp.stop();
+    expect(scheduler.clearInterval).toHaveBeenLastCalledWith(2); // stop() clears the NEW handle
+  });
+
+  it('a tick already queued behind a report is skipped: it would cut a sliver out of the fresh chunk', async () => {
+    const { sp, ticks, made, setNow } = setup([trace({ samples: samplesAt(10, 3) })]);
+    sp.start();
+    setNow(100);
+    const report = sp.snapshot(1);
+    ticks[0]?.(); // the old timer fires while the report is in progress
+    await report;
+    await flush();
+    expect(made).toHaveLength(2); // the report's replacement only: no second rotation
+    ticks[1]?.();
+    await flush();
+    expect(made).toHaveLength(3); // the new timer still rotates
+  });
+
+  it('a buffer-full event queued behind a report does not stop the profiler the report just started', async () => {
+    const { sp, made, setNow } = setup([trace({ samples: samplesAt(10, 3) })]);
+    sp.start();
+    setNow(100);
+    const report = sp.snapshot(1);
+    made[0]?.full?.(); // the buffer fills while the report is queued/running
+    await report;
+    await flush();
+    expect(made).toHaveLength(2); // only the report's replacement
+    expect(made[1]?.stop).not.toHaveBeenCalled();
+  });
+
+  it('a refused construction (no Document-Policy) latches the profiler off: visibility changes never retry it', async () => {
+    const v = fakeVisibility();
+    const onError = vi.fn();
+    const ctor = vi.fn(() => {
+      throw new Error('NotSupportedError');
+    });
+    const { sp } = setup([], { profilerCtor: ctor, visibility: v.visibility, onError });
+    sp.start();
+    expect(v.unsubscribe).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i++) {
+      v.set(true);
+      v.set(false);
+      await flush();
+    }
+    expect(ctor).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a construction refused only on a LATER chunk also stops the retries', async () => {
+    const v = fakeVisibility();
+    let calls = 0;
+    const made: unknown[] = [];
+    class Flaky {
+      stop = vi.fn(async () => trace({ samples: samplesAt(0, 3) }));
+      constructor() {
+        if (++calls > 1) throw new Error('refused');
+        made.push(this);
+      }
+    }
+    const onError = vi.fn();
+    const { sp, ticks, scheduler } = setup([], {
+      profilerCtor: Flaky,
+      visibility: v.visibility,
+      onError,
+    });
+    sp.start();
+    ticks[0]?.(); // rotation: the replacement is refused
+    await flush();
+    expect(scheduler.clearInterval).toHaveBeenCalledWith(1); // the chunk timer does not outlive the profiler
+    expect(v.unsubscribe).toHaveBeenCalledTimes(1);
+    v.set(true);
+    v.set(false);
+    await flush();
+    expect(calls).toBe(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('visibility tasks already queued behind a slow stop() do not retry a refused construction', async () => {
+    const v = fakeVisibility();
+    let calls = 0;
+    let release: (t: ProfilerTrace) => void = () => undefined;
+    class SlowThenRefused {
+      constructor() {
+        if (++calls > 1) throw new Error('refused');
+      }
+      stop() {
+        return new Promise<ProfilerTrace>((resolve) => {
+          release = resolve;
+        });
+      }
+    }
+    const { sp } = setup([], { profilerCtor: SlowThenRefused, visibility: v.visibility });
+    sp.start();
+    v.set(true); // task 1 runs and hangs in stop()
+    await flush();
+    v.set(false); // tasks 2-4 queue behind it; each would arm() (a visible tab with no profiler)
+    v.set(true);
+    v.set(false);
+    await flush();
+    release(trace({ samples: samplesAt(0, 3) }));
+    await flush();
+    await flush();
+    expect(calls).toBe(2); // the refusal latches: the tasks queued behind it never construct again
+  });
+
+  it('exposes sane budget constants (~23 MB of heap at the limits)', () => {
+    expect(MAX_RETAINED_SAMPLES * 41 + MAX_RETAINED_STACKS * 170).toBeLessThan(30 * 1024 * 1024);
+    expect(MAX_RETAINED_SAMPLES * 41 + MAX_RETAINED_STACKS * 170).toBeGreaterThan(20 * 1024 * 1024);
+  });
+});
+
 function fakeScheduler() {
   const ticks: Array<() => void> = [];
   const delays: Array<number | undefined> = [];
@@ -215,17 +714,18 @@ describe('createSelfProfiler', () => {
     expect(() => sp.start()).not.toThrow();
   });
 
-  it('starts with the interval, a window-sized buffer and the rolling timer', () => {
+  it('starts with the interval, a chunk-sized buffer (1.5 chunks) and the chunk timer', () => {
     const { P, made } = fakeProfilers([]);
-    const { scheduler, ticks } = fakeScheduler();
+    const { scheduler, ticks, delays } = fakeScheduler();
     createSelfProfiler({
       profilerCtor: P as never,
       scheduler,
       windowMs: 1000,
       sampleIntervalMs: 10,
     }).start();
-    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 125 });
+    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
     expect(ticks).toHaveLength(1);
+    expect(delays).toEqual([60_000]);
   });
 
   it('falls back to defaults on invalid window and interval', () => {
@@ -237,7 +737,7 @@ describe('createSelfProfiler', () => {
       windowMs: Number.NaN,
       sampleIntervalMs: -5,
     }).start();
-    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 7500 });
+    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
   });
 
   it('treats an infinite window or interval as invalid, and rounds the buffer size up', () => {
@@ -255,14 +755,14 @@ describe('createSelfProfiler', () => {
       windowMs: 1000,
       sampleIntervalMs: 16,
     }).start();
-    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 7500 });
-    expect(made[1]?.init).toEqual({ sampleInterval: 16, maxBufferSize: 79 }); // ceil(62.5 * 1.25)
+    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
+    expect(made[1]?.init).toEqual({ sampleInterval: 16, maxBufferSize: 5625 }); // ceil(60000 / 16 * 1.5)
   });
 
-  it('clamps the rotation timer and the buffer to 10 minutes, at the boundary and above it', () => {
+  it('sizes the buffer and the timer from the chunk, never the window, however long maxRecordingTime is', () => {
     const { P, made } = fakeProfilers([]);
     const { scheduler, delays } = fakeScheduler();
-    for (const windowMs of [MAX_ROTATION_WINDOW_MS, MAX_ROTATION_WINDOW_MS + 1, 2 ** 31, 2 ** 40]) {
+    for (const windowMs of [1000, 3_600_000, 2 ** 31, 2 ** 40]) {
       createSelfProfiler({
         profilerCtor: P as never,
         scheduler,
@@ -270,16 +770,21 @@ describe('createSelfProfiler', () => {
         sampleIntervalMs: 10,
       }).start();
     }
-    expect(MAX_ROTATION_WINDOW_MS).toBe(600_000);
-    expect(delays).toEqual([600_000, 600_000, 600_000, 600_000]);
-    for (const m of made) expect(m.init).toEqual({ sampleInterval: 10, maxBufferSize: 75_000 });
+    expect(CHUNK_MS).toBe(60_000);
+    expect(delays).toEqual([60_000, 60_000, 60_000, 60_000]);
+    for (const m of made) expect(m.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
   });
 
-  it('keeps the report-time cutoff at the requested window even when rotation is clamped', async () => {
+  it('keeps chunks for the WHOLE window: a 1 h window still holds a chunk from 30 min ago', async () => {
     const hour = 3_600_000;
-    const old = trace({ samples: [{ timestamp: 1_000, stackId: 0 }] });
+    const old = trace({
+      samples: [
+        { timestamp: 1_000, stackId: 0 },
+        { timestamp: 1_000 + MIN_CHUNK_MS, stackId: 0 },
+      ],
+    });
     const { P } = fakeProfilers([old]);
-    const { scheduler, ticks, delays } = fakeScheduler();
+    const { scheduler, ticks } = fakeScheduler();
     let now = 1_000;
     const sp = createSelfProfiler({
       profilerCtor: P as never,
@@ -289,13 +794,12 @@ describe('createSelfProfiler', () => {
       perfNow: () => now,
     });
     sp.start();
-    expect(delays[0]).toBe(600_000);
-    now = 1_000 + 600_000;
+    now = 1_000 + 60_000;
     ticks[0]?.();
     await flush();
     now = 1_000 + 1_800_000; // 30 min later: still within the requested 1 h window
     const entries = await sp.snapshot(1);
-    expect((entries[0]?.data as { samples: number[] }).samples).toHaveLength(1);
+    expect((entries[0]?.data as { samples: number[] }).samples).toHaveLength(2);
   });
 
   it('a start() after the first is a no-op', () => {
@@ -350,8 +854,13 @@ describe('createSelfProfiler', () => {
   it('the rolling tick rotates and keeps the last window; older traces are pruned', async () => {
     let now = 40;
     const t1 = trace({ samples: [{ timestamp: 10, stackId: 0 }] });
-    const t2 = trace({ samples: [{ timestamp: 1500, stackId: 0 }] });
-    const t3 = trace({ samples: [{ timestamp: 1900, stackId: 0 }] });
+    const t2 = trace({
+      samples: [
+        { timestamp: 1500, stackId: 0 },
+        { timestamp: 1500 + MIN_CHUNK_MS, stackId: 0 },
+      ],
+    });
+    const t3 = trace({ samples: [{ timestamp: 1900, stackId: 0 }] }); // ended by the report: exempt from the 5 s rule
     const { P, made } = fakeProfilers([t1, t2, t3]);
     const { scheduler, ticks } = fakeScheduler();
     const sp = createSelfProfiler({
@@ -372,8 +881,8 @@ describe('createSelfProfiler', () => {
     now = 2100;
     const entries = await sp.snapshot(5); // t3
     const profile = entries[0]?.data as { samples: number[]; nodes: unknown[] };
-    // t1 pruned; t2 + t3 remain (1500, 1900 >= 1100)
-    expect(profile.samples).toHaveLength(2);
+    // t1 pruned; t2 (2 samples) + t3 remain
+    expect(profile.samples).toHaveLength(3);
     expect(profile.nodes).toHaveLength(5);
   });
 
@@ -431,10 +940,17 @@ describe('createSelfProfiler', () => {
     made[1]?.stop.mockResolvedValue(trace({ samples: [{ timestamp: 35, stackId: 0 }] }));
     const report = sp.snapshot(1);
     await flush();
-    release(trace({ samples: [{ timestamp: 20, stackId: 0 }] }));
+    release(
+      trace({
+        samples: [
+          { timestamp: 20, stackId: 0 },
+          { timestamp: 20 + MIN_CHUNK_MS, stackId: 0 },
+        ],
+      }),
+    );
     const entries = await report;
     // Both windows are in the report: it waited for the rotation instead of racing it.
-    expect((entries[0]?.data as { samples: number[] }).samples).toHaveLength(2);
+    expect((entries[0]?.data as { samples: number[] }).samples).toHaveLength(3);
   });
 
   it('a report holds only the last window: older samples of a kept trace are cut', async () => {
@@ -543,7 +1059,7 @@ describe('createSelfProfiler', () => {
       windowMs: 60_000,
       sampleIntervalMs: 0.1,
     }).start();
-    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 7500 });
+    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
   });
 
   it('a stop() that never settles costs the profile, not the report, and the queue moves on', async () => {
@@ -739,6 +1255,6 @@ describe('createSelfProfiler', () => {
       windowMs: 0,
       sampleIntervalMs: 0,
     }).start();
-    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 7500 });
+    expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 9000 });
   });
 });

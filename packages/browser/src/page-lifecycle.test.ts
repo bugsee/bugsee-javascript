@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { installPageHideFlush } from './page-lifecycle';
+import { documentVisibility, installPageHideFlush } from './page-lifecycle';
 
 // WAVE 6.2 — the browser had NO page-lifecycle flush at all.
 //
@@ -174,5 +174,43 @@ describe('installPageHideFlush', () => {
     const onHide = vi.fn();
     expect(() => installPageHideFlush(onHide, {})()).not.toThrow();
     expect(onHide).not.toHaveBeenCalled();
+  });
+});
+
+describe('documentVisibility', () => {
+  it('reads the live state and subscribes to visibilitychange only, with a working unsubscribe', () => {
+    const f = fakeTarget();
+    const vis = documentVisibility(f.target);
+    const listener = vi.fn();
+    expect(vis.isHidden()).toBe(false);
+    const off = vis.subscribe(listener);
+    expect(f.count('visibilitychange')).toBe(1);
+    f.state.visibilityState = 'hidden';
+    expect(vis.isHidden()).toBe(true);
+    f.fire('visibilitychange');
+    expect(listener).toHaveBeenCalledTimes(1);
+    off();
+    expect(f.count('visibilitychange')).toBe(0);
+  });
+
+  it('survives a document whose listeners throw (torn-down frame)', () => {
+    const vis = documentVisibility({
+      visibilityState: 'visible',
+      addEventListener: () => {
+        throw new Error('torn down');
+      },
+      removeEventListener: () => {
+        throw new Error('torn down');
+      },
+    });
+    expect(() => vis.subscribe(() => undefined)()).not.toThrow();
+    const vis2 = documentVisibility({
+      visibilityState: 'visible',
+      addEventListener: () => undefined,
+      removeEventListener: () => {
+        throw new Error('torn down');
+      },
+    });
+    expect(() => vis2.subscribe(() => undefined)()).not.toThrow();
   });
 });
