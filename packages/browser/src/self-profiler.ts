@@ -71,10 +71,13 @@ export interface TruncationMarker {
 
 /** V8's own name for time with no JS on the stack (native work, or idle): a sample that carries no `stackId`. */
 const PROGRAM = '(program)';
-/** A gap between two samples above this (100 ms, ten sampling intervals) is a pause, not sampling jitter. */
+/**
+ * A gap between two chunks above this (100 ms: ten default sampling intervals), or above GAP_INTERVALS configured
+ * sampling intervals when those are long, is a pause, not sampling jitter. The filler then sits one sampling
+ * interval after the last real sample.
+ */
 const GAP_MICROS = 100_000;
-/** Where the filler sits after the last real sample before a gap: one sampling interval (10 ms). */
-const GAP_FILLER_MICROS = 10_000;
+const GAP_INTERVALS = 5;
 
 /**
  * Convert sampled traces to ONE V8 cpuprofile. Each trace stack becomes one call-tree node (its `parentId` is the
@@ -85,6 +88,7 @@ const GAP_FILLER_MICROS = 10_000;
 export function convertProfilerTraces(
   traces: readonly ProfilerTrace[],
   cutoffMs = -Infinity,
+  sampleIntervalMs = DEFAULT_SAMPLE_INTERVAL_MS,
 ): BrowserCpuProfile | undefined {
   const nodes: CpuProfileNode[] = [
     {
@@ -178,10 +182,10 @@ export function convertProfilerTraces(
   for (let i = 0; i + 1 < spans.length; i++) {
     const [, earlierLast] = spans[i] as [number, number];
     const [laterFirst] = spans[i + 1] as [number, number];
-    if (laterFirst - earlierLast > GAP_MICROS) {
+    if (laterFirst - earlierLast > MathMax(GAP_MICROS, sampleIntervalMs * 1000 * GAP_INTERVALS)) {
       const id = ensureProgram();
       (nodes[id - 1] as CpuProfileNode).hitCount += 1;
-      withFillers.push({ id, time: earlierLast + GAP_FILLER_MICROS });
+      withFillers.push({ id, time: earlierLast + sampleIntervalMs * 1000 });
     }
   }
   // A rotation starts the next profiler before the previous one is stopped, so neighbouring traces overlap in time:
@@ -478,7 +482,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
         await rotate(true);
         try {
           const cutoff = perfNow() - windowMs;
-          const profile = convertProfilerTraces(reportChunks(cutoff), cutoff);
+          const profile = convertProfilerTraces(reportChunks(cutoff), cutoff, sampleIntervalMs);
           if (profile === undefined) return [];
           const lost = dropped.filter((d) => d.end >= cutoff);
           if (lost.length > 0) {

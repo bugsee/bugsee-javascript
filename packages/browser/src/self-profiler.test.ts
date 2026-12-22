@@ -387,6 +387,36 @@ describe('chunked retention', () => {
     expect(p?.nodes.some((n) => n.callFrame.functionName === '(program)')).toBe(false);
   });
 
+  it('scales the gap threshold and the filler offset with a long configured sampling interval', async () => {
+    // 1 s sampling: chunks that end at 59 s and begin at 60 s are contiguous sampling, not a pause
+    const mk = (gapMs: number) =>
+      setup(
+        [
+          trace({ samples: samplesAt(0, 3, 1000) }),
+          trace({ samples: samplesAt(2000 + gapMs, 3, 1000) }),
+        ],
+        { sampleIntervalMs: 1000 },
+      );
+    for (const [gapMs, fillers] of [
+      [1000, 0],
+      [5000, 0],
+      [5001, 1],
+    ] as const) {
+      const { sp, ticks, setNow } = mk(gapMs);
+      sp.start();
+      setNow(60_000);
+      ticks[0]?.();
+      await flush();
+      setNow(61_000);
+      const p = await profileOf(sp);
+      expect(p?.samples.length).toBe(6 + fillers);
+      if (fillers > 0) {
+        // the filler sits one sampling interval (1 s) after the last real sample before the gap
+        expect(p?.timeDeltas[3]).toBe(1_000_000);
+      }
+    }
+  });
+
   it('starts hidden: nothing runs until the first visible; a report meanwhile is empty', async () => {
     const v = fakeVisibility(true);
     const { sp, made } = setup([], { visibility: v.visibility });

@@ -181,6 +181,10 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       segmentSince = at;
       recent = recent.filter((r) => at - r.at < HOLD_MS);
       if (profile === undefined) {
+        // A failed collect (a dead session keeps failing) never reaches retainChunk's pruning: expire by wall clock
+        // here, or expired chunks stay referenced until stop().
+        chunks = chunks.filter((c) => at - c.at < windowMs);
+        dropped = dropped.filter((d) => at - d.at < windowMs);
         return undefined;
       }
       const segment = { profile, since, at };
@@ -228,12 +232,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       // The chunks of the window, ending with this segment. A stop() meanwhile emptied them: this one alone. A failed
       // collect (no segment) still reports the history already retained, ending at the last successful collect.
       // The history of a failed collect is bounded by the WALL clock (a dead session never expires chunks itself).
-      const parts =
-        segment !== undefined
-          ? chunks.length > 0
-            ? chunks
-            : [segment]
-          : chunks.filter((c) => now() - c.at < windowMs);
+      const parts = segment !== undefined ? (chunks.length > 0 ? chunks : [segment]) : chunks; // (a failed collect has just expired them by wall clock)
       if (parts.length === 0) return [];
       const cutoff = cutoffUs(parts[parts.length - 1] as Segment); // the NEWEST chunk bounds the window (a reused held segment may be older)
       const merged: MergedCpuProfile | undefined = mergeCpuProfiles(
@@ -243,7 +242,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       if (merged === undefined) return [];
       // Pruned against the newest chunk's window (the one used above); after a failed collect the chunks were cut by
       // wall-clock age instead, and so are the drops.
-      const lost = segment !== undefined ? dropped : dropped.filter((d) => now() - d.at < windowMs);
+      const lost = dropped;
       // A COPY carries the marker: a lone chunk comes back from the merge as the retained object itself.
       const out: MergedCpuProfile =
         lost.length === 0
