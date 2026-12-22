@@ -432,6 +432,8 @@ export function wireUmbrella<C extends BugseeClient>(
     return flushClient(timeout);
   };
   const stopWithExtensions = (timeout?: number): Promise<boolean> => {
+    // Read FIRST: a carrier gone hostile throws here, before the core stop is issued or a grace wait armed (nothing is left dangling).
+    const relaunching = getCarrier(carrierOf(options)).relaunching === true;
     void spanProcessor?.shutdown();
     offPropagation?.();
     // An in-flight pageload transaction (the page was not hidden yet) is finalized with the values so far
@@ -442,8 +444,7 @@ export function wireUmbrella<C extends BugseeClient>(
     if (finalizing !== undefined) {
       const coreStopped = stopClient(timeout);
       // The stop relaunch() issues: its launch comes after this stop settles, so it could never cancel the wait. Finalize now instead.
-      if (getCarrier(carrierOf(options)).relaunching === true)
-        cancelPendingStopFinalizations(carrierOf(options));
+      if (relaunching) cancelPendingStopFinalizations(carrierOf(options));
       // A bounded stop(timeout) answers false at its deadline, grace period and finalize flush included. A repeat stop() gets the same
       // finalization (wired.stopWithGrace() returns its one promise) and the core's own repeat-stop answer, each within ITS timeout.
       const scheduler = client.getService(SchedulerToken);

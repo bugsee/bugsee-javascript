@@ -218,26 +218,29 @@ describe('flush() waits for realtime sends already in flight', () => {
       setTimeout(f: () => void, ms: number): unknown;
     };
     host.process.on('unhandledRejection', unhandled);
-    let broken = true;
-    const uploader = createPerformanceUploader({
-      store: createTransactionStore(),
-      send: async () => {},
-      scheduler: {
-        setInterval: () => 'h',
-        clearInterval: () => {
-          if (broken) throw new Error('clear broke');
+    try {
+      let broken = true;
+      const uploader = createPerformanceUploader({
+        store: createTransactionStore(),
+        send: async () => {},
+        scheduler: {
+          setInterval: () => 'h',
+          clearInterval: () => {
+            if (broken) throw new Error('clear broke');
+          },
         },
-      },
-      isActive: () => false, // flush stops the (started) uploader, whose clearInterval throws
-    });
-    uploader.start();
-    await expect(uploader.flush()).rejects.toThrow('clear broke');
-    await new Promise<void>((r) => host.setTimeout(r, 0));
-    // the settled (failed) flush left the in-flight set: a later flush is not failed by it
-    broken = false;
-    uploader.start();
-    await expect(uploader.flush()).resolves.toBeUndefined();
-    expect(unhandled).not.toHaveBeenCalled();
-    host.process.off('unhandledRejection', unhandled);
+        isActive: () => false, // flush stops the (started) uploader, whose clearInterval throws
+      });
+      uploader.start();
+      await expect(uploader.flush()).rejects.toThrow('clear broke');
+      await new Promise<void>((r) => host.setTimeout(r, 0));
+      // the settled (failed) flush left the in-flight set: a later flush is not failed by it
+      broken = false;
+      uploader.start();
+      await expect(uploader.flush()).resolves.toBeUndefined();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      host.process.off('unhandledRejection', unhandled);
+    }
   });
 });

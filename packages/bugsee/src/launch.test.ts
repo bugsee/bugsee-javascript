@@ -1350,10 +1350,11 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     const { scheduler } = fakeScheduler(); // the grace timer never fires here
     const { fn: transport, perfPosts } = recordingTransport();
     const first = await track(launch('tok', base({ carrier, scheduler, transport })));
-    // Without the at-once finalize the relaunch would sit out relaunch()'s own 5 s stop bound (the timer never fires here).
+    // Without the at-once finalize the relaunch sits out relaunch()'s own 5 s stop bound (the grace timer never fires here); the
+    // 4 s race is far above the fast path's few ms yet below that bound, so it does not depend on machine speed.
     const settled = await Promise.race([
       relaunch(base({ carrier, scheduler, transport })),
-      new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 1500)),
+      new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 4000)),
     ]);
     expect(settled).not.toBe('waited');
     const second = await track(settled as Bugsee);
@@ -1422,6 +1423,7 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     await fake.fire(STOP_GRACE_MS);
     expect(await stopped).toBe(true);
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'deadline broke' }));
+    expect(fake.cleared).not.toContain(undefined); // no deadline timer was armed, so none is cleared
   });
 
   it('a scheduler whose clearInterval throws still lets a bounded stop(timeout) answer, at the deadline and when finished in time', async () => {
@@ -1450,21 +1452,12 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
 
   it('a carrier that went hostile after launch makes stop() reject, never throw synchronously', async () => {
     const { proxy, revoke } = Proxy.revocable({}, {});
-    // the public-surface wrapper chains a derived promise off stop(): its rejection is expected here, not a leak
-    const host = globalThis as unknown as {
-      process: { on(e: string, f: () => void): void; off(e: string, f: () => void): void };
-    };
-    const swallow = (): void => {};
-    host.process.on('unhandledRejection', swallow);
     const client = await launch('tok', base({ carrier: proxy })); // not tracked: its teardown stop() would reject too
     revoke();
     let result: Promise<boolean> | undefined;
     expect(() => {
       result = client.stop();
-      result.catch(() => undefined); // handled at once: the assertion below inspects the same promise
     }).not.toThrow();
     await expect(result).rejects.toThrow(TypeError);
-    await new Promise((r) => setTimeout(r, 0));
-    host.process.off('unhandledRejection', swallow);
   });
 });
