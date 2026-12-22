@@ -1506,5 +1506,5 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 - **Known limits of the zone variant (accepted):** (1) a derived link with no call site of its own confirms (drain) the origin recorded for
   the same reason text, so an unrelated unhandled failure with the identical text within the 30 s ring can mark a HANDLED rejection's origin
   as leading; (2) an application function that synchronously runs a zone task can become the call site of a derived link; (3) the install
-  probes make zone.js queue three extra (empty) drains (one per probe), so the first zone microtask after install may run ahead of native microtasks queued
+  probes make zone.js queue two extra (empty) drains (one per probe), so the first zone microtask after install may run ahead of native microtasks queued
   earlier in the same tick (once, at install; `stop()` restores the list; nothing is attached to any promise afterwards).

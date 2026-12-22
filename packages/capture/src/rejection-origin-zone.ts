@@ -10,7 +10,7 @@
 // its microtask timing and its error reporting behave exactly as before, and nothing is attached to any promise.
 //
 // The Error's first frames are zone.js's own (its resolver). At install the hook rejects throwaway promises (through an executor, through
-// the static `reject`, and through a throwing executor) from functions of its own, and learns zone.js's frame LOCATIONS (`file:line:col`;
+// the static `reject`) from functions of its own, and learns zone.js's frame LOCATIONS (`file:line:col`;
 // V8 names a frame by how it was called, so whole lines would not match) and its resolver's FILE from those stacks (the frames before the
 // first one the hook's caller shares). A real stack loses every frame at a learned location and the leading run from that file. If the
 // probe cannot be read the hook stays out: a call site with zone.js's frames on top would be the issue's grouping location.
@@ -130,7 +130,15 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     // zone.js's frames anywhere (its constructor sits BETWEEN an executor and its caller), not only on top
     // ...and the LEADING run from zone.js's own file(s): the resolver however it was reached (a derived chain link in Firefox reaches it
     // through the drain loop first, then the application's frames of the async stack)
-    while (at < lines.length && isZoneSide(fileOf(lines[at] as string))) at++;
+    // (and a frame that has NO location, `JSON.stringify (<anonymous>)` / `stringify@[native code]`: zone.js's message for a reason that
+    // cannot be stringified (a circular object, a BigInt) throws from inside `resolvePromise`, and that engine frame leads the stack)
+    while (
+      at < lines.length &&
+      (isZoneSide(fileOf(lines[at] as string)) ||
+        !/:\d+:\d+\)?$/.test((lines[at] as string).trim()))
+    ) {
+      at++;
+    }
     const kept = lines.slice(at).filter((line) => !zoneLocations.has(locationOf(line)));
     return kept.join('\n');
   };

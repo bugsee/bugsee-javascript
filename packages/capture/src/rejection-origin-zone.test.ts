@@ -245,6 +245,30 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
+  it.each([
+    [
+      'V8',
+      'Error: x\n    at JSON.stringify (<anonymous>)\n    at readable (FILE:1891:1)\n    at app (https://app.test/app.js:7:3)',
+    ],
+    [
+      'Firefox/Safari',
+      'stringify@[native code]\nreadable@FILE:1891:1\napp@https://app.test/app.js:7:3',
+    ],
+  ])('a reason zone.js could not stringify: the engine`s own frame and zone.js`s message code are cut (%s)', (_engine, template) => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    fake.list.push({
+      rejection: 'circular',
+      promise: {},
+      name: 'TypeError',
+      message: 'x',
+      stack: template.replaceAll('FILE', FIXTURE_FILE).replace('Error: x', 'TypeError: x'),
+    });
+    expect(seen[0]?.stack?.split('\n')[0]).toMatch(/app/);
+    expect(seen[0]?.stack).not.toMatch(/stringify|readable/);
+    result?.stop();
+  });
+
   it('strips the zone-error plugin`s ` [zone]` suffix from the stack it hands over (no parser knows it)', () => {
     const fake = fakeZone();
     const { result, seen } = hook(fake);
@@ -446,6 +470,7 @@ describe('hookZoneUncaughtRejections', () => {
 
     it('when Zone.__symbol__ does not answer a string key', () => {
       const fake = fakeZone();
+      (fake.global.Promise as unknown as Record<number, unknown>)[42] = fake.list; // a list is there under the key it answers
       const global = { Promise: fake.global.Promise, Zone: { __symbol__: () => 42 } };
       expect(hook({ ...fake, global } as never).result).toBeUndefined();
     });
