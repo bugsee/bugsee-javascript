@@ -395,6 +395,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/webview:secureMessage#opts',
   ]),
   ...allow(REASON.CARRIER, [
+    '@bugsee/performance:cancelPendingStopFinalizations#carrier',
     '@bugsee/browser:getStatus#carrier',
     '@bugsee/bugsee:getStatus#globalObj',
     '@bugsee/node:getStatus#carrier',

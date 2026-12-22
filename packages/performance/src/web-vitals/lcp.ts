@@ -1,5 +1,5 @@
 import { sanitizeUrl } from '@bugsee/protocol';
-import { MathMax, MathMin } from '@bugsee/util';
+import { MathMax, MathMin, ObjectAssign } from '@bugsee/util';
 import type { DomEventLike, PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getActivationStart, getNavigationEntry, getNavigationType } from './navigation';
@@ -150,7 +150,7 @@ export function onLCP(
   env: WebVitalsEnv,
   callback: (metric: Metric, attribution?: LcpAttribution) => void,
   opts: VitalReportOptions = {},
-): () => void {
+): (() => void) & { finalize?: () => void } {
   const watcher = createVisibilityWatcher(env);
   const metric = initMetric('LCP', getNavigationType(env));
   let attribution: LcpAttribution | undefined;
@@ -193,9 +193,13 @@ export function onLCP(
     offs.push(() => env.window?.removeEventListener?.(type, onStop, { capture: true }));
   }
   offs.push(onHidden(env, finalize));
-  return () => {
-    for (const off of offs) off();
-    watcher.dispose();
-    observer.disconnect();
-  };
+  return ObjectAssign(
+    () => {
+      for (const off of offs) off();
+      watcher.dispose();
+      observer.disconnect();
+    },
+    // The value so far, reported as final (what a stop event or a hide does) for a `client.stop()` before either.
+    { finalize },
+  );
 }

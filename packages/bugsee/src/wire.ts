@@ -7,6 +7,7 @@ import {
   type BugseeApi,
   type BugseeClient,
   ClockToken,
+  getCarrier,
   type HttpTransport,
   reportGuarded,
   resolveLaunchOptions,
@@ -19,6 +20,7 @@ import {
 } from '@bugsee/opentelemetry';
 import {
   type ActiveSpanStore,
+  cancelPendingStopFinalizations,
   createPerformanceSend,
   defaultSpanId,
   defaultTraceId,
@@ -31,6 +33,7 @@ import {
   wirePerformance,
 } from '@bugsee/performance';
 import { type EnvironmentEnvelope, sanitizeLocationName } from '@bugsee/protocol';
+import { NumberIsFinite } from '@bugsee/util';
 import { withPerformanceFacade } from './performance-facade';
 
 /**
@@ -235,6 +238,10 @@ function defaultPageName(
   return sanitizeLocationName(href, pathname ?? '/');
 }
 
+/** The carrier the launch used (read off the options: the umbrella options type does not carry it). */
+const carrierOf = (options: object): object | undefined =>
+  (options as { carrier?: object }).carrier;
+
 /** Wire the on-by-default extensions onto a launched client. Returns the same client (stop() now also
  *  tears the extensions down). `internals` must be present (the caller skips this on a repeat launch). */
 export function wireUmbrella<C extends BugseeClient>(
@@ -322,6 +329,7 @@ export function wireUmbrella<C extends BugseeClient>(
       perf.options.get<PerformanceUploadMode>(PerformanceOption.UploadMode, 'batched') ===
       'realtime',
     pageload: platform.pageload,
+    ...(carrierOf(options) !== undefined ? { carrier: carrierOf(options) as object } : {}),
     ...(browserSources.isNodeMasked !== undefined
       ? { isNodeMasked: browserSources.isNodeMasked }
       : {}),
@@ -423,12 +431,68 @@ export function wireUmbrella<C extends BugseeClient>(
     await flushExtensions();
     return flushClient(timeout);
   };
-  client.stop = async (timeout?: number): Promise<boolean> => {
+  const stopWithExtensions = (timeout?: number): Promise<boolean> => {
+    // Read FIRST: a carrier gone hostile throws here, before the core stop is issued or a grace wait armed (nothing is left dangling).
+    const relaunching = getCarrier(carrierOf(options)).relaunching === true;
     void spanProcessor?.shutdown();
     offPropagation?.();
-    await flushExtensions();
-    wired.stop();
-    return stopClient(timeout);
+    // An in-flight pageload transaction (the page was not hidden yet) is finalized with the values so far
+    // after a short grace period, flushed, and only then is the extension torn down. The CORE stop is
+    // issued at once instead (it frees the client slot synchronously, so a launch() right after stop() builds
+    // a new client — which also cancels the grace wait, see launch.ts).
+    const finalizing = wired.stopWithGrace();
+    if (finalizing !== undefined) {
+      const coreStopped = stopClient(timeout);
+      // The stop relaunch() issues: its launch comes after this stop settles, so it could never cancel the wait. Finalize now instead.
+      if (relaunching) cancelPendingStopFinalizations(carrierOf(options));
+      // A bounded stop(timeout) answers false at its deadline, grace period and finalize flush included. A repeat stop() gets the same
+      // finalization (wired.stopWithGrace() returns its one promise) and the core's own repeat-stop answer, each within ITS timeout.
+      const scheduler = client.getService(SchedulerToken);
+      const bounded =
+        typeof timeout !== 'number' || !NumberIsFinite(timeout) // core's own reading: not a finite number = no bound
+          ? finalizing.then(() => true)
+          : new Promise<boolean>((resolve) => {
+              let timer: unknown;
+              // A scheduler that throws on clearInterval must neither leave the answer unresolved nor surface as a rejection.
+              const clearDeadline = (): void => {
+                try {
+                  scheduler.clearInterval(timer);
+                } catch (error) {
+                  internals.onError?.(error);
+                }
+              };
+              try {
+                timer = scheduler.setInterval(() => {
+                  clearDeadline();
+                  resolve(false);
+                }, timeout);
+              } catch (error) {
+                // A scheduler that cannot arm the deadline: no deadline (the finalize itself is bounded by the grace period).
+                internals.onError?.(error);
+              }
+              void finalizing.then(() => {
+                if (timer !== undefined) clearDeadline();
+                resolve(true);
+              });
+            });
+      return Promise.all([bounded, coreStopped]).then(
+        ([finalized, drained]) => finalized && drained,
+      );
+    }
+    return (async (): Promise<boolean> => {
+      await flushExtensions();
+      wired.stop();
+      return stopClient(timeout);
+    })();
+  };
+  // Every throw on the way (a carrier that went hostile after launch, a failing collector) is the returned promise's rejection, as it was
+  // when stop() was `async`: never a synchronous throw out of stop().
+  client.stop = (timeout?: number): Promise<boolean> => {
+    try {
+      return stopWithExtensions(timeout);
+    } catch (error) {
+      return Promise.reject(error);
+    }
   };
   return facade;
 }

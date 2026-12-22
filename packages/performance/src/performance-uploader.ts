@@ -42,7 +42,9 @@ export function createPerformanceUploader(deps: PerformanceUploaderDeps): Perfor
   const onError = deps.onError ?? (() => {});
   let handle: unknown = null;
 
-  const flush = async (): Promise<void> => {
+  // Every flush still running (realtime fires one per add, un-awaited): a caller of the public flush() must wait for them too.
+  const inFlight = new Set<Promise<void>>();
+  const flushOnce = async (): Promise<void> => {
     const transactions = deps.store.drain();
     if (deps.isActive?.() === false) {
       stop(); // the batch is dropped, not sent
@@ -54,6 +56,17 @@ export function createPerformanceUploader(deps: PerformanceUploaderDeps): Perfor
     } catch (error) {
       onError(error); // best-effort: drop the batch
     }
+  };
+
+  const flush = async (): Promise<void> => {
+    const mine = flushOnce();
+    inFlight.add(mine);
+    // then(done, done), not finally(): the failure is the caller's (the await below), never a second, unhandled rejection.
+    const done = (): void => void inFlight.delete(mine);
+    void mine.then(done, done);
+    // Others' failures are theirs: they reject to their own callers only.
+    const others = [...inFlight].filter((p) => p !== mine).map((p) => p.catch(() => undefined));
+    await Promise.all([mine, ...others]);
   };
 
   // Realtime: every add to the store triggers a flush. Done by wrapping `add` while started, so neither the

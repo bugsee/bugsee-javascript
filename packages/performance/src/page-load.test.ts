@@ -1256,3 +1256,38 @@ describe('collectPageLoadVitals', () => {
     });
   });
 });
+
+describe('collectPageLoadVitals finalizeForStop forces the vitals final (#577)', () => {
+  it('reports the LCP and CLS seen so far (they otherwise only report on a stop event or hide)', () => {
+    const { Ctor, emit, queue } = fakeObservers();
+    const win = fakeTarget();
+    const doc = fakeTarget({ visibilityState: 'visible' });
+    const env: WebVitalsEnv = {
+      PerformanceObserver: Ctor,
+      performance: { now: () => 100_000, interactionCount: 1, getEntriesByType: () => [] } as never,
+      queueMicrotask: (cb) => cb(),
+      document: doc as never,
+      window: win as never,
+    };
+    const store = createTransactionStore();
+    const api = createPerformanceController({ clock, store });
+    const handle = collectPageLoadVitals(env, api, { name: '/p' });
+    emit('largest-contentful-paint', [
+      entry({ entryType: 'largest-contentful-paint', startTime: 1500 }),
+    ]);
+    emit('layout-shift', [
+      entry({ entryType: 'layout-shift', startTime: 0, value: 0.05, hadRecentInput: false }),
+    ]);
+    // a shift still queued in the observer (not yet delivered) is drained into the final value
+    queue('layout-shift', [
+      entry({ entryType: 'layout-shift', startTime: 10, value: 0.2, hadRecentInput: false }),
+    ]);
+    expect(handle.finalizeForStop()).toBe(true); // no hide, no stop event
+    const [txn] = store.drain();
+    expect(txn?.attributes).toMatchObject({
+      'web_vital.lcp.value': 1500,
+      'web_vital.cls.value': 0.25,
+      terminated_early: true,
+    });
+  });
+});

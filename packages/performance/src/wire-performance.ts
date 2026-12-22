@@ -1,10 +1,10 @@
-import type { BugseeClient, Scheduler } from '@bugsee/core';
+import { asInternalClient, type BugseeClient, type Scheduler } from '@bugsee/core';
 import type { ActiveSpanStore } from './active-span-store';
 import { createPerformanceExtension } from './extension';
 import { collectHttpSpans, type NetworkSource } from './http-spans';
 import { collectInteractions, type InteractionSource } from './interactions';
 import { collectNavigations, type NavigationSource } from './navigations';
-import { collectPageLoadVitals } from './page-load';
+import { collectPageLoadVitals, type PageLoadHandle } from './page-load';
 import { createPerformanceUploader } from './performance-uploader';
 import { createResourceServerTiming } from './resource-server-timing';
 import { createRateSampler } from './sampling';
@@ -64,10 +64,39 @@ export interface WirePerformanceOptions {
    * isolated; the browser omits it.
    */
   activeSpanStore?: ActiveSpanStore;
+  /** Grace period {@link WiredPerformance.stopWithGrace} waits before finalizing (late vitals can still land). Default {@link STOP_GRACE_MS}. */
+  stopGraceMs?: number;
+  /** The carrier a relaunch cancels pending stop-finalizations on ({@link cancelPendingStopFinalizations}). Default `globalThis`. */
+  carrier?: object;
+}
+
+/** How long `client.stop()` lets an in-flight pageload transaction collect late vitals (LCP/CLS updates already queued) before finalizing it. */
+export const STOP_GRACE_MS = 1000;
+
+// Stop-finalizations waiting out their grace period, per carrier. A launch on the same carrier cancels them
+// (finalizing at once): the stopped session's transaction is then neither lost nor finalized twice.
+const pendingStopFinalizations = new WeakMap<object, Set<() => void>>();
+
+/**
+ * Cancel the grace-period wait of every pending stop-finalization on `carrier` (default `globalThis`): each
+ * finalizes its transaction IMMEDIATELY (with the values so far) and flushes it through the session that
+ * started it. Called by a launch, so a relaunch inside the window never lets the old session's
+ * transaction linger, be lost, or be finalized a second time.
+ */
+export function cancelPendingStopFinalizations(carrier: object = globalThis): void {
+  for (const cancel of [...(pendingStopFinalizations.get(carrier) ?? [])]) cancel();
 }
 
 export interface WiredPerformance {
   stop(): void;
+  /**
+   * `client.stop()`'s seam for the in-flight pageload transaction: after a grace period (cancellable by
+   * {@link cancelPendingStopFinalizations}) finalize it with the values collected so far (marked
+   * `terminated_early`), flush it, then tear everything down like {@link stop}. Resolves when that is
+   * done. `undefined` when there is nothing to finalize (no pageload, or the page hide already did): call
+   * `flush()` + `stop()` as before. Repeat calls return the same promise.
+   */
+  stopWithGrace(): Promise<void> | undefined;
   /**
    * Deliver everything buffered now, rather than at the next interval tick.
    *
@@ -101,7 +130,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
 
   // The browser pageload transaction + web-vitals (default). Node opts out (`pageload: false`) — it has
   // no pageload/hidden lifecycle and records a startup transaction of its own instead.
-  let offPageload: (() => void) | undefined;
+  let offPageload: PageLoadHandle | undefined;
   if (options.pageload !== false) {
     const vitalsEnv = options.env ?? realWebVitalsEnv();
     offPageload = collectPageLoadVitals(
@@ -159,25 +188,113 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
     });
   }
 
+  let finalizingStop = false;
+  // A KILL_SDK verdict (a rejected token) landing while stop() waits out its grace period ends the right to send.
+  let killed = false;
+  asInternalClient(options.client).onKill?.(() => {
+    killed = true;
+  });
   const uploader = createPerformanceUploader({
     store: extension.store,
     send: options.send,
     scheduler: options.scheduler,
     flushIntervalMs: options.flushIntervalMs,
     ...(options.realtime === true ? { realtime: true } : {}),
-    isActive: () => options.client.isLaunched(),
+    // `finalizingStop`: client.stop() freed the client first, yet the finalized pageload must still be sent.
+    isActive: () => options.client.isLaunched() || (finalizingStop && !killed),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
   uploader.start();
 
+  // Each collector is torn down once, whichever of stop() / the grace finalize reaches it first.
+  const stopSessionCollectors = (): void => {
+    const offs = [offInteractions, offNav, offHttp];
+    offInteractions = offNav = offHttp = undefined;
+    for (const off of offs) {
+      try {
+        off?.();
+      } catch (error) {
+        options.onError?.(error); // a host that throws on listener removal must not break stop() or skip the rest
+      }
+    }
+  };
+  const teardown = (): void => {
+    stopSessionCollectors();
+    offPageload?.();
+    uploader.stop();
+    extension.stop();
+  };
+  const carrier = options.carrier ?? globalThis;
+  let stopFinalization: Promise<void> | undefined;
+
   return {
-    stop() {
-      offPageload?.();
-      offInteractions?.();
-      offNav?.();
-      offHttp?.();
-      uploader.stop();
-      extension.stop();
+    stop: teardown,
+    stopWithGrace() {
+      if (stopFinalization !== undefined) return stopFinalization;
+      // Nothing to finalize; and a client that is no longer launched (killed by a rejected token) must not send again.
+      if (
+        offPageload === undefined ||
+        !offPageload.isInFlight() ||
+        !offPageload.isSampled() || // never sent: nothing worth a grace wait
+        !options.client.isLaunched()
+      )
+        return undefined;
+      const pageload = offPageload;
+      // The SDK's own collectors (interactions, navigations, http spans) stop recording at once; only the pageload keeps collecting its
+      // late vitals. A transaction the APPLICATION finishes on the stopped client inside the window is still sent (the window ends in
+      // at most STOP_GRACE_MS, and it is the application's own data, not new SDK capture).
+      stopSessionCollectors();
+      // The core is already stopped, yet this pageload (and what is buffered) must still be sent.
+      finalizingStop = true;
+      stopFinalization = new Promise<void>((resolve) => {
+        const pending = pendingStopFinalizations.get(carrier) ?? new Set<() => void>();
+        pendingStopFinalizations.set(carrier, pending);
+        let timer: unknown;
+        let done = false;
+        const finalize = (): void => {
+          if (done) return; // the timer, a relaunch's cancel and a page hide can each arrive: the first wins
+          done = true;
+          pending.delete(finalize);
+          try {
+            // The scheduler has no one-shot timer: an interval that clears itself on its first tick.
+            options.scheduler.clearInterval(timer);
+          } catch (error) {
+            options.onError?.(error);
+          }
+          try {
+            pageload.finalizeForStop();
+          } catch (error) {
+            options.onError?.(error);
+          }
+          // flush() normally resolves (a failed batch goes to onError and is dropped); only a scheduler that throws
+          // while the uploader stops itself can reject it, and stop() must settle and teardown either way.
+          const settle = (): void => {
+            finalizingStop = false;
+            try {
+              teardown();
+            } catch (error) {
+              options.onError?.(error); // a host API that throws on removal must not leave stop() hanging
+            } finally {
+              resolve();
+            }
+          };
+          void uploader.flush().then(settle, (error: unknown) => {
+            options.onError?.(error);
+            settle();
+          });
+        };
+        pending.add(finalize);
+        // A page hide inside the window finalizes the transaction on its own, and the page may be leaving: send at once.
+        pageload.onFinalized(finalize);
+        try {
+          timer = options.scheduler.setInterval(finalize, options.stopGraceMs ?? STOP_GRACE_MS);
+        } catch (error) {
+          // No timer, no grace period: finalize now rather than leave stop() waiting for a tick that will never come.
+          options.onError?.(error);
+          finalize();
+        }
+      });
+      return stopFinalization;
     },
     flush() {
       return uploader.flush();

@@ -1,5 +1,5 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
-import { MathRound, NumberIsFinite, resolveTimeOrigin } from '@bugsee/util';
+import { MathRound, NumberIsFinite, ObjectAssign, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import { createInpLoafLink } from './inp-loaf-link';
 import { collectLongAnimationFrames } from './long-animation-frames';
@@ -193,7 +193,7 @@ export function collectPageLoadVitals(
   env: WebVitalsEnv,
   api: PerformanceApi,
   options: PageLoadVitalsOptions,
-): () => void {
+): PageLoadHandle {
   const transaction = api.startTransaction({
     name: options.name,
     operation: 'pageload',
@@ -208,18 +208,17 @@ export function collectPageLoadVitals(
   const offs: Array<() => void> = [];
   offs.push(onTTFB(env, stamp('ttfb')));
   offs.push(onFCP(env, stamp('fcp')));
-  offs.push(
-    onLCP(env, (metric, attribution) => {
-      stamp('lcp')(metric);
-      if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
-    }),
-  );
-  offs.push(
-    onCLS(env, (metric, attribution) => {
-      stamp('cls')(metric);
-      if (attribution !== undefined) stampClsAttribution(transaction, attribution);
-    }),
-  );
+  const forceFinal: Array<() => void> = []; // LCP/CLS only report final on a stop event / hide: a client.stop() forces them
+  const offLcp = onLCP(env, (metric, attribution) => {
+    stamp('lcp')(metric);
+    if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
+  });
+  const offCls = onCLS(env, (metric, attribution) => {
+    stamp('cls')(metric);
+    if (attribution !== undefined) stampClsAttribution(transaction, attribution);
+  });
+  offs.push(offLcp, offCls);
+  for (const off of [offLcp, offCls]) if (off.finalize !== undefined) forceFinal.push(off.finalize);
   // The LoAF scripts that blocked the INP interaction (matched by processing window; either side may arrive first).
   const inpLoaf = createInpLoafLink((scripts) =>
     transaction.setAttribute('web_vital.inp.loaf_scripts', scripts),
@@ -250,6 +249,8 @@ export function collectPageLoadVitals(
   );
   offs.push(collectLongTasks(env, transaction)); // observed live across the load (records as they arrive)
   let finalized = false;
+  let started = false; // finalize() ran (or is running): the once-only guard
+  let onFinalized: (() => void) | undefined;
   // Chromium LoAF script attribution (self-skips elsewhere); returns false once finalized, ending per-frame work.
   const flushLoaf = collectLongAnimationFrames(env, transaction, (frame) => {
     if (finalized) return false;
@@ -261,24 +262,65 @@ export function collectPageLoadVitals(
     options.userTiming !== undefined && options.userTiming !== false
       ? collectUserTiming(env, transaction, options.userTiming)
       : undefined;
-  // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource
-  // timing then finish — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
-  offs.push(
-    onHidden(env, () => {
-      if (finalized) return;
+  // Finalize ONCE, whichever comes first: the page hiding (hidden fires for both visibilitychange +
+  // pagehide) or `client.stop()` ({@link PageLoadHandle.finalizeForStop}). Collects navigation + resource
+  // timing then finishes — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
+  const finalize = (stoppedBySdk: boolean): boolean => {
+    if (started) return false;
+    started = true;
+    try {
+      // The marker first: whatever a host API throws below, a partial transaction is never mistaken for a final one.
+      // Android parity (UIPerformanceProvider.terminateBringup): `terminated_early=true` + `termination_reason`.
+      if (stoppedBySdk) {
+        transaction.setAttribute(TERMINATED_EARLY_ATTRIBUTE, true);
+        transaction.setAttribute(TERMINATION_REASON_ATTRIBUTE, STOP_TERMINATION_REASON);
+      }
+      if (stoppedBySdk) for (const force of forceFinal) force();
       flushLoaf();
       stampInpDerived();
-      finalized = true;
       stopUserTiming?.();
       collectNavigationTiming(env, transaction);
       collectResourceTiming(env, transaction);
+    } finally {
+      // Whatever a host API threw above, the transaction is finished (with what was collected), never lost.
+      finalized = true;
       transaction.finish();
-    }),
-  );
+      onFinalized?.();
+    }
+    return true;
+  };
+  offs.push(onHidden(env, () => void finalize(false)));
   // Teardown (client.stop()): disconnect every observer and drop the hide listeners, so a stopped client
   // records nothing more and a later hide cannot finish a stale pageload transaction.
-  return () => {
+  const teardown = (): void => {
     for (const off of offs) off();
     stopUserTiming?.();
   };
+  return ObjectAssign(teardown, {
+    isInFlight: () => !started,
+    isSampled: () => transaction.isSampled(),
+    finalizeForStop: () => finalize(true),
+    onFinalized: (callback: () => void) => {
+      onFinalized = callback;
+    },
+  });
 }
+
+/** Android's `terminated_early` / `termination_reason` transaction attributes (UIPerformanceProvider). */
+export const TERMINATED_EARLY_ATTRIBUTE = 'terminated_early';
+export const TERMINATION_REASON_ATTRIBUTE = 'termination_reason';
+/** `termination_reason` of a pageload that `client.stop()` finalized before the page was hidden. */
+export const STOP_TERMINATION_REASON = 'shutdown';
+
+/** The pageload collector's teardown, plus the stop-time finalize seam. */
+export type PageLoadHandle = (() => void) & {
+  /** True until the transaction was finalized (page hidden, or {@link finalizeForStop}). */
+  isInFlight(): boolean;
+  /** Whether the transaction is sampled (an unsampled one is never sent, so stop() has nothing to wait for). */
+  isSampled(): boolean;
+  /** Finalize the in-flight transaction with the values so far, marked as terminated early. Idempotent:
+   *  false (and nothing done) when it was already finalized by the page hide or an earlier call. */
+  finalizeForStop(): boolean;
+  /** Call `callback` once the transaction is finalized by ANY path (the page hide included). One slot. */
+  onFinalized(callback: () => void): void;
+};

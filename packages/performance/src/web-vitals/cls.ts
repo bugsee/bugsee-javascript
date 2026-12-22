@@ -1,4 +1,4 @@
-import { ArrayIsArray, MathMax } from '@bugsee/util';
+import { ArrayIsArray, MathMax, ObjectAssign } from '@bugsee/util';
 import type { PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getNavigationType } from './navigation';
@@ -87,7 +87,7 @@ export function onCLS(
   env: WebVitalsEnv,
   callback: (metric: Metric, attribution?: ClsAttribution) => void,
   opts: VitalReportOptions = {},
-): () => void {
+): (() => void) & { finalize?: () => void } {
   // CLS starts at 0 (a shift-free page reports a good CLS of 0).
   const metric = initMetric('CLS', getNavigationType(env), 0);
   let attribution: ClsAttribution | undefined;
@@ -144,12 +144,17 @@ export function onCLS(
 
   const observer = observe(env, 'layout-shift', handleEntries);
   if (observer === undefined) return () => {};
-  const offHidden = onHidden(env, () => {
+  const finalize = (): void => {
     handleEntries(observer.takeRecords());
     report(true);
-  });
-  return () => {
-    offHidden();
-    observer.disconnect();
   };
+  const offHidden = onHidden(env, finalize);
+  return ObjectAssign(
+    () => {
+      offHidden();
+      observer.disconnect();
+    },
+    // The value so far, reported as final: what a hide does, for a `client.stop()` before the page hides.
+    { finalize },
+  );
 }

@@ -123,6 +123,8 @@ export type {
 export { onTTFB } from './web-vitals/ttfb';
 export type { VitalReportOptions } from './web-vitals/vitals';
 export {
+  cancelPendingStopFinalizations,
+  STOP_GRACE_MS,
   type WiredPerformance,
   type WirePerformanceOptions,
   wirePerformance,
