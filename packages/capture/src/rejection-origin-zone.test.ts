@@ -366,6 +366,29 @@ describe('hookZoneUncaughtRejections', () => {
       ).toBeUndefined();
     });
 
+    it('when only the static probe can be read (the executor path pushes nothing)', () => {
+      const fake = fakeZone();
+      const half = class {
+        constructor(executor?: (a: () => void, b: () => void) => void) {
+          executor?.(
+            () => undefined,
+            () => undefined,
+          );
+        }
+        static reject(reason: unknown): object {
+          return fake.global.Promise.reject(reason);
+        }
+      };
+      Object.assign(half, { [KEY]: fake.list });
+      expect(
+        hookZoneUncaughtRejections({
+          ...base(fake),
+          Native: half as unknown as PromiseConstructor,
+        }),
+      ).toBeUndefined();
+      expect(Object.hasOwn(fake.list, 'push')).toBe(false);
+    });
+
     it('when the probe throws, reporting through onError and restoring the list', () => {
       const fake = fakeZone();
       const failing = class extends (fake.global.Promise as unknown as new () => object) {

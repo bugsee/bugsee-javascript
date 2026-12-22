@@ -1483,6 +1483,12 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
   whose call-site frames are zone.js's drain loop; the enricher (`async-origin-report.ts`) now puts a recorded stackless origin
   (`AsyncOrigin.stackless`, set by both the Proxy and the zone variants) FIRST and keeps the caller's frames behind it. A platform API's origin
   keeps the old rule (an error's own frames win).
+- **Chains:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own microtask drain (no app
+  frame). The first record of a reason is kept and a later one only lends the derived promise that origin (a repeat of the same text from
+  another site within the 30 s ring keeps the first site). A primitive's stack is read at once so the zone.js Error (which holds the promise,
+  zone and task) is not retained by the ring.
+- **Not located:** zone.js loaded AFTER the SDK (the Proxy is installed, then zone.js replaces `Promise` and the zone hook is never installed;
+  pre-existing). `stackless` is set only by this variant; the Proxy variant leaves a framework's or `logException`'s own frames leading.
 - **Limit:** only a rejection with no reaction attached at the moment of the call is recorded (that is what zone.js records). A promise that
   already had a `.then` when it was rejected is not located; neither is a `throw null` inside an `async` function (no `reject` call exists).
 - **Other replaced Promises** (Bluebird, core-js, es6-promise) have neither a `Zone` global nor that array, so the hook stays out exactly as

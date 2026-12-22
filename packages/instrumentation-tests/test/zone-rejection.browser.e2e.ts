@@ -103,7 +103,7 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
     let sdkErrors: string[];
     let bridge: Bridge;
     beforeAll(async () => {
-      ({ collector, bundles, sdkErrors, bridge } = await run(browser, '/zone', 15));
+      ({ collector, bundles, sdkErrors, bridge } = await run(browser, '/zone', 16));
     }, 120_000);
     afterAll(async () => {
       await collector?.close();
@@ -228,6 +228,7 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
         ['zr-origin-executor', 'originFromExecutor'],
         ['zr-origin-static', 'originFromStatic'],
         ['zr-origin-resolvers', 'originFromWithResolvers'],
+        ['zr-origin-chain', 'originFromChain'],
       ])('%s: located, and the app function %s is on the call site', (reason, fn) => {
         const frames = located(mentions(reason));
         expect(frames.length).toBeGreaterThan(0);
@@ -268,7 +269,12 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
       });
 
       it('the located call site starts in the application: zone.js`s resolver frames are cut off', () => {
-        for (const reason of ['zr-origin-executor', 'zr-origin-static', 'zr-origin-resolvers']) {
+        for (const reason of [
+          'zr-origin-executor',
+          'zr-origin-static',
+          'zr-origin-resolvers',
+          'zr-origin-chain',
+        ]) {
           const traces = framesOf(mentions(reason)).map((f) => f.trace);
           expect(traces.join('\n')).not.toMatch(/resolvePromise|ZoneAwarePromise\.reject/);
           // the located call site starts at the application, never in zone.js's resolver
@@ -279,7 +285,7 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
     });
 
     it('nothing else was uploaded', () => {
-      expect(bundles).toHaveLength(15);
+      expect(bundles).toHaveLength(16);
     });
   });
 

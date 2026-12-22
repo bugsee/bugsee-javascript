@@ -154,7 +154,7 @@ export function installRejectionOrigins(
           holder.stack = new Error().stack;
           skip = 2;
         }
-        const origin: AsyncOrigin = { api, target: undefined, holder, skip, stackless: true };
+        const origin: AsyncOrigin = { api, target: undefined, holder, skip };
         remember(reason, origin);
         return origin;
       } catch (error) {
@@ -229,6 +229,14 @@ export function installRejectionOrigins(
         onError,
         onUnhandled: (reason, promise, holder) => {
           if (!recordable(reason)) return;
+          // zone.js records EVERY link of a `.then` chain that rejects unhandled, and the derived links are raised from its own microtask
+          // drain (no application frame). The first record of a reason is the application's call: it is kept, and a later link of the
+          // same reason does not replace it (it only lends the derived promise that origin).
+          const known = lookup(reason);
+          if (known !== undefined) {
+            if (isObject(promise)) byPromise.set(promise, known);
+            return;
+          }
           const origin: AsyncOrigin = {
             api: 'Promise',
             target: undefined,
@@ -236,6 +244,9 @@ export function installRejectionOrigins(
             skip: 0,
             stackless: true,
           };
+          // A primitive lives in the ring, which is not weak: read the stack NOW so the zone.js Error (it holds the promise, zone and task)
+          // is let go instead of being kept for the ring's lifetime.
+          if (!isObject(reason)) void holder.stack;
           remember(reason, origin);
           if (isObject(promise)) byPromise.set(promise, origin);
         },

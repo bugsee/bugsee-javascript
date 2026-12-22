@@ -1029,11 +1029,11 @@ describe("installRejectionOrigins — the hook's own frames are never the user's
 
 // Under zone.js the global Promise is ZoneAwarePromise: it cannot be wrapped (`Zone.assertZonePatched()` compares it), so the call site
 // is read from zone.js's own record of an unhandled rejection (the Error it builds at the rejecting call; issue #634).
-describe('installRejectionOrigins — recorded origins say their reason was stackless', () => {
-  it('on a wrapped Promise', () => {
+describe('installRejectionOrigins — a wrapped Promise`s origin does not claim to lead framework frames', () => {
+  it('stackless is unset (an adapter`s or logException`s own frames keep leading)', () => {
     const { recorder, global } = install();
     swallow(global.Promise.reject('stackless text'));
-    expect(recorder?.originOf('stackless text')?.stackless).toBe(true);
+    expect(recorder?.originOf('stackless text')?.stackless).toBeUndefined();
   });
 });
 
@@ -1107,6 +1107,49 @@ describe('installRejectionOrigins — under zone.js', () => {
     expect(frames(recorder.originOf(reason))[0]).toMatch(/appRejects/);
     expect(frames(recorder.originOf(null))[0]).toMatch(/appRejects/);
     expect(recorder.originOf({ code: 7 })).toBeUndefined();
+  });
+
+  it('a later link of a chain (zone.js`s own drain, no app frame) does not replace the application`s record', () => {
+    const { global, list } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    const first = appRejects(global.Promise, 'chained');
+    const before = recorder.originOf('chained');
+    const derived = {};
+    list.push({
+      rejection: 'chained',
+      promise: derived,
+      name: 'Error',
+      message: 'x',
+      stack: 'Error: x\n    at drain (zone.js:1:1)',
+    } as never);
+    expect(recorder.originOf('chained')).toBe(before);
+    expect(recorder.originOfPromise(derived)).toBe(before);
+    expect(recorder.originOfPromise(first)).toBe(before);
+  });
+
+  it('a derived link of an OBJECT reason is no new record either', () => {
+    const { global, list } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    const reason = { a: 1 };
+    appRejects(global.Promise, reason);
+    const before = recorder.originOf(reason);
+    list.push({
+      rejection: reason,
+      promise: undefined,
+      stack: 'Error\n    at drain (zone.js:1:1)',
+    } as never);
+    expect(recorder.originOf(reason)).toBe(before);
+  });
+
+  it('a primitive`s stack is read at once (the ring is not weak, the zone.js Error must not be kept)', () => {
+    const { global, list } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    appRejects(global.Promise, 'eager');
+    (list[0] as { stack?: string }).stack = 'changed after the rejection';
+    expect(recorder.originOf('eager')?.holder.stack).toMatch(/appRejects/);
   });
 
   it('does not record a reason that already carries its own frames', () => {

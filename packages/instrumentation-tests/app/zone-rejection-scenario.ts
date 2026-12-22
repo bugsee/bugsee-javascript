@@ -50,6 +50,12 @@ function originFromWithResolvers(): void {
   ).withResolvers();
   reject('zr-origin-resolvers');
 }
+function originFromChain(): void {
+  // the unhandled link is the LAST of a chain: zone.js records each link, the derived ones from its own drain
+  void Promise.reject('zr-origin-chain')
+    .then(() => 1)
+    .then(() => 2);
+}
 function originFromObject(): void {
   void new Promise((_resolve, reject) => reject({ zrOriginObject: 1 }));
 }
@@ -125,6 +131,8 @@ async function main(): Promise<void> {
     Zone.root.run(originFromWithResolvers);
     await pause(400);
     Zone.root.run(originFromObject);
+    await pause(400);
+    Zone.root.run(originFromChain);
     await pause(400);
     // inside an "NgZone": onHandleError hands the error to the ErrorHandler and reports it handled (returns false)
     const ngZone = Zone.current.fork({
