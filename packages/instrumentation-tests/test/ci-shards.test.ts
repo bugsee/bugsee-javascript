@@ -366,13 +366,17 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(steps.findIndex((x) => x === restore)).toBeLessThan(install);
     const stageRun = steps[stage]?.run ?? '';
     expect(stageRun).toMatch(/cp -n \/var\/cache\/apt\/archives\/\*\.deb .*bugsee-apt-archives/);
-    expect(stageRun).toContain('chown');
+    expect(stageRun).toContain(
+      'sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/bugsee-apt-archives"',
+    );
     expect(steps[stage]?.if).toContain("steps.pw-key.outputs.key != ''");
     expect(partial?.if).toContain("steps.pw-key.outputs.key != ''");
     expect(steps[install]?.run?.indexOf('cp -n')).toBeLessThan(
       steps[install]?.run?.indexOf('scripts/ci-install-playwright.sh') ?? -1,
     );
-    expect(steps[install]?.run).toMatch(/cp -n .*bugsee-apt-archives.*\/var\/cache\/apt\/archives/); // the restored .debs are seeded
+    expect(steps[install]?.run).toMatch(
+      /sudo cp -n .*bugsee-apt-archives.*\/var\/cache\/apt\/archives/,
+    ); // the restored .debs are seeded
     expect(steps.findIndex((x) => x === partial)).toBeGreaterThan(stage);
     expect(stage).toBeGreaterThan(steps.findIndex((x) => x.name?.startsWith('Install Playwright')));
     expect(stage).toBeLessThan(steps.findIndex((x) => x === save));
@@ -388,8 +392,9 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     );
     // the workflow's env wins over the script's default, exactly as at run time
     const knob = (name: string): number => {
+      // an empty value is "unset" to the script's `${VAR:-default}`, so it falls through to the default too
       const v =
-        install?.env?.[name] ?? new RegExp(`${name}=\\$\\{${name}:-(\\d+)\\}`).exec(script)?.[1];
+        install?.env?.[name] || new RegExp(`${name}=\\$\\{${name}:-(\\d+)\\}`).exec(script)?.[1];
       expect(Number.isFinite(Number(v)) && v !== undefined, `${name} must be readable`).toBe(true);
       return Number(v);
     };
