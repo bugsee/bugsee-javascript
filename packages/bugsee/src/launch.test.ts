@@ -1395,15 +1395,35 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
   });
 
   it.each([
-    ['NaN', Number.NaN],
     ['Infinity', Number.POSITIVE_INFINITY],
-  ])('a non-finite stop(%s) is no bound at all (like core): it waits for the finalize', async (_n, value) => {
+    ['2^31 (a timer would overflow and fire at once)', 2 ** 31],
+    ['2^31 - 1', 2 ** 31 - 1],
+  ])('stop(%s) is no bound at all (#603): it waits for the finalize', async (_n, value) => {
     const { scheduler, fire, intervals } = fakeScheduler();
     const client = await track(launch('tok', base({ carrier: {}, scheduler })));
     const stopped = client.stop(value);
-    expect(intervals.some((i) => Object.is(i.ms, value))).toBe(false); // no deadline timer was armed
+    expect(intervals.some((i) => i.ms === value)).toBe(false); // no deadline timer was armed
+    let settled = false;
+    void stopped.then(() => {
+      settled = true;
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(settled).toBe(false); // not given up at once
     await fire(STOP_GRACE_MS);
     expect(await stopped).toBe(true);
+  });
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['a negative value', -5],
+  ])('stop(%s) is no wait at all (#603): its deadline is armed at 0 ms', async (_n, value) => {
+    const { scheduler, fire, intervals } = fakeScheduler();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler })));
+    const stopped = client.stop(value);
+    expect(intervals.some((i) => Object.is(i.ms, value))).toBe(false); // the raw value never reaches a timer
+    await fire(0);
+    expect(await stopped).toBe(false);
+    await fire(STOP_GRACE_MS);
   });
 
   it('a scheduler that cannot arm the stop(timeout) deadline leaves stop() unbounded, not rejected', async () => {

@@ -110,6 +110,7 @@ import {
   MathMax,
   MathMin,
   NumberIsFinite,
+  normalizeTimeout,
   ObjectHasOwn,
   readCallerOptions,
   reportGuarded,
@@ -2602,12 +2603,13 @@ async function buildLaunch(
           // under it would just make it reopen the connection and leak it. Let it settle first — bounded by
           // the caller's own timeout, since a long recovery upload must not hold up a deadline-bound stop.
           let timer: ReturnType<typeof setTimeout> | undefined;
-          await (timeout === undefined
+          const recoveryBound = normalizeTimeout(timeout);
+          await (recoveryBound === undefined
             ? recoveryDone
             : Promise.race([
                 recoveryDone,
                 new Promise<void>((r) => {
-                  timer = setTimeout(r, timeout);
+                  timer = setTimeout(r, recoveryBound);
                 }),
               ]));
           clearTimeout(timer);

@@ -283,3 +283,58 @@ describe('the worker observes its own lifecycle', () => {
     expect(second.isBlackout()).toBe(true);
   });
 });
+
+describe('webworker stop(timeout) normalises the timeout it waits the recovery for (#603)', () => {
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const hungRecovery = () => {
+    let finish: () => void = () => {};
+    vi.mocked(runLaunchRecovery).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    const locks = realLocks();
+    const client = track(
+      opts({
+        platformType: 'service-worker',
+        persist: true,
+        locks: locks.manager,
+        indexedDB: new IDBFactory(),
+      }),
+    );
+    return { client, finish: () => finish() };
+  };
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['a negative value', -5],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+  ])('stop(%s) does not wait for a never-settling recovery', async (_n, value) => {
+    const { client, finish } = hungRecovery();
+    const armed = vi.spyOn(globalThis, 'setTimeout');
+    const answer = await Promise.race([client.stop(value), sleep(1500).then(() => 'hung')]);
+    expect(answer).toBe(true);
+    expect(armed.mock.calls.some((call) => !(Number(call[1]) >= 0))).toBe(false);
+    armed.mockRestore();
+    finish();
+  });
+
+  it.each([
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['2^31', 2 ** 31],
+    ['2^31 - 1', 2 ** 31 - 1],
+    ['a huge value', Number.MAX_SAFE_INTEGER],
+  ])('stop(%s) waits for the recovery as long as it takes', async (_n, value) => {
+    const { client, finish } = hungRecovery();
+    const armed = vi.spyOn(globalThis, 'setTimeout');
+    let settled = false;
+    const stopping = client.stop(value).then((drained) => {
+      settled = true;
+      return drained;
+    });
+    await sleep(150);
+    expect(settled).toBe(false);
+    expect(armed.mock.calls.some((call) => Number(call[1]) >= 2 ** 31 - 1)).toBe(false);
+    armed.mockRestore();
+    finish();
+    expect(await stopping).toBe(true);
+  });
+});

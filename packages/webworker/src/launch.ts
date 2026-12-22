@@ -73,7 +73,12 @@ import {
   withTransportHeaders,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
-import { isServiceWorker, readCallerOptions, withGuardedOnError } from '@bugsee/util';
+import {
+  isServiceWorker,
+  normalizeTimeout,
+  readCallerOptions,
+  withGuardedOnError,
+} from '@bugsee/util';
 import { WORKER_APP_VERSION_HINT, warnToConsole } from './app-identity';
 import {
   buildWorkerEnvironment,
@@ -693,12 +698,13 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
           // The launch-time dead-sibling scan may still be reading IndexedDB; closing under it would only
           // make it reopen the connection. Wait for it, bounded by the caller's own deadline.
           let timer: ReturnType<typeof setTimeout> | undefined;
-          await (timeout === undefined
+          const recoveryBound = normalizeTimeout(timeout);
+          await (recoveryBound === undefined
             ? recoveryDone
             : Promise.race([
                 recoveryDone,
                 new Promise<void>((resolve) => {
-                  timer = setTimeout(resolve, timeout);
+                  timer = setTimeout(resolve, recoveryBound);
                 }),
               ]));
           clearTimeout(timer);

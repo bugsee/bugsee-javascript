@@ -29,6 +29,7 @@ import {
   MathFloor,
   NumberIsFinite,
   NumberIsInteger,
+  normalizeTimeout,
   ObjectCreate,
   ObjectDefineProperty,
   ObjectEntries,
@@ -2053,14 +2054,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const tellProblems = (method: string, problems: readonly string[]): void => {
     if (problems.length > 0) onErrorSafe(new Error(`${method}: ${problems.join('; ')}`));
   };
-  /** A `flush` / `stop` timeout: a finite number of ms, else none (told) (round 19: a Symbol or a BigInt rejected the call). */
+  /** A `flush` / `stop` timeout: a number of ms normalised for a timer ({@link normalizeTimeout}), else none (told) (round 19: a Symbol or a BigInt rejected the call). */
   const timeoutOf = (method: string, timeout: unknown): number | undefined => {
     if (timeout === undefined) return undefined;
-    if (typeof timeout === 'number' && NumberIsFinite(timeout)) return timeout;
+    if (typeof timeout === 'number') return normalizeTimeout(timeout);
     onErrorSafe(
-      new Error(
-        `${method}: ignoring a timeout that is not a finite number (no timeout is applied)`,
-      ),
+      new Error(`${method}: ignoring a timeout that is not a number (no timeout is applied)`),
     );
     return undefined;
   };

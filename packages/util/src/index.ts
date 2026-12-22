@@ -39,6 +39,7 @@ export {
 } from './interaction-timing';
 export * from './intrinsics';
 export { jsonSafeStringify } from './json-safe-stringify';
+export { MAX_TIMER_DELAY_MS, normalizeTimeout } from './normalize-timeout';
 export { randomId } from './random-id';
 export { readCallerOptions } from './read-options';
 export { guardedSink, reportGuarded, withGuardedOnError } from './report-guarded';

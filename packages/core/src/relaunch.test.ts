@@ -155,6 +155,47 @@ describe('relaunchWith — bounded stop', () => {
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['NaN', Number.NaN, 0],
+    ['a negative value', -5, 0],
+    ['Infinity', Number.POSITIVE_INFINITY, undefined],
+    ['2^31', 2 ** 31, undefined],
+  ])('stopTimeoutMs %s is normalised before it reaches stop() and its timer (#603)', async (_n, value, expected) => {
+    const g = {};
+    let finish: (v: boolean) => void = () => {};
+    const stop = vi.fn(() => new Promise<boolean>((r) => (finish = r)));
+    setCarrierClient({ stop }, g);
+    setCarrierLastLaunch('tok', {}, g);
+    const next = { stop: vi.fn() };
+    const launch = vi.fn(() => next);
+    let done = false;
+    const relaunching = relaunchWith(launch, undefined, g, { stopTimeoutMs: value }).then((c) => {
+      done = true;
+      return c;
+    });
+    await new Promise<void>((r) =>
+      (globalThis as unknown as { setTimeout(cb: () => void, ms: number): void }).setTimeout(r, 60),
+    );
+    expect(stop).toHaveBeenCalledWith(expected);
+    // 0 gives up on the hung stop at once; an unbounded wait is still waiting.
+    expect(done).toBe(expected === 0);
+    finish(true);
+    expect(await relaunching).toBe(next);
+  });
+
+  it('an unbounded stopTimeoutMs still relaunches when the old stop() rejects (#603)', async () => {
+    const g = {};
+    const stop = vi.fn(() => Promise.reject(new Error('stop failed')));
+    setCarrierClient({ stop }, g);
+    setCarrierLastLaunch('tok', {}, g);
+    const next = { stop: vi.fn() };
+    const launch = vi.fn(() => next);
+    expect(
+      await relaunchWith(launch, undefined, g, { stopTimeoutMs: Number.POSITIVE_INFINITY }),
+    ).toBe(next);
+    expect(stop).toHaveBeenCalledWith(undefined);
+  });
+
   it('has a finite default timeout', async () => {
     const g = {};
     const stop = vi.fn(async () => true);

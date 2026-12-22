@@ -1,4 +1,4 @@
-import { reportGuarded } from '@bugsee/util';
+import { normalizeTimeout, reportGuarded } from '@bugsee/util';
 import {
   bumpCarrierRelaunchEpoch,
   getCarrier,
@@ -40,7 +40,11 @@ const globalTimeout = globalThis as unknown as {
 };
 
 /** Resolve with `work`, or give up on it after `ms` (never rejects; the timer never keeps a process alive). */
-async function bounded(work: Promise<unknown>, ms: number): Promise<void> {
+async function bounded(work: Promise<unknown>, ms: number | undefined): Promise<void> {
+  if (ms === undefined) {
+    await work.then(undefined, () => undefined); // unbounded
+    return;
+  }
   let handle: unknown;
   const deadline = new Promise<void>((resolve) => {
     handle = globalTimeout.setTimeout(resolve, ms);
@@ -152,7 +156,11 @@ export async function relaunchWith<
   carrierHost?: object,
   config: { stopTimeoutMs?: number } = {},
 ): Promise<Client> {
-  const timeout = config.stopTimeoutMs ?? DEFAULT_RELAUNCH_STOP_TIMEOUT_MS;
+  // Normalised like stop(timeout): NaN / negative = do not wait, Infinity or over 2^31-1 ms = unbounded (a timer would fire at once).
+  const timeout =
+    config.stopTimeoutMs === undefined
+      ? DEFAULT_RELAUNCH_STOP_TIMEOUT_MS
+      : normalizeTimeout(config.stopTimeoutMs);
   // Told which host? Use it, when it can hold the SDK's state (round 23: a revoked Proxy or a frozen object made the relaunch reject
   // with the engine's TypeError). Otherwise the host the last launch remembered (`launch(t, { carrier: X })` followed by a plain
   // `relaunch()`), when IT still can (round 24), else, with none remembered, the real global.
