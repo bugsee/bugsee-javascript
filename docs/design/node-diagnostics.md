@@ -70,8 +70,11 @@ domain**, so CPU profiling works on both runtimes while a live-inspector ANR sta
   Profile). Capability-guarded: if `Session`/`Profiler` is unavailable, every method no-ops and `stop()`
   returns `undefined`. Injectable `session` for deterministic tests (a fake post() router).
 - A profiler controller + at-report snapshot source: at report, `stop()` the current segment, hand it back
-  as a `profile` snapshot, then `start()` the next. A rolling restart timer (every `maxRecordingTime`) keeps
-  the live profile bounded so a long-running process never accumulates an unbounded profile.
+  as a `profile` snapshot, then `start()` the next. A rolling restart timer cuts the profile into chunks of at most 60 s, retained for the whole
+  `maxRecordingTime` window under a memory backstop (retained samples and nodes; oldest chunk dropped first, never
+  the newest); a report merges them into one profile and marks a backstop-truncated one with a top-level `bugsee`
+  key (`truncated`, `reason`, `droppedChunks`, `droppedSamples` = all samples of the dropped chunks). The browser
+  self-profiler (#568) does the same and also pauses while the tab is hidden.
 - Gated by `profiling` (default off). Wired in `node/launch.ts`. Bun: the Profiler works (benchmarked).
 
 ## Feature 2 — ANR / event-loop-block detection (Android-canonical hang)

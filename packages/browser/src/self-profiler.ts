@@ -287,7 +287,8 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
   let chain: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
     const next = chain.then(task);
-    chain = next; // every task settles: rotate() and snapshot() catch their own failures
+    // The queue survives a task that throws (e.g. a failing injected scheduler): the caller still sees the rejection.
+    chain = next.catch(() => undefined);
     return next;
   };
 
@@ -437,7 +438,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
         return;
       }
       if (visibility !== undefined) {
-        unsubscribe = visibility.subscribe(() => void syncVisibility());
+        unsubscribe = visibility.subscribe(() => void syncVisibility().catch(report));
         if (visibility.isHidden()) return; // starts at the first visible
       }
       arm();

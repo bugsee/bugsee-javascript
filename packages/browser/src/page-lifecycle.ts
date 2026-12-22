@@ -85,16 +85,11 @@ export function installPageHideFlush(onHide: () => void, env: PageHideFlushEnv =
   };
 }
 
-/** The document surface `documentVisibility` needs. */
-export interface VisibilitySource extends WindowEvents {
-  readonly visibilityState: DocumentVisibilityState;
-}
-
 /**
  * The page's visibility as a seam (the self-profiler pauses while hidden): the current state, and a subscription
  * to `visibilitychange`. Attach/detach failures (a torn-down frame) are swallowed: the profiler then just never pauses.
  */
-export function documentVisibility(doc: VisibilitySource): {
+export function documentVisibility(doc: VisibilityDocument): {
   isHidden(): boolean;
   subscribe(listener: () => void): () => void;
 } {

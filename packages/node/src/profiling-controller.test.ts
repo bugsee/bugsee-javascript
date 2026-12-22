@@ -762,6 +762,24 @@ describe('chunked retention', () => {
     expect('bugsee' in big).toBe(false);
   });
 
+  it('the marker reports the MOST RECENT drop reason when drops had different reasons', async () => {
+    const { c, s } = make(
+      [
+        chunk(0, MAX_RETAINED_SAMPLES),
+        chunk(1e9, 2, MAX_RETAINED_NODES),
+        chunk(2e9, 2, MAX_RETAINED_NODES),
+        chunk(3e9, 2, MAX_RETAINED_NODES),
+      ],
+      1e12,
+    );
+    await tick(s);
+    await tick(s);
+    await tick(s);
+    const p = await snap(c); // drops: 'samples' (chunk 1 over chunk 2), then 'stacks' twice
+    expect(p?.bugsee).toMatchObject({ truncated: true, reason: 'stacks' });
+    expect((p?.bugsee as { droppedChunks: number }).droppedChunks).toBe(3);
+  });
+
   it('a lone chunk over the budget is kept, unmarked', async () => {
     const { c } = make([chunk(0, MAX_RETAINED_SAMPLES + 3)], 1e9);
     const p = await snap(c);

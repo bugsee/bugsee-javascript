@@ -668,6 +668,45 @@ describe('chunked retention', () => {
     expect(p?.bugsee).toBeUndefined();
   });
 
+  it('the marker reports the MOST RECENT drop reason when drops had different reasons', async () => {
+    const lots = trace({ samples: samplesAt(0, MAX_RETAINED_SAMPLES), stacks: [{ frameId: 0 }] });
+    const stacky = (from: number) =>
+      trace({
+        frames: [{ name: 'f' }],
+        stacks: Array.from({ length: MAX_RETAINED_STACKS }, () => ({ frameId: 0 })),
+        samples: samplesAt(from, 2, 10_000),
+      });
+    const { sp, ticks, setNow } = setup([lots, stacky(1e6), stacky(2e6), stacky(3e6)], {
+      windowMs: 1e12,
+    });
+    sp.start();
+    for (const t of [1, 2, 3]) {
+      setNow(t * 60_000);
+      ticks[0]?.();
+      await flush();
+    }
+    setNow(4 * 60_000);
+    const p = await profileOf(sp);
+    // `lots` went for samples? it alone fits; chunk 2 pushes samples over -> 'samples' drop; later stack-heavy drops -> 'stacks'
+    expect(p?.bugsee).toMatchObject({ truncated: true, reason: 'stacks' });
+    expect((p?.bugsee as { droppedChunks: number }).droppedChunks).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a throwing scheduler on a visibility change does not jam the queue', async () => {
+    const v = fakeVisibility();
+    const { sp, scheduler, setNow } = setup([trace({ samples: samplesAt(10, 3) })], {
+      visibility: v.visibility,
+    });
+    sp.start();
+    scheduler.clearInterval.mockImplementationOnce(() => {
+      throw new Error('scheduler gone');
+    });
+    v.set(true);
+    await flush();
+    setNow(100);
+    expect((await profileOf(sp))?.samples).toHaveLength(3); // the report still runs
+  });
+
   it('exposes sane budget constants (~23 MB of heap at the limits)', () => {
     expect(MAX_RETAINED_SAMPLES * 41 + MAX_RETAINED_STACKS * 170).toBeLessThan(30 * 1024 * 1024);
     expect(MAX_RETAINED_SAMPLES * 41 + MAX_RETAINED_STACKS * 170).toBeGreaterThan(20 * 1024 * 1024);
