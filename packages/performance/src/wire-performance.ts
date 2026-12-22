@@ -240,7 +240,9 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
       )
         return undefined;
       const pageload = offPageload;
-      // stop() means stop: nothing new is recorded during the window (only the pageload keeps collecting its late vitals).
+      // The SDK's own collectors (interactions, navigations, http spans) stop recording at once; only the pageload keeps collecting its
+      // late vitals. A transaction the APPLICATION finishes on the stopped client inside the window is still sent (the window ends in
+      // at most STOP_GRACE_MS, and it is the application's own data, not new SDK capture).
       stopSessionCollectors();
       // The core is already stopped, yet this pageload (and what is buffered) must still be sent.
       finalizingStop = true;
