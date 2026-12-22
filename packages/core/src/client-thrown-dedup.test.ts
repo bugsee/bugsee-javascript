@@ -8,6 +8,7 @@ import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS } from './dedup';
 import { exemptFromFloodControl } from './detected-report-limiter';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createMemoryCaptureStore } from './memory-capture-store';
+import { COMMON_OPTION_DEFINITIONS, resolveLaunchOptions } from './options';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
 import { createReportingRequest, type ReportingRequest, settleEmail } from './reporting';
 import type { Bundle, UploadPipeline } from './transport';
@@ -25,6 +26,7 @@ function setup(
     onError?: (error: unknown) => void;
     isEnabled?: (option: string) => boolean;
     limitDetectedReports?: boolean;
+    launchOptionsExtra?: Record<string, unknown>;
   } = {},
 ) {
   let now = 0;
@@ -37,11 +39,21 @@ function setup(
     },
     stop: () => {},
   };
+  const { launchOptionsExtra, ...clientOptions } = options;
   const client = createClient({
     triggerPipeline: { report } as TriggerPipeline,
     scheduler: { setInterval: () => 'h', clearInterval: () => {} },
     clock: { wallNow: () => now, monotonicNow: () => now },
-    ...options,
+    ...(launchOptionsExtra === undefined
+      ? {}
+      : {
+          launchOptions: resolveLaunchOptions(
+            launchOptionsExtra,
+            COMMON_OPTION_DEFINITIONS,
+            () => {},
+          ).options,
+        }),
+    ...clientOptions,
   });
   client.addDetectionProvider(provider);
   client.launch();
@@ -93,6 +105,43 @@ describe('createClient — one thrown object is one report across logException a
     expect(report).not.toHaveBeenCalled(); // the detected report was dropped
     expect(await client.logException(error)).toEqual({ ok: true }); // the application's own report is still asked and sent
     expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  const extensionCrash = (source: string): CrashJson => ({
+    exception_type: 'error',
+    ndkCrash: false,
+    handled: false,
+    exception: {
+      name: 'Error',
+      frames: [
+        {
+          trace: `at f (${source})`,
+          user: !source.includes('extension'),
+          data: { source, line: 1 },
+        },
+      ],
+    },
+  });
+
+  it('an adapter-filed DETECTED logException (React boundary, zone rejection) the URL filter drops does not silence the explicit one', async () => {
+    const { client } = setup();
+    const error = new Error('from an extension');
+    Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+    const internal = asInternalClient(client);
+    expect(await internal.logException(error, { mechanism: 'uncaught', detected: true })).toEqual({
+      ok: false,
+    });
+    expect(await client.logException(error)).toEqual({ ok: true });
+  });
+
+  it('an ignoreScriptUrls drop forgets too: the explicit logException of the same object is sent', async () => {
+    const { client, detect, report } = setup({
+      launchOptionsExtra: { ignoreScriptUrls: ['cdn.widget'] },
+    });
+    const error = new Error('from a widget');
+    detect(error, 'error', extensionCrash('https://cdn.widget/a.js'), 'unhandledrejection');
+    expect(report).not.toHaveBeenCalled();
+    expect(await client.logException(error)).toEqual({ ok: true });
   });
 
   // Round 16: a veto belongs to ITS occurrence. An earlier occurrence's veto of the object (an expired dedup window) used to be MERGED
@@ -673,6 +722,21 @@ function built(
 // the dedup window and, meanwhile, saw the object taken again (a NEW claim, its own occurrence) used to write onto that newer claim.
 // The reports are unread here (a real trigger pipeline), so a crash detector meeting the object may still upgrade the one that
 // stands for it: which one does is what tells the claims apart.
+describe('createClient — the URL filters and the crash upgrade of a logged report', () => {
+  it('the crash upgrade of a logged extension-only error is not URL-filtered: one report, the crash, and no drop notice', async () => {
+    const onError = vi.fn();
+    const { client, detect, uploaded } = built({ onError });
+    const error = new Error('escaped');
+    Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+    const logged = client.logException(error); // the application's own report: explicit, never filtered; unread yet
+    detect(error); // the error escapes: its crash upgrades the unread report
+    await logged;
+    await client.flush();
+    expect(onError).not.toHaveBeenCalled(); // no "Dropped" notice
+    expect(uploaded().map((request) => request.type)).toEqual(['crash']);
+  });
+});
+
 describe('createClient — an occurrence writes only under its own claim', () => {
   type Built = ReturnType<typeof built>;
   const again = [

@@ -4,8 +4,10 @@ import { createReportingRequest, type ReportingRequest } from './reporting';
 import {
   allScriptFramesMatch,
   createScriptUrlIgnorer,
+  exemptFromUrlFilters,
   isDetectedScriptReport,
   isExtensionOnlyReport,
+  isUrlExempt,
   isUrlFiltered,
   markUrlFiltered,
 } from './script-url-filter';
@@ -180,11 +182,31 @@ describe('the cause chain is judged with the exception', () => {
     expect(isExtensionOnlyReport(withCause([EXT], [EXT], 11))).toBe(false);
   });
 
+  it('a link with no frames at all says nothing (the rest is still judged)', () => {
+    const r = withCause([EXT], [EXT]);
+    const crash = r.report.crash as unknown as { exception: { cause: Record<string, unknown> } };
+    crash.exception.cause.frames = undefined;
+    expect(isExtensionOnlyReport(r)).toBe(true);
+    crash.exception.cause.frames = null;
+    expect(isExtensionOnlyReport(r)).toBe(true);
+  });
+
   it('a cause whose frames cannot be read is not judged (sent)', () => {
     const r = withCause([EXT], [EXT]);
     const crash = r.report.crash as unknown as { exception: { cause: { frames: unknown } } };
     crash.exception.cause.frames = 'x';
     expect(isExtensionOnlyReport(r)).toBe(false);
+  });
+});
+
+describe('exemptFromUrlFilters', () => {
+  it('exempts one request from both filters; returns it', () => {
+    const a = request([EXT]);
+    const b = request([EXT]);
+    expect(isUrlExempt(a)).toBe(false);
+    expect(exemptFromUrlFilters(a)).toBe(a);
+    expect(isUrlExempt(a)).toBe(true);
+    expect(isUrlExempt(b)).toBe(false);
   });
 });
 

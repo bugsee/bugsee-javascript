@@ -29,6 +29,18 @@ export function markUrlFiltered<T extends ReportingRequest>(request: T): T {
 /** Did the URL filters already judge this request (see {@link markUrlFiltered})? */
 export const isUrlFiltered = (request: ReportingRequest): boolean => URL_FILTERED.has(request);
 
+const URL_EXEMPT = sharedRegistry('urlExempt', () => new WeakSet<object>());
+/**
+ * Exempt a request from BOTH URL filters: a crash built from the report the application logged itself (`catch (e) { logException(e);
+ * throw e }`) stands for an incident an explicit call already reported, and an explicit call is never URL-filtered. Returns the request.
+ */
+export function exemptFromUrlFilters<T extends ReportingRequest>(request: T): T {
+  URL_EXEMPT.add(request);
+  return request;
+}
+/** Is this request exempt from the URL filters (see {@link exemptFromUrlFilters})? */
+export const isUrlExempt = (request: ReportingRequest): boolean => URL_EXEMPT.has(request);
+
 /** Is this report an automatically captured error with a script stack? An application's own `logException` never is. */
 export function isDetectedScriptReport(request: ReportingRequest): boolean {
   return (

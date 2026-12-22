@@ -184,8 +184,10 @@ import {
 } from './request-context';
 import {
   createScriptUrlIgnorer,
+  exemptFromUrlFilters,
   isDetectedScriptReport,
   isExtensionOnlyReport,
+  isUrlExempt,
   isUrlFiltered,
 } from './script-url-filter';
 import type { ServiceRegistrar, ServiceResolver } from './services';
@@ -2115,6 +2117,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     return true;
   };
   const urlFilterDrops = (request: ReportingRequest): boolean => {
+    if (isUrlExempt(request)) return false;
     const dropped =
       ignoredByScriptUrl(request) || (!isUrlFiltered(request) && droppedForExtension(request));
     if (dropped) droppedByUrlFilter.add(request);
@@ -2702,7 +2705,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // logException is its data and needs none) and the email is not filled in
       // again (the error's `before` may have removed it). `before` fails open here as everywhere (round 13/14): what it breaks
       // is left out (neutralized), never restored from the pending error.
-      const accepted = applyReportBefore(candidate, undefined, false);
+      // The incident was judged when it was logged (an explicit `logException` is never URL-filtered): its crash is not judged again.
+      const accepted = applyReportBefore(exemptFromUrlFilters(candidate), undefined, false);
       if (accepted === null) {
         return true; // the app drops this crash: the error stays exactly as it was
       }
@@ -3497,7 +3501,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           return Promise.resolve({ ok: false });
         }
         if (handled === null) {
-          takeVeto(error, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
+          // The SDK's own URL filter dropped a DETECTED report an adapter filed (React boundary, zone rejection, edge capture): no veto
+          // of the application's stands behind the object, so its own `logException` of it is still asked and sent.
+          if (droppedByUrlFilter.has(request)) forget(error, held);
+          else takeVeto(error, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
           return Promise.resolve({ ok: false }); // vetoed by the report handler
         }
         // A crash detector meeting this object may still upgrade the report in flight. `handled` is never a request submitted before
