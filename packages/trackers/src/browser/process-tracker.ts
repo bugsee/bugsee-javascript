@@ -44,7 +44,10 @@ import { hostRead } from './host-read';
 // This is NOT Node's ~10 ms event-loop monitor. A MessageChannel ping was built and rejected: it misses real freezes.
 // Measured ONLY while the page is visible: a hidden tab throttles timers, which would paint a hang that never
 // happened, so the run is torn down on hidden and every visible start takes a FRESH baseline. No clock, no lifecycle,
-// or hidden: emit NOTHING. `sampleLag()` is a live probe of the SAME measurement (overdue part of the current interval) for a
+// or hidden: emit NOTHING. The reading is CALIBRATED (see `SlackFloor`, issue #628): the engine's constant timer slack
+// (WebKit ~20 ms) is subtracted, so an idle page reads ~0 and a block keeps its drift reading (as measured above);
+// rounded to 0.1 ms.
+// `sampleLag()` is a live probe of the SAME measurement (overdue part of the current interval) for a
 // consumer closing a recording: it emits no event and, when the interval is overdue, takes the late tick's place so the
 // block is still reported once (issue #396).
 //
@@ -141,6 +144,32 @@ export interface ProcessEnv {
 }
 
 const DEFAULT_INTERVAL_MS = 1000;
+
+// Timer-slack calibration (issue #628). WebKit on iOS coalesces timers, so an IDLE page's sampling timer fires a
+// constant ~20 ms late and drift alone reads that as lag (Chromium: ~0). The floor is the MINIMUM overshoot among the
+// previous SLACK_WINDOW ticks, subtracted from each reading: a constant slack cancels to 0, a real block stays
+// (block + slack - slack), one block never lifts the floor (a minimum ignores outliers), a slack that drops is adopted
+// at once, and one that rises is read as lag until the window forgets the old value. The current tick is NOT part of
+// its own floor (so a block in the first ticks is not erased); the very first reading has no history and is raw. The
+// floor is capped: at most SLACK_CAP_MS is subtracted, so the part of a "slack" above it is still reported (a busy page).
+const SLACK_WINDOW = 30;
+const SLACK_CAP_MS = 50;
+
+class SlackFloor {
+  readonly #samples: number[] = [];
+  floor(): number {
+    return this.#samples.length === 0 ? 0 : Math.min(SLACK_CAP_MS, Math.min(...this.#samples));
+  }
+  add(overshoot: number): void {
+    this.#samples.push(overshoot);
+    if (this.#samples.length > SLACK_WINDOW) this.#samples.shift();
+  }
+}
+
+/** Non-negative, 0.1 ms precision (drops float noise such as 20.000000000007276). */
+function roundLag(ms: number): number {
+  return Math.max(0, Math.round(ms * 10) / 10);
+}
 /**
  * A retained user-idle state older than this many detector thresholds is not handed out as `currentUserIdleFresh()`
  * (the detector reports only CHANGES, so an old snapshot may have been overtaken by something we never saw).
@@ -245,11 +274,11 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
   }
 
   /**
-   * ONE live lag reading right now: how overdue the sampling timer currently is, `max(0, now - dueAt)`. For a consumer that
+   * ONE live lag reading right now: how overdue the sampling timer currently is, `max(0, now - dueAt)` minus the calibrated slack floor (see `SlackFloor`). For a consumer that
    * must close a recording (a report snapshot) before the next tick would. It emits no event itself. When the interval is
    * overdue it takes the late tick's place (the baseline moves to now + interval, so the block is reported ONCE and the next
    * tick reads 0); with nothing overdue it moves nothing. Undefined when no visible lag run is armed (a hidden page's throttled timers must not
-   * paint a hang), the clock is unreadable, or there is no baseline. A 0 means the interval is not overdue yet: the SAME value a
+   * paint a hang), the clock is unreadable, or there is no baseline. A 0 means the interval is not overdue yet, or only by the timer slack (an overdue probe consumes the interval even then): the SAME value a
    * tick reads for it (drift only sees a block that crosses a due tick, see the header), so it is a measurement, not a guess.
    */
   sampleLag(): { lagMs: number } | undefined {
@@ -495,6 +524,8 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
     const interval = env.intervalMs ?? DEFAULT_INTERVAL_MS;
     return this.#gated(env, lifecycle, () => {
       let expectedAt = now() + interval; // a FRESH baseline every run (non-finite = no baseline, see the tick)
+      let probed = false; // the probe moved the baseline: the next tick is not a timer-slack sample (see the tick)
+      const slack = new SlackFloor(); // a FRESH calibration every run too (the engine's slack may differ per visibility)
       const probe = (): { lagMs: number } | undefined => {
         let at: number;
         try {
@@ -504,11 +535,15 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
           return undefined;
         }
         if (!Number.isFinite(at) || !Number.isFinite(expectedAt)) return undefined;
-        const lagMs = Math.max(0, at - expectedAt);
+        const overshoot = Math.max(0, at - expectedAt);
+        const lagMs = roundLag(overshoot - slack.floor());
         // An overdue block is consumed exactly like a late tick would (next due = now + interval), so one stall is
         // reported once: the tick that fires right after reads 0 instead of the same block again. A reading with
         // nothing overdue moves nothing.
-        if (lagMs > 0) expectedAt = at + interval;
+        if (overshoot > 0) {
+          expectedAt = at + interval;
+          probed = true;
+        }
         return { lagMs };
       };
       const stopTick = this.#every(env, () => {
@@ -529,7 +564,12 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
         // No finite baseline (the clock was unreadable at the run's start): this tick only establishes one. A lag
         // computed from it would be NaN, and an unknown lag is omitted, never sent.
         if (!Number.isFinite(baseline)) return;
-        const lagMs = Math.max(0, at - baseline); // fired early (a hair) is on time, not negative lag
+        const overshoot = Math.max(0, at - baseline); // fired early (a hair) is on time, not negative lag
+        const lagMs = roundLag(overshoot - slack.floor());
+        // The tick right after a probe is measured against the probe's FUTURE baseline, so it reads ~0 whatever the
+        // slack: feeding that 0 would zero the floor for a whole window. It is not a slack sample.
+        if (probed) probed = false;
+        else slack.add(overshoot);
         this.emit('mainThreadLag', { lagMs });
       });
       // Published only once the timer exists: a failed start must leave no probe behind (it would read an ever-growing lag).
