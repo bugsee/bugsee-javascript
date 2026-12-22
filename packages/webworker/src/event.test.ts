@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { type ExtendableEventLike, withBugseeEvent } from './event';
+import { type ExtendableEventLike, SW_FLUSH_TIMEOUT_MS, withBugseeEvent } from './event';
 import type { Bugsee } from './launch';
 
 function fakeClient() {
@@ -281,6 +281,65 @@ describe('withBugseeEvent — the flush deadline', () => {
     withBugseeEvent(client, () => undefined, { onError })({ waitUntil: (p) => held.push(p) });
     await Promise.all(held);
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('an abandoned flush with no deadline says so instead of printing undefinedms', async () => {
+    const onError = vi.fn();
+    const client = clientWith(() => Promise.resolve(false));
+    const held: Array<Promise<unknown>> = [];
+    withBugseeEvent(client, () => undefined, {
+      onError,
+      flushTimeoutMs: Number.POSITIVE_INFINITY,
+    })({ waitUntil: (p) => held.push(p) });
+    await Promise.all(held);
+    const message = (onError.mock.calls[0]?.[0] as Error).message;
+    expect(message).toContain('no flush deadline was set');
+    expect(message).not.toContain('undefined');
+  });
+
+  describe('flushTimeoutMs validation', () => {
+    const run = async (flushTimeoutMs?: unknown) => {
+      const client = clientWith(() => Promise.resolve(true));
+      const onError = vi.fn();
+      const held: Array<Promise<unknown>> = [];
+      const wrapped = withBugseeEvent(client, () => undefined, {
+        onError,
+        ...(flushTimeoutMs !== undefined ? { flushTimeoutMs } : {}),
+      } as never);
+      wrapped({ waitUntil: (p) => held.push(p) });
+      wrapped({ waitUntil: (p) => held.push(p) });
+      await Promise.all(held);
+      return { client, onError };
+    };
+
+    it.each([
+      [Number.NaN],
+      [-1],
+      [Number.NEGATIVE_INFINITY],
+      ['5000'],
+      [null],
+    ])('an invalid %s falls back to the default and is reported once', async (bad) => {
+      const { client, onError } = await run(bad);
+      expect(client.flush).toHaveBeenCalledWith(SW_FLUSH_TIMEOUT_MS);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect((onError.mock.calls[0]?.[0] as Error).message).toContain('flushTimeoutMs');
+    });
+
+    it.each([
+      [Number.POSITIVE_INFINITY],
+      [2 ** 31 - 1],
+      [2 ** 31],
+    ])('%s is unbounded and not reported', async (value) => {
+      const { client, onError } = await run(value);
+      expect(client.flush).toHaveBeenCalledWith(undefined);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('unset keeps the default silently', async () => {
+      const { client, onError } = await run();
+      expect(client.flush).toHaveBeenCalledWith(SW_FLUSH_TIMEOUT_MS);
+      expect(onError).not.toHaveBeenCalled();
+    });
   });
 
   it('lets the caller choose the deadline', async () => {

@@ -72,7 +72,7 @@ export function instrumentEdgeClass<C extends AnyClass>(
   resolveOwner?: (ctx: unknown) => string | undefined,
   /** Further per-invocation settings forwarded verbatim to `runInEdgeContext`. An object rather than
    *  yet another positional, so the next one does not extend this list again. */
-  extra?: { flushTimeoutMs?: number },
+  extra?: { flushTimeoutMs?: number; onError?: (error: unknown) => void },
 ): C {
   const specs: InstrumentedMethod[] = [...methods];
   if (rpc !== false) {
@@ -140,6 +140,7 @@ export function instrumentEdgeClass<C extends AnyClass>(
             ...(extra?.flushTimeoutMs !== undefined
               ? { flushTimeoutMs: extra.flushTimeoutMs }
               : {}),
+            ...(extra?.onError !== undefined ? { onError: extra.onError } : {}),
           },
           () => method.apply(this, methodArgs),
         );

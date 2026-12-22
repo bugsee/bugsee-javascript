@@ -33,7 +33,10 @@ describe('instrumentDurableObject — the flush deadline', () => {
   // That default was documented as overridable and was not: `DurableObjectInstrumentOptions` did not
   // carry `flushTimeoutMs` and `instrumentEdgeClass` never forwarded one, so the only path that uses
   // the aggressive deadline was the one path that could not change it.
-  const runFetch = async (options?: { flushTimeoutMs?: number }) => {
+  const runFetch = async (options?: {
+    flushTimeoutMs?: number;
+    onError?: (error: unknown) => void;
+  }) => {
     const { client, flush } = fakeClient();
     vi.spyOn(cfLaunch, 'launch').mockReturnValue(client);
     class MyDO {
@@ -55,6 +58,75 @@ describe('instrumentDurableObject — the flush deadline', () => {
 
   it('awaits the flush on the DEFAULT short deadline', async () => {
     expect(await runFetch()).toHaveBeenCalledWith(3_000);
+  });
+
+  it.each([
+    [Number.NaN],
+    [-1],
+    [Number.NEGATIVE_INFINITY],
+  ])('an invalid %s falls back to the default and is reported through onError', async (bad) => {
+    const onError = vi.fn();
+    const flush = await runFetch({ flushTimeoutMs: bad, onError });
+    expect(flush).toHaveBeenCalledWith(3_000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toContain('flushTimeoutMs');
+  });
+
+  it.each([
+    [Number.POSITIVE_INFINITY],
+    [2 ** 31 - 1],
+    [2 ** 31],
+  ])('%s is unbounded, not reported', async (v) => {
+    const onError = vi.fn();
+    expect(await runFetch({ flushTimeoutMs: v, onError })).toHaveBeenCalledWith(undefined);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('an onError given WITHOUT flushTimeoutMs still reaches the invocation (abandoned flush is reported)', async () => {
+    const onError = vi.fn();
+    const { client, flush } = fakeClient();
+    flush.mockResolvedValue(false);
+    vi.spyOn(cfLaunch, 'launch').mockReturnValue(client);
+    class MyDO {
+      constructor(
+        public ctx: unknown,
+        public env: unknown,
+      ) {}
+      async fetch(_request: Request): Promise<Response> {
+        return new Response('ok');
+      }
+    }
+    const Instrumented = instrumentDurableObject('tok', MyDO, { onError });
+    const instance = new Instrumented(ctxStub(), {}) as unknown as {
+      fetch(r: Request): Promise<Response>;
+    };
+    await instance.fetch(new Request('https://x.test/'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(flush).toHaveBeenCalledWith(3_000);
+  });
+
+  it('tells onError about an invalid flushTimeoutMs once across repeated invocations', async () => {
+    const onError = vi.fn();
+    const { client } = fakeClient();
+    vi.spyOn(cfLaunch, 'launch').mockReturnValue(client);
+    class MyDO {
+      constructor(
+        public ctx: unknown,
+        public env: unknown,
+      ) {}
+      async fetch(_request: Request): Promise<Response> {
+        return new Response('ok');
+      }
+    }
+    const Instrumented = instrumentDurableObject('tok', MyDO, {
+      flushTimeoutMs: Number.NaN,
+      onError,
+    });
+    const instance = new Instrumented(ctxStub(), {}) as unknown as {
+      fetch(r: Request): Promise<Response>;
+    };
+    for (let i = 0; i < 3; i++) await instance.fetch(new Request('https://x.test/'));
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('forwards an explicit flushTimeoutMs all the way to the client', async () => {

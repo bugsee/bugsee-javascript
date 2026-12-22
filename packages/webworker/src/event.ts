@@ -1,5 +1,5 @@
 import { asInternalClient, captureCallSiteStack, neverThrow } from '@bugsee/core';
-import { NumberIsFinite, readCallerOptions } from '@bugsee/util';
+import { readCallerOptions, resolveFlushTimeout } from '@bugsee/util';
 import type { Bugsee } from './launch';
 
 // Service Worker event flush (the SW analog of the edge ctx.waitUntil). A Service Worker is
@@ -31,8 +31,8 @@ export interface BugseeEventOptions {
   /** Where an SDK-internal failure inside the wrapper is reported; never thrown into the handler. */
   onError?: (error: unknown) => void;
   /**
-   * Deadline in milliseconds for the incident flush. Default {@link SW_FLUSH_TIMEOUT_MS}.
-   * `Number.POSITIVE_INFINITY` restores the old unbounded behaviour.
+   * Deadline in milliseconds for the incident flush. Default {@link SW_FLUSH_TIMEOUT_MS}. `Infinity` (or 2^31-1 ms and more) is unbounded; an
+   * invalid value (`NaN`, negative, not a number) falls back to the default and is reported once through `onError`.
    */
   flushTimeoutMs?: number;
 }
@@ -79,7 +79,12 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
           'flushTimeoutMs',
         ]);
   const onError = resolved.onError;
-  const flushTimeoutMs = resolved.flushTimeoutMs ?? SW_FLUSH_TIMEOUT_MS;
+  const flushTimeoutMs = resolveFlushTimeout(
+    resolved.flushTimeoutMs,
+    SW_FLUSH_TIMEOUT_MS,
+    'flushTimeoutMs',
+    onError,
+  );
   // `rethrown`: the error goes on to the host uncaught, so it is reported as the crash it is (what the global
   // `error` detector would file, which then skips the same object). A swallowed async rejection is not.
   const capture = (error: unknown, rethrown = false): void => {
@@ -100,9 +105,7 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
   // A flush that can only resolve — see the note above on rejected extend-lifetime promises.
   const flushed = async (): Promise<void> => {
     try {
-      const delivered = await client.flush(
-        NumberIsFinite(flushTimeoutMs) ? flushTimeoutMs : (undefined as unknown as number),
-      );
+      const delivered = await client.flush(flushTimeoutMs as number);
       if (delivered === false) {
         // The flush ABANDONED on its deadline rather than completing. Persistence is on by default for
         // a Service Worker, so the incident is normally replayed at the next activation — but saying so
@@ -110,7 +113,9 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
         neverThrow(() =>
           onError?.(
             new Error(
-              `Bugsee: incident upload did not finish within ${flushTimeoutMs}ms and was abandoned; ` +
+              (flushTimeoutMs === undefined
+                ? 'Bugsee: incident upload did not complete (no flush deadline was set) and was abandoned; '
+                : `Bugsee: incident upload did not finish within ${flushTimeoutMs}ms and was abandoned; `) +
                 'it will be retried on the next activation if persistence is enabled.',
             ),
           ),

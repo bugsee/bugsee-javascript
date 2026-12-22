@@ -7,7 +7,7 @@ import {
   readField,
   stringField,
 } from '@bugsee/core';
-import { NumberIsFinite, randomId, readCallerOptions } from '@bugsee/util';
+import { randomId, readCallerOptions, resolveFlushTimeout } from '@bugsee/util';
 import { type Bugsee, EdgeContextStoreToken } from './launch';
 import type { EdgeRequestContextStore } from './request-context-store';
 import { type EdgeExecutionContext, resolveWaitUntil } from './wait-until';
@@ -72,7 +72,9 @@ export interface EdgeInvocationOptions {
    * holding the customer's HTTP response open for the duration. Bounding costs no delivery the platform
    * would otherwise have provided, because the isolate is killed at the platform's own budget either
    * way; waiting past it buys nothing and risks the request. Pass a larger value if your platform
-   * budget is larger, or `Number.POSITIVE_INFINITY` for the old unbounded behaviour.
+   * budget is larger, or `Number.POSITIVE_INFINITY` (or 2^31-1 ms and more) for unbounded. An invalid value
+   * (`NaN`, negative, not a number) falls back to the default and is reported through `onError` (once per distinct
+   * value per sink, and not at all without a sink).
    */
   flushTimeoutMs?: number;
   /**
@@ -118,6 +120,30 @@ function isRemoteDuplicate(error: unknown): boolean {
     recentCaptures.delete(recentCaptures.keys().next().value as string);
   }
   return false;
+}
+
+/** A computed option can differ on every request: at most this many distinct messages are told to one sink. */
+const MAX_TOLD_FLUSH_TIMEOUTS = 8;
+/** Per sink, the invalid-`flushTimeoutMs` messages already told to it: once per distinct misconfiguration, not once per invocation. */
+const toldInvalidFlushTimeout = new WeakMap<object, Set<string>>();
+
+/** The flush deadline of one invocation: the option read through the shared rules (invalid -> `defaultMs`, told once to `onError`). */
+function flushDeadline(options: EdgeInvocationOptions, defaultMs: number): number | undefined {
+  const sink = options.onError;
+  return resolveFlushTimeout(
+    options.flushTimeoutMs,
+    defaultMs,
+    'flushTimeoutMs',
+    typeof sink === 'function'
+      ? (error) => {
+          const told = toldInvalidFlushTimeout.get(sink) ?? new Set<string>();
+          toldInvalidFlushTimeout.set(sink, told);
+          if (told.has(error.message) || told.size >= MAX_TOLD_FLUSH_TIMEOUTS) return;
+          told.add(error.message);
+          return sink(error);
+        }
+      : undefined,
+  );
 }
 
 /** Run `fn` as a Bugsee-instrumented edge invocation: in a fresh per-invocation context (stamped with
@@ -191,13 +217,10 @@ export async function runInEdgeContext<T>(
     // it contains a SYNCHRONOUS throw and returns the promise unchanged, so `await`ing it still rejected
     // (the Durable Object path), and handing it to `waitUntil` still gave the platform a rejecting promise
     // to await. Both are async failures of the upload, which must never become the request's outcome.
-    const flushed = async (timeoutMs: number): Promise<void> => {
+    const flushed = async (timeoutMs: number | undefined): Promise<void> => {
       try {
-        // A non-finite deadline means NO deadline (this option keeps NaN and
-        // -Infinity unbounded too; `client.flush` itself reads NaN as "do not wait"). `undefined` is the unbounded form.
-        const delivered = await client.flush(
-          NumberIsFinite(timeoutMs) ? timeoutMs : (undefined as unknown as number),
-        );
+        // `undefined` (Infinity / 2^31-1 ms or more, see resolveFlushTimeout) is the unbounded form.
+        const delivered = await client.flush(timeoutMs as number);
         if (delivered === false) {
           // `flush` ABANDONS on its deadline, it does not cancel — and this tier has no durable queue
           // and no next launch, so an abandoned flush is a permanently lost incident. Saying so is the
@@ -205,8 +228,10 @@ export async function runInEdgeContext<T>(
           neverThrow(() =>
             options.onError?.(
               new Error(
-                `Bugsee: incident upload did not finish within ${timeoutMs}ms and was abandoned; ` +
-                  'raise flushTimeoutMs if your platform budget allows.',
+                timeoutMs === undefined
+                  ? 'Bugsee: incident upload did not complete (no flush deadline was set) and was abandoned.'
+                  : `Bugsee: incident upload did not finish within ${timeoutMs}ms and was abandoned; ` +
+                      'raise flushTimeoutMs if your platform budget allows.',
               ),
             ),
           );
@@ -218,10 +243,10 @@ export async function runInEdgeContext<T>(
     if (options.awaitFlush === true) {
       // Durable Object: ctx.waitUntil is inert → hold the request open by awaiting. BOUNDED, because
       // this is the customer's response being held.
-      await flushed(options.flushTimeoutMs ?? AWAITED_FLUSH_TIMEOUT_MS);
+      await flushed(flushDeadline(options, AWAITED_FLUSH_TIMEOUT_MS));
     } else {
       neverThrow(
-        () => waitUntil(flushed(options.flushTimeoutMs ?? DEFERRED_FLUSH_TIMEOUT_MS)),
+        () => waitUntil(flushed(flushDeadline(options, DEFERRED_FLUSH_TIMEOUT_MS))),
         options.onError,
       );
     }

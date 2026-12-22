@@ -36,6 +36,7 @@ describe('@bugsee/util public surface', () => {
       'aggregateInteractionTiming',
       'computeInteractionSubParts',
       'normalizeTimeout',
+      'resolveFlushTimeout',
     ];
     const surface = util as Record<string, unknown>;
     for (const name of expected) {

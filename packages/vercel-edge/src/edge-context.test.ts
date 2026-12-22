@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   AWAITED_FLUSH_TIMEOUT_MS,
+  DEFERRED_FLUSH_TIMEOUT_MS,
   REMOTE_DEDUPE_MAX_ENTRIES,
   REMOTE_DEDUPE_WINDOW_MS,
   resolveEdgeStore,
@@ -147,6 +148,126 @@ describe('runInEdgeContext', () => {
     expect(flush).toHaveBeenCalledWith(undefined); // no deadline reaches the client
   });
 
+  describe('flushTimeoutMs validation', () => {
+    const run = async (flushTimeoutMs: unknown, extra: Record<string, unknown> = {}) => {
+      const { client, flush } = fakeClient();
+      const onError = vi.fn();
+      const held: Array<Promise<unknown>> = [];
+      await runInEdgeContext(
+        client,
+        {
+          ctx: { waitUntil: (p: Promise<unknown>) => held.push(p) },
+          onError,
+          ...(flushTimeoutMs !== undefined ? { flushTimeoutMs } : {}),
+          ...extra,
+        } as never,
+        () => 'ok',
+      );
+      await Promise.all(held);
+      return { flush, onError };
+    };
+
+    it.each([
+      [Number.NaN],
+      [-1],
+      [Number.NEGATIVE_INFINITY],
+      ['5000'],
+      [null],
+    ])('an invalid %s falls back to the DEFERRED default and is reported', async (bad) => {
+      const { flush, onError } = await run(bad);
+      expect(flush).toHaveBeenCalledWith(DEFERRED_FLUSH_TIMEOUT_MS);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect((onError.mock.calls[0]?.[0] as Error).message).toContain('flushTimeoutMs');
+    });
+
+    it('an invalid value on the AWAITED path falls back to the awaited default', async () => {
+      const { flush, onError } = await run(Number.NaN, { awaitFlush: true });
+      expect(flush).toHaveBeenCalledWith(AWAITED_FLUSH_TIMEOUT_MS);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [Number.POSITIVE_INFINITY],
+      [2 ** 31 - 1],
+      [2 ** 31],
+    ])('%s is unbounded and not reported', async (value) => {
+      const { flush, onError } = await run(value);
+      expect(flush).toHaveBeenCalledWith(undefined);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('unset keeps the default silently; a normal value is used', async () => {
+      const unset = await run(undefined);
+      expect(unset.flush).toHaveBeenCalledWith(DEFERRED_FLUSH_TIMEOUT_MS);
+      expect(unset.onError).not.toHaveBeenCalled();
+      expect((await run(4000)).flush).toHaveBeenCalledWith(4000);
+    });
+
+    it('a computed option that differs every request tells a sink a bounded number of times', async () => {
+      const { client } = fakeClient();
+      const onError = vi.fn();
+      const held: Array<Promise<unknown>> = [];
+      for (let i = 1; i <= 50; i++) {
+        await runInEdgeContext(
+          client,
+          {
+            ctx: { waitUntil: (p: Promise<unknown>) => held.push(p) },
+            onError,
+            flushTimeoutMs: -i,
+          },
+          () => 'ok',
+        );
+      }
+      await Promise.all(held);
+      expect(onError).toHaveBeenCalledTimes(8);
+    });
+
+    it('a shared sink is told each DISTINCT misconfiguration once', async () => {
+      const { client } = fakeClient();
+      const onError = vi.fn();
+      const held: Array<Promise<unknown>> = [];
+      for (const bad of [-5, Number.NaN, -5, Number.NaN]) {
+        await runInEdgeContext(
+          client,
+          {
+            ctx: { waitUntil: (p: Promise<unknown>) => held.push(p) },
+            onError,
+            flushTimeoutMs: bad,
+          },
+          () => 'ok',
+        );
+      }
+      await Promise.all(held);
+      expect(onError).toHaveBeenCalledTimes(2);
+      expect(onError.mock.calls.map((c) => (c[0] as Error).message)).toEqual([
+        expect.stringContaining('(-5)'),
+        expect.stringContaining('(NaN)'),
+      ]);
+    });
+
+    it('tells a given sink once, not once per invocation; no sink is fine', async () => {
+      const { client, flush } = fakeClient();
+      const onError = vi.fn();
+      const held: Array<Promise<unknown>> = [];
+      for (let i = 0; i < 3; i++) {
+        await runInEdgeContext(
+          client,
+          { ctx: { waitUntil: (p) => held.push(p) }, onError, flushTimeoutMs: -5 },
+          () => 'ok',
+        );
+      }
+      await runInEdgeContext(
+        client,
+        { ctx: { waitUntil: (p) => held.push(p) }, flushTimeoutMs: -5 },
+        () => 'ok',
+      );
+      await Promise.all(held);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(flush).toHaveBeenCalledTimes(4);
+      expect(flush).toHaveBeenLastCalledWith(DEFERRED_FLUSH_TIMEOUT_MS);
+    });
+  });
+
   it('REPORTS a flush that ran out of time instead of dropping the report silently', async () => {
     // `client.flush(timeout)` is a race, not a cancel: it abandons and says so by returning false. On the
     // edge tier there is no durable queue and no next launch, so an abandoned flush is a permanently lost
@@ -160,6 +281,25 @@ describe('runInEdgeContext', () => {
       () => 'ok',
     );
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('an abandoned flush names the deadline, or says there was none when unbounded', async () => {
+    for (const [timeout, expected] of [
+      [1500, 'within 1500ms'],
+      [Number.POSITIVE_INFINITY, 'no flush deadline was set'],
+    ] as const) {
+      const onError = vi.fn();
+      const { client, flush } = fakeClient();
+      flush.mockResolvedValue(false);
+      await runInEdgeContext(
+        client,
+        { ctx: { waitUntil: vi.fn() }, awaitFlush: true, onError, flushTimeoutMs: timeout },
+        () => 'ok',
+      );
+      const message = (onError.mock.calls[0]?.[0] as Error).message;
+      expect(message).toContain(expected);
+      expect(message).not.toContain('undefined');
+    }
   });
 
   it('BOUNDS the deferred (waitUntil) flush too, with a longer deadline than the awaited one', async () => {
