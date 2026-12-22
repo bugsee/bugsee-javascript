@@ -437,6 +437,8 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(knob('STALL_TIMEOUT')).toBeGreaterThanOrEqual(120);
     expect(knob('WATCH_POLL')).toBeLessThanOrEqual(knob('STALL_TIMEOUT') / 10); // the stall window is not coarsened by the probe interval
     expect(knob('KILL_GRACE')).toBeGreaterThan(0); // TERM gets a grace period before the KILL
+    // the defaults CI runs, pinned: a quiet edit of any of them changes how long a slow install may stall or take
+    expect([knob('STALL_TIMEOUT'), knob('WATCH_POLL'), knob('KILL_GRACE')]).toEqual([180, 5, 15]);
     expect(install?.env).not.toHaveProperty('STALL_TIMEOUT'); // CI runs the tested default
   });
 

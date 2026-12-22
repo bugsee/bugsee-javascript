@@ -39,6 +39,9 @@ afterEach(() => {
       /* already gone */
     }
   }
+  // a test that left an install attempt behind (a failed kill, a mutated watchdog) must not leak it: every attempt is a
+  // script under this test's own temp dir
+  spawnSync('pkill', ['-9', '-f', dir]);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -273,6 +276,20 @@ echo second-attempt-ok`);
     expect(() => process.kill(child, 0)).toThrow(); // gone: the group was killed
   });
 
+  it('escalates to KILL for a DESCENDANT that ignores TERM too (the KILL goes to the whole group)', () => {
+    const pidFile = join(dir, 'stubborn-pid');
+    // the wrapper dies on TERM, its child ignores it: only a group-wide KILL reaches the child
+    watch(
+      `bash -c 'trap "" TERM; echo $$ > "${pidFile}"; while true; do sleep 1; done' >/dev/null 2>&1 & wait`,
+      {
+        MAX_ATTEMPTS: '1',
+      },
+    );
+    const child = Number(readFileSync(pidFile, 'utf8').trim());
+    spawnSync('sleep', ['0.5']);
+    expect(() => process.kill(child, 0)).toThrow();
+  });
+
   it('escalates to KILL when the stalled attempt ignores TERM', () => {
     const r = watch('trap "" TERM; while true; do sleep 1; done', { MAX_ATTEMPTS: '1' });
     expect(r.status).toBe(1);
@@ -333,6 +350,7 @@ echo second-attempt-ok`);
       '/var/lib/dpkg',
       '.cache/ms-playwright',
       'playwright-download-',
+      '${TMPDIR:-/tmp}', // Playwright downloads into os.tmpdir(), which honours $TMPDIR
     ])
       expect(defaults, `${watched} must be watched`).toContain(watched);
   });
