@@ -2100,10 +2100,19 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // Requests the URL filters dropped: such a drop is the SDK's own call about an extension / widget script, never the application's
   // veto, so it must not silence an explicit `logException` of the same thrown object (see the detection sink).
   const droppedByUrlFilter = new WeakSet<object>();
+  const countedThrown = new WeakSet<object>();
+  /** The value an adapter's / the application's `logException` built a request from (the request does not carry it). */
+  const loggedThrown = new WeakMap<ReportingRequest, unknown>();
   let extensionDrops = 0;
   const droppedForExtension = (request: ReportingRequest): boolean => {
     if (!dropsExtensionErrors || !isDetectedScriptReport(request)) return false;
     if (!isExtensionOnlyReport(request)) return false;
+    // One INCIDENT is counted once: an adapter's report and a global detector can both meet the same thrown object.
+    const thrown = thrownValueOf(request) ?? loggedThrown.get(request);
+    if (identifiable(thrown)) {
+      if (countedThrown.has(thrown)) return true;
+      countedThrown.add(thrown);
+    }
     extensionDrops += 1;
     let tens = extensionDrops;
     while (tens % 10 === 0) tens /= 10;
@@ -3480,6 +3489,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         // A DETECTED error (a framework hook, a server adapter) is flood-controlled like a window `error`; the application's own call is
         // its data and is not (see `InternalLogExceptionOptions.detected`).
         const flood = exceptionOptions?.detected === true ? floodGate() : undefined;
+        loggedThrown.set(request, error); // the filters count one incident once (a global detector may meet the same object)
         const handled = applyReportBefore(request, flood?.admit);
         if (
           flood !== undefined &&
@@ -3739,7 +3749,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
             if (droppedByUrlFilter.has(request)) {
               // The SDK's URL filter dropped it, not the application: no veto stands behind the object, so the application's own
               // `logException(event.reason)` of it is still asked and sent. A repeat detection is judged (and dropped) again.
-              forget(thrown, held);
+              // Only a claim THIS occurrence made: one already standing (a report sent, an application veto) is not this drop's to erase.
+              if (!taken) forget(thrown, held);
             } else {
               takeVeto(thrown, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
             }

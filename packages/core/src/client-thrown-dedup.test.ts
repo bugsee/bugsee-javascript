@@ -144,6 +144,32 @@ describe('createClient — one thrown object is one report across logException a
     expect(await client.logException(error)).toEqual({ ok: true });
   });
 
+  it('a URL-filter drop of a REPEAT detection erases nothing an earlier report left for the object', async () => {
+    const { client, detect, types } = setup({
+      launchOptionsExtra: { ignoreScriptUrls: ['cdn.widget'] },
+    });
+    const error = new Error('from a widget');
+    Object.assign(error, { stack: 'Error: x\n    at a (https://cdn.widget/a.js:1:2)' });
+    await client.logException(error); // an explicit report: sent (never URL-filtered)
+    detect(error, 'crash', extensionCrash('https://cdn.widget/a.js')); // the rethrow: its crash is URL-dropped
+    await client.logException(error); // still the same incident: the dedup entry of the sent report stands
+    expect(types()).toEqual(['error']);
+  });
+
+  it('one incident met by an adapter AND a global detector is counted once in the drop notice', async () => {
+    const onError = vi.fn();
+    const { client, detect } = setup({ onError });
+    for (let i = 0; i < 5; i++) {
+      const error = new Error(`ext ${i}`);
+      Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+      await asInternalClient(client).logException(error, { mechanism: 'uncaught', detected: true });
+      detect(error, 'crash', extensionCrash('chrome-extension://abc/a.js'));
+    }
+    const notices = onError.mock.calls.map((call) => String(call[0]));
+    expect(notices).toHaveLength(1); // the 1st incident: the 10th drop never came, 5 incidents
+    expect(notices[0]).toContain('Dropped 1 detected');
+  });
+
   // Round 16: a veto belongs to ITS occurrence. An earlier occurrence's veto of the object (an expired dedup window) used to be MERGED
   // into the new occurrence's, so the error the app logs for its vetoed crash was silenced without asking `before`.
   it('a veto from an EXPIRED window does not merge into a new occurrence: the error logged for its vetoed crash is asked and sent', async () => {
