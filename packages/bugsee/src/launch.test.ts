@@ -1402,7 +1402,10 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     const { scheduler, fire, intervals } = fakeScheduler();
     const client = await track(launch('tok', base({ carrier: {}, scheduler })));
     const stopped = client.stop(value);
-    expect(intervals.some((i) => i.ms === value)).toBe(false); // no deadline timer was armed
+    expect(intervals.some((i) => i.ms === value)).toBe(false); // the raw value never reaches a timer
+    // ...and no deadline of ANY kind was armed (an undefined or 0 ms one would fire at once on a real scheduler)
+    expect(intervals.some((i) => !(typeof i.ms === 'number' && i.ms > 0))).toBe(false);
+    expect(intervals.every((i) => i.ms !== 0)).toBe(true);
     let settled = false;
     void stopped.then(() => {
       settled = true;
