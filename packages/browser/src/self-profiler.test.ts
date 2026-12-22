@@ -106,6 +106,26 @@ describe('convertProfilerTraces', () => {
     expect(convertProfilerTraces([t])?.nodes).toHaveLength(5);
   });
 
+  it('charges a gap filler to the (program) node even when the cutoff renumbered the nodes', () => {
+    const a = trace({
+      frames: [{ name: 'x' }],
+      stacks: [{ frameId: 0 }],
+      samples: [
+        { timestamp: 10, stackId: 0 }, // trimmed: its frame goes
+        { timestamp: 20 }, // (program), kept
+      ],
+    });
+    const b = trace({
+      frames: [{ name: 'y' }],
+      stacks: [{ frameId: 0 }],
+      samples: [{ timestamp: 1000, stackId: 0 }], // 980 ms later: a pause, so one filler
+    });
+    const p = convertProfilerTraces([a, b], 15);
+    const names = p?.nodes.map((n) => n.callFrame.functionName);
+    expect(names).toEqual(['(root)', '(program)', 'y']);
+    expect(p?.samples).toEqual([2, 2, 3]); // the real (program) sample, the filler, then y
+  });
+
   it('tolerates a frame with no resource, no position, an unknown frame, parent or stack', () => {
     const p = convertProfilerTraces([
       trace({

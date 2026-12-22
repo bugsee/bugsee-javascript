@@ -245,9 +245,9 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
         cutoff,
       );
       if (merged === undefined) return [];
-      // Pruned against the newest chunk's window (the one used above); after a failed collect the chunks were cut by
+      // Pruned against the same cutoff as the samples (the newest chunk's window, advanced by the idle time); the chunks after a failed collect were cut by
       // wall-clock age instead, and so are the drops.
-      const lost = dropped;
+      const lost = dropped.filter((d) => d.endUs >= cutoff);
       // A COPY carries the marker: a lone chunk comes back from the merge as the retained object itself.
       const out: MergedCpuProfile =
         lost.length === 0

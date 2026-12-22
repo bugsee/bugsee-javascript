@@ -965,6 +965,31 @@ describe('chunked retention', () => {
     expect(((await c.snapshot(1))[0]?.data as CpuProfile).samples).toHaveLength(2); // 30 s and 59 s; not 0 s
   });
 
+  it('a clock that steps backwards never widens the window', async () => {
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([
+        {
+          nodes: [{ id: 1, hitCount: 0, children: [] }],
+          startTime: 0,
+          endTime: 59e6,
+          samples: [1, 1, 1],
+          timeDeltas: [0, 25e6, 34e6], // samples at 0 s, 25 s, 59 s
+        },
+      ]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 30_000,
+      now: () => t,
+    });
+    c.start();
+    t = 59_000;
+    s.fire();
+    await flush(); // retained at wall 59 s
+    t = 50_000; // the wall clock stepped back 9 s; the collect fails
+    expect(((await c.snapshot(1))[0]?.data as CpuProfile).samples).toHaveLength(1); // only 59 s (cutoff 29 s)
+  });
+
   it('after a failed collect the window is the configured one (not the chunk length) and old drops are not reported', async () => {
     const half = MAX_RETAINED_SAMPLES / 2 + 1;
     const s = fakeScheduler();
@@ -1022,6 +1047,33 @@ describe('chunked retention', () => {
     expect(third.samples).toHaveLength(3);
     expect(third.startTime).toBe(1e6);
     expect(third.bugsee).toMatchObject({ droppedChunks: 1, droppedSamples: 2 });
+  });
+  it('a drop that the wall-clock-advanced cutoff has passed is no longer reported (held segment reused)', async () => {
+    const half = MAX_RETAINED_NODES / 2 + 1;
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, 2, half), chunk(1e6, 3, half)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 1001,
+      now: () => t,
+    });
+    c.start(); // segment A begins at t = 0
+    t = 1000;
+    await c.snapshot(1); // collects A (0..1000): retained
+    t = 1100;
+    const second = (await c.snapshot(2))[0]?.data as CpuProfile; // collects B: the backstop evicts A
+    expect(second.samples).toHaveLength(3);
+    t = 1200;
+    // a stall measured at t = 550 lies inside A: hold() reuses A even though it is no longer retained
+    const held = await c.hold(50, 500);
+    expect(held?.profile.samples).toHaveLength(2);
+    t = 1300;
+    const third = (await c.snapshot(3))[0]?.data as CpuProfile & { bugsee?: unknown };
+    // the report reuses the held A, yet carries the retained newest chunk B (not A), and A counts as dropped
+    expect(third.samples).toHaveLength(3);
+    expect(third.startTime).toBe(1e6);
+    expect(third.bugsee).toBeUndefined(); // A ended before the window as of the report (1.3 s), though not as of chunk B's end
   });
 
   it('ticks at the given chunk length when shorter than the window', () => {
