@@ -176,9 +176,11 @@ export function setupBugseeModule(options: ModuleOptions, nuxt: NuxtLike): void 
 // `nuxt` is this package's peer, so its `nuxt/schema` entry is the portable name for the type. The single
 // type argument is the form every Nuxt 3/4 schema accepts; with the default `TWith = false` it is the same
 // type defineNuxtModule infers (pinned in module.test.ts).
-const bugseeNuxtModule: NuxtModule<ModuleOptions> = defineNuxtModule<ModuleOptions>({
+// The `as unknown as` is because `@nuxt/kit` and `nuxt/schema` can each resolve a DIFFERENT `@nuxt/schema` in a workspace that
+// installs several Nuxt versions (the e2e fixtures do), which makes the two `NuxtModule`s structurally unequal.
+const bugseeNuxtModule = defineNuxtModule<ModuleOptions>({
   meta: { name: '@bugsee/nuxt', configKey: 'bugsee' },
   setup: setupBugseeModule as unknown as (options: ModuleOptions, nuxt: unknown) => void,
-});
+}) as unknown as NuxtModule<ModuleOptions>;
 
 export default bugseeNuxtModule;
