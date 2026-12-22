@@ -208,18 +208,17 @@ export function collectPageLoadVitals(
   const offs: Array<() => void> = [];
   offs.push(onTTFB(env, stamp('ttfb')));
   offs.push(onFCP(env, stamp('fcp')));
-  offs.push(
-    onLCP(env, (metric, attribution) => {
-      stamp('lcp')(metric);
-      if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
-    }),
-  );
-  offs.push(
-    onCLS(env, (metric, attribution) => {
-      stamp('cls')(metric);
-      if (attribution !== undefined) stampClsAttribution(transaction, attribution);
-    }),
-  );
+  const forceFinal: Array<() => void> = []; // LCP/CLS only report final on a stop event / hide: a client.stop() forces them
+  const offLcp = onLCP(env, (metric, attribution) => {
+    stamp('lcp')(metric);
+    if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
+  });
+  const offCls = onCLS(env, (metric, attribution) => {
+    stamp('cls')(metric);
+    if (attribution !== undefined) stampClsAttribution(transaction, attribution);
+  });
+  offs.push(offLcp, offCls);
+  for (const off of [offLcp, offCls]) if (off.finalize !== undefined) forceFinal.push(off.finalize);
   // The LoAF scripts that blocked the INP interaction (matched by processing window; either side may arrive first).
   const inpLoaf = createInpLoafLink((scripts) =>
     transaction.setAttribute('web_vital.inp.loaf_scripts', scripts),
@@ -250,6 +249,7 @@ export function collectPageLoadVitals(
   );
   offs.push(collectLongTasks(env, transaction)); // observed live across the load (records as they arrive)
   let finalized = false;
+  let onFinalized: (() => void) | undefined;
   // Chromium LoAF script attribution (self-skips elsewhere); returns false once finalized, ending per-frame work.
   const flushLoaf = collectLongAnimationFrames(env, transaction, (frame) => {
     if (finalized) return false;
@@ -266,6 +266,7 @@ export function collectPageLoadVitals(
   // timing then finishes — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
   const finalize = (stoppedBySdk: boolean): boolean => {
     if (finalized) return false;
+    if (stoppedBySdk) for (const force of forceFinal) force();
     flushLoaf();
     stampInpDerived();
     finalized = true;
@@ -279,6 +280,7 @@ export function collectPageLoadVitals(
     collectNavigationTiming(env, transaction);
     collectResourceTiming(env, transaction);
     transaction.finish();
+    onFinalized?.();
     return true;
   };
   offs.push(onHidden(env, () => void finalize(false)));
@@ -291,6 +293,9 @@ export function collectPageLoadVitals(
   return Object.assign(teardown, {
     isInFlight: () => !finalized,
     finalizeForStop: () => finalize(true),
+    onFinalized: (callback: () => void) => {
+      onFinalized = callback;
+    },
   });
 }
 
@@ -298,7 +303,7 @@ export function collectPageLoadVitals(
 export const TERMINATED_EARLY_ATTRIBUTE = 'terminated_early';
 export const TERMINATION_REASON_ATTRIBUTE = 'termination_reason';
 /** `termination_reason` of a pageload that `client.stop()` finalized before the page was hidden. */
-export const STOP_TERMINATION_REASON = 'stopped';
+export const STOP_TERMINATION_REASON = 'shutdown';
 
 /** The pageload collector's teardown, plus the stop-time finalize seam. */
 export type PageLoadHandle = (() => void) & {
@@ -307,4 +312,6 @@ export type PageLoadHandle = (() => void) & {
   /** Finalize the in-flight transaction with the values so far, marked as terminated early. Idempotent:
    *  false (and nothing done) when it was already finalized by the page hide or an earlier call. */
   finalizeForStop(): boolean;
+  /** Call `callback` once the transaction is finalized by ANY path (the page hide included). One slot. */
+  onFinalized(callback: () => void): void;
 };

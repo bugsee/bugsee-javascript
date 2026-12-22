@@ -1289,7 +1289,7 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     const [txn] = pageloads(perfPosts);
     expect(txn?.attributes).toMatchObject({
       terminated_early: true,
-      termination_reason: 'stopped',
+      termination_reason: 'shutdown',
     });
     expect(txn?.endTimestampMs).toBeDefined();
   });
@@ -1332,6 +1332,25 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     await fire(STOP_GRACE_MS);
     await stopped;
     await track(launch('tok', base({ carrier, transport, scheduler })));
+    expect(
+      pageloads(perfPosts).filter((t) => t.attributes?.terminated_early === true),
+    ).toHaveLength(1);
+  });
+
+  it('relaunch() does not wait out the grace period: the old pageload is finalized at once and sent once', async () => {
+    const carrier = {};
+    const { scheduler } = fakeScheduler(); // the grace timer never fires here
+    const { fn: transport, perfPosts } = recordingTransport();
+    const first = await track(launch('tok', base({ carrier, scheduler, transport })));
+    // Without the at-once finalize the relaunch would sit out relaunch()'s own 5 s stop bound (the timer never fires here).
+    const settled = await Promise.race([
+      relaunch(base({ carrier, scheduler, transport })),
+      new Promise<'waited'>((resolve) => setTimeout(() => resolve('waited'), 1500)),
+    ]);
+    expect(settled).not.toBe('waited');
+    const second = await track(settled as Bugsee);
+    expect(second).not.toBe(first);
+    expect(first.getStatus()).toBe(BugseeStatus.Stopped);
     expect(
       pageloads(perfPosts).filter((t) => t.attributes?.terminated_early === true),
     ).toHaveLength(1);

@@ -7,6 +7,7 @@ import {
   type BugseeApi,
   type BugseeClient,
   ClockToken,
+  getCarrier,
   type HttpTransport,
   reportGuarded,
   resolveLaunchOptions,
@@ -19,6 +20,7 @@ import {
 } from '@bugsee/opentelemetry';
 import {
   type ActiveSpanStore,
+  cancelPendingStopFinalizations,
   createPerformanceSend,
   defaultSpanId,
   defaultTraceId,
@@ -235,12 +237,12 @@ function defaultPageName(
   return sanitizeLocationName(href, pathname ?? '/');
 }
 
-/** Wire the on-by-default extensions onto a launched client. Returns the same client (stop() now also
- *  tears the extensions down). `internals` must be present (the caller skips this on a repeat launch). */
 /** The carrier the launch used (read off the options: the umbrella options type does not carry it). */
 const carrierOf = (options: object): object | undefined =>
   (options as { carrier?: object }).carrier;
 
+/** Wire the on-by-default extensions onto a launched client. Returns the same client (stop() now also
+ *  tears the extensions down). `internals` must be present (the caller skips this on a repeat launch). */
 export function wireUmbrella<C extends BugseeClient>(
   client: C,
   internals: UmbrellaInternals,
@@ -440,6 +442,9 @@ export function wireUmbrella<C extends BugseeClient>(
     const finalizing = wired.stopWithGrace();
     if (finalizing !== undefined) {
       const coreStopped = stopClient(timeout);
+      // The stop relaunch() issues: its launch comes after this stop settles, so it could never cancel the wait. Finalize now instead.
+      if (getCarrier(carrierOf(options)).relaunching === true)
+        cancelPendingStopFinalizations(carrierOf(options));
       stopping = Promise.all([finalizing, coreStopped]).then(([, drained]) => drained);
       return stopping;
     }

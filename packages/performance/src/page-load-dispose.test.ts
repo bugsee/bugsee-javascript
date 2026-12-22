@@ -231,7 +231,7 @@ describe('collectPageLoadVitals finalizeForStop (#577)', () => {
     const wire = serializeTransaction(txn);
     expect(wire.endTimestampMs).toBeDefined();
     expect(JSON.stringify(wire)).toContain('"terminated_early":true');
-    expect(JSON.stringify(wire)).toContain('"termination_reason":"stopped"');
+    expect(JSON.stringify(wire)).toContain('"termination_reason":"shutdown"');
     (doc as unknown as { visibilityState: string }).visibilityState = 'hidden';
     doc.emit('visibilitychange');
     expect(serializeTransaction(txn).endTimestampMs).toBe(wire.endTimestampMs);

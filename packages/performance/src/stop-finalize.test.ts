@@ -99,7 +99,7 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     const [txn] = pageloads();
     expect(attrs(txn)).toMatchObject({
       terminated_early: true,
-      termination_reason: 'stopped',
+      termination_reason: 'shutdown',
       'late.vital': 42,
     });
     expect(txn?.endTimestampMs).toBeDefined();
@@ -136,7 +136,7 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     await fire(777); // the (cleared) timer can never finalize it a second time
     cancelPendingStopFinalizations(); // nor can a second relaunch
     expect(pageloads()).toHaveLength(1);
-    expect(attrs(pageloads()[0]).termination_reason).toBe('stopped');
+    expect(attrs(pageloads()[0]).termination_reason).toBe('shutdown');
   });
 
   it('relaunch AFTER the window: already finalized, the cancel is a no-op (no double finalize)', async () => {
@@ -197,5 +197,109 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
 
   it('has nothing to finalize without a pageload transaction (Node)', () => {
     expect(setup({ pageload: false }).wired?.stopWithGrace()).toBeUndefined();
+  });
+
+  it('a page hide inside the window sends at once (the page may be leaving; the timer may never fire)', async () => {
+    const { wired, hide, live, send, pageloads } = setup({ stopGraceMs: 777 });
+    const pending = wired?.stopWithGrace();
+    hide(); // no timer fired
+    await pending;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(pageloads()).toHaveLength(1);
+    expect(live(777)).toHaveLength(0);
+  });
+
+  it('realtime: a hide inside the window still delivers the pageload', async () => {
+    const { wired, state, hide, pageloads } = setup({ stopGraceMs: 777, realtime: true });
+    const pending = wired?.stopWithGrace();
+    state.launched = false;
+    hide();
+    await pending;
+    expect(pageloads()).toHaveLength(1);
+  });
+
+  it('a batched upload tick inside the window does not drop what was buffered before stop()', async () => {
+    const { wired, state, fire, sent } = setup({ stopGraceMs: 777 });
+    wired?.recordTransaction({
+      traceId: 't',
+      spanId: 's',
+      name: 'earlier',
+      operation: 'ui.interaction',
+      status: 'OK',
+      sampled: true,
+      startTimestampMs: 1,
+      isSnapshot: false,
+      spans: [],
+    } as TransactionWire);
+    const pending = wired?.stopWithGrace();
+    state.launched = false;
+    await fire(30_000); // the uploader's own tick, mid-window
+    expect(sent.map((t) => t.name)).toContain('earlier');
+    await fire(777);
+    await pending;
+  });
+
+  it('stops recording interactions/navigations/http spans as soon as stop() runs (only the pageload keeps collecting)', () => {
+    let subscribed = 0;
+    const source = {
+      on: () => {
+        subscribed += 1;
+        return () => {
+          subscribed -= 1;
+        };
+      },
+      onAny: () => () => {},
+    };
+    const { wired } = setup({
+      stopGraceMs: 777,
+      interactionSource: source as never,
+      navigationSource: source as never,
+    });
+    expect(subscribed).toBeGreaterThan(0);
+    void wired?.stopWithGrace();
+    expect(subscribed).toBe(0);
+  });
+
+  it('after the finalize flush the stopped client no longer sends (the window flag is reset)', async () => {
+    const { wired, state, fire, send } = setup({ stopGraceMs: 777 });
+    const pending = wired?.stopWithGrace();
+    state.launched = false;
+    await fire(777);
+    await pending;
+    send.mockClear();
+    wired?.recordTransaction({
+      traceId: 't',
+      spanId: 's',
+      name: 'late',
+      operation: 'x',
+      status: 'OK',
+      sampled: true,
+      startTimestampMs: 1,
+      isSnapshot: false,
+      spans: [],
+    } as TransactionWire);
+    await wired?.flush();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('a throw while finalizing is reported and never hangs stop()', async () => {
+    const onError = vi.fn();
+    let armed = false;
+    const throwing = {
+      getEntriesByType: () => {
+        if (armed) throw new Error('host broke');
+        return [];
+      },
+    };
+    const { wired, fire } = setup({
+      stopGraceMs: 777,
+      onError,
+      env: { performance: throwing } as unknown as WebVitalsEnv,
+    });
+    armed = true;
+    const pending = wired?.stopWithGrace();
+    await fire(777);
+    await pending; // resolved, not hung
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'host broke' }));
   });
 });

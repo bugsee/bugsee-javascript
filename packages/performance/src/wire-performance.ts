@@ -201,11 +201,15 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   });
   uploader.start();
 
+  // Each collector is torn down once, whichever of stop() / the grace finalize reaches it first.
+  const stopSessionCollectors = (): void => {
+    const offs = [offInteractions, offNav, offHttp];
+    offInteractions = offNav = offHttp = undefined;
+    for (const off of offs) off?.();
+  };
   const teardown = (): void => {
+    stopSessionCollectors();
     offPageload?.();
-    offInteractions?.();
-    offNav?.();
-    offHttp?.();
     uploader.stop();
     extension.stop();
   };
@@ -218,16 +222,26 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
       if (stopFinalization !== undefined) return stopFinalization;
       if (offPageload === undefined || !offPageload.isInFlight()) return undefined;
       const pageload = offPageload;
+      // stop() means stop: nothing new is recorded during the window (only the pageload keeps collecting its late vitals).
+      stopSessionCollectors();
+      // The core is already stopped, yet this pageload (and what is buffered) must still be sent.
+      finalizingStop = true;
       stopFinalization = new Promise<void>((resolve) => {
         const pending = pendingStopFinalizations.get(carrier) ?? new Set<() => void>();
         pendingStopFinalizations.set(carrier, pending);
         let timer: unknown;
+        let done = false;
         const finalize = (): void => {
-          // The scheduler has no one-shot timer: an interval that clears itself on its first tick.
-          options.scheduler.clearInterval(timer);
-          pending.delete(finalize);
-          finalizingStop = true;
-          pageload.finalizeForStop();
+          if (done) return; // the timer, a relaunch's cancel and a page hide can each arrive: the first wins
+          done = true;
+          try {
+            // The scheduler has no one-shot timer: an interval that clears itself on its first tick.
+            options.scheduler.clearInterval(timer);
+            pending.delete(finalize);
+            pageload.finalizeForStop();
+          } catch (error) {
+            options.onError?.(error);
+          }
           // `uploader.flush()` never rejects (a failed batch goes to onError and is dropped).
           void uploader.flush().finally(() => {
             finalizingStop = false;
@@ -236,6 +250,8 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
           });
         };
         pending.add(finalize);
+        // A page hide inside the window finalizes the transaction on its own, and the page may be leaving: send at once.
+        pageload.onFinalized(finalize);
         timer = options.scheduler.setInterval(finalize, options.stopGraceMs ?? STOP_GRACE_MS);
       });
       return stopFinalization;
