@@ -37,6 +37,18 @@ export const INSTANCE_LOCK_PREFIX = 'bugsee/';
 export const instanceLockName = (token: string, instanceId: string): string =>
   `${INSTANCE_LOCK_PREFIX}${hashToken(token)}/${instanceId}`;
 
+/**
+ * The Web Lock a launch that keeps its durable data in the SDK's Storage Bucket holds BESIDE its instance lock. An SDK that still wrote to
+ * the default IndexedDB holds the instance lock alone, so an instance lock with no such companion belongs to an older SDK: the one tab a
+ * legacy-database cleanup must not delete under (`legacy-cleanup.ts`).
+ */
+export const bucketLockName = (token: string, instanceId: string): string =>
+  `${INSTANCE_LOCK_PREFIX}bucket/${hashToken(token)}/${instanceId}`;
+
+/** The Web Lock one cleanup of a token's legacy databases at a time holds (two launches of the origin do not race the delete). */
+export const legacyCleanupLockName = (token: string): string =>
+  `${INSTANCE_LOCK_PREFIX}legacy-cleanup/${hashToken(token)}`;
+
 /** Split a shared-store key `"<instanceId>/<id>"` into its instance id + the inner id (`undefined` instanceId
  *  for a key with no `/`, which the coordinator ignores). */
 export function splitInstanceKey(key: string): { instanceId: string; id: string } | undefined {

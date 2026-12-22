@@ -278,6 +278,7 @@ export const RELAUNCH_KEPT_OPTIONS: readonly string[] = [
   'document',
   'locks',
   'indexedDB',
+  'deleteDrainedLegacyDatabases', // a deployment's storage-hygiene policy
   'storageBuckets',
   'deviceIdEnv',
   'onError',

@@ -5,6 +5,7 @@ export {
   type Coexistence,
   type CoexistenceOptions,
   createCoexistence,
+  type DeadSiblingRecovery,
   type RecoverDeadSiblingsOptions,
 } from './coexistence';
 export {
@@ -46,6 +47,10 @@ export {
   markerDatabaseName,
   splitInstanceKey,
 } from './instance-coexistence';
+export {
+  LEGACY_CLEANUP_MIN_AGE_MS,
+  type LegacyCleanupOutcome,
+} from './legacy-cleanup';
 export { recoverSiblingBundleQueue } from './recover-dead-instances';
 export {
   STORAGE_BUCKET_NAME,

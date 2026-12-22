@@ -4,9 +4,11 @@ import {
   type ReportMarkerStore,
   type UploadPipeline,
 } from '@bugsee/core';
+import { NumberIsFinite } from '@bugsee/util';
 import {
   type AsyncBlobStore,
   type AsyncKeyedStore,
+  ambientIndexedDb,
   type BlobLoad,
   createIdbBlobStore,
   createIdbKeyedStore,
@@ -14,6 +16,7 @@ import {
 import { createPersistentBundleStore } from './idb-bundle-store';
 import { createPersistentReportMarkerStore } from './idb-report-marker-store';
 import {
+  bucketLockName,
   captureDatabaseName,
   coexistenceDatabaseName,
   createPrefixedBlobStore,
@@ -24,6 +27,12 @@ import {
   markerDatabaseName,
   splitInstanceKey,
 } from './instance-coexistence';
+import {
+  cleanupLegacyDatabases,
+  LEGACY_CLEANUP_MIN_AGE_MS,
+  type LegacyCleanupOutcome,
+  type PassReport,
+} from './legacy-cleanup';
 import {
   createJournaledBlobStore,
   JOURNAL_LOAD_TIMEOUT_MS,
@@ -81,6 +90,14 @@ export interface CoexistenceOptions {
    * lost with its IndexedDB transaction (`marker-journal.ts`). Default the page's localStorage; none in a worker.
    */
   journalStorage?: JournalStorage;
+  /**
+   * OPT-IN, off by default: delete the legacy default-IndexedDB databases once they are drained, guarded against an older SDK still in
+   * use in another tab (`legacy-cleanup.ts`). Only where this launch keeps its data in the Storage Bucket (else the default database IS
+   * the live one, and is never deleted). `minAgeMs`: how long they must have been seen drained (default 7 days).
+   */
+  deleteDrainedLegacyDatabases?: { minAgeMs?: number };
+  /** The clock the cleanup's age gate reads; injectable for tests. Default `Date.now`. */
+  now?: () => number;
   /** The journal's deadline for IndexedDB, and its timer (`marker-journal.ts`); injectable for tests. Default 2 s, the global timer. */
   journal?: Pick<JournalOptions, 'loadTimeoutMs' | 'setTimer' | 'clearTimer'>;
 }
@@ -165,6 +182,14 @@ export interface Coexistence {
    * is deferred, and never while the database stays silent: nothing waits on it but a test.
    */
   lateRecovery(): Promise<void>;
+  /**
+   * What the opt-in legacy-database cleanup decided (it runs after the bucket's and the default database's passes, never holding the launch). Settles with
+   * `undefined` when it is off, this launch keeps its data in the default database (no Storage Bucket), the launch was released first, there is
+   * no durable store, it was called before `recoverDeadSiblings()`, the default-database listing timed out (unknown, not
+   * "clean") or there was nothing to clean. Never rejects (unless the integrator's `onError` throws); it may stay pending while a bucket or default database
+   * stays silent (as `lateRecovery()` can).
+   */
+  legacyCleanup(): Promise<LegacyCleanupOutcome | undefined>;
   /** Clean shutdown (idempotent): release the instance liveness lock — so this instance reads as dead and
    *  its leftovers are recoverable by the next launch — and close the shared IndexedDB connections. Call it
    *  AFTER the capture store has flushed; a later use of a store lazily reopens its connection. */
@@ -191,6 +216,9 @@ const journalHasEntries = (storage: JournalStorage | undefined, namespace: strin
   }
   return false;
 };
+
+/** The host's default IndexedDB factory, or undefined when it cannot be read. */
+const ambientIndexedDbOrUndefined = (): IDBFactory | undefined => ambientIndexedDb() ?? undefined;
 
 /** The page's `navigator.locks`, or undefined when absent; a throwing getter (sandboxed frames) counts as absent. */
 function pageLocks(): LockManagerLike | undefined {
@@ -326,13 +354,24 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     onError !== undefined ? (message) => onError(new Error(message)) : undefined,
   );
   const coexisting = bundleShared !== undefined || captureShared !== undefined;
-  const releaseLock = coexisting
+  const releaseInstance = coexisting
     ? liveness.holdSelf(instanceLockName(appToken, instanceId))
     : () => {};
+  // The companion lock says "this instance keeps its data in the bucket, never in the default database": what a cleanup of the legacy
+  // databases tells a newer SDK from an older one by (`legacy-cleanup.ts`).
+  const releaseBucket =
+    coexisting && bucketManager !== undefined
+      ? liveness.holdSelf(bucketLockName(appToken, instanceId))
+      : () => {};
+  const releaseLock = (): void => {
+    releaseInstance();
+    releaseBucket();
+  };
 
   let released = false;
   /** The recovery a silent marker database deferred, once it has answered; settled when there is none. */
   let deferred: Promise<void> = Promise.resolve();
+  let legacyCleanupResult: Promise<LegacyCleanupOutcome | undefined> = Promise.resolve(undefined);
 
   const primary: StoreSet = { bundleShared, captureShared, markerShared };
   // The DEFAULT-IndexedDB databases an earlier SDK left, opened only for recovery (nothing is ever written to them) and only the
@@ -341,12 +380,16 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
   let legacyStores: Promise<StoreSet | undefined> | undefined;
   /** The default-database listing missed its deadline: what it holds is UNKNOWN, not absent. */
   let legacyListingTimedOut = false;
+  /** What the default IndexedDB held of ours when it was listed, and every name this launch's stores could make a database of. */
+  let legacyNames: string[] = [];
+  let legacyWanted: string[] = [];
   const legacySet = (bounded: boolean): Promise<StoreSet | undefined> => {
     legacyStores ??= (async () => {
       if (bucketFactory === undefined || released) {
         return undefined;
       }
       const wanted: string[] = [];
+      legacyWanted = wanted;
       if (bundleShared !== undefined) wanted.push(coexistenceDatabaseName(appToken));
       if (captureShared !== undefined)
         wanted.push(captureDatabaseName(appToken), markerDatabaseName(appToken));
@@ -383,27 +426,23 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (!hasBundles && !hasCapture) {
         return undefined;
       }
+      legacyNames = present;
+      const bundleRaw = hasBundles
+        ? createIdbBlobStore({ databaseName: coexistenceDatabaseName(appToken) })
+        : undefined;
+      const captureRaw = hasCapture
+        ? createIdbKeyedStore({ databaseName: captureDatabaseName(appToken), storeName: 'capture' })
+        : undefined;
+      const markerRaw = hasCapture
+        ? createIdbBlobStore({ databaseName: markerDatabaseName(appToken), storeName: 'markers' })
+        : undefined;
       return {
-        bundleShared: hasBundles
-          ? createIdbBlobStore({ databaseName: coexistenceDatabaseName(appToken) })
-          : undefined,
-        captureShared: hasCapture
-          ? createIdbKeyedStore({
-              databaseName: captureDatabaseName(appToken),
-              storeName: 'capture',
-            })
-          : undefined,
+        bundleShared: bundleRaw,
+        captureShared: captureRaw,
         // Journaled in the namespace earlier SDKs used (the bucket's view has its own), so a marker an older tab journaled but
         // never committed, or a tombstone it left for one it delivered, is read against the database that holds its capture data.
-        markerShared: hasCapture
-          ? journaled(
-              createIdbBlobStore({
-                databaseName: markerDatabaseName(appToken),
-                storeName: 'markers',
-              }),
-              markerDatabaseName(appToken),
-            )
-          : undefined,
+        markerShared:
+          markerRaw !== undefined ? journaled(markerRaw, markerDatabaseName(appToken)) : undefined,
       };
     })();
     return legacyStores;
@@ -431,12 +470,13 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     }
   };
 
+  const closeNow = (legacy: StoreSet | undefined): void => {
+    legacy?.bundleShared?.close?.();
+    legacy?.captureShared?.close?.();
+    legacy?.markerShared?.close?.();
+  };
   const closeLegacy = (): void => {
-    void legacyStores?.then((legacy) => {
-      legacy?.bundleShared?.close?.();
-      legacy?.captureShared?.close?.();
-      legacy?.markerShared?.close?.();
-    });
+    void legacyStores?.then(closeNow);
   };
 
   /**
@@ -450,7 +490,19 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       recoverReportsForSibling,
       reconcileOwnQueue,
     }: RecoverDeadSiblingsOptions,
-  ): Promise<{ late?: Promise<void> }> => {
+  ): Promise<{ late?: Promise<void>; report: PassReport }> => {
+    const report: PassReport = {
+      sawLive: false,
+      partial: false,
+      errors: 0,
+      lateOutstanding: false,
+      discovered: 0,
+    };
+    // Every error this pass meets is counted (a pass with any is not clean enough to delete a database over), then told.
+    const passError = (error: unknown): void => {
+      report.errors += 1;
+      onError?.(error);
+    };
     // A pass can outlive its launch (the default-database pass is only bounded by a deadline): once `release()` has run, nothing
     // more is handed to the stopped launch's upload pipeline. A refused bundle is simply retained (not settled) for the next launch.
     const uploadPipeline: UploadPipeline = {
@@ -472,7 +524,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
           }
         }
       } catch (error) {
-        onError?.(error);
+        passError(error);
       }
     };
     const sources: Array<Promise<void>> = [];
@@ -490,6 +542,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
         collect(() =>
           load().then((status) => {
             late ??= status.late;
+            if (!status.complete) report.partial = true;
             return status.entries.map(([k]) => k);
           }),
         ),
@@ -500,6 +553,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       sources.push(collect(() => keyed.keys('')));
     }
     await Promise.all(sources);
+    report.discovered = ids.size;
 
     // Recover each dead sibling under its lock (a live sibling holds it ⇒ skipped). Re-upload its bundles
     // directly (no re-persist into our queue) + run its capture/marker recovery. Per-sibling failures are
@@ -523,7 +577,10 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       [...ids].map((deadId) =>
         liveness
           .recoverIfDead(instanceLockName(appToken, deadId), async () => {
-            if (released) return;
+            if (released) {
+              report.partial = true;
+              return;
+            }
             // The sibling's markers, read ONCE and shared by both legs. Built only when the launch has a
             // marker leg at all — with none, the queue is the only path and there is nothing to dedup.
             let markers: ReportMarkerStore | undefined;
@@ -535,10 +592,11 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
             ) {
               const store = createPersistentReportMarkerStore(
                 createPrefixedBlobStore(markerShared, deadId),
-                onError,
+                passError,
               );
               const hydration = await store.hydration; // list() must reflect what the dead instance actually left
               complete = hydration.complete;
+              if (!complete) report.partial = true;
               late ??= hydration.late;
               markers = store;
             }
@@ -550,7 +608,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
                   ? createMarkerAwareBundleReplay({
                       markers,
                       pipeline: uploadPipeline,
-                      onError,
+                      onError: passError,
                       complete,
                     })
                   : undefined;
@@ -558,7 +616,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
                 bundleShared,
                 deadId,
                 replay?.pipeline ?? uploadPipeline,
-                onError,
+                passError,
               );
               if (replay !== undefined) {
                 for (const id of replay.skipReportIds) {
@@ -566,7 +624,10 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
                 }
               }
             }
-            if (released) return; // stopped meanwhile: what is left stays for the next launch
+            if (released) {
+              report.partial = true;
+              return; // stopped meanwhile: what is left stays for the next launch
+            }
             // …and the same reconciliation for a queue OUTSIDE coexistence (an explicit `bundleStore`),
             // which is shared by every launch and so can hold this dead sibling's staged bundles.
             if (markers !== undefined && reconcileOwnQueue !== undefined) {
@@ -575,7 +636,10 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
               }
             }
 
-            if (released) return;
+            if (released) {
+              report.partial = true;
+              return;
+            }
             if (markers !== undefined && captureShared !== undefined) {
               const view = createPrefixedKeyedStore(captureShared, deadId);
               await recoverReportsForSibling?.({
@@ -586,11 +650,15 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
               });
             }
           })
-          .catch(onError),
+          .then((ran) => {
+            if (!ran) report.sawLive = true; // held: alive (or Web Locks cannot say), its data untouched
+          })
+          .catch(passError),
       ),
     );
+    report.lateOutstanding = late !== undefined;
     // Wrapped: an async function that returned the promise itself would adopt it, and wait for IndexedDB after all.
-    return late === undefined ? {} : { late };
+    return late === undefined ? { report } : { late, report };
   };
 
   return {
@@ -613,24 +681,39 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       }
       // One pass over a store set, then (once a silent marker database answers) ONE more, in full. Resolves, after the first pass, with
       // the promise of that second one; wrapped, because an async function returning the promise itself would adopt it.
-      const withLate = async (set: StoreSet): Promise<{ done: Promise<void> }> => {
-        const { late } = await recoverPass(set, recoverOptions);
-        return {
-          done:
-            late === undefined
-              ? Promise.resolve()
-              : late
-                  .then(async () => {
-                    if (!released) await recoverPass(set, recoverOptions);
-                  })
-                  .catch((error: unknown) => onError?.(error)),
-        };
+      // `report` settles with what the set's passes saw, once the late one (if any) has run: the first pass's sightings of a live sibling
+      // or an error stand, and what is partial or owed is what the LAST pass left.
+      const withLate = async (
+        set: StoreSet,
+      ): Promise<{ done: Promise<void>; report: Promise<PassReport> }> => {
+        const { late, report: first } = await recoverPass(set, recoverOptions);
+        if (late === undefined) return { done: Promise.resolve(), report: Promise.resolve(first) };
+        const report = late
+          .then(async (): Promise<PassReport> => {
+            if (released) return { ...first, partial: true };
+            const last = (await recoverPass(set, recoverOptions)).report;
+            return {
+              sawLive: first.sawLive || last.sawLive,
+              errors: first.errors + last.errors,
+              partial: last.partial,
+              lateOutstanding: last.lateOutstanding,
+              discovered: first.discovered + last.discovered,
+            };
+          })
+          /* v8 ignore start -- defensive: recoverPass isolates every failure itself and `late` never rejects; this only keeps a surprise off `unhandledrejection` */
+          .catch((error: unknown): PassReport => {
+            onError?.(error);
+            return { ...first, errors: first.errors + 1, partial: true };
+          });
+        /* v8 ignore stop */
+        return { done: report.then(() => undefined), report };
       };
       // What the default IndexedDB still holds (an earlier SDK's leftovers) runs ALONGSIDE the bucket's pass. Its FIRST pass is
       // part of this scan (the launch's recovery reconciles an integrator-owned queue right after the scan returns, and must see
       // the markers that pass settles), but only up to the journal's deadline: a default database that never answers must not hold
       // the healthy bucket's recovery (except for an integrator-owned queue, below). Its late second pass is covered by `lateRecovery()` (a test, never a `stop()`).
       let legacyTail: Promise<void> = Promise.resolve();
+      let legacyReport: Promise<PassReport> | undefined;
       const legacyBounded = legacySet(recoverOptions.reconcileOwnQueue === undefined)
         .then(async (legacy) => {
           // A listing that timed out is an INCOMPLETE scan (whatever the journal gave): an owned queue cannot know which incidents the
@@ -641,6 +724,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
           if (legacy === undefined) return;
           const first = withLate(legacy);
           legacyTail = first.then((settled) => settled.done);
+          legacyReport = first.then((settled) => settled.report);
           // An integrator-owned queue is reconciled right after the scan returns and must see what this pass settles (core would
           // otherwise release blobs whose incidents the marker leg is about to rebuild), so it waits for the whole first pass.
           if (recoverOptions.reconcileOwnQueue !== undefined) {
@@ -655,13 +739,140 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       /* v8 ignore start -- defensive, as above */
       const tell = (error: unknown): void => onError?.(error);
       /* v8 ignore stop */
+      // The opt-in cleanup of the drained legacy databases runs once the default database's passes (the late one too) have settled.
+      const cleanup = options.deleteDrainedLegacyDatabases;
+      // A fresh listing of what the default IndexedDB holds of ours (a peer may have deleted it since this launch listed): a listing that
+      // fails throws, and is never taken for "drained".
+      const presentNow = async (): Promise<string[]> => {
+        const factory = ambientIndexedDb();
+        // Without a listing, nothing can be read without risking the creation of a database that does not exist: fail closed.
+        if (typeof factory.databases !== 'function')
+          throw new Error('indexedDB.databases() is unavailable');
+        const all = (await factory.databases()).map((db) => db.name ?? '');
+        // Names this launch's passes may themselves have created (a sibling's capture leg opens its database) count, so they go too.
+        return legacyWanted.filter((name) => all.includes(name));
+      };
+      const cleanupStorage =
+        cleanup === undefined ? undefined : (options.journalStorage ?? pageLocalStorage(undefined));
+      // It waits for the bucket's own pass too: a sibling that pass is recovering holds its instance lock for the while, which a
+      // cleanup would read as an older tab alive.
+      let primarySettled!: () => void;
+      const primaryGate = new Promise<void>((resolve) => {
+        primarySettled = resolve;
+      });
+      legacyCleanupResult = legacyBounded
+        .then(() => legacyTail)
+        .then(() => (cleanup === undefined ? undefined : primaryGate)) // an opted-out launch does not wait on the bucket's pass
+        .then(async (): Promise<LegacyCleanupOutcome | undefined> => {
+          if (
+            cleanup === undefined ||
+            legacyReport === undefined ||
+            released ||
+            legacyNames.length === 0
+          ) {
+            return undefined;
+          }
+          const report = await legacyReport;
+          const outcome = await cleanupLegacyDatabases({
+            appToken,
+            instanceId,
+            presentNames: presentNow,
+            report,
+            liveness,
+            // a NaN, negative or missing age must not switch the age gate off
+            minAgeMs:
+              typeof cleanup.minAgeMs === 'number' &&
+              NumberIsFinite(cleanup.minAgeMs) &&
+              cleanup.minAgeMs >= 0
+                ? cleanup.minAgeMs
+                : LEGACY_CLEANUP_MIN_AGE_MS,
+            now: options.now ?? Date.now,
+            listKeys: async () => {
+              // Every database that EXISTS NOW is read, with a store of its own (one an older tab created after this launch listed is
+              // read too; opening one that does not exist would create it).
+              const present = await presentNow();
+              const keys: string[] = [];
+              if (present.includes(coexistenceDatabaseName(appToken))) {
+                const store = createIdbBlobStore({
+                  databaseName: coexistenceDatabaseName(appToken),
+                });
+                try {
+                  keys.push(...(await store.loadAll()).map(([k]) => k));
+                } finally {
+                  store.close?.();
+                }
+              }
+              if (present.includes(captureDatabaseName(appToken))) {
+                const store = createIdbKeyedStore({
+                  databaseName: captureDatabaseName(appToken),
+                  storeName: 'capture',
+                });
+                try {
+                  keys.push(...(await store.keys('')));
+                } finally {
+                  store.close?.();
+                }
+              }
+              if (present.includes(markerDatabaseName(appToken))) {
+                const store = createIdbBlobStore({
+                  databaseName: markerDatabaseName(appToken),
+                  storeName: 'markers',
+                });
+                try {
+                  keys.push(...(await store.loadAll()).map(([k]) => k));
+                } finally {
+                  store.close?.();
+                }
+              }
+              return keys;
+            },
+            closeStores: async () => await legacyStores?.then(closeNow),
+            indexedDB: ambientIndexedDbOrUndefined,
+            storage: cleanupStorage,
+            // The legacy journal namespace is this launch's concern whenever it has a marker leg at all.
+            journalNamespace:
+              captureShared !== undefined ? markerDatabaseName(appToken) : undefined,
+            withDeadline: (work, fallback) =>
+              withDeadline(work, fallback, OWNED_QUEUE_LISTING_FACTOR),
+            journalTtlMs: JOURNAL_TTL_MS,
+          });
+          // Told, so an integrator can see the one outcome that matters in the field: a delete that stays QUEUED in the browser (and will run
+          // whenever the older tab's connection closes), or a listing/delete that failed.
+          if (outcome === 'blocked' || outcome === 'failed') {
+            onError?.(
+              new Error(
+                `legacy IndexedDB cleanup: the delete of the drained default databases ended ${outcome}`,
+              ),
+            );
+          }
+          return outcome;
+        })
+        /* v8 ignore start -- defensive: the cleanup never throws (every step is isolated); this only keeps a surprise off `unhandledrejection` */
+        .catch((error: unknown): undefined => {
+          onError?.(error);
+          return undefined;
+        });
+      /* v8 ignore stop */
       const legacyDone = legacyBounded.then(() =>
-        legacyTail.catch(tell).finally(() => closeLegacy()),
+        legacyTail
+          .catch(tell)
+          .then(() => legacyCleanupResult)
+          .finally(() => closeLegacy()),
       );
-      const [primaryFirst] = await Promise.all([withLate(primary), legacyBounded]);
+      let primaryFirst: { done: Promise<void> };
+      try {
+        [primaryFirst] = await Promise.all([withLate(primary), legacyBounded]);
+        /* v8 ignore start -- defensive: a pass isolates its own failures, so this only guarantees the cleanup is never left waiting on a pass that threw */
+      } catch (error) {
+        primarySettled();
+        throw error;
+      }
+      /* v8 ignore stop */
+      primaryFirst.done.then(primarySettled, primarySettled);
       // Not awaited: a database that never answers must not hold the launch's recovery, nor a `stop()` that waits for it.
       deferred = Promise.all([primaryFirst.done, legacyDone]).then(() => undefined);
     },
     lateRecovery: () => deferred,
+    legacyCleanup: () => legacyCleanupResult,
   };
 }

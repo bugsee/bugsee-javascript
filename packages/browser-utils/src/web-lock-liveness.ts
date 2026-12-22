@@ -16,6 +16,8 @@ export interface LockManagerLike {
     options: { mode?: 'exclusive' | 'shared'; ifAvailable?: boolean },
     callback: (lock: unknown) => unknown,
   ): Promise<unknown>;
+  /** `LockManager.query()`: the locks held right now (optional: a host without it cannot be asked who is alive). */
+  query?(): Promise<{ held?: ReadonlyArray<{ name?: string }> }>;
 }
 
 export interface WebLockLiveness {
@@ -26,8 +28,14 @@ export interface WebLockLiveness {
    *  leftovers become recoverable by the next launch. */
   holdSelf(name: string): () => void;
   /** If `name` is DEAD (its lock is acquirable), run `fn` while HOLDING the lock (so concurrent peers skip),
-   *  then release. Resolves immediately (no-op) when the lock is held (alive) or Web Locks is unavailable. */
-  recoverIfDead(name: string, fn: () => Promise<void>): Promise<void>;
+   *  then release. Resolves immediately (no-op) when the lock is held (alive) or Web Locks is unavailable.
+   *  Resolves with whether `fn` ran: false is a sibling seen ALIVE (or no Web Locks to tell). */
+  recoverIfDead(name: string, fn: () => Promise<void>): Promise<boolean>;
+  /** Run `fn` while holding `name` exclusively, unless someone holds it already (then it does not run: a peer is at it). Resolves with
+   *  whether `fn` ran; false too when Web Locks is unavailable. The same primitive as {@link recoverIfDead}, for a lock that is not an instance's. */
+  tryExclusive(name: string, fn: () => Promise<void>): Promise<boolean>;
+  /** The names of the locks held right now (by every realm of the origin), or `undefined` when the host cannot say. */
+  heldNames(): Promise<string[] | undefined>;
 }
 
 /** Build the liveness over a `LockManager` (pass `navigator.locks`, or `undefined` to degrade). */
@@ -46,11 +54,31 @@ export function createWebLockLiveness(
         }
         return () => {};
       },
-      recoverIfDead: () => Promise.resolve(),
+      recoverIfDead: () => Promise.resolve(false),
+      tryExclusive: () => Promise.resolve(false),
+      heldNames: () => Promise.resolve(undefined),
     };
   }
+  const tryExclusive = (name: string, fn: () => Promise<void>): Promise<boolean> =>
+    locks.request(name, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
+      // `ifAvailable` invokes the callback with `null` when the lock is HELD (the owner is alive) → skip;
+      // with a non-null lock when it was AVAILABLE (the owner is dead) → run while holding it.
+      if (lock === null) return false;
+      await fn();
+      return true;
+    }) as Promise<boolean>;
   return {
     available: true,
+    tryExclusive,
+    heldNames: async () => {
+      if (typeof locks.query !== 'function') return undefined;
+      try {
+        const state = await locks.query();
+        return (state.held ?? []).map((lock) => lock.name ?? '');
+      } catch {
+        return undefined;
+      }
+    },
     holdSelf(name) {
       // Hold for the realm's lifetime: a callback that only settles on `release` keeps the lock until the
       // realm is destroyed or the instance shuts down cleanly.
@@ -67,14 +95,6 @@ export function createWebLockLiveness(
         .catch((error) => warn(`failed to hold the instance liveness lock: ${String(error)}`));
       return release;
     },
-    recoverIfDead(name, fn) {
-      return locks.request(name, { mode: 'exclusive', ifAvailable: true }, async (lock) => {
-        // `ifAvailable` invokes the callback with `null` when the lock is HELD (the owner is alive) → skip;
-        // with a non-null lock when it was AVAILABLE (the owner is dead) → recover while holding it.
-        if (lock !== null) {
-          await fn();
-        }
-      }) as Promise<void>;
-    },
+    recoverIfDead: tryExclusive,
   };
 }
