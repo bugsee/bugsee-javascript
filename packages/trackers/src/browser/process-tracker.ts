@@ -45,7 +45,7 @@ import { hostRead } from './host-read';
 // Measured ONLY while the page is visible: a hidden tab throttles timers, which would paint a hang that never
 // happened, so the run is torn down on hidden and every visible start takes a FRESH baseline. No clock, no lifecycle,
 // or hidden: emit NOTHING. The reading is CALIBRATED (see `SlackFloor`, issue #628): the engine's constant timer slack
-// (WebKit ~20 ms) is subtracted, so an idle page reads ~0 and a block keeps its drift reading (as measured above);
+// (WebKit ~20 ms) is subtracted, so an idle page reads ~0 and a block keeps its drift reading (as measured above, up to the calibrated floor lower when the slack-delayed due time falls inside the block);
 // rounded to 0.1 ms.
 // `sampleLag()` is a live probe of the SAME measurement (overdue part of the current interval) for a
 // consumer closing a recording: it emits no event and, when the interval is overdue, takes the late tick's place so the
@@ -148,17 +148,24 @@ const DEFAULT_INTERVAL_MS = 1000;
 // Timer-slack calibration (issue #628). WebKit on iOS coalesces timers, so an IDLE page's sampling timer fires a
 // constant ~20 ms late and drift alone reads that as lag (Chromium: ~0). The floor is the MINIMUM overshoot among the
 // previous SLACK_WINDOW ticks, subtracted from each reading: a constant slack cancels to 0, a real block stays
-// (block + slack - slack), one block never lifts the floor (a minimum ignores outliers), a slack that drops is adopted
+// (block + slack - slack, or up to the floor lower when the block holds the thread past the slack-delayed due time), one block never lifts the floor (a minimum ignores outliers), a slack that drops is adopted
 // at once, and one that rises is read as lag until the window forgets the old value. The current tick is NOT part of
-// its own floor (so a block in the first ticks is not erased); the very first reading has no history and is raw. The
+// its own floor (so a block in the first ticks is not erased); the first SLACK_WARMUP_SAMPLES sampled readings (a probe-adjacent tick is not a sample, so occasionally one more) have too little history and are raw. The
 // floor is capped: at most SLACK_CAP_MS is subtracted, so the part of a "slack" above it is still reported (a busy page).
 const SLACK_WINDOW = 30;
 const SLACK_CAP_MS = 50;
+// Warm-up: a minimum over one or two samples is not evidence of a slack floor (a page that janks while loading would have
+// its first ticks mistaken for slack and read up to SLACK_CAP_MS low, on an engine with none). Five samples (5 s at the
+// default interval) are enough for one early outlier to be outvoted by ordinary ticks, short enough that WebKit's
+// constant slack is gone within a few seconds. Until then the floor is 0 and readings are raw.
+const SLACK_WARMUP_SAMPLES = 5;
 
 class SlackFloor {
   readonly #samples: number[] = [];
   floor(): number {
-    return this.#samples.length === 0 ? 0 : Math.min(SLACK_CAP_MS, Math.min(...this.#samples));
+    return this.#samples.length < SLACK_WARMUP_SAMPLES
+      ? 0
+      : Math.min(SLACK_CAP_MS, Math.min(...this.#samples));
   }
   add(overshoot: number): void {
     this.#samples.push(overshoot);
