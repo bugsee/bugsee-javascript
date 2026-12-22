@@ -1,5 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +71,7 @@ const install = (body: string, env: Record<string, string> = {}) => {
       LOCK_FILES: lock,
       INSTALL_CMD: cmd,
       ATTEMPT_TIMEOUT: '2',
+      ATTEMPT_TIMEOUT_STEP: '0',
       LOCK_WAIT: '20',
       BACKOFF: '0',
       POLL: '1',
@@ -176,5 +185,59 @@ ${failIfLocked()}`);
     expect(r.stdout).toContain('failed (attempt 1)');
     expect(r.stdout).toContain('failed (attempt 2)');
     expect(r.stdout).not.toContain('attempt 3');
+  });
+});
+
+// #605: apt downloads persist between attempts, so a slow mirror needs a LONGER window each time, not the same one.
+// No real lock or timeout is involved, so these run anywhere: stand-ins for `fuser` (no holders) and `timeout` (records
+// the budget it is handed, then runs the command like the real one).
+describe('scripts/ci-install-playwright.sh per-attempt budget', () => {
+  const budgets = (env: Record<string, string>): string[] => {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'fuser'), '#!/usr/bin/env bash\nexit 1\n');
+    writeFileSync(
+      join(bin, 'timeout'),
+      `#!/usr/bin/env bash\necho "budget=$3" >> "${join(dir, 'budgets')}"\nshift 3\nexec "$@"\n`,
+    );
+    chmodSync(join(bin, 'fuser'), 0o755);
+    chmodSync(join(bin, 'timeout'), 0o755);
+    const cmd = join(dir, 'fail.sh');
+    writeFileSync(cmd, '#!/usr/bin/env bash\nexit 1\n');
+    chmodSync(cmd, 0o755);
+    const r = spawnSync('bash', [SCRIPT], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ATTEMPT_TIMEOUT: '',
+        ATTEMPT_TIMEOUT_STEP: '',
+        MAX_ATTEMPTS: '',
+        PATH: `${bin}:${process.env.PATH}`,
+        SUDO: '',
+        LOCK_FILES: lock,
+        INSTALL_CMD: cmd,
+        CONFIGURE_CMD: 'true',
+        BACKOFF: '0',
+        ...env,
+      },
+    });
+    expect(r.status).toBe(1);
+    return readFileSync(join(dir, 'budgets'), 'utf8').trim().split('\n');
+  };
+
+  it('grows by ATTEMPT_TIMEOUT_STEP each attempt', () => {
+    expect(
+      budgets({ ATTEMPT_TIMEOUT: '240', ATTEMPT_TIMEOUT_STEP: '180', MAX_ATTEMPTS: '3' }),
+    ).toEqual(['budget=240', 'budget=420', 'budget=600']);
+  });
+
+  it('defaults to a growing budget (240/390/540)', () => {
+    expect(budgets({})).toEqual(['budget=240', 'budget=390', 'budget=540']);
+  });
+
+  it('stays constant when the step is 0', () => {
+    expect(budgets({ ATTEMPT_TIMEOUT: '7', ATTEMPT_TIMEOUT_STEP: '0', MAX_ATTEMPTS: '2' })).toEqual(
+      ['budget=7', 'budget=7'],
+    );
   });
 });

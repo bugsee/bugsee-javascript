@@ -14,12 +14,16 @@ set -uo pipefail
 
 LOCK_FILES=${LOCK_FILES:-"/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock"}
 MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
+# Attempt N gets ATTEMPT_TIMEOUT + (N-1) * ATTEMPT_TIMEOUT_STEP seconds (#605): apt keeps the .debs it finished between
+# attempts, so on a slow mirror (~190 kB/s, 140 MB of archives) a constant cap is killed mid-download every time while a
+# growing one lets the last attempt finish. 240/390/540 by default; the workflow's step budget (kill grace, backoff, lock waits) is worked out in ci.yml.
 ATTEMPT_TIMEOUT=${ATTEMPT_TIMEOUT:-240}
+ATTEMPT_TIMEOUT_STEP=${ATTEMPT_TIMEOUT_STEP:-150}
 LOCK_WAIT=${LOCK_WAIT:-120}   # seconds to wait for the locks to free before an attempt
 POLL=${POLL:-5}            # seconds between lock probes
 BACKOFF=${BACKOFF:-20}        # attempt N sleeps N*BACKOFF after failing
 SUDO=${SUDO-sudo}
-CONFIGURE_CMD=${CONFIGURE_CMD-"$SUDO dpkg --configure -a"}
+CONFIGURE_CMD=${CONFIGURE_CMD-"$SUDO dpkg --configure -a"}  # deliberately NOT time-bounded: killing it leaves dpkg "interrupted" and fails the next attempt
 INSTALL_CMD=${INSTALL_CMD:-pnpm --filter @bugsee/instrumentation-tests exec playwright install --with-deps chromium firefox webkit}
 
 # PIDs (one per line) holding any of the lock files open.
@@ -89,7 +93,7 @@ attempt=1
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   wait_for_locks || true
   # shellcheck disable=SC2086
-  if timeout -k 15 "$ATTEMPT_TIMEOUT" $INSTALL_CMD; then exit 0; fi
+  if timeout -k 15 $((ATTEMPT_TIMEOUT + (attempt - 1) * ATTEMPT_TIMEOUT_STEP)) $INSTALL_CMD; then exit 0; fi
   echo "Playwright install failed (attempt $attempt)"
   [ "$attempt" -lt "$MAX_ATTEMPTS" ] || break
   kill_orphans

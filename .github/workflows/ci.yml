@@ -346,6 +346,39 @@ jobs:
       # eliminates tail calls, which is exactly what that feature depends on). WebKit needs its system libraries,
       # hence --with-deps. A shard that launches a browser it did not install fails ("Executable doesn't exist"),
       # it never skips.
+      # #605: on a slow Ubuntu mirror (~190 kB/s) `--with-deps` needs ~13 minutes to fetch its ~140 MB of apt archives, so
+      # both halves of the install are cached: the browser bundle (~/.cache/ms-playwright) and the apt .debs. The key is
+      # the Playwright version (browser revisions + the dependency list change with it), the runner image (the .debs are
+      # built for one Ubuntu release and its package versions) and the browser set. /var/cache/apt/archives is root-owned,
+      # so the .debs are copied through a user-writable directory. Restore and save are split so a FAILED run still saves
+      # the archives it did download (a plain `actions/cache` step saves nothing on failure). Keys are immutable, so a
+      # failed run saves under a run-specific `-partial-` key, never the final one: a partial entry under the final key would
+      # be an exact hit for every later run, which would then never save a complete one. The next run restores the partial
+      # entry through `restore-keys` (not an exact hit), resumes from it and saves the complete entry under the final key.
+      - name: Playwright cache key (${{ matrix.browsers }})
+        if: matrix.browsers != ''
+        id: pw-key
+        run: |
+          version=$(pnpm --filter @bugsee/instrumentation-tests exec playwright --version | awk '{print $NF}')
+          [ -n "$version" ] || { echo 'could not read the Playwright version' >&2; exit 1; }
+          browsers=$(echo '${{ matrix.browsers }}' | tr ' ' '-')
+          echo "prefix=playwright-${version}-${ImageOS}-${browsers}--" >> "$GITHUB_OUTPUT"
+          echo "key=playwright-${version}-${ImageOS}-${browsers}--${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright browsers and apt archives
+        if: matrix.browsers != ''
+        id: pw-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/bugsee-apt-archives
+          key: ${{ steps.pw-key.outputs.key }}
+          # A new runner image (or a partial entry saved by a failed run) is not an exact hit: start from the closest
+          # entry of the same Playwright version, OS and browser set (apt re-fetches only the .debs that changed) and save a complete one.
+          restore-keys: |
+            ${{ steps.pw-key.outputs.prefix }}
+
       - name: Install Playwright's browsers (${{ matrix.browsers }})
         if: matrix.browsers != ''
         # Hosted-runner DNS/mirror outages make `apt` hang for ~20 minutes before failing (seen 2026-11-11),
@@ -353,13 +386,54 @@ jobs:
         # The per-attempt `timeout` orphans the `apt-get` it kills the wrapper of; that orphan keeps the dpkg lock and
         # failed every retry with "dpkg frontend lock was locked by /usr/bin/apt-get" (#306). The script reaps such
         # orphans and waits for the apt/dpkg locks between attempts (tested in
-        # packages/instrumentation-tests/test/ci-install-playwright.test.ts).
+        # packages/instrumentation-tests/test/ci-install-playwright.test.ts). Each attempt's time budget grows
+        # (the script's 240/+150 s defaults, #605) because the archives apt finished survive an attempt. Worst case, with the 15 s kill
+        # grace, the backoff and a 60 s lock wait before each attempt: 255+405+555 + 60 + 180 = 1455 s, under the 1500 s
+        # step limit with ~45 s to spare (ci-shards.test.ts checks this sum; ci-install-playwright.test.ts pins the
+        # per-attempt budgets). The `dpkg --configure -a` repair between attempts is deliberately unbounded (killing it
+        # would leave dpkg "interrupted" and fail the next attempt); the step limit is its backstop. LOCK_WAIT is lowered
+        # from 120 to 60 s to fit; apt's own DPkg::Lock::Timeout below still waits out a held lock inside an attempt.
         timeout-minutes: 25
         env:
+          LOCK_WAIT: '60'
           INSTALL_CMD: pnpm --filter @bugsee/instrumentation-tests exec playwright install --with-deps ${{ matrix.browsers }}
         run: |
-          echo 'Acquire::Retries "5"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries
+          # Belt and braces: apt-get keeps downloaded .debs by default, but an image-level docker-clean hook would delete
+          # them. Then seed apt's cache from the restored copy.
+          sudo rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Acquire::Retries "5"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "120"; APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries
+          if compgen -G "$HOME/.cache/bugsee-apt-archives/*.deb" >/dev/null; then
+            sudo cp -n "$HOME"/.cache/bugsee-apt-archives/*.deb /var/cache/apt/archives/ || true
+            echo "seeded apt with $(ls "$HOME"/.cache/bugsee-apt-archives/*.deb | wc -l) cached .deb files"
+          fi
           scripts/ci-install-playwright.sh
+
+      # Runs after a failure too (see the cache comment above). Not on an exact hit: that entry is already complete.
+      - name: Stage apt archives for the cache
+        if: always() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.cache/bugsee-apt-archives"
+          sudo cp -n /var/cache/apt/archives/*.deb "$HOME/.cache/bugsee-apt-archives/" 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/bugsee-apt-archives"
+          echo "staged $(ls "$HOME"/.cache/bugsee-apt-archives | wc -l) .deb files ($(du -sh "$HOME/.cache/bugsee-apt-archives" | cut -f1))"
+
+      - name: Save Playwright browsers and apt archives
+        if: success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/bugsee-apt-archives
+          key: ${{ steps.pw-key.outputs.key }}
+
+      - name: Save partial Playwright cache after a failed install
+        if: failure() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/bugsee-apt-archives
+          key: ${{ steps.pw-key.outputs.key }}-partial-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # The nuxt/sveltekit/astro harnesses each boot a real dev server on a FIXED port. A fresh hosted VM
       # starts clean, so this only guards a hung harness within one run (and a developer's machine, where
