@@ -221,6 +221,38 @@ describe('createTerminationSentinel', () => {
     expect(puts).toHaveLength(1);
   });
 
+  it('a visibility change or heartbeat that reaches a disarmed sentinel writes nothing even when nothing could be detached', () => {
+    const listeners: Array<(event: Event) => void> = [];
+    const ticks: Array<() => void> = [];
+    const stuck = {
+      visibilityState: 'visible' as const,
+      addEventListener: (type: string, l: (event: Event) => void) => {
+        if (type === 'visibilitychange') listeners.push(l);
+      },
+      removeEventListener: () => {
+        throw new Error('cannot detach');
+      },
+    };
+    const { sentinel, puts } = setup({
+      document: stuck,
+      onError: () => {},
+      scheduler: {
+        setInterval: (cb: () => void) => {
+          ticks.push(cb);
+          return 1;
+        },
+        clearInterval: () => {
+          throw new Error('cannot clear');
+        },
+      },
+    });
+    sentinel.start();
+    sentinel.disarm();
+    for (const l of listeners) l({} as Event);
+    for (const t of ticks) t();
+    expect(puts).toHaveLength(1); // the launch write only
+  });
+
   it('disarm before start is a no-op', () => {
     const { sentinel, removes } = setup();
     sentinel.disarm();
@@ -444,14 +476,16 @@ describe('vetTerminationMarkers', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it('a marker with no attributes at all is not ours', async () => {
-    const odd = recordOf();
-    (odd.request.report as { attributes?: unknown }).attributes = undefined;
-    const put = vi.fn();
-    const remove = vi.fn();
-    vetTerminationMarkers({ markers: { list: () => [odd], put, remove }, now: 1 });
-    expect(put).not.toHaveBeenCalled();
-    expect(remove).not.toHaveBeenCalled();
+  it('a record with no readable attributes is not known to be visible: dropped, never reported', () => {
+    for (const bad of [undefined, null]) {
+      const odd = recordOf();
+      (odd.request.report as { attributes?: unknown }).attributes = bad;
+      const put = vi.fn();
+      const remove = vi.fn();
+      vetTerminationMarkers({ markers: { list: () => [odd], put, remove }, now: 1 });
+      expect(put).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledWith(odd.request.id);
+    }
   });
 
   it('a visible record with an unreadable heartbeat is kept as it stands (no age)', async () => {

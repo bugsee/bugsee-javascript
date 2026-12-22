@@ -7,7 +7,7 @@ import type { ReportMarker, ReportMarkerStore } from '@bugsee/core';
 /** The report attribute that says the report is inferred (sent with it). The application can write report attributes, so it is NOT what recognises a record. */
 export const TERMINATION_PROBABLE = 'exit_probable';
 
-/** `source.origin` of a termination record. The SDK alone writes a request's source (a report handler edits the report, not its source), so this recognises a record. */
+/** `source.origin` of a termination record: a value reserved to the SDK (the spec reserves it), not a report attribute, which every application handler reads and writes. */
 export const TERMINATION_ORIGIN = 'abnormal-termination';
 
 /** Whether a marker is a page session's termination record rather than an incident's. Marker JSON is untrusted: never throws. */

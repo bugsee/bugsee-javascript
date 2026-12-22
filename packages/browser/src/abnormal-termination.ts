@@ -261,14 +261,15 @@ export function vetTerminationMarkers(options: {
   for (const marker of listed) {
     try {
       if (!isTerminationMarker(marker)) continue; // an incident's marker: not ours to judge
-      const attributes = (marker.request.report as { attributes: Record<string, unknown> })
+      const attributes = (marker.request.report as { attributes?: Record<string, unknown> | null })
         .attributes;
       const id = marker.request.id;
-      if (attributes.exit_foreground !== true || id === discardedCrashId) {
+      // No readable visibility flag is "not known visible": dropped, never reported.
+      if (attributes?.exit_foreground !== true || id === discardedCrashId) {
         markers.remove(id);
         continue;
       }
-      const heartbeat = attributes.exit_last_heartbeat;
+      const heartbeat = attributes.exit_last_heartbeat; // `attributes` is an object here: the flag above was read from it
       if (typeof heartbeat !== 'number') continue; // unreadable record: reported as it stands, with no age
       const stamped = markers.put({
         ...marker,
