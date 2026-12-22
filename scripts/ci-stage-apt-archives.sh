@@ -3,6 +3,9 @@
 # say whether a FAILED install downloaded enough to be worth a partial cache entry (written to $GITHUB_OUTPUT as
 # `worthwhile=true`). A partial entry is ~1 GB against a 10 GB repo cache that the turbo/pnpm caches share, so one is only
 # worth writing when this run added at least MIN_NEW_DEBS .debs beyond the set that was restored into CACHE_DIR.
+# It also says whether the COMPLETE entry may be published (`complete=true`): only when every archived .deb is in CACHE_DIR
+# byte for byte. A staged file that differs (e.g. truncated by an earlier failed run, which `cp -n` never replaces) is overwritten
+# in place and compared again; one that still differs keeps the entry from being published.
 # Every path/command is an env knob so the logic is testable without a real apt (ci-stage-apt-archives.test.ts).
 set -euo pipefail
 

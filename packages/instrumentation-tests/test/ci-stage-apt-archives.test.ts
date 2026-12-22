@@ -53,7 +53,7 @@ const run = (env: Record<string, string> = {}) =>
 const output = (key: string) =>
   existsSync(out) && readFileSync(out, 'utf8').includes(`${key}=true`);
 const complete = () => output('complete');
-const worthwhile = () => existsSync(out) && readFileSync(out, 'utf8').includes('worthwhile=true');
+const worthwhile = () => output('worthwhile');
 
 describe('scripts/ci-stage-apt-archives.sh', () => {
   it('copies the downloaded .debs into a cache directory that does not exist yet', () => {
@@ -257,5 +257,24 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('not staged intact: a.deb');
     expect(complete()).toBe(false);
+  });
+
+  it('repairs through SUDO as well: overwrite and re-own the file it replaced', () => {
+    debs(archives, ['a']);
+    debs(cache, ['a']);
+    writeFileSync(join(cache, 'a.deb'), 'trunc');
+    const log = join(dir, 'sudo-log-repair');
+    const stub = join(dir, 'sudo-stub-repair');
+    writeFileSync(stub, `#!/usr/bin/env bash\necho "$1 $2" >> "${log}"\nexec "$@"\n`);
+    chmodSync(stub, 0o755);
+    expect(run({ SUDO: stub }).status).toBe(0);
+    // the per-file chown takes `uid:gid` as its first operand
+    expect(
+      readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((l) => l.replace(/ \d+:\d+$/, ' <uid:gid>')),
+    ).toEqual(['cp -n', 'chown -R', 'cp -f', 'chown <uid:gid>']);
+    expect(complete()).toBe(true);
   });
 });
