@@ -73,6 +73,16 @@ function isEdgePreset(preset: string | undefined): boolean {
   return p.includes('edge') || p.includes('cloudflare') || p.includes('worker');
 }
 
+/** Does this Nuxt ship the portable `nuxt/server` entry (`useRuntimeConfig`, added in 4.6.0, the only server
+ *  surface that exists on Nuxt 5 + Nitro v3, which has no `nitropack`)? Older or unknown versions keep the
+ *  `nitropack/runtime` plugins. Unparseable input is treated as old: the legacy plugin is the proven path. */
+export function hasPortableServerEntry(version: string | undefined): boolean {
+  const m = /^(\d+)\.(\d+)\./.exec(version ?? '');
+  if (m === null) return false;
+  const major = Number(m[1]);
+  return major > 4 || (major === 4 && Number(m[2]) >= 6);
+}
+
 /** A runtime-config slot narrowed to a plain object (Nuxt may leave it `undefined` until set). */
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
@@ -111,8 +121,13 @@ export function setupBugseeModule(options: ModuleOptions, nuxt: NuxtLike): void 
   // Nitro server plugin — the shipped runtime file, resolved relative to this module. On an edge preset we
   // ship the EDGE plugin (launches the edge SDK, not `bugsee/node`) so only the right SDK is bundled.
   const resolver = createResolver(import.meta.url);
-  const nodePlugin = resolver.resolve('./runtime/nitro-plugin');
-  const edgePlugin = resolver.resolve('./runtime/nitro-plugin.edge');
+  const portable = hasPortableServerEntry(nuxt._version);
+  const nodePlugin = resolver.resolve(
+    portable ? './runtime/nitro-plugin.portable' : './runtime/nitro-plugin',
+  );
+  const edgePlugin = resolver.resolve(
+    portable ? './runtime/nitro-plugin.edge.portable' : './runtime/nitro-plugin.edge',
+  );
 
   // Registered here from whatever the preset looks like NOW, which is only populated when the user wrote
   // `nitro: { preset }` or passed an explicit override.

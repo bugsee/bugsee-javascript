@@ -9,8 +9,7 @@
 // This is the integration layer the unit tests can't reach: it proves the module actually wires into a
 // real Nuxt/Nitro build so a route throw becomes a delivered report.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import {
   assertNoContractViolations,
   assertNoSecrets,
@@ -18,9 +17,9 @@ import {
 } from '@bugsee/e2e-kit';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { appDir } from './app-dir';
 import { type MockCollector, startMockCollector } from './collector';
 
-const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const serverEntry = join(appDir, '.output', 'server', 'index.mjs');
 
 interface ReportEnvelope {
@@ -73,7 +72,8 @@ async function probeUntilUp(url: string, timeoutMs: number): Promise<boolean> {
 describe('@bugsee/nuxt — real Nuxt boot e2e', () => {
   let collector: MockCollector;
   let server: ChildProcess;
-  const port = 3737;
+  // The other Nuxt suites (nuxt5-*, nuxt4-legacy) run this same file at the same time (`pnpm test:e2e` runs packages concurrently): each sets its own port.
+  const port = Number(process.env.BUGSEE_E2E_PORT) || 3737;
   const base = `http://127.0.0.1:${port}`;
 
   beforeAll(async () => {

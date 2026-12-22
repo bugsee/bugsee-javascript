@@ -18,6 +18,11 @@ yarn add @bugsee/nuxt
 
 Peer dependencies (all optional, normally already present in a Nuxt app): `nuxt` >= 3, `@nuxt/kit` >= 3 and `nitropack` >= 2. Server code requires Node.js 18 or newer.
 
+Tested against Nuxt 4 and the Nuxt 5 alpha (5.0.0-alpha.0), on Nitro v3 and on Nitro v2. From Nuxt 4.6 the module registers
+server plugins built on `nuxt/server` (the only server surface that exists without `nitropack`); older Nuxt versions keep
+the `nitropack/runtime` plugins. On Nuxt 5 with Nitro v3, `@bugsee/vite-plugin` needs `deleteMaps: false` until
+[#623](https://github.com/bugsee/bugsee-javascript/issues/623) is fixed.
+
 ## Usage
 
 Register the module and pass your token in the `bugsee` block. There is nothing else to wire.

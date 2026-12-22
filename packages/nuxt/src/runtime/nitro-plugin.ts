@@ -4,6 +4,9 @@
 // hands it to our tested server core `installBugseeNitro`, which launches the node SDK + wires Nitro's
 // `error` hook.
 //
+// LEGACY variant: the module registers it only on Nuxt < 4.6 (no `nuxt/server`); newer Nuxt gets
+// `./nitro-plugin.portable`, because `nitropack` does not exist on Nitro v3.
+//
 // Uses REAL-package auto-imports (`defineNitroPlugin`/`useRuntimeConfig` from `nitropack/runtime`, not the
 // virtual `#imports`) so it builds with tsup (externalized) and is executably unit-testable. The server
 // core value comes from the self-subpath `@bugsee/nuxt/server` (external in both build formats), never a

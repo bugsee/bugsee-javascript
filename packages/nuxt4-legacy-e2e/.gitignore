@@ -1,0 +1,6 @@
+.nuxt/
+.output/
+.data/
+dist/
+.vercel/
+.wrangler/

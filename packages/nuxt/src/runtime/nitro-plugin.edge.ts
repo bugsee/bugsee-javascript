@@ -4,6 +4,8 @@
 // core `installBugseeNitroEdge` (launch edge SDK + report incidents via the `error` hook, flushed under
 // `waitUntil`).
 //
+// LEGACY variant (Nuxt < 4.6); newer Nuxt gets `./nitro-plugin.edge.portable`.
+//
 // Real-package auto-imports (`nitropack/runtime`) + the self-subpath `@bugsee/nuxt/edge` (external in both
 // build formats — #172 parity) so tsup builds it and it stays executably testable.
 import type { InstallBugseeNitroEdgeOptions } from '@bugsee/nuxt/edge';

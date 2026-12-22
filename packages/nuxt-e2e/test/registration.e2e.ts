@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import {
   type BuildCollector,
   clientBuildUuid,
@@ -14,8 +14,8 @@ import {
   startBuildCollector,
 } from '@bugsee/e2e-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { appDir, appName } from './app-dir';
 
-const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require_ = createRequire(import.meta.url);
 // Kit/Nuxt/Astro load the config (and the workspace's TS-source plugin) in plain Node: give it the tsx loader.
 // A file URL: NODE_OPTIONS is split on spaces.
@@ -67,7 +67,7 @@ describe('Nuxt: the Vite client and SSR builds register once.', () => {
     expect(collector.builds[0]).toMatchObject({
       format: 'js',
       version: '1.0.0',
-      package_id: '@bugsee/nuxt-e2e',
+      package_id: appName,
       build_configuration: 'production',
     });
   });

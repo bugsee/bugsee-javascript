@@ -6,7 +6,7 @@
 // Edge model: an isolate freezes the instant the Response returns, so an incident upload must be kept alive
 // by `ctx.waitUntil`. Nitro owns the fetch entry (no per-request `run()` wrap exposed to a plugin), so this
 // v1 reports on the `error` hook and flushes under the resolved `waitUntil` — Cloudflare's ExecutionContext
-// (on `event.context.cloudflare.context`) or Vercel Edge's global request-context symbol. This delivers the
+// (`event.context.cloudflare.context` on Nitro 2; `event.req.waitUntil` / `event.runtime.cloudflare.context` on Nitro 3) or Vercel Edge's global request-context symbol. This delivers the
 // moat's edge value (server errors reported from Nuxt-on-edge — a differentiator Sentry lacks). Full
 // per-request context/trace correlation on edge needs Nitro fetch-entry wrapping — a documented v2.
 
@@ -35,12 +35,16 @@ import {
 import { relaunchEdge, rememberEdgeLaunch } from '@bugsee/vercel-edge/relaunch-edge';
 
 /** The Nitro edge error-hook context subset we read (structural; no `nitropack` dep). On the Cloudflare
- *  preset, Nitro exposes the platform `ExecutionContext` (with `waitUntil`) at `event.context.cloudflare.context`. */
+ *  preset, Nitro 2 exposes the platform `ExecutionContext` (with `waitUntil`) at `event.context.cloudflare.context`; Nitro 3 at `event.runtime.cloudflare.context` (and `event.req.waitUntil`). */
 export interface EdgeNitroErrorContext {
   event?: {
     path?: string;
     method?: string;
     context?: { cloudflare?: { context?: EdgeExecutionContext } };
+    /** Nitro v3 (h3 v2): the request carries `waitUntil` (Cloudflare's, bound by Nitro's module handler). */
+    req?: { waitUntil?: (promise: Promise<unknown>) => void };
+    /** Nitro v3: the platform bag; on Cloudflare `runtime.cloudflare.context` is the ExecutionContext. */
+    runtime?: { cloudflare?: { context?: EdgeExecutionContext } };
   };
   tags?: string[];
 }
@@ -92,7 +96,16 @@ function executionContextOf(
   context: EdgeNitroErrorContext | undefined,
 ): EdgeExecutionContext | undefined {
   try {
-    return context?.event?.context?.cloudflare?.context;
+    const event = context?.event;
+    // Nitro v2 puts the ExecutionContext on `event.context`; Nitro v3 (h3 v2) does not (it is on `event.runtime`, and the
+    // request carries `waitUntil`).
+    const v2 = event?.context?.cloudflare?.context;
+    if (v2 !== undefined) return v2;
+    const req = event?.req;
+    if (typeof req?.waitUntil === 'function') {
+      return { waitUntil: (promise) => req.waitUntil?.(promise) };
+    }
+    return event?.runtime?.cloudflare?.context;
   } catch {
     return undefined;
   }

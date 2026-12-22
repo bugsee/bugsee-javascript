@@ -19,6 +19,7 @@ vi.mock('@nuxt/kit', () => ({
 
 import nuxtModule, {
   clientPluginContent,
+  hasPortableServerEntry,
   type ModuleOptions,
   type NuxtLike,
   setupBugseeModule,
@@ -348,5 +349,78 @@ describe('the Nitro plugin follows the RESOLVED preset', () => {
     const nuxt = fakeNuxt();
     setupBugseeModule({ appToken: 'tok' }, nuxt);
     expect(addServerPlugin).toHaveBeenCalledWith('RESOLVED:./runtime/nitro-plugin');
+  });
+});
+
+describe('hasPortableServerEntry (`nuxt/server` exists from Nuxt 4.6.0)', () => {
+  it.each([
+    ['4.6.0', true],
+    ['4.7.1', true],
+    ['4.10.2', true],
+    ['5.0.0-alpha.0', true],
+    ['6.1.0', true],
+    ['4.5.2', false],
+    ['4.0.0', false],
+    ['3.21.11', false],
+    ['garbage', false],
+    ['', false],
+    [undefined, false],
+  ])('%s -> %s', (version, expected) => {
+    expect(hasPortableServerEntry(version)).toBe(expected);
+  });
+});
+
+describe('the portable `nuxt/server` runtime plugins are chosen on a capable Nuxt', () => {
+  afterEach(() => {
+    addServerPlugin.mockClear();
+  });
+
+  const withVersion = (version: string, preset?: string): NuxtLike => {
+    const nuxt = fakeNuxt();
+    nuxt._version = version;
+    if (preset !== undefined) nuxt.options.nitro = { preset };
+    return nuxt;
+  };
+
+  it('registers the portable NODE plugin on Nuxt 4.6+ and 5', () => {
+    for (const v of ['4.7.1', '5.0.0-alpha.0']) {
+      addServerPlugin.mockClear();
+      setupBugseeModule({ appToken: 'tok' }, withVersion(v));
+      expect(addServerPlugin).toHaveBeenCalledWith('RESOLVED:./runtime/nitro-plugin.portable');
+    }
+  });
+
+  it('registers the portable EDGE plugin for an edge preset', () => {
+    setupBugseeModule({ appToken: 'tok' }, withVersion('5.0.0-alpha.0', 'cloudflare-pages'));
+    expect(addServerPlugin).toHaveBeenCalledWith('RESOLVED:./runtime/nitro-plugin.edge.portable');
+  });
+
+  it('keeps the legacy nitropack plugin on Nuxt < 4.6', () => {
+    setupBugseeModule({ appToken: 'tok' }, withVersion('4.5.2'));
+    expect(addServerPlugin).toHaveBeenCalledWith('RESOLVED:./runtime/nitro-plugin');
+  });
+
+  it('nitro:init swaps portable node -> portable edge, leaving user plugins alone', () => {
+    const hooks: Array<(n: unknown) => void> = [];
+    const nuxt = withVersion('5.0.0-alpha.0');
+    nuxt.hook = (_n: string, fn: (n: never) => void) => {
+      hooks.push(fn as (n: unknown) => void);
+    };
+    setupBugseeModule({ appToken: 'tok' }, nuxt);
+    const plugins = ['user/a', 'RESOLVED:./runtime/nitro-plugin.portable', 'user/b'];
+    for (const h of hooks) h({ options: { preset: 'cloudflare-pages', plugins } });
+    expect(plugins).toEqual(['user/a', 'user/b', 'RESOLVED:./runtime/nitro-plugin.edge.portable']);
+  });
+
+  it('nitro:init swaps portable edge -> portable node when an edge preset resolves to a node one', () => {
+    const hooks: Array<(n: unknown) => void> = [];
+    const nuxt = withVersion('5.0.0-alpha.0', 'cloudflare-pages');
+    nuxt.hook = (_n: string, fn: (n: never) => void) => {
+      hooks.push(fn as (n: unknown) => void);
+    };
+    setupBugseeModule({ appToken: 'tok' }, nuxt);
+    const plugins = ['user/a', 'RESOLVED:./runtime/nitro-plugin.edge.portable', 'user/b'];
+    for (const h of hooks) h({ options: { preset: 'node-server', plugins } });
+    expect(plugins).toEqual(['user/a', 'user/b', 'RESOLVED:./runtime/nitro-plugin.portable']);
   });
 });
