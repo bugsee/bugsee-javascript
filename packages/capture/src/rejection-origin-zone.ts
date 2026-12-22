@@ -68,30 +68,13 @@ export interface ZoneHook {
 
 /** The `file:line:col` / file of a stack line, V8 (`at fn (url:1:2)`, `at url:1:2`) or Firefox/Safari (`fn@url:1:2`). */
 const locationOf = (line: string): string => {
-  // the `zone-error` plugin appends the zone's name (` [angular]`) to every line
-  const bare = line
-    .trim()
-    .replace(/\s\[[^\]]*\]$/, '')
-    .replace(/\)$/, '');
+  const bare = line.trim().replace(/\)$/, '');
   return bare.slice(
     MathMax(bare.lastIndexOf('('), bare.lastIndexOf('@'), bare.lastIndexOf(' ')) + 1,
   );
 };
 /** A line without the `zone-error` plugin's ` [zone]` suffix (no stack parser knows it). */
 const plain = (line: string): string => line.replace(/\s\[[^\]]*\]$/, '');
-
-/**
- * The function an async/await DOWNLEVEL helper puts on the stack when it calls `reject(error)` for a `throw` in an async function
- * (esbuild's `__async`, TypeScript's `__awaiter`, Babel's `asyncGeneratorStep`, and the `fulfilled` / `rejected` / `step` closures they
- * use): not the application's call. Angular's build emits them whenever zone.js is present.
- */
-const ASYNC_HELPER =
-  /^(?:__async|__awaiter|asyncGeneratorStep|_asyncToGenerator|fulfilled|rejected|step|_next|_throw)$/;
-const functionOf = (line: string): string => {
-  const v8 = /^\s*at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s*\(/.exec(line);
-  const name = v8?.[1] ?? /^([^@\s]*)@/.exec(line)?.[1] ?? '';
-  return (name.split('.').pop() ?? '').replace(/[/<]+$/, '');
-};
 
 const fileOf = (line: string): string => locationOf(line).replace(/:\d+:\d+$/, '');
 
@@ -147,13 +130,7 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     // zone.js's frames anywhere (its constructor sits BETWEEN an executor and its caller), not only on top
     // ...and the LEADING run from zone.js's own file(s): the resolver however it was reached (a derived chain link in Firefox reaches it
     // through the drain loop first, then the application's frames of the async stack)
-    // ...and the async/await helper that called `reject` for a `throw` in an async function, then zone.js's drain below it
-    for (;;) {
-      const line = lines[at] as string | undefined;
-      if (line === undefined) break;
-      if (isZoneSide(fileOf(line)) || ASYNC_HELPER.test(functionOf(line))) at++;
-      else break;
-    }
+    while (at < lines.length && isZoneSide(fileOf(lines[at] as string))) at++;
     const kept = lines.slice(at).filter((line) => !zoneLocations.has(locationOf(line)));
     return kept.join('\n');
   };
@@ -253,8 +230,12 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
       if (at > 0) {
         for (const own of innerFrames.slice(0, at)) zoneLocations.add(locationOf(own));
         // zone.js's resolver is the TOP frame; its file counts, unless the SDK shares it (one bundle: locations only)
-        const top = fileOf(innerFrames[0] as string);
-        if (top !== fileOf(frameLines(outer)[0] as string)) zoneFiles.add(top);
+        // (every file below the SDK's own: the zone-error plugin's `new ZoneAwareError` may sit in a file of its own, above zone.js's)
+        const own = fileOf(frameLines(outer)[0] as string);
+        for (const frame of innerFrames.slice(0, at)) {
+          const file = fileOf(frame);
+          if (file !== own) zoneFiles.add(file);
+        }
         return true;
       }
     }

@@ -238,39 +238,20 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
-  it('a throw in an async function (the down-level helper calls reject) is cut to the application`s own frame, or not located at all', () => {
-    const fake = fakeZone();
+  it('learns EVERY zone-side file: the zone-error plugin`s own frame sits above zone.js`s', () => {
+    const fake = fakeZone('__zone_symbol__', (stack) =>
+      stack.replace('\n', '\n    at new ZoneAwareError (https://z.test/zone-error.js:1:1)\n'),
+    );
     const { result, seen } = hook(fake);
-    const entry = (stack: string) => ({
-      rejection: 'async-throw',
+    expect(result).toBeDefined();
+    fake.list.push({
+      rejection: 'plugin',
       promise: {},
       name: 'Error',
       message: 'x',
-      stack,
+      stack: `Error: x\n    at new ZoneAwareError (https://z.test/zone-error.js:9:9)\n    at drain (${FIXTURE_FILE}:900:1)\n    at app (https://app.test/app.js:7:3)`,
     });
-    // after an await: the `fulfilled` closure, then zone.js's drain: nothing of the application is left
-    fake.list.push(
-      entry(
-        `Error: x\n    at fulfilled (https://app.test/app.js:4:88)\n    at drain (${FIXTURE_FILE}:900:1)`,
-      ),
-    );
-    expect(seen[0]?.stack).toBe('');
-    // before the first await: the helper, then the application function
-    fake.list.push(
-      entry(
-        'Error: x\n    at __async (https://app.test/app.js:3:10)\n    at Object.step (https://app.test/app.js:3:20)\n    at loadUser (https://app.test/app.js:20:5)',
-      ),
-    );
-    expect(seen[1]?.stack?.split('\n')[0]).toBe('    at loadUser (https://app.test/app.js:20:5)');
-    // Firefox's layout, and an application function that merely CONTAINS a helper's name
-    fake.list.push(
-      entry(
-        '__awaiter@https://app.test/a.js:1:1\nstep/<@https://app.test/a.js:1:5\nmystep@https://app.test/a.js:2:2',
-      ),
-    );
-    expect(seen[2]?.stack).toBe('mystep@https://app.test/a.js:2:2');
-    fake.list.push(entry('    at stepper (https://app.test/app.js:9:9)'));
-    expect(seen[3]?.stack).toBe('    at stepper (https://app.test/app.js:9:9)');
+    expect(seen[0]?.stack?.split('\n')[0]).toBe('    at app (https://app.test/app.js:7:3)');
     result?.stop();
   });
 
