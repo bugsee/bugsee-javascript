@@ -147,7 +147,7 @@ const DEFAULT_INTERVAL_MS = 1000;
 
 // Timer-slack calibration (issue #628). WebKit on iOS coalesces timers, so an IDLE page's sampling timer fires a
 // constant ~20 ms late and drift alone reads that as lag (Chromium: ~0). The floor is the MINIMUM overshoot among the
-// previous SLACK_WINDOW ticks, subtracted from each reading: a constant slack cancels to 0, a real block stays
+// previous SLACK_WINDOW sampled ticks, subtracted from each reading: a constant slack cancels to 0, a real block stays
 // (block + slack - slack, or up to the floor lower when the block holds the thread past the slack-delayed due time), one block never lifts the floor (a minimum ignores outliers), a slack that drops is adopted
 // at once, and one that rises is read as lag until the window forgets the old value. The current tick is NOT part of
 // its own floor (so a block in the first ticks is not erased); the first SLACK_WARMUP_SAMPLES sampled readings (a probe-adjacent tick is not a sample, so occasionally one more) have too little history and are raw. The
