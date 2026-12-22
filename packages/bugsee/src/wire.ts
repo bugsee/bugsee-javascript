@@ -431,7 +431,7 @@ export function wireUmbrella<C extends BugseeClient>(
     await flushExtensions();
     return flushClient(timeout);
   };
-  client.stop = (timeout?: number): Promise<boolean> => {
+  const stopWithExtensions = (timeout?: number): Promise<boolean> => {
     void spanProcessor?.shutdown();
     offPropagation?.();
     // An in-flight pageload transaction (the page was not hidden yet) is finalized with the values so far
@@ -483,6 +483,15 @@ export function wireUmbrella<C extends BugseeClient>(
       wired.stop();
       return stopClient(timeout);
     })();
+  };
+  // Every throw on the way (a carrier that went hostile after launch, a failing collector) is the returned promise's rejection, as it was
+  // when stop() was `async`: never a synchronous throw out of stop().
+  client.stop = (timeout?: number): Promise<boolean> => {
+    try {
+      return stopWithExtensions(timeout);
+    } catch (error) {
+      return Promise.reject(error);
+    }
   };
   return facade;
 }
