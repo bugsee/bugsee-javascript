@@ -427,7 +427,7 @@ jobs:
         run: scripts/ci-stage-apt-archives.sh
 
       - name: Save Playwright browsers and apt archives
-        if: success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'
+        if: success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true' && steps.pw-stage.outputs.complete == 'true'
         uses: actions/cache/save@v6
         with:
           path: |

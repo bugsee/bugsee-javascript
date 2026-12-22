@@ -36,4 +36,15 @@ $SUDO chown -R "$(id -u):$(id -g)" "$CACHE_DIR"
 after=$(count_debs)
 added=$((after - before))
 echo "staged ${after} .deb files, ${added} new ($(du -sh "$CACHE_DIR" | cut -f1))"
+# The complete cache entry is immutable and an exact hit skips staging, so it must only be published from a COMPLETE set: every
+# archived .deb has to be in CACHE_DIR, byte for byte (the swallowed `|| true` above must not hide a failed or partial copy).
+complete=true
+for deb in "$ARCHIVES_DIR"/*.deb; do
+  [ -e "$deb" ] || continue
+  if ! cmp -s "$deb" "$CACHE_DIR/$(basename "$deb")"; then
+    echo "not staged intact: $(basename "$deb")"
+    complete=false
+  fi
+done
+if [ "$complete" = true ]; then echo "complete=true" >> "${GITHUB_OUTPUT:-/dev/null}"; fi
 if [ "$added" -ge "$MIN_NEW_DEBS" ]; then echo "worthwhile=true" >> "${GITHUB_OUTPUT:-/dev/null}"; fi

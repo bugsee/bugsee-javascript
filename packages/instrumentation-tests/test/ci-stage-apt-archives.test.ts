@@ -50,6 +50,9 @@ const run = (env: Record<string, string> = {}) =>
       ...env,
     },
   });
+const output = (key: string) =>
+  existsSync(out) && readFileSync(out, 'utf8').includes(`${key}=true`);
+const complete = () => output('complete');
 const worthwhile = () => existsSync(out) && readFileSync(out, 'utf8').includes('worthwhile=true');
 
 describe('scripts/ci-stage-apt-archives.sh', () => {
@@ -195,5 +198,50 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     debs(archives, ['other']);
     expect(run({ AUTOCLEAN_CMD: '' }).status).toBe(0);
     expect(readdirSync(cache).sort()).toEqual(['other.deb', 'restored.deb']);
+  });
+
+  // CodeRabbit on #608: a copy that fails for some .debs must not let the COMPLETE cache entry be published (it is immutable, and an
+  // exact hit later skips staging and saving, so the missing packages could never be added). `complete=true` gates that save.
+  it('reports complete=true when every archived .deb is staged intact', () => {
+    debs(archives, ['a', 'b', 'c']);
+    expect(run().status).toBe(0);
+    expect(complete()).toBe(true);
+  });
+
+  it('reports complete=true for an empty archives directory (nothing to miss)', () => {
+    expect(run().status).toBe(0);
+    expect(complete()).toBe(true);
+  });
+
+  it('does not report complete when the copy fails outright', () => {
+    debs(archives, ['a', 'b']);
+    const stub = join(dir, 'failing-sudo');
+    writeFileSync(stub, '#!/usr/bin/env bash\n[ "$1" = cp ] && exit 1\nexec "$@"\n');
+    chmodSync(stub, 0o755);
+    const r = run({ SUDO: stub });
+    expect(r.status).toBe(0); // the step itself must not fail the job
+    expect(complete()).toBe(false);
+  });
+
+  it('does not report complete when only some .debs were copied (a non-zero cp the script swallows)', () => {
+    debs(archives, ['a', 'b', 'c']);
+    const stub = join(dir, 'half-sudo');
+    // copies the first .deb only, then reports failure
+    writeFileSync(
+      stub,
+      `#!/usr/bin/env bash\nif [ "$1" = cp ]; then cp "${archives}/a.deb" "${cache}/"; exit 1; fi\nexec "$@"\n`,
+    );
+    chmodSync(stub, 0o755);
+    expect(run({ SUDO: stub }).status).toBe(0);
+    expect(readdirSync(cache)).toEqual(['a.deb']);
+    expect(complete()).toBe(false);
+  });
+
+  it('does not report complete when a staged .deb differs from the archived one (a truncated copy)', () => {
+    debs(archives, ['a']);
+    debs(cache, ['a']);
+    writeFileSync(join(cache, 'a.deb'), 'trunc'); // same name, different bytes: cp -n will not overwrite it
+    expect(run().status).toBe(0);
+    expect(complete()).toBe(false);
   });
 });
