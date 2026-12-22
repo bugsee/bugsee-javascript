@@ -8028,6 +8028,37 @@ describe('launch — abnormal termination', () => {
     expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
   });
 
+  it('detectCrashes:false drops only the record: an incident the dead page left beside it is still reported and told', async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    // an ordinary incident marker in the same dead instance: the record's JSON, without the reserved origin, under another id
+    const [entry] = await markerStoreFor(idb).loadAll();
+    const [key, bytes] = entry as [string, Uint8Array];
+    const incident = JSON.parse(new TextDecoder().decode(bytes)) as {
+      request: { id: string; source: { origin?: string }; report: { attributes?: unknown } };
+    };
+    incident.request.id = 'incident-1';
+    incident.request.source.origin = undefined;
+    incident.request.report.attributes = {};
+    await markerStoreFor(idb).put(
+      key.replace(/[^/]*$/, 'incident-1'),
+      new TextEncoder().encode(JSON.stringify(incident)),
+    );
+    const seen: string[] = [];
+    const optedOut = termination(idb, fakeWebLocks(), page(), 1000, {
+      detectCrashes: false,
+      lifecycleEventsListener: (type: string) => seen.push(type),
+    } as Partial<BugseeLaunchOptions>);
+    await optedOut.launch();
+    await vi.waitFor(() => expect(optedOut.recorded.puts).toHaveLength(1)); // the incident, not the record
+    expect(
+      JSON.stringify(json(optedOut.recorded.puts[0] as Uint8Array, 'request.json')),
+    ).not.toContain('exit_probable');
+    expect(seen).toContain(LifecycleEvents.RelaunchedAfterCrash);
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0));
+  });
+
   it('without a localStorage journal no record is written (a clean exit could not reliably remove it)', async () => {
     vi.stubGlobal('localStorage', undefined);
     const idb = new IDBFactory();
