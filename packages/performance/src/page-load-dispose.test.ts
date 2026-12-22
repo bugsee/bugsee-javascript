@@ -247,3 +247,22 @@ describe('collectPageLoadVitals finalizeForStop (#577)', () => {
     expect(handle.finalizeForStop()).toBe(false);
   });
 });
+
+describe('finalizeForStop with a host API that throws early (#577)', () => {
+  it('still marks the transaction terminated_early and finishes it', () => {
+    const { env, instances } = harness();
+    const api = createPerformanceController({ clock, store: createTransactionStore() });
+    const handle = collectPageLoadVitals(env, api, { name: '/p' });
+    const txn = api.getActiveSpan() as Parameters<typeof serializeTransaction>[0];
+    for (const i of instances) {
+      i.takeRecords = () => {
+        throw new Error('takeRecords broke');
+      };
+    }
+    expect(() => handle.finalizeForStop()).toThrow('takeRecords broke');
+    const wire = serializeTransaction(txn);
+    expect(wire.endTimestampMs).toBeDefined(); // not lost
+    expect(JSON.stringify(wire)).toContain('"terminated_early":true');
+    expect(handle.isInFlight()).toBe(false);
+  });
+});

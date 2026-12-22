@@ -415,4 +415,45 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     await pending;
     expect(send).not.toHaveBeenCalled();
   });
+
+  it('realtime: the timer path resolves only once the pageload POST has completed', async () => {
+    let finishSend: () => void = () => {};
+    let sendDone = false;
+    const slow = vi.fn(
+      (_batch: TransactionWire[]) =>
+        new Promise<void>((resolve) => {
+          finishSend = () => {
+            sendDone = true;
+            resolve();
+          };
+        }),
+    );
+    const { wired, fire } = setup({ stopGraceMs: 777, realtime: true, send: slow });
+    let resolved = false;
+    const pending = wired?.stopWithGrace()?.then(() => {
+      resolved = true;
+    });
+    await fire(777); // finalize -> the realtime wrapper starts the (slow) send
+    await Promise.resolve();
+    expect(slow).toHaveBeenCalledTimes(1);
+    expect(resolved).toBe(false); // the POST is still in flight: stop() must not answer yet
+    finishSend();
+    await pending;
+    expect(sendDone).toBe(true);
+    expect(resolved).toBe(true);
+  });
+
+  it('a scheduler whose clearInterval throws still finalizes the pageload', async () => {
+    const onError = vi.fn();
+    const h = setup({ stopGraceMs: 777, onError });
+    const pending = h.wired?.stopWithGrace();
+    h.scheduler.clearInterval = () => {
+      throw new Error('clear broke');
+    };
+    await h.fire(777);
+    await pending;
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'clear broke' }));
+    expect(h.pageloads()).toHaveLength(1);
+    expect(attrs(h.pageloads()[0]).terminated_early).toBe(true);
+  });
 });

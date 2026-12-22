@@ -174,3 +174,40 @@ describe('createPerformanceUploader', () => {
     expect(cleared).toHaveLength(1);
   });
 });
+
+describe('flush() waits for realtime sends already in flight', () => {
+  it('resolves only after a send started by an add has completed', async () => {
+    const store = createTransactionStore();
+    let finish: () => void = () => {};
+    const send = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    const uploader = createPerformanceUploader({
+      store,
+      send,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      realtime: true,
+    });
+    uploader.start();
+    store.add({
+      traceId: 't',
+      spanId: 's',
+      name: 'n',
+      operation: 'o',
+      status: 'OK',
+      sampled: true,
+      startTimestampMs: 1,
+      isSnapshot: false,
+      spans: [],
+    } as never);
+    let done = false;
+    const flushed = uploader.flush().then(() => {
+      done = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(done).toBe(false);
+    finish();
+    await flushed;
+    expect(done).toBe(true);
+  });
+});

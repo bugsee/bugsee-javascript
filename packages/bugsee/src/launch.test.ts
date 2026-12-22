@@ -1419,4 +1419,23 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     expect(await stopped).toBe(false);
     for (const r of release) r(); // let teardown's own stop() settle
   });
+
+  it('a scheduler that cannot arm the stop(timeout) deadline leaves stop() unbounded, not rejected', async () => {
+    const fake = fakeScheduler();
+    let armed = false;
+    const scheduler = {
+      ...fake.scheduler,
+      setInterval: (cb: () => void, ms: number) => {
+        if (armed && ms === 321) throw new Error('deadline broke');
+        return fake.scheduler.setInterval(cb, ms);
+      },
+    };
+    const onError = vi.fn();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler, onError })));
+    armed = true;
+    const stopped = client.stop(321);
+    await fake.fire(STOP_GRACE_MS);
+    expect(await stopped).toBe(true);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'deadline broke' }));
+  });
 });

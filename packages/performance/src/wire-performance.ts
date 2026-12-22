@@ -241,10 +241,14 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
         const finalize = (): void => {
           if (done) return; // the timer, a relaunch's cancel and a page hide can each arrive: the first wins
           done = true;
+          pending.delete(finalize);
           try {
             // The scheduler has no one-shot timer: an interval that clears itself on its first tick.
             options.scheduler.clearInterval(timer);
-            pending.delete(finalize);
+          } catch (error) {
+            options.onError?.(error);
+          }
+          try {
             pageload.finalizeForStop();
           } catch (error) {
             options.onError?.(error);

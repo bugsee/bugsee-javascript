@@ -269,17 +269,16 @@ export function collectPageLoadVitals(
     if (started) return false;
     started = true;
     try {
-      if (stoppedBySdk) for (const force of forceFinal) force();
-      flushLoaf();
-      stampInpDerived();
-      finalized = true; // after the LoAF drain: it ends the per-frame work
-      stopUserTiming?.();
-      // Android parity (UIPerformanceProvider.terminateBringup): a transaction closed before its natural
-      // end carries `terminated_early=true` + `termination_reason`, so partial vitals are never mistaken for final ones.
+      // The marker first: whatever a host API throws below, a partial transaction is never mistaken for a final one.
+      // Android parity (UIPerformanceProvider.terminateBringup): `terminated_early=true` + `termination_reason`.
       if (stoppedBySdk) {
         transaction.setAttribute(TERMINATED_EARLY_ATTRIBUTE, true);
         transaction.setAttribute(TERMINATION_REASON_ATTRIBUTE, STOP_TERMINATION_REASON);
       }
+      if (stoppedBySdk) for (const force of forceFinal) force();
+      flushLoaf();
+      stampInpDerived();
+      stopUserTiming?.();
       collectNavigationTiming(env, transaction);
       collectResourceTiming(env, transaction);
     } finally {

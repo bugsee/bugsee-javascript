@@ -451,12 +451,18 @@ export function wireUmbrella<C extends BugseeClient>(
         typeof timeout !== 'number' || !NumberIsFinite(timeout) // core's own reading: not a finite number = no bound
           ? finalizing.then(() => true)
           : new Promise<boolean>((resolve) => {
-              const timer = scheduler.setInterval(() => {
-                scheduler.clearInterval(timer);
-                resolve(false);
-              }, timeout);
+              let timer: unknown;
+              try {
+                timer = scheduler.setInterval(() => {
+                  scheduler.clearInterval(timer);
+                  resolve(false);
+                }, timeout);
+              } catch (error) {
+                // A scheduler that cannot arm the deadline: no deadline (the finalize itself is bounded by the grace period).
+                internals.onError?.(error);
+              }
               void finalizing.then(() => {
-                scheduler.clearInterval(timer);
+                if (timer !== undefined) scheduler.clearInterval(timer);
                 resolve(true);
               });
             });
