@@ -218,14 +218,14 @@ describe('flush() waits for realtime sends already in flight', () => {
       setTimeout(f: () => void, ms: number): unknown;
     };
     host.process.on('unhandledRejection', unhandled);
-    const del = vi.spyOn(Set.prototype, 'delete');
+    let broken = true;
     const uploader = createPerformanceUploader({
       store: createTransactionStore(),
       send: async () => {},
       scheduler: {
         setInterval: () => 'h',
         clearInterval: () => {
-          throw new Error('clear broke');
+          if (broken) throw new Error('clear broke');
         },
       },
       isActive: () => false, // flush stops the (started) uploader, whose clearInterval throws
@@ -233,9 +233,11 @@ describe('flush() waits for realtime sends already in flight', () => {
     uploader.start();
     await expect(uploader.flush()).rejects.toThrow('clear broke');
     await new Promise<void>((r) => host.setTimeout(r, 0));
-    expect(del.mock.calls.some(([v]) => v instanceof Promise)).toBe(true); // the settled flush left the in-flight set
+    // the settled (failed) flush left the in-flight set: a later flush is not failed by it
+    broken = false;
+    uploader.start();
+    await expect(uploader.flush()).resolves.toBeUndefined();
     expect(unhandled).not.toHaveBeenCalled();
-    del.mockRestore();
     host.process.off('unhandledRejection', unhandled);
   });
 });

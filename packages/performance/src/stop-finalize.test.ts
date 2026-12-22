@@ -482,4 +482,22 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'off broke' }));
     expect(second).toBe(1); // the next collector was still torn down
   });
+
+  it('a flush that rejects (a kill makes the uploader stop itself, and its scheduler throws) is reported and stop() still settles', async () => {
+    const onError = vi.fn();
+    const h = setup({ stopGraceMs: 777, onError });
+    const real = h.scheduler.clearInterval;
+    h.scheduler.clearInterval = (handle) => {
+      if (h.timers.get(handle as number)?.ms === 30_000) throw new Error('uploader clear broke');
+      real(handle);
+    };
+    const pending = h.wired?.stopWithGrace();
+    h.state.launched = false;
+    for (const kill of h.kills) kill();
+    await h.fire(777);
+    await pending; // settled, not hung
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'uploader clear broke' }),
+    );
+  });
 });
