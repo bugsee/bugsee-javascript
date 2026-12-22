@@ -5468,12 +5468,12 @@ describe('launch', () => {
 
     it('null (a plain-JS caller) is off, with no error', async () => {
       const w = await legacyWorld();
+      const onError = vi.fn();
       await w.launchOnce({
         deleteDrainedLegacyDatabases: null as unknown as undefined,
-        onError: (e: unknown) => {
-          throw e;
-        },
+        onError,
       });
+      expect(onError).not.toHaveBeenCalled();
       expect(w.stamps()).toEqual([]);
       expect(await w.ours()).toHaveLength(1);
     });

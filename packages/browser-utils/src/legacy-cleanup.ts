@@ -257,6 +257,11 @@ export async function cleanupLegacyDatabases(
         outcome = again;
         return;
       }
+      // A peer that settled a leftover during the re-check restarted (or removed) the clock after this launch decided: it is read again.
+      if (Number(quietly(() => storage.getItem(key))) !== since) {
+        outcome = 'too-young';
+        return;
+      }
       const factory = deps.indexedDB();
       if (factory === undefined || typeof factory.deleteDatabase !== 'function') {
         outcome = 'unsupported';

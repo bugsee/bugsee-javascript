@@ -377,6 +377,20 @@ describe('cleanupLegacyDatabases', () => {
     expect(await cleanupLegacyDatabases(d.value)).toBe('failed');
   });
 
+  it('a peer restarting the clock during the final re-check stops the delete', async () => {
+    let lists = 0;
+    const d = deps({
+      listKeys: async () => {
+        lists += 1;
+        if (lists === 3) for (const [k] of clockOf(d.s)) d.s.map.set(k, '999999'); // the peer restarts the clock
+        return [];
+      },
+    });
+    await cleanupLegacyDatabases(d.value); // first sight: lists once, stamps the clock
+    expect(await cleanupLegacyDatabases(d.value)).toBe('too-young'); // lists twice (the third listing is the final re-check)
+    expect(d.log).not.toContain('close');
+  });
+
   it('leftovers found by this launch restart the clock even when another launch holds the cleanup lock', async () => {
     const s = store();
     const busy = deps({
