@@ -5,8 +5,8 @@ export const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 /**
  * Reads the `timeout` of a public `stop(timeout)` / `flush(timeout)` into a value that is safe to hand to a timer.
- * - not a number, `+Infinity`, or at/over {@link MAX_TIMER_DELAY_MS}: `undefined` (unbounded: wait as long as it takes,
- *   which an overflowing timer would turn into the opposite);
+ * - not a number, `+Infinity`, or {@link MAX_TIMER_DELAY_MS} or more: `undefined` (unbounded: wait as long as it takes;
+ *   anything larger would overflow a timer, which then fires at once, the opposite);
  * - `NaN`, negative or `-Infinity`: `0` (do not wait);
  * - anything else: unchanged.
  */

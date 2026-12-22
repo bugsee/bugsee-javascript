@@ -39,7 +39,7 @@ const globalTimeout = globalThis as unknown as {
   clearTimeout(handle: unknown): void;
 };
 
-/** Resolve with `work`, or give up on it after `ms` (never rejects; the timer never keeps a process alive). */
+/** Resolve with `work`, or give up on it after `ms` (never rejects; the timer never keeps a process alive). An `undefined` `ms` waits for `work` with no bound. */
 async function bounded(work: Promise<unknown>, ms: number | undefined): Promise<void> {
   if (ms === undefined) {
     await work.then(undefined, () => undefined); // unbounded
@@ -138,7 +138,7 @@ export function relaunchHost(carrierHost?: object): object | undefined {
  * A launch that is still being built (async platforms) is waited for first, however long it takes, so the
  * relaunch stops THAT client and builds a new one with the new options instead of being answered with the
  * old client. The previous client is then stopped and drained, bounded by `stopTimeoutMs` (default 5 s) so a
- * stuck upload cannot hang the relaunch.
+ * stuck upload cannot hang the relaunch (`Infinity`, or 2^31-1 ms or more, lifts the bound).
  *
  * `carrierHost` is the carrier host the launch used (injectable for tests). Omitted, or unable to hold the SDK's state (ignored, and
  * the options' `onError` told which host is used instead): the host remembered from the last launch (`launch(token, { carrier })`),
@@ -156,7 +156,7 @@ export async function relaunchWith<
   carrierHost?: object,
   config: { stopTimeoutMs?: number } = {},
 ): Promise<Client> {
-  // Normalised like stop(timeout): NaN / negative = do not wait, Infinity or over 2^31-1 ms = unbounded (a timer would fire at once).
+  // Normalised like stop(timeout): NaN / negative = do not wait, Infinity or 2^31-1 ms or more = unbounded (a timer would fire at once).
   const timeout =
     config.stopTimeoutMs === undefined
       ? DEFAULT_RELAUNCH_STOP_TIMEOUT_MS
