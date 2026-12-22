@@ -2102,6 +2102,51 @@ describe('launch — a page session termination record left by a dead sibling', 
     const keys = (await markerStoreFor(idb).loadAll()).map(([key]) => key);
     expect(keys).toEqual(['deadpage/page-crash-id']);
   });
+
+  it('still tells RelaunchedAfterCrash for, and uploads, an incident left beside a page record, and leaves only the record', async () => {
+    const idb = new IDBFactory();
+    await seedSibling(idb, 'deadmix', 500, { m: 'mixed capture' }, true); // an incident marker: inc-deadmix
+    const record = {
+      generation: 500,
+      request: createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught', origin: 'abnormal-termination' },
+        id: 'page-crash-id',
+      }),
+      attributes: {},
+      userIdentifier: null,
+    };
+    record.request.report.attributes = { exit_probable: true, exit_foreground: true };
+    await markerStoreFor(idb).put(
+      'deadmix/page-crash-id',
+      new TextEncoder().encode(JSON.stringify(record)),
+    );
+    const seen: string[] = [];
+    const transport = uploadTransport();
+    track(
+      'tok',
+      baseOptions({
+        transport,
+        platformType: 'service-worker',
+        clock: recoveryClock,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        lifecycleEventsListener: (type) => seen.push(type),
+      }),
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')),
+        ).toHaveLength(1),
+      { timeout: 4000 },
+    );
+    expect(seen).toContain(LifecycleEvents.RelaunchedAfterCrash);
+    await vi.waitFor(async () =>
+      expect((await markerStoreFor(idb).loadAll()).map(([key]) => key)).toEqual([
+        'deadmix/page-crash-id',
+      ]),
+    );
+  });
 });
 
 describe('app identity resolution', () => {
