@@ -21,6 +21,8 @@ export interface DiscardForcedMapsOptions {
   /** Whether the maps reached Bugsee. Only changes the wording of the warning. */
   uploaded: boolean;
   deleteMaps: boolean;
+  /** A later build step reads this output back (Nitro v3 service): the maps stay for it, said without blaming `deleteMaps`. */
+  intermediate?: boolean;
   dryRun: boolean;
   failOnError: boolean;
   notice: (message: string) => void;
@@ -60,6 +62,12 @@ export async function discardForcedMaps(options: DiscardForcedMapsOptions): Prom
   if (options.dryRun) {
     notice(
       `dry run: nothing was deleted, so the source maps the plugin turned on stay in ${outDir}; a static host would serve them.`,
+    );
+    return [];
+  }
+  if (options.intermediate === true) {
+    notice(
+      `a later build step reads ${outDir} back, so the source maps the plugin turned on stay there; it is a build directory, not what ships.`,
     );
     return [];
   }

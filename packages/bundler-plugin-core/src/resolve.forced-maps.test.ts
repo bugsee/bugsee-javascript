@@ -26,6 +26,7 @@ const go = async (
   outcome: 'uploaded' | 'not-uploaded' | 'throws',
   deps: {
     forcedMaps?: boolean;
+    intermediate?: boolean;
     ownFiles?: string[];
     files?: { scripts: string[]; maps: string[]; stylesheetMaps?: string[] };
   } = { forcedMaps: true },
@@ -240,6 +241,15 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
       expect(existsSync(map('a.js.map'))).toBe(true);
       expect(notices.join('\n')).toMatch(/dry run|deleteMaps: false/);
     }
+  });
+
+  it('an intermediate output keeps them, and the notice does not blame deleteMaps', async () => {
+    writeFileSync(map('a.js.map'), '{}');
+    const { result, notices } = await go('not-uploaded', { forcedMaps: true, intermediate: true });
+    await result;
+    expect(existsSync(map('a.js.map'))).toBe(true);
+    expect(notices.join('\n')).toContain('a later build step reads');
+    expect(notices.join('\n')).not.toContain('deleteMaps');
   });
 
   it('a register-only run touches no map', async () => {

@@ -132,6 +132,85 @@ describe('the output hooks actually drive the upload', () => {
     });
   });
 
+  describe("an output a later step consumes keeps its maps (#623, Nitro v3's service environments)", () => {
+    type Ctx = { environment?: { name?: string; config?: { consumer?: string } } };
+    const deletesMaps = () => (uploadSpy.mock.calls[0]?.[0] as ResolvedPluginOptions).deleteMaps;
+    const flagged = () => (uploadSpy.mock.calls[0]?.[2] as { intermediate?: boolean }).intermediate;
+    const build = async (
+      environments: string[] | undefined,
+      ctx: Ctx,
+      options: BugseePluginOptions = {},
+    ) => {
+      const plugin = makePlugin({ appToken: 'tok', ...options });
+      const vite = plugin.vite as unknown as {
+        configResolved: (c: object) => void;
+        writeBundle: (this: Ctx, o: object) => Promise<void>;
+      };
+      vite.configResolved({
+        isProduction: true,
+        mode: 'production',
+        ...(environments !== undefined
+          ? { environments: Object.fromEntries(environments.map((name) => [name, {}])) }
+          : {}),
+      });
+      await vite.writeBundle.call(ctx, { dir: '/out' });
+    };
+    const nitro = ['client', 'ssr', 'nitro'];
+
+    it('does not delete the maps of a server environment Nitro bundles afterwards', async () => {
+      await build(nitro, { environment: { name: 'ssr', config: { consumer: 'server' } } });
+      expect(deletesMaps()).toBe(false);
+      expect(flagged()).toBe(true);
+    });
+
+    it('does so for any service environment, not only `ssr`', async () => {
+      await build(nitro, { environment: { name: 'api', config: { consumer: 'server' } } });
+      expect(deletesMaps()).toBe(false);
+      expect(flagged()).toBe(true);
+    });
+
+    it("still deletes the maps of Nitro's own final output environment", async () => {
+      await build(nitro, { environment: { name: 'nitro', config: { consumer: 'server' } } });
+      expect(deletesMaps()).toBe(true);
+      expect(flagged()).toBeUndefined();
+    });
+
+    it('still deletes the maps of the client environment', async () => {
+      await build(nitro, { environment: { name: 'client', config: { consumer: 'client' } } });
+      expect(deletesMaps()).toBe(true);
+      expect(flagged()).toBeUndefined();
+    });
+
+    it('still deletes the maps of a server environment when nothing consumes it afterwards (no `nitro` environment)', async () => {
+      await build(['client', 'ssr'], {
+        environment: { name: 'ssr', config: { consumer: 'server' } },
+      });
+      expect(deletesMaps()).toBe(true);
+      expect(flagged()).toBeUndefined();
+    });
+
+    it('still deletes the maps of a Nitro app environment that states no consumer', async () => {
+      await build(nitro, { environment: { name: 'ssr' } });
+      expect(deletesMaps()).toBe(true);
+    });
+
+    it('still deletes the maps of a build without environments', async () => {
+      await build(undefined, {});
+      expect(deletesMaps()).toBe(true);
+      expect(flagged()).toBeUndefined();
+    });
+
+    it('keeps an explicit `deleteMaps: false` as it was', async () => {
+      await build(
+        ['client'],
+        { environment: { name: 'client', config: { consumer: 'client' } } },
+        { deleteMaps: false },
+      );
+      expect(deletesMaps()).toBe(false);
+      expect(flagged()).toBeUndefined();
+    });
+  });
+
   describe('the buildApp hook flushes held server registrations at the end of a custom builder (#412)', () => {
     type BuildApp = { order: string; handler: (b: unknown) => Promise<void> };
     const buildApp = (p: UnpluginOptions) => (p.vite as unknown as { buildApp: BuildApp }).buildApp;

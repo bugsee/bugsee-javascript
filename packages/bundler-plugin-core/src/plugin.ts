@@ -620,6 +620,11 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   let viteVersion: string | undefined;
   let rollupVersion: string | undefined;
   let viteSsrConfig = false;
+  // Nitro v3's Vite integration declares a `nitro` environment that bundles the server (service) environments'
+  // output AFTER they are written; Nitro's own source-map step and Nuxt 5's `nuxt:nitro-virtual-bridge` (which
+  // hashes every file of the `ssr` output, maps included) read it back from disk. That output is intermediate:
+  // deleting its maps fails a Nuxt 5 build with ENOENT and, on plain Nitro v3, loses the map chain (#623).
+  let viteNitroBridge = false;
   let viteWatch = false;
 
   // IN-BUILD STAMPING. Stamp the debug-IDs while the output is still in memory, before the bundler
@@ -875,9 +880,12 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     owner?: object,
     /** The plugin itself turned this output's source maps on (forced-maps.ts). */
     forcedMaps?: boolean,
+    /** A later build step reads this output back (Vite: a Nitro v3 service): its maps are not the plugin's to delete. */
+    intermediate?: boolean,
   ): Promise<void> => {
     const outDir = resolveOutputDir(output);
     if (outDir !== undefined) {
+      const deleteMaps = intermediate === true ? false : resolved.deleteMaps;
       const outputTimer = timerOf(output);
       outputTimers.delete(output);
       const writeStart = writeStartedAt.get(output);
@@ -929,7 +937,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           await discardForcedMaps({
             outDir,
             uploaded: false,
-            deleteMaps: resolved.deleteMaps,
+            deleteMaps,
+            ...(intermediate === true ? { intermediate: true } : {}),
             dryRun: resolved.dryRun,
             failOnError: resolved.failOnError,
             notice: say,
@@ -939,9 +948,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         }
         return;
       }
-      await runPluginUpload(forOutput(outDir), outDir, {
+      await runPluginUpload({ ...forOutput(outDir), deleteMaps }, outDir, {
         bundler,
         ...(forcedMaps === true ? { forcedMaps: true } : {}),
+        ...(intermediate === true ? { intermediate: true } : {}),
         timer: outputTimer,
         ...(role !== undefined ? { role } : {}),
         ...(owner !== undefined ? { owner } : {}),
@@ -1095,6 +1105,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         // A watch build never ends, so a held server registration would never be made (and every rebuild would
         // be dropped): it registers every build as before.
         viteWatch = config.build?.watch !== undefined && config.build.watch !== null;
+        viteNitroBridge = config.environments !== undefined && 'nitro' in config.environments;
         // Vite deep-merges every plugin's `config` result in sequence, so a plugin listed after this one can still
         // decide the maps (`build.sourcemap: 'hidden'`, `output.sourcemap`): the verdict taken in `config` is re-checked
         // against the final config, and a map the user's stack chose is never the plugin's to remove. Each environment
@@ -1169,6 +1180,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           viteWatch ? undefined : server ? 'server' : 'client',
           this?.environment,
           viteForcesMapsFor(this?.environment?.name),
+          viteNitroBridge && consumer === 'server' && this?.environment?.name !== 'nitro',
         );
       },
     },
