@@ -111,6 +111,21 @@ describe('createAsyncOriginEnricher - a STACKLESS reason handed to a framework (
     expect(frames.map((f) => f.function)).toEqual(['playClip', 'onClick', 'drain']);
   });
 
+  it('a `stack` of bare text (no frames) is no stack: the recorded call site leads', () => {
+    const frames = createAsyncOriginEnricher(recorderFor(stackless), parseV8Stack)(
+      { message: 'm', stack: 'm' },
+      caller,
+    );
+    expect(frames[0]?.origin).toBe('call');
+  });
+
+  it('a FUNCTION reason with a stack of its own keeps its frames on top', () => {
+    const fn = Object.assign(() => undefined, { stack: 'Error\n    at thrower (a.js:1:1)' });
+    expect(createAsyncOriginEnricher(recorderFor(stackless), parseV8Stack)(fn, caller)).toBe(
+      caller,
+    );
+  });
+
   it('a stackless OBJECT (an empty stack) is led by the recorded call site too', () => {
     const frames = createAsyncOriginEnricher(recorderFor(stackless), parseV8Stack)(
       { stack: '' },
