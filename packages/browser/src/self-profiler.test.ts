@@ -610,6 +610,64 @@ describe('chunked retention', () => {
     expect(calls).toBe(2); // the refusal latches: the tasks queued behind it never construct again
   });
 
+  it('a rotation that runs once the tab is hidden opens no replacement and stops the timer; a resume re-arms', async () => {
+    const v = fakeVisibility();
+    const { sp, made, ticks, scheduler } = setup([trace({ samples: samplesAt(0, 3) })], {
+      visibility: v.visibility,
+    });
+    sp.start();
+    // hidden becomes true, but its visibility task has not run yet when the timer's rotation does
+    (v.visibility as { isHidden: () => boolean }).isHidden = () => true;
+    ticks[0]?.();
+    await flush();
+    expect(made).toHaveLength(1); // no replacement while hidden
+    expect(scheduler.clearInterval).toHaveBeenCalledWith(1);
+    (v.visibility as { isHidden: () => boolean }).isHidden = () => false;
+    v.set(false);
+    await flush();
+    expect(made).toHaveLength(2);
+    expect(ticks).toHaveLength(2);
+  });
+
+  it('a scheduler that throws on the post-report timer restart is reported, and the report still completes', async () => {
+    const onError = vi.fn();
+    const { sp, scheduler, setNow } = setup([trace({ samples: samplesAt(10, 3) })], { onError });
+    sp.start();
+    scheduler.clearInterval.mockImplementation(() => {
+      throw new Error('scheduler gone');
+    });
+    setNow(100);
+    expect((await profileOf(sp))?.samples).toHaveLength(3);
+    expect(onError).toHaveBeenCalledTimes(1);
+    scheduler.clearInterval.mockReset();
+    setNow(200);
+    await profileOf(sp); // the queue is not poisoned
+  });
+
+  it('an empty trace is not retained: hide/show cycles cannot crowd real chunks out through the stack backstop', async () => {
+    const v = fakeVisibility();
+    const empty = trace({
+      frames: [{ name: 'f' }],
+      stacks: Array.from({ length: MAX_RETAINED_STACKS }, () => ({ frameId: 0 })),
+      samples: [],
+    });
+    const { sp, setNow } = setup([trace({ samples: samplesAt(0, 3) }), empty], {
+      visibility: v.visibility,
+    });
+    sp.start();
+    setNow(30);
+    v.set(true); // chunk 1 (3 samples) kept
+    await flush();
+    v.set(false);
+    await flush();
+    v.set(true); // the second chunk comes back empty but with a huge stack table
+    await flush();
+    setNow(60);
+    const p = await profileOf(sp);
+    expect(p?.samples).toHaveLength(3);
+    expect(p?.bugsee).toBeUndefined();
+  });
+
   it('exposes sane budget constants (~23 MB of heap at the limits)', () => {
     expect(MAX_RETAINED_SAMPLES * 41 + MAX_RETAINED_STACKS * 170).toBeLessThan(30 * 1024 * 1024);
     expect(MAX_RETAINED_SAMPLES * 41 + MAX_RETAINED_STACKS * 170).toBeGreaterThan(20 * 1024 * 1024);

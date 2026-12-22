@@ -119,7 +119,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
   /** The chunks retained for the window (every segment collected, oldest first), bounded by the backstop. */
   let chunks: Segment[] = [];
   /** Chunks the backstop dropped that were still in the window: the profile-clock time each ended, and its samples. */
-  let dropped: { endUs: number; samples: number; reason: 'samples' | 'stacks' }[] = [];
+  let dropped: { endUs: number; at: number; samples: number; reason: 'samples' | 'stacks' }[] = [];
   let segmentSince = now();
   let epoch = 0; // bumped by stop(): a collect still in flight then must not record its segment
 
@@ -141,7 +141,12 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
           : undefined;
     for (let why = reason(); why !== undefined && chunks.length > 1; why = reason()) {
       const oldest = chunks.shift() as Segment;
-      dropped.push({ endUs: oldest.profile.endTime, samples: samplesOf(oldest), reason: why });
+      dropped.push({
+        endUs: oldest.profile.endTime,
+        at: oldest.at,
+        samples: samplesOf(oldest),
+        reason: why,
+      });
     }
   };
 
@@ -218,18 +223,27 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       }, rollingIntervalMs);
     },
 
-    async snapshot(now: number): Promise<CaptureDataEntry[]> {
+    async snapshot(reportAt: number): Promise<CaptureDataEntry[]> {
       const segment = await collect(false);
-      if (!segment) return [];
-      // The chunks of the window, ending with this segment (a stop() meanwhile emptied them: this one alone).
-      const parts = chunks.includes(segment) ? chunks : [segment];
+      // The chunks of the window, ending with this segment. A stop() meanwhile emptied them: this one alone. A failed
+      // collect (no segment) still reports the history already retained, ending at the last successful collect.
+      // The history of a failed collect is bounded by the WALL clock (a dead session never expires chunks itself).
+      const parts =
+        segment !== undefined
+          ? chunks.length > 0
+            ? chunks
+            : [segment]
+          : chunks.filter((c) => now() - c.at < windowMs);
+      if (parts.length === 0) return [];
       const cutoff = cutoffUs(parts[parts.length - 1] as Segment); // the NEWEST chunk bounds the window (a reused held segment may be older)
       const merged: MergedCpuProfile | undefined = mergeCpuProfiles(
         parts.map((c) => c.profile),
         cutoff,
       );
       if (merged === undefined) return [];
-      const lost = dropped; // pruned against the newest chunk's window, the one used above
+      // Pruned against the newest chunk's window (the one used above); after a failed collect the chunks were cut by
+      // wall-clock age instead, and so are the drops.
+      const lost = segment !== undefined ? dropped : dropped.filter((d) => now() - d.at < windowMs);
       // A COPY carries the marker: a lone chunk comes back from the merge as the retained object itself.
       const out: MergedCpuProfile =
         lost.length === 0
@@ -243,7 +257,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
                 droppedSamples: lost.reduce((n, d) => n + d.samples, 0),
               },
             };
-      return [new CaptureDataEntryBase('profile', now, out)];
+      return [new CaptureDataEntryBase('profile', reportAt, out)];
     },
 
     hold: async (stallMs, startedAt) => {

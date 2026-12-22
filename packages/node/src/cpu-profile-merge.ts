@@ -45,7 +45,8 @@ export function mergeCpuProfiles(
   const first = profiles[0];
   const last = profiles[profiles.length - 1];
   if (first === undefined || last === undefined) return undefined;
-  if (profiles.length === 1 && first.startTime >= cutoffUs) return first;
+  if (profiles.length === 1 && first.startTime >= cutoffUs && (first.samples?.length ?? 0) > 0)
+    return first;
 
   const root = { ...((first.nodes[0] ?? { id: 1 }) as NodeLike) } as NodeLike;
   root.id = 1;

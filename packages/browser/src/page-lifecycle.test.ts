@@ -214,3 +214,29 @@ describe('documentVisibility', () => {
     expect(() => vis2.subscribe(() => undefined)()).not.toThrow();
   });
 });
+
+describe('documentVisibility failure handling', () => {
+  it('an unreadable visibilityState counts as visible', () => {
+    const vis = documentVisibility({
+      get visibilityState(): DocumentVisibilityState {
+        throw new Error('torn down');
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    expect(vis.isHidden()).toBe(false);
+  });
+
+  it('when the listener cannot be attached, a hidden tab counts as visible (it could never be told it is back)', () => {
+    const vis = documentVisibility({
+      visibilityState: 'hidden',
+      addEventListener: () => {
+        throw new Error('torn down');
+      },
+      removeEventListener: () => undefined,
+    });
+    expect(vis.isHidden()).toBe(true); // before the attach attempt it reads the real state
+    vis.subscribe(() => undefined);
+    expect(vis.isHidden()).toBe(false);
+  });
+});

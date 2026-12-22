@@ -836,6 +836,94 @@ describe('chunked retention', () => {
     expect((await snap(c))?.bugsee).toBeUndefined();
   });
 
+  it('a failed collect at report time still reports the history already retained', async () => {
+    const { c, s } = make([chunk(0, 3), chunk(1e6, 2)], 1e9);
+    await tick(s); // retains chunk 1; chunk 2 is handed to the snapshot below
+    await tick(s); // retains chunk 2
+    // the profiler is now out of segments: the next collect() yields undefined (a torn-down session)
+    const p = await snap(c);
+    expect(p?.samples).toHaveLength(5); // both retained chunks, ending at the last successful collect
+    expect(p?.endTime).toBe(1e6 + 2000);
+  });
+
+  it('a dead session reports no history older than the window (wall clock)', async () => {
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, 3)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => t,
+    });
+    c.start();
+    t = 10_000;
+    s.fire();
+    await flush(); // retains the chunk at t = 10 s
+    t = 20_000;
+    expect((await c.snapshot(1))[0]).toBeDefined(); // inside the 60 s window
+    t = 200_000;
+    expect(await c.snapshot(2)).toEqual([]); // the same frozen history, 190 s old: not reported
+  });
+
+  it('after a failed collect the window is the configured one (not the chunk length) and old drops are not reported', async () => {
+    const half = MAX_RETAINED_SAMPLES / 2 + 1;
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, half), chunk(1e6, half), chunk(2e6, 2)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 120_000, // window 120 s ...
+      chunkMs: 10_000, // ... chunks of 10 s
+      now: () => t,
+    });
+    c.start();
+    t = 10_000;
+    s.fire();
+    await flush(); // chunk 1 retained (at 10 s)
+    t = 20_000;
+    s.fire();
+    await flush(); // chunk 2 retained (at 20 s); the backstop drops chunk 1 (drop recorded at 10 s)
+    t = 30_000;
+    s.fire();
+    await flush(); // chunk 3 (at 30 s)
+    t = 100_000; // collect now fails: chunks at 20 s and 30 s are 80 s / 70 s old: inside 120 s, outside 10 s
+    const p = (await c.snapshot(1))[0]?.data as CpuProfile & { bugsee?: unknown };
+    expect(p.samples).toHaveLength(half + 2);
+    expect(p.bugsee).toMatchObject({ droppedChunks: 1 });
+    t = 135_000; // chunk 2 (20 s) is now 115 s old: kept; the drop (10 s) 125 s old: no longer reported
+    const later = (await c.snapshot(2))[0]?.data as CpuProfile & { bugsee?: unknown };
+    expect(later.samples).toHaveLength(half + 2);
+    expect(later.bugsee).toBeUndefined();
+  });
+
+  it('a held segment the backstop evicted does not replace the retained newest chunk', async () => {
+    const half = MAX_RETAINED_NODES / 2 + 1;
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, 2, half), chunk(1e6, 3, half)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 1e9,
+      now: () => t,
+    });
+    c.start(); // segment A begins at t = 0
+    t = 1000;
+    await c.snapshot(1); // collects A (0..1000): retained
+    t = 1100;
+    const second = (await c.snapshot(2))[0]?.data as CpuProfile; // collects B: the backstop evicts A
+    expect(second.samples).toHaveLength(3);
+    t = 1200;
+    // a stall measured at t = 550 lies inside A: hold() reuses A even though it is no longer retained
+    const held = await c.hold(50, 500);
+    expect(held?.profile.samples).toHaveLength(2);
+    t = 1300;
+    const third = (await c.snapshot(3))[0]?.data as CpuProfile & { bugsee?: unknown };
+    // the report reuses the held A, yet carries the retained newest chunk B (not A), and A counts as dropped
+    expect(third.samples).toHaveLength(3);
+    expect(third.startTime).toBe(1e6);
+    expect(third.bugsee).toMatchObject({ droppedChunks: 1, droppedSamples: 2 });
+  });
+
   it('ticks at the given chunk length when shorter than the window', () => {
     expect(make([], 3_600_000, 5_000).s.intervalMs()).toBe(5_000);
     expect(make([], 1_000, 5_000).s.intervalMs()).toBe(1_000);

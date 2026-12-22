@@ -329,6 +329,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
   };
 
   const keep = (trace: ProfilerTrace, byReport: boolean): void => {
+    if (trace.samples.length === 0) return; // nothing to keep: hide/show cycles must not grow the list
     const cutoff = perfNow() - windowMs;
     completed.push({ trace, byReport });
     completed = completed.filter((c) => lastTime(c.trace) >= cutoff);
@@ -353,12 +354,19 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
   async function rotate(byReport: boolean, resume = true): Promise<void> {
     const old = active;
     if (old === undefined || stopped) return;
-    active = resume ? open() : undefined;
+    // A tab that went hidden while this task was queued gets no replacement (the visibility task behind it would
+    // otherwise find a running profiler it reads as already paused): the timer stops too, a resume re-arms both.
+    active = resume && visibility?.isHidden() !== true ? open() : undefined;
+    if (resume && active === undefined) disarm();
     // A report starts a fresh chunk: restart the timer with it, or the old timer would cut a sliver (< 5 s, so
     // dropped later) out of the chunk right after the report, leaving a hole in every following profile.
     if (byReport && active !== undefined && handle !== undefined) {
-      scheduler.clearInterval(handle);
-      startTimer();
+      try {
+        scheduler.clearInterval(handle);
+        startTimer();
+      } catch (error) {
+        report(error); // a failing scheduler must not skip the stop below, nor poison the queue
+      }
     }
     try {
       const stopping = await withTimeout(old.stop(), STOP_TIMEOUT_MS);

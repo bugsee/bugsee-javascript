@@ -37,6 +37,11 @@ describe('mergeCpuProfiles', () => {
     expect(mergeCpuProfiles([seg(0, [10, 20, 30]), seg(100, [110])], 1000)).toBeUndefined();
   });
 
+  it('a lone profile with no samples is no profile, like several of them', () => {
+    expect(mergeCpuProfiles([seg(0, [])])).toBeUndefined();
+    expect(mergeCpuProfiles([seg(0, [], [], { samples: undefined })])).toBeUndefined();
+  });
+
   it('returns a lone profile as-is, but not when the cutoff trims it', () => {
     const one = seg(0, [10, 20, 30]);
     expect(mergeCpuProfiles([one])).toBe(one);
