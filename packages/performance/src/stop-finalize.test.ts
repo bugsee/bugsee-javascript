@@ -1,4 +1,13 @@
-import { type BugseeClient, type Clock, ClockToken, type Scheduler } from '@bugsee/core';
+import {
+  type BugseeClient,
+  BugseeError,
+  type Clock,
+  ClockToken,
+  createClient,
+  createMemoryCaptureStore,
+  type Scheduler,
+  type UploadPipeline,
+} from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { TransactionWire } from './span';
 import type { WebVitalsEnv } from './web-vitals/env';
@@ -371,5 +380,39 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     await pending;
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'scheduler broke' }));
     expect(base.pageloads()).toHaveLength(1);
+  });
+
+  it('a REAL client: a collector kill verdict landing inside the window ends the right to send', async () => {
+    const fatal = new BugseeError('sdk switched off', 0, { fatal: true, serverCode: 99_099 });
+    let deliverVerdict: () => void = () => {};
+    const verdict = new Promise<{ ok: false; error: BugseeError }>((resolve) => {
+      deliverVerdict = () => resolve({ ok: false, error: fatal });
+    });
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: vi.fn<UploadPipeline['enqueue']>(() => verdict),
+        flush: vi.fn(async () => true),
+        drop: vi.fn(),
+      },
+      appToken: 'tok',
+      getEnvironment: () => ({
+        platform: { type: 'web', version: '1' },
+        runtime: { type: 'web', version: '' },
+        sdk: { version: '0', type: 'javascript' },
+      }),
+      captureStore: createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY }),
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      onError: () => {},
+    });
+    client.launch();
+    const { wired, fire, send } = setup({ client, stopGraceMs: 777 });
+    const report = client.logException(new Error('boom')); // a report is in flight when stop() is called
+    const pending = wired?.stopWithGrace();
+    void client.stop(); // the core stop frees the client first, as the umbrella does
+    deliverVerdict(); // the collector answers KILL_SDK inside the window
+    await report.catch(() => undefined);
+    await fire(777);
+    await pending;
+    expect(send).not.toHaveBeenCalled();
   });
 });

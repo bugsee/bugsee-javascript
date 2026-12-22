@@ -1,4 +1,4 @@
-import type { BugseeClient, Scheduler } from '@bugsee/core';
+import { asInternalClient, type BugseeClient, type Scheduler } from '@bugsee/core';
 import type { ActiveSpanStore } from './active-span-store';
 import { createPerformanceExtension } from './extension';
 import { collectHttpSpans, type NetworkSource } from './http-spans';
@@ -191,7 +191,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   let finalizingStop = false;
   // A KILL_SDK verdict (a rejected token) landing while stop() waits out its grace period ends the right to send.
   let killed = false;
-  (options.client as { onKill?: (listener: () => void) => void }).onKill?.(() => {
+  asInternalClient(options.client).onKill?.(() => {
     killed = true;
   });
   const uploader = createPerformanceUploader({
