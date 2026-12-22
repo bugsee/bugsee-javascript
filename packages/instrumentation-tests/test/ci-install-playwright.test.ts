@@ -276,6 +276,16 @@ echo second-attempt-ok`);
     expect(() => process.kill(child, 0)).toThrow(); // gone: the group was killed
   });
 
+  it('sends TERM to the whole group first: a descendant (not just the wrapper) gets to shut down cleanly', () => {
+    const marker = join(dir, 'descendant-got-term');
+    // the wrapper only waits; the descendant traps TERM, records it and exits
+    watch(
+      `bash -c 'trap "echo got > \\"${marker}\\"; exit 0" TERM; while true; do sleep 1; done' >/dev/null 2>&1 & wait`,
+      { MAX_ATTEMPTS: '1', KILL_GRACE: '2' },
+    );
+    expect(readFileSync(marker, 'utf8').trim()).toBe('got');
+  });
+
   it('escalates to KILL for a DESCENDANT that ignores TERM too (the KILL goes to the whole group)', () => {
     const pidFile = join(dir, 'stubborn-pid');
     // the wrapper dies on TERM, its child ignores it: only a group-wide KILL reaches the child
