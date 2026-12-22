@@ -687,7 +687,7 @@ export interface BugseeLaunchOptions {
    */
   diskProtection?: boolean;
   /**
-   * Detect window errors + unhandled rejections, and (with `persist` and Web Locks) a page session that ended abnormally
+   * Detect window errors + unhandled rejections, and (with `persist`, Web Locks and `localStorage`) a page session that ended abnormally
    * (a tab crash, an out-of-memory kill), reported as a probable `AppExit::Unknown` crash by the next launch. That report is
    * rebuilt after the page is gone, so it does NOT pass `before` / `ignore`: an app that must send nothing without consent sets
    * this to `false` (or `recover: false`). Default true.
@@ -2373,6 +2373,7 @@ async function buildLaunch(
     // `detectCrashes: false` is the opt-out of crash reports, and this is one.
     const abnormalTermination =
       reportMarkers !== undefined &&
+      coexistence.markerJournaled && // the clean exit's removal must survive the page: only the synchronous journal guarantees it
       resolved.isEnabled(BugseeOption.DetectCrash) &&
       (options.locks !== undefined || navigatorLocksPresent());
     const discardedCrashId = (() => {

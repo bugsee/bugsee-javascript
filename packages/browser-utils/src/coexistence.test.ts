@@ -152,6 +152,45 @@ const within = <T>(pending: Promise<T>, what: string, ms = 2_000): Promise<T> =>
   return Promise.race([pending, bound]).finally(() => clearTimeout(timer));
 };
 
+describe('createCoexistence markerJournaled', () => {
+  const build = (over: Partial<Parameters<typeof createCoexistence>[0]>) =>
+    createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: new IDBFactory(),
+      locks: fakeLocks().manager,
+      ...over,
+    });
+  const storage = {
+    length: 0,
+    key: () => null,
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  };
+
+  it('is true when the marker store is journaled in a synchronous storage', () => {
+    const coex = build({ journalStorage: storage });
+    expect(coex.markerJournaled).toBe(true);
+    coex.release();
+  });
+
+  it('is false when localStorage is blocked or absent (a removal then rests on IndexedDB alone)', () => {
+    vi.stubGlobal('localStorage', undefined);
+    const coex = build({});
+    expect(coex.markerJournaled).toBe(false);
+    coex.release();
+    vi.unstubAllGlobals();
+  });
+
+  it('is false when there is no capture recovery (no marker store at all)', () => {
+    const coex = build({ captureRecovery: false, journalStorage: storage });
+    expect(coex.markerJournaled).toBe(false);
+    coex.release();
+  });
+});
+
 describe('createCoexistence — pass-through', () => {
   it('returns an explicit bundle override and never builds a coexistence layer', async () => {
     const idb = new IDBFactory();

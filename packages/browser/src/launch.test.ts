@@ -7567,7 +7567,19 @@ describe('launch — abnormal termination', () => {
       getItem: (k) => items.get(k) ?? null,
       setItem: (k, v) => void items.set(k, v),
     };
+    // The origin's localStorage, shared by every page of a test: the marker journal that makes a clean exit's removal survive the page.
+    const local = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return local.size;
+      },
+      key: (n: number) => [...local.keys()][n] ?? null,
+      getItem: (k: string) => local.get(k) ?? null,
+      setItem: (k: string, v: string) => void local.set(k, v),
+      removeItem: (k: string) => void local.delete(k),
+    });
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   const termination = (
     idb: IDBFactory,
@@ -7999,6 +8011,24 @@ describe('launch — abnormal termination', () => {
       const [entry] = await markerStoreFor(idb).loadAll();
       expect(new TextDecoder().decode(entry?.[1])).toContain('"exit_js_heap_bytes":123456');
     });
+  });
+
+  it('without a localStorage journal no record is written (a clean exit could not reliably remove it)', async () => {
+    vi.stubGlobal('localStorage', undefined);
+    const idb = new IDBFactory();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    expect(await markerCount(idb)).toBe(0);
   });
 
   it('without Web Locks no record is written (nothing could ever recover or remove it)', async () => {

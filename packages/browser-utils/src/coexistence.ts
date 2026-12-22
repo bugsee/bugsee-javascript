@@ -150,6 +150,11 @@ export interface Coexistence {
   readonly captureView: AsyncKeyedStore | undefined;
   /** The per-instance report-marker blob view (or `undefined`). Wrap in `createPersistentReportMarkerStore`. */
   readonly markerView: AsyncBlobStore | undefined;
+  /**
+   * Whether the marker store has a synchronous localStorage journal. Without one a removal issued during `pagehide` is an IndexedDB
+   * delete the browser may drop, so a record meant to say "this page exited cleanly" cannot rely on it.
+   */
+  readonly markerJournaled: boolean;
   /** After launch: recover every DEAD sibling (re-upload its bundles + run its capture/marker recovery), each
    *  under its own lock. A no-op when this instance has no coexisting durable data. Safe to fire-and-forget. */
   recoverDeadSiblings(options: RecoverDeadSiblingsOptions): Promise<void>;
@@ -593,6 +598,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     bundleStore,
     captureView,
     markerView,
+    markerJournaled: journalStorage !== undefined,
     release: () => {
       released = true;
       releaseLock();
