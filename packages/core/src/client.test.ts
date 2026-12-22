@@ -5999,6 +5999,22 @@ describe('createClient — URL-based report filtering (extension frames + ignore
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
   });
 
+  it('with no resolved options at all the built-in rule is ON (the client fallback is the default too)', async () => {
+    const upload = fakeUpload();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      launchOptions: createOptionsContainer(),
+    });
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    fire(detected([EXT]));
+    fire(detected([APP]));
+    await vi.waitFor(() => expect(upload.enqueue).toHaveBeenCalledTimes(1));
+  });
+
   it('a page that IS an extension keeps its own errors', async () => {
     vi.stubGlobal('location', { href: 'chrome-extension://me/popup.html' });
     try {

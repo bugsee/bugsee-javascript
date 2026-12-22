@@ -395,9 +395,8 @@ export interface BugseeLaunchOptions {
   ignoreScriptUrls?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
    * Drop a DETECTED error whose every script frame is a browser extension's (`chrome-extension://`, `moz-extension://`,
-   * `safari-web-extension://`): another party's code in the page, not the application's to fix. Counted, and told through `onError`
-   * at the 1st, 10th, 100th... drop, never silently. An explicit `logException` is never dropped, nor is anything on a page that is
-   * itself an extension, nor an application that IS an extension (the SDK running from a `chrome-extension://` script). Set `false` to report them. Default `true`.
+   * `safari-web-extension://`, or the `webkit-masked-url://hidden/` Safari shows in their place): another party's code in the page, not the application's to fix. Counted, and told through `onError`
+   * at the 1st, 10th, 100th... drop, never silently. An explicit `logException` is never dropped, nor an application that IS an extension (the SDK running from a `chrome-extension://` script). Browser-only in effect (no other runtime has extension frames). Set `false` to report them. Default `true`.
    */
   ignoreExtensionErrors?: boolean;
   /**
