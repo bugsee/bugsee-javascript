@@ -1,7 +1,7 @@
 // @bugsee/rrweb — the single, SWAPPABLE rrweb import point for @bugsee/replay (+ @bugsee/replay-canvas).
 //
 // The RECORD path comes from the Bugsee-hardened rrweb fork via `@bugsee/rrweb-record` — a prebuilt,
-// record-only bundle with the replay player tree-shaken out (~43 KB gzip on 2.4.0, ~60 KB on 2.4.1 with the Bugsee line). It is a BUILD-time
+// record-only bundle with the replay player tree-shaken out (~60 KB gzip with the Bugsee line). It is a BUILD-time
 // dependency that tsup inlines into this package's dist: as a runtime dependency it was a git ref on
 // a private repository, which no customer can install. Swapping the source touches ONLY this file —
 // @bugsee/replay stays untouched. The 2.4.1 rebuild lives in vendor/rrweb-record until bugsee/rrweb
