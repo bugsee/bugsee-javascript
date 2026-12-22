@@ -112,7 +112,10 @@ type Env = Readonly<Record<string, string | undefined>>;
  * `env === null`: the environment is not reliably known, so any value that needs it is dropped.
  */
 function interpolate(value: string, env: Env | null): string | undefined {
-  if (value.includes('\\') || (env === null && value.includes('${'))) {
+  if (!value.includes('${')) {
+    return value; // nothing to interpolate: kept as written, backslashes included
+  }
+  if (env === null || value.includes('\\')) {
     return undefined;
   }
   let unknown = false;

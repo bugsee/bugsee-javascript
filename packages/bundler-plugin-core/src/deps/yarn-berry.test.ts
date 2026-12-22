@@ -572,7 +572,7 @@ describe('parseYarnBerryLockfile', () => {
       expect(
         parseYarnCatalogs(
           // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
-          'catalog:\n  a: ${V}\n  b: ^${V}\n  c: ${NOPE:-1.0.0}\n  d: ${EMPTY:-2.0.0}\n  e: ${EMPTY-3.0.0}\n  f: ${NOPE}\n  g: ${NOPE-}\n  h: plain\n  i: \\${V}\n  j: ${A.B}\n  k: ${V:}\n  o: ${EMPTY:}\n  p: ${_X}\n  r: ${1A}\n  q: ${V-${NOPE}}\n  l: ${NOPE:-${V}}\n  m: ${constructor}\n  n: ${V}\\}\n',
+          'catalog:\n  a: ${V}\n  b: ^${V}\n  c: ${NOPE:-1.0.0}\n  d: ${EMPTY:-2.0.0}\n  e: ${EMPTY-3.0.0}\n  f: ${NOPE}\n  g: ${NOPE-}\n  h: plain\n  i: \\${V}\n  j: ${A.B}\n  k: ${V:}\n  o: ${EMPTY:}\n  p: ${_X}\n  r: ${1A}\n  q: ${V-${NOPE}}\n  l: ${NOPE:-${V}}\n  m: ${constructor}\n  n: ${V}\\}\n  s: file:..\\pkg\n',
           env,
         ).default,
       ).toEqual({
@@ -583,6 +583,7 @@ describe('parseYarnBerryLockfile', () => {
         e: '',
         g: '',
         h: 'plain',
+        s: 'file:..\\pkg', // no interpolation: a backslash is just text
       });
     });
 
