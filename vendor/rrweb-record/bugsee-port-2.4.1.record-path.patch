@@ -9154,7 +9154,7 @@ index aa9be94d..89280680 100644
  
 diff --git a/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts b/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts
 new file mode 100644
-index 00000000..061dc8c8
+index 00000000..4e4d9506
 --- /dev/null
 +++ b/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts
 @@ -0,0 +1,220 @@
@@ -9188,14 +9188,14 @@ index 00000000..061dc8c8
 +};
 +
 +/**
-+ * The state is PRIVATE to this module, on purpose: the policy's allow set is the only thing that keeps `bugsee-rrweb` from
++ * The state is PRIVATE to this module, on purpose: the policy's allowed URL is the only thing that keeps `bugsee-rrweb` from
 + * blessing an arbitrary URL, so no other script on the page may reach it (a handle on a global would let any script mint a
 + * `TrustedScriptURL`, which is what a `trusted-types` allowlist exists to prevent). The cost: a second copy of the recorder on
 + * the same page cannot reuse the policy and is refused the name as a duplicate (unless the page's directive has
 + * `'allow-duplicates'`); it falls through to the injected policy or the plain strings.
 + */
-+/** The URLs the named policy may pass at this moment: only the one the recorder is about to hand to `new Worker`. */
-+const allowed = new Set<string>();
++/** The one URL the named policy may pass at this moment: the one the recorder is about to hand to `new Worker` (a plain string, compared with `===`: nothing a page can patch). */
++let allowedURL: string | undefined;
 +/** `undefined` until the first attempt; `null` when the page refused the policy (an allowlist), which is not retried. */
 +let named: PolicyLike | null | undefined;
 +
@@ -9207,7 +9207,7 @@ index 00000000..061dc8c8
 +    if (tt && typeof tt.createPolicy === 'function') {
 +      named = tt.createPolicy(TRUSTED_TYPES_POLICY_NAME, {
 +        createScriptURL: (url) => {
-+          if (!allowed.has(url))
++          if (url !== allowedURL)
 +            throw new TypeError('bugsee-rrweb: only the recorder worker URL');
 +          return url;
 +        },
@@ -9263,13 +9263,13 @@ index 00000000..061dc8c8
 +  const policy = getNamedPolicy();
 +  if (policy) {
 +    let arg: unknown;
-+    allowed.add(url);
++    allowedURL = url;
 +    try {
 +      arg = policy.createScriptURL(url);
 +    } catch {
 +      // refused
 +    } finally {
-+      allowed.delete(url);
++      allowedURL = undefined;
 +    }
 +    if (arg != null) {
 +      const worker = attempt(arg);
@@ -9376,7 +9376,7 @@ index 00000000..061dc8c8
 +/** Test seam: forget the cached named policy (a fresh page). */
 +export function resetNamedPolicyForTests(): void {
 +  named = undefined;
-+  allowed.clear();
++  allowedURL = undefined;
 +}
 diff --git a/packages/rrweb/src/record/observers/canvas/serialize-args.ts b/packages/rrweb/src/record/observers/canvas/serialize-args.ts
 index 30e20fcb..f3125949 100644

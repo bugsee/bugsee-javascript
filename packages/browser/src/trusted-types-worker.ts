@@ -5,7 +5,8 @@ import { hostRead } from './host-global';
  * builds that worker from a `blob:` (then `data:`) URL, a Trusted Types sink: on a page that enforces
  * `require-trusted-types-for 'script'` it passes the URL through the application's `trustedTypesPolicy` if one was given, else
  * through its own private policy `bugsee-rrweb`, and only a page that refuses both (a `trusted-types` allowlist without that name
- * and no policy of ours, or a default policy that refuses) loses the worker; the constructor then throws and the whole recorder
+ * and no working app policy, with a `default` policy that also refuses the plain string; a `default` policy alone does not matter
+ * while `bugsee-rrweb` is allowed, the engine never gives it a `TrustedScriptURL`) loses the worker; the constructor then throws and the whole recorder
  * fails to start. `fps: 'all'` builds no worker and is unaffected.
  *
  * `canBuild` is the recorder's own probe (`record.canBuildCanvasWorker`, which builds the REAL worker through that same path and
