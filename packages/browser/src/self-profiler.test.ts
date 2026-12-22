@@ -78,6 +78,34 @@ describe('convertProfilerTraces', () => {
     expect(convertProfilerTraces([])).toBeUndefined();
   });
 
+  it('drops the call frames only trimmed samples used, keeps ancestors and renumbers', () => {
+    // stacks: dead(1) | a(2) -> b(3) -> c(4); `dead` is sampled only before the cutoff
+    const t = trace({
+      frames: [{ name: 'dead' }, { name: 'a' }, { name: 'b' }, { name: 'c' }],
+      stacks: [
+        { frameId: 0 },
+        { frameId: 1 },
+        { frameId: 2, parentId: 1 },
+        { frameId: 3, parentId: 2 },
+      ],
+      samples: [
+        { timestamp: 10, stackId: 0 },
+        { timestamp: 20, stackId: 3 },
+        { timestamp: 30, stackId: 3 },
+      ],
+    });
+    const p = convertProfilerTraces([t], 15);
+    expect(p?.nodes.map((n) => [n.id, n.callFrame.functionName, n.children, n.hitCount])).toEqual([
+      [1, '(root)', [2], 0],
+      [2, 'a', [3], 0],
+      [3, 'b', [4], 0],
+      [4, 'c', [], 2],
+    ]);
+    expect(p?.samples).toEqual([4, 4]);
+    // untrimmed: every frame is kept
+    expect(convertProfilerTraces([t])?.nodes).toHaveLength(5);
+  });
+
   it('tolerates a frame with no resource, no position, an unknown frame, parent or stack', () => {
     const p = convertProfilerTraces([
       trace({

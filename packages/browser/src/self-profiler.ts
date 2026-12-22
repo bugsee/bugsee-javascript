@@ -125,6 +125,7 @@ export function convertProfilerTraces(
     return programId;
   };
   const points: Array<{ id: number; time: number }> = [];
+  let trimmed = false;
   // The first and last kept sample time (microseconds) of each trace that kept any, in trace order.
   const spans: Array<[number, number]> = [];
 
@@ -158,7 +159,10 @@ export function convertProfilerTraces(
       parentNode?.children.push(ids[index] as number);
     });
     for (const sample of trace.samples) {
-      if (sample.timestamp < cutoffMs) continue;
+      if (sample.timestamp < cutoffMs) {
+        trimmed = true;
+        continue;
+      }
       let id = sample.stackId === undefined ? undefined : ids[sample.stackId];
       if (id === undefined) id = ensureProgram();
       (nodes[id - 1] as CpuProfileNode).hitCount += 1;
@@ -191,6 +195,7 @@ export function convertProfilerTraces(
   // A rotation starts the next profiler before the previous one is stopped, so neighbouring traces overlap in time:
   // put the samples back in time order (the sort is stable) so the deltas are real intervals.
   withFillers.sort((x, y) => x.time - y.time);
+  if (trimmed) pruneUnsampledNodes(nodes, withFillers);
   const samples = withFillers.map((point) => point.id);
   const times = withFillers.map((point) => point.time);
   const startTime = times[0] as number;
@@ -202,6 +207,38 @@ export function convertProfilerTraces(
     // Microseconds since the previous sample (the first since startTime); the samples are in time order.
     timeDeltas: times.map((t, i) => t - (i === 0 ? startTime : (times[i - 1] as number))),
   };
+}
+
+/**
+ * Drop the call frames no kept sample reaches: a frame only a trimmed sample used would still ship its function name
+ * and script URL from outside the window. Keeps each kept sample's ancestors (so the root, id 1, stays), re-numbers
+ * `nodes` sequentially (in place) and rewrites `children` and the points' ids to match.
+ */
+function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number }>): void {
+  const keep = new Set<number>();
+  for (const point of points) keep.add(point.id);
+  const parent = new Map<number, number>();
+  for (const node of nodes) for (const child of node.children) parent.set(child, node.id);
+  for (const point of points) {
+    for (let up = parent.get(point.id); up !== undefined && !keep.has(up); up = parent.get(up)) {
+      keep.add(up);
+    }
+  }
+  const renumbered = new Map<number, number>();
+  const kept = nodes.filter((node) => keep.has(node.id));
+  kept.forEach((node, i) => {
+    renumbered.set(node.id, i + 1);
+  });
+  for (const node of kept) {
+    node.children = node.children.flatMap((child) => {
+      const mapped = renumbered.get(child);
+      return mapped === undefined ? [] : [mapped];
+    });
+    node.id = renumbered.get(node.id) as number;
+  }
+  nodes.length = 0;
+  nodes.push(...kept);
+  for (const point of points) point.id = renumbered.get(point.id) as number;
 }
 
 /** The page-visibility seam: the profiler pauses while the tab is hidden. */

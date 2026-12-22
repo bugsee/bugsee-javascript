@@ -86,8 +86,42 @@ describe('mergeCpuProfiles', () => {
     expect(nodes[0]?.children).toEqual([2]);
     expect(nodes[1]?.children).toEqual([]);
     expect(merged?.samples).toEqual([2, 2]);
+    // a deep sample keeps its whole ancestor chain, even when other samples were trimmed
+    const deep = mergeCpuProfiles([seg(0, [10, 20, 30], [2, 2, 3])], 25);
+    expect((deep?.nodes as N[]).map((n) => [n.id, n.children])).toEqual([
+      [1, [2]],
+      [2, [3]],
+      [3, []],
+    ]);
     // an untrimmed merge keeps the whole tree
     expect(mergeCpuProfiles([seg(0, [10, 20, 30], [3, 2, 2])], 5)?.nodes).toHaveLength(3);
+  });
+
+  it('renumbers across chunks: a wholly trimmed first chunk leaves no gap in the ids, deep ancestors stay', () => {
+    // each chunk: root(1) -> a(2) -> {b(3), c(4)}; first chunk samples at 10, 20 (cut), second at 110, 120
+    const chunkOf = (start: number, times: number[], ids: number[]): CpuProfile => ({
+      nodes: [
+        { id: 1, hitCount: 0, children: [2], callFrame: { functionName: '(root)' } },
+        { id: 2, hitCount: 0, children: [3, 4], callFrame: { functionName: 'a' } },
+        { id: 3, hitCount: 0, children: [], callFrame: { functionName: 'b' } },
+        { id: 4, hitCount: 0, children: [], callFrame: { functionName: 'c' } },
+      ],
+      startTime: start,
+      endTime: (times[times.length - 1] ?? start) + 5,
+      samples: ids,
+      timeDeltas: times.map((t, i) => t - (i === 0 ? start : (times[i - 1] as number))),
+    });
+    const merged = mergeCpuProfiles(
+      [chunkOf(0, [10, 20], [3, 4]), chunkOf(100, [110, 120], [1, 4])],
+      50,
+    );
+    const nodes = (merged?.nodes ?? []) as N[];
+    expect(nodes.map((n) => [n.id, n.callFrame.functionName, n.children, n.hitCount])).toEqual([
+      [1, '(root)', [2], 1], // a sample on the root keeps the root as id 1
+      [2, 'a', [3], 0],
+      [3, 'c', [], 1],
+    ]);
+    expect(merged?.samples).toEqual([1, 3]);
   });
 
   it('keeps the first chunk start when the cutoff trims nothing', () => {
