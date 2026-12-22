@@ -40,10 +40,14 @@ export interface DurableObjectInstrumentOptions {
    * A Durable Object's `ctx.waitUntil` is inert, so the flush is AWAITED in-request — it holds the
    * response open, which is why the default is short. That also makes this the one path where the
    * default reaches zero upload retries (the first backoff is ~10 s away), so raise it if your budget
-   * allows and delivery matters more than latency. `Number.POSITIVE_INFINITY` restores the old
-   * unbounded behaviour.
+   * allows and delivery matters more than latency. `Number.POSITIVE_INFINITY` (or 2^31-1 ms and more)
+   * restores the old unbounded behaviour. An invalid value (`NaN`, negative, not a number) falls back to the
+   * default and is reported through `onError` (once per distinct
+   * value, and not at all without one).
    */
   flushTimeoutMs?: number;
+  /** Where SDK-internal failures of the instrumented invocation are reported (an invalid `flushTimeoutMs`, an abandoned flush, a failed capture or flush). Never thrown into the invocation. Without it they are dropped; the worker launch config's `onError` is not consulted here. */
+  onError?: (error: unknown) => void;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: the class-mixin constraint requires `any[]` constructor args (see instrument-class.ts) so the returned subclass can `super(...args)` over the user's DO base.
@@ -94,6 +98,13 @@ export function instrumentDurableObject<C extends DurableObjectClass, Env = any>
     // instances share one isolate. Without it their capture shares one ring and an incident in one uploads
     // every other tenant's data.
     durableObjectOwner,
-    options.flushTimeoutMs !== undefined ? { flushTimeoutMs: options.flushTimeoutMs } : undefined,
+    options.flushTimeoutMs !== undefined || options.onError !== undefined
+      ? {
+          ...(options.flushTimeoutMs !== undefined
+            ? { flushTimeoutMs: options.flushTimeoutMs }
+            : {}),
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        }
+      : undefined,
   );
 }

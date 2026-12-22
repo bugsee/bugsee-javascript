@@ -22,6 +22,7 @@ import {
   getCarrierClient,
   readCallerOptions,
   reportGuarded,
+  resolveFlushTimeout,
 } from '@bugsee/core';
 import {
   type Bugsee,
@@ -65,6 +66,8 @@ export interface InstallBugseeNitroEdgeOptions extends BugseeEdgeLaunchOptions {
    * the edge tier's `DEFERRED_FLUSH_TIMEOUT_MS`. Bounded on purpose: a bundle's retry ladder is
    * 10s + 20s + 40s in `createIssue` and again in the signed PUT, so an unbounded flush asks the isolate
    * to stay alive ~140 s — past any platform's extend-lifetime budget, so it is killed mid-flight anyway.
+   * `Infinity` (or 2^31-1 ms and more) is unbounded; an invalid value (`NaN`, negative, not a number) falls back
+   * to the default and is reported once through `onError`.
    */
   flushTimeoutMs?: number;
   /** Serve rendered HTML pages with `Document-Policy: js-profiling` (browser CPU profiling). Default `false`; the same option and rules as `installBugseeNitro`. */
@@ -108,10 +111,16 @@ export function installBugseeNitroEdge(
   const {
     appToken,
     launch = launchEdge,
-    flushTimeoutMs = DEFERRED_FLUSH_TIMEOUT_MS,
+    flushTimeoutMs: givenFlushTimeoutMs,
     jsProfilingDocumentPolicy,
     ...launchOptions
   } = readCallerOptions<InstallBugseeNitroEdgeOptions>('installBugseeNitroEdge', givenOptions);
+  const flushTimeoutMs = resolveFlushTimeout(
+    givenFlushTimeoutMs,
+    DEFERRED_FLUSH_TIMEOUT_MS,
+    'flushTimeoutMs',
+    launchOptions.onError,
+  );
   const documentPolicy = resolveJsProfilingDocumentPolicy(
     jsProfilingDocumentPolicy,
     launchOptions.onError,
@@ -142,11 +151,8 @@ export function installBugseeNitroEdge(
             detected: true, // a request error the hook caught: flood-controlled like an HTTP error
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
           });
-          // A non-finite deadline means NO deadline (this option keeps NaN and
-          // -Infinity unbounded too; `target.flush` itself reads NaN as "do not wait"). `undefined` is the unbounded form.
-          const delivered = await target.flush(
-            Number.isFinite(flushTimeoutMs) ? flushTimeoutMs : (undefined as unknown as number),
-          );
+          // `undefined` (Infinity / 2^31-1 ms or more, see resolveFlushTimeout) is the unbounded form.
+          const delivered = await target.flush(flushTimeoutMs as number);
           if (delivered === false) {
             // Abandoned on the deadline rather than completed. The edge tier has no durable queue, so
             // this incident is gone — reporting it is what makes that a tuning problem rather than an
@@ -154,8 +160,10 @@ export function installBugseeNitroEdge(
             reportGuarded(
               launchOptions.onError,
               new Error(
-                `Bugsee: incident upload did not finish within ${flushTimeoutMs}ms and was abandoned; ` +
-                  'raise flushTimeoutMs if your platform budget allows.',
+                flushTimeoutMs === undefined
+                  ? 'Bugsee: incident upload did not complete (no flush deadline was set) and was abandoned.'
+                  : `Bugsee: incident upload did not finish within ${flushTimeoutMs}ms and was abandoned; ` +
+                      'raise flushTimeoutMs if your platform budget allows.',
               ),
             );
           }

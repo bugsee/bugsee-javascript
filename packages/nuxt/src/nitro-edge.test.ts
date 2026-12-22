@@ -17,6 +17,7 @@ vi.mock('@bugsee/vercel-edge', () => ({
   DEFERRED_FLUSH_TIMEOUT_MS: 10_000, // the real value; this module shares the edge tier's deadline
 }));
 
+import { DEFERRED_FLUSH_TIMEOUT_MS } from '@bugsee/vercel-edge';
 import {
   type EdgeNitroAppLike,
   type EdgeNitroErrorContext,
@@ -281,6 +282,26 @@ describe('installBugseeNitroEdge — the flush deadline', () => {
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
   });
 
+  it('an abandoned flush with no deadline says so instead of printing undefinedms', async () => {
+    const onError = vi.fn();
+    launchEdge.mockReturnValue({
+      logException: vi.fn(async () => ({ ok: true }) as const),
+      flush: vi.fn(async () => false),
+    });
+    const { drain } = captureWaitUntil();
+    const { nitroApp, fireError } = fakeNitro();
+    installBugseeNitroEdge(nitroApp, {
+      appToken: 'tok',
+      onError,
+      flushTimeoutMs: Number.POSITIVE_INFINITY,
+    });
+    fireError(Object.assign(new Error('boom'), { statusCode: 500 }));
+    await drain();
+    const message = (onError.mock.calls[0]?.[0] as Error).message;
+    expect(message).toContain('no flush deadline was set');
+    expect(message).not.toContain('undefined');
+  });
+
   it('the abandoned-flush report told to an onError that REJECTS leaves no rejection unhandled', async () => {
     const unhandled: unknown[] = [];
     const listen = (reason: unknown): void => void unhandled.push(reason);
@@ -319,6 +340,56 @@ describe('installBugseeNitroEdge — the flush deadline', () => {
     fireError(Object.assign(new Error('boom'), { statusCode: 500 }));
     await drain();
     expect(client.flush).toHaveBeenCalledWith(2222);
+  });
+});
+
+describe('installBugseeNitroEdge — flushTimeoutMs validation', () => {
+  const run = async (flushTimeoutMs?: unknown) => {
+    const client = fakeClient();
+    launchEdge.mockReturnValue(client);
+    const onError = vi.fn();
+    const { drain } = captureWaitUntil();
+    const { nitroApp, fireError } = fakeNitro();
+    installBugseeNitroEdge(nitroApp, {
+      appToken: 'tok',
+      onError,
+      ...(flushTimeoutMs !== undefined ? { flushTimeoutMs } : {}),
+    } as never);
+    fireError(Object.assign(new Error('boom'), { statusCode: 500 }));
+    fireError(Object.assign(new Error('boom2'), { statusCode: 500 }));
+    await drain();
+    return { client, onError };
+  };
+
+  it.each([
+    [Number.NaN],
+    [-1],
+    [Number.NEGATIVE_INFINITY],
+    ['5000'],
+    [null],
+  ])('an invalid %s falls back to the default and is reported ONCE (not per error)', async (bad) => {
+    const { client, onError } = await run(bad);
+    expect(client.flush).toHaveBeenCalledWith(DEFERRED_FLUSH_TIMEOUT_MS);
+    expect(client.flush).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toContain('flushTimeoutMs');
+  });
+
+  it.each([
+    [Number.POSITIVE_INFINITY],
+    [2 ** 31 - 1],
+    [2 ** 31],
+  ])('%s is unbounded and not reported', async (value) => {
+    const { client, onError } = await run(value);
+    expect(client.flush).toHaveBeenCalledWith(undefined);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('unset keeps the default silently; a normal value is used', async () => {
+    const unset = await run();
+    expect(unset.client.flush).toHaveBeenCalledWith(DEFERRED_FLUSH_TIMEOUT_MS);
+    expect(unset.onError).not.toHaveBeenCalled();
+    expect((await run(3000)).client.flush).toHaveBeenCalledWith(3000);
   });
 });
 

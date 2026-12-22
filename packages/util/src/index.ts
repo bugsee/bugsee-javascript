@@ -44,6 +44,7 @@ export { randomId } from './random-id';
 export { readCallerOptions } from './read-options';
 export { guardedSink, reportGuarded, withGuardedOnError } from './report-guarded';
 export { reportOncePerMessage } from './report-once';
+export { resolveFlushTimeout } from './resolve-flush-timeout';
 export { sha256Hex } from './sha256';
 export { resolveTimeOrigin } from './time-origin';
 export { utf8ByteLength } from './utf8-byte-length';
