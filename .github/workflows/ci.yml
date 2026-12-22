@@ -303,6 +303,20 @@ jobs:
             package: '@bugsee/nuxt-e2e'
             args: ''
             browsers: ''
+          # The same test files as `nuxt`, against a Nuxt 5 alpha fixture on Nitro v3 / on Nitro v2 (nuxt and nitro exact-pinned; nitropack ^2.14 held by the lockfile)
+          - shard: nuxt5
+            package: '@bugsee/nuxt5-e2e'
+            args: ''
+            browsers: ''
+          - shard: nuxt5-nitro2
+            package: '@bugsee/nuxt5-nitro2-e2e'
+            args: ''
+            browsers: ''
+          # Nuxt 4.5: older than 4.6 (no `nuxt/server`), so the module's legacy nitropack/runtime plugins run for real
+          - shard: nuxt4-legacy
+            package: '@bugsee/nuxt4-legacy-e2e'
+            args: ''
+            browsers: ''
           - shard: sveltekit
             package: '@bugsee/sveltekit-e2e'
             args: ''

@@ -1,0 +1,23 @@
+{
+  "name": "@bugsee/nuxt4-legacy-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Real-Nuxt 4.5 e2e: the @bugsee/nuxt-e2e files against a Nuxt older than 4.6, which gets the legacy nitropack/runtime plugins. Not in `pnpm test`.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "vitest run"
+  },
+  "dependencies": {
+    "@bugsee/e2e-kit": "workspace:*",
+    "@bugsee/nuxt": "workspace:*",
+    "@bugsee/util": "workspace:*",
+    "@bugsee/vite-plugin": "workspace:*"
+  },
+  "devDependencies": {
+    "nitropack": "2.14.0",
+    "nuxt": "4.5.2",
+    "tsx": "4.23.15",
+    "vitest": "^4.1.12"
+  }
+}

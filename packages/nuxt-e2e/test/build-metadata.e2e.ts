@@ -3,13 +3,12 @@
 // build has no hook of its own, so the framework must be recognised from the resolved Vite config.
 import { spawn } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { type RegistrationCollector, startRegistrationCollector } from '@bugsee/e2e-kit';
 import { JSONParse } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { appDir } from './app-dir';
 
-const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const outputDir = join(appDir, '.output');
 let collector: RegistrationCollector;
 beforeAll(async () => {
