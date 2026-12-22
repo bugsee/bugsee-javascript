@@ -2467,6 +2467,11 @@ async function buildLaunch(
                   // check below and the rebuild after it see only the ones that are reported.
                   // A page without the journal cannot see the tombstone a clean exit left for a dropped delete, so it cannot judge a
                   // record: it leaves them for a page that can (as a worker does), and they are no evidence of a crash here.
+                  // `detectCrashes: false` is the opt-out of crash reports: a record an earlier session of this origin left is dropped
+                  // (it would otherwise be reported, or pin its capture for ever), and is no evidence of a crash either.
+                  if (!resolved.isEnabled(BugseeOption.DetectCrash)) {
+                    for (const id of terminationRecordIds(markers)) markers.remove(id);
+                  }
                   const unjudged = coexistence.markerJournaled
                     ? new Set<string>()
                     : terminationRecordIds(markers);

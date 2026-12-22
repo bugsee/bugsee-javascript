@@ -268,6 +268,20 @@ describe('createTerminationSentinel', () => {
     expect(puts).toHaveLength(1); // the launch write only
   });
 
+  it('a route hook that stops the client mid-write does not bring the record back', () => {
+    let sentinelRef: { disarm(): void } | undefined;
+    const { sentinel, puts, removes } = setup({
+      route: () => {
+        sentinelRef?.disarm(); // the application's urlSanitizer calls client.stop()
+        return '/x';
+      },
+    });
+    sentinelRef = sentinel;
+    sentinel.start(); // the launch write runs the hook: disarm() happens inside it, then the put
+    expect(puts).toHaveLength(0);
+    expect(removes).toEqual(['crash-1']);
+  });
+
   it('disarm before start is a no-op', () => {
     const { sentinel, removes } = setup();
     sentinel.disarm();
@@ -597,6 +611,20 @@ describe('linkPageSession', () => {
     expect(linkPageSession(storage, 'first')).toBeUndefined();
     expect(items.get(PAGE_SESSION_KEY)).toBe('first');
     expect(linkPageSession(undefined, 'x')).toBeUndefined();
+  });
+
+  it('a failed write keeps the predecessor it already read (a discard restore is still recognised)', () => {
+    const errors: string[] = [];
+    const storage = {
+      getItem: () => 'previous',
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    expect(linkPageSession(storage, 'now', (e) => errors.push((e as Error).message))).toBe(
+      'previous',
+    );
+    expect(errors).toEqual(['QuotaExceededError']);
   });
 
   it('blocked storage is told, not thrown', () => {

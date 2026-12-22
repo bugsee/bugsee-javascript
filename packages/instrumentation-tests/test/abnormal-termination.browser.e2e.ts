@@ -45,6 +45,15 @@ describe('abnormal tab termination - real Chromium', () => {
   }
   async function done(page: Page): Promise<void> {
     await page.waitForFunction(bridgeSettled, undefined, { timeout: 60_000 });
+    // A scenario that FAILED (a rejected launch, a broken observer) must not let a "nothing was uploaded" case pass vacuously.
+    const bridge = await page.evaluate(
+      () => (window as unknown as { __E2E__?: { state?: string; error?: string } }).__E2E__,
+    );
+    if (bridge?.state !== 'done') {
+      throw new Error(
+        `scenario did not finish: state=${bridge?.state} error=${bridge?.error ?? '(none)'}`,
+      );
+    }
   }
   /** A victim page that is up and has committed its record + capture. */
   async function victim(context: BrowserContext, nonce: string): Promise<Page> {

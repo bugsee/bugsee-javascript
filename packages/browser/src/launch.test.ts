@@ -8013,6 +8013,21 @@ describe('launch — abnormal termination', () => {
     });
   });
 
+  it("detectCrashes:false drops a dead sibling's record instead of reporting it, and tells no RelaunchedAfterCrash", async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the dead page's record
+    const seen: string[] = [];
+    const optedOut = termination(idb, fakeWebLocks(), page(), 1000, {
+      detectCrashes: false,
+      lifecycleEventsListener: (type: string) => seen.push(type),
+    } as Partial<BugseeLaunchOptions>);
+    await optedOut.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0)); // consumed, and no record of its own
+    expect(optedOut.recorded.puts).toHaveLength(0);
+    expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
+  });
+
   it('without a localStorage journal no record is written (a clean exit could not reliably remove it)', async () => {
     vi.stubGlobal('localStorage', undefined);
     const idb = new IDBFactory();

@@ -149,6 +149,8 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
       const visible = doc?.visibilityState === 'visible';
       const route = deps.route();
       const heap = deps.heapBytes?.();
+      // `route` runs the application's own hook, which may have stopped the client (disarm) or the page may have left meanwhile.
+      if (ended) return;
       const marker: ReportMarker = {
         generation: deps.generation,
         request: terminationRequest(
@@ -310,12 +312,13 @@ export function linkPageSession(
   crashId: string,
   onError?: (error: unknown) => void,
 ): string | undefined {
+  let previous: string | undefined;
   try {
-    const previous = storage?.getItem(PAGE_SESSION_KEY) ?? undefined;
+    previous = storage?.getItem(PAGE_SESSION_KEY) ?? undefined;
     storage?.setItem(PAGE_SESSION_KEY, crashId);
-    return previous;
   } catch (error) {
-    reportGuarded(onError, error); // blocked storage (a sandboxed frame): no link, nothing else is lost
-    return undefined;
+    // Blocked storage (a sandboxed frame): no new link. A predecessor already read is kept, so a discard restore is still recognised.
+    reportGuarded(onError, error);
   }
+  return previous;
 }

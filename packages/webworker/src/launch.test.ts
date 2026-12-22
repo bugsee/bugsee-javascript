@@ -2083,6 +2083,17 @@ describe('launch — a page session termination record left by a dead sibling', 
     );
     const seen: string[] = [];
     const transport = uploadTransport();
+    // The dead sibling's recovery runs under its own lock: wait until that request has FINISHED, so the negative checks below
+    // run after the scan reached the page record, not after a guess.
+    const base = fakeWebLocks();
+    const recovered: string[] = [];
+    const locks: LockManagerLike = {
+      request: (name, options, callback) => {
+        const result = base.request(name, options, callback);
+        if (options.ifAvailable) void result.then(() => recovered.push(name));
+        return result;
+      },
+    };
     track(
       'tok',
       baseOptions({
@@ -2090,11 +2101,13 @@ describe('launch — a page session termination record left by a dead sibling', 
         platformType: 'service-worker',
         clock: recoveryClock,
         indexedDB: idb,
-        locks: fakeWebLocks(),
+        locks,
         lifecycleEventsListener: (type) => seen.push(type),
       }),
     );
-    await new Promise((r) => setTimeout(r, 400));
+    await vi.waitFor(() => expect(recovered.some((name) => name.includes('deadpage'))).toBe(true), {
+      timeout: 4000,
+    });
     expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
     expect(transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues'))).toHaveLength(
       0,
