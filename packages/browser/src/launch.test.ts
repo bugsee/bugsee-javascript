@@ -7569,7 +7569,12 @@ describe('launch — abnormal termination', () => {
     };
   });
 
-  const termination = (idb: IDBFactory, locks: LockManagerLike, p: ReturnType<typeof page>) => {
+  const termination = (
+    idb: IDBFactory,
+    locks: LockManagerLike,
+    p: ReturnType<typeof page>,
+    wallNow = 1000,
+  ) => {
     const recorded = recordingTransport();
     return {
       recorded,
@@ -7579,7 +7584,7 @@ describe('launch — abnormal termination', () => {
           baseOptions({
             transport: recorded.fn,
             persist: true,
-            clock: recoveryClock,
+            clock: { wallNow: () => wallNow, monotonicNow: () => 0 },
             scheduler: noopScheduler,
             indexedDB: idb,
             locks,
@@ -7595,6 +7600,20 @@ describe('launch — abnormal termination', () => {
   const filesOf = (put: Uint8Array) => unzipSync(put);
   const json = (put: Uint8Array, name: string) =>
     JSON.parse(strFromU8(filesOf(put)[name] as Uint8Array)) as Record<string, unknown>;
+
+  it('the report says when the dead session started, was last seen, and how long before this launch', async () => {
+    const idb = new IDBFactory();
+    const first = termination(idb, fakeWebLocks(), page(), 1_000_000);
+    await first.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const second = termination(idb, fakeWebLocks(), page(), 1_090_000); // 90 s of wall time later
+    await second.launch();
+    await vi.waitFor(() => expect(second.recorded.puts).toHaveLength(1));
+    const manifest = JSON.stringify(json(second.recorded.puts[0] as Uint8Array, 'manifest.json'));
+    expect(manifest).toMatch(/exit_last_heartbeat"?:\s*1000000\b/);
+    expect(manifest).toMatch(/exit_session_started"?:\s*1000000\b/);
+    expect(manifest).toMatch(/exit_last_heartbeat_age_ms"?:\s*90000\b/);
+  });
 
   it('a page that dies without a clean exit is reported once, as a probable AppExit crash, by the next launch', async () => {
     const idb = new IDBFactory();
