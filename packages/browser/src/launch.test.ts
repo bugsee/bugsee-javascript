@@ -63,6 +63,7 @@ import {
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pageSessionKey } from './abnormal-termination';
 import { type DeviceIdLocalStorage, resetBrowserDeviceIdCache } from './device-id';
 import { type BrowserProbe, BrowserProbeToken } from './environment';
 import { type Bugsee, type BugseeLaunchOptions, launch, launchCore, relaunch } from './launch';
@@ -7756,6 +7757,57 @@ describe('launch — abnormal termination', () => {
     expect(second.recorded.puts).toHaveLength(0);
   });
 
+  it('two app tokens in one tab each keep their own predecessor id', async () => {
+    const idb = new IDBFactory();
+    const idb2 = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await launchTracked(
+      'tok2',
+      baseOptions({
+        persist: true,
+        indexedDB: idb2,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+      }),
+    );
+    const first = sessionStorageFake.getItem(pageSessionKey('tok'));
+    const other = sessionStorageFake.getItem(pageSessionKey('tok2'));
+    expect(first).toBeTruthy();
+    expect(other).toBeTruthy();
+    expect(first).not.toBe(other);
+    // a discard restore of the first app's page is still recognised: its predecessor was not overwritten by the other token
+    const second = termination(idb, fakeWebLocks(), page({ wasDiscarded: true }));
+    await second.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(second.recorded.puts).toHaveLength(0);
+    expect(sessionStorageFake.getItem(pageSessionKey('tok2'))).toBe(other);
+    // and a discard restore of the OTHER app's page is suppressed too (its predecessor survived the first app's relaunch)
+    const secondOther = recordingTransport();
+    await launchTracked(
+      'tok2',
+      baseOptions({
+        transport: secondOther.fn,
+        persist: true,
+        indexedDB: idb2,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page({ wasDiscarded: true }).doc,
+      }),
+    );
+    const store2 = createIdbBlobStore({
+      databaseName: markerDatabaseName('tok2'),
+      storeName: 'markers',
+      indexedDB: idb2,
+    });
+    await vi.waitFor(async () => expect(await store2.loadAll()).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(secondOther.puts).toHaveLength(0);
+  });
+
   it('an application urlSanitizer that throws costs the record its route only, and is told', async () => {
     const idb = new IDBFactory();
     const errors: string[] = [];
@@ -7870,7 +7922,7 @@ describe('launch — abnormal termination', () => {
     );
     await new Promise((r) => setTimeout(r, 100)); // an asynchronous write would have landed by now
     expect(await markerCount(idb)).toBe(0);
-    expect(sessionStorageFake.getItem('bugsee:page-session')).toBeNull();
+    expect(sessionStorageFake.getItem(pageSessionKey('tok'))).toBeNull();
   });
 
   it('the record holds nothing the application supplied: no global attributes, no user identifier', async () => {

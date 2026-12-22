@@ -2383,6 +2383,7 @@ async function buildLaunch(
         hostRead(
           () => (win as { sessionStorage?: PageSessionStorage } | undefined)?.sessionStorage,
         ),
+        appToken,
         crashId,
         options.onError,
       );

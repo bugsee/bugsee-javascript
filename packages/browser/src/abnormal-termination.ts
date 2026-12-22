@@ -1,4 +1,5 @@
 import {
+  hashToken,
   isTerminationMarker,
   TERMINATION_ORIGIN,
   TERMINATION_PROBABLE,
@@ -52,8 +53,17 @@ export const TERMINATION_DOMAIN = 'AppExit::Unknown';
 /** How often a VISIBLE page refreshes its record. Tiny writes; a hidden page writes once, on the way to hidden. */
 export const TERMINATION_HEARTBEAT_MS = 60_000;
 
-/** The sessionStorage key holding the previous page session's crash id (it survives a reload and a discard restore). */
-export const PAGE_SESSION_KEY = 'bugsee:page-session';
+/**
+ * The sessionStorage key prefix of the previous page session's crash id (it survives a reload and a discard restore). One entry per
+ * app token, keyed by the token's hash like the SDK's per-token database and lock names (`hashToken`), so the raw
+ * token is not written into a storage key: two SDK instances of different tokens in one tab must not
+ * overwrite each other's predecessor. The unscoped `bugsee:page-session` of an earlier build is simply never read.
+ */
+export const PAGE_SESSION_KEY_PREFIX = 'bugsee:page-session:';
+
+/** The page-session key of one app token. */
+export const pageSessionKey = (appToken: string): string =>
+  `${PAGE_SESSION_KEY_PREFIX}${hashToken(appToken)}`;
 
 export interface TerminationSentinelDeps {
   /** The instance's own marker store (what `launch` hands to the client). */
@@ -309,13 +319,15 @@ export interface PageSessionStorage {
  */
 export function linkPageSession(
   storage: PageSessionStorage | undefined,
+  appToken: string,
   crashId: string,
   onError?: (error: unknown) => void,
 ): string | undefined {
   let previous: string | undefined;
+  const key = pageSessionKey(appToken);
   try {
-    previous = storage?.getItem(PAGE_SESSION_KEY) ?? undefined;
-    storage?.setItem(PAGE_SESSION_KEY, crashId);
+    previous = storage?.getItem(key) ?? undefined;
+    storage?.setItem(key, crashId);
   } catch (error) {
     // Blocked storage (a sandboxed frame): no new link. A predecessor already read is kept, so a discard restore is still recognised.
     reportGuarded(onError, error);
