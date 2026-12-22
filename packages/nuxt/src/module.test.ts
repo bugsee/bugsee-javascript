@@ -173,8 +173,8 @@ describe('the module default export', () => {
 
   it('is declared as the exact NuxtModule that defineNuxtModule infers, named through the nuxt peer', () => {
     // Nuxt >=4.6 adds a `typesVersions` map that stops TypeScript naming `@nuxt/schema` through `nuxt/schema`
-    // on its own (TS2883 in the declaration build), so the export carries an explicit annotation. Pin it to
-    // the type defineNuxtModule returns so the annotation can never widen or narrow the public type.
+    // on its own (TS2883 in the declaration build), so the export carries an explicit annotation. Pin the
+    // declared type so it can never widen or narrow (it is NOT compared with defineNuxtModule's return: see the cast in module.ts).
     expectTypeOf(nuxtModule).toEqualTypeOf<NuxtModule<ModuleOptions, ModuleOptions, false>>();
   });
 });

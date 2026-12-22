@@ -102,8 +102,10 @@ function executionContextOf(
     const v2 = event?.context?.cloudflare?.context;
     if (v2 !== undefined) return v2;
     const req = event?.req;
-    if (typeof req?.waitUntil === 'function') {
-      return { waitUntil: (promise) => req.waitUntil?.(promise) };
+    // Read ONCE (a getter must not be able to throw later, inside the error hook); called with the request as `this`.
+    const reqWaitUntil = req?.waitUntil;
+    if (typeof reqWaitUntil === 'function') {
+      return { waitUntil: (promise) => reqWaitUntil.call(req, promise) };
     }
     return event?.runtime?.cloudflare?.context;
   } catch {

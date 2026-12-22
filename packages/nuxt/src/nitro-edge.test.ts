@@ -229,6 +229,44 @@ describe('installBugseeNitroEdge', () => {
     expect(resolveWaitUntil).toHaveBeenCalledWith(cfCtx);
   });
 
+  it('Nitro v3: `req.waitUntil` wins over `event.runtime.cloudflare.context` when both exist', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    const reqWait = vi.fn();
+    const cfCtx = { waitUntil: vi.fn() };
+    fireError(new Error('x'), {
+      event: { req: { waitUntil: reqWait }, runtime: { cloudflare: { context: cfCtx } } },
+    } as never);
+
+    const ctx = resolveWaitUntil.mock.calls.at(-1)?.[0] as { waitUntil: (p: unknown) => void };
+    expect(ctx).not.toBe(cfCtx);
+    ctx.waitUntil(Promise.resolve());
+    expect(reqWait).toHaveBeenCalledTimes(1);
+    expect(cfCtx.waitUntil).not.toHaveBeenCalled();
+  });
+
+  it('Nitro v3: a `waitUntil` getter that throws on its SECOND read cannot break the error hook', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    let reads = 0;
+    const fn = vi.fn();
+    const req = {
+      get waitUntil() {
+        if (++reads > 1) throw new Error('hostile');
+        return fn;
+      },
+    };
+    fireError(new Error('x'), { event: { req } } as never);
+
+    const ctx = resolveWaitUntil.mock.calls.at(-1)?.[0] as { waitUntil: (p: unknown) => void };
+    expect(() => ctx.waitUntil(Promise.resolve())).not.toThrow();
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it('prefers the Nitro v2 `event.context.cloudflare.context` when both exist', () => {
     const { nitroApp, fireError } = fakeNitro();
     captureWaitUntil();

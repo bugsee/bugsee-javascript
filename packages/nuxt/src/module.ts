@@ -174,8 +174,8 @@ export function setupBugseeModule(options: ModuleOptions, nuxt: NuxtLike): void 
 // Annotated, not inferred: Nuxt >=4.6 ships a `typesVersions` map that keeps TypeScript from naming
 // `@nuxt/schema`'s NuxtModule through the `nuxt/schema` re-export, which fails the declaration build (TS2883).
 // `nuxt` is this package's peer, so its `nuxt/schema` entry is the portable name for the type. The single
-// type argument is the form every Nuxt 3/4 schema accepts; with the default `TWith = false` it is the same
-// type defineNuxtModule infers (pinned in module.test.ts).
+// type argument is the form every Nuxt 3/4 schema accepts. module.test.ts pins the exported type to
+// `NuxtModule<ModuleOptions, ModuleOptions, false>`; the cast below means nothing compares it to what defineNuxtModule returns.
 // The `as unknown as` is because `@nuxt/kit` and `nuxt/schema` can each resolve a DIFFERENT `@nuxt/schema` in a workspace that
 // installs several Nuxt versions (the e2e fixtures do), which makes the two `NuxtModule`s structurally unequal.
 const bugseeNuxtModule = defineNuxtModule<ModuleOptions>({
