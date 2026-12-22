@@ -193,7 +193,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       if (record && generation === epoch) {
         recent.push(segment);
       }
-      if (retain) {
+      if (retain && generation === epoch) {
         held = segment;
       }
       if (generation === epoch) {
@@ -234,7 +234,11 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       // The history of a failed collect is bounded by the WALL clock (a dead session never expires chunks itself).
       const parts = segment !== undefined ? (chunks.length > 0 ? chunks : [segment]) : chunks; // (a failed collect has just expired them by wall clock)
       if (parts.length === 0) return [];
-      const cutoff = cutoffUs(parts[parts.length - 1] as Segment); // the NEWEST chunk bounds the window (a reused held segment may be older)
+      const newest = parts[parts.length - 1] as Segment;
+      // The NEWEST chunk bounds the window (a reused held segment may be older). After a failed collect nothing
+      // ends at "now": advance its end by the wall-clock time since it was collected.
+      const idleUs = segment === undefined ? (now() - newest.at) * 1000 : 0;
+      const cutoff = cutoffUs(newest) + idleUs;
       const merged: MergedCpuProfile | undefined = mergeCpuProfiles(
         parts.map((c) => c.profile),
         cutoff,

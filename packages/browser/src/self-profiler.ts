@@ -433,12 +433,21 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
   };
 
   // Reconcile with the tab's visibility: hidden stops the chunk (no replacement), visible starts a new one.
+  // `sawHidden` remembers a hide whose task has not run yet: a show queued behind it (both behind a pending stop)
+  // would otherwise leave the running profiler sampling through the hidden interval.
+  let sawHidden = false;
   const syncVisibility = (): Promise<void> =>
     enqueue(async () => {
       if (stopped || refused || visibility === undefined) return;
-      if (visibility.isHidden()) {
-        disarm();
-        await rotate(false, false);
+      const hide = sawHidden || visibility.isHidden();
+      sawHidden = false;
+      if (hide) {
+        try {
+          disarm();
+        } finally {
+          await rotate(false, false); // stop the profiler even when disarming threw
+        }
+        if (!stopped && !refused && !visibility.isHidden()) arm(); // shown again meanwhile: a fresh chunk
       } else if (active === undefined) {
         arm();
       }
@@ -471,7 +480,10 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
         return;
       }
       if (visibility !== undefined) {
-        unsubscribe = visibility.subscribe(() => void syncVisibility().catch(report));
+        unsubscribe = visibility.subscribe(() => {
+          if (visibility.isHidden()) sawHidden = true;
+          void syncVisibility().catch(report);
+        });
         if (visibility.isHidden()) return; // starts at the first visible
       }
       arm();

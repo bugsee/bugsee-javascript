@@ -780,8 +780,10 @@ describe('chunked retention', () => {
 
   it('a throwing scheduler on a visibility change does not jam the queue', async () => {
     const v = fakeVisibility();
-    const { sp, scheduler, setNow } = setup([trace({ samples: samplesAt(10, 3) })], {
+    const onError = vi.fn();
+    const { sp, made, scheduler, setNow } = setup([trace({ samples: samplesAt(10, 3) })], {
       visibility: v.visibility,
+      onError,
     });
     sp.start();
     scheduler.clearInterval.mockImplementationOnce(() => {
@@ -789,8 +791,68 @@ describe('chunked retention', () => {
     });
     v.set(true);
     await flush();
+    expect(made[0]?.stop).toHaveBeenCalledTimes(1); // the profiler is stopped even though disarming threw
+    expect(onError).toHaveBeenCalledTimes(1);
     setNow(100);
     expect(real(await profileOf(sp))).toHaveLength(3); // the report still runs
+  });
+
+  it('a hide and show queued behind a pending stop still cuts the chunk at the hide', async () => {
+    const v = fakeVisibility();
+    let release: (t: ProfilerTrace) => void = () => undefined;
+    const made: Array<{ stop: ReturnType<typeof vi.fn> }> = [];
+    class Slow {
+      stop = vi.fn(() => {
+        if (made[0] === this) {
+          return new Promise<ProfilerTrace>((resolve) => {
+            release = resolve;
+          });
+        }
+        return Promise.resolve(trace({ samples: samplesAt(0, 3) }));
+      });
+      constructor() {
+        made.push(this);
+      }
+    }
+    const { sp, ticks } = setup([], { profilerCtor: Slow, visibility: v.visibility });
+    sp.start();
+    ticks[0]?.(); // the chunk timer's rotation hangs in stop()
+    await flush();
+    v.set(true); // hidden, then visible again, while that stop is pending
+    v.set(false);
+    await flush();
+    release(trace({ samples: samplesAt(0, 3) }));
+    await flush();
+    await flush();
+    // the rotation opened made[1]; the hide must still have cut it, and the show opened made[2]
+    expect(made).toHaveLength(3);
+    expect(made[1]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("a stop() during the hide task's own stop starts no fresh chunk when it finishes", async () => {
+    const v = fakeVisibility();
+    let release: (t: ProfilerTrace) => void = () => undefined;
+    const made: unknown[] = [];
+    class Slow {
+      constructor() {
+        made.push(this);
+      }
+      stop() {
+        return new Promise<ProfilerTrace>((resolve) => {
+          release = resolve;
+        });
+      }
+    }
+    const { sp } = setup([], { profilerCtor: Slow, visibility: v.visibility });
+    sp.start();
+    v.set(true); // the hide task hangs in stop()
+    await flush();
+    v.set(false); // visible again ...
+    void sp.stop(); // ... but the SDK is stopped before the hide task finishes
+    release(trace({ samples: samplesAt(0, 3) }));
+    await flush();
+    await flush();
+    expect(made).toHaveLength(1);
   });
 
   it('exposes sane budget constants (~23 MB of heap at the limits)', () => {

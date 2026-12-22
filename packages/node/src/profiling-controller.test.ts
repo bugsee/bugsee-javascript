@@ -573,6 +573,30 @@ describe('createProfilingController', () => {
         await held;
       });
 
+      it('does not keep a segment as held when stop() ran during its collect', async () => {
+        const p = fakeProfiler({ defer: true });
+        const s = fakeScheduler();
+        const now = { t: 0 };
+        const c = createProfilingController({
+          profiler: p.profiler,
+          scheduler: s.scheduler,
+          rollingIntervalMs: 60_000,
+          now: () => now.t,
+        });
+        c.start();
+        const inFlight = c.hold(STALL);
+        await flush();
+        c.stop();
+        now.t = 1000;
+        p.resolveNext(aProfile());
+        expect((await inFlight)?.profile).toEqual(aProfile()); // the caller still gets its segment
+        const snap = c.snapshot(2);
+        await flush();
+        expect(p.calls.collect).toBe(2); // collected afresh: the pre-stop segment was not left as held
+        p.resolveNext(aProfile());
+        await snap;
+      });
+
       it('gives up when the segment that held the stall is gone (a fresh one began after the block)', async () => {
         const now = { t: 0 };
         const { c } = mk(now);
@@ -881,6 +905,32 @@ describe('chunked retention', () => {
     expect((await c.snapshot(1))[0]).toBeDefined(); // inside the 60 s window
     t = 200_000;
     expect(await c.snapshot(2)).toEqual([]); // the same frozen history, 190 s old: not reported
+  });
+
+  it('a failed collect trims the retained history to the wall-clock window, not the last chunk end', async () => {
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([
+        {
+          nodes: [{ id: 1, hitCount: 0, children: [] }],
+          startTime: 0,
+          endTime: 59e6,
+          samples: [1, 1, 1],
+          timeDeltas: [0, 30e6, 29e6], // samples at 0 s, 30 s, 59 s
+        },
+      ]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => t,
+    });
+    c.start();
+    t = 59_000;
+    s.fire();
+    await flush(); // retained at wall 59 s (profile end 59 s)
+    t = 100_000; // collect fails; the window is wall 40..100 s, i.e. profile time 40 s on
+    const p = (await c.snapshot(1))[0]?.data as CpuProfile;
+    expect(p.samples).toHaveLength(1); // only the 59 s sample: those at 0 s and 30 s are older than the window
   });
 
   it('after a failed collect the window is the configured one (not the chunk length) and old drops are not reported', async () => {
