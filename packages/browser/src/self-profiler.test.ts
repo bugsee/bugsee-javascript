@@ -715,6 +715,43 @@ describe('chunked retention', () => {
     expect(ticks).toHaveLength(2);
   });
 
+  it('a scheduler that throws while a rotation disarms the timer still stops the old profiler', async () => {
+    const v = fakeVisibility();
+    const onError = vi.fn();
+    const { sp, made, ticks, scheduler } = setup([trace({ samples: samplesAt(0, 3) })], {
+      visibility: v.visibility,
+      onError,
+    });
+    sp.start();
+    (v.visibility as { isHidden: () => boolean }).isHidden = () => true; // hidden before its task ran
+    scheduler.clearInterval.mockImplementationOnce(() => {
+      throw new Error('scheduler gone');
+    });
+    ticks[0]?.();
+    await flush();
+    expect(made[0]?.stop).toHaveBeenCalledTimes(1); // not left sampling with no active handle
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a scheduler that throws when arming the timer is reported and does not jam the queue', async () => {
+    const v = fakeVisibility(true);
+    const onError = vi.fn();
+    const { sp, made, scheduler } = setup([trace({ samples: samplesAt(0, 3) })], {
+      visibility: v.visibility,
+      onError,
+    });
+    sp.start();
+    scheduler.setInterval = () => {
+      throw new Error('scheduler gone');
+    };
+    v.set(false); // the first visible: opens a profiler, then the timer start throws
+    await flush();
+    expect(onError).toHaveBeenCalledTimes(1);
+    v.set(true); // the queue still runs: the hide stops that profiler
+    await flush();
+    expect(made[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
   it('a scheduler that throws on the post-report timer restart is reported, and the report still completes', async () => {
     const onError = vi.fn();
     const { sp, scheduler, setNow } = setup([trace({ samples: samplesAt(10, 3) })], { onError });

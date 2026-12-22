@@ -428,8 +428,14 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
   };
   const disarm = (): void => {
     timerGeneration++;
-    if (handle !== undefined) scheduler.clearInterval(handle);
+    const stale = handle;
     handle = undefined;
+    if (stale === undefined) return;
+    try {
+      scheduler.clearInterval(stale);
+    } catch (error) {
+      report(error); // a failing scheduler must not skip the profiler stop that follows, nor poison the queue
+    }
   };
 
   // Reconcile with the tab's visibility: hidden stops the chunk (no replacement), visible starts a new one.
@@ -443,11 +449,8 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
       const hide = sawHidden || visibility.isHidden();
       sawHidden = false;
       if (hide) {
-        try {
-          disarm();
-        } finally {
-          await rotate(false, false); // stop the profiler even when disarming threw
-        }
+        disarm();
+        await rotate(false, false);
       } else if (active === undefined) {
         arm();
       }
