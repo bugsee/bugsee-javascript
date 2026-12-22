@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 // Behavioural tests for scripts/ci-install-playwright.sh (#306): the CI install must survive an apt/dpkg lock that is
-// held by (a) a pre-existing process or (b) the orphaned apt-get that our own per-attempt timeout leaves behind.
+// held by (a) a pre-existing process or (b) the orphaned apt-get that killing a stalled attempt leaves behind.
 // The script's `fuser` lock probe is Linux (psmisc) behaviour, which is the only place CI runs it.
 const SCRIPT = fileURLToPath(new URL('../../../scripts/ci-install-playwright.sh', import.meta.url));
 const hasFuser = process.platform === 'linux' && spawnSync('fuser', ['-V']).error === undefined;
@@ -70,8 +70,10 @@ const install = (body: string, env: Record<string, string> = {}) => {
       SUDO: '',
       LOCK_FILES: lock,
       INSTALL_CMD: cmd,
-      ATTEMPT_TIMEOUT: '2',
-      ATTEMPT_TIMEOUT_STEP: '0',
+      STALL_TIMEOUT: '2',
+      WATCH_POLL: '1',
+      KILL_GRACE: '1',
+      PROGRESS_CMD: 'echo 1', // a constant: the attempt never makes progress, so it is killed after STALL_TIMEOUT
       LOCK_WAIT: '20',
       BACKOFF: '0',
       POLL: '1',
@@ -145,7 +147,7 @@ describe.skipIf(!hasFuser)('scripts/ci-install-playwright.sh', () => {
     spawned.push(child.pid as number);
     spawnSync('sleep', ['4']);
     const r = install(`sleep 4\n${failIfLocked()}`, {
-      ATTEMPT_TIMEOUT: '10',
+      STALL_TIMEOUT: '10',
       LOCK_WAIT: '1',
       MAX_ATTEMPTS: '2',
     });
@@ -163,12 +165,12 @@ describe.skipIf(!hasFuser)('scripts/ci-install-playwright.sh', () => {
     expect(r.stdout).not.toContain('terminating orphaned');
   });
 
-  it('terminates the apt-get orphaned by its own attempt timeout, then retries successfully', () => {
+  it('terminates the apt-get orphaned when a stalled attempt is killed, then retries successfully', () => {
     const marker = join(dir, 'first-attempt-done');
     const r = install(`
 if [ ! -e "${marker}" ]; then
   : > "${marker}"
-  # like sudo apt-get: outlives the wrapper that the attempt timeout kills, and keeps the lock
+  # like sudo apt-get: outlives the wrapper that the stall watchdog kills, and keeps the lock
   setsid bash -c 'exec 9>>"${lock}"; exec "${join(dir, 'apt-get')}" -e "setTimeout(()=>{},60000)"' &
   sleep 30
 fi
@@ -188,56 +190,147 @@ ${failIfLocked()}`);
   });
 });
 
-// #605: apt downloads persist between attempts, so a slow mirror needs a LONGER window each time, not the same one.
-// No real lock or timeout is involved, so these run anywhere: stand-ins for `fuser` (no holders) and `timeout` (records
-// the budget it is handed, then runs the command like the real one).
-describe('scripts/ci-install-playwright.sh per-attempt budget', () => {
-  const budgets = (env: Record<string, string>): string[] => {
+// #605: an attempt is killed only when it makes NO PROGRESS for STALL_TIMEOUT seconds, never for taking long: a slow mirror
+// (~100 kB/s, 140 MB) made every wall-clock cap kill a healthy download. PROGRESS_CMD is the progress source; here a fake one
+// (a counter file the "install" appends to), so the watchdog runs on any OS. `fuser` is stubbed so no real lock is involved.
+describe('scripts/ci-install-playwright.sh stall watchdog', () => {
+  const watch = (body: string, env: Record<string, string> = {}) => {
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     writeFileSync(join(bin, 'fuser'), '#!/usr/bin/env bash\nexit 1\n');
-    writeFileSync(
-      join(bin, 'timeout'),
-      `#!/usr/bin/env bash\necho "budget=$3" >> "${join(dir, 'budgets')}"\nshift 3\nexec "$@"\n`,
-    );
     chmodSync(join(bin, 'fuser'), 0o755);
-    chmodSync(join(bin, 'timeout'), 0o755);
-    const cmd = join(dir, 'fail.sh');
-    writeFileSync(cmd, '#!/usr/bin/env bash\nexit 1\n');
+    const progress = join(dir, 'progress');
+    writeFileSync(progress, '');
+    const cmd = join(dir, 'install.sh');
+    writeFileSync(cmd, `#!/usr/bin/env bash\nPROGRESS="${progress}"\n${body}\n`);
     chmodSync(cmd, 0o755);
+    const t0 = Date.now();
     const r = spawnSync('bash', [SCRIPT], {
       encoding: 'utf8',
+      timeout: 90_000, // a watchdog that fails to kill must fail the test, not hang it
       env: {
         ...process.env,
-        ATTEMPT_TIMEOUT: '',
-        ATTEMPT_TIMEOUT_STEP: '',
-        MAX_ATTEMPTS: '',
         PATH: `${bin}:${process.env.PATH}`,
         SUDO: '',
         LOCK_FILES: lock,
         INSTALL_CMD: cmd,
-        CONFIGURE_CMD: 'true',
+        PROGRESS_CMD: `wc -c ${progress}`,
+        STALL_TIMEOUT: '3',
+        WATCH_POLL: '1',
+        KILL_GRACE: '1',
         BACKOFF: '0',
+        CONFIGURE_CMD: 'true',
+        MAX_ATTEMPTS: '2',
         ...env,
       },
     });
-    expect(r.status).toBe(1);
-    return readFileSync(join(dir, 'budgets'), 'utf8').trim().split('\n');
+    return { ...r, seconds: (Date.now() - t0) / 1000 };
   };
 
-  it('grows by ATTEMPT_TIMEOUT_STEP each attempt', () => {
-    expect(
-      budgets({ ATTEMPT_TIMEOUT: '240', ATTEMPT_TIMEOUT_STEP: '180', MAX_ATTEMPTS: '3' }),
-    ).toEqual(['budget=240', 'budget=420', 'budget=600']);
-  });
-
-  it('defaults to a growing budget (240/390/540)', () => {
-    expect(budgets({})).toEqual(['budget=240', 'budget=390', 'budget=540']);
-  });
-
-  it('stays constant when the step is 0', () => {
-    expect(budgets({ ATTEMPT_TIMEOUT: '7', ATTEMPT_TIMEOUT_STEP: '0', MAX_ATTEMPTS: '2' })).toEqual(
-      ['budget=7', 'budget=7'],
+  it('does not kill an attempt that keeps making progress, however long it takes', () => {
+    // 8 s total, well past the 3 s stall window, but the progress source grows every second
+    const r = watch(
+      'for i in 1 2 3 4 5 6 7 8; do echo x >> "$PROGRESS"; sleep 1; done; echo finished',
     );
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('finished');
+    expect(r.stdout).not.toContain('no install progress');
+    expect(r.stdout).not.toContain('failed (attempt');
+    expect(r.seconds).toBeGreaterThan(7);
+  });
+
+  it('kills a stalled attempt after STALL_TIMEOUT and retries it', () => {
+    const marker = join(dir, 'first');
+    const r = watch(`
+if [ ! -e "${marker}" ]; then : > "${marker}"; echo started-and-stalled; sleep 60; fi
+echo second-attempt-ok`);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('no install progress for 3s: killing the attempt');
+    expect(r.stdout).toContain('failed (attempt 1)');
+    expect(r.stdout).toContain('second-attempt-ok');
+    expect(r.seconds).toBeLessThan(30); // killed at ~3-5 s, not after the 60 s sleep
+  });
+
+  it('counts the stall from the LAST progress, not from the start', () => {
+    // progresses for 6 s (longer than the 3 s window), then stalls: killed ~3 s after the last progress
+    const r = watch('for i in 1 2 3 4 5 6; do echo x >> "$PROGRESS"; sleep 1; done; sleep 60', {
+      MAX_ATTEMPTS: '1',
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('no install progress');
+    expect(r.seconds).toBeGreaterThan(9); // 6 s of progress + the 3 s stall window: a stall counted from the start would kill at ~4 s
+    expect(r.seconds).toBeLessThan(25);
+  });
+
+  it('kills the whole process group of a stalled attempt, not just the wrapper', () => {
+    const pidFile = join(dir, 'child-pid');
+    watch(`sleep 60 >/dev/null 2>&1 & echo $! > "${pidFile}"; wait`, { MAX_ATTEMPTS: '1' });
+    const child = Number(readFileSync(pidFile, 'utf8').trim());
+    spawnSync('sleep', ['0.5']);
+    expect(() => process.kill(child, 0)).toThrow(); // gone: the group was killed
+  });
+
+  it('escalates to KILL when the stalled attempt ignores TERM', () => {
+    const r = watch('trap "" TERM; while true; do sleep 1; done', { MAX_ATTEMPTS: '1' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('no install progress');
+    expect(r.seconds).toBeLessThan(30); // without the KILL the loop above never ends and the spawn would time out
+  });
+
+  it('returns the install failure status without waiting for a stall when the install exits non-zero', () => {
+    const r = watch('exit 1', { MAX_ATTEMPTS: '2', STALL_TIMEOUT: '60' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('failed (attempt 2)');
+    expect(r.stdout).not.toContain('no install progress');
+    expect(r.seconds).toBeLessThan(15);
+  });
+
+  it('sums every line of PROGRESS_CMD: growth on any one line (not just the first) is progress', () => {
+    // three "paths" like the real du output; only the LAST one grows (the dpkg/browser-cache phases while apt's archives are done)
+    const du = join(dir, 'fake-du.sh');
+    writeFileSync(
+      du,
+      `#!/usr/bin/env bash\necho "100 a"\necho "200 b"\nwc -c < "${join(dir, 'progress')}"\n`,
+    );
+    chmodSync(du, 0o755);
+    const r = watch(
+      'for i in 1 2 3 4 5 6 7 8; do echo x >> "$PROGRESS"; sleep 1; done; echo finished',
+      {
+        PROGRESS_CMD: du,
+      },
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('finished');
+    expect(r.stdout).not.toContain('no install progress');
+  });
+
+  it('sends TERM first and lets the attempt exit cleanly during the grace period, before any KILL', () => {
+    const marker = join(dir, 'got-term');
+    const r = watch(
+      `trap 'echo cleaned-up > "${marker}"; exit 0' TERM; while true; do sleep 1; done`,
+      {
+        MAX_ATTEMPTS: '1',
+        KILL_GRACE: '5',
+      },
+    );
+    expect(r.stdout).toContain('no install progress');
+    expect(readFileSync(marker, 'utf8').trim()).toBe('cleaned-up'); // TERM reached the attempt (a KILL-only watchdog never runs the trap)
+    expect(r.status).toBe(1); // a killed attempt is a failed attempt even if it exited 0 on TERM
+    expect(r.seconds).toBeGreaterThan(5); // the grace period was waited out before the final KILL
+  });
+
+  it('measures progress as the sum of PROGRESS_CMD output, and a failing PROGRESS_CMD counts as no progress', () => {
+    const r = watch('sleep 60', { PROGRESS_CMD: 'false', MAX_ATTEMPTS: '1' });
+    expect(r.stdout).toContain('no install progress');
+    // the DEFAULT command (not any other mention in the script) must watch every phase's output
+    const defaults = /^PROGRESS_CMD=.*$/m.exec(readFileSync(SCRIPT, 'utf8'))?.[0] ?? '';
+    for (const watched of [
+      '/var/cache/apt/archives',
+      '/var/lib/apt/lists',
+      '/var/lib/dpkg',
+      '.cache/ms-playwright',
+      'playwright-download-',
+    ])
+      expect(defaults, `${watched} must be watched`).toContain(watched);
   });
 });

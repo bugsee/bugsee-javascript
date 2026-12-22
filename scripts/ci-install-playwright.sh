@@ -14,16 +14,21 @@ set -uo pipefail
 
 LOCK_FILES=${LOCK_FILES:-"/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock"}
 MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
-# Attempt N gets ATTEMPT_TIMEOUT + (N-1) * ATTEMPT_TIMEOUT_STEP seconds (#605): apt keeps the .debs it finished between
-# attempts, so on a slow mirror (~190 kB/s, 140 MB of archives) a constant cap is killed mid-download every time while a
-# growing one lets the last attempt finish. 240/390/540 by default; the workflow's step budget (kill grace, backoff, lock waits) is worked out in ci.yml.
-ATTEMPT_TIMEOUT=${ATTEMPT_TIMEOUT:-240}
-ATTEMPT_TIMEOUT_STEP=${ATTEMPT_TIMEOUT_STEP:-150}
+# An attempt is NOT bounded by wall-clock time (#605): a slow mirror (observed ~100 kB/s, 140 MB of archives) makes a healthy
+# download take ~25 minutes, and every fixed or growing per-attempt cap killed it mid-download. Instead an attempt is killed
+# only when it makes NO PROGRESS for STALL_TIMEOUT seconds. Progress = the disk usage PROGRESS_CMD reports (apt's archives
+# incl. the partial download, apt lists, dpkg's database while packages are unpacked, Playwright's browser cache, and the playwright-download-* temp folders its
+# browser zips download into before they are unpacked) changed.
+# The step's own timeout-minutes is the overall bound.
+STALL_TIMEOUT=${STALL_TIMEOUT:-180}   # seconds without progress before an attempt is killed
+WATCH_POLL=${WATCH_POLL:-5}           # seconds between progress probes
+KILL_GRACE=${KILL_GRACE:-15}          # seconds between TERM and KILL of a stalled attempt
 LOCK_WAIT=${LOCK_WAIT:-120}   # seconds to wait for the locks to free before an attempt
 POLL=${POLL:-5}            # seconds between lock probes
 BACKOFF=${BACKOFF:-20}        # attempt N sleeps N*BACKOFF after failing
 SUDO=${SUDO-sudo}
 CONFIGURE_CMD=${CONFIGURE_CMD-"$SUDO dpkg --configure -a"}  # deliberately NOT time-bounded: killing it leaves dpkg "interrupted" and fails the next attempt
+PROGRESS_CMD=${PROGRESS_CMD-"$SUDO du -sk /var/cache/apt/archives /var/lib/apt/lists /var/lib/dpkg $HOME/.cache/ms-playwright ${TMPDIR:-/tmp}/playwright-download-*"}
 INSTALL_CMD=${INSTALL_CMD:-pnpm --filter @bugsee/instrumentation-tests exec playwright install --with-deps chromium firefox webkit}
 
 # PIDs (one per line) holding any of the lock files open.
@@ -75,7 +80,7 @@ is_attempt_orphan() {
   [ -n "$age" ] && [ "$age" -le $(($(date +%s) - SCRIPT_START + 1)) ]
 }
 
-# Terminate the apt/dpkg processes orphaned by our own attempt timeout. Never one that predates the script, descends from one
+# Terminate the apt/dpkg processes orphaned by killing a stalled attempt. Never one that predates the script, descends from one
 # that did, or started before this script (those belong to someone else).
 kill_orphans() {
   local pid
@@ -89,11 +94,44 @@ kill_orphans() {
   done
 }
 
+# A number that changes whenever the install makes progress (the sum of the first column of PROGRESS_CMD's output).
+progress() {
+  # shellcheck disable=SC2086
+  $PROGRESS_CMD 2>/dev/null | awk '{ s += $1 } END { print s + 0 }'
+}
+
+# Run one install attempt; kill it (its whole process group) if it stalls. Returns the install's status, or 1 when killed.
+run_attempt() {
+  local pid last cur stalled_since=$SECONDS
+  # job control: the background job gets its own process group, so a kill reaches pnpm -> node -> sudo, not just the wrapper
+  set -m
+  # shellcheck disable=SC2086
+  $INSTALL_CMD &
+  pid=$!
+  set +m
+  last=$(progress)
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep "$WATCH_POLL"
+    cur=$(progress)
+    if [ "$cur" != "$last" ]; then
+      last=$cur
+      stalled_since=$SECONDS
+    elif [ $((SECONDS - stalled_since)) -ge "$STALL_TIMEOUT" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "no install progress for ${STALL_TIMEOUT}s: killing the attempt"
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      sleep "$KILL_GRACE"
+      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+  done
+  wait "$pid"
+}
+
 attempt=1
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
   wait_for_locks || true
-  # shellcheck disable=SC2086
-  if timeout -k 15 $((ATTEMPT_TIMEOUT + (attempt - 1) * ATTEMPT_TIMEOUT_STEP)) $INSTALL_CMD; then exit 0; fi
+  if run_attempt; then exit 0; fi
   echo "Playwright install failed (attempt $attempt)"
   [ "$attempt" -lt "$MAX_ATTEMPTS" ] || break
   kill_orphans

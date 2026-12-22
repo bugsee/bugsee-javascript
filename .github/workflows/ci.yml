@@ -247,7 +247,7 @@ jobs:
   e2e-suite:
     name: E2E · ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
@@ -388,21 +388,21 @@ jobs:
 
       - name: Install Playwright's browsers (${{ matrix.browsers }})
         if: matrix.browsers != ''
-        # Hosted-runner DNS/mirror outages make `apt` hang for ~20 minutes before failing (seen 2026-11-11),
-        # so bound each attempt and retry; apt itself is told to retry and give up quickly.
-        # The per-attempt `timeout` orphans the `apt-get` it kills the wrapper of; that orphan keeps the dpkg lock and
-        # failed every retry with "dpkg frontend lock was locked by /usr/bin/apt-get" (#306). The script reaps such
-        # orphans and waits for the apt/dpkg locks between attempts (tested in
-        # packages/instrumentation-tests/test/ci-install-playwright.test.ts). Each attempt's time budget grows
-        # (the script's 240/+150 s defaults, #605) because the archives apt finished survive an attempt. Worst case, with the 15 s kill
-        # grace, the backoff and a 60 s lock wait before each attempt: 255+405+555 + 60 + 180 = 1455 s, under the 1500 s
-        # step limit with ~45 s to spare (ci-shards.test.ts checks this sum; ci-install-playwright.test.ts pins the
-        # per-attempt budgets). The `dpkg --configure -a` repair between attempts is deliberately unbounded (killing it
-        # would leave dpkg "interrupted" and fail the next attempt); the step limit is its backstop. LOCK_WAIT is lowered
-        # from 120 to 60 s to fit; apt's own DPkg::Lock::Timeout below still waits out a held lock inside an attempt.
-        timeout-minutes: 25
+        # Hosted-runner DNS/mirror outages make `apt` hang for ~20 minutes before failing (seen 2026-11-11), and a slow
+        # mirror (~100 kB/s, run 51088211557) needs ~25 minutes for the ~140 MB of archives while still making progress.
+        # So an attempt is NOT bounded by wall-clock time: scripts/ci-install-playwright.sh kills one only when it makes no
+        # progress for 180 s (apt archives, lists, dpkg database, browser cache and the browser zips' download folders), and retries; this step's timeout is the overall
+        # bound. Cold install at 100 kB/s: 140 MB = 1400 s, ~600 s for apt update, dpkg and the browser downloads, plus two
+        # stalled attempts (2 x (180 + 15) s), the backoff (60 s) and a lock wait before each attempt (3 x 120 s) = 2810 s, so
+        # the limit is 55 minutes (3300 s: ~8 minutes of headroom, enough for the same download at ~85 kB/s), and the
+        # job's limit (80) leaves 25 more for setup and the suites (ci-shards.test.ts checks this arithmetic).
+        # A killed attempt orphans the `apt-get` it kills the wrapper of; that orphan keeps the dpkg lock and failed every
+        # retry with "dpkg frontend lock was locked by /usr/bin/apt-get" (#306). The script reaps such orphans and waits for
+        # the apt/dpkg locks between attempts (tested in packages/instrumentation-tests/test/ci-install-playwright.test.ts).
+        # The `dpkg --configure -a` repair between attempts is deliberately unbounded (killing it would leave dpkg
+        # "interrupted" and fail the next attempt).
+        timeout-minutes: 55
         env:
-          LOCK_WAIT: '60'
           INSTALL_CMD: pnpm --filter @bugsee/instrumentation-tests exec playwright install --with-deps ${{ matrix.browsers }}
         run: |
           # Belt and braces: apt-get keeps downloaded .debs by default, but an image-level docker-clean hook would delete

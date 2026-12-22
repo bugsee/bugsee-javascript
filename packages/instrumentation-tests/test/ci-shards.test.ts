@@ -27,6 +27,7 @@ interface Step {
 }
 interface Job {
   name: string;
+  'timeout-minutes'?: number;
   if?: string;
   'continue-on-error'?: unknown;
   needs?: string[];
@@ -379,12 +380,9 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     // the `steps.<id>.outputs` references must name real step ids (a rename would read as '' and silently drop the guards)
     expect(steps.find((x) => x.name?.startsWith('Playwright cache key'))?.id).toBe('pw-key');
     expect(restore?.id).toBe('pw-cache');
-    // the version really is the last word of `playwright --version`, and the install step must not override the script's growing budget
+    // the version really is the last word of `playwright --version`, and CI runs the script's tested defaults
     expect(steps.find((x) => x.name?.startsWith('Playwright cache key'))?.run).toContain(
       "awk '{print $NF}'",
-    );
-    expect(steps.find((x) => x.name?.startsWith('Install Playwright'))?.env).not.toHaveProperty(
-      'ATTEMPT_TIMEOUT_STEP',
     );
     const e2e = steps.findIndex((x) => x.name?.startsWith('E2E suites'));
     expect(steps.findIndex((x) => x === save)).toBeLessThan(e2e); // a failing test must not turn the final save into a partial one
@@ -406,36 +404,38 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(stage).toBeLessThan(steps.findIndex((x) => x === save));
   });
 
-  it("the install step's worst case (grace, backoff, lock waits, growing attempts) fits its timeout-minutes", () => {
-    const install = workflow().jobs['e2e-suite']?.steps.find((x) =>
-      x.name?.startsWith('Install Playwright'),
-    );
+  it('a cold install on a slow mirror fits the install step, and the job outlives the step', () => {
+    const job = workflow().jobs['e2e-suite'];
+    const install = job?.steps.find((x) => x.name?.startsWith('Install Playwright'));
     const script = readFileSync(
       new URL('../../../scripts/ci-install-playwright.sh', import.meta.url),
       'utf8',
     );
-    // the workflow's env wins over the script's default, exactly as at run time
+    // the workflow's env wins over the script's default, exactly as at run time (an empty value is unset to `${VAR:-default}`)
     const knob = (name: string): number => {
-      // an empty value is "unset" to the script's `${VAR:-default}`, so it falls through to the default too
       const v =
         install?.env?.[name] || new RegExp(`${name}=\\$\\{${name}:-(\\d+)\\}`).exec(script)?.[1];
       expect(Number.isFinite(Number(v)) && v !== undefined, `${name} must be readable`).toBe(true);
       return Number(v);
     };
-    const grace = Number(/timeout -k (\d+)/.exec(script)?.[1]);
-    expect(Number.isFinite(grace)).toBe(true);
-    const attempts = knob('MAX_ATTEMPTS');
-    let total = 0;
-    for (let n = 1; n <= attempts; n++) {
-      total +=
-        knob('ATTEMPT_TIMEOUT') +
-        (n - 1) * knob('ATTEMPT_TIMEOUT_STEP') +
-        grace +
-        knob('LOCK_WAIT');
-    }
-    // between attempts: the backoff (the dpkg --configure repair is deliberately unbounded; the step limit backs it)
-    for (let n = 1; n < attempts; n++) total += n * knob('BACKOFF');
-    expect(total).toBeLessThan((install?.['timeout-minutes'] ?? 0) * 60);
+    // Run 51088211557: ~100 kB/s for 140 MB of archives, progressing the whole time. Such a run must complete: the attempt is
+    // only killed when it stalls (so it never is), and the step limit has to cover the whole slow download.
+    const downloadSeconds = 140_000 / 100;
+    const aptDpkgAndBrowsers = 600;
+    const stalledAttempts = knob('MAX_ATTEMPTS') - 1;
+    const stall = knob('STALL_TIMEOUT') + knob('KILL_GRACE');
+    let backoff = 0;
+    for (let n = 1; n <= stalledAttempts; n++) backoff += n * knob('BACKOFF');
+    const lockWaits = knob('MAX_ATTEMPTS') * knob('LOCK_WAIT'); // contention before every attempt, the worst case
+    const total =
+      downloadSeconds + aptDpkgAndBrowsers + stalledAttempts * stall + backoff + lockWaits;
+    const stepSeconds = (install?.['timeout-minutes'] ?? 0) * 60;
+    expect(total).toBeLessThan(stepSeconds);
+    // the job must outlive the step (else the job limit, not the step's, ends a slow run) with room for setup and the suites
+    expect((job?.['timeout-minutes'] ?? 0) * 60).toBeGreaterThanOrEqual(stepSeconds + 25 * 60);
+    // the stall window must be long enough not to mistake a slow phase for a stall (a wall-clock cap is what failed in #605)
+    expect(knob('STALL_TIMEOUT')).toBeGreaterThanOrEqual(120);
+    expect(install?.env).not.toHaveProperty('STALL_TIMEOUT'); // CI runs the tested default
   });
 
   // Round 16: the gate's jobs run the steps of the repository's own composite actions too (`uses: ./.github/actions/setup`): a
