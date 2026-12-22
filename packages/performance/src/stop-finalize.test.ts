@@ -500,4 +500,10 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
       expect.objectContaining({ message: 'uploader clear broke' }),
     );
   });
+
+  it('an unsampled pageload (never sent) has nothing to finalize: stop() does not wait', () => {
+    const { wired, live } = setup({ sampleRate: 0 });
+    expect(wired?.stopWithGrace()).toBeUndefined();
+    expect(live(STOP_GRACE_MS)).toHaveLength(0);
+  });
 });

@@ -298,6 +298,7 @@ export function collectPageLoadVitals(
   };
   return ObjectAssign(teardown, {
     isInFlight: () => !started,
+    isSampled: () => transaction.isSampled(),
     finalizeForStop: () => finalize(true),
     onFinalized: (callback: () => void) => {
       onFinalized = callback;
@@ -315,6 +316,8 @@ export const STOP_TERMINATION_REASON = 'shutdown';
 export type PageLoadHandle = (() => void) & {
   /** True until the transaction was finalized (page hidden, or {@link finalizeForStop}). */
   isInFlight(): boolean;
+  /** Whether the transaction is sampled (an unsampled one is never sent, so stop() has nothing to wait for). */
+  isSampled(): boolean;
   /** Finalize the in-flight transaction with the values so far, marked as terminated early. Idempotent:
    *  false (and nothing done) when it was already finalized by the page hide or an earlier call. */
   finalizeForStop(): boolean;

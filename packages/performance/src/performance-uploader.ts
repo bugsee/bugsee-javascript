@@ -64,7 +64,9 @@ export function createPerformanceUploader(deps: PerformanceUploaderDeps): Perfor
     // then(done, done), not finally(): the failure is the caller's (the await below), never a second, unhandled rejection.
     const done = (): void => void inFlight.delete(mine);
     void mine.then(done, done);
-    await Promise.all([...inFlight]);
+    // Others' failures are theirs: they reject to their own callers only.
+    const others = [...inFlight].filter((p) => p !== mine).map((p) => p.catch(() => undefined));
+    await Promise.all([mine, ...others]);
   };
 
   // Realtime: every add to the store triggers a flush. Done by wrapping `add` while started, so neither the

@@ -232,7 +232,12 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
     stopWithGrace() {
       if (stopFinalization !== undefined) return stopFinalization;
       // Nothing to finalize; and a client that is no longer launched (killed by a rejected token) must not send again.
-      if (offPageload === undefined || !offPageload.isInFlight() || !options.client.isLaunched())
+      if (
+        offPageload === undefined ||
+        !offPageload.isInFlight() ||
+        !offPageload.isSampled() || // never sent: nothing worth a grace wait
+        !options.client.isLaunched()
+      )
         return undefined;
       const pageload = offPageload;
       // stop() means stop: nothing new is recorded during the window (only the pageload keeps collecting its late vitals).

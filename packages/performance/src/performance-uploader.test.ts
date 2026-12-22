@@ -243,4 +243,28 @@ describe('flush() waits for realtime sends already in flight', () => {
       host.process.off('unhandledRejection', unhandled);
     }
   });
+
+  it('a failed flush rejects to its own caller only, not to a flush running alongside it', async () => {
+    let call = 0;
+    const uploader = createPerformanceUploader({
+      store: createTransactionStore(),
+      send: async () => {},
+      scheduler: {
+        setInterval: () => 'h',
+        clearInterval: () => {
+          throw new Error('clear broke');
+        },
+      },
+      // the first flush finds the client inactive (and its stop throws); the second finds it active
+      isActive: () => {
+        call += 1;
+        return call > 1;
+      },
+    });
+    uploader.start();
+    const first = uploader.flush();
+    const second = uploader.flush();
+    await expect(first).rejects.toThrow('clear broke');
+    await expect(second).resolves.toBeUndefined();
+  });
 });
