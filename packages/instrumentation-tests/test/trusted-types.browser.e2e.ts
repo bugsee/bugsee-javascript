@@ -1,8 +1,8 @@
 // REAL-BROWSER Trusted Types e2e (#522). The page is served with `Content-Security-Policy: require-trusted-types-for 'script'`, so
 // the engine THROWS a TypeError (and raises `securitypolicyviolation`) when a string reaches an HTML / script sink
 // (`innerHTML`, `insertAdjacentHTML`, `document.write`, `srcdoc`, `new Function`, `eval`, a string `setTimeout`, `new Worker(url)`, ...).
-// The full browser SDK is launched with session replay (and the canvas add-on in its draw-call mode; the snapshot
-// mode's image-bitmap worker is a Trusted Types sink the SDK steers around, see replay-canvas-trusted-types.browser.e2e.ts, #545), the report dialog is opened and sent, and nothing the SDK does may trip a sink: no `securitypolicyviolation`, no TypeError
+// The full browser SDK is launched with session replay (and the canvas add-on in its draw-call and its snapshot mode; the snapshot
+// mode's image-bitmap worker is a Trusted Types sink the recorder passes through its private `bugsee-rrweb` policy, #576; the pages whose allowlist refuses it are in replay-canvas-trusted-types.browser.e2e.ts), the report dialog is opened and sent, and nothing the SDK does may trip a sink: no `securitypolicyviolation`, no TypeError
 // out of the page, no console error naming Trusted Types, no SDK `onError`, and no `csp.violation` breadcrumb in the uploaded bundle.
 //
 // The lint rule (scripts/lint/no-trusted-types-sinks.grit) keeps source from growing a sink; this proves the BUNDLED SDK, the vendored
