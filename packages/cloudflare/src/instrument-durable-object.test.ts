@@ -6,6 +6,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { instrumentDurableObject } from './instrument-durable-object';
 import * as cfLaunch from './launch';
+import { withBugsee } from './with-bugsee';
 
 function fakeClient() {
   const store = createEdgeRequestContextStore();
@@ -457,5 +458,268 @@ describe('an unusable Durable Object id yields NO owner', () => {
 
   it('still accepts an ordinary non-empty id (the canary — the guards did not reject everything)', async () => {
     await expect(ownerFor({ toString: () => 'room-17' })).resolves.toBe('room-17');
+  });
+});
+
+describe('instrumentDurableObject — onError fallback chain (#611)', () => {
+  class MyDO {
+    constructor(
+      public ctx: unknown,
+      public env: unknown,
+    ) {}
+    async fetch(_request: Request): Promise<Response> {
+      return new Response('ok');
+    }
+  }
+  // An invalid flushTimeoutMs is the report every case below triggers (one message, once per sink).
+  const invoke = async (
+    config: Parameters<typeof instrumentDurableObject>[0],
+    onError?: (e: unknown) => void,
+  ) => {
+    const Instrumented = instrumentDurableObject(config, MyDO, {
+      flushTimeoutMs: Number.NaN,
+      ...(onError !== undefined ? { onError } : {}),
+    });
+    const instance = new Instrumented(ctxStub(), {}) as unknown as {
+      fetch(r: Request): Promise<Response>;
+    };
+    await instance.fetch(new Request('https://x.test/'));
+    await instance.fetch(new Request('https://x.test/'));
+  };
+  const stubLaunch = () => vi.spyOn(cfLaunch, 'launch').mockReturnValue(fakeClient().client);
+  const workerLaunch = (onError: (e: unknown) => void) => {
+    const requests = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      body: new TextEncoder().encode(JSON.stringify({ access_token: 'a' })),
+    }));
+    cfLaunch.launch('tok', { onError, transport: requests, detectCrashes: false });
+  };
+
+  it('worker-level onError only: the Durable Object reports to it, once', async () => {
+    const workerOnError = vi.fn();
+    workerLaunch(workerOnError);
+    await invoke('tok');
+    const messages = workerOnError.mock.calls.map((c) => String((c[0] as Error).message));
+    expect(messages.filter((m) => m.includes('flushTimeoutMs'))).toHaveLength(1);
+  });
+
+  it('per-DO onError only: called once', async () => {
+    stubLaunch();
+    const own = vi.fn();
+    await invoke('tok', own);
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(String((own.mock.calls[0]?.[0] as Error).message)).toContain('flushTimeoutMs');
+  });
+
+  it('both: the per-DO onError wins and the worker one is not told', async () => {
+    const workerOnError = vi.fn();
+    workerLaunch(workerOnError);
+    const own = vi.fn();
+    await invoke('tok', own);
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(String((own.mock.calls[0]?.[0] as Error).message)).toContain('flushTimeoutMs');
+    expect(
+      workerOnError.mock.calls.filter((c) =>
+        String((c[0] as Error).message).includes('flushTimeoutMs'),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("the DO's own launch-config onError is used, and loses to the per-DO option", async () => {
+    stubLaunch();
+    const cfg = vi.fn();
+    await invoke({ appToken: 'tok', onError: cfg });
+    expect(cfg).toHaveBeenCalledTimes(1);
+    expect(String((cfg.mock.calls[0]?.[0] as Error).message)).toContain('flushTimeoutMs');
+    const own = vi.fn();
+    const cfg2 = vi.fn();
+    await invoke({ appToken: 'tok', onError: cfg2 }, own);
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(String((own.mock.calls[0]?.[0] as Error).message)).toContain('flushTimeoutMs');
+    expect(cfg2).not.toHaveBeenCalled();
+  });
+
+  it('a throwing onError never breaks the invocation, and none anywhere drops the report', async () => {
+    stubLaunch();
+    await expect(
+      invoke('tok', () => {
+        throw new Error('sink');
+      }),
+    ).resolves.toBeUndefined();
+    await expect(invoke('tok')).resolves.toBeUndefined();
+  });
+
+  it("a stopped worker client's onError is no longer a fallback", async () => {
+    const workerOnError = vi.fn();
+    workerLaunch(workerOnError);
+    await cfLaunch.getLaunchedClient()?.stop(0);
+    expect(cfLaunch.getLaunchedOnError()).toBeUndefined();
+    stubLaunch();
+    await invoke('tok');
+    expect(workerOnError).not.toHaveBeenCalled();
+  });
+
+  it('a worker launched WITHOUT onError leaves nothing to fall back to', async () => {
+    cfLaunch.launch('tok', {
+      detectCrashes: false,
+      transport: vi.fn(async () => ({
+        status: 200,
+        headers: {},
+        body: new TextEncoder().encode('{"access_token":"a"}'),
+      })),
+    });
+    expect(cfLaunch.getLaunchedOnError()).toBeUndefined();
+    await expect(invoke('tok')).resolves.toBeUndefined();
+  });
+
+  const realCfg = (onError?: (e: unknown) => void) => ({
+    appToken: 'tok',
+    detectCrashes: false,
+    transport: vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      body: new TextEncoder().encode('{"access_token":"a"}'),
+    })),
+    ...(onError !== undefined ? { onError } : {}),
+  });
+  const flushTimeoutReports = (m: ReturnType<typeof vi.fn>) =>
+    m.mock.calls.filter((c) => String((c[0] as Error).message).includes('flushTimeoutMs'));
+
+  it("the DO's own config onError beats the worker's", async () => {
+    const workerOnError = vi.fn();
+    workerLaunch(workerOnError);
+    const cfg = vi.fn();
+    await invoke({ ...realCfg(cfg) });
+    expect(cfg).toHaveBeenCalledTimes(1);
+    expect(String((cfg.mock.calls[0]?.[0] as Error).message)).toContain('flushTimeoutMs');
+    expect(flushTimeoutReports(workerOnError)).toHaveLength(0);
+  });
+
+  it('a Worker wrapped with withBugsee supplies the fallback even when the Durable Object launched the client first', async () => {
+    const workerOnError = vi.fn();
+    const Instrumented = instrumentDurableObject(realCfg(), MyDO, { flushTimeoutMs: Number.NaN });
+    const instance = new Instrumented(ctxStub(), {}) as unknown as {
+      fetch(r: Request): Promise<Response>;
+    };
+    await withBugsee(realCfg(workerOnError), {
+      fetch: async (_r: Request, _e: unknown, _c: unknown) => new Response('w'),
+    }).fetch?.(new Request('https://x.test/'), {}, { waitUntil: () => {} });
+    await instance.fetch(new Request('https://x.test/'));
+    expect(flushTimeoutReports(workerOnError)).toHaveLength(1);
+  });
+
+  it('a Worker onError does not replace the one the isolate was launched with', async () => {
+    const first = vi.fn();
+    workerLaunch(first);
+    const second = vi.fn();
+    await withBugsee(realCfg(second), {
+      fetch: async (_r: Request, _e: unknown, _c: unknown) => new Response('w'),
+    }).fetch?.(new Request('https://x.test/'), {}, { waitUntil: () => {} });
+    await invoke('tok');
+    expect(flushTimeoutReports(first)).toHaveLength(1);
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('follows the config carrier: another isolate onError is not used', async () => {
+    const other = vi.fn();
+    const carrier = {};
+    cfLaunch.launch('tok', { ...realCfg(other), carrier });
+    await invoke('tok');
+    expect(other).not.toHaveBeenCalled();
+    await invoke({ ...realCfg(), carrier });
+    expect(flushTimeoutReports(other)).toHaveLength(1);
+    await cfLaunch.getLaunchedClient(carrier)?.stop(0);
+  });
+
+  it('a report made before any destination exists is not lost for one that appears later', async () => {
+    const Instrumented = instrumentDurableObject(realCfg(), MyDO, { flushTimeoutMs: Number.NaN });
+    const instance = new Instrumented(ctxStub(), {}) as unknown as {
+      fetch(r: Request): Promise<Response>;
+    };
+    await instance.fetch(new Request('https://x.test/'));
+    const workerOnError = vi.fn();
+    await withBugsee(realCfg(workerOnError), {
+      fetch: async (_r: Request, _e: unknown, _c: unknown) => new Response('w'),
+    }).fetch?.(new Request('https://x.test/'), {}, { waitUntil: () => {} });
+    await instance.fetch(new Request('https://x.test/'));
+    expect(flushTimeoutReports(workerOnError)).toHaveLength(1);
+  });
+
+  it('two classes reporting the same message to one destination tell it once', async () => {
+    const shared = vi.fn();
+    workerLaunch(shared);
+    await invoke('tok');
+    await invoke('tok');
+    expect(flushTimeoutReports(shared)).toHaveLength(1);
+  });
+
+  it('a non-function onError is no destination and never breaks the invocation', async () => {
+    stubLaunch();
+    const Instrumented = instrumentDurableObject('tok', MyDO, {
+      onError: 'x' as unknown as () => void,
+    });
+    const instance = new Instrumented(ctxStub(), {}) as unknown as {
+      fetch(r: Request): Promise<Response>;
+    };
+    expect(await (await instance.fetch(new Request('https://x.test/'))).text()).toBe('ok');
+  });
+
+  it('one function reached as the config onError AND as the isolate fallback is told once', async () => {
+    const shared = vi.fn();
+    workerLaunch(shared);
+    await invoke(realCfg(shared));
+    await invoke('tok');
+    expect(flushTimeoutReports(shared)).toHaveLength(1);
+  });
+
+  it('a throwing destination is called and contained', async () => {
+    stubLaunch();
+    const throwing = vi.fn(() => {
+      throw new Error('sink');
+    });
+    await expect(invoke('tok', throwing)).resolves.toBeUndefined();
+    expect(throwing).toHaveBeenCalledTimes(1);
+  });
+
+  it('a relaunch without onError forgets the earlier one', async () => {
+    workerLaunch(vi.fn());
+    await cfLaunch.getLaunchedClient()?.stop(0);
+    cfLaunch.launch('tok', realCfg());
+    expect(cfLaunch.getLaunchedOnError()).toBeUndefined();
+  });
+
+  it('a non-function onError does not hide the ones below it', async () => {
+    const workerOnError = vi.fn();
+    workerLaunch(workerOnError);
+    const Instrumented = instrumentDurableObject('tok', MyDO, {
+      flushTimeoutMs: Number.NaN,
+      onError: 'x' as unknown as () => void,
+    });
+    const instance = new Instrumented(ctxStub(), {}) as unknown as {
+      fetch(r: Request): Promise<Response>;
+    };
+    await instance.fetch(new Request('https://x.test/'));
+    expect(flushTimeoutReports(workerOnError)).toHaveLength(1);
+  });
+
+  it('a launcher on another carrier records its config onError for that carrier only', async () => {
+    const carrier = {};
+    const cfg = realCfg();
+    cfLaunch.launch('tok', { ...cfg, carrier });
+    const onError = vi.fn();
+    await invoke({ ...realCfg(onError), carrier }); // client reused: its config onError is adopted for `carrier`
+    expect(cfLaunch.getLaunchedOnError(carrier)).toBe(onError);
+    expect(cfLaunch.getLaunchedOnError()).toBeUndefined();
+    await cfLaunch.getLaunchedClient(carrier)?.stop(0);
+  });
+
+  it('a repeat launch() on a running client does not replace or clear the recorded onError', async () => {
+    const first = vi.fn();
+    workerLaunch(first);
+    workerLaunch(vi.fn());
+    expect(cfLaunch.getLaunchedOnError()).toBe(first);
+    cfLaunch.launch('tok', realCfg());
+    expect(cfLaunch.getLaunchedOnError()).toBe(first);
   });
 });

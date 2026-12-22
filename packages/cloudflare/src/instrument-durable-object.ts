@@ -1,6 +1,7 @@
 import { readCallerOptions } from '@bugsee/util';
 import type { AttributeValue } from '@bugsee/vercel-edge';
 import { instrumentEdgeClass } from './instrument-class';
+import { getLaunchedOnError } from './launch';
 import { type BugseeWorkerConfig, createLazyLauncher } from './launch-config';
 import { cloudflareRequestAttributes } from './request-cf';
 
@@ -10,6 +11,15 @@ import { cloudflareRequestAttributes } from './request-cf';
 // handler-object `withBugsee`. This wraps the DO class so its lifecycle methods (`fetch` + `alarm`) each run in
 // a Bugsee context + flush via the constructor's `ctx`; arbitrary RPC methods are opt-in (default off, matching
 // Sentry's `instrumentPrototypeMethods`).
+
+type Sink = (error: unknown) => void;
+
+/** The first of the candidates that is a function; anything else (a hostile or mistyped option) is no destination and never breaks
+ *  the invocation. The runtime guards every call to it, and it is its own once-per-message key, so the same function is told once
+ *  however it was reached. */
+function firstSink(...candidates: unknown[]): Sink | undefined {
+  return candidates.find((candidate): candidate is Sink => typeof candidate === 'function');
+}
 
 /** The DO id as the tenant key. Defensive: `id` is absent in tests/stubs and a throwing `toString` must
  *  never break construction, so anything unusable yields `undefined` (no owner → no partitioning). */
@@ -46,7 +56,7 @@ export interface DurableObjectInstrumentOptions {
    * value, and not at all without one).
    */
   flushTimeoutMs?: number;
-  /** Where SDK-internal failures of the instrumented invocation are reported (an invalid `flushTimeoutMs`, an abandoned flush, a failed capture or flush). Never thrown into the invocation. Without it they are dropped; the worker launch config's `onError` is not consulted here. */
+  /** Where SDK-internal failures of the instrumented invocation are reported (an invalid `flushTimeoutMs`, an abandoned flush, a failed capture or flush). Never thrown into the invocation. When omitted it falls back to the `onError` in this class's own launch config, then to the `onError` of the client running in the same isolate (the Worker's `withBugsee` / `launch` config, once the isolate's client has one; if a Durable Object launched it first, the first launch config with an `onError` that has run supplies it); only the first one that is set receives a report. Without any, they are dropped. */
   onError?: (error: unknown) => void;
 }
 
@@ -71,7 +81,17 @@ export function instrumentDurableObject<C extends DurableObjectClass, Env = any>
     givenOptions,
   );
   // The runtime hands the constructor `env`, whatever the app declared it as.
-  const ensureClient = createLazyLauncher(config as BugseeWorkerConfig<unknown>);
+  // The destination of a report: this class's own `onError`, else the one in its launch config, else the client's in this isolate (read when the
+  // report is made: the Worker's launch may come after this class is declared). Undefined while there is none.
+  let configOnError: ((error: unknown) => void) | undefined;
+  let configCarrier: object | undefined;
+  const ensureClient = createLazyLauncher(
+    config as BugseeWorkerConfig<unknown>,
+    (launchOptions) => {
+      configOnError = launchOptions.onError;
+      configCarrier = launchOptions.carrier;
+    },
+  );
   return instrumentEdgeClass(
     ensureClient,
     durableObjectClass,
@@ -98,13 +118,12 @@ export function instrumentDurableObject<C extends DurableObjectClass, Env = any>
     // instances share one isolate. Without it their capture shares one ring and an incident in one uploads
     // every other tenant's data.
     durableObjectOwner,
-    options.flushTimeoutMs !== undefined || options.onError !== undefined
-      ? {
-          ...(options.flushTimeoutMs !== undefined
-            ? { flushTimeoutMs: options.flushTimeoutMs }
-            : {}),
-          ...(options.onError !== undefined ? { onError: options.onError } : {}),
-        }
-      : undefined,
+    {
+      ...(options.flushTimeoutMs !== undefined ? { flushTimeoutMs: options.flushTimeoutMs } : {}),
+      // A getter: the destination is resolved at each invocation.
+      get onError() {
+        return firstSink(options.onError, configOnError, getLaunchedOnError(configCarrier));
+      },
+    },
   );
 }
