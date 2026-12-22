@@ -202,11 +202,33 @@ export function parseBrowserFromUserAgent(userAgent: string): Identity {
  * against a string anything can rewrite. The version still comes from the UA parse (the only sync
  * source), which is why a disagreement can yield a name and version from different sources; that is
  * accepted deliberately, because the name is the field consumers key on.
+ *
+ * One correction runs first: iPadOS Safari, and iOS Chrome/Safari with "Request Desktop Site", send a
+ * `Macintosh; Intel Mac OS X 10_15_7` agent that is indistinguishable from a Mac's. The only tell is
+ * `navigator.maxTouchPoints`: no Mac has a touch screen, every iPad and iPhone reports 5. A Mac claim
+ * with more than one touch point, from a browser that declares no UA-CH platform, is therefore iOS, and its version is left EMPTY — the 10.15.7 in the
+ * string is frozen and says nothing about the iPadOS release, and no source gives a real one. iPad and
+ * iPhone are not told apart: the wire has no device-family field and screen size is not reliable
+ * (desktop mode on an iPhone and a small iPad overlap), so nothing is claimed.
  */
-export function detectOs(userAgent: string, uaDataPlatform: string | undefined): Identity {
+export function detectOs(
+  userAgent: string,
+  uaDataPlatform: string | undefined,
+  maxTouchPoints?: number,
+): Identity {
   const parsed = parseOsFromUserAgent(userAgent);
   const declared =
     uaDataPlatform === undefined ? undefined : normalizeUaDataPlatform(uaDataPlatform);
+  // Only when UA-CH is silent: iOS browsers are all WebKit and send no `userAgentData`, so a browser that DOES declare macOS is
+  // a Chromium on a Mac (touch emulation, a touch accessory) and its declaration stays authoritative.
+  if (
+    declared === undefined &&
+    parsed.type === 'macos' &&
+    maxTouchPoints !== undefined &&
+    maxTouchPoints > 1
+  ) {
+    return { type: 'ios', version: '' };
+  }
   return declared === undefined ? parsed : { type: declared, version: parsed.version };
 }
 

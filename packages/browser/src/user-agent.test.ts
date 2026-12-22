@@ -355,3 +355,46 @@ describe('iosVersionFrom — the iOS rule, scanned in linear time', () => {
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
+
+describe('detectOs - iPadOS and iPhone desktop mode claim to be a Mac (#627)', () => {
+  // Verbatim shapes: iPadOS Safari and iOS Chrome with "Request Desktop Site" both send the frozen Macintosh UA.
+  const ipadSafari =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15';
+  const iphoneChromeDesktop =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/157.0.7922.34 Safari/605.1.15';
+  const iphoneSafariDesktop = ipadSafari;
+
+  it.each([
+    ['iPad Safari', ipadSafari, 5],
+    ['iPhone Chrome in desktop mode', iphoneChromeDesktop, 5],
+    ['iPhone Safari in desktop mode', iphoneSafariDesktop, 2],
+  ])('%s is reported as iOS with NO version, not the frozen 10.15.7', (_name, ua, touch) => {
+    expect(detectOs(ua, undefined, touch)).toEqual({ type: 'ios', version: '' });
+  });
+
+  it('a real Mac (no touch points) stays macOS 10.15.7, Safari and Chrome alike', () => {
+    expect(detectOs(ipadSafari, undefined, 0)).toEqual({ type: 'macos', version: '10.15.7' });
+    expect(detectOs(UA.chromeMac, 'macOS', 0)).toEqual({ type: 'macos', version: '10.15.7' });
+  });
+
+  it('is unchanged when the touch count is unknown or a single point', () => {
+    expect(detectOs(ipadSafari, undefined, undefined).type).toBe('macos');
+    expect(detectOs(ipadSafari, undefined, 1).type).toBe('macos');
+  });
+
+  it('leaves a UA-CH declaration authoritative: Chromium that says macOS with touch is a Mac, not an iPad', () => {
+    expect(detectOs(UA.chromeMac, 'macOS', 5)).toEqual({ type: 'macos', version: '10.15.7' });
+    expect(detectOs(UA.chromeWin, 'Windows', 10)).toEqual({ type: 'windows', version: '10' });
+    expect(detectOs(UA.chromeWin, 'macOS', 5)).toEqual({ type: 'macos', version: '10' });
+  });
+
+  it('never rewrites a non-Mac user agent, whatever the touch count', () => {
+    expect(detectOs(UA.chromeWin, undefined, 10)).toEqual({ type: 'windows', version: '10' });
+  });
+
+  it('keeps the real iOS version of a mobile-mode iPhone UA', () => {
+    const mobile =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1';
+    expect(detectOs(mobile, undefined, 5)).toEqual({ type: 'ios', version: '17.1' });
+  });
+});

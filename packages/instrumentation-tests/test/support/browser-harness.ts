@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import type { MockCollector } from '@bugsee/e2e-kit';
 import { build } from 'esbuild';
-import type { Browser, Page } from 'playwright';
+import type { Browser, BrowserContextOptions, Page } from 'playwright';
 
 /** The bridge a scenario publishes on `window.__E2E__`. */
 export interface BridgeState {
@@ -152,15 +152,20 @@ export async function runPage(
   // Awaited with the finished bridge (and the still-open page) before the context closes: closing it cancels an upload still in flight.
   beforeClose: (bridge: BridgeState, page: Page) => Promise<void> = async () => undefined,
   // The page loads `/scenario.js` ITSELF (from its HTML, while the document is still parsing); the collector is set before any script.
-  options: { scenarioInPage?: boolean } = {},
+  options: {
+    scenarioInPage?: boolean;
+    contextOptions?: BrowserContextOptions;
+    initScript?: string;
+  } = {},
 ): Promise<{
   sdkErrors: string[];
   pageErrors: string[];
   promiseIsNative: boolean | undefined;
   bridge: BridgeState;
 }> {
-  const context = await browser.newContext();
+  const context = await browser.newContext(options.contextOptions);
   try {
+    if (options.initScript !== undefined) await context.addInitScript(options.initScript);
     const page: Page = await context.newPage();
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(String(err)));
