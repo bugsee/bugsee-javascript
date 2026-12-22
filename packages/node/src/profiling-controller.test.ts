@@ -1061,6 +1061,23 @@ describe('chunked retention', () => {
     expect(out.bugsee).toMatchObject({ droppedChunks: 1 });
   });
 
+  it('a report does not reuse a held segment that is older than the window itself (a window shorter than the hold)', async () => {
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, 3), chunk(10e6, 2)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 1000, // a 1 s window, shorter than the 3 s hold reuse
+      now: () => t,
+    });
+    c.start();
+    t = 1000;
+    await c.hold(100, 500); // collects the first chunk and holds it
+    t = 2500; // 1.5 s later: within the hold TTL, but outside the 1 s window
+    const data = (await c.snapshot(1))[0]?.data as CpuProfile;
+    expect(data.samples).toHaveLength(2); // a fresh collect of the live profiler, not the stale held segment
+  });
+
   it('a clock that steps backwards never widens the window', async () => {
     const s = fakeScheduler();
     let t = 0;

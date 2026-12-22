@@ -170,7 +170,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
           held = seg; // the hang's own bundle snapshot shares it
           return seg;
         }
-      } else if (held !== undefined && now() - held.at < HOLD_MS) {
+      } else if (held !== undefined && now() - held.at < MathMin(HOLD_MS, windowMs)) {
         return held;
       }
       held = undefined;
