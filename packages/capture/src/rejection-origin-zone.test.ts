@@ -238,6 +238,56 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
+  it('a throw in an async function (the down-level helper calls reject) is cut to the application`s own frame, or not located at all', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    const entry = (stack: string) => ({
+      rejection: 'async-throw',
+      promise: {},
+      name: 'Error',
+      message: 'x',
+      stack,
+    });
+    // after an await: the `fulfilled` closure, then zone.js's drain: nothing of the application is left
+    fake.list.push(
+      entry(
+        `Error: x\n    at fulfilled (https://app.test/app.js:4:88)\n    at drain (${FIXTURE_FILE}:900:1)`,
+      ),
+    );
+    expect(seen[0]?.stack).toBe('');
+    // before the first await: the helper, then the application function
+    fake.list.push(
+      entry(
+        'Error: x\n    at __async (https://app.test/app.js:3:10)\n    at Object.step (https://app.test/app.js:3:20)\n    at loadUser (https://app.test/app.js:20:5)',
+      ),
+    );
+    expect(seen[1]?.stack?.split('\n')[0]).toBe('    at loadUser (https://app.test/app.js:20:5)');
+    // Firefox's layout, and an application function that merely CONTAINS a helper's name
+    fake.list.push(
+      entry(
+        '__awaiter@https://app.test/a.js:1:1\nstep/<@https://app.test/a.js:1:5\nmystep@https://app.test/a.js:2:2',
+      ),
+    );
+    expect(seen[2]?.stack).toBe('mystep@https://app.test/a.js:2:2');
+    fake.list.push(entry('    at stepper (https://app.test/app.js:9:9)'));
+    expect(seen[3]?.stack).toBe('    at stepper (https://app.test/app.js:9:9)');
+    result?.stop();
+  });
+
+  it('strips the zone-error plugin`s ` [zone]` suffix from the stack it hands over (no parser knows it)', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    fake.list.push({
+      rejection: 'suffixed',
+      promise: {},
+      name: 'Error',
+      message: 'x',
+      stack: 'Error: x\n    at app (https://app.test/app.js:1:1) [angular]',
+    });
+    expect(seen[0]?.stack).toBe('    at app (https://app.test/app.js:1:1)');
+    result?.stop();
+  });
+
   it('reports a static Promise.reject the same way, and hands the promise over', () => {
     const fake = fakeZone();
     const { result, seen } = hook(fake);

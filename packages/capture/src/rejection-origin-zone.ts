@@ -77,6 +77,22 @@ const locationOf = (line: string): string => {
     MathMax(bare.lastIndexOf('('), bare.lastIndexOf('@'), bare.lastIndexOf(' ')) + 1,
   );
 };
+/** A line without the `zone-error` plugin's ` [zone]` suffix (no stack parser knows it). */
+const plain = (line: string): string => line.replace(/\s\[[^\]]*\]$/, '');
+
+/**
+ * The function an async/await DOWNLEVEL helper puts on the stack when it calls `reject(error)` for a `throw` in an async function
+ * (esbuild's `__async`, TypeScript's `__awaiter`, Babel's `asyncGeneratorStep`, and the `fulfilled` / `rejected` / `step` closures they
+ * use): not the application's call. Angular's build emits them whenever zone.js is present.
+ */
+const ASYNC_HELPER =
+  /^(?:__async|__awaiter|asyncGeneratorStep|_asyncToGenerator|fulfilled|rejected|step|_next|_throw)$/;
+const functionOf = (line: string): string => {
+  const v8 = /^\s*at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s*\(/.exec(line);
+  const name = v8?.[1] ?? /^([^@\s]*)@/.exec(line)?.[1] ?? '';
+  return (name.split('.').pop() ?? '').replace(/[/<]+$/, '');
+};
+
 const fileOf = (line: string): string => locationOf(line).replace(/:\d+:\d+$/, '');
 
 const isObjectLike = <T>(v: T | undefined): v is NonNullable<T> =>
@@ -109,7 +125,11 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
   // in a `then` callback, a derived chain link); a stack with nothing left is no call site.
   const zoneFiles = new Set<string>();
 
-  const frameLines = (text: string): string[] => text.split('\n').filter((l) => hasFrames(l));
+  const frameLines = (text: string): string[] =>
+    text
+      .split('\n')
+      .map(plain)
+      .filter((l) => hasFrames(l));
   // V8 puts `Name: message` (several lines when the message has them) in front of the frames; the reason's own text is in the message.
   const withoutHeader = (error: ZoneUncaught, stack: string): string => {
     const header = `${String(error.name)}: ${String(error.message)}`;
@@ -121,13 +141,19 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
   const callSite = (error: ZoneUncaught): string => {
     const stack = error.stack;
     if (typeof stack !== 'string') return '';
-    const lines = withoutHeader(error, stack).split('\n');
+    const lines = withoutHeader(error, stack).split('\n').map(plain);
     let at = 0;
     while (at < lines.length && !hasFrames(lines[at] as string)) at++; // whatever is left of the header
     // zone.js's frames anywhere (its constructor sits BETWEEN an executor and its caller), not only on top
     // ...and the LEADING run from zone.js's own file(s): the resolver however it was reached (a derived chain link in Firefox reaches it
     // through the drain loop first, then the application's frames of the async stack)
-    while (at < lines.length && isZoneSide(fileOf(lines[at] as string))) at++;
+    // ...and the async/await helper that called `reject` for a `throw` in an async function, then zone.js's drain below it
+    for (;;) {
+      const line = lines[at] as string | undefined;
+      if (line === undefined) break;
+      if (isZoneSide(fileOf(line)) || ASYNC_HELPER.test(functionOf(line))) at++;
+      else break;
+    }
     const kept = lines.slice(at).filter((line) => !zoneLocations.has(locationOf(line)));
     return kept.join('\n');
   };

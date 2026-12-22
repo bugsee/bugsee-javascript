@@ -1497,7 +1497,7 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 - **Not located:** zone.js loaded AFTER the SDK (the Proxy is installed, then zone.js replaces `Promise` and the zone hook is never installed;
   pre-existing). `stackless` is set only by this variant; the Proxy variant leaves a framework's or `logException`'s own frames leading.
 - **Limit:** only a rejection with no reaction attached at the moment of the call is recorded (that is what zone.js records). A promise that
-  already had a `.then` when it was rejected is not located; neither is a `throw null` inside an `async` function (no `reject` call exists).
+  already had a `.then` when it was rejected is not located; neither is a `throw` inside an `async` function. Angular's build down-levels async/await into a helper (esbuild `__async`, TypeScript `__awaiter`, Babel `asyncGeneratorStep`) that DOES call `reject(error)`; the helper's frames (`__async`, `fulfilled`, `rejected`, `step`, ...) are cut like zone.js's, so a throw after an `await` leaves nothing (the marker frame stands) and a throw before the first `await` is located at the async function that was called.
 - **Other replaced Promises** (Bluebird, core-js, es6-promise) have neither a `Zone` global nor that array, so the hook stays out exactly as
   before; zoneless Angular has the engine's Promise and takes the Proxy path.
 - **Evidence:** `zone-rejection.browser.e2e.ts` (real zone.js 0.16.3 in Chromium, Firefox and WebKit): executor, static, `withResolvers`,
@@ -1505,5 +1505,5 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 - **Known limits of the zone variant (accepted):** (1) a derived link with no call site of its own confirms (drain) the origin recorded for
   the same reason text, so an unrelated unhandled failure with the identical text within the 30 s ring can mark a HANDLED rejection's origin
   as leading; (2) an application function that synchronously runs a zone task can become the call site of a derived link; (3) the install
-  probes make zone.js queue one extra (empty) drain, so the first zone microtask after install may run ahead of native microtasks queued
+  probes make zone.js queue three extra (empty) drains (one per probe), so the first zone microtask after install may run ahead of native microtasks queued
   earlier in the same tick (once, at install; `stop()` restores the list; nothing is attached to any promise afterwards).
