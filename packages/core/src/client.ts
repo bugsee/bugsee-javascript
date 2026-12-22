@@ -668,9 +668,12 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    * unless another, bounded stop() gives up meanwhile: the retries belong to the one shared drain, so the latest
    * caller's "give up" suspends them for every caller (the SDK is being stopped; nobody is left to keep them).
    * The stop relaunch() issues is the exception: the process stays up, so the old client's retries keep running.
+   *
+   * `timeout` (ms) is normalised once: `NaN`, a negative value or `-Infinity` means "do not wait" (0); `Infinity` or
+   * 2^31-1 ms and over (a timer cannot hold it and would fire at once) means no bound, like omitting it.
    */
   stop(timeout?: number): Promise<boolean>;
-  /** Drain pending uploads. Resolves true if drained within `timeout`. */
+  /** Drain pending uploads. Resolves true if drained within `timeout` (ms; normalised like {@link Client.stop}'s). */
   flush(timeout?: number): Promise<boolean>;
 }
 
