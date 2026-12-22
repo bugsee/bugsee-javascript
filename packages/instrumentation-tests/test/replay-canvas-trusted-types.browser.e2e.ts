@@ -1,7 +1,9 @@
-// REAL-BROWSER e2e for #545: on a page enforcing `require-trusted-types-for 'script'`, the canvas SNAPSHOT mode's image-bitmap worker
-// (built by the vendored rrweb recorder with `new Worker(<string URL>)`, a TrustedScriptURL sink) cannot be constructed, and that used to
-// lose the WHOLE replay. The SDK now detects it up front: replay records DOM-only, the canvas snapshot add-on is skipped, and the
-// application's `onError` gets ONE clear notice. Draw-call canvas (`fps: 'all'`) builds no worker and keeps recording.
+// REAL-BROWSER e2e for #545 / #576: on a page enforcing `require-trusted-types-for 'script'`, the canvas SNAPSHOT mode's image-bitmap
+// worker is built by the vendored rrweb recorder from a blob:/data: URL, a TrustedScriptURL sink. The recorder now passes that URL
+// through the application's own policy (`replay.canvas.trustedTypesPolicy`) or else its private `bugsee-rrweb` policy, so snapshot
+// canvas works on such pages. Only where the page's `trusted-types` allowlist refuses both does the SDK record DOM-only, skip the
+// canvas snapshot add-on and give the application's `onError` ONE clear notice (the replay itself survives, #545). Draw-call canvas
+// (`fps: 'all'`) builds no worker and keeps recording.
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -108,7 +110,24 @@ describe.each(ENGINES)('canvas replay under Trusted Types - real $name (#545)', 
         ([collectorUrl, canvasOption]) => {
           const w = window as unknown as Record<string, unknown>;
           w.__E2E_COLLECTOR__ = collectorUrl;
-          w.__E2E_OPTIONS__ = { replay: { canvas: canvasOption } };
+          // The sentinel stands for "the application supplies its own Trusted Types policy" (a function cannot be serialised
+          // into the init script, so the page builds it).
+          let canvas: unknown = canvasOption;
+          if (canvasOption === 'APP_POLICY') {
+            const tt = (
+              window as unknown as {
+                trustedTypes?: {
+                  createPolicy(n: string, p: { createScriptURL(u: string): string }): unknown;
+                };
+              }
+            ).trustedTypes;
+            canvas = {
+              trustedTypesPolicy: tt?.createPolicy('app-worker-policy', {
+                createScriptURL: (u: string) => u,
+              }),
+            };
+          }
+          w.__E2E_OPTIONS__ = { replay: { canvas } };
         },
         [collector.url, canvas] as const,
       );
@@ -169,55 +188,113 @@ describe.each(ENGINES)('canvas replay under Trusted Types - real $name (#545)', 
 
   const TT = "require-trusted-types-for 'script'";
 
-  it('snapshot-mode canvas on a Trusted Types page: DOM replay survives, ONE clear notice', async (ctx) => {
-    const out = await run(TT, true);
-    if (out === 'unsupported') return ctx.skip();
+  const expectCanvasWorks = (out: Outcome) => {
     expect(out.replayTypes).toContain(2); // the FullSnapshot
+    expect(out.canvasMutations).toBeGreaterThan(0); // the snapshot worker really ran: the frames are in the stream
+    expect(out.pageErrors).toEqual([]);
+    expect(out.sdkErrors).toEqual([]);
+  };
+  const expectCanvasSkipped = (out: Outcome) => {
+    expect(out.replayTypes).toContain(2); // the DOM replay survived
     expect(out.canvasMutations).toBe(0);
     expect(out.pageErrors).toEqual([]);
     expect(out.sdkErrors).toHaveLength(1);
     expect(out.sdkErrors[0]).toMatch(/Trusted Types/);
     expect(out.sdkErrors[0]).toMatch(/canvas/i);
-    // The SDK's own probe is the ONLY source of violations (the recorder never builds its worker): the blob: attempt and the data:
-    // fallback, both naming the Worker sink.
-    expect(out.violations).toHaveLength(2);
-    for (const v of out.violations) expect(v).toContain('Worker');
+    expect(out.sdkErrors[0]).toMatch(/bugsee-rrweb/);
+    expect(out.violations.length).toBeGreaterThanOrEqual(1);
+  };
+
+  it('enforcing page, no allowlist: snapshot canvas works through the private bugsee-rrweb policy, no notice, no violation', async (ctx) => {
+    const out = await run(TT, true);
+    if (out === 'unsupported') return ctx.skip();
+    expectCanvasWorks(out);
+    expect(out.violations).toEqual([]);
   }, 120_000);
 
-  // A default policy that THROWS a plain Error (not a TypeError) is still a refusal: the engine rethrows that error from the Worker
-  // constructor, and the recorder would fail the same way, so snapshot canvas must go OFF here too and the replay must survive.
-  it.skipIf(engine.name !== 'Chromium')(
-    'a default policy that throws a plain Error: snapshot canvas OFF with the notice, DOM replay survives',
-    async () => {
-      const out = await run(TT, true, () => {
-        (
-          window as unknown as {
-            trustedTypes: {
-              createPolicy(n: string, p: { createScriptURL(u: string): string }): unknown;
-            };
-          }
-        ).trustedTypes.createPolicy('default', {
+  it('an allowlist that includes bugsee-rrweb: snapshot canvas works, no violation', async (ctx) => {
+    const out = await run(`${TT}; trusted-types bugsee-rrweb`, true);
+    if (out === 'unsupported') return ctx.skip();
+    expectCanvasWorks(out);
+    expect(out.violations).toEqual([]);
+  }, 120_000);
+
+  it('an allowlist that excludes bugsee-rrweb: snapshot canvas is skipped with ONE clear notice, the DOM replay survives', async (ctx) => {
+    const out = await run(`${TT}; trusted-types some-other-policy`, true);
+    if (out === 'unsupported') return ctx.skip();
+    expectCanvasSkipped(out);
+  }, 120_000);
+
+  it('an allowlist that excludes bugsee-rrweb but the app supplies its own policy: snapshot canvas works', async (ctx) => {
+    const out = await run(`${TT}; trusted-types app-worker-policy`, 'APP_POLICY');
+    if (out === 'unsupported') return ctx.skip();
+    expectCanvasWorks(out);
+  }, 120_000);
+
+  it('an app policy that refuses, on an allowlist without bugsee-rrweb: skipped with the notice', async (ctx) => {
+    const out = await run(`${TT}; trusted-types app-worker-policy`, 'APP_POLICY', () => {
+      // wrap createPolicy so the app's policy answers an error for every URL
+      const tt = (
+        window as unknown as { trustedTypes?: { createPolicy: (...a: unknown[]) => unknown } }
+      ).trustedTypes;
+      if (tt === undefined) return;
+      const real = tt.createPolicy.bind(tt);
+      tt.createPolicy = (name: unknown) =>
+        real(name, {
           createScriptURL() {
-            throw new Error('policy says no');
+            throw new Error('app says no');
           },
         });
-      });
+    });
+    if (out === 'unsupported') return ctx.skip();
+    expectCanvasSkipped(out);
+  }, 120_000);
+
+  const throwingDefault = () => {
+    (
+      window as unknown as {
+        trustedTypes: {
+          createPolicy(n: string, p: { createScriptURL(u: string): string }): unknown;
+        };
+      }
+    ).trustedTypes.createPolicy('default', {
+      createScriptURL() {
+        throw new Error('policy says no');
+      },
+    });
+  };
+
+  // A default policy only sees plain STRINGS: the recorder's named policy hands the engine a TrustedScriptURL, so a default policy
+  // that refuses everything does not matter while `bugsee-rrweb` is allowed.
+  it.skipIf(engine.name !== 'Chromium')(
+    'a default policy that throws does not matter while bugsee-rrweb is allowed: snapshot canvas works',
+    async () => {
+      const out = await run(`${TT}; trusted-types default bugsee-rrweb`, true, throwingDefault);
       if (out === 'unsupported') throw new Error('Chromium implements Trusted Types');
-      expect(out.replayTypes).toContain(2);
-      expect(out.canvasMutations).toBe(0);
-      expect(out.pageErrors).toEqual([]);
-      expect(out.sdkErrors).toHaveLength(1);
-      expect(out.sdkErrors[0]).toMatch(/Trusted Types/);
+      expectCanvasWorks(out);
     },
     120_000,
   );
 
-  // A default policy is told the SINK name: this one accepts only the Worker constructor (not `HTMLScriptElement src`), so the page
-  // DOES let the recorder build its worker and snapshot canvas must stay ON (a script-src probe would have switched it off).
+  // Both refuse (a default policy that THROWS a plain Error, and an allowlist without bugsee-rrweb): the engine rethrows the default
+  // policy's error from the Worker constructor, the recorder would fail to start, so snapshot canvas goes OFF and the replay survives.
   it.skipIf(engine.name !== 'Chromium')(
-    'a default policy that accepts the Worker sink keeps snapshot canvas ON, no notice',
+    'a default policy that throws plus an allowlist without bugsee-rrweb: snapshot canvas OFF with the notice, DOM replay survives',
     async () => {
-      const out = await run(TT, true, () => {
+      const out = await run(`${TT}; trusted-types default`, true, throwingDefault);
+      if (out === 'unsupported') throw new Error('Chromium implements Trusted Types');
+      expectCanvasSkipped(out);
+    },
+    120_000,
+  );
+
+  // A default policy is told the SINK name: this one accepts only the Worker constructor, so with bugsee-rrweb refused the page still
+  // lets the recorder build its worker from the plain strings and snapshot canvas must stay ON (a script-src probe would have
+  // switched it off).
+  it.skipIf(engine.name !== 'Chromium')(
+    'a default policy that accepts the Worker sink, bugsee-rrweb refused: snapshot canvas stays ON, no notice',
+    async () => {
+      const out = await run(`${TT}; trusted-types default`, true, () => {
         (
           window as unknown as {
             trustedTypes: {
@@ -235,10 +312,7 @@ describe.each(ENGINES)('canvas replay under Trusted Types - real $name (#545)', 
         });
       });
       if (out === 'unsupported') throw new Error('Chromium implements Trusted Types');
-      expect(out.replayTypes).toContain(2);
-      expect(out.canvasMutations).toBeGreaterThan(0);
-      expect(out.pageErrors).toEqual([]);
-      expect(out.sdkErrors).toEqual([]);
+      expectCanvasWorks(out);
     },
     120_000,
   );

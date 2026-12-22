@@ -8,7 +8,12 @@
 // real DOM.
 import { type BlackoutGate, type CaptureProvider, CaptureProviderBase } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
-import type { eventWithTime, listenerHandler, recordOptions } from '@bugsee/rrweb';
+import type {
+  eventWithTime,
+  listenerHandler,
+  recordOptions,
+  WorkerScriptURLPolicy,
+} from '@bugsee/rrweb';
 import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
 import { createIframeGuard } from './iframe-guard';
 import type { ResolvedReplayMasking } from './masking';
@@ -26,6 +31,11 @@ export type ReplayRecordFn = ((
   takeFullSnapshot?: (isCheckout?: boolean) => void;
   /** The fork's P26: the recorder's own main-thread time on the last full snapshot, readable when its FullSnapshot is emitted. */
   lastSnapshotCost?: () => number | undefined;
+  /**
+   * The fork's P30: whether the canvas snapshot worker can be built on this page (through `policy`, else the recorder's own
+   * `bugsee-rrweb` Trusted Types policy, else plain strings), by building and terminating it.
+   */
+  canBuildCanvasWorker?: (policy?: WorkerScriptURLPolicy) => boolean;
 };
 
 /**
@@ -61,6 +71,11 @@ export interface CanvasRecordConfig {
   sampling: { canvas: 'all' | number };
   /** Snapshot image encoding, e.g. `{ type: 'image/webp', quality: 0.6 }`. */
   dataURLOptions: { type: string; quality: number };
+  /**
+   * A Trusted Types policy (an object with `createScriptURL`) or a `(url) => TrustedScriptURL` function that the canvas snapshot
+   * worker's URL goes through, for a page whose `trusted-types` allowlist refuses the recorder's own `bugsee-rrweb` policy.
+   */
+  workerScriptURLPolicy?: WorkerScriptURLPolicy;
 }
 
 /**

@@ -29,11 +29,18 @@ const parse = (code: string, format: 'esm' | 'cjs'): void => {
   transformSync(code, { format, loader: 'js', logLevel: 'silent' });
 };
 
-/** The inlined worker source: the template literal that opens with `(function() {`, evaluated. */
+/**
+ * The inlined worker source: since fork P30 the recorder carries it as a plain string literal (esbuild picks the quote), the
+ * one that holds the worker's `onmessage` handler and `convertToBlob` call; evaluated.
+ */
 function extractWorker(code: string): string {
-  const m = /= `(\(function\(\) \{[\s\S]*?)`;\n(?:var|const|let) /.exec(code);
-  if (!m) throw new Error('inlined worker literal not found');
-  return vm.runInNewContext(`\`${m[1]}\``) as string;
+  const literal = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
+  for (const m of code.matchAll(literal)) {
+    if (m[0].includes('onmessage') && m[0].includes('convertToBlob')) {
+      return vm.runInNewContext(m[0]) as string;
+    }
+  }
+  throw new Error('inlined worker literal not found');
 }
 
 describe('dist source-map-comment guard', () => {

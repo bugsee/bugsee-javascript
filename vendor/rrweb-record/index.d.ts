@@ -1,6 +1,11 @@
 import type { recordOptions } from 'rrweb';
 import type { eventWithTime, listenerHandler } from '@rrweb/types';
 
+/** A Trusted Types policy, or a factory, that turns the recorder's own worker URL into the page's `TrustedScriptURL`. */
+export type WorkerScriptURLPolicy =
+  | { createScriptURL(url: string): unknown }
+  | ((url: string) => unknown);
+
 /**
  * Bugsee-hardened rrweb record function (record path only; the replay player is tree-shaken out).
  * Adds `maskAttributeFn` to the standard record options for fail-closed attribute-value masking (it receives every
@@ -23,10 +28,21 @@ export declare function record<T = eventWithTime>(
     sliceSnapshot?: { budgetMs?: number; maxDurationMs?: number };
     sliceMutations?: { budgetMs?: number; afterFrameMinNodes?: number };
     moveInPlace?: boolean;
+    /**
+     * Bugsee P30: a Trusted Types policy (an object with `createScriptURL`) or a `(url) => TrustedScriptURL` function the canvas
+     * snapshot worker's URL goes through, for a page whose `trusted-types` allowlist lacks the recorder's own `bugsee-rrweb` policy.
+     */
+    workerScriptURLPolicy?: WorkerScriptURLPolicy;
   },
 ): listenerHandler | undefined;
 
 export declare namespace record {
+  /**
+   * Bugsee P30: whether the canvas snapshot worker can be built on this page, by building the real one (through `policy`, else the
+   * private `bugsee-rrweb` policy, else the plain strings) and terminating it. `policy` is the `workerScriptURLPolicy` the
+   * recording would get.
+   */
+  function canBuildCanvasWorker(policy?: WorkerScriptURLPolicy): boolean;
   /**
    * Bugsee P17: emit now, in full, every mutation batch the recorder holds for a later task (sliced, waiting for the next
    * frame, coalesced); the interactions that waited for it follow. Recording goes on. What a sliced snapshot in progress

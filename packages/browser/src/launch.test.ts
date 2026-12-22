@@ -84,8 +84,11 @@ function testDeviceIdLocalStorage(): DeviceIdLocalStorage {
 }
 
 // Mock the lazy-loaded @bugsee/replay so replay tests don't spin up real rrweb; assert it's wired only when on.
-const { registerReplay } = vi.hoisted(() => ({ registerReplay: vi.fn() }));
-vi.mock('@bugsee/replay', () => ({ registerReplay }));
+const { registerReplay, canBuildCanvasWorker } = vi.hoisted(() => ({
+  registerReplay: vi.fn(),
+  canBuildCanvasWorker: vi.fn((_policy?: unknown) => true),
+}));
+vi.mock('@bugsee/replay', () => ({ registerReplay, canBuildCanvasWorker }));
 /**
  * How long a `vi.waitFor` for the lazy replay import may poll. Its default is ONE second, and the import is a
  * condition, not a duration: under concurrent coverage runs it outlasted that second ('Timed out in waitFor',
@@ -199,6 +202,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   registerReplay.mockClear(); // vi.fn call history isn't cleared by restoreAllMocks
   createCanvasRecordConfig.mockClear();
+  canBuildCanvasWorker.mockReset();
+  canBuildCanvasWorker.mockReturnValue(true);
   vi.unstubAllGlobals();
   delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
 });
@@ -6855,34 +6860,15 @@ describe('launch — session replay (lazy)', () => {
     });
   });
 
-  // #545: a Trusted Types page refuses the snapshot worker's string URL, which would fail the whole recorder.
-  describe('canvas on a Trusted Types page (#545)', () => {
-    // A page whose Worker constructor refuses (strict) or accepts a string URL: the probe builds the REAL sink.
-    // The probe reads the GLOBAL (the recorder's `new Worker` is a bare global), so the page is stubbed onto `globalThis`.
+  // #545 / #576: a page whose Trusted Types policy refuses the snapshot worker's URL (and no policy of ours works) would
+  // fail the whole recorder; the recorder's own probe (`canBuildCanvasWorker`) decides, and the SDK skips canvas then.
+  describe('canvas on a Trusted Types page (#545, #576)', () => {
+    // The probe reads the GLOBAL, so a page that has Trusted Types is stubbed onto `globalThis`.
     afterEach(() => vi.unstubAllGlobals());
-    const ttWin = (strict: boolean, probe = vi.fn(), urlOverride?: unknown) => {
-      vi.stubGlobal('trustedTypes', {});
-      vi.stubGlobal('Blob', class {});
-      vi.stubGlobal(
-        'URL',
-        urlOverride ??
-          Object.assign(class {}, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }),
-      );
-      vi.stubGlobal(
-        'Worker',
-        class {
-          constructor() {
-            probe();
-            if (strict) throw new TypeError('requires TrustedScriptURL');
-          }
-          terminate() {}
-        },
-      );
-    };
     const ttNotices = (onError: ReturnType<typeof vi.fn>) =>
       onError.mock.calls.filter((c) => String((c[0] as Error).message).includes('Trusted Types'));
-    const ttOptions = (strict: boolean, canvas: unknown, onError = vi.fn(), probe = vi.fn()) => {
-      ttWin(strict, probe);
+    const ttOptions = (canvas: unknown, onError = vi.fn(), trustedTypes: unknown = {}) => {
+      vi.stubGlobal('trustedTypes', trustedTypes);
       return domReplayOptions({ replay: { canvas: canvas as never }, onError });
     };
 
@@ -6890,57 +6876,106 @@ describe('launch — session replay (lazy)', () => {
       true,
       { fps: 4 },
       {},
-    ])('snapshot canvas %j is skipped with ONE notice; the DOM replay still registers', async (canvas) => {
+    ])('snapshot canvas %j on a page nothing can build the worker on: skipped with ONE notice; the DOM replay still registers', async (canvas) => {
+      canBuildCanvasWorker.mockReturnValue(false);
       const onError = vi.fn();
-      await launchTracked('tok', ttOptions(true, canvas, onError));
+      await launchTracked('tok', ttOptions(canvas, onError));
       await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
-      expect(createCanvasRecordConfig).not.toHaveBeenCalled();
+      expect(canBuildCanvasWorker).toHaveBeenCalledTimes(1);
       expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeUndefined();
       const notices = ttNotices(onError);
       expect(notices).toHaveLength(1);
       expect(String((notices[0]?.[0] as Error).message)).toMatch(/canvas.*OFF/);
+      expect(String((notices[0]?.[0] as Error).message)).toContain('bugsee-rrweb');
+      expect(String((notices[0]?.[0] as Error).message)).toContain('trustedTypesPolicy');
+    });
+
+    it('a page where the worker CAN be built (the named policy, or a default one) keeps snapshot canvas ON, no notice', async () => {
+      const onError = vi.fn();
+      await launchTracked('tok', ttOptions(true, onError));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect(canBuildCanvasWorker).toHaveBeenCalledTimes(1);
+      expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toEqual({
+        recordCanvas: true,
+        sampling: { canvas: 2 },
+        dataURLOptions: { type: 'image/webp', quality: 0.6 },
+      });
+      expect(ttNotices(onError)).toEqual([]);
+    });
+
+    it("hands the app's policy (as resolved into the canvas config) to the probe, and keeps canvas ON when it works", async () => {
+      const policy = (u: string) => u;
+      createCanvasRecordConfig.mockReturnValueOnce({
+        recordCanvas: true,
+        sampling: { canvas: 2 },
+        dataURLOptions: { type: 'image/webp', quality: 0.6 },
+        workerScriptURLPolicy: policy,
+      } as never);
+      const onError = vi.fn();
+      await launchTracked('tok', ttOptions({ trustedTypesPolicy: policy }, onError));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect(createCanvasRecordConfig).toHaveBeenCalledWith({ trustedTypesPolicy: policy });
+      expect(canBuildCanvasWorker).toHaveBeenCalledWith(policy);
+      const given = (
+        registerReplay.mock.calls[0]?.[2] as { canvas?: { workerScriptURLPolicy?: unknown } }
+      ).canvas;
+      expect(given?.workerScriptURLPolicy).toBe(policy);
+      expect(ttNotices(onError)).toEqual([]);
+    });
+
+    it('with no policy given, the probe gets none (the recorder falls back to its own)', async () => {
+      await launchTracked('tok', ttOptions(true));
+      await vi.waitFor(() => expect(canBuildCanvasWorker).toHaveBeenCalledTimes(1));
+      expect(canBuildCanvasWorker).toHaveBeenCalledWith(undefined);
+    });
+
+    it('a probe that throws counts as a refusal', async () => {
+      canBuildCanvasWorker.mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const onError = vi.fn();
+      await launchTracked('tok', ttOptions(true, onError));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeUndefined();
+      expect(ttNotices(onError)).toHaveLength(1);
+    });
+
+    it('a page without Trusted Types is never probed: canvas stays ON', async () => {
+      canBuildCanvasWorker.mockReturnValue(false);
+      const onError = vi.fn();
+      await launchTracked('tok', ttOptions(true, onError, null));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect(canBuildCanvasWorker).not.toHaveBeenCalled();
+      expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeDefined();
+      expect(ttNotices(onError)).toEqual([]);
     });
 
     it.each([
       undefined,
       false,
     ])('canvas %j never probes the page: no notice, no add-on', async (canvas) => {
+      canBuildCanvasWorker.mockReturnValue(false);
       const onError = vi.fn();
-      const probe = vi.fn();
-      await launchTracked('tok', ttOptions(true, canvas, onError, probe));
+      await launchTracked('tok', ttOptions(canvas, onError));
       await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
-      expect(probe).not.toHaveBeenCalled();
+      expect(canBuildCanvasWorker).not.toHaveBeenCalled();
       expect(createCanvasRecordConfig).not.toHaveBeenCalled();
       expect(ttNotices(onError)).toEqual([]);
     });
 
-    it("fps 'all' builds no worker: canvas stays ON, no notice", async () => {
+    it("fps 'all' builds no worker: never probed, canvas stays ON, no notice", async () => {
+      canBuildCanvasWorker.mockReturnValue(false);
+      createCanvasRecordConfig.mockReturnValueOnce({
+        recordCanvas: true,
+        sampling: { canvas: 'all' },
+        dataURLOptions: { type: 'image/webp', quality: 0.6 },
+      } as never);
       const onError = vi.fn();
-      await launchTracked('tok', ttOptions(true, { fps: 'all' }, onError));
+      await launchTracked('tok', ttOptions({ fps: 'all' }, onError));
       await vi.waitFor(() => expect(createCanvasRecordConfig).toHaveBeenCalledWith({ fps: 'all' }));
       await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect(canBuildCanvasWorker).not.toHaveBeenCalled();
       expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeDefined();
-      expect(ttNotices(onError)).toEqual([]);
-    });
-
-    it('hands options.onError to the probe: a failing blob URL is reported (the data: fallback is then tried), canvas stays ON', async () => {
-      const onError = vi.fn();
-      const boom = new Error('no blob');
-      ttWin(false, vi.fn(), {
-        createObjectURL: () => {
-          throw boom;
-        },
-        revokeObjectURL: () => {},
-      });
-      await launchTracked('tok', domReplayOptions({ replay: { canvas: true }, onError }));
-      await vi.waitFor(() => expect(createCanvasRecordConfig).toHaveBeenCalledWith({}));
-      expect(onError).toHaveBeenCalledWith(boom);
-    });
-
-    it('a page whose Trusted Types accepts the string keeps snapshot canvas ON, no notice', async () => {
-      const onError = vi.fn();
-      await launchTracked('tok', ttOptions(false, true, onError));
-      await vi.waitFor(() => expect(createCanvasRecordConfig).toHaveBeenCalledWith({}));
       expect(ttNotices(onError)).toEqual([]);
     });
   });

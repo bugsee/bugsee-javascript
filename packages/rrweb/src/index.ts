@@ -10,15 +10,16 @@
 // The event/option TYPES still come from the published rrweb/@rrweb/types type surface (they match the
 // fork's API); `recordOptions` is augmented locally with the fork-only `maskAttributeFn`. Type-only
 // imports are erased — no bundle cost.
+import type { WorkerScriptURLPolicy } from '@bugsee/rrweb-record';
 import type { recordOptions as BaseRecordOptions } from 'rrweb';
 
 // The record function (value) — the Bugsee-hardened fork build.
 export { record } from '@bugsee/rrweb-record';
-
 // The core event + handle types.
 // `EventType` is an enum; the d.ts inliner (tsup `dts.resolve`) promotes the re-export to a VALUE export,
 // which the JS does not have — build/type-only-enum-export.ts rewrites it back to type-only after the build.
 export type { EventType, eventWithTime, listenerHandler } from '@rrweb/types';
+export type { WorkerScriptURLPolicy };
 
 // Fail-closed attribute-value masker (fork-only): redacts attribute values (placeholder/title/aria-label/
 // value) that would otherwise leak into a recording.
@@ -51,4 +52,6 @@ export type recordOptions<T = unknown> = BaseRecordOptions<T> & {
   sliceSnapshot?: { budgetMs?: number; maxDurationMs?: number };
   sliceMutations?: { budgetMs?: number; afterFrameMinNodes?: number };
   moveInPlace?: boolean;
+  /** Fork P30: Trusted Types policy (or factory) the canvas snapshot worker's URL goes through; see `record.canBuildCanvasWorker`. */
+  workerScriptURLPolicy?: WorkerScriptURLPolicy;
 };

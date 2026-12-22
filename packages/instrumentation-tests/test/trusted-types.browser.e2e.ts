@@ -92,13 +92,13 @@ describe.each(ENGINES)('SDK under require-trusted-types-for - real $name (#522)'
     await browser?.close();
   });
 
-  // The replay shapes. The canvas SNAPSHOT shape (`canvas: true`) is NOT here: its image-bitmap worker is a Trusted Types sink, so the SDK
-  // probes it once on purpose (two expected, named Worker violations: the blob: attempt and the data: fallback) and records DOM-only (#545). That shape, and its exact
-  // expectations, live in replay-canvas-trusted-types.browser.e2e.ts; this suite asserts the SDK is violation-free end to end.
-  // Draw-call canvas builds no worker, so it stays here.
+  // The replay shapes. The canvas SNAPSHOT shape (`canvas: true`) builds an image-bitmap worker, a Trusted Types sink: the recorder passes
+  // its URL through its private `bugsee-rrweb` policy (#576), so it is violation-free here too. The pages where an allowlist refuses
+  // that policy (skip + one notice), or the app supplies its own, live in replay-canvas-trusted-types.browser.e2e.ts.
   const SHAPES = [
     { label: 'replay', replay: true },
     { label: "replay + canvas fps 'all'", replay: { canvas: { fps: 'all' } } },
+    { label: 'replay + canvas snapshot mode (bugsee-rrweb policy)', replay: { canvas: true } },
   ];
   for (const shape of SHAPES) {
     it(`launches with ${shape.label}, opens and sends the report dialog without touching a sink`, async (ctx) => {

@@ -42,11 +42,11 @@ export default defineConfig({
       },
     },
   },
-  // The vendored bundle inlines a worker as a template literal ending in a sourceMappingURL comment; see
-  // strip-inline-sourcemap.ts (Angular's esbuild builder would otherwise cut the closing backtick).
-  // Exactly one inlined comment exists in the vendored bundle (the image-bitmap worker); any other count
-  // means a vendor bump changed it and this transform needs a look.
-  esbuildPlugins: [stripInlineSourceMapPlugin({ expected: 1 })],
+  // Until fork P30 the vendored bundle inlined its worker as a template literal ending in a sourceMappingURL comment; see
+  // strip-inline-sourcemap.ts (Angular's esbuild builder would otherwise cut the closing backtick). P30 builds the worker
+  // source with esbuild and no map, so the vendored bundle has NONE: a count above 0 means a vendor bump brought one back
+  // and this transform needs a look.
+  esbuildPlugins: [stripInlineSourceMapPlugin({ expected: 0 })],
   // tsup writes the trailing `//# sourceMappingURL=` twice; keep one so the file has exactly one, last.
   onSuccess: async () => {
     for (const name of ['index.js', 'index.cjs']) {
