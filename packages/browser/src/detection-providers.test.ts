@@ -859,7 +859,12 @@ describe('createUnhandledRejectionProvider', () => {
     expect(requests[0]?.report.summary).toBe(text);
     const crash = requests[0]?.report.crash as CrashJson;
     expect(crash.exception.name).toBe(name);
-    expect(crash.exception.frames.map((f) => f.data?.member)).toEqual([text]);
+    // A string names itself; a primitive that says nothing is marked as unlocated (#626).
+    const marker = typeof reason === 'string' ? text : `<thrown ${text}>`;
+    expect(crash.exception.frames.map((f) => f.data?.member)).toEqual([marker]);
+    expect(crash.exception.frames.map((f) => f.data?.source)).toEqual([
+      typeof reason === 'string' ? undefined : '<unlocated>',
+    ]);
   });
 
   describe('session context for a rejection that nothing located (batch 4)', () => {

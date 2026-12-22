@@ -818,14 +818,7 @@ function syntheticException(
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
   // A reason-less object (`{}`, a nameless `Exception`) is named by its class: stable, and never its contents.
-  const marker: StackFrame = {
-    function: clip(
-      collapseSpace(reason) ||
-        ((typeof value === 'object' && value !== null) || typeof value === 'function'
-          ? typeTag(value)
-          : '<no message>'),
-    ),
-  };
+  const marker = markerFrame(value, reason);
   // An ADAPTER's call site (a framework hook that caught a thrown string) is the framework's frames, not the fault's: left as the location,
   // every such report would group under the same framework function. The marker leads (the backend takes the first user frame as the
   // location) and the framework frames still ship behind it as context.
@@ -838,6 +831,31 @@ function syntheticException(
     exception.display_only = true;
   }
   return exception;
+}
+
+/** The `file` of a primitive's marker frame: says the value has no source location (rather than a bare `<unknown>`). */
+const UNLOCATED_FILE = '<unlocated>';
+
+/**
+ * The marker frame that locates a value which carries no location of its own. The marker is also what the worker titles the issue by
+ * ("<name> at <location>") and signs it on, so it must read as prose and stay stable per value (#626).
+ *  - A PRIMITIVE that says nothing about itself (`null`, `undefined`, a boolean, a number, a bigint, a symbol, a blank string) is
+ *    `<thrown null>` in `<unlocated>`: the title reads "Null at <thrown null> (<unlocated>)" instead of "Null at null (<unknown>)".
+ *    Equal values keep sharing one location and different ones stay apart, exactly as before.
+ *  - A non-blank string is named by its own text, and an object by its text or class: those already identify the report.
+ * A reason-less object (`{}`, a nameless `Exception`) is named by its class: stable, and never its contents.
+ */
+function markerFrame(value: unknown, reason: string): StackFrame {
+  const text = collapseSpace(reason);
+  if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
+    return { function: clip(text || typeTag(value)) };
+  }
+  if (typeof value === 'string' && text !== '') return { function: clip(text) };
+  // A blank string is the only primitive with no text of its own.
+  return {
+    function: clip(`<thrown ${text === '' ? 'an empty string' : text}>`),
+    file: UNLOCATED_FILE,
+  };
 }
 
 /**
