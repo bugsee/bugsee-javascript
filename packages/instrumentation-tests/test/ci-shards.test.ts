@@ -274,7 +274,7 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     'e2e-suite/Save Playwright browsers and apt archives':
       "success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'",
     'e2e-suite/Save partial Playwright cache after a failed install':
-      "failure() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'",
+      "failure() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true' && steps.pw-stage.outputs.worthwhile == 'true'",
     // PR metrics (pr-metrics.yml): report this shard's coverage even when a threshold failed. They run MORE often, never less, and
     // cannot mask a failure: the test step above still fails the job.
     'coverage/Collect coverage metrics': '${{ !cancelled() }}',
@@ -327,24 +327,54 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(save?.with?.path).toBe(restore?.with?.path);
     expect(partial?.with?.path).toBe(restore?.with?.path);
     expect(save?.with?.key).toBe(restore?.with?.key);
-    expect(partial?.with?.key).toContain(`${restore?.with?.key}-partial-`);
-    expect(restore?.with?.['restore-keys']).toContain('steps.pw-key.outputs.prefix');
-    expect(partial?.with?.key).toContain('github.run_attempt');
-    expect(partial?.with?.key).toContain('github.run_id');
-    expect(partial?.with?.key).toContain('matrix.shard');
     const keyRun = steps.find((x) => x.name?.startsWith('Playwright cache key'))?.run ?? '';
     const emitted = (k: string) => new RegExp(`echo "${k}=([^"]+)"`).exec(keyRun)?.[1] ?? '';
-    // the fallback is a true prefix of the key, and both carry the version, OS and browser set
-    expect(emitted('key').startsWith(emitted('prefix'))).toBe(true);
-    for (const part of ['${version}', '${ImageOS}', '${browsers}'])
-      expect(emitted('prefix')).toContain(part);
-    expect(emitted('key')).toContain('${ImageVersion}');
-    // no browser set's prefix may match another set's key (chromium- must not restore chromium-firefox-webkit)
-    const keyFor = (b: string) => emitted('key').replace('${browsers}', b);
-    const prefixFor = (b: string) => emitted('prefix').replace('${browsers}', b);
-    expect(keyFor('chromium-firefox-webkit').startsWith(prefixFor('chromium'))).toBe(false);
-    expect(keyFor('chromium').startsWith(prefixFor('chromium-firefox-webkit'))).toBe(false);
-    expect(emitted('prefix')).not.toContain('${ImageVersion}');
+    const [completePrefix, partialPrefix] = (restore?.with?.['restore-keys'] ?? '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    // restore order: the COMPLETE-entry prefix first, the partial one last, each from its own output
+    expect(completePrefix).toContain('steps.pw-key.outputs.complete_prefix');
+    expect(partialPrefix).toContain('steps.pw-key.outputs.partial_prefix');
+    expect(restore?.with?.['restore-keys']?.split('\n').filter((l) => l.trim()).length).toBe(2);
+    expect(restore?.with?.key).toBe('${{ steps.pw-key.outputs.key }}');
+    expect(save?.with?.key).toBe(restore?.with?.key);
+    expect(partial?.with?.key).toBe('${{ steps.pw-key.outputs.partial_key }}');
+    // distinct prefixes: no complete key or prefix can match a partial one, and the other way round
+    const completeKey = emitted('key');
+    const partialKey = emitted('partial_key');
+    expect(completeKey.startsWith(emitted('complete_prefix'))).toBe(true);
+    expect(partialKey.startsWith(emitted('partial_prefix'))).toBe(true);
+    expect(partialKey.startsWith(emitted('complete_prefix'))).toBe(false);
+    expect(completeKey.startsWith(emitted('partial_prefix'))).toBe(false);
+    for (const prefix of [emitted('complete_prefix'), emitted('partial_prefix')]) {
+      for (const part of ['${version}', '${ImageOS}', '${browsers}'])
+        expect(prefix).toContain(part);
+      expect(prefix).not.toContain('${ImageVersion}');
+    }
+    expect(completeKey).toContain('${ImageVersion}');
+    // one partial slot per run attempt and set: run id + attempt, and NO shard (a shard would multiply ~1 GB entries)
+    expect(partialKey).toContain('${GITHUB_RUN_ID}');
+    expect(partialKey).toContain('${GITHUB_RUN_ATTEMPT}');
+    expect(partialKey).not.toContain('shard');
+    // no browser set's prefix may match another set's key (chromium-- must not restore chromium-firefox-webkit--)
+    const withSet = (t: string, b: string) => t.replace('${browsers}', b);
+    for (const [prefix, key] of [
+      [emitted('complete_prefix'), completeKey],
+      [emitted('partial_prefix'), partialKey],
+    ] as const) {
+      expect(withSet(key, 'chromium-firefox-webkit').startsWith(withSet(prefix, 'chromium'))).toBe(
+        false,
+      );
+      expect(withSet(key, 'chromium').startsWith(withSet(prefix, 'chromium-firefox-webkit'))).toBe(
+        false,
+      );
+    }
+    // a partial is saved only when staging found enough new .debs
+    expect(partial?.if).toContain("steps.pw-stage.outputs.worthwhile == 'true'");
+    expect(steps[stage]?.id).toBe('pw-stage');
+    expect(steps[stage]?.run).toBe('scripts/ci-stage-apt-archives.sh'); // the staging logic is behaviour-tested on its own
+    expect(steps[stage]?.env?.MIN_NEW_DEBS).toMatch(/^[1-9]\d*$/);
     const install = steps.findIndex((x) => x.name?.startsWith('Install Playwright'));
     // the `steps.<id>.outputs` references must name real step ids (a rename would read as '' and silently drop the guards)
     expect(steps.find((x) => x.name?.startsWith('Playwright cache key'))?.id).toBe('pw-key');
@@ -356,7 +386,6 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(steps.find((x) => x.name?.startsWith('Install Playwright'))?.env).not.toHaveProperty(
       'ATTEMPT_TIMEOUT_STEP',
     );
-    expect(steps[stage]?.run).toContain('mkdir -p "$HOME/.cache/bugsee-apt-archives"'); // a cold cache has no directory for chown
     const e2e = steps.findIndex((x) => x.name?.startsWith('E2E suites'));
     expect(steps.findIndex((x) => x === save)).toBeLessThan(e2e); // a failing test must not turn the final save into a partial one
     expect(steps.findIndex((x) => x === partial)).toBeLessThan(e2e);
@@ -364,11 +393,6 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const keyStep = steps.findIndex((x) => x.name?.startsWith('Playwright cache key'));
     expect(keyStep).toBeLessThan(steps.findIndex((x) => x === restore));
     expect(steps.findIndex((x) => x === restore)).toBeLessThan(install);
-    const stageRun = steps[stage]?.run ?? '';
-    expect(stageRun).toMatch(/cp -n \/var\/cache\/apt\/archives\/\*\.deb .*bugsee-apt-archives/);
-    expect(stageRun).toContain(
-      'sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/bugsee-apt-archives"',
-    );
     expect(steps[stage]?.if).toContain("steps.pw-key.outputs.key != ''");
     expect(partial?.if).toContain("steps.pw-key.outputs.key != ''");
     expect(steps[install]?.run?.indexOf('cp -n')).toBeLessThan(
