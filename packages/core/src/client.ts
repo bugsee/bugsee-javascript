@@ -2095,6 +2095,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   };
   const dropsExtensionErrors =
     launchOptions.get<boolean>(IGNORE_EXTENSION_ERRORS_OPTION_KEY, true) && !isExtensionPage();
+  // Requests the URL filters dropped: such a drop is the SDK's own call about an extension / widget script, never the application's
+  // veto, so it must not silence an explicit `logException` of the same thrown object (see the detection sink).
+  const droppedByUrlFilter = new WeakSet<object>();
   let extensionDrops = 0;
   const droppedForExtension = (request: ReportingRequest): boolean => {
     if (!dropsExtensionErrors || !isDetectedScriptReport(request)) return false;
@@ -2111,6 +2114,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     }
     return true;
   };
+  const urlFilterDrops = (request: ReportingRequest): boolean => {
+    const dropped =
+      ignoredByScriptUrl(request) || (!isUrlFiltered(request) && droppedForExtension(request));
+    if (dropped) droppedByUrlFilter.add(request);
+    return dropped;
+  };
   const shouldIgnoreReport = (request: ReportingRequest): boolean => {
     // Every read of the (possibly hostile) request and every user callback is guarded: a filter that cannot
     // decide FAILS OPEN (the report is sent). `onErrorSafe`, not `onError`: a throwing host sink must not
@@ -2124,11 +2133,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       return false; // a request that cannot even be classified is not filtered at all
     }
     try {
-      if (
-        ignoredByOption(request) ||
-        ignoredByScriptUrl(request) ||
-        (!isUrlFiltered(request) && droppedForExtension(request))
-      ) {
+      if (ignoredByOption(request) || urlFilterDrops(request)) {
         return true;
       }
     } catch (error) {
@@ -3724,7 +3729,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
               return false;
             }
             detectedLimiter.notSent(request);
-            takeVeto(thrown, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
+            if (droppedByUrlFilter.has(request)) {
+              // The SDK's URL filter dropped it, not the application: no veto stands behind the object, so the application's own
+              // `logException(event.reason)` of it is still asked and sent. A repeat detection is judged (and dropped) again.
+              forget(thrown, held);
+            } else {
+              takeVeto(thrown, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
+            }
             return true;
           }
           try {

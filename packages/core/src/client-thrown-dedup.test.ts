@@ -46,8 +46,19 @@ function setup(
   client.addDetectionProvider(provider);
   client.launch();
   expect(sink).toBeTypeOf('function'); // a never-wired sink would make every "not reported" below vacuous
-  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): unknown =>
-    sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
+  const detect = (
+    thrown: unknown,
+    type: 'crash' | 'error' = 'crash',
+    crash?: CrashJson,
+    mechanism: 'uncaught' | 'unhandledrejection' = 'uncaught',
+  ): unknown =>
+    sink?.(
+      createReportingRequest({
+        source: { type, mechanism },
+        thrown,
+        ...(crash === undefined ? {} : { crash }),
+      }),
+    );
   const types = (): string[] =>
     report.mock.calls.map((call) => (call[0] as ReportingRequest).source.type);
   const advance = (ms: number): void => {
@@ -58,6 +69,32 @@ function setup(
 }
 
 describe('createClient — one thrown object is one report across logException and detection', () => {
+  // The SDK's own URL filter (an extension-only stack) dropping a DETECTED report is not the application's veto: the application's
+  // `window.addEventListener('unhandledrejection', (e) => logException(e.reason))` of the same object is an explicit report, never dropped.
+  it('an extension-only detected report dropped by the URL filter does not silence an explicit logException of the same object', async () => {
+    const { client, detect, report } = setup();
+    const error = new Error('from an extension');
+    const crash: CrashJson = {
+      exception_type: 'error',
+      ndkCrash: false,
+      handled: false,
+      exception: {
+        name: 'Error',
+        frames: [
+          {
+            trace: 'at f (chrome-extension://abc/a.js:1:1)',
+            user: false,
+            data: { source: 'chrome-extension://abc/a.js', line: 1 },
+          },
+        ],
+      },
+    };
+    detect(error, 'error', crash, 'unhandledrejection');
+    expect(report).not.toHaveBeenCalled(); // the detected report was dropped
+    expect(await client.logException(error)).toEqual({ ok: true }); // the application's own report is still asked and sent
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
   // Round 16: a veto belongs to ITS occurrence. An earlier occurrence's veto of the object (an expired dedup window) used to be MERGED
   // into the new occurrence's, so the error the app logs for its vetoed crash was silenced without asking `before`.
   it('a veto from an EXPIRED window does not merge into a new occurrence: the error logged for its vetoed crash is asked and sent', async () => {

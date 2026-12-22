@@ -311,7 +311,9 @@ export function isExtensionFile(file: string): boolean {
 }
 const EXTENSION_SCHEME = /^(?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\//i;
 
-const EXTENSION_ORIGIN = /((?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\/[^/\s)@:]+)/i;
+// Anchored to the START of a URL (after the `(` / `@` / space of a frame line): `https://app/chrome-extension://x/a.js` is not one.
+const EXTENSION_ORIGIN =
+  /(?:^|[\s(@])((?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\/[^/\s)@:]+)/i;
 /**
  * The extension origin the SDK ITSELF runs under (`chrome-extension://<id>`), when the application is a browser extension (a content
  * script, a popup, a service worker): read once from this module's own stack. `undefined` on a web page or a server.

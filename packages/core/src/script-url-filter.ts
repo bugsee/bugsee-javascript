@@ -43,33 +43,49 @@ const COMBINATOR_LOCATION = /^index \d+$/;
 /** The most frames judged: a longer list (a handler can leave a million) is not judged, so the report is sent. */
 const MAX_JUDGED_FRAMES = 1024;
 
+/** How many links of the `cause` chain are judged with the exception itself. */
+const MAX_JUDGED_CAUSES = 10;
+
+/** One link's script URLs, appended to `urls`; `false`: the link cannot be judged (not a list, too long). */
+function collectUrls(frames: unknown, urls: string[]): boolean {
+  if (frames == null) return true; // a link with no frames says nothing
+  if (!ArrayIsArray(frames) || frames.length > MAX_JUDGED_FRAMES) return false;
+  for (const frame of frames as {
+    user?: unknown;
+    data?: { source?: unknown; line?: unknown } | null;
+  }[]) {
+    const source = frame?.data?.source;
+    if (typeof source !== 'string') continue;
+    // The SDK's own frames (its rejection-origin hook's `instrumented` / `Object.construct`, in the application's bundle) and the
+    // runtime's are `user: false` and say nothing about whose error this is. An extension's frames are `user: false` too: they count.
+    if (frame.user === false && !isExtensionFile(source)) continue;
+    if (
+      isEngineFile(source, frame.data?.line as number | undefined) ||
+      COMBINATOR_LOCATION.test(source)
+    )
+      continue;
+    urls.push(source);
+  }
+  return true;
+}
+
 /**
- * The script URLs the exception's own frames run in (engine-native frames left out). `undefined`: nothing judgeable, or a report that
- * cannot be read (a revoked Proxy, a throwing getter): the filter fails open and says nothing, the report path tells what it cannot read.
+ * The script URLs the exception's frames AND those of its `cause` chain run in (engine-native frames left out): a widget that wraps an
+ * application error (`new Error('widget failed', { cause: appError })`) has only its own frames on the outer stack, and the application's
+ * are on the cause. `undefined`: nothing judgeable, a chain that cannot be judged, or a report that cannot be read (a revoked Proxy, a
+ * throwing getter): the filter fails open and says nothing, the report path tells what it cannot read.
  */
 function scriptUrls(request: ReportingRequest): string[] | undefined {
   try {
     const crash = request.report.crash;
-    const frames: unknown =
-      crash != null ? (crash as { exception?: { frames?: unknown } }).exception?.frames : undefined;
-    if (!ArrayIsArray(frames) || frames.length > MAX_JUDGED_FRAMES) return undefined;
+    let link = crash != null ? (crash as { exception?: unknown }).exception : undefined;
     const urls: string[] = [];
-    for (const frame of frames as {
-      user?: unknown;
-      data?: { source?: unknown; line?: unknown } | null;
-    }[]) {
-      const source = frame?.data?.source;
-      if (typeof source !== 'string') continue;
-      // The SDK's own frames (its rejection-origin hook's `instrumented` / `Object.construct`, in the application's bundle) and the
-      // runtime's are `user: false` and say nothing about whose error this is. An extension's frames are `user: false` too: they count.
-      if (frame.user === false && !isExtensionFile(source)) continue;
-      if (
-        isEngineFile(source, frame.data?.line as number | undefined) ||
-        COMBINATOR_LOCATION.test(source)
-      )
-        continue;
-      urls.push(source);
+    for (let depth = 0; link != null && depth <= MAX_JUDGED_CAUSES; depth++) {
+      const { frames, cause } = link as { frames?: unknown; cause?: unknown };
+      if (!collectUrls(frames, urls)) return undefined;
+      link = cause;
     }
+    if (link != null) return undefined; // a chain longer than the bound: not judged
     return urls.length === 0 ? undefined : urls;
   } catch {
     return undefined;

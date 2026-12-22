@@ -3392,6 +3392,10 @@ describe('an application that IS a browser extension (own origin)', () => {
   };
 
   it('only the module own (first) frame names the own origin, past an Error header', async () => {
+    const embedded = await loadAs(
+      'Error\n    at x (https://app.example/chrome-extension://abc/sdk.js:1:2)',
+    );
+    expect(embedded.OWN_EXTENSION_ORIGIN).toBeUndefined(); // an extension URL inside a path is not the script's scheme
     const deeper = await loadAs(
       'Error\n    at x (https://app.example/sdk.js:1:2)\n    at wrap (chrome-extension://other/w.js:1:1)',
     );

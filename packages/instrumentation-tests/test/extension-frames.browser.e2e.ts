@@ -11,37 +11,45 @@ const scenarioPath = fileURLToPath(new URL('../app/extension-frames-scenario.ts'
 
 describe('extension frames and ignoreScriptUrls - real Chromium', () => {
   it('drops only the reports with no application frame, and says so once', async () => {
+    // Bundled BEFORE anything is allocated; each resource is released by its own `finally`, so a later setup failure frees the earlier ones.
+    const script = await bundleEntry(scenarioPath);
     const browser = await chromium.launch({ headless: true });
-    const collector = await startMockCollector();
-    const pages = await startPageServer(await bundleEntry(scenarioPath), {});
     try {
-      const { sdkErrors } = await runPage(browser, pages.url, '/', collector.url, async () => {
-        await waitForUploads(collector, 3);
-        await new Promise((resolve) => setTimeout(resolve, 500)); // a late fourth would be a dropped one sent
-      });
-      const summaries = parseBundles(collector)
-        .map((bundle) => (bundle.request as { summary: string }).summary)
-        .sort();
-      expect(summaries).toHaveLength(3);
-      expect(summaries.filter((s) => s.includes('-dropped'))).toEqual([]);
-      for (const kept of [
-        'ext-passthrough-reported',
-        'ext-explicit-reported',
-        'widget-under-app-reported',
-      ]) {
-        expect(
-          summaries.some((s) => s.includes(kept)),
-          kept,
-        ).toBe(true);
+      const collector = await startMockCollector();
+      try {
+        const pages = await startPageServer(script, {});
+        try {
+          const { sdkErrors } = await runPage(browser, pages.url, '/', collector.url, async () => {
+            await waitForUploads(collector, 3);
+            await new Promise((resolve) => setTimeout(resolve, 500)); // a late fourth would be a dropped one sent
+          });
+          const summaries = parseBundles(collector)
+            .map((bundle) => (bundle.request as { summary: string }).summary)
+            .sort();
+          expect(summaries).toHaveLength(3);
+          expect(summaries.filter((s) => s.includes('-dropped'))).toEqual([]);
+          for (const kept of [
+            'ext-passthrough-reported',
+            'ext-explicit-reported',
+            'widget-under-app-reported',
+          ]) {
+            expect(
+              summaries.some((s) => s.includes(kept)),
+              kept,
+            ).toBe(true);
+          }
+          // told, not silent: at the 1st and the 10th extension-only drop (both detected paths count; the widget drop is another rule)
+          const notices = sdkErrors.filter((e) => e.includes('browser-extension scripts'));
+          expect(notices).toHaveLength(2);
+          expect(notices[0]).toContain('Dropped 1 detected');
+          expect(notices[1]).toContain('Dropped 10 detected');
+        } finally {
+          await pages.close();
+        }
+      } finally {
+        await collector.close();
       }
-      // told, not silent: at the 1st and the 10th extension-only drop (both detected paths count; the widget drop is another rule)
-      const notices = sdkErrors.filter((e) => e.includes('browser-extension scripts'));
-      expect(notices).toHaveLength(2);
-      expect(notices[0]).toContain('Dropped 1 detected');
-      expect(notices[1]).toContain('Dropped 10 detected');
     } finally {
-      await pages.close();
-      await collector.close();
       await browser.close();
     }
   }, 120_000);

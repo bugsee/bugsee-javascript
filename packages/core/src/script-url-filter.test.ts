@@ -150,6 +150,44 @@ describe('createScriptUrlIgnorer', () => {
   });
 });
 
+describe('the cause chain is judged with the exception', () => {
+  const withCause = (outer: string[], cause: string[] | null, depth = 1): ReportingRequest => {
+    const r = request(outer);
+    const crash = r.report.crash as unknown as { exception: Record<string, unknown> };
+    let link = crash.exception;
+    for (let i = 0; i < depth; i++) {
+      const next: Record<string, unknown> = {
+        name: 'Error',
+        frames: (cause ?? []).map((source) => frame(source)),
+      };
+      link.cause = next;
+      link = next;
+    }
+    return r;
+  };
+
+  it('an extension wrapper around an application error is kept; around an extension error it is dropped', () => {
+    expect(isExtensionOnlyReport(withCause([EXT], [APP]))).toBe(false);
+    expect(isExtensionOnlyReport(withCause([EXT], [EXT]))).toBe(true);
+    expect(isExtensionOnlyReport(withCause([EXT], null))).toBe(true);
+    const widget = createScriptUrlIgnorer(['cdn.widget']);
+    expect(widget(withCause(['https://cdn.widget/a.js'], [APP]))).toBe(false);
+    expect(widget(withCause(['https://cdn.widget/a.js'], ['https://cdn.widget/b.js']))).toBe(true);
+  });
+
+  it('a deep cause is judged up to the bound; a longer chain is not judged (sent)', () => {
+    expect(isExtensionOnlyReport(withCause([EXT], [EXT], 10))).toBe(true);
+    expect(isExtensionOnlyReport(withCause([EXT], [EXT], 11))).toBe(false);
+  });
+
+  it('a cause whose frames cannot be read is not judged (sent)', () => {
+    const r = withCause([EXT], [EXT]);
+    const crash = r.report.crash as unknown as { exception: { cause: { frames: unknown } } };
+    crash.exception.cause.frames = 'x';
+    expect(isExtensionOnlyReport(r)).toBe(false);
+  });
+});
+
 describe('markUrlFiltered', () => {
   it('marks one request, and only that one; returns it', () => {
     const a = request([EXT]);
