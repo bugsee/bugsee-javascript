@@ -185,7 +185,7 @@ export function convertProfilerTraces(
     if (laterFirst - earlierLast > MathMax(GAP_MICROS, sampleIntervalMs * 1000 * GAP_INTERVALS)) {
       const id = ensureProgram();
       (nodes[id - 1] as CpuProfileNode).hitCount += 1;
-      withFillers.push({ id, time: earlierLast + sampleIntervalMs * 1000 });
+      withFillers.push({ id, time: MathRound(earlierLast + sampleIntervalMs * 1000) });
     }
   }
   // A rotation starts the next profiler before the previous one is stopped, so neighbouring traces overlap in time:

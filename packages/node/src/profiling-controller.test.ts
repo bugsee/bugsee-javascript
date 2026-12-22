@@ -722,7 +722,14 @@ describe('chunked retention', () => {
 
   it('cuts at the window: a chunk that ended before it is gone, and a chunk straddling it is trimmed', async () => {
     // window 15 s: the newest ends at 30_001_000 us, so the cutoff is 15_001_000
-    const { c, s } = make([chunk(0, 3), chunk(10_000_000, 7_000), chunk(30_000_000, 1)], 15_000);
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, 3), chunk(10_000_000, 7_000), chunk(30_000_000, 1)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 15_000,
+      now: () => 30_000, // a still clock: the report is taken the instant the newest chunk ends
+    });
+    c.start();
     await tick(s);
     await tick(s);
     const p = await snap(c);
@@ -931,6 +938,31 @@ describe('chunked retention', () => {
     t = 100_000; // collect fails; the window is wall 40..100 s, i.e. profile time 40 s on
     const p = (await c.snapshot(1))[0]?.data as CpuProfile;
     expect(p.samples).toHaveLength(1); // only the 59 s sample: those at 0 s and 30 s are older than the window
+  });
+
+  it('a reused held segment does not widen the window: the cutoff follows the wall clock, not the last chunk end', async () => {
+    const s = fakeScheduler();
+    let t = 0;
+    const c = createProfilingController({
+      profiler: sequence([
+        {
+          nodes: [{ id: 1, hitCount: 0, children: [] }],
+          startTime: 0,
+          endTime: 59e6,
+          samples: [1, 1, 1],
+          timeDeltas: [0, 30e6, 29e6], // samples at 0 s, 30 s, 59 s
+        },
+      ]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => t,
+    });
+    c.start();
+    t = 59_000;
+    const held = await c.hold(100, 58_000); // collects the chunk and holds it
+    expect(held).toBeDefined();
+    t = 61_000; // within the 3 s hold: a report reuses it without collecting; window is wall 1..61 s
+    expect(((await c.snapshot(1))[0]?.data as CpuProfile).samples).toHaveLength(2); // 30 s and 59 s; not 0 s
   });
 
   it('after a failed collect the window is the configured one (not the chunk length) and old drops are not reported', async () => {

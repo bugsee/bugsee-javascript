@@ -387,6 +387,21 @@ describe('chunked retention', () => {
     expect(p?.nodes.some((n) => n.callFrame.functionName === '(program)')).toBe(false);
   });
 
+  it('puts the filler on an integer microsecond even with a fractional sampling interval', async () => {
+    const { sp, ticks, setNow } = setup(
+      [trace({ samples: samplesAt(0, 3) }), trace({ samples: samplesAt(1000, 3) })],
+      { sampleIntervalMs: 10.0005 },
+    );
+    sp.start();
+    setNow(60_000);
+    ticks[0]?.();
+    await flush();
+    setNow(61_000);
+    const p = await profileOf(sp);
+    expect(p?.samples.length).toBe(7); // a 1 s gap is a pause: one filler
+    expect(p?.timeDeltas.every((d) => Number.isInteger(d))).toBe(true);
+  });
+
   it('scales the gap threshold and the filler offset with a long configured sampling interval', async () => {
     // 1 s sampling: chunks that end at 59 s and begin at 60 s are contiguous sampling, not a pause
     const mk = (gapMs: number) =>

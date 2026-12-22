@@ -76,6 +76,20 @@ describe('mergeCpuProfiles', () => {
     expect((m?.nodes as N[]).map((n) => n.hitCount)).toEqual([0, 1, 1, 1, 1]);
   });
 
+  it('drops the call frames only the trimmed samples used (no function names from outside the window)', () => {
+    // b(3) is sampled only before the cutoff; a(2) survives
+    const merged = mergeCpuProfiles([seg(0, [10, 20, 30], [3, 2, 2])], 15);
+    expect(merged?.samples).toHaveLength(2);
+    const nodes = (merged?.nodes ?? []) as N[];
+    const names = nodes.map((n) => (n.callFrame as { functionName: string }).functionName);
+    expect(names).toEqual(['(root)', 'a']);
+    expect(nodes[0]?.children).toEqual([2]);
+    expect(nodes[1]?.children).toEqual([]);
+    expect(merged?.samples).toEqual([2, 2]);
+    // an untrimmed merge keeps the whole tree
+    expect(mergeCpuProfiles([seg(0, [10, 20, 30], [3, 2, 2])], 5)?.nodes).toHaveLength(3);
+  });
+
   it('keeps the first chunk start when the cutoff trims nothing', () => {
     expect(mergeCpuProfiles([seg(5, [10]), seg(100, [110])], 5)?.startTime).toBe(5);
   });

@@ -35,6 +35,38 @@ function sampleTimes(profile: CpuProfile): number[] {
 }
 
 /**
+ * Drop the call frames no kept sample reaches (a frame only a trimmed sample used would still ship its function name
+ * and script location from outside the window), keeping each kept sample's ancestors. Re-numbers `nodes` (in place)
+ * sequentially and rewrites `samples` and `children` to match; the root stays id 1.
+ */
+function pruneUnsampled(nodes: NodeLike[], samples: number[]): void {
+  const keep = new Set<number>([1]);
+  for (const id of samples) keep.add(id);
+  // children come after their parent id-wise within a segment, but not across the merged list: walk from the leaves
+  const parent = new Map<number, number>();
+  for (const node of nodes) for (const child of node.children ?? []) parent.set(child, node.id);
+  for (const id of samples) {
+    for (let up = parent.get(id); up !== undefined && !keep.has(up); up = parent.get(up))
+      keep.add(up);
+  }
+  const renumbered = new Map<number, number>();
+  const kept = nodes.filter((n) => keep.has(n.id));
+  kept.forEach((n, i) => renumbered.set(n.id, i + 1));
+  for (const n of kept) {
+    n.children = (n.children ?? []).flatMap((c) => {
+      const mapped = renumbered.get(c);
+      return mapped === undefined ? [] : [mapped];
+    });
+    n.id = renumbered.get(n.id) as number;
+  }
+  nodes.length = 0;
+  nodes.push(...kept);
+  samples.forEach((id, i) => {
+    samples[i] = renumbered.get(id) as number;
+  });
+}
+
+/**
  * Merge `profiles` (oldest first) into one. Samples before `cutoffUs` (an absolute microsecond on the shared clock)
  * are dropped. With one profile and nothing cut it is returned as-is. `undefined` for no profiles or no samples left.
  */
@@ -55,6 +87,7 @@ export function mergeCpuProfiles(
   const nodes: NodeLike[] = [root];
   const samples: number[] = [];
   const times: number[] = [];
+  let trimmed = false;
 
   for (const profile of profiles) {
     const source = profile.nodes as NodeLike[];
@@ -81,7 +114,10 @@ export function mergeCpuProfiles(
     const at = sampleTimes(profile);
     profileSamples.forEach((id, i) => {
       const t = at[i];
-      if (t === undefined || t < cutoffUs) return;
+      if (t === undefined || t < cutoffUs) {
+        trimmed = true;
+        return;
+      }
       const mapped = ids.get(id);
       if (mapped === undefined) return;
       samples.push(mapped);
@@ -90,6 +126,7 @@ export function mergeCpuProfiles(
   }
 
   if (samples.length === 0) return undefined;
+  if (trimmed) pruneUnsampled(nodes, samples);
   for (const id of samples)
     (nodes[id - 1] as NodeLike).hitCount = ((nodes[id - 1] as NodeLike).hitCount ?? 0) + 1;
   // The window began at the first kept sample when the cutoff trimmed the oldest chunk, else when the first chunk did.
