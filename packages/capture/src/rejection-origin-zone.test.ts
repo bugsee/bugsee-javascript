@@ -139,6 +139,102 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
+  it('every entry of a multi-item push is reported (and a probe-shaped single item is not the only case)', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    fake.list.push(
+      {
+        rejection: 'one',
+        promise: {},
+        name: 'Error',
+        message: 'x',
+        stack: 'Error: x\n    at a (app.js:1:1)',
+      },
+      {
+        rejection: 'two',
+        promise: {},
+        name: 'Error',
+        message: 'x',
+        stack: 'Error: x\n    at b (app.js:2:1)',
+      },
+    );
+    expect(seen.map((e) => e.reason)).toEqual(['one', 'two']);
+    result?.stop();
+  });
+
+  it('calls onDrained for what zone.js drains (shift), returns the entry, and stops when stopped', () => {
+    const fake = fakeZone();
+    const drained: unknown[] = [];
+    const result = hookZoneUncaughtRejections({
+      ...base(fake),
+      onDrained: (reason) => drained.push(reason),
+    });
+    appRejectsStatically(fake.global.Promise, 'd1');
+    const entry = fake.list.shift();
+    expect(entry?.rejection).toBe('d1');
+    expect(drained).toEqual(['d1']);
+    expect(fake.list.shift()).toBeUndefined(); // an empty list drains nothing
+    expect(drained).toEqual(['d1']);
+    result?.stop();
+    expect(Object.hasOwn(fake.list, 'shift')).toBe(false);
+  });
+
+  it('after stop() a shift another patcher chained over ours reports nothing', () => {
+    const fake = fakeZone();
+    const drained: unknown[] = [];
+    const result = hookZoneUncaughtRejections({
+      ...base(fake),
+      onDrained: (reason) => drained.push(reason),
+    });
+    const ours = fake.list.shift;
+    const chained = function (this: ZoneUncaught[]): ZoneUncaught | undefined {
+      return ours.apply(this, []);
+    };
+    fake.list.shift = chained;
+    result?.stop();
+    appRejectsStatically(fake.global.Promise, 'quiet');
+    expect(fake.list.shift()?.rejection).toBe('quiet');
+    expect(drained).toEqual([]);
+  });
+
+  it('a failing onDrained goes to onError and still hands zone.js its entry', () => {
+    const fake = fakeZone();
+    const onError = vi.fn();
+    const result = hookZoneUncaughtRejections({
+      ...base(fake),
+      onError,
+      onDrained: () => {
+        throw new Error('drained failed');
+      },
+    });
+    appRejectsStatically(fake.global.Promise, 'd2');
+    expect(fake.list.shift()?.rejection).toBe('d2');
+    expect(onError).toHaveBeenCalledTimes(1);
+    result?.stop();
+  });
+
+  it('works without an onDrained, and cuts lines the zone-error plugin annotates with the zone name', () => {
+    const fake = fakeZone('__zone_symbol__', (stack) =>
+      stack
+        .split('\n')
+        .map((l) => (/^\s*at\s/.test(l) ? `${l} [angular]` : l))
+        .join('\n'),
+    );
+    const { result, seen } = hook(fake, {
+      currentStack: () =>
+        (new Error().stack ?? '')
+          .split('\n')
+          .map((l) => (/^\s*at\s/.test(l) ? `${l} [angular]` : l))
+          .join('\n'),
+    });
+    expect(result).toBeDefined();
+    appRejectsStatically(fake.global.Promise, 'annotated');
+    fake.list.shift();
+    expect(seen[0]?.stack?.split('\n')[0]).toMatch(/appRejectsStatically/);
+    expect(seen[0]?.stack).not.toMatch(/fake-zone/);
+    result?.stop();
+  });
+
   it('reports a static Promise.reject the same way, and hands the promise over', () => {
     const fake = fakeZone();
     const { result, seen } = hook(fake);

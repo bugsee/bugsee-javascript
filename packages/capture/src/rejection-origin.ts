@@ -227,6 +227,13 @@ export function installRejectionOrigins(
         Native,
         hasFrames,
         onError,
+        // zone.js drains it: the rejection really is unhandled, so a framework that hands the reason (and ITS caller's frames) to the
+        // report is handing over an unhandled one, and this call site leads those frames. A rejection that was handled meanwhile is never
+        // drained, so a later `logException(sameText)` of an unrelated failure keeps its own frames.
+        onDrained: (reason, promise) => {
+          const origin = (isObject(promise) ? byPromise.get(promise) : undefined) ?? lookup(reason);
+          if (origin !== undefined) origin.stackless = true;
+        },
         onUnhandled: (reason, promise, holder) => {
           if (!recordable(reason)) return;
           // zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own microtask drain, and a
@@ -245,7 +252,6 @@ export function installRejectionOrigins(
             target: undefined,
             holder,
             skip: 0,
-            stackless: true,
           };
           remember(reason, origin);
           if (isObject(promise)) byPromise.set(promise, origin);

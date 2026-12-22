@@ -5,14 +5,18 @@
 // ZoneAwarePromise is rejected and nothing has handled it yet, zone.js itself builds `new Error('Uncaught (in promise): ...')` AT THE
 // REJECTING CALL (so that Error's stack holds the call site) and pushes it onto `Promise[Zone.__symbol__('uncaughtPromiseErrors')]`,
 // an array it drains when the microtask queue empties. Pushing onto that array is the one place every unhandled `reject(x)` goes
-// through, whether it came from `Promise.reject`, an executor or `withResolvers`. This hooks that array's `push` (an own property on
+// through, whether it came from `Promise.reject`, an executor or `withResolvers`. This hooks that array's `push` (and `shift`, below) (own properties on
 // the array instance, the array's prototype is not touched), reads what zone.js already recorded, and calls the real `push`: zone.js,
 // its microtask timing and its error reporting behave exactly as before, and nothing is attached to any promise.
 //
-// The Error's first frames are zone.js's own (its resolver). They are cut by position-free identity: at install the hook rejects two
-// throwaway promises (through an executor and through the static `reject`) from a function of its own, and the lines of those stacks
-// up to the first frame the hook's CALLER shares are zone.js's. The lines of a real stack that match one of those are dropped.
-// If the probe cannot be read the hook stays out: a call site with zone.js's frames on top would be the issue's grouping location.
+// The Error's first frames are zone.js's own (its resolver). At install the hook rejects throwaway promises (through an executor, through
+// the static `reject`, and through a throwing executor) from functions of its own, and learns zone.js's frame LOCATIONS (`file:line:col`;
+// V8 names a frame by how it was called, so whole lines would not match) and its resolver's FILE from those stacks (the frames before the
+// first one the hook's caller shares). A real stack loses every frame at a learned location and the leading run from that file. If the
+// probe cannot be read the hook stays out: a call site with zone.js's frames on top would be the issue's grouping location.
+//
+// `shift` is patched the same way: an entry zone.js DRAINS was unhandled for good (a handled one is removed, never drained), which the
+// recorder uses to decide that a framework's frames arriving with the reason are the drain loop's.
 //
 // Known limit: only a rejection with no handler attached at the moment of the call is seen (that is what zone.js records). A promise
 // that already has a reaction when it is rejected is not.
@@ -48,6 +52,11 @@ export interface ZoneHookOptions {
   hasFrames: (stack: string) => boolean;
   /** Called synchronously, from inside the rejecting call, with the reason, the promise and a holder whose `stack` is read lazily. */
   onUnhandled: (reason: unknown, promise: unknown, holder: { stack?: string }) => void;
+  /**
+   * Called when zone.js DRAINS an entry (`shift`): the rejection survived to the end of the microtask queue with no handler, so it is
+   * unhandled for good (an entry a handler was attached to meanwhile is removed by zone.js and never drained).
+   */
+  onDrained?: (reason: unknown, promise: unknown) => void;
   onError?: (error: unknown) => void;
   /** The current stack as a string. Default: `new Error().stack`. A test seam (an engine's stack layout). */
   currentStack?: () => string | undefined;
@@ -59,7 +68,11 @@ export interface ZoneHook {
 
 /** The `file:line:col` / file of a stack line, V8 (`at fn (url:1:2)`, `at url:1:2`) or Firefox/Safari (`fn@url:1:2`). */
 const locationOf = (line: string): string => {
-  const bare = line.trim().replace(/\)$/, '');
+  // the `zone-error` plugin appends the zone's name (` [angular]`) to every line
+  const bare = line
+    .trim()
+    .replace(/\s\[[^\]]*\]$/, '')
+    .replace(/\)$/, '');
   return bare.slice(
     MathMax(bare.lastIndexOf('('), bare.lastIndexOf('@'), bare.lastIndexOf(' ')) + 1,
   );
@@ -84,7 +97,6 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
   const list = (Native as unknown as Record<string, unknown>)[key];
   if (!ArrayIsArray(list)) return undefined;
 
-  const previous = ReflectGetOwnPropertyDescriptor(list, 'push');
   const original = (list as unknown as { push: PushFn }).push;
   let active = true;
   let probing = true;
@@ -167,18 +179,38 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     return ReflectApply(original, this, items) as number;
   };
 
-  const restore = (): void => {
-    if ((list as unknown as { push: unknown }).push !== push) return; // another patcher chained over ours: leave it
-    if (previous !== undefined) ObjectDefineProperty(list, 'push', previous);
-    else ReflectDeleteProperty(list, 'push');
+  // Gives the list an own `method` that calls `wrapper` and then (or instead) the real one; returns how to take it back.
+  const patchList = (name: 'push' | 'shift', wrapper: PushFn): (() => void) => {
+    const before = ReflectGetOwnPropertyDescriptor(list, name);
+    ObjectDefineProperty(list, name, {
+      value: wrapper,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+    return () => {
+      if ((list as unknown as Record<string, unknown>)[name] !== wrapper) return; // another patcher chained over ours: leave it
+      if (before !== undefined) ObjectDefineProperty(list, name, before);
+      else ReflectDeleteProperty(list, name);
+    };
   };
-
-  ObjectDefineProperty(list, 'push', {
-    value: push,
-    writable: true,
-    configurable: true,
-    enumerable: false,
-  });
+  const restorePush = patchList('push', push);
+  const originalShift = (list as unknown as { shift: PushFn }).shift;
+  const restoreShift = patchList('shift', function shift(this: unknown, ...args: unknown[]) {
+    const entry = ReflectApply(originalShift, this, args) as unknown as ZoneUncaught | undefined;
+    if (active && options.onDrained !== undefined && entry !== undefined) {
+      try {
+        options.onDrained(entry.rejection, entry.promise);
+      } catch (error) {
+        onError(error);
+      }
+    }
+    return entry as never;
+  } as unknown as PushFn);
+  const restore = (): void => {
+    restorePush();
+    restoreShift();
+  };
 
   // Learn which locations are zone.js's: the same rejection through an executor and through the static `reject`, from named functions
   // here, so each stack is zone.js's frames, then ours, then the caller's.

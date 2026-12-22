@@ -1475,12 +1475,13 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 
 - **zone.js's own frames** (`resolvePromise`, its resolver closures, `new ZoneAwarePromise`) would otherwise lead the stack and become the
   issue's grouping location. At install the hook rejects two throwaway promises (through an executor and through the static `reject`) from a
-  function of its own, learns zone.js's frame LINES from those stacks (the lines before the first one its caller shares), and drops them from
-  every real stack. Nothing is guessed from file names (a bundler may put zone.js and the app in one file). If the probe cannot be read, the hook
-  stays out. The V8 header (`Error: <message>`) is cut by its exact text, so a reason whose text looks like a frame cannot forge one.
+  function of its own, learns zone.js's frame locations and resolver file from those stacks (see the "Chains" bullet), and drops them from
+  every real stack. If the probe cannot be read, the hook stays out. The V8 header (`Error: <message>`) is cut by its exact text, so a reason whose text looks like a frame cannot forge one.
 - **The stack is read lazily** (one read, then the Error is released: it also holds the promise, the zone and the task).
 - **Frames that reach the report with a stackless reason are its caller's.** In NgZone the rejection arrives at `ErrorHandler.handleError`,
-  whose call-site frames are zone.js's drain loop; the enricher (`async-origin-report.ts`) now puts a recorded stackless origin
+  whose call-site frames are zone.js's drain loop. The hook also patches the list's `shift`: an entry zone.js drains was unhandled for good
+  (a handled one is removed, never drained), and only then is the origin marked `stackless`, so a `logException(sameText)` for an unrelated
+  failure keeps its own frames. The enricher (`async-origin-report.ts`) now puts a recorded stackless origin
   (`AsyncOrigin.stackless`, set by the zone variant only, and only for a value with no stack of its own: an Error reaching the report through a `cause` keeps its own top frames) FIRST and keeps the caller's frames behind it. A platform API's origin
   keeps the old rule (an error's own frames win).
 - **Chains and `throw` in a `then`:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own
