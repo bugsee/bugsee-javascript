@@ -395,7 +395,8 @@ describe("canBuildCanvasWorker (the recorder's Trusted Types probe)", () => {
     expect(canBuildCanvasWorker(undefined, vi.fn() as unknown as ReplayRecordFn)).toBe(true);
   });
 
-  it('the vendored recorder has the probe (it answers a boolean without a Trusted Types page)', () => {
-    expect(typeof canBuildCanvasWorker()).toBe('boolean');
+  it('the vendored recorder has the probe (it really builds, and here cannot: no Worker)', () => {
+    // jsdom has no Worker: the real probe answers false, where a bundle without the probe would answer true (the fallback)
+    expect(canBuildCanvasWorker()).toBe(false);
   });
 });

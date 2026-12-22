@@ -46,7 +46,13 @@ If your page has a `trusted-types` allowlist, either:
 - pass your own policy, which must be on the allowlist too. Anything with `createScriptURL(url)` works (such as the result of `trustedTypes.createPolicy`), or a function `(url) => TrustedScriptURL`. Only the recorder's own `blob:` or `data:` worker URL is ever given to it:
 
 ```ts
-const policy = window.trustedTypes.createPolicy('my-app-worker', { createScriptURL: (url) => url });
+// Accept only what the recorder hands over: its own blob: or data: worker URL.
+const policy = window.trustedTypes.createPolicy('my-app-worker', {
+  createScriptURL: (url) => {
+    if (url.startsWith('blob:') || url.startsWith('data:text/javascript')) return url;
+    throw new TypeError('not the Bugsee worker');
+  },
+});
 await launch('YOUR_APP_TOKEN', { replay: { canvas: { trustedTypesPolicy: policy } } });
 ```
 
