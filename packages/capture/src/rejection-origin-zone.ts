@@ -1,0 +1,207 @@
+// Rejection origins UNDER zone.js (issue #634; the proxy variant of `rejection-origin.ts` cannot run there).
+//
+// zone.js replaces `Promise` with `ZoneAwarePromise`, and `Zone.assertZonePatched()` (which Angular's NgZone calls) throws when
+// `Promise` is anything else, so the hook can neither wrap that constructor in a Proxy nor swap it. It does not need to: when a
+// ZoneAwarePromise is rejected and nothing has handled it yet, zone.js itself builds `new Error('Uncaught (in promise): ...')` AT THE
+// REJECTING CALL (so that Error's stack holds the call site) and pushes it onto `Promise[Zone.__symbol__('uncaughtPromiseErrors')]`,
+// an array it drains when the microtask queue empties. Pushing onto that array is the one place every unhandled `reject(x)` goes
+// through, whether it came from `Promise.reject`, an executor or `withResolvers`. This hooks that array's `push` (an own property on
+// the array instance, the array's prototype is not touched), reads what zone.js already recorded, and calls the real `push`: zone.js,
+// its microtask timing and its error reporting behave exactly as before, and nothing is attached to any promise.
+//
+// The Error's first frames are zone.js's own (its resolver). They are cut by position-free identity: at install the hook rejects two
+// throwaway promises (through an executor and through the static `reject`) from a function of its own, and the lines of those stacks
+// up to the first frame the hook's CALLER shares are zone.js's. The lines of a real stack that match one of those are dropped.
+// If the probe cannot be read the hook stays out: a call site with zone.js's frames on top would be the issue's grouping location.
+//
+// Known limit: only a rejection with no handler attached at the moment of the call is seen (that is what zone.js records). A promise
+// that already has a reaction when it is rejected is not.
+//
+// Runtime-portable: runtime globals are reached only through the injected `global`; no DOM or `node:*` types.
+
+import {
+  ArrayIsArray,
+  ObjectDefineProperty,
+  ReflectApply,
+  ReflectDeleteProperty,
+  ReflectGetOwnPropertyDescriptor,
+} from '@bugsee/util';
+
+/** What zone.js stores per unhandled rejection: an `Error` that is also the record of the rejection. */
+export interface ZoneUncaught {
+  rejection: unknown;
+  promise: unknown;
+  stack?: string;
+  name?: string;
+  message?: string;
+}
+
+type PushFn = (this: unknown, ...items: unknown[]) => number;
+
+export interface ZoneHookOptions {
+  /** The realm that has zone.js. */
+  global: object;
+  /** `global.Promise`, which must be zone.js's `ZoneAwarePromise`. */
+  Native: PromiseConstructor;
+  /** Does one `stack` line carry a frame? */
+  hasFrames: (stack: string) => boolean;
+  /** Called synchronously, from inside the rejecting call, with the reason, the promise and a holder whose `stack` is read lazily. */
+  onUnhandled: (reason: unknown, promise: unknown, holder: { stack?: string }) => void;
+  onError?: (error: unknown) => void;
+  /** The current stack as a string. Default: `new Error().stack`. A test seam (an engine's stack layout). */
+  currentStack?: () => string | undefined;
+}
+
+export interface ZoneHook {
+  stop(): void;
+}
+
+const isObjectLike = <T>(v: T | undefined): v is NonNullable<T> =>
+  (typeof v === 'object' && v !== null) || typeof v === 'function';
+
+export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook | undefined {
+  const { Native, hasFrames, onUnhandled } = options;
+  const onError = options.onError ?? (() => undefined);
+  const currentStack = options.currentStack ?? (() => new Error().stack);
+  const zone = (options.global as { Zone?: { __symbol__?: unknown } }).Zone;
+  // `Zone` is a CLASS (a function) in every zone.js
+  if (!isObjectLike(zone) || typeof zone.__symbol__ !== 'function') return undefined;
+  // zone.js's own `__symbol__` knows a `__Zone_symbol_prefix` the application configured.
+  const key = ReflectApply(zone.__symbol__ as (name: string) => unknown, zone, [
+    'uncaughtPromiseErrors',
+  ]);
+  if (typeof key !== 'string') return undefined;
+  const list = (Native as unknown as Record<string, unknown>)[key];
+  if (!ArrayIsArray(list)) return undefined;
+
+  const previous = ReflectGetOwnPropertyDescriptor(list, 'push');
+  const original = (list as unknown as { push: PushFn }).push;
+  let active = true;
+  let probing = true;
+  let probeStack: string | undefined;
+  const PROBE = {};
+  const zoneLines = new Set<string>();
+
+  const frameLines = (text: string): string[] => text.split('\n').filter((l) => hasFrames(l));
+  // V8 puts `Name: message` (several lines when the message has them) in front of the frames; the reason's own text is in the message.
+  const withoutHeader = (error: ZoneUncaught, stack: string): string => {
+    const header = `${String(error.name)}: ${String(error.message)}`;
+    return stack.startsWith(header) ? stack.slice(header.length) : stack;
+  };
+  const callSite = (error: ZoneUncaught): string => {
+    const stack = error.stack;
+    if (typeof stack !== 'string') return '';
+    const lines = withoutHeader(error, stack).split('\n');
+    let at = 0;
+    while (at < lines.length && !hasFrames(lines[at] as string)) at++; // whatever is left of the header
+    // zone.js's frames anywhere (its constructor sits BETWEEN an executor and its caller), not only on top
+    return lines
+      .slice(at)
+      .filter((line) => !zoneLines.has(line))
+      .join('\n');
+  };
+
+  const holderOf = (error: ZoneUncaught): { stack?: string } => {
+    let pending: ZoneUncaught | undefined = error;
+    let text: string | undefined;
+    const holder: { stack?: string } = {};
+    ObjectDefineProperty(holder, 'stack', {
+      configurable: true,
+      get: () => {
+        if (pending !== undefined) {
+          const taken = pending;
+          pending = undefined; // the Error also holds the promise, the zone and the task: let go of them
+          try {
+            text = callSite(taken);
+          } catch {
+            text = undefined;
+          }
+        }
+        return text;
+      },
+    });
+    return holder;
+  };
+
+  const push: PushFn = function push(this: unknown, ...items: unknown[]): number {
+    if (active) {
+      if (
+        probing &&
+        items.length === 1 &&
+        (items[0] as ZoneUncaught | undefined)?.rejection === PROBE
+      ) {
+        probeStack = withoutHeader(
+          items[0] as ZoneUncaught,
+          (items[0] as ZoneUncaught).stack ?? '',
+        );
+        return (this as unknown[]).length; // the probe is never queued: zone.js must not report it
+      }
+      try {
+        for (const item of items) {
+          const error = item as ZoneUncaught;
+          onUnhandled(error.rejection, error.promise, holderOf(error));
+        }
+      } catch (error) {
+        onError(error);
+      }
+    }
+    return ReflectApply(original, this, items) as number;
+  };
+
+  const restore = (): void => {
+    if ((list as unknown as { push: unknown }).push !== push) return; // another patcher chained over ours: leave it
+    if (previous !== undefined) ObjectDefineProperty(list, 'push', previous);
+    else ReflectDeleteProperty(list, 'push');
+  };
+
+  ObjectDefineProperty(list, 'push', {
+    value: push,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
+
+  // Learn which lines are zone.js's: the same rejection through an executor and through the static `reject`, from named functions
+  // here, so each stack is zone.js's frames, then ours, then the caller's.
+  const learn = (raise: () => void): boolean => {
+    const outer = currentStack();
+    probeStack = undefined;
+    raise();
+    const inner = probeStack as string | undefined;
+    if (typeof outer !== 'string' || inner === undefined) return false;
+    const innerFrames = frameLines(inner);
+    // the first frame is this function; the next one that is also in the inner stack is where ours ends and the caller's begins
+    for (const line of frameLines(outer).slice(1)) {
+      const at = innerFrames.indexOf(line);
+      if (at > 0) {
+        for (const own of innerFrames.slice(0, at)) zoneLines.add(own);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  try {
+    const fromExecutor = learn(function probeExecutor() {
+      void new Native((_resolve, reject) => reject(PROBE));
+    });
+    const fromStatic = learn(function probeStatic() {
+      void Native.reject(PROBE);
+    });
+    probing = false;
+    if (fromExecutor && fromStatic && zoneLines.size > 0) {
+      return {
+        stop() {
+          active = false;
+          restore();
+        },
+      };
+    }
+  } catch (error) {
+    onError(error);
+  }
+  probing = false;
+  active = false;
+  restore();
+  return undefined;
+}

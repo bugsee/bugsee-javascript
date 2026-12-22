@@ -36,7 +36,7 @@ interface Request {
   labels?: string[];
   description?: string;
 }
-type Bridge = BridgeState & { zone?: boolean };
+type Bridge = BridgeState & { zone?: boolean; zonePatchedAfterLaunch?: boolean };
 
 async function run(browser: Browser, path: string, uploads: number) {
   const script = await bundleEntry(scenarioPath);
@@ -103,10 +103,14 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
     let sdkErrors: string[];
     let bridge: Bridge;
     beforeAll(async () => {
-      ({ collector, bundles, sdkErrors, bridge } = await run(browser, '/zone', 9));
+      ({ collector, bundles, sdkErrors, bridge } = await run(browser, '/zone', 15));
     }, 120_000);
     afterAll(async () => {
       await collector?.close();
+    });
+
+    it('the SDK left zone.js`s Promise alone: it is the same constructor and Zone.assertZonePatched() (NgZone) still passes (#634)', () => {
+      expect(bridge.zonePatchedAfterLaunch).toBe(true);
     });
 
     it('zone.js is loaded and the SDK reported no errors', () => {
@@ -138,7 +142,10 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
           'crash.json',
         );
         return {
-          frames: crash.exception.frames.map((f) => f.trace.replaceAll(summary, '<value>')),
+          // the marker frame only: zone.js's string rejection is now ALSO located (#634), the native one (outside zone) cannot be
+          frames: crash.exception.frames
+            .slice(0, 1)
+            .map((f) => f.trace.replaceAll(summary, '<value>')),
           labels: (bundle?.request as Request).labels,
           description: ((bundle?.request as Request).description ?? '')
             .split('\n')[0]
@@ -196,8 +203,83 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
       expect(crash.exception.frames.map((f) => f.trace).join('\n')).not.toMatch(/zone/i);
     });
 
+    // Issue #634: under zone.js `Promise` is ZoneAwarePromise, which the hook cannot replace (`Zone.assertZonePatched()` would throw), so the
+    // call site of an app-raised stackless rejection is read from zone.js's own record of the unhandled rejection.
+    describe('app-raised stackless rejections are located at their call site (#634)', () => {
+      interface Frame {
+        trace: string;
+        origin?: string;
+        user?: boolean;
+      }
+      const framesOf = (matches: (b: ParsedBundle) => boolean): Frame[] => {
+        const bundle = bundles.find(matches);
+        expect(bundle, 'no such report').toBeDefined();
+        return readJson<{ exception: { frames: Frame[] } }>(bundle as ParsedBundle, 'crash.json')
+          .exception.frames;
+      };
+      const mentions = (text: string) => (b: ParsedBundle) =>
+        JSON.stringify(b.request).includes(text);
+
+      // The marker frame ("the thrown value, unlocated") stays first for grouping; the located call site follows, tagged `origin: 'call'`.
+      const located = (matches: (b: ParsedBundle) => boolean): Frame[] =>
+        framesOf(matches).filter((f) => f.origin === 'call');
+
+      it.each([
+        ['zr-origin-executor', 'originFromExecutor'],
+        ['zr-origin-static', 'originFromStatic'],
+        ['zr-origin-resolvers', 'originFromWithResolvers'],
+      ])('%s: located, and the app function %s is on the call site', (reason, fn) => {
+        const frames = located(mentions(reason));
+        expect(frames.length).toBeGreaterThan(0);
+        expect(
+          frames
+            .slice(0, 2)
+            .map((f) => f.trace)
+            .join('\n'),
+        ).toContain(fn);
+      });
+
+      it('reject(null): located at the app function', () => {
+        const frames = located((b) =>
+          ((b.request as Request).labels ?? []).includes('rejection.reason:null'),
+        );
+        expect(
+          frames
+            .slice(0, 2)
+            .map((f) => f.trace)
+            .join('\n'),
+        ).toContain('originFromNull');
+      });
+
+      it('an object reason is located too (found by identity)', () => {
+        const frames = located(mentions('zrOriginObject'));
+        expect(
+          frames
+            .slice(0, 2)
+            .map((f) => f.trace)
+            .join('\n'),
+        ).toContain('originFromObject');
+      });
+
+      it('inside an NgZone (the ErrorHandler path) it is located as well', () => {
+        const frames = located(mentions('zr-origin-in-zone'));
+        expect(frames.length).toBeGreaterThan(0);
+        expect(frames[0]?.trace).not.toMatch(/zone\.js/);
+      });
+
+      it('the located call site starts in the application: zone.js`s resolver frames are cut off', () => {
+        for (const reason of ['zr-origin-executor', 'zr-origin-static', 'zr-origin-resolvers']) {
+          const traces = framesOf(mentions(reason)).map((f) => f.trace);
+          expect(traces.join('\n')).not.toMatch(/resolvePromise|ZoneAwarePromise\.reject/);
+          // the located call site starts at the application, never in zone.js's resolver
+          const first = located(mentions(reason))[0]?.trace ?? '';
+          expect(first).not.toMatch(/zone\.js/);
+        }
+      });
+    });
+
     it('nothing else was uploaded', () => {
-      expect(bundles).toHaveLength(9);
+      expect(bundles).toHaveLength(15);
     });
   });
 

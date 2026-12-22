@@ -46,13 +46,21 @@ describe('installRejectionOrigins — installation', () => {
     expect(recorder?.installed).toEqual(['Promise', 'Promise.reject', 'Promise.withResolvers']);
   });
 
-  it('does not install over a replaced Promise (zone.js, Bluebird, core-js): its prototype is not the intrinsic one', () => {
+  it('does not install over a replaced Promise that is not zone.js (Bluebird, core-js): its prototype is not the intrinsic one', () => {
     class Zone extends (Native as unknown as new () => object) {}
     const global = { Promise: Zone as unknown as PromiseConstructor, Error };
     const onError = vi.fn();
     expect(installRejectionOrigins({ global, onError })).toBeUndefined();
     expect(global.Promise).toBe(Zone);
     expect(onError).not.toHaveBeenCalled(); // a skip is not a failure
+  });
+
+  it('does not install when the engine`s own promise prototype cannot be found', () => {
+    const global = fakeGlobal();
+    expect(
+      installRejectionOrigins({ global, intrinsicPromisePrototype: () => undefined }),
+    ).toBeUndefined();
+    expect(global.Promise).toBe(Native);
   });
 
   it('does not install when there is no Promise, or the property cannot be replaced', () => {
@@ -1016,5 +1024,125 @@ describe("installRejectionOrigins — the hook's own frames are never the user's
     const frames = memberUser(made);
     expect(frames[0]?.[1]).toBe(true); // the executor itself
     expect(frames).toContainEqual(['appMakes', true]);
+  });
+});
+
+// Under zone.js the global Promise is ZoneAwarePromise: it cannot be wrapped (`Zone.assertZonePatched()` compares it), so the call site
+// is read from zone.js's own record of an unhandled rejection (the Error it builds at the rejecting call; issue #634).
+describe('installRejectionOrigins — recorded origins say their reason was stackless', () => {
+  it('on a wrapped Promise', () => {
+    const { recorder, global } = install();
+    swallow(global.Promise.reject('stackless text'));
+    expect(recorder?.originOf('stackless text')?.stackless).toBe(true);
+  });
+});
+
+describe('installRejectionOrigins — under zone.js', () => {
+  type Uncaught = Error & { rejection?: unknown; promise?: unknown };
+  const zoneGlobal = () => {
+    const list: Uncaught[] = [];
+    function resolveRejected(promise: object, reason: unknown): object {
+      const error: Uncaught = new Error(`Uncaught (in promise): ${String(reason)}`);
+      error.rejection = reason;
+      error.promise = promise;
+      list.push(error);
+      return promise;
+    }
+    class ZoneAwarePromise {
+      constructor(executor?: (resolve: () => void, reject: (r: unknown) => void) => void) {
+        executor?.(
+          () => undefined,
+          (r) => resolveRejected(this, r),
+        );
+      }
+      static reject(reason: unknown): object {
+        return resolveRejected(new ZoneAwarePromise(), reason);
+      }
+    }
+    Object.assign(ZoneAwarePromise, { __zone_symbol__uncaughtPromiseErrors: list });
+    const Zone = Object.assign(function Zone() {}, {
+      __symbol__: (name: string) => `__zone_symbol__${name}`,
+    });
+    const global = { Promise: ZoneAwarePromise as unknown as PromiseConstructor, Error, Zone };
+    return { global, list, P: ZoneAwarePromise };
+  };
+  const appRejects = (P: typeof Promise, reason: unknown): object =>
+    P.reject(reason) as unknown as object;
+  const frames = (origin: { holder: { stack?: string } } | undefined): string[] =>
+    (origin?.holder.stack ?? '').split('\n').filter((l) => /^\s*at\s/.test(l));
+
+  it('installs without replacing the Promise, and says so', () => {
+    const { global } = zoneGlobal();
+    const before = global.Promise;
+    const onError = vi.fn();
+    const recorder = installRejectionOrigins({ global, onError });
+    expect(recorder).toBeDefined();
+    installed.push(recorder as { stop(): void });
+    expect(global.Promise).toBe(before);
+    expect(recorder?.installed).toEqual(['Promise (zone.js)']);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('locates a primitive reason at the app call, and the promise it was raised on', () => {
+    const { global } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    const promise = appRejects(global.Promise, 'zone string');
+    const origin = recorder.originOf('zone string');
+    expect(origin?.api).toBe('Promise');
+    expect(origin?.skip).toBe(0);
+    expect(origin?.stackless).toBe(true);
+    expect(frames(origin)[0]).toMatch(/appRejects/);
+    expect(recorder.originOfPromise(promise)).toBe(origin);
+    expect(recorder.originOf('another string')).toBeUndefined();
+  });
+
+  it('locates an object reason by identity, and a primitive null', () => {
+    const { global } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    const reason = { code: 7 };
+    appRejects(global.Promise, reason);
+    appRejects(global.Promise, null);
+    expect(frames(recorder.originOf(reason))[0]).toMatch(/appRejects/);
+    expect(frames(recorder.originOf(null))[0]).toMatch(/appRejects/);
+    expect(recorder.originOf({ code: 7 })).toBeUndefined();
+  });
+
+  it('does not record a reason that already carries its own frames', () => {
+    const { global } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    const withStack = { stack: 'Error\n    at somewhere (app.js:1:1)' };
+    appRejects(global.Promise, withStack);
+    appRejects(global.Promise, new Error('real error'));
+    expect(recorder.originOf(withStack)).toBeUndefined();
+  });
+
+  it('adoptPromise links an event`s promise origin to its reason, as for a wrapped Promise', () => {
+    const { global } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    const promise = appRejects(global.Promise, 'adopted');
+    const other = { code: 1 };
+    recorder.adoptPromise(other, promise);
+    expect(recorder.originOf(other)).toBe(recorder.originOfPromise(promise));
+  });
+
+  it('stop() hands zone.js its array back untouched and records nothing afterwards', () => {
+    const { global, list } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    recorder.stop();
+    expect(Object.hasOwn(list, 'push')).toBe(false);
+    appRejects(global.Promise, 'late');
+    expect(recorder.originOf('late')).toBeUndefined();
+    expect(list).toHaveLength(1);
+  });
+
+  it('stays out when Zone has no record on the Promise (not zone.js`s own Promise)', () => {
+    const { global } = zoneGlobal();
+    delete (global.Promise as unknown as Record<string, unknown>)
+      .__zone_symbol__uncaughtPromiseErrors;
+    expect(installRejectionOrigins({ global })).toBeUndefined();
   });
 });

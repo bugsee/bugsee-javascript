@@ -21,10 +21,12 @@ interface E2EWindow extends Window {
     error?: string;
     sdkErrors: string[];
     zone?: boolean;
+    /** `Promise` is still zone.js's own after launch, and `Zone.assertZonePatched()` (Angular's NgZone calls it) does not throw. */
+    zonePatchedAfterLaunch?: boolean;
   };
   __E2E_COLLECTOR__?: string;
   __E2E_SETTLE__?: () => Promise<void>;
-  Zone?: ZoneLike;
+  Zone?: ZoneLike & { assertZonePatched?: () => void };
   __zone_symbol__Promise?: PromiseConstructor;
 }
 const w = window as unknown as E2EWindow;
@@ -32,7 +34,28 @@ const bridge: E2EWindow['__E2E__'] = { state: 'running', sdkErrors: [] };
 w.__E2E__ = bridge;
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+// App-raised STACKLESS rejections, each from its own named function so the report's call site can be told apart (issue #634).
+function originFromExecutor(): void {
+  void new Promise((_resolve, reject) => reject('zr-origin-executor'));
+}
+function originFromStatic(): void {
+  void Promise.reject('zr-origin-static');
+}
+function originFromNull(): void {
+  void new Promise((_resolve, reject) => reject(null));
+}
+function originFromWithResolvers(): void {
+  const { reject } = (
+    Promise as unknown as { withResolvers: () => { reject: (r: unknown) => void } }
+  ).withResolvers();
+  reject('zr-origin-resolvers');
+}
+function originFromObject(): void {
+  void new Promise((_resolve, reject) => reject({ zrOriginObject: 1 }));
+}
+
 async function main(): Promise<void> {
+  const promiseBeforeLaunch = Promise;
   const endpoint = w.__E2E_COLLECTOR__;
   if (endpoint === undefined || endpoint === '') throw new Error('__E2E_COLLECTOR__ is not set');
   const client = await launch('e2e-app-token', {
@@ -51,6 +74,12 @@ async function main(): Promise<void> {
   const Zone = w.Zone;
   if (Zone === undefined) throw new Error('zone.js is not loaded');
   bridge.zone = true;
+  try {
+    Zone.assertZonePatched?.();
+    bridge.zonePatchedAfterLaunch = Promise === promiseBeforeLaunch;
+  } catch {
+    bridge.zonePatchedAfterLaunch = false;
+  }
   // Angular's ErrorHandler, as the application wires it.
   const handler = createAngularErrorHandler({ delegate: { handleError: () => undefined } });
   const wrapped = new URLSearchParams(location.search).get('wrap') === '1';
@@ -87,6 +116,16 @@ async function main(): Promise<void> {
         ),
     );
     await pause(400);
+    Zone.root.run(originFromExecutor);
+    await pause(400);
+    Zone.root.run(originFromStatic);
+    await pause(400);
+    Zone.root.run(originFromNull);
+    await pause(400);
+    Zone.root.run(originFromWithResolvers);
+    await pause(400);
+    Zone.root.run(originFromObject);
+    await pause(400);
     // inside an "NgZone": onHandleError hands the error to the ErrorHandler and reports it handled (returns false)
     const ngZone = Zone.current.fork({
       name: 'angular',
@@ -96,6 +135,8 @@ async function main(): Promise<void> {
       },
     });
     ngZone.run(() => void Promise.reject(new Error('zr-in-zone')));
+    await pause(400);
+    ngZone.run(() => void new Promise((_resolve, reject) => reject('zr-origin-in-zone')));
     await pause(400);
     // a NATIVE promise (zone.js keeps the engine's constructor under this symbol): the browser's own event
     const Native = w.__zone_symbol__Promise;

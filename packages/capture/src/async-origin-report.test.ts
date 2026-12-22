@@ -74,6 +74,43 @@ describe('createAsyncOriginEnricher', () => {
   });
 });
 
+describe('createAsyncOriginEnricher - a STACKLESS reason handed to a framework (issue #634)', () => {
+  // A reason that had no frames of its own when it was rejected can only arrive with the CALLER's frames (an adapter's `handleError`
+  // call site, `logException`'s): under zone.js those are the drain loop's. The recorded rejection site leads, those follow as context.
+  const stackless = origin({ api: 'Promise', stackless: true });
+  const caller: StackFrame[] = [{ function: 'drain', file: 'zone.js', line: 9, column: 9 }];
+
+  it('puts the recorded call site first and keeps the caller`s frames behind it', () => {
+    const frames = createAsyncOriginEnricher(recorderFor(stackless), parseV8Stack)('x', caller);
+    expect(frames.map((f) => [f.function, f.origin])).toEqual([
+      ['playClip', 'call'],
+      ['onClick', 'call'],
+      ['drain', undefined],
+    ]);
+  });
+
+  it('does not do so for an origin of a platform API (its rejection may carry frames of its own)', () => {
+    expect(createAsyncOriginEnricher(recorderFor(origin()), parseV8Stack)(reason(), caller)).toBe(
+      caller,
+    );
+  });
+
+  it('with the recorded stack unreadable, the caller`s frames stand', () => {
+    const none = origin({ api: 'Promise', stackless: true, holder: {} });
+    expect(createAsyncOriginEnricher(recorderFor(none), parseV8Stack)('x', caller)).toBe(caller);
+  });
+
+  it('with no origin recorded, the caller`s frames stand', () => {
+    expect(createAsyncOriginEnricher(recorderFor(undefined), parseV8Stack)('x', caller)).toBe(
+      caller,
+    );
+  });
+
+  function reason(): object {
+    return { name: 'NotSupportedError' };
+  }
+});
+
 describe("createAsyncOriginEnricher - the wrapper frame in an error's own stack", () => {
   const reason = { name: 'TypeError' };
   const probe =
