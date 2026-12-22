@@ -110,7 +110,7 @@ export function allScriptFramesMatch(
   matches: (url: string) => boolean,
 ): boolean {
   const urls = scriptUrls(request);
-  return urls !== undefined && urls.every(matches);
+  return urls?.every(matches) === true;
 }
 
 /** The built-in rule: every script frame is a browser extension's. */

@@ -802,7 +802,7 @@ export interface BugseeLaunchOptions {
   ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
    * Drop a DETECTED error (an uncaught error or unhandled rejection; never an explicit `logException`) whose EVERY script frame's URL
-   * matches: a string matches as a SUBSTRING, a RegExp as a search, a `{ source, flags }` as a RegExp that went through JSON. Meant for
+   * (of the error and of each error in its `cause` chain) matches: a string matches as a SUBSTRING, a RegExp as a search, a `{ source, flags }` as a RegExp that went through JSON. Meant for
    * third-party scripts whose errors are not the application's (a chat widget, an ad tag). It needs ALL frames to match, not the top
    * one: an application error that merely passes through a matched script (its callback, a patched `fetch`) is still reported. Frames
    * with no script (`[native code]`) are skipped; a report with no frame to judge is sent. An invalid value ignores nothing and is
@@ -810,7 +810,7 @@ export interface BugseeLaunchOptions {
    */
   ignoreScriptUrls?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
-   * Drop a DETECTED error whose every script frame is a browser extension's (`chrome-extension://`, `moz-extension://`,
+   * Drop a DETECTED error whose every script frame (of the error and of each error in its `cause` chain) is a browser extension's (`chrome-extension://`, `moz-extension://`,
    * `safari-web-extension://`): another party's code in the page, not the application's to fix. Counted, and told through `onError`
    * at the 1st, 10th, 100th... drop, never silently. An explicit `logException` is never dropped, nor is anything on a page that is
    * itself an extension, nor an application that IS an extension (the SDK running from a `chrome-extension://` script). Limitation: only the frames the engine captured are judged (V8 keeps 10 by default), so an application error buried under more than that many extension frames can look extension-only. Safari hides extension URLs from page stacks, so this rule does not catch Safari extensions. Set `false` to report them. Default `true`.

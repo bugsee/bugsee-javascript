@@ -170,6 +170,23 @@ describe('createClient — one thrown object is one report across logException a
     expect(notices[0]).toContain('Dropped 1 detected');
   });
 
+  it('an adapter-filed detected report the URL filter drops does not erase the application veto of the object', async () => {
+    const { client, detect, report } = setup();
+    const error = new Error('from an extension');
+    Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+    client.setReportHandler({ before: () => null }); // the application vetoes the crash
+    detect(error, 'crash');
+    client.setReportHandler({});
+    expect(
+      await asInternalClient(client).logException(error, {
+        mechanism: 'unhandledrejection',
+        detected: true,
+      }),
+    ).toEqual({ ok: false }); // URL-dropped
+    detect(error, 'crash'); // the crash is still behind the application's veto
+    expect(report).not.toHaveBeenCalled();
+  });
+
   // Round 16: a veto belongs to ITS occurrence. An earlier occurrence's veto of the object (an expired dedup window) used to be MERGED
   // into the new occurrence's, so the error the app logs for its vetoed crash was silenced without asking `before`.
   it('a veto from an EXPIRED window does not merge into a new occurrence: the error logged for its vetoed crash is asked and sent', async () => {
@@ -744,10 +761,6 @@ function built(
   return { client, detect, enqueue, put, markerTypes, uploaded, crashJsonOf, advance };
 }
 
-// Round 17: what an occurrence leaves for the object (its report, its veto, or nothing) is keyed by ITS claim. A `before` that outlived
-// the dedup window and, meanwhile, saw the object taken again (a NEW claim, its own occurrence) used to write onto that newer claim.
-// The reports are unread here (a real trigger pipeline), so a crash detector meeting the object may still upgrade the one that
-// stands for it: which one does is what tells the claims apart.
 describe('createClient — the URL filters and the crash upgrade of a logged report', () => {
   it('the crash upgrade of a logged extension-only error is not URL-filtered: one report, the crash, and no drop notice', async () => {
     const onError = vi.fn();
@@ -763,6 +776,10 @@ describe('createClient — the URL filters and the crash upgrade of a logged rep
   });
 });
 
+// Round 17: what an occurrence leaves for the object (its report, its veto, or nothing) is keyed by ITS claim. A `before` that outlived
+// the dedup window and, meanwhile, saw the object taken again (a NEW claim, its own occurrence) used to write onto that newer claim.
+// The reports are unread here (a real trigger pipeline), so a crash detector meeting the object may still upgrade the one that
+// stands for it: which one does is what tells the claims apart.
 describe('createClient — an occurrence writes only under its own claim', () => {
   type Built = ReturnType<typeof built>;
   const again = [

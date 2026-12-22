@@ -3368,7 +3368,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
       // skip this object, and the incident would have no report at all. Hence `onErrorSafe` throughout.
-      claim(error);
+      const claimedBefore = claim(error); // a claim already standing (a report, an application veto) is not this occurrence's to erase
       const held = claimOf(error); // what this occurrence writes, it writes under ITS claim
       const told = unreadableOptions(
         'logException',
@@ -3513,8 +3513,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         if (handled === null) {
           // The SDK's own URL filter dropped a DETECTED report an adapter filed (React boundary, zone rejection, edge capture): no veto
           // of the application's stands behind the object, so its own `logException` of it is still asked and sent.
-          if (droppedByUrlFilter.has(request)) forget(error, held);
-          else takeVeto(error, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
+          if (droppedByUrlFilter.has(request)) {
+            if (!claimedBefore) forget(error, held);
+          } else takeVeto(error, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
           return Promise.resolve({ ok: false }); // vetoed by the report handler
         }
         // A crash detector meeting this object may still upgrade the report in flight. `handled` is never a request submitted before
