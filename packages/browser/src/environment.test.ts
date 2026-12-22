@@ -583,3 +583,43 @@ describe('withoutPageState', () => {
     expect(withoutPageState(noApp)).toBe(noApp);
   });
 });
+
+describe('buildBrowserEnvironment - iPadOS / iPhone desktop mode (#627)', () => {
+  const macUa =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15';
+  const probeWith = (maxTouchPoints: number): BrowserProbe => ({
+    userAgent: () => macUa,
+    locale: () => 'en-US',
+    utcOffsetMinutes: () => 0,
+    deviceMemoryBytes: () => undefined,
+    cpuCount: () => 4,
+    screenWidth: () => 820,
+    screenHeight: () => 1180,
+    pixelRatio: () => 2,
+    hints: () => ({ maxTouchPoints }),
+  });
+
+  it('reports a touch device with a Macintosh UA as ios, with an empty version', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, probeWith(5));
+    expect(env.platform.type).toBe('ios');
+    expect(env.platform.version).toBe('');
+    expect(env.hardware?.max_touch_points).toBe(5);
+  });
+
+  it('reports a real Mac (0 touch points) as macos 10.15.7', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, probeWith(0));
+    expect(env.platform.type).toBe('macos');
+    expect(env.platform.version).toBe('10.15.7');
+  });
+
+  it('a UA-CH macOS declaration with touch and a platformVersion stays macos (never an ios label on a macOS version)', () => {
+    const env = buildBrowserEnvironment(
+      {
+        sdkVersion: '1.0.0',
+        asyncEnv: { uaData: { platformVersion: '15.1.0' } } as AsyncEnvironment,
+      },
+      { ...probeWith(5), uaDataPlatform: () => 'macOS' },
+    );
+    expect(env.platform).toMatchObject({ type: 'macos', version: '15.1' });
+  });
+});

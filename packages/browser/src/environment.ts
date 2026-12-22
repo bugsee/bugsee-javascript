@@ -152,9 +152,9 @@ export function buildBrowserEnvironment(
   // Android's own name for "advertised memory ... might be different from getSystemTotalMemory()".
   const cpuCount = probe.cpuCount();
   const userAgent = probe.userAgent();
-  const os = detectOs(userAgent, probe.uaDataPlatform?.());
-  const browser = detectBrowser(userAgent);
   const hints = readHints(probe);
+  const os = detectOs(userAgent, probe.uaDataPlatform?.(), hints.maxTouchPoints);
+  const browser = detectBrowser(userAgent);
   const uaData = input.asyncEnv?.uaData;
   const gpu = input.asyncEnv?.gpu;
   // The UA-CH values are the real ones; the user agent is frozen (macOS stays 10.15.7, Chrome ends in .0.0.0).
