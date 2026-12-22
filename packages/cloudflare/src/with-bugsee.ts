@@ -13,7 +13,11 @@ import {
   tailAttributes,
 } from './handler-attributes';
 import { instrumentEdgeClass } from './instrument-class';
-import { type BugseeWorkerConfig, createLazyLauncher } from './launch-config';
+import {
+  type BugseeWorkerConfig,
+  createInvocationSettings,
+  createLazyLauncher,
+} from './launch-config';
 import { cloudflareRequestAttributes } from './request-cf';
 
 // The unified Cloudflare Workers instrumentation wrapper. Cloudflare module
@@ -69,7 +73,8 @@ export function withBugsee(
   // Read ONCE, guarded (round 22): a revoked Proxy threw out of the module's top level (the export is built at import), and an options
   // class's getters are read with the instance as receiver.
   const options = readCallerOptions<WorkerEntrypointInstrumentOptions>('withBugsee', givenOptions);
-  const ensureClient = createLazyLauncher(config);
+  const { settings, onResolved } = createInvocationSettings();
+  const ensureClient = createLazyLauncher(config, onResolved);
 
   // A WorkerEntrypoint is a CLASS (typeof 'function') — its ctx/env come from the constructor; a module handler
   // is a plain OBJECT. Instrument the class via the shared class-mixin core (the same fetch/scheduled/queue/
@@ -89,6 +94,9 @@ export function withBugsee(
         { name: 'tail', attributes: (args) => tailAttributes(args[0] as ReadonlyArray<TraceItem>) },
       ],
       options.instrumentRpcMethods ?? false,
+      false,
+      undefined,
+      settings,
     );
   }
 
@@ -100,7 +108,7 @@ export function withBugsee(
     wrapped.fetch = (request, env, ctx) =>
       runInEdgeContext(
         ensureClient(env),
-        { attributes: cloudflareRequestAttributes(request), ctx },
+        { attributes: cloudflareRequestAttributes(request), ctx, ...settings },
         () => fetchFn(request, env, ctx),
       );
   }
@@ -109,29 +117,33 @@ export function withBugsee(
     wrapped.scheduled = (controller, env, ctx) =>
       runInEdgeContext(
         ensureClient(env),
-        { attributes: scheduledAttributes(controller), ctx },
+        { attributes: scheduledAttributes(controller), ctx, ...settings },
         () => scheduledFn(controller, env, ctx),
       );
   }
   const queueFn = handler.queue;
   if (queueFn !== undefined) {
     wrapped.queue = (batch, env, ctx) =>
-      runInEdgeContext(ensureClient(env), { attributes: queueAttributes(batch), ctx }, () =>
-        queueFn(batch, env, ctx),
+      runInEdgeContext(
+        ensureClient(env),
+        { attributes: queueAttributes(batch), ctx, ...settings },
+        () => queueFn(batch, env, ctx),
       );
   }
   const emailFn = handler.email;
   if (emailFn !== undefined) {
     wrapped.email = (message, env, ctx) =>
-      runInEdgeContext(ensureClient(env), { attributes: emailAttributes(), ctx }, () =>
+      runInEdgeContext(ensureClient(env), { attributes: emailAttributes(), ctx, ...settings }, () =>
         emailFn(message, env, ctx),
       );
   }
   const tailFn = handler.tail;
   if (tailFn !== undefined) {
     wrapped.tail = (events, env, ctx) =>
-      runInEdgeContext(ensureClient(env), { attributes: tailAttributes(events), ctx }, () =>
-        tailFn(events, env, ctx),
+      runInEdgeContext(
+        ensureClient(env),
+        { attributes: tailAttributes(events), ctx, ...settings },
+        () => tailFn(events, env, ctx),
       );
   }
   return wrapped;

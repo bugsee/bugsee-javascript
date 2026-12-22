@@ -1,8 +1,12 @@
 import { readCallerOptions } from '@bugsee/util';
 import type { AttributeValue } from '@bugsee/vercel-edge';
 import { instrumentEdgeClass } from './instrument-class';
-import { getLaunchedOnError } from './launch';
-import { type BugseeWorkerConfig, createLazyLauncher } from './launch-config';
+import {
+  type BugseeWorkerConfig,
+  createInvocationSettings,
+  createLazyLauncher,
+  firstSink,
+} from './launch-config';
 import { cloudflareRequestAttributes } from './request-cf';
 
 // Durable Object instrumentation (follows @sentry/cloudflare's
@@ -11,15 +15,6 @@ import { cloudflareRequestAttributes } from './request-cf';
 // handler-object `withBugsee`. This wraps the DO class so its lifecycle methods (`fetch` + `alarm`) each run in
 // a Bugsee context + flush via the constructor's `ctx`; arbitrary RPC methods are opt-in (default off, matching
 // Sentry's `instrumentPrototypeMethods`).
-
-type Sink = (error: unknown) => void;
-
-/** The first of the candidates that is a function; anything else (a hostile or mistyped option) is no destination and never breaks
- *  the invocation. The runtime guards every call to it, and it is its own once-per-message key, so the same function is told once
- *  however it was reached. */
-function firstSink(...candidates: unknown[]): Sink | undefined {
-  return candidates.find((candidate): candidate is Sink => typeof candidate === 'function');
-}
 
 /** The DO id as the tenant key. Defensive: `id` is absent in tests/stubs and a throwing `toString` must
  *  never break construction, so anything unusable yields `undefined` (no owner → no partitioning). */
@@ -45,7 +40,7 @@ export interface DurableObjectInstrumentOptions {
   /** Also instrument arbitrary RPC / prototype methods (default `false`): `true` = all, or a list of names. */
   instrumentRpcMethods?: boolean | string[];
   /**
-   * Deadline in milliseconds for the incident flush, default 3 s (`AWAITED_FLUSH_TIMEOUT_MS`).
+   * Deadline in milliseconds for the incident flush, default 3 s (`AWAITED_FLUSH_TIMEOUT_MS`); when unset, the `flushTimeoutMs` of the class's launch config is used.
    *
    * A Durable Object's `ctx.waitUntil` is inert, so the flush is AWAITED in-request — it holds the
    * response open, which is why the default is short. That also makes this the one path where the
@@ -83,15 +78,8 @@ export function instrumentDurableObject<C extends DurableObjectClass, Env = any>
   // The runtime hands the constructor `env`, whatever the app declared it as.
   // The destination of a report: this class's own `onError`, else the one in its launch config, else the client's in this isolate (read when the
   // report is made: the Worker's launch may come after this class is declared). Undefined while there is none.
-  let configOnError: ((error: unknown) => void) | undefined;
-  let configCarrier: object | undefined;
-  const ensureClient = createLazyLauncher(
-    config as BugseeWorkerConfig<unknown>,
-    (launchOptions) => {
-      configOnError = launchOptions.onError;
-      configCarrier = launchOptions.carrier;
-    },
-  );
+  const { settings, onResolved } = createInvocationSettings();
+  const ensureClient = createLazyLauncher(config as BugseeWorkerConfig<unknown>, onResolved);
   return instrumentEdgeClass(
     ensureClient,
     durableObjectClass,
@@ -119,10 +107,15 @@ export function instrumentDurableObject<C extends DurableObjectClass, Env = any>
     // every other tenant's data.
     durableObjectOwner,
     {
-      ...(options.flushTimeoutMs !== undefined ? { flushTimeoutMs: options.flushTimeoutMs } : {}),
-      // A getter: the destination is resolved at each invocation.
+      // Getters: resolved at each invocation (the launch config is read lazily, on the first one).
+      get flushTimeoutMs() {
+        // `!== undefined`, not `??`: a `null` is an invalid value to report, not a missing one.
+        return options.flushTimeoutMs !== undefined
+          ? options.flushTimeoutMs
+          : settings.flushTimeoutMs;
+      },
       get onError() {
-        return firstSink(options.onError, configOnError, getLaunchedOnError(configCarrier));
+        return firstSink(options.onError, settings.onError);
       },
     },
   );
