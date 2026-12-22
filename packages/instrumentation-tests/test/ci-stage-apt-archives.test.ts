@@ -237,6 +237,29 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     expect(complete()).toBe(false);
   });
 
+  it('counts .debs staged by the repair pass as new: a bulk copy that failed midway must not hide a worthwhile partial save', () => {
+    debs(archives, ['a', 'b', 'c', 'd', 'e']);
+    debs(cache, ['old']);
+    const stub = join(dir, 'bulk-fails-sudo');
+    // the bulk `cp -n` stages only a.deb, then fails; every later call (the per-file repair) works
+    writeFileSync(
+      stub,
+      `#!/usr/bin/env bash\nif [ "$1 $2" = "cp -n" ]; then cp "${archives}/a.deb" "${cache}/"; exit 1; fi\nexec "$@"\n`,
+    );
+    chmodSync(stub, 0o755);
+    expect(run({ SUDO: stub }).status).toBe(0);
+    expect(readdirSync(cache).sort()).toEqual([
+      'a.deb',
+      'b.deb',
+      'c.deb',
+      'd.deb',
+      'e.deb',
+      'old.deb',
+    ]);
+    expect(complete()).toBe(true);
+    expect(worthwhile()).toBe(true); // 5 new vs the restored set
+  });
+
   it('repairs a staged .deb that differs from the archived one (a truncated copy from an earlier failed run), then reports complete', () => {
     debs(archives, ['a']);
     debs(cache, ['a']);
