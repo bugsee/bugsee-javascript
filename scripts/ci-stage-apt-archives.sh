@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Stage the apt .deb archives a Playwright install downloaded into a user-writable directory for actions/cache (#605), and
+# say whether a FAILED install downloaded enough to be worth a partial cache entry (written to $GITHUB_OUTPUT as
+# `worthwhile=true`). A partial entry is ~1 GB against a 10 GB repo cache that the turbo/pnpm caches share, so one is only
+# worth writing when this run added at least MIN_NEW_DEBS .debs beyond the set that was restored into CACHE_DIR.
+# Every path/command is an env knob so the logic is testable without a real apt (ci-stage-apt-archives.test.ts).
+set -euo pipefail
+
+ARCHIVES_DIR=${ARCHIVES_DIR:-/var/cache/apt/archives}
+CACHE_DIR=${CACHE_DIR:-$HOME/.cache/bugsee-apt-archives}
+MIN_NEW_DEBS=${MIN_NEW_DEBS:-5}
+SUDO=${SUDO-sudo}
+# `apt-get autoclean` drops the archives apt no longer offers (superseded versions). The cache directory only ever grows by
+# `cp -n`, so after a SUCCESSFUL autoclean the .debs it removed are pruned from CACHE_DIR too: otherwise every image bump
+# would add its changed packages to an entry that keeps all the old versions it ever held.
+AUTOCLEAN_CMD=${AUTOCLEAN_CMD-"$SUDO apt-get autoclean -qq"}
+
+count_debs() { find "$CACHE_DIR" -maxdepth 1 -name '*.deb' | wc -l | tr -d ' '; }
+
+mkdir -p "$CACHE_DIR"
+if [ -n "$AUTOCLEAN_CMD" ] && $AUTOCLEAN_CMD; then
+  # Only when the archives hold something: an install that died before the restored .debs were seeded must not empty the entry.
+  if [ -n "$(find "$ARCHIVES_DIR" -maxdepth 1 -name '*.deb' | head -n 1)" ]; then
+    for deb in "$CACHE_DIR"/*.deb; do
+      [ -e "$deb" ] || continue
+      [ -e "$ARCHIVES_DIR/$(basename "$deb")" ] || rm -f "$deb"
+    done
+  fi
+fi
+# "new" is counted against what is left of the restored set
+before=$(count_debs)
+# `|| true`: a cp that skips an existing file exits non-zero on newer coreutils; an empty glob is a no-op
+# shellcheck disable=SC2086
+$SUDO cp -n "$ARCHIVES_DIR"/*.deb "$CACHE_DIR/" 2>/dev/null || true
+$SUDO chown -R "$(id -u):$(id -g)" "$CACHE_DIR"
+after=$(count_debs)
+added=$((after - before))
+echo "staged ${after} .deb files, ${added} new ($(du -sh "$CACHE_DIR" | cut -f1))"
+if [ "$added" -ge "$MIN_NEW_DEBS" ]; then echo "worthwhile=true" >> "${GITHUB_OUTPUT:-/dev/null}"; fi
