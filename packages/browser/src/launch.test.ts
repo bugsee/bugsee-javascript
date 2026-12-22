@@ -6940,6 +6940,27 @@ describe('launch — session replay (lazy)', () => {
       expect(ttNotices(onError)).toHaveLength(1);
     });
 
+    it('hands options.onError to the probe: a throwing trustedTypes getter is reported, canvas stays ON', async () => {
+      const boom = new Error('hostile trustedTypes');
+      vi.stubGlobal('trustedTypes', undefined);
+      Object.defineProperty(globalThis, 'trustedTypes', {
+        configurable: true,
+        get() {
+          throw boom;
+        },
+      });
+      const onError = vi.fn();
+      try {
+        await launchTracked('tok', domReplayOptions({ replay: { canvas: true }, onError }));
+        await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      } finally {
+        Reflect.deleteProperty(globalThis, 'trustedTypes');
+      }
+      expect(onError).toHaveBeenCalledWith(boom);
+      expect(canBuildCanvasWorker).not.toHaveBeenCalled();
+      expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeDefined();
+    });
+
     it('a page without Trusted Types is never probed: canvas stays ON', async () => {
       canBuildCanvasWorker.mockReturnValue(false);
       const onError = vi.fn();
