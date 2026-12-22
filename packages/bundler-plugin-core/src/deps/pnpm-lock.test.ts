@@ -108,6 +108,53 @@ snapshots:
       expect(redactUrl(node?.url ?? '')).toBe('git+https://host/r.git)'); // no `prefix` survives
     });
 
+    // #432 items 16/17 (hand-written in the shape pnpm 9 writes: the patch hash precedes the peer groups, and a peer
+    // that resolved to a file:/tarball/git source is spelled with its whole source)
+    it('a patched source package keeps its version and pinned commit: (patch_hash=…) is stripped like a peer group', () => {
+      const sha = 'b'.repeat(40);
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      gp: { specifier: 'git+https://h/gp.git#${sha}', version: 'git+https://h/gp.git#${sha}(patch_hash=abc123xyz)(react@18.2.0)' }
+packages:
+  gp@git+https://h/gp.git#${sha}:
+    resolution: { integrity: sha512-x }
+    version: 1.4.0
+snapshots:
+  gp@git+https://h/gp.git#${sha}(patch_hash=abc123xyz)(react@18.2.0): {}
+`);
+      expect(parsed.nodes.get(parsed.resolveDirect('', 'gp', '') as string)).toMatchObject({
+        name: 'gp',
+        version: '1.4.0',
+        kind: 'git',
+        // the source itself, with neither the patch hash nor the peer group
+        url: `git+https://h/gp.git#${sha}`,
+      });
+    });
+
+    it('a source package whose peer resolved to a file:/tarball/git source still finds its metadata', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      pp2: { specifier: 'http://h/pp2-2.0.0.tgz', version: 'http://h/pp2-2.0.0.tgz(fp@file:fp)(is-number@https://h/is-number-7.0.0.tgz)' }
+packages:
+  pp2@http://h/pp2-2.0.0.tgz:
+    resolution: { tarball: 'http://h/pp2-2.0.0.tgz' }
+    version: 2.0.0
+snapshots:
+  pp2@http://h/pp2-2.0.0.tgz(fp@file:fp)(is-number@https://h/is-number-7.0.0.tgz): {}
+`);
+      expect(parsed.nodes.get(parsed.resolveDirect('', 'pp2', '') as string)).toMatchObject({
+        name: 'pp2',
+        version: '2.0.0',
+        kind: 'file',
+      });
+    });
+
     it('a trailing group without a name@version (or an unbalanced one) is not a peer suffix', () => {
       const parsed = parsePnpmLockfile(`
 lockfileVersion: '9.0'

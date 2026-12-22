@@ -429,6 +429,34 @@ describe('collectDependencies', () => {
     expect(entries.filter((e) => e.name === 'shared')).toHaveLength(1);
   });
 
+  it('two git sources of one name and version whose URLs are both omitted stay two entries (#432 items 15/19)', () => {
+    // protocol-relative and an `@` in the path: the spec omits both URLs, so neither is a pinned repository
+    const git = (url: string) => ({ name: 'shared', version: '1.0.0', kind: 'git' as const, url });
+    const l = lock(
+      {
+        top: {
+          name: 'top',
+          version: '1',
+          edges: [
+            ['prod', 'a'],
+            ['prod', 'b'],
+            ['prod', 'c'],
+          ],
+        },
+        a: git('//h/one.git'),
+        b: git('git+https://h/two.git/p@q'),
+        c: git('//u:SECRET@h/one.git'), // the same source as a, only a credential differs
+      },
+      (name) => ({ top: 'top' })[name],
+    );
+    const { entries } = collectDependencies(l, '', { dependencies: { top: '1' } }, RUNTIME);
+    const shared = entries.filter((e) => e.name === 'shared');
+    // a and c are the same source (merge); b differs
+    expect(shared).toHaveLength(2);
+    expect(shared.every((e) => e.url === undefined)).toBe(true);
+    expect(JSON.stringify(entries)).not.toMatch(/h\/one|h\/two/);
+  });
+
   it('file sources that differ by a resource-selecting query stay apart, but not by credentials alone', () => {
     const file = (url: string) => ({ name: 'tool', version: '1.0.0', kind: 'file' as const, url });
     const l = lock(

@@ -102,12 +102,44 @@ export interface YarnCatalogs {
   named: Record<string, Record<string, string>>;
 }
 
-function stringMap(value: unknown): Record<string, string> {
+type Env = Readonly<Record<string, string | undefined>>;
+
+/**
+ * Yarn's rc-value interpolation, restricted to the forms every Yarn release agrees on: `${VAR}`, `${VAR:-fallback}`
+ * (fallback when unset OR empty) and `${VAR-fallback}` (when unset), with a name that starts with a letter and a
+ * fallback holding no `$` or `}`. Anything else (escapes, nested substitutions, `${VAR:}`, odd names, an unset
+ * variable with no fallback, which Yarn rejects) is a value we cannot know: it is dropped (`undefined`), not guessed.
+ * `env === null`: the environment is not reliably known, so any value that needs it is dropped.
+ */
+function interpolate(value: string, env: Env | null): string | undefined {
+  if (value.includes('\\') || (env === null && value.includes('${'))) {
+    return undefined;
+  }
+  let unknown = false;
+  const out = value.replace(
+    /\$\{([A-Za-z][A-Za-z0-9_]*)(?:(:)?-([^}$]*))?\}/g,
+    (_match, name: string, colon: string | undefined, fallback: string | undefined) => {
+      const set = Object.hasOwn(env ?? {}, name) ? env?.[name] : undefined; // never a prototype name (`constructor`)
+      if (set !== undefined && !(colon !== undefined && set === '')) {
+        return set;
+      }
+      if (fallback === undefined) {
+        unknown = true;
+        return '';
+      }
+      return fallback;
+    },
+  );
+  return unknown || out.includes('${') ? undefined : out;
+}
+
+function stringMap(value: unknown, env: Env | null): Record<string, string> {
   const out: Record<string, string> = {};
   if (isRec(value)) {
     for (const [key, entry] of Object.entries(value)) {
-      if (typeof entry === 'string') {
-        out[key] = entry;
+      const expanded = typeof entry === 'string' ? interpolate(entry, env) : undefined;
+      if (expanded !== undefined) {
+        out[key] = expanded;
       }
     }
   }
@@ -115,11 +147,12 @@ function stringMap(value: unknown): Record<string, string> {
 }
 
 /** Read the `catalog` / `catalogs` of a project's `.yarnrc.yml`; anything unreadable is an empty catalog. */
-export function parseYarnCatalogs(yarnrc: string): YarnCatalogs {
+export function parseYarnCatalogs(yarnrc: string, env: Env | null = {}): YarnCatalogs {
   let doc: unknown;
   try {
     // Yarn reads .yarnrc.yml with the FAILSAFE schema: `ms: 2` is the range "2", not a number
-    doc = parse(yarnrc, { schema: 'failsafe', logLevel: 'error' });
+    // and with `json: true` (the last of a duplicate key wins, none is an error)
+    doc = parse(yarnrc, { schema: 'failsafe', logLevel: 'error', uniqueKeys: false });
   } catch {
     return { default: {}, named: {} };
   }
@@ -127,10 +160,10 @@ export function parseYarnCatalogs(yarnrc: string): YarnCatalogs {
   const named: Record<string, Record<string, string>> = {};
   if (isRec(rc.catalogs)) {
     for (const [name, entries] of Object.entries(rc.catalogs)) {
-      named[name] = stringMap(entries);
+      named[name] = stringMap(entries, env);
     }
   }
-  return { default: stringMap(rc.catalog), named };
+  return { default: stringMap(rc.catalog, env), named };
 }
 
 export function parseYarnBerryLockfile(

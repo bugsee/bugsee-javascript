@@ -559,6 +559,40 @@ describe('parseYarnBerryLockfile', () => {
       expect(parseYarnCatalogs('- not\n- a mapping\n')).toEqual({ default: {}, named: {} });
     });
 
+    it('a duplicate key does not empty the catalog: the last one wins, as Yarn reads it (#432 item 12)', () => {
+      expect(parseYarnCatalogs('catalog:\n  debug: 2.6.9\n  ms: 2.1.2\n  debug: 4.3.4\n')).toEqual({
+        default: { debug: '4.3.4', ms: '2.1.2' },
+        named: {},
+      });
+    });
+
+    it('expands the three Yarn interpolation forms in a range; an unset one with no default is dropped (#432 item 10)', () => {
+      // _X, 1A and A.B are SET: only the name rule (a leading letter, word characters) can drop them
+      const env = { V: '4.3.4', EMPTY: '', _X: 'x', '1A': 'x', 'A.B': 'x' };
+      expect(
+        parseYarnCatalogs(
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+          'catalog:\n  a: ${V}\n  b: ^${V}\n  c: ${NOPE:-1.0.0}\n  d: ${EMPTY:-2.0.0}\n  e: ${EMPTY-3.0.0}\n  f: ${NOPE}\n  g: ${NOPE-}\n  h: plain\n  i: \\${V}\n  j: ${A.B}\n  k: ${V:}\n  o: ${EMPTY:}\n  p: ${_X}\n  r: ${1A}\n  q: ${V-${NOPE}}\n  l: ${NOPE:-${V}}\n  m: ${constructor}\n  n: ${V}\\}\n',
+          env,
+        ).default,
+      ).toEqual({
+        a: '4.3.4',
+        b: '^4.3.4',
+        c: '1.0.0',
+        d: '2.0.0',
+        e: '',
+        g: '',
+        h: 'plain',
+      });
+    });
+
+    it('without a reliable environment (null) only values that need none are kept', () => {
+      expect(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+        parseYarnCatalogs('catalog:\n  a: ${V}\n  b: 1.0.0\n  c: ${V:-2.0.0}\n', null).default,
+      ).toEqual({ b: '1.0.0' });
+    });
+
     it('a file that is not YAML is an empty catalog, never an error', () => {
       expect(parseYarnCatalogs('a: [unclosed')).toEqual({ default: {}, named: {} });
     });
@@ -847,5 +881,47 @@ ${holder('1')}${holder('2')}${shared(owner('1'), '1.0.0')}${shared(owner('2'), '
       return parsed.nodes.get(e?.target as string)?.version;
     };
     expect([edge('a%E0'), edge('b%E0')]).toEqual(['1.0.0', '2.0.0']);
+  });
+});
+
+// #432 items 5-7 (hand-written lockfiles in the shape Berry 4 writes: a resolution rewrites the descriptor key, an
+// alias is keyed by its DESCRIPTOR name and located by the real package)
+describe('parseYarnBerryLockfile resolutions that are aliases, coexist with aliases, or are portal:/link:/workspace:', () => {
+  const entry = (key: string, resolution: string, version: string, deps = '') =>
+    `"${key}":\n  version: ${version}\n  resolution: "${resolution}"\n${deps}  languageName: node\n  linkType: hard\n\n`;
+  const app = (deps: string) =>
+    `"app@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "app@workspace:."\n  dependencies:\n${deps}  languageName: unknown\n  linkType: soft\n\n`;
+  const dep = (name: string, range: string) => `    ${name}: "${range}"\n`;
+  const edgesOf = (parsed: ReturnType<typeof parseYarnBerryLockfile>, key: string) =>
+    (parsed.nodes.get(key)?.edges ?? []).map((e) => {
+      const n = parsed.nodes.get(e.target);
+      return `${n?.name}@${n?.version ?? ''}`;
+    });
+
+  it('item 5: `debug/ms` -> an alias target links debug to the alias target, not to the one real ms', () => {
+    const text = `${META}\n${app(dep('debug', 'npm:4.3.4'))}${entry('debug@npm:4.3.4', 'debug@npm:4.3.4', '4.3.4', `  dependencies:\n${dep('ms', 'npm:2.1.2')}`)}${entry('ms@npm:2.1.2', 'ms@npm:2.1.2', '2.1.2')}${entry('ms@npm:humanize-ms@1.2.1', 'humanize-ms@npm:1.2.1', '1.2.1')}`;
+    const parsed = parseYarnBerryLockfile(text, [], undefined, {
+      'debug/ms': 'npm:humanize-ms@1.2.1',
+    });
+    expect(edgesOf(parsed, 'debug@npm:4.3.4')).toEqual(['humanize-ms@1.2.1']);
+  });
+
+  it('item 6: a global resolution of a package that is also locked through an alias keeps its edge', () => {
+    const text = `${META}\n${app(dep('wrap', 'npm:1.0.0'))}${entry('wrap@npm:1.0.0', 'wrap@npm:1.0.0', '1.0.0', `  dependencies:\n${dep('strip-ansi', 'npm:^6.0.0')}${dep('strip-ansi-cjs', 'npm:strip-ansi@^6.0.1')}`)}${entry('strip-ansi@npm:7.1.0', 'strip-ansi@npm:7.1.0', '7.1.0')}${entry('strip-ansi-cjs@npm:strip-ansi@^6.0.1', 'strip-ansi@npm:6.0.1', '6.0.1')}`;
+    const parsed = parseYarnBerryLockfile(text, [], undefined, { 'strip-ansi': '7.1.0' });
+    expect(edgesOf(parsed, 'wrap@npm:1.0.0').sort()).toEqual([
+      'strip-ansi@6.0.1',
+      'strip-ansi@7.1.0',
+    ]);
+  });
+
+  it.each([
+    'portal:../some-lib',
+    'link:../some-lib',
+    'workspace:packages/some-lib',
+  ])('item 7: a resolution to %s keeps the edge', (target) => {
+    const text = `${META}\n${app(dep('host', 'npm:1.0.0'))}${entry('host@npm:1.0.0', 'host@npm:1.0.0', '1.0.0', `  dependencies:\n${dep('some-lib', 'npm:^1.0.0')}`)}${entry(`some-lib@${target}::locator=app%40workspace%3A.`, `some-lib@${target}::locator=app%40workspace%3A.`, '0.0.0')}${entry('some-lib@npm:2.0.0', 'some-lib@npm:2.0.0', '2.0.0')}`;
+    const parsed = parseYarnBerryLockfile(text, [], undefined, { 'some-lib': target });
+    expect(edgesOf(parsed, 'host@npm:1.0.0')).toEqual(['some-lib@']);
   });
 });

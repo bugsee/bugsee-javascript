@@ -5,8 +5,10 @@
 //
 // All the fixtures describe ONE project, so one table of expectations serves them; what differs between
 // package managers (git URL spelling, whether a peer is recorded, what a `link:` is called) is asserted apart.
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DependencyEntry } from './collect';
 import { collectBuildDependencies } from './index';
 
@@ -24,6 +26,19 @@ async function collect(dir: string, scope: 'runtime' | 'all' = 'runtime', sub = 
     throw new Error(`${dir}: ${result.reason}`);
   }
   return result.payload;
+}
+
+/** A home folder with no Yarn settings, and no `yarn_*` variables, so the developer's own setup cannot change a result. */
+function isolateYarnEnvironment(): string {
+  const home = mkdtempSync(join(tmpdir(), 'bugsee-yarn-home-'));
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
+  for (const key of Object.keys(process.env)) {
+    if (/^yarn_(?:inject_environment_files|rc_filename)$/i.test(key)) {
+      vi.stubEnv(key, undefined);
+    }
+  }
+  return home;
 }
 
 /** One line per registry package: `*` direct, id, version, declared scope, parents. */
@@ -430,5 +445,227 @@ describe('the summary and sidecar envelope (Android DependencyPayloadSerializer)
       version: '4.3.4',
     });
     expect(byName.get('react')).toMatchObject({ version: '18.2.0', direct: true });
+  });
+  // (Yarn itself reads the rc / .env.yarn of every ancestor of the project, so this asserts a positive result only
+  // where no ancestor of the OS temp dir carries one)
+  it('a catalog range written as an environment reference in .yarnrc.yml is expanded from the environment, as Yarn does (#432 item 10)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-yarn-catalog-'));
+    const home = isolateYarnEnvironment();
+    try {
+      cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.yarnrc.yml'),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+        'nodeLinker: node-modules\ncatalog:\n  debug: ${BUGSEE_TEST_DEBUG}\ncatalogs:\n  r:\n    react: 18.2.0\n',
+      );
+      vi.stubEnv('BUGSEE_TEST_DEBUG', '4.3.4');
+      const result = await collectBuildDependencies({
+        from: join(dir, 'apps/a'),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(result.warnings ?? []).toEqual([]);
+      expect(
+        result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct),
+      ).toMatchObject({ version: '4.3.4' });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('a variable that .env.yarn also defines is not taken from process.env: the catalog value is dropped, not guessed (#432)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-yarn-envfile-'));
+    const home = isolateYarnEnvironment();
+    try {
+      cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.yarnrc.yml'),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+        'nodeLinker: node-modules\ncatalog:\n  debug: ${BUGSEE_TEST_DEBUG}\ncatalogs:\n  r:\n    react: 18.2.0\n',
+      );
+      writeFileSync(join(dir, '.env.yarn'), 'export BUGSEE_TEST_DEBUG = 2.6.9\n');
+      vi.stubEnv('BUGSEE_TEST_DEBUG', '4.3.4');
+      const result = await collectBuildDependencies({
+        from: join(dir, 'apps/a'),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      // the catalog entry is unknown, so the direct `debug` is NOT pinned to the process.env value
+      expect(
+        result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct)?.version,
+      ).not.toBe('4.3.4');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it.each([
+    ['injectEnvironmentFiles in .yarnrc.yml', true],
+    ['YARN_INJECT_ENVIRONMENT_FILES in the environment', false],
+  ])('%s: the environment is unreliable, so a catalog value needing it is dropped (#432)', async (_label, inRc) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-yarn-inject-'));
+    const home = isolateYarnEnvironment();
+    try {
+      cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.yarnrc.yml'),
+        `nodeLinker: node-modules\n${inRc ? 'injectEnvironmentFiles: [.env.custom]\n' : ''}catalog:\n  debug: \${BUGSEE_TEST_DEBUG}\ncatalogs:\n  r:\n    react: 18.2.0\n`,
+      );
+      vi.stubEnv('BUGSEE_TEST_DEBUG', '4.3.4');
+      if (!inRc) {
+        vi.stubEnv('YARN_INJECT_ENVIRONMENT_FILES', '[.env.custom]');
+      }
+      const result = await collectBuildDependencies({
+        from: join(dir, 'apps/a'),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(
+        result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct)?.version,
+      ).not.toBe('4.3.4');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it.each([
+    ['an ancestor .yarnrc.yml', '.yarnrc.yml', 'injectEnvironmentFiles: [.env.custom]\n'],
+    ['an ancestor .env.yarn', '.env.yarn', 'BUGSEE_TEST_DEBUG=2.6.9\n'],
+  ])('%s makes the environment unreliable: a catalog value needing it is dropped (#432)', async (_label, file, body) => {
+    const parent = mkdtempSync(join(tmpdir(), 'bugsee-yarn-ancestor-'));
+    const home = isolateYarnEnvironment();
+    const dir = join(parent, 'project');
+    try {
+      cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.yarnrc.yml'),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+        'nodeLinker: node-modules\ncatalog:\n  debug: ${BUGSEE_TEST_DEBUG}\ncatalogs:\n  r:\n    react: 18.2.0\n',
+      );
+      writeFileSync(join(parent, file), body);
+      vi.stubEnv('BUGSEE_TEST_DEBUG', '4.3.4');
+      const result = await collectBuildDependencies({
+        from: join(dir, 'apps/a'),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(
+        result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct)?.version,
+      ).not.toBe('4.3.4');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('a lower-case yarn_inject_environment_files variable counts too', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-yarn-lower-'));
+    const home = isolateYarnEnvironment();
+    try {
+      cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.yarnrc.yml'),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+        'nodeLinker: node-modules\ncatalog:\n  debug: ${BUGSEE_TEST_DEBUG}\ncatalogs:\n  r:\n    react: 18.2.0\n',
+      );
+      vi.stubEnv('BUGSEE_TEST_DEBUG', '4.3.4');
+      vi.stubEnv('yarn_inject_environment_files', '[.env.custom]');
+      const result = await collectBuildDependencies({
+        from: join(dir, 'apps/a'),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(
+        result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct)?.version,
+      ).not.toBe('4.3.4');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('YARN_RC_FILENAME (rc files under another name) makes the environment unreliable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-yarn-rcname-'));
+    const home = isolateYarnEnvironment();
+    try {
+      cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.yarnrc.yml'),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+        'nodeLinker: node-modules\ncatalog:\n  debug: ${BUGSEE_TEST_DEBUG}\ncatalogs:\n  r:\n    react: 18.2.0\n',
+      );
+      vi.stubEnv('BUGSEE_TEST_DEBUG', '4.3.4');
+      vi.stubEnv('YARN_RC_FILENAME', '.yarnrc.custom');
+      const result = await collectBuildDependencies({
+        from: join(dir, 'apps/a'),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(
+        result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct)?.version,
+      ).not.toBe('4.3.4');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("injectEnvironmentFiles in the home folder's .yarnrc.yml makes the environment unreliable too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-yarn-homecase-'));
+    const home = isolateYarnEnvironment();
+    try {
+      cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.yarnrc.yml'),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+        'nodeLinker: node-modules\ncatalog:\n  debug: ${BUGSEE_TEST_DEBUG}\ncatalogs:\n  r:\n    react: 18.2.0\n',
+      );
+      writeFileSync(join(home, '.yarnrc.yml'), 'injectEnvironmentFiles: [.env.custom]\n');
+      vi.stubEnv('BUGSEE_TEST_DEBUG', '4.3.4');
+      const result = await collectBuildDependencies({
+        from: join(dir, 'apps/a'),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(
+        result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct)?.version,
+      ).not.toBe('4.3.4');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
