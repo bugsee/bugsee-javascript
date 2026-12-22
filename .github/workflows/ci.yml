@@ -303,7 +303,7 @@ jobs:
             package: '@bugsee/nuxt-e2e'
             args: ''
             browsers: ''
-          # The same test files as `nuxt`, against a Nuxt 5 alpha fixture on Nitro v3 / on Nitro v2 (exact-pinned versions)
+          # The same test files as `nuxt`, against a Nuxt 5 alpha fixture on Nitro v3 / on Nitro v2 (nuxt and nitro exact-pinned; nitropack ^2.14 held by the lockfile)
           - shard: nuxt5
             package: '@bugsee/nuxt5-e2e'
             args: ''
