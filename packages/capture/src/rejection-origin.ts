@@ -258,7 +258,7 @@ export function installRejectionOrigins(
         },
       });
       if (hook === undefined) return undefined;
-      return build(['Promise (zone.js)'], () => hook.stop());
+      return build(ObjectFreeze(['Promise (zone.js)']), () => hook.stop());
     }
 
     const nativeReject = Native.reject as Fn;

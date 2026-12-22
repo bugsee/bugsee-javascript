@@ -57,6 +57,8 @@ export function fakeZone(
     }
   }
   // zone.js's `Zone` is a CLASS: a function with statics
+  // biome-ignore lint/suspicious/noEmptyBlockStatements: a stand-in for the class; it is only ever read for its statics
+  /* v8 ignore next -- the stand-in `Zone` constructor is never called, only its statics are read */
   const Zone = Object.assign(function Zone() {}, {
     __symbol__: (name: string) => `${prefix}${name}`,
   });
@@ -74,6 +76,6 @@ export function fakeZone(
 /** This file's own path as the engine prints it in a stack (the "zone.js file" of the model). */
 export const FIXTURE_FILE = ((): string => {
   const line =
-    (new Error().stack ?? '').split('\n').find((l) => l.includes('fake-zone.fixture')) ?? '';
-  return (/([^\s()@]+fake-zone\.fixture\.[a-z]+):\d+:\d+/.exec(line) ?? [])[1] ?? '';
+    (new Error().stack ?? '').split('\n').find((l) => l.includes('fake-zone.test-helper')) ?? '';
+  return (/([^\s()@]+fake-zone\.test-helper\.[a-z]+):\d+:\d+/.exec(line) ?? [])[1] ?? '';
 })();

@@ -1481,7 +1481,7 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 - **Frames that reach the report with a stackless reason are its caller's.** In NgZone the rejection arrives at `ErrorHandler.handleError`,
   whose call-site frames are zone.js's drain loop. The hook also patches the list's `shift`: an entry zone.js drains was unhandled for good
   (a handled one is removed, never drained), and only then is the origin marked `stackless`, so a `logException(sameText)` for an unrelated
-  failure whose earlier same-text rejection was HANDLED keeps its own frames (see the limits below for the drained case). The enricher (`async-origin-report.ts`) now puts a recorded stackless origin
+  failure whose earlier same-text rejection was HANDLED keeps its own frames (see the limits below for the drained case, which is accepted). The enricher (`async-origin-report.ts`) now puts a recorded stackless origin
   (`AsyncOrigin.stackless`, set by the zone variant only, and only for a value with no stack of its own: an Error reaching the report through a `cause` keeps its own top frames) FIRST and keeps the caller's frames behind it. A platform API's origin
   keeps the old rule (an error's own frames win).
 - **Chains and `throw` in a `then`:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own
@@ -1505,6 +1505,6 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
   `null`, an object reason and an NgZone-handled one are each located at the app function; `Zone.assertZonePatched()` passes after launch.
 - **Known limits of the zone variant (accepted):** (1) a derived link with no call site of its own confirms (drain) the origin recorded for
   the same reason text, so an unrelated unhandled failure with the identical text within the 30 s ring can mark a HANDLED rejection's origin
-  as leading; (2) an application function that synchronously runs a zone task can become the call site of a derived link; (3) the install
+  as leading, and once a rejection was DRAINED (unhandled for good) its origin keeps leading the caller's own frames of an unrelated `logException(sameText)` for the rest of the 30 s ring (the ring is keyed by text); (2) an application function that synchronously runs a zone task can become the call site of a derived link; (3) a reason whose own `toString` / `toJSON` / `stack` getter THROWS makes zone.js's message code throw the app's error instead, so the recorded stack starts at that method and keeps zone.js's resolver frames below it (rare; the unstringifiable reasons of the engine's own kind, a circular object or a BigInt, ARE cut); (4) the install
   probes make zone.js queue two extra (empty) drains (one per probe), so the first zone microtask after install may run ahead of native microtasks queued
   earlier in the same tick (once, at install; `stop()` restores the list; nothing is attached to any promise afterwards).

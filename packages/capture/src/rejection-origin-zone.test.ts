@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { type Fake, type FakePromise, FIXTURE_FILE, fakeZone, KEY } from './fake-zone.fixture';
+import { type Fake, type FakePromise, FIXTURE_FILE, fakeZone, KEY } from './fake-zone.test-helper';
 import {
   hookZoneUncaughtRejections,
   type ZoneHookOptions,
@@ -121,7 +121,7 @@ describe('hookZoneUncaughtRejections', () => {
 
   it('with the SDK and zone.js in ONE file the hook stays out (no zone.js file to tell its drain frames by: the marker frame stands)', () => {
     // zone.js's frames carry the SDK hook's own file name, as when both are bundled together
-    const hookFile = FIXTURE_FILE.replace('fake-zone.fixture', 'rejection-origin-zone');
+    const hookFile = FIXTURE_FILE.replace('fake-zone.test-helper', 'rejection-origin-zone');
     const fake = fakeZone('__zone_symbol__', (stack) => stack.replaceAll(FIXTURE_FILE, hookFile));
     const { result } = hook(fake);
     expect(result).toBeUndefined();
@@ -280,6 +280,14 @@ describe('hookZoneUncaughtRejections', () => {
       stack: 'Error: x\n    at app (https://app.test/app.js:1:1) [angular]',
     });
     expect(seen[0]?.stack).toBe('    at app (https://app.test/app.js:1:1)');
+    result?.stop();
+  });
+
+  it('an executor that RESOLVES records nothing', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    void new fake.global.Promise((resolve) => resolve(1));
+    expect(seen).toEqual([]);
     result?.stop();
   });
 

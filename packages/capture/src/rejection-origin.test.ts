@@ -1,7 +1,7 @@
 import { buildCrashJson, type CrashJson, parseV8Stack } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AsyncOrigin, AsyncOriginRecorder } from './async-origin';
-import { fakeZone } from './fake-zone.fixture';
+import { fakeZone } from './fake-zone.test-helper';
 import {
   installRejectionOrigins,
   mergeOriginRecorders,
