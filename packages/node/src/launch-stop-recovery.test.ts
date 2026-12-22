@@ -156,6 +156,24 @@ describe('node stop(timeout) normalises the timeout it waits the recovery for (#
     return { client, finish: () => finish() };
   };
 
+  it('a finite timeout holds the wait open for a recovery that settles inside it', async () => {
+    let recovered = false;
+    vi.mocked(runLaunchRecovery).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            recovered = true;
+            resolve();
+          }, 40),
+        ),
+    );
+    const dir = dirFor();
+    const client = launch('tok', opts(dir));
+    expect(await client.stop(60_000)).toBe(true);
+    expect(recovered).toBe(true); // a 0 ms wait would have answered before the recovery settled
+    expect(stopped(dir)).toBe(true);
+  });
+
   it.each([
     ['NaN', Number.NaN],
     ['a negative value', -5],

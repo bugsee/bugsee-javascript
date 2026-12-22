@@ -303,6 +303,30 @@ describe('webworker stop(timeout) normalises the timeout it waits the recovery f
     return { client, finish: () => finish() };
   };
 
+  it('a finite timeout holds the wait open for a recovery that settles inside it', async () => {
+    let recovered = false;
+    vi.mocked(runLaunchRecovery).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            recovered = true;
+            resolve();
+          }, 40),
+        ),
+    );
+    const locks = realLocks();
+    const client = track(
+      opts({
+        platformType: 'service-worker',
+        persist: true,
+        locks: locks.manager,
+        indexedDB: new IDBFactory(),
+      }),
+    );
+    expect(await client.stop(60_000)).toBe(true);
+    expect(recovered).toBe(true); // a 0 ms wait would have answered before the recovery settled
+  });
+
   it.each([
     ['NaN', Number.NaN],
     ['a negative value', -5],

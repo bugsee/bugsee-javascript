@@ -234,12 +234,24 @@ describe('browser stop(timeout) normalises the timeout it waits the recovery for
     expect(await stopping).toBe(true);
   });
 
-  it('a normal value still bounds the wait', async () => {
+  it('a normal value still bounds the wait, and holds it open for the recovery up to that bound', async () => {
     const { client, finish } = await launchWithHungRecovery();
-    const armed = vi.spyOn(globalThis, 'setTimeout');
-    expect(await client.stop(40)).toBe(true);
-    expect(armed.mock.calls.some((call) => call[1] === 40)).toBe(true); // the recovery wait is armed at the caller's own 40 ms
-    armed.mockRestore();
+    expect(await client.stop(40)).toBe(true); // a never-settling recovery: given up on at the bound
     finish();
+    // A recovery that settles inside the bound is waited for (a 0 ms wait would answer before it).
+    let recovered = false;
+    vi.mocked(runLaunchRecovery).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            recovered = true;
+            resolve();
+          }, 40),
+        ),
+    );
+    const locks = realLocks();
+    const second = await launch('tok', opts({ locks: locks.manager, indexedDB: new IDBFactory() }));
+    expect(await second.stop(60_000)).toBe(true);
+    expect(recovered).toBe(true);
   });
 });
