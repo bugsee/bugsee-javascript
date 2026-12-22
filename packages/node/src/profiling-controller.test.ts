@@ -74,6 +74,98 @@ function fakeScheduler() {
 
 describe('createProfilingController', () => {
   it.each([
+    ['no samples/timeDeltas', { samples: undefined, timeDeltas: undefined }],
+    ['no timeDeltas', { timeDeltas: undefined }],
+    ['no samples', { samples: undefined }],
+    ['empty samples but no timeDeltas', { samples: [], timeDeltas: undefined }],
+    ['empty timeDeltas for some samples', { samples: [1, 1], timeDeltas: [] }],
+  ])('a profile with %s: exactly one onError across collects, and no profile entry', async (_n, over) => {
+    const errors: unknown[] = [];
+    const p = fakeProfiler({ profile: aProfile(over as Partial<CpuProfile>) });
+    const c = createProfilingController({
+      profiler: p.profiler,
+      scheduler: fakeScheduler().scheduler,
+      rollingIntervalMs: 60_000,
+      onError: (e) => errors.push(e),
+    });
+    c.start();
+    expect(await c.snapshot(1)).toEqual([]);
+    expect(await c.snapshot(2)).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(String((errors[0] as Error).message)).toContain('cpuProfiler');
+  });
+
+  it('fewer timeDeltas than samples: one onError; only the timed samples reach profile.json', async () => {
+    const errors: unknown[] = [];
+    const c = createProfilingController({
+      profiler: fakeProfiler({ profile: aProfile({ samples: [1, 1, 1], timeDeltas: [0, 1] }) })
+        .profiler,
+      scheduler: fakeScheduler().scheduler,
+      rollingIntervalMs: 60_000,
+      onError: (e) => errors.push(e),
+    });
+    c.start();
+    const [entry] = await c.snapshot(1);
+    await c.snapshot(2);
+    expect(errors).toHaveLength(1);
+    expect((entry as { data: CpuProfile }).data.samples).toHaveLength(2);
+  });
+
+  it('more timeDeltas than samples is conforming: nothing reported, every sample kept', async () => {
+    const errors: unknown[] = [];
+    const c = createProfilingController({
+      profiler: fakeProfiler({ profile: aProfile({ samples: [1, 1], timeDeltas: [0, 1, 1] }) })
+        .profiler,
+      scheduler: fakeScheduler().scheduler,
+      rollingIntervalMs: 60_000,
+      onError: (e) => errors.push(e),
+    });
+    c.start();
+    const [entry] = await c.snapshot(1);
+    expect(errors).toEqual([]);
+    expect((entry as { data: CpuProfile }).data.samples).toHaveLength(2);
+  });
+
+  it('an empty segment (empty samples and timeDeltas arrays) is conforming and reports nothing', async () => {
+    const errors: unknown[] = [];
+    const c = createProfilingController({
+      profiler: fakeProfiler({ profile: aProfile({ samples: [], timeDeltas: [] }) }).profiler,
+      scheduler: fakeScheduler().scheduler,
+      rollingIntervalMs: 60_000,
+      onError: (e) => errors.push(e),
+    });
+    c.start();
+    await c.snapshot(1);
+    expect(errors).toEqual([]);
+  });
+
+  it('a conforming profile reports nothing', async () => {
+    const errors: unknown[] = [];
+    const c = createProfilingController({
+      profiler: fakeProfiler().profiler,
+      scheduler: fakeScheduler().scheduler,
+      rollingIntervalMs: 60_000,
+      onError: (e) => errors.push(e),
+    });
+    c.start();
+    expect(await c.snapshot(1)).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  it('a throwing onError sink does not break collecting', async () => {
+    const c = createProfilingController({
+      profiler: fakeProfiler({ profile: aProfile({ samples: undefined }) }).profiler,
+      scheduler: fakeScheduler().scheduler,
+      rollingIntervalMs: 60_000,
+      onError: () => {
+        throw new Error('sink');
+      },
+    });
+    c.start();
+    expect(await c.snapshot(1)).toEqual([]);
+  });
+
+  it.each([
     [2 ** 31 - 1, 60_000],
     [2 ** 31, 60_000],
     [2 ** 40, 60_000],

@@ -3168,6 +3168,43 @@ describe('launch — capture recovery', () => {
     expect(JSON.parse(strFromU8(files['profile.json'] as Uint8Array))).toEqual(cpuProfile);
   });
 
+  it('a cpuProfiler override returning a sample-less profile: one onError, no profile.json', async () => {
+    const bad = { nodes: [{ id: 1 }], startTime: 0, endTime: 5 };
+    let started = false;
+    const cpuProfiler = {
+      get running() {
+        return started;
+      },
+      start: async () => {
+        started = true;
+      },
+      collect: async () => (started ? bad : undefined),
+      stop: async () => bad,
+    };
+    const transport = uploadTransport();
+    const { scheduler } = fakeScheduler();
+    const errors: unknown[] = [];
+    const client = launchTracked(
+      'tok',
+      baseOptions({
+        transport,
+        captureStore: memStore(),
+        scheduler,
+        profiling: true,
+        cpuProfiler,
+        onError: (e: unknown) => errors.push(e),
+      }),
+    );
+    await client.logException(new Error('boom'));
+    await client.logException(new Error('boom2'));
+    const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+    const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+    expect('profile.json' in files).toBe(false);
+    expect(errors.filter((e) => String((e as Error).message).includes('cpuProfiler'))).toHaveLength(
+      1,
+    );
+  });
+
   it('reports a main-thread hang as an AppHang error (detectHangs default on)', async () => {
     // A FAKE watchdog (no real worker_threads); the launch captures its onHang and we drive a hang.
     const transport = uploadTransport();

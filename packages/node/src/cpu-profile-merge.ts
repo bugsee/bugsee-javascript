@@ -70,7 +70,7 @@ function pruneUnsampled(nodes: NodeLike[], samples: number[]): void {
 
 /**
  * Merge `profiles` (oldest first) into one. Samples before `cutoffUs` (an absolute microsecond on the shared clock)
- * are dropped. With one profile and nothing cut it is returned as-is. `undefined` for no profiles or no samples left.
+ * are dropped. With one profile with timestamped samples (`samples`, and a `timeDeltas` entry for each) and nothing cut it is returned as-is; with fewer `timeDeltas` than `samples` it is rebuilt and the untimed samples are dropped. `undefined` for no profiles or no samples left.
  */
 export function mergeCpuProfiles(
   profiles: readonly CpuProfile[],
@@ -79,7 +79,13 @@ export function mergeCpuProfiles(
   const first = profiles[0];
   const last = profiles[profiles.length - 1];
   if (first === undefined || last === undefined) return undefined;
-  if (profiles.length === 1 && first.startTime >= cutoffUs && (first.samples?.length ?? 0) > 0)
+  // As-is only when it carries timestamped samples (samples without one `timeDeltas` entry each have no timeline to place).
+  if (
+    profiles.length === 1 &&
+    first.startTime >= cutoffUs &&
+    (first.samples?.length ?? 0) > 0 &&
+    (first.timeDeltas?.length ?? 0) >= (first.samples?.length ?? 0)
+  )
     return first;
 
   const root = { ...((first.nodes[0] ?? { id: 1 }) as NodeLike) } as NodeLike;

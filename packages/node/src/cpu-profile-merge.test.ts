@@ -42,6 +42,23 @@ describe('mergeCpuProfiles', () => {
     expect(mergeCpuProfiles([seg(0, [], [], { samples: undefined })])).toBeUndefined();
   });
 
+  it('a lone profile with samples but no timeDeltas is no profile (no timeline)', () => {
+    expect(
+      mergeCpuProfiles([seg(0, [1, 2, 3], [3, 2, 3], { timeDeltas: undefined })]),
+    ).toBeUndefined();
+  });
+
+  it('a lone profile whose timeDeltas do not match its samples is rebuilt: only the timed samples stay', () => {
+    const out = mergeCpuProfiles([seg(0, [1, 2, 3], [3, 2, 3], { timeDeltas: [1, 1] })]);
+    expect(out?.samples).toEqual([3, 2]);
+    expect(out?.timeDeltas).toEqual([1, 1]);
+  });
+
+  it('a lone profile with more timeDeltas than samples is returned as-is', () => {
+    const one = seg(0, [1, 2, 3], [3, 2, 3], { samples: [3, 2], timeDeltas: [1, 1, 1] });
+    expect(mergeCpuProfiles([one])).toBe(one);
+  });
+
   it('returns a lone profile as-is, but not when the cutoff trims it', () => {
     const one = seg(0, [10, 20, 30]);
     expect(mergeCpuProfiles([one])).toBe(one);
