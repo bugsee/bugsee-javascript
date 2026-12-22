@@ -237,6 +237,10 @@ function defaultPageName(
 
 /** Wire the on-by-default extensions onto a launched client. Returns the same client (stop() now also
  *  tears the extensions down). `internals` must be present (the caller skips this on a repeat launch). */
+/** The carrier the launch used (read off the options: the umbrella options type does not carry it). */
+const carrierOf = (options: object): object | undefined =>
+  (options as { carrier?: object }).carrier;
+
 export function wireUmbrella<C extends BugseeClient>(
   client: C,
   internals: UmbrellaInternals,
@@ -322,6 +326,7 @@ export function wireUmbrella<C extends BugseeClient>(
       perf.options.get<PerformanceUploadMode>(PerformanceOption.UploadMode, 'batched') ===
       'realtime',
     pageload: platform.pageload,
+    ...(carrierOf(options) !== undefined ? { carrier: carrierOf(options) as object } : {}),
     ...(browserSources.isNodeMasked !== undefined
       ? { isNodeMasked: browserSources.isNodeMasked }
       : {}),
@@ -423,12 +428,26 @@ export function wireUmbrella<C extends BugseeClient>(
     await flushExtensions();
     return flushClient(timeout);
   };
-  client.stop = async (timeout?: number): Promise<boolean> => {
+  let stopping: Promise<boolean> | undefined;
+  client.stop = (timeout?: number): Promise<boolean> => {
+    if (stopping !== undefined) return stopping; // a repeat stop() during the grace period: the same stop
     void spanProcessor?.shutdown();
     offPropagation?.();
-    await flushExtensions();
-    wired.stop();
-    return stopClient(timeout);
+    // An in-flight pageload transaction (the page was not hidden yet) is finalized with the values so far
+    // after a short grace period, flushed, and only then is the extension torn down. The CORE stop is
+    // issued at once instead (it frees the client slot synchronously, so a launch() right after stop() builds
+    // a new client — which also cancels the grace wait, see launch.ts).
+    const finalizing = wired.stopWithGrace();
+    if (finalizing !== undefined) {
+      const coreStopped = stopClient(timeout);
+      stopping = Promise.all([finalizing, coreStopped]).then(([, drained]) => drained);
+      return stopping;
+    }
+    return (async (): Promise<boolean> => {
+      await flushExtensions();
+      wired.stop();
+      return stopClient(timeout);
+    })();
   };
   return facade;
 }

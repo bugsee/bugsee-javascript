@@ -9,7 +9,7 @@ import {
   readMetaTraceContinuation,
 } from '@bugsee/browser';
 import { BlackoutToken, readCallerOptions, relaunchWith } from '@bugsee/core';
-import type { PerformanceFacade } from '@bugsee/performance';
+import { cancelPendingStopFinalizations, type PerformanceFacade } from '@bugsee/performance';
 import { withPerformanceFacade } from './performance-facade';
 import { type UmbrellaExtensionOptions, wireUmbrella } from './wire';
 
@@ -35,6 +35,9 @@ export async function launch(
   // Read ONCE, guarded (round 20): `options.window` / `carrier` / `onError` were read RAW, so `null` or a revoked Proxy rejected the
   // application's startup. Ignored now, and what cannot be read is told to `onError`.
   const options = readCallerOptions<BugseeLaunchOptionsWithPerformance>('launch', givenOptions);
+  // A launch inside a previous stop()'s grace period ends that wait: its pageload transaction is finalized now (by the
+  // session that started it), so it is neither lost nor finalized again by this one.
+  cancelPendingStopFinalizations(options.carrier);
   const { client, internals } = await launchCore(appToken, options);
   // The window the SDK is bound to (the launch's own `window` option, else the host's).
   const boundWindow = options.window ?? (globalThis as { window?: object }).window;

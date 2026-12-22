@@ -217,3 +217,33 @@ describe('web-vital dispose', () => {
     expect(() => off()).not.toThrow();
   });
 });
+
+describe('collectPageLoadVitals finalizeForStop (#577)', () => {
+  it('finalizes once with terminated_early/termination_reason, then is a no-op; a later hide adds nothing', () => {
+    const { env, doc } = harness();
+    const api = createPerformanceController({ clock, store: createTransactionStore() });
+    const handle = collectPageLoadVitals(env, api, { name: '/p' });
+    const txn = api.getActiveSpan() as Parameters<typeof serializeTransaction>[0];
+    expect(handle.isInFlight()).toBe(true);
+    expect(handle.finalizeForStop()).toBe(true);
+    expect(handle.isInFlight()).toBe(false);
+    expect(handle.finalizeForStop()).toBe(false);
+    const wire = serializeTransaction(txn);
+    expect(wire.endTimestampMs).toBeDefined();
+    expect(JSON.stringify(wire)).toContain('"terminated_early":true');
+    expect(JSON.stringify(wire)).toContain('"termination_reason":"stopped"');
+    (doc as unknown as { visibilityState: string }).visibilityState = 'hidden';
+    doc.emit('visibilitychange');
+    expect(serializeTransaction(txn).endTimestampMs).toBe(wire.endTimestampMs);
+  });
+
+  it('after a hide there is nothing in flight and finalizeForStop does nothing', () => {
+    const { env, doc } = harness();
+    const api = createPerformanceController({ clock, store: createTransactionStore() });
+    const handle = collectPageLoadVitals(env, api, { name: '/p' });
+    (doc as unknown as { visibilityState: string }).visibilityState = 'hidden';
+    doc.emit('visibilitychange');
+    expect(handle.isInFlight()).toBe(false);
+    expect(handle.finalizeForStop()).toBe(false);
+  });
+});

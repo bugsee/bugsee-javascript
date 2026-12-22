@@ -2,7 +2,12 @@ import type { BrowserProbe, DeviceIdLocalStorage } from '@bugsee/browser';
 import { launchCore, resetBrowserDeviceIdCache } from '@bugsee/browser';
 import type { HttpRequestOptions, HttpResponse, HttpTransport } from '@bugsee/core';
 import type { BugseeSpanProcessor } from '@bugsee/opentelemetry';
-import { serializeTransaction, type Transaction } from '@bugsee/performance';
+import {
+  cancelPendingStopFinalizations,
+  STOP_GRACE_MS,
+  serializeTransaction,
+  type Transaction,
+} from '@bugsee/performance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Bugsee, type BugseeLaunchOptionsWithPerformance, launch, relaunch } from './launch';
 import { BugseeStatus, getStatus } from './status';
@@ -102,7 +107,7 @@ function fakeScheduler() {
     },
   };
   const fire = async (ms: number) => {
-    intervals.find((i) => i.ms === ms)?.cb();
+    for (const i of intervals.filter((x) => x.ms === ms && !cleared.includes(x.id))) i.cb();
     // The flush chain awaits ensureSession (session POST) then the perf POST then onError — let the whole
     // microtask chain settle via a macrotask boundary.
     await new Promise((r) => setTimeout(r, 0));
@@ -142,8 +147,14 @@ beforeEach(() => {
   }
 });
 
+// Every carrier a test launched on: stop() waits out a grace period for the in-flight pageload transaction (#577), which
+// teardown skips by cancelling it (the relaunch path) instead of waiting real seconds per test.
+const carriers = new Set<object>();
 afterEach(async () => {
-  await Promise.all(launched.splice(0).map((c) => c.stop()));
+  const stops = launched.splice(0).map((c) => c.stop());
+  for (const carrier of [globalThis, ...carriers]) cancelPendingStopFinalizations(carrier);
+  carriers.clear();
+  await Promise.all(stops);
   resetBrowserDeviceIdCache();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -152,19 +163,22 @@ afterEach(async () => {
 
 const base = (
   over: Partial<BugseeLaunchOptionsWithPerformance> = {},
-): BugseeLaunchOptionsWithPerformance => ({
-  window: fakeWindow().win,
-  transport: recordingTransport().fn,
-  systemProbe: probe,
-  systemMetricsSampler: () => [{ name: 'ram_js_heap_used', value: 42 }],
-  captureNetwork: false,
-  deviceIdEnv: {
-    localStorage: testDeviceIdLocalStorage(),
-    randomUUID: () => TEST_DEVICE_ID,
-    ...(over.deviceIdEnv ?? {}),
-  },
-  ...over,
-});
+): BugseeLaunchOptionsWithPerformance => {
+  if (over.carrier !== undefined) carriers.add(over.carrier);
+  return {
+    window: fakeWindow().win,
+    transport: recordingTransport().fn,
+    systemProbe: probe,
+    systemMetricsSampler: () => [{ name: 'ram_js_heap_used', value: 42 }],
+    captureNetwork: false,
+    deviceIdEnv: {
+      localStorage: testDeviceIdLocalStorage(),
+      randomUUID: () => TEST_DEVICE_ID,
+      ...(over.deviceIdEnv ?? {}),
+    },
+    ...over,
+  };
+};
 
 // --- tests ---------------------------------------------------------------------------------------
 
@@ -753,14 +767,16 @@ describe('bugsee umbrella launch', () => {
   });
 
   it('stop() delivers what was buffered rather than dropping it on teardown', async () => {
-    const { scheduler } = fakeScheduler();
+    const { scheduler, fire } = fakeScheduler();
     const { fn: transport, perfPosts } = recordingTransport();
     const client = await track(
       launch('tok', base({ carrier: {}, scheduler, transport, performanceFlushIntervalMs: 7777 })),
     );
     (client.ext('performance').getActiveSpan() as Transaction).finish();
 
-    await client.stop();
+    const stopped = client.stop();
+    await fire(STOP_GRACE_MS); // the pageload is still in flight: stop() waits out its grace period (#577)
+    await stopped;
 
     expect(perfPosts).toHaveLength(1);
   });
@@ -774,13 +790,15 @@ describe('bugsee umbrella launch', () => {
   });
 
   it('stop() tears performance down: the uploader interval is cleared', async () => {
-    const { scheduler, intervals, cleared } = fakeScheduler();
+    const { scheduler, intervals, cleared, fire } = fakeScheduler();
     const client = await track(
       launch('tok', base({ carrier: {}, scheduler, performanceFlushIntervalMs: 7777 })),
     );
     const perfInterval = intervals.find((i) => i.ms === 7777);
     expect(perfInterval).toBeDefined();
-    await client.stop();
+    const stopped = client.stop();
+    await fire(STOP_GRACE_MS);
+    await stopped;
     expect(cleared).toContain(perfInterval?.id); // wired.stop() → uploader.stop() → clearInterval(handle)
   });
 
@@ -1249,5 +1267,73 @@ describe('umbrella relaunch / getStatus (browser)', () => {
     const client = await track(launch('tok', base()));
     await client.stop();
     expect(getStatus()).toBe(BugseeStatus.Stopped);
+  });
+});
+
+describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', () => {
+  const pageloads = (posts: { body: string }[]) =>
+    posts
+      .flatMap((p) => JSON.parse(p.body).transactions as Array<Record<string, any>>)
+      .filter((t) => t.operation === 'pageload');
+
+  it('waits the grace period, then sends the pageload marked terminated_early, and tears down', async () => {
+    const { scheduler, fire } = fakeScheduler();
+    const { fn: transport, perfPosts } = recordingTransport();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler, transport })));
+    const stopped = client.stop();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(perfPosts).toHaveLength(0); // inside the window: nothing sent yet
+    expect(client.getStatus()).toBe(BugseeStatus.Stopped); // the core stop is not delayed
+    await fire(STOP_GRACE_MS);
+    await stopped;
+    const [txn] = pageloads(perfPosts);
+    expect(txn?.attributes).toMatchObject({
+      terminated_early: true,
+      termination_reason: 'stopped',
+    });
+    expect(txn?.endTimestampMs).toBeDefined();
+  });
+
+  it('stop twice returns the same pending stop and sends one transaction', async () => {
+    const { scheduler, fire } = fakeScheduler();
+    const { fn: transport, perfPosts } = recordingTransport();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler, transport })));
+    const first = client.stop();
+    expect(client.stop()).toBe(first);
+    await fire(STOP_GRACE_MS);
+    await first;
+    expect(pageloads(perfPosts)).toHaveLength(1);
+  });
+
+  it('a launch inside the window cancels the wait: the old transaction is sent once, now, by the old session', async () => {
+    const carrier = {};
+    const { scheduler } = fakeScheduler();
+    const { fn: transport, perfPosts } = recordingTransport();
+    const first = await track(launch('tok', base({ carrier, scheduler, transport })));
+    const stopped = first.stop(); // grace timer never fires in this test
+    const second = await track(launch('tok', base({ carrier, transport, scheduler })));
+    await stopped; // settled by the launch's cancel, not by the timer
+    expect(second).not.toBe(first); // the slot was free: a NEW client was built
+    const old = pageloads(perfPosts).filter((t) => t.attributes?.terminated_early === true);
+    expect(old).toHaveLength(1);
+    // the new session owns its own, still in-flight pageload
+    expect(second.ext('performance').getActiveSpan()).toBeDefined();
+    expect(second.ext('performance').getActiveSpan()).not.toBe(
+      first.ext('performance').getActiveSpan(),
+    );
+  });
+
+  it('a launch after the window changes nothing for the finalized transaction', async () => {
+    const carrier = {};
+    const { scheduler, fire } = fakeScheduler();
+    const { fn: transport, perfPosts } = recordingTransport();
+    const first = await track(launch('tok', base({ carrier, scheduler, transport })));
+    const stopped = first.stop();
+    await fire(STOP_GRACE_MS);
+    await stopped;
+    await track(launch('tok', base({ carrier, transport, scheduler })));
+    expect(
+      pageloads(perfPosts).filter((t) => t.attributes?.terminated_early === true),
+    ).toHaveLength(1);
   });
 });

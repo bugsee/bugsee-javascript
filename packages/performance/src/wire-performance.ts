@@ -4,7 +4,7 @@ import { createPerformanceExtension } from './extension';
 import { collectHttpSpans, type NetworkSource } from './http-spans';
 import { collectInteractions, type InteractionSource } from './interactions';
 import { collectNavigations, type NavigationSource } from './navigations';
-import { collectPageLoadVitals } from './page-load';
+import { collectPageLoadVitals, type PageLoadHandle } from './page-load';
 import { createPerformanceUploader } from './performance-uploader';
 import { createResourceServerTiming } from './resource-server-timing';
 import { createRateSampler } from './sampling';
@@ -64,10 +64,39 @@ export interface WirePerformanceOptions {
    * isolated; the browser omits it.
    */
   activeSpanStore?: ActiveSpanStore;
+  /** Grace period {@link WiredPerformance.stopWithGrace} waits before finalizing (late vitals can still land). Default {@link STOP_GRACE_MS}. */
+  stopGraceMs?: number;
+  /** The carrier a relaunch cancels pending stop-finalizations on ({@link cancelPendingStopFinalizations}). Default `globalThis`. */
+  carrier?: object;
+}
+
+/** How long `client.stop()` lets an in-flight pageload transaction collect late vitals (LCP/CLS updates already queued) before finalizing it. */
+export const STOP_GRACE_MS = 1000;
+
+// Stop-finalizations waiting out their grace period, per carrier. A launch on the same carrier cancels them
+// (finalizing at once): the stopped session's transaction is then neither lost nor finalized twice.
+const pendingStopFinalizations = new WeakMap<object, Set<() => void>>();
+
+/**
+ * Cancel the grace-period wait of every pending stop-finalization on `carrier` (default `globalThis`): each
+ * finalizes its transaction IMMEDIATELY (with the values so far) and flushes it through the session that
+ * started it. Called by a launch, so a relaunch inside the window never lets the old session's
+ * transaction linger, be lost, or be finalized a second time.
+ */
+export function cancelPendingStopFinalizations(carrier: object = globalThis): void {
+  for (const cancel of [...(pendingStopFinalizations.get(carrier) ?? [])]) cancel();
 }
 
 export interface WiredPerformance {
   stop(): void;
+  /**
+   * `client.stop()`'s seam for the in-flight pageload transaction: after a grace period (cancellable by
+   * {@link cancelPendingStopFinalizations}) finalize it with the values collected so far (marked
+   * `terminated_early`), flush it, then tear everything down like {@link stop}. Resolves when that is
+   * done. `undefined` when there is nothing to finalize (no pageload, or the page hide already did): call
+   * `flush()` + `stop()` as before. Repeat calls return the same promise.
+   */
+  stopWithGrace(): Promise<void> | undefined;
   /**
    * Deliver everything buffered now, rather than at the next interval tick.
    *
@@ -101,7 +130,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
 
   // The browser pageload transaction + web-vitals (default). Node opts out (`pageload: false`) — it has
   // no pageload/hidden lifecycle and records a startup transaction of its own instead.
-  let offPageload: (() => void) | undefined;
+  let offPageload: PageLoadHandle | undefined;
   if (options.pageload !== false) {
     const vitalsEnv = options.env ?? realWebVitalsEnv();
     offPageload = collectPageLoadVitals(
@@ -159,25 +188,57 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
     });
   }
 
+  let finalizingStop = false;
   const uploader = createPerformanceUploader({
     store: extension.store,
     send: options.send,
     scheduler: options.scheduler,
     flushIntervalMs: options.flushIntervalMs,
     ...(options.realtime === true ? { realtime: true } : {}),
-    isActive: () => options.client.isLaunched(),
+    // `finalizingStop`: client.stop() freed the client first, yet the finalized pageload must still be sent.
+    isActive: () => options.client.isLaunched() || finalizingStop,
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
   uploader.start();
 
+  const teardown = (): void => {
+    offPageload?.();
+    offInteractions?.();
+    offNav?.();
+    offHttp?.();
+    uploader.stop();
+    extension.stop();
+  };
+  const carrier = options.carrier ?? globalThis;
+  let stopFinalization: Promise<void> | undefined;
+
   return {
-    stop() {
-      offPageload?.();
-      offInteractions?.();
-      offNav?.();
-      offHttp?.();
-      uploader.stop();
-      extension.stop();
+    stop: teardown,
+    stopWithGrace() {
+      if (stopFinalization !== undefined) return stopFinalization;
+      if (offPageload === undefined || !offPageload.isInFlight()) return undefined;
+      const pageload = offPageload;
+      stopFinalization = new Promise<void>((resolve) => {
+        const pending = pendingStopFinalizations.get(carrier) ?? new Set<() => void>();
+        pendingStopFinalizations.set(carrier, pending);
+        let timer: unknown;
+        const finalize = (): void => {
+          // The scheduler has no one-shot timer: an interval that clears itself on its first tick.
+          options.scheduler.clearInterval(timer);
+          pending.delete(finalize);
+          finalizingStop = true;
+          pageload.finalizeForStop();
+          // `uploader.flush()` never rejects (a failed batch goes to onError and is dropped).
+          void uploader.flush().finally(() => {
+            finalizingStop = false;
+            teardown();
+            resolve();
+          });
+        };
+        pending.add(finalize);
+        timer = options.scheduler.setInterval(finalize, options.stopGraceMs ?? STOP_GRACE_MS);
+      });
+      return stopFinalization;
     },
     flush() {
       return uploader.flush();

@@ -193,7 +193,7 @@ export function collectPageLoadVitals(
   env: WebVitalsEnv,
   api: PerformanceApi,
   options: PageLoadVitalsOptions,
-): () => void {
+): PageLoadHandle {
   const transaction = api.startTransaction({
     name: options.name,
     operation: 'pageload',
@@ -261,24 +261,50 @@ export function collectPageLoadVitals(
     options.userTiming !== undefined && options.userTiming !== false
       ? collectUserTiming(env, transaction, options.userTiming)
       : undefined;
-  // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource
-  // timing then finish — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
-  offs.push(
-    onHidden(env, () => {
-      if (finalized) return;
-      flushLoaf();
-      stampInpDerived();
-      finalized = true;
-      stopUserTiming?.();
-      collectNavigationTiming(env, transaction);
-      collectResourceTiming(env, transaction);
-      transaction.finish();
-    }),
-  );
+  // Finalize ONCE, whichever comes first: the page hiding (hidden fires for both visibilitychange +
+  // pagehide) or `client.stop()` ({@link PageLoadHandle.finalizeForStop}). Collects navigation + resource
+  // timing then finishes — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
+  const finalize = (stoppedBySdk: boolean): boolean => {
+    if (finalized) return false;
+    flushLoaf();
+    stampInpDerived();
+    finalized = true;
+    stopUserTiming?.();
+    // Android parity (UIPerformanceProvider.terminateBringup): a transaction closed before its natural
+    // end carries `terminated_early=true` + `termination_reason`, so partial vitals are never mistaken for final ones.
+    if (stoppedBySdk) {
+      transaction.setAttribute(TERMINATED_EARLY_ATTRIBUTE, true);
+      transaction.setAttribute(TERMINATION_REASON_ATTRIBUTE, STOP_TERMINATION_REASON);
+    }
+    collectNavigationTiming(env, transaction);
+    collectResourceTiming(env, transaction);
+    transaction.finish();
+    return true;
+  };
+  offs.push(onHidden(env, () => void finalize(false)));
   // Teardown (client.stop()): disconnect every observer and drop the hide listeners, so a stopped client
   // records nothing more and a later hide cannot finish a stale pageload transaction.
-  return () => {
+  const teardown = (): void => {
     for (const off of offs) off();
     stopUserTiming?.();
   };
+  return Object.assign(teardown, {
+    isInFlight: () => !finalized,
+    finalizeForStop: () => finalize(true),
+  });
 }
+
+/** Android's `terminated_early` / `termination_reason` transaction attributes (UIPerformanceProvider). */
+export const TERMINATED_EARLY_ATTRIBUTE = 'terminated_early';
+export const TERMINATION_REASON_ATTRIBUTE = 'termination_reason';
+/** `termination_reason` of a pageload that `client.stop()` finalized before the page was hidden. */
+export const STOP_TERMINATION_REASON = 'stopped';
+
+/** The pageload collector's teardown, plus the stop-time finalize seam. */
+export type PageLoadHandle = (() => void) & {
+  /** True until the transaction was finalized (page hidden, or {@link finalizeForStop}). */
+  isInFlight(): boolean;
+  /** Finalize the in-flight transaction with the values so far, marked as terminated early. Idempotent:
+   *  false (and nothing done) when it was already finalized by the page hide or an earlier call. */
+  finalizeForStop(): boolean;
+};
