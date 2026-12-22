@@ -84,3 +84,41 @@ export function installPageHideFlush(onHide: () => void, env: PageHideFlushEnv =
     attempt(() => doc?.removeEventListener('visibilitychange', onVisibilityChange));
   };
 }
+
+/**
+ * The page's visibility as a seam (the self-profiler pauses while hidden): the current state, and a subscription
+ * to `visibilitychange`. Attach/detach failures (a torn-down frame) are swallowed: the profiler then just never pauses.
+ */
+export function documentVisibility(doc: VisibilityDocument): {
+  isHidden(): boolean;
+  subscribe(listener: () => void): () => void;
+} {
+  // Pausing is best-effort: when the state cannot be read, or the listener cannot be attached (so a hidden tab could
+  // never be told it is visible again), the page counts as visible and profiling simply never pauses.
+  let attachFailed = false;
+  return {
+    isHidden: () => {
+      if (attachFailed) return false;
+      try {
+        return doc.visibilityState === 'hidden';
+      } catch {
+        return false;
+      }
+    },
+    subscribe(listener) {
+      try {
+        doc.addEventListener('visibilitychange', listener);
+      } catch {
+        attachFailed = true;
+        return () => undefined;
+      }
+      return () => {
+        try {
+          doc.removeEventListener('visibilitychange', listener);
+        } catch {
+          /* torn-down frame */
+        }
+      };
+    },
+  };
+}

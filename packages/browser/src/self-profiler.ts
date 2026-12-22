@@ -1,6 +1,6 @@
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
-import { MathCeil, MathMax, MathMin, MathRound, NumberIsFinite } from '@bugsee/util';
+import { MathCeil, MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
 
 // Opt-in sampled CPU profiling in the browser, over the JS Self-Profiling API (`new Profiler({ sampleInterval,
 // maxBufferSize })`, Chromium 94+). It produces the SAME `profile` FileType node does: `profile.json`, a bare V8
@@ -8,8 +8,9 @@ import { MathCeil, MathMax, MathMin, MathRound, NumberIsFinite } from '@bugsee/u
 //
 // The page must be served with `Document-Policy: js-profiling`, otherwise the constructor throws. That, and any
 // other construction failure, is reported ONCE through `onError` and the feature stays off: it never throws into
-// the page. Rolling window like node: the profiler is restarted every `windowMs`, the traces of the last window
-// are kept, and a report `stop()`s the active profiler (restarting a fresh one) and converts what it has.
+// the page. Chunks of 60 s are kept for the whole retention window (`maxRecordingTime`) under a memory backstop,
+// profiling pauses while the tab is hidden, and a report `stop()`s the active profiler (a fresh one takes over) and
+// merges the retained chunks into one profile.
 
 /** `ProfilerTrace` (JS Self-Profiling spec). Timestamps are milliseconds on the `performance.now()` scale. */
 export interface ProfilerTrace {
@@ -51,10 +52,32 @@ export interface BrowserCpuProfile {
   endTime: number;
   samples: number[];
   timeDeltas: number[];
+  /** Present only when the memory backstop dropped chunks that were still inside the window (see `TruncationMarker`). */
+  bugsee?: TruncationMarker;
+}
+
+/**
+ * The top-level `bugsee` key of a truncated `profile.json`. DevTools and speedscope ignore unknown keys, and neither
+ * the upload contract nor the platform spec constrains the body of a `profile` file (only its FileType), so the
+ * marker rides the profile itself.
+ */
+export interface TruncationMarker {
+  truncated: true;
+  /** The budget that tripped (the most recent drop's). */
+  reason: 'samples' | 'stacks';
+  droppedChunks: number;
+  droppedSamples: number;
 }
 
 /** V8's own name for time with no JS on the stack (native work, or idle): a sample that carries no `stackId`. */
 const PROGRAM = '(program)';
+/**
+ * A gap between two chunks above this (100 ms: ten default sampling intervals), or above GAP_INTERVALS configured
+ * sampling intervals when those are long, is a pause, not sampling jitter. The filler then sits one sampling
+ * interval after the last real sample.
+ */
+const GAP_MICROS = 100_000;
+const GAP_INTERVALS = 5;
 
 /**
  * Convert sampled traces to ONE V8 cpuprofile. Each trace stack becomes one call-tree node (its `parentId` is the
@@ -64,7 +87,8 @@ const PROGRAM = '(program)';
  */
 export function convertProfilerTraces(
   traces: readonly ProfilerTrace[],
-  cutoffMs = Number.NEGATIVE_INFINITY,
+  cutoffMs = -Infinity,
+  sampleIntervalMs = DEFAULT_SAMPLE_INTERVAL_MS,
 ): BrowserCpuProfile | undefined {
   const nodes: CpuProfileNode[] = [
     {
@@ -81,9 +105,32 @@ export function convertProfilerTraces(
     },
   ];
   let programId: number | undefined;
+  const ensureProgram = (): number => {
+    if (programId === undefined) {
+      programId = nodes.length + 1;
+      nodes.push({
+        id: programId,
+        callFrame: {
+          functionName: PROGRAM,
+          scriptId: '0',
+          url: '',
+          lineNumber: -1,
+          columnNumber: -1,
+        },
+        hitCount: 0,
+        children: [],
+      });
+      nodes[0]?.children.push(programId);
+    }
+    return programId;
+  };
   const points: Array<{ id: number; time: number }> = [];
+  let trimmed = false;
+  // The first and last kept sample time (microseconds) of each trace that kept any, in trace order.
+  const spans: Array<[number, number]> = [];
 
   for (const trace of traces) {
+    const before = points.length;
     const urls = trace.resources.map((resource) => sanitizeUrl(resource));
     const ids: number[] = [];
     for (const stack of trace.stacks) {
@@ -112,38 +159,45 @@ export function convertProfilerTraces(
       parentNode?.children.push(ids[index] as number);
     });
     for (const sample of trace.samples) {
-      if (sample.timestamp < cutoffMs) continue;
-      let id = sample.stackId === undefined ? undefined : ids[sample.stackId];
-      if (id === undefined) {
-        if (programId === undefined) {
-          programId = nodes.length + 1;
-          nodes.push({
-            id: programId,
-            callFrame: {
-              functionName: PROGRAM,
-              scriptId: '0',
-              url: '',
-              lineNumber: -1,
-              columnNumber: -1,
-            },
-            hitCount: 0,
-            children: [],
-          });
-          nodes[0]?.children.push(programId);
-        }
-        id = programId;
+      if (sample.timestamp < cutoffMs) {
+        trimmed = true;
+        continue;
       }
+      let id = sample.stackId === undefined ? undefined : ids[sample.stackId];
+      if (id === undefined) id = ensureProgram();
       (nodes[id - 1] as CpuProfileNode).hitCount += 1;
       points.push({ id, time: MathRound(sample.timestamp * 1000) });
+    }
+    if (points.length > before) {
+      // a trace's samples are in time order: its kept span runs from its first kept sample to its last
+      spans.push([
+        (points[before] as { time: number }).time,
+        (points[points.length - 1] as { time: number }).time,
+      ]);
     }
   }
 
   if (points.length === 0) return undefined;
+  // A sample's node runs until the NEXT sample, so the silent gap between two chunks (a hidden tab pauses the profiler)
+  // would be charged to the last stack before it. Chromium samples every ~10 ms even when idle: a gap between chunks
+  // this long is ours, and one `(program)` sample just after the last real sample of the earlier chunk closes that
+  // stack, leaving the rest of the gap as non-JS time.
+  const withFillers = points; // sorted below, once the fillers are in
+  for (let i = 0; i + 1 < spans.length; i++) {
+    const [, earlierLast] = spans[i] as [number, number];
+    const [laterFirst] = spans[i + 1] as [number, number];
+    if (laterFirst - earlierLast > MathMax(GAP_MICROS, sampleIntervalMs * 1000 * GAP_INTERVALS)) {
+      const id = ensureProgram();
+      (nodes[id - 1] as CpuProfileNode).hitCount += 1;
+      withFillers.push({ id, time: MathRound(earlierLast + sampleIntervalMs * 1000) });
+    }
+  }
   // A rotation starts the next profiler before the previous one is stopped, so neighbouring traces overlap in time:
   // put the samples back in time order (the sort is stable) so the deltas are real intervals.
-  points.sort((a, b) => a.time - b.time);
-  const samples = points.map((point) => point.id);
-  const times = points.map((point) => point.time);
+  withFillers.sort((x, y) => x.time - y.time);
+  if (trimmed) pruneUnsampledNodes(nodes, withFillers);
+  const samples = withFillers.map((point) => point.id);
+  const times = withFillers.map((point) => point.time);
   const startTime = times[0] as number;
   return {
     nodes,
@@ -155,14 +209,57 @@ export function convertProfilerTraces(
   };
 }
 
+/**
+ * Drop the call frames no kept sample reaches: a frame only a trimmed sample used would still ship its function name
+ * and script URL from outside the window. Keeps each kept sample's ancestors (so the root, id 1, stays), re-numbers
+ * `nodes` sequentially (in place) and rewrites `children` and the points' ids to match.
+ */
+function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number }>): void {
+  const keep = new Set<number>();
+  for (const point of points) keep.add(point.id);
+  const parent = new Map<number, number>();
+  for (const node of nodes) for (const child of node.children) parent.set(child, node.id);
+  for (const point of points) {
+    for (let up = parent.get(point.id); up !== undefined && !keep.has(up); up = parent.get(up)) {
+      keep.add(up);
+    }
+  }
+  const renumbered = new Map<number, number>();
+  const kept = nodes.filter((node) => keep.has(node.id));
+  kept.forEach((node, i) => {
+    renumbered.set(node.id, i + 1);
+  });
+  for (const node of kept) {
+    node.children = node.children.flatMap((child) => {
+      const mapped = renumbered.get(child);
+      return mapped === undefined ? [] : [mapped];
+    });
+    node.id = renumbered.get(node.id) as number;
+  }
+  nodes.length = 0;
+  for (const node of kept) nodes.push(node);
+  for (const point of points) point.id = renumbered.get(point.id) as number;
+}
+
+/** The page-visibility seam: the profiler pauses while the tab is hidden. */
+export interface PageVisibility {
+  isHidden(): boolean;
+  /** Call `listener` on every visibility change; returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
+}
+
 export interface SelfProfilerDeps {
   /** The page's `Profiler` constructor, or undefined where the API does not exist (everything but Chromium). */
   profilerCtor: ProfilerCtor | undefined;
   scheduler: Scheduler;
-  /** The rolling window (ms): the profiler restarts this often and a report holds at most this much. */
+  /** The retention window (ms), `maxRecordingTime`: chunks are kept for all of it and a report holds at most this much. */
   windowMs: number;
   /** Sampling interval (ms). */
   sampleIntervalMs: number;
+  /** Length of one chunk (ms). Default 60 s. */
+  chunkMs?: number;
+  /** Pause while hidden: stop the chunk on hidden, start a new one on visible. Absent: never paused. */
+  visibility?: PageVisibility;
   /** `performance.now()`; injectable for tests. */
   perfNow?: () => number;
   /** Receives the one-time "cannot profile" report and any stop failure. */
@@ -170,26 +267,35 @@ export interface SelfProfilerDeps {
 }
 
 export interface SelfProfiler {
-  /** Start sampling and the rolling restart. A no-op (reported once) where the API or the policy is missing. */
+  /** Start sampling and the chunk rotation. A no-op (reported once) where the API or the policy is missing. */
   start(): void;
   /** The pull-at-report source: stop the active profiler (a fresh one takes over) and return the window as `profile`. */
   snapshot(now: number): Promise<CaptureDataEntry[]>;
   stop(): void;
 }
 
-/** Headroom over the samples a window should hold, so the buffer is not full before the window ends. */
-const BUFFER_HEADROOM = 1.25;
-const DEFAULT_WINDOW_MS = 60_000;
-/**
- * The longest rotation period (and the window the buffer is sized for): 10 minutes. A timer delay above 2^31-1 ms
- * (~24.8 days) overflows and the timer then fires at once, continuously; and a buffer sized from a huge window is
- * itself unbounded. The report-time cutoff still honours the requested window.
- */
-export const MAX_ROTATION_WINDOW_MS = 600_000;
+/** One chunk is 60 s (Datadog's unit; Sentry's UI profiler too). */
+export const CHUNK_MS = 60_000;
+/** The chunk's sample buffer holds 1.5 chunks of samples (9,000 at 10 ms), so a late rotation never finds it full. */
+const BUFFER_CHUNKS = 1.5;
+/** A chunk shorter than this is dropped at report time (see `reportChunks`). */
+export const MIN_CHUNK_MS = 5000;
 const DEFAULT_SAMPLE_INTERVAL_MS = 10;
 const MIN_SAMPLE_INTERVAL_MS = 10;
 /** How long ONE `Profiler.stop()` is waited for (a report may queue behind a rotation's): a profile is never worth losing the report for. */
 const STOP_TIMEOUT_MS = 2000;
+
+/**
+ * The memory backstop on everything retained, sized to about 23 MB of heap at the limits. Derived from the
+ * measurements on #568 (headless Chromium, 10 ms): a retained sample costs about 41 B of heap (about 8 B in the
+ * serialized profile.json) and a unique stack about 170 B (heap: (3,560 KB/min - 5,018 samples * 41 B) / 20,083
+ * stacks; 170 B serialized too). Samples grow with time, stacks with call-path diversity, so BOTH are capped:
+ *   150,000 samples * 41 B  =  ~6 MB  (30 min at the measured ~5,000 samples/min)
+ *   100,000 stacks  * 170 B = ~17 MB
+ * Over either, the OLDEST chunk goes first; the newest never does.
+ */
+export const MAX_RETAINED_SAMPLES = 150_000;
+export const MAX_RETAINED_STACKS = 100_000;
 
 export const SELF_PROFILING_POLICY_HINT =
   'JS Self-Profiling needs a Chromium browser and the response header `Document-Policy: js-profiling`; CPU profiling is off.';
@@ -211,31 +317,48 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+/** A retained chunk: its trace, and whether a report (not the timer, a full buffer or a hide) ended it. */
+interface Chunk {
+  trace: ProfilerTrace;
+  byReport: boolean;
+}
+
+const lastTime = (t: ProfilerTrace): number => t.samples[t.samples.length - 1]?.timestamp ?? -1;
+const spanMs = (t: ProfilerTrace): number =>
+  t.samples.length === 0 ? 0 : lastTime(t) - (t.samples[0] as { timestamp: number }).timestamp;
+
 export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
-  const { profilerCtor, scheduler, onError } = deps;
+  const { profilerCtor, scheduler, onError, visibility } = deps;
   // An invalid option value (not a positive finite number) falls back to the default rather than breaking the profiler.
   const positive = (value: number, fallback: number): number =>
     NumberIsFinite(value) && value > 0 ? value : fallback;
-  const windowMs = positive(deps.windowMs, DEFAULT_WINDOW_MS);
+  const windowMs = positive(deps.windowMs, 60_000);
   // Chromium samples no faster than every 10 ms: a smaller request would only inflate the buffer sized from it.
   const sampleIntervalMs = MathMax(
     positive(deps.sampleIntervalMs, DEFAULT_SAMPLE_INTERVAL_MS),
     MIN_SAMPLE_INTERVAL_MS,
   );
   const perfNow = deps.perfNow ?? ((): number => performance.now());
-  const rotationMs = MathMin(windowMs, MAX_ROTATION_WINDOW_MS);
-  const maxBufferSize = MathCeil((rotationMs / sampleIntervalMs) * BUFFER_HEADROOM);
+  const chunkMs = positive(deps.chunkMs ?? CHUNK_MS, CHUNK_MS);
+  // The buffer is sized from the CHUNK, never the window: it is bounded however long `maxRecordingTime` is.
+  const maxBufferSize = MathCeil((chunkMs / sampleIntervalMs) * BUFFER_CHUNKS);
 
   let active: ProfilerLike | undefined;
   let handle: unknown;
+  let unsubscribe: (() => void) | undefined;
+  let started = false;
+  let refused = false;
   let stopped = false;
   let reported = false;
-  let completed: ProfilerTrace[] = [];
-  // Rotation (the timer, a full buffer) and a report's collect all stop+restart the profiler: one at a time.
+  let completed: Chunk[] = [];
+  // Chunks the backstop dropped that were still inside the window: when each ended, and its samples.
+  let dropped: { end: number; samples: number; reason: 'samples' | 'stacks' }[] = [];
+  // Rotation (the timer, a full buffer, a visibility change) and a report's collect all stop+restart the profiler: one at a time.
   let chain: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
     const next = chain.then(task);
-    chain = next; // every task settles: rotate() and snapshot() catch their own failures
+    // The queue survives a task that throws (e.g. a failing injected scheduler): the caller still sees the rejection.
+    chain = next.catch(() => undefined);
     return next;
   };
 
@@ -250,59 +373,179 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
   };
 
   const open = (): ProfilerLike | undefined => {
-    if (profilerCtor === undefined) {
-      report(new Error(SELF_PROFILING_POLICY_HINT));
-      return undefined;
-    }
     try {
-      const profiler = new profilerCtor({ sampleInterval: sampleIntervalMs, maxBufferSize });
+      // start() has already reported and bailed where there is no constructor: open() only runs with one.
+      const profiler = new (profilerCtor as ProfilerCtor)({
+        sampleInterval: sampleIntervalMs,
+        maxBufferSize,
+      });
       // The profiler stops itself when its buffer fills: take the trace and start over right away.
       profiler.addEventListener?.('samplebufferfull', () => {
-        if (profiler === active) void enqueue(rotate);
+        // Checked again when the task RUNS: a report or hide queued ahead of it may have replaced `active` by then.
+        if (profiler === active) {
+          void enqueue(() => (profiler === active ? rotate(false) : Promise.resolve()));
+        }
       });
       return profiler;
     } catch (error) {
+      // Latched off (no more visibility events reach us): a policy refusal is permanent for this document, and every retry would log a console error and
+      // a `document-policy-violation` report (which a customer's reporting endpoint would also receive).
+      refused = true;
+      unsubscribe?.();
+      unsubscribe = undefined;
+      disarm(); // a refusal during a rotation leaves the old timer running
       report(new Error(`${SELF_PROFILING_POLICY_HINT} (${String(error)})`));
       return undefined;
     }
   };
 
-  const keep = (trace: ProfilerTrace): void => {
+  const keep = (trace: ProfilerTrace, byReport: boolean): void => {
+    if (trace.samples.length === 0) return; // nothing to keep: hide/show cycles must not grow the list
     const cutoff = perfNow() - windowMs;
-    completed.push(trace);
-    completed = completed.filter(
-      (t) => (t.samples[t.samples.length - 1]?.timestamp ?? -1) >= cutoff,
-    );
+    completed.push({ trace, byReport });
+    completed = completed.filter((c) => lastTime(c.trace) >= cutoff);
+    dropped = dropped.filter((d) => d.end >= cutoff);
+    // Backstop: the oldest chunk goes first, the newest (just pushed) never.
+    const total = (pick: (t: ProfilerTrace) => number): number =>
+      completed.reduce((sum, c) => sum + pick(c.trace), 0);
+    const reason = (): 'samples' | 'stacks' | undefined =>
+      total((t) => t.samples.length) > MAX_RETAINED_SAMPLES
+        ? 'samples'
+        : total((t) => t.stacks.length) > MAX_RETAINED_STACKS
+          ? 'stacks'
+          : undefined;
+    for (let why = reason(); why !== undefined && completed.length > 1; why = reason()) {
+      const oldest = (completed.shift() as Chunk).trace;
+      dropped.push({ end: lastTime(oldest), samples: oldest.samples.length, reason: why });
+    }
   };
 
-  async function rotate(): Promise<void> {
+  // Stop the active profiler and, unless `resume`, start no replacement (a hidden tab). The replacement starts BEFORE
+  // the stop settles, so no sampling gap opens between two chunks.
+  async function rotate(byReport: boolean, resume = true): Promise<void> {
     const old = active;
     if (old === undefined || stopped) return;
-    active = open();
+    // A tab that went hidden while this task was queued gets no replacement (the visibility task behind it would
+    // otherwise find a running profiler it reads as already paused): the timer stops too, a resume re-arms both.
+    active = resume && visibility?.isHidden() !== true ? open() : undefined;
+    if (resume && active === undefined) disarm();
+    // A report starts a fresh chunk: restart the timer with it, or the old timer would cut a sliver (< 5 s, so
+    // dropped later) out of the chunk right after the report, leaving a hole in every following profile.
+    if (byReport && active !== undefined && handle !== undefined) {
+      try {
+        scheduler.clearInterval(handle);
+        startTimer();
+      } catch (error) {
+        report(error); // a failing scheduler must not skip the stop below, nor poison the queue
+      }
+    }
     try {
       const stopping = await withTimeout(old.stop(), STOP_TIMEOUT_MS);
-      if (!stopped) keep(stopping); // a stop() that landed meanwhile has already dropped the window
+      if (!stopped) keep(stopping, byReport); // a stop() that landed meanwhile has already dropped the window
     } catch (error) {
-      // The replacement is already running; the window just ended is lost. Reported once like every other failure.
+      // The replacement is already running; the chunk just ended is lost. Reported once like every other failure.
       report(error);
     }
   }
 
+  // Each interval carries a generation: a tick already QUEUED when a report restarts (or a hide stops) the timer
+  // belongs to the old one and must not cut a sliver out of the fresh chunk.
+  let timerGeneration = 0;
+  const startTimer = (): void => {
+    const generation = ++timerGeneration;
+    handle = scheduler.setInterval(
+      () =>
+        void enqueue(() => (generation === timerGeneration ? rotate(false) : Promise.resolve())),
+      chunkMs,
+    );
+  };
+  const arm = (): void => {
+    active = open();
+    if (active !== undefined) startTimer();
+  };
+  const disarm = (): void => {
+    timerGeneration++;
+    const stale = handle;
+    handle = undefined;
+    if (stale === undefined) return;
+    try {
+      scheduler.clearInterval(stale);
+    } catch (error) {
+      report(error); // a failing scheduler must not skip the profiler stop that follows, nor poison the queue
+    }
+  };
+
+  // Reconcile with the tab's visibility: hidden stops the chunk (no replacement), visible starts a new one.
+  // `sawHidden` remembers a hide whose task has not run yet: a show queued behind it (both behind a pending stop)
+  // would otherwise find the tab visible and leave the running chunk spanning the hidden interval. The chunk is
+  // ended when this task runs; the show's own queued task then opens the next one.
+  let sawHidden = false;
+  const syncVisibility = (): Promise<void> =>
+    enqueue(async () => {
+      if (stopped || refused || visibility === undefined) return;
+      const hide = sawHidden || visibility.isHidden();
+      sawHidden = false;
+      if (hide) {
+        disarm();
+        await rotate(false, false);
+      } else if (active === undefined) {
+        arm();
+      }
+    });
+
+  /**
+   * The chunks a report carries: those inside the window, minus any shorter than MIN_CHUNK_MS (a sliver a hide cut
+   * short, or a full-buffer rotation, is noise in the MIDDLE of a history). NOT dropped: a chunk a REPORT ended
+   * (the moments before an incident, however short) and every short chunk NEWER than the newest substantial one
+   * (the lead-up to this report: a report right after a resume finds the fresh chunk holding a handful of samples,
+   * and the short chunk before the hide is the only record of what the page was doing).
+   */
+  const reportChunks = (cutoff: number): ProfilerTrace[] => {
+    let lastSubstantial = -1;
+    completed.forEach((c, i) => {
+      if (spanMs(c.trace) >= MIN_CHUNK_MS) lastSubstantial = i;
+    });
+    return completed
+      .filter((c, i) => c.byReport || i > lastSubstantial || spanMs(c.trace) >= MIN_CHUNK_MS)
+      .filter((c) => lastTime(c.trace) >= cutoff)
+      .map((c) => c.trace);
+  };
+
   return {
     start() {
-      if (stopped || active !== undefined) return;
-      active = open();
-      if (active !== undefined) {
-        handle = scheduler.setInterval(() => void enqueue(rotate), rotationMs);
+      if (started || stopped) return;
+      started = true;
+      if (profilerCtor === undefined) {
+        report(new Error(SELF_PROFILING_POLICY_HINT));
+        return;
       }
+      if (visibility !== undefined) {
+        unsubscribe = visibility.subscribe(() => {
+          if (visibility.isHidden()) sawHidden = true;
+          void syncVisibility().catch(report);
+        });
+        if (visibility.isHidden()) return; // starts at the first visible
+      }
+      arm();
     },
     snapshot(now) {
       return enqueue(async () => {
         if (stopped) return [];
-        await rotate();
+        await rotate(true);
         try {
-          const profile = convertProfilerTraces(completed, perfNow() - windowMs);
-          return profile === undefined ? [] : [new CaptureDataEntryBase('profile', now, profile)];
+          const cutoff = perfNow() - windowMs;
+          const profile = convertProfilerTraces(reportChunks(cutoff), cutoff, sampleIntervalMs);
+          if (profile === undefined) return [];
+          const lost = dropped.filter((d) => d.end >= cutoff);
+          if (lost.length > 0) {
+            profile.bugsee = {
+              truncated: true,
+              reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
+              droppedChunks: lost.length,
+              droppedSamples: lost.reduce((sum, d) => sum + d.samples, 0),
+            };
+          }
+          return [new CaptureDataEntryBase('profile', now, profile)];
         } catch (error) {
           report(error); // a malformed trace costs the profile, never the report
           return [];
@@ -312,11 +555,13 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
     stop() {
       if (stopped) return;
       stopped = true;
-      if (handle !== undefined) scheduler.clearInterval(handle);
-      handle = undefined;
+      disarm();
+      unsubscribe?.();
+      unsubscribe = undefined;
       const last = active;
       active = undefined;
       completed = [];
+      dropped = [];
       last?.stop().catch(() => undefined);
     },
   };
