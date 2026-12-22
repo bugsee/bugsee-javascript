@@ -459,6 +459,7 @@ are never touched.
   environment. esbuild's `config` hook records that it set `sourcemap: 'external'`. An output whose stamp was abandoned (nothing will
   upload it) and esbuild maps of a build with no uploadable script (stylesheet-only, or only `outExtension` bundles the CLI cannot stamp) are swept the same way. A map the user set through `build.rollupOptions.output.sourcemap` (`rolldownOptions` in Vite 8) is the user's, never forced. A failed removal that cannot be thrown (a contained path) is reported through `onError` / a console warning. The "won't be symbolicated" warning is not printed when only stylesheet maps were removed.
 - Not on a dry run and not with `deleteMaps: false` (both explicit "leave things alone"); a notice says the maps stay.
+- Not for an intermediate output a later build step reads back (a Nitro v3 service environment: Vite config has a `nitro` environment and the output is a server one other than it, #623); a notice says the maps stay.
 - Nuxt, Astro and SvelteKit have no maps path of their own: they use the Vite plugin above (Nuxt's browser build through
   `bugseeVitePlugin`; its Nitro server step only uploads maps the user already enabled via `sourcemap.server`). webpack and Rspack never turn
   maps on (Rspack only warns when `devtool` is off). Next.js keeps its own sweep (`withBugsee`, §7.3) and says the same warning when an upload was attempted and failed (the abandoned-stamp path says it too; the SRI path keeps its own "were removed" notice).

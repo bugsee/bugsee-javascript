@@ -586,6 +586,7 @@ export async function runPluginUpload(
       outDir,
       uploaded,
       deleteMaps: resolved.deleteMaps,
+      ...(deps.intermediate === true ? { intermediate: true } : {}),
       dryRun: resolved.dryRun,
       failOnError: resolved.failOnError,
       notice: notify(resolved),
@@ -692,6 +693,8 @@ async function runPluginUploadInner(
      * temporary files, removed after the upload attempt whatever its outcome (forced-maps.ts).
      */
     forcedMaps?: boolean;
+    /** A later build step reads this output back (Vite: a Nitro v3 service); its maps are kept (see `deleteMaps` in the caller). */
+    intermediate?: boolean;
     /** Filled in by `runPluginUpload`: whether the upload step confirmed the maps (before registration). */
     outcome?: { uploaded?: boolean; joined?: boolean };
     /** Absolute paths of every file this build emitted, for `artifact_size`; else `ownFiles`, else the whole directory. */

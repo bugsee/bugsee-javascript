@@ -488,6 +488,30 @@ describe('Vite: an output nothing will upload loses the maps the plugin turned o
     expect(siblings).toEqual(['assets/a.js', 'assets/a.js.map']);
   });
 
+  it('keeps the forced map of a Nitro v3 service output, which Nitro reads back (#623)', async () => {
+    stampSpy.mockImplementation(async () => {
+      throw Object.assign(new Error('map is unreachable'), { unreachableMap: true });
+    });
+    const notices: string[] = [];
+    const plugin = make({ onNotice: (m) => notices.push(m), onError: () => undefined });
+    const hooks = vite(plugin) as unknown as {
+      configResolved: (c: object) => void;
+    } & ReturnType<typeof vite>;
+    hooks.config({});
+    hooks.configResolved({
+      isProduction: true,
+      mode: 'production',
+      environments: { client: {}, ssr: {}, nitro: {} },
+    });
+    const bundle = { 'assets/a.js': {}, 'assets/a.js.map': {} };
+    const output = { dir };
+    const ssr = { environment: { name: 'ssr', config: { consumer: 'server' } } };
+    await vite(plugin).generateBundle.handler.call(ssr, output, bundle, true);
+    await vite(plugin).writeBundle.call(ssr, output, bundle);
+    expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(true);
+    expect(notices.join('\n')).toContain('a later build step reads');
+  });
+
   it('keeps a map the user enabled', async () => {
     await abandon({ build: { sourcemap: true } });
     expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(true);

@@ -123,6 +123,14 @@ describe('discardForcedMaps', () => {
     expect(notices[0]).toContain('deleteMaps: false');
   });
 
+  it('removes nothing from an intermediate output, and says a later build step reads it', async () => {
+    const { result, notices } = run({ intermediate: true });
+    expect(await result).toEqual([]);
+    expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(true);
+    expect(notices[0]).toContain('a later build step reads');
+    expect(notices[0]).not.toContain('deleteMaps');
+  });
+
   it('reports a failed removal through onError and still removes the others', async () => {
     const boom = Object.assign(new Error('EPERM'), { code: 'EPERM' });
     const remove = vi.fn(async (p: string) => {
