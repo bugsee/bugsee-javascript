@@ -34,8 +34,11 @@ describe('extension frames and ignoreScriptUrls - real Chromium', () => {
           kept,
         ).toBe(true);
       }
-      // told, not silent: the first extension-only drop (the second, uncaught one is the 2nd drop: counted only)
-      expect(sdkErrors.filter((e) => e.includes('browser-extension scripts'))).toHaveLength(1);
+      // told, not silent: at the 1st and the 10th extension-only drop (both detected paths count; the widget drop is another rule)
+      const notices = sdkErrors.filter((e) => e.includes('browser-extension scripts'));
+      expect(notices).toHaveLength(2);
+      expect(notices[0]).toContain('Dropped 1 detected');
+      expect(notices[1]).toContain('Dropped 10 detected');
     } finally {
       await pages.close();
       await collector.close();

@@ -422,6 +422,7 @@ export {
 } from './request-context';
 export { createRingBuffer, type RingBuffer } from './ring-buffer';
 export { screenTrackerFor } from './screen-state';
+export { isUrlFiltered, markUrlFiltered } from './script-url-filter';
 export {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,

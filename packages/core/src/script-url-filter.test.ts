@@ -6,6 +6,8 @@ import {
   createScriptUrlIgnorer,
   isDetectedScriptReport,
   isExtensionOnlyReport,
+  isUrlFiltered,
+  markUrlFiltered,
 } from './script-url-filter';
 
 const frame = (source: string | undefined, line: number | null = 1): CrashFrame => ({
@@ -84,9 +86,13 @@ describe('allScriptFramesMatch / isExtensionOnlyReport', () => {
     });
     expect(allScriptFramesMatch(hostile, () => true)).toBe(false);
     Object.defineProperty(hostile.report, 'crash', {
-      value: { exception: { frames: new Array(5000).fill(frame(EXT)) } },
+      value: { exception: { frames: new Array(1024).fill(frame(EXT)) } },
     });
-    expect(allScriptFramesMatch(hostile, () => true)).toBe(false); // too long to judge
+    expect(allScriptFramesMatch(hostile, () => true)).toBe(true); // the limit itself is judged
+    Object.defineProperty(hostile.report, 'crash', {
+      value: { exception: { frames: new Array(1025).fill(frame(EXT)) } },
+    });
+    expect(allScriptFramesMatch(hostile, () => true)).toBe(false); // one more is too long to judge
     Object.defineProperty(hostile.report, 'crash', { value: { exception_type: 'native' } });
     expect(allScriptFramesMatch(hostile, () => true)).toBe(false);
   });
@@ -126,5 +132,19 @@ describe('createScriptUrlIgnorer', () => {
     expect([ignore(r), ignore(r), ignore(r)]).toEqual([true, true, true]);
     const long = `https://chat/${'a'.repeat(1100)}.js`;
     expect(ignore(request([long]))).toBe(false);
+  });
+});
+
+describe('markUrlFiltered', () => {
+  it('marks one request, and only that one; returns it', () => {
+    const a = request([EXT]);
+    const b = request([EXT]);
+    expect(isUrlFiltered(a)).toBe(false);
+    expect(markUrlFiltered(a)).toBe(a);
+    expect(isUrlFiltered(a)).toBe(true);
+    expect(isUrlFiltered(b)).toBe(false);
+  });
+  it('an own-extension frame is not an extension frame for the built-in rule', () => {
+    expect(isExtensionOnlyReport(request([EXT]))).toBe(true);
   });
 });

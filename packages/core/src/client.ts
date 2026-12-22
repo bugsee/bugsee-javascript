@@ -186,6 +186,7 @@ import {
   createScriptUrlIgnorer,
   isDetectedScriptReport,
   isExtensionOnlyReport,
+  isUrlFiltered,
 } from './script-url-filter';
 import type { ServiceRegistrar, ServiceResolver } from './services';
 import { messageKey, messageText } from './text-bound';
@@ -2123,7 +2124,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       return false; // a request that cannot even be classified is not filtered at all
     }
     try {
-      if (ignoredByOption(request) || ignoredByScriptUrl(request) || droppedForExtension(request)) {
+      if (
+        ignoredByOption(request) ||
+        (!isUrlFiltered(request) && (ignoredByScriptUrl(request) || droppedForExtension(request)))
+      ) {
         return true;
       }
     } catch (error) {

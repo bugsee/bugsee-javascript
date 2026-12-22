@@ -278,7 +278,7 @@ export function isUserFrame(frame: StackFrame): boolean {
   const file = frame.file;
   if (file === undefined) return true; // nothing to judge by; assume the application's
   // A browser extension's script (content script, injected helper): another party's code running in the application's page.
-  if (isExtensionFile(file)) return false;
+  if (isExtensionFile(file) && !isOwnExtensionFile(file)) return false;
   // `node:internal/...`, `node:events` — the runtime's own modules, never application code.
   if (file.startsWith('node:')) return false;
   // The engine's own native code: JavaScriptCore's `[native code]`, V8's `<anonymous>` WITHOUT a line (a builtin such as
@@ -309,6 +309,27 @@ export function isExtensionFile(file: string): boolean {
 }
 const EXTENSION_SCHEME =
   /^(?:chrome-extension|moz-extension|safari-web-extension|safari-extension|ms-browser-extension):\/\//i;
+
+const EXTENSION_ORIGIN = /((?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\/[^/\s)@:]+)/i;
+/**
+ * The extension origin the SDK ITSELF runs under (`chrome-extension://<id>`), when the application is a browser extension (a content
+ * script, a popup, a service worker): read once from this module's own stack. `undefined` on a web page or a server.
+ */
+export const OWN_EXTENSION_ORIGIN: string | undefined = (() => {
+  try {
+    return EXTENSION_ORIGIN.exec(new Error().stack ?? '')?.[1]?.toLowerCase();
+  } catch {
+    /* v8 ignore next -- defensive: reading a fresh Error's stack does not throw */
+    return undefined;
+  }
+})();
+
+/** Is this frame file under the extension the SDK itself is part of? Such an extension's own code is the application's. */
+export function isOwnExtensionFile(file: string): boolean {
+  return (
+    OWN_EXTENSION_ORIGIN !== undefined && file.toLowerCase().startsWith(`${OWN_EXTENSION_ORIGIN}/`)
+  );
+}
 
 /** Is this frame the engine's own code (no script behind it): JavaScriptCore's `[native code]`, a lineless V8 `<anonymous>`? */
 export function isEngineFile(file: string, line: number | undefined): boolean {

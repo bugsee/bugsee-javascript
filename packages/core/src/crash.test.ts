@@ -1,5 +1,5 @@
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applyExceptionOptions,
   attachDisplayOnlyContext,
@@ -15,11 +15,13 @@ import {
   errorSummary,
   isEngineFile,
   isExtensionFile,
+  isOwnExtensionFile,
   isUserFrame,
   markSdkFrames,
   markSdkPatch,
   markSdkWrapper,
   type NativeCrashJson,
+  OWN_EXTENSION_ORIGIN,
   probeKey,
   stableFrameFile,
   stackOf,
@@ -3362,5 +3364,46 @@ describe('browser-extension frames', () => {
     expect(isEngineFile('<anonymous>', undefined)).toBe(true);
     expect(isEngineFile('<anonymous>', 3)).toBe(false);
     expect(isEngineFile('a.js', undefined)).toBe(false);
+  });
+});
+
+describe('an application that IS a browser extension (own origin)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  const loadAs = async (stack: string) => {
+    vi.resetModules();
+    const Real = Error;
+    class Fake extends Real {
+      constructor(message?: string) {
+        super(message);
+        this.stack = stack;
+      }
+    }
+    vi.stubGlobal('Error', Fake);
+    const mod = await import('./crash');
+    vi.unstubAllGlobals();
+    return mod;
+  };
+
+  it('on a web page / server there is no own origin', () => {
+    expect(OWN_EXTENSION_ORIGIN).toBeUndefined();
+    expect(isOwnExtensionFile('chrome-extension://abc/a.js')).toBe(false);
+  });
+
+  it.each([
+    ['Chromium', 'Error\n    at x (chrome-extension://ownid/content.js:1:2)'],
+    ['Firefox', 'x@moz-extension://own-uuid/content.js:1:2'],
+  ])('%s: frames under the own extension stay user frames; another extension is still not', async (_n, stack) => {
+    const mod = await loadAs(stack);
+    const own = stack.includes('chrome') ? 'chrome-extension://ownid' : 'moz-extension://own-uuid';
+    expect(mod.OWN_EXTENSION_ORIGIN).toBe(own);
+    expect(mod.isOwnExtensionFile(`${own}/bundle.js`)).toBe(true);
+    expect(mod.isOwnExtensionFile(`${own.toUpperCase()}/bundle.js`)).toBe(true);
+    expect(mod.isOwnExtensionFile(`${own}evil/bundle.js`)).toBe(false);
+    expect(mod.isUserFrame({ file: `${own}/bundle.js`, line: 1 })).toBe(true);
+    expect(mod.isUserFrame({ file: 'chrome-extension://other/x.js', line: 1 })).toBe(false);
   });
 });

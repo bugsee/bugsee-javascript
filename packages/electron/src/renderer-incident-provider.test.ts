@@ -8,6 +8,7 @@ import {
   createReportingRequest,
   floodControlExemption,
   type HarvestedDump,
+  isUrlFiltered,
   type ReportingRequest,
   type UploadPipeline,
   type UploadResult,
@@ -169,6 +170,13 @@ describe('RendererIncidentProvider — forwarded incidents', () => {
         `Error: Bugsee: a report renderer window 4 forwarded is not a whole request (${problem}): sent with what fails the check left out or emptied`,
       );
       expect(onDropped).not.toHaveBeenCalled();
+    });
+
+    it('a forwarded request is marked as already judged by the URL filters (the renderer applied its own)', () => {
+      const { provider, submitted } = started({});
+      provider.submitForwarded(decoded({}) as never, 4);
+      expect(submitted).toHaveLength(1);
+      expect(isUrlFiltered(submitted[0] as ReportingRequest)).toBe(true);
     });
 
     it('a source without a type is dropped too; a report without a note owes nothing more', () => {

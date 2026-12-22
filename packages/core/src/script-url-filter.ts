@@ -1,7 +1,8 @@
 import { ArrayIsArray } from '@bugsee/util';
-import { isEngineFile, isExtensionFile } from './crash';
+import { isEngineFile, isExtensionFile, isOwnExtensionFile } from './crash';
 import { type IgnoreErrorRule, MAX_MATCH_LENGTH } from './report-ignore';
 import type { ReportingRequest } from './reporting';
+import { sharedRegistry } from './shared-registry';
 
 // URL-based report filters, the sibling of the message-based `ignoreErrors` (report-ignore.ts). Two rules share one judgment, "does
 // EVERY script frame of this DETECTED report come from a source the application does not own?":
@@ -14,6 +15,19 @@ import type { ReportingRequest } from './reporting';
 
 /** Mechanisms of a DETECTED error that carry a script stack (`http-error` carries none, an application's `logException` is its own data). */
 const DETECTED_STACK_MECHANISMS: readonly unknown[] = ['uncaught', 'unhandledrejection'];
+
+const URL_FILTERED = sharedRegistry('urlFiltered', () => new WeakSet<object>());
+/**
+ * Mark a request as already judged by the URL filters of the client that built it: a client that FORWARDS its reports (an Electron
+ * renderer to main) applied its own `ignoreScriptUrls` / `ignoreExtensionErrors`, and the receiver's defaults must not decide again.
+ * Returns the request.
+ */
+export function markUrlFiltered<T extends ReportingRequest>(request: T): T {
+  URL_FILTERED.add(request);
+  return request;
+}
+/** Did the URL filters already judge this request (see {@link markUrlFiltered})? */
+export const isUrlFiltered = (request: ReportingRequest): boolean => URL_FILTERED.has(request);
 
 /** Is this report an automatically captured error with a script stack? An application's own `logException` never is. */
 export function isDetectedScriptReport(request: ReportingRequest): boolean {
@@ -60,7 +74,7 @@ export function allScriptFramesMatch(
 
 /** The built-in rule: every script frame is a browser extension's. */
 export const isExtensionOnlyReport = (request: ReportingRequest): boolean =>
-  allScriptFramesMatch(request, isExtensionFile);
+  allScriptFramesMatch(request, (url) => isExtensionFile(url) && !isOwnExtensionFile(url));
 
 const compileUrlRule = (rule: IgnoreErrorRule): ((url: string) => boolean) | undefined => {
   if (typeof rule === 'string') return (url) => url.includes(rule);

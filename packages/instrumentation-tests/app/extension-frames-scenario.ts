@@ -44,6 +44,14 @@ async function main(): Promise<void> {
   setTimeout(() => {
     throw withStack('ext-uncaught-dropped', EXT);
   });
+  // 8 more, alternating the two detected paths: with the two above that is 10 extension-only drops (the notice says so at the 10th)
+  for (let i = 0; i < 8; i++) {
+    if (i % 2 === 0) void Promise.reject(withStack(`ext-more-rejection-dropped-${i}`, EXT));
+    else
+      setTimeout(() => {
+        throw withStack(`ext-more-uncaught-dropped-${i}`, EXT);
+      });
+  }
   void Promise.reject(withStack('widget-rejection-dropped', WIDGET, WIDGET));
   void Promise.reject(withStack('ext-passthrough-reported', EXT, APP));
   void Promise.reject(withStack('widget-under-app-reported', APP, WIDGET));

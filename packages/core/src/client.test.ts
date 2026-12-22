@@ -55,6 +55,7 @@ import {
   type ReportingRequest,
 } from './reporting';
 import { ContextProviderToken, type RequestContext } from './request-context';
+import { markUrlFiltered } from './script-url-filter';
 import { parseV8Stack, type StackFrame, setStackAppRoot } from './stack';
 import {
   type Bundle,
@@ -5966,6 +5967,11 @@ describe('createClient — URL-based report filtering (extension frames + ignore
     );
     for (let i = 0; i < 10; i++) fire(detected([EXT])); // 11..20: 20 is not a power of ten
     expect(onError).toHaveBeenCalledTimes(2);
+    for (let i = 0; i < 80; i++) fire(detected([EXT])); // 21..100
+    expect(onError).toHaveBeenCalledTimes(3);
+    expect(onError.mock.calls[2]?.[0]).toEqual(
+      expect.objectContaining({ message: expect.stringContaining('Dropped 100 detected') }),
+    );
     fire(detected([APP]));
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
     expect(put).toHaveBeenCalledTimes(1);
@@ -6043,16 +6049,24 @@ describe('createClient — URL-based report filtering (extension frames + ignore
     expect(client).toBeDefined();
   });
 
-  it('the URL filters run with ignoreErrors: a failing filter fails open', async () => {
-    const { fire, enqueue } = make({ ignoreErrors: ['nomatch'] });
-    const hostile = detected([APP]);
-    Object.defineProperty(hostile.report, 'crash', {
+  it('a report whose frames cannot be read fails open, quietly (the URL filters reach it: no ignoreErrors in front)', async () => {
+    const { fire, enqueue } = make({ ignoreScriptUrls: ['chat'] });
+    const hostile = detected([EXT]);
+    const { exception } = (hostile.report.crash ?? {}) as unknown as { exception: object };
+    Object.defineProperty(exception, 'frames', {
       get() {
         throw new Error('revoked');
       },
     });
     fire(hostile);
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it('a request already judged by a forwarding client (markUrlFiltered) is not judged again', async () => {
+    const { fire, enqueue } = make({ ignoreScriptUrls: ['cdn.widget'] });
+    fire(markUrlFiltered(detected([EXT])));
+    fire(markUrlFiltered(detected(['https://cdn.widget/a.js'])));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
   });
 });
 
