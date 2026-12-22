@@ -1110,6 +1110,18 @@ describe('installRejectionOrigins — under zone.js', () => {
     expect(recorder.originOf('same')?.stackless).toBeUndefined();
   });
 
+  it('a chain whose first link was handled: draining its LAST link (no promise of ours) confirms the reason`s origin', () => {
+    const fake = zoneGlobal();
+    const recorder = installRejectionOrigins({ global: fake.global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    appRejects(fake.global.Promise, 'chain-text');
+    fake.list.splice(0, 1); // the first link got a `.then`: zone.js removed it
+    return fake.drainReject('chain-text').then(() => {
+      fake.list.shift();
+      expect(recorder.originOf('chain-text')?.stackless).toBe(true);
+    });
+  });
+
   it('draining something nobody recorded is harmless', () => {
     const fake = zoneGlobal();
     const recorder = installRejectionOrigins({ global: fake.global }) as AsyncOriginRecorder;

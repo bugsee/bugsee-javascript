@@ -1474,10 +1474,10 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 `Promise.reject`, an executor's `reject` and `withResolvers().reject` all go through that one place.
 
 - **zone.js's own frames** (`resolvePromise`, its resolver closures, `new ZoneAwarePromise`) would otherwise lead the stack and become the
-  issue's grouping location. At install the hook rejects two throwaway promises (through an executor and through the static `reject`) from a
+  issue's grouping location. At install the hook rejects throwaway promises (through an executor, through the static `reject`, and through a throwing executor) from a
   function of its own, learns zone.js's frame locations and resolver file from those stacks (see the "Chains" bullet), and drops them from
   every real stack. If the probe cannot be read, the hook stays out. The V8 header (`Error: <message>`) is cut by its exact text, so a reason whose text looks like a frame cannot forge one.
-- **The stack is read lazily** (one read, then the Error is released: it also holds the promise, the zone and the task).
+- **The stack is read once, at the call** (the hook's holder is lazy, the recorder reads it at once; then the Error is released: it also holds the promise, the zone and the task).
 - **Frames that reach the report with a stackless reason are its caller's.** In NgZone the rejection arrives at `ErrorHandler.handleError`,
   whose call-site frames are zone.js's drain loop. The hook also patches the list's `shift`: an entry zone.js drains was unhandled for good
   (a handled one is removed, never drained), and only then is the origin marked `stackless`, so a `logException(sameText)` for an unrelated
@@ -1491,7 +1491,7 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
   zone.js's frames are cut by LOCATION (`file:line:col`, learned by a probe of the executor, static and throwing-executor paths: V8 names a
   frame by how it was called, `reject`, `Object.reject`, `Def.r`, so whole lines do not match) and, as the leading run, by the FILE of its
   resolver (and `node:` / native frames). With the SDK and zone.js in ONE bundle only locations are cut; with zone.js and the application
-  in one file the leading cut can empty a stack, which then records nothing (the marker frame stands). Every stack is read at once so
+  in one file the leading cut takes the application's frames too: the first frame of ANOTHER file (the caller) becomes the call site, or, with none, nothing is recorded (the marker frame stands). Every stack is read at once so
   the zone.js Error (it holds the promise, zone and task) is not retained by the ring or by a long-lived reason. The newest call site of a
   repeated primitive wins, as on a wrapped Promise.
 - **Not located:** zone.js loaded AFTER the SDK (the Proxy is installed, then zone.js replaces `Promise` and the zone hook is never installed;
@@ -1502,3 +1502,8 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
   before; zoneless Angular has the engine's Promise and takes the Proxy path.
 - **Evidence:** `zone-rejection.browser.e2e.ts` (real zone.js 0.16.3 in Chromium, Firefox and WebKit): executor, static, `withResolvers`,
   `null`, an object reason and an NgZone-handled one are each located at the app function; `Zone.assertZonePatched()` passes after launch.
+- **Known limits of the zone variant (accepted):** (1) a derived link with no call site of its own confirms (drain) the origin recorded for
+  the same reason text, so an unrelated unhandled failure with the identical text within the 30 s ring can mark a HANDLED rejection's origin
+  as leading; (2) an application function that synchronously runs a zone task can become the call site of a derived link; (3) the install
+  probes make zone.js queue one extra (empty) drain, so the first zone microtask after install may run ahead of native microtasks queued
+  earlier in the same tick (once, at install; `stop()` restores the list; nothing is attached to any promise afterwards).

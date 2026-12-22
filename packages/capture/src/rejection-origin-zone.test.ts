@@ -165,8 +165,10 @@ describe('hookZoneUncaughtRejections', () => {
   it('calls onDrained for what zone.js drains (shift), returns the entry, and stops when stopped', () => {
     const fake = fakeZone();
     const drained: unknown[] = [];
+    const onError = vi.fn();
     const result = hookZoneUncaughtRejections({
       ...base(fake),
+      onError,
       onDrained: (reason) => drained.push(reason),
     });
     appRejectsStatically(fake.global.Promise, 'd1');
@@ -174,6 +176,7 @@ describe('hookZoneUncaughtRejections', () => {
     expect(entry?.rejection).toBe('d1');
     expect(drained).toEqual(['d1']);
     expect(fake.list.shift()).toBeUndefined(); // an empty list drains nothing
+    expect(onError).not.toHaveBeenCalled();
     expect(drained).toEqual(['d1']);
     result?.stop();
     expect(Object.hasOwn(fake.list, 'shift')).toBe(false);
@@ -500,6 +503,33 @@ describe('hookZoneUncaughtRejections', () => {
         }
         static reject(reason: unknown): object {
           return fake.global.Promise.reject(reason);
+        }
+      };
+      Object.assign(half, { [KEY]: fake.list });
+      expect(
+        hookZoneUncaughtRejections({
+          ...base(fake),
+          Native: half as unknown as PromiseConstructor,
+        }),
+      ).toBeUndefined();
+      expect(Object.hasOwn(fake.list, 'push')).toBe(false);
+    });
+
+    it('when only the executor probe can be read (the static `reject` pushes nothing)', () => {
+      const fake = fakeZone();
+      const half = class {
+        constructor(executor?: (a: () => void, b: (r: unknown) => void) => void) {
+          try {
+            executor?.(
+              () => undefined,
+              (r) => fake.list.push({ rejection: r, promise: {}, stack: new Error().stack }),
+            );
+          } catch {
+            // no catch-path push in this model
+          }
+        }
+        static reject(): object {
+          return {};
         }
       };
       Object.assign(half, { [KEY]: fake.list });
