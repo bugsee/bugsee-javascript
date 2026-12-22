@@ -249,14 +249,10 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     const fromStatic = learn(function probeStatic() {
       void Native.reject(PROBE);
     });
-    // zone.js's catch path of a throwing executor is a third frame layout; learned when it can be, never required
-    learn(function probeThrow() {
-      void new Native(() => {
-        throw PROBE;
-      });
-    });
     probing = false;
-    if (fromExecutor && fromStatic && zoneLocations.size > 0) {
+    // With no file of zone.js's own to tell (the SDK shares it: one bundle), a derived chain link's drain frames (locations the probes
+    // never saw) would pass for a call site and replace the application's: the hook stays out and the marker frame stands.
+    if (fromExecutor && fromStatic && zoneFiles.size > 0) {
       return {
         stop() {
           active = false;

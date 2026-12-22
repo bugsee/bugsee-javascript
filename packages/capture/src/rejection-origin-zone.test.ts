@@ -69,7 +69,7 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
-  it('a `throw` in an executor is cut the same way (zone.js`s catch path)', () => {
+  it('a `throw` in an executor is cut the same way (zone.js`s catch path: leading frames of its file)', () => {
     const fake = fakeZone();
     const { result, seen } = hook(fake);
     function appThrows(): void {
@@ -119,24 +119,14 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
-  it('with the SDK and zone.js in ONE file only LOCATIONS are cut (a file cut would take the SDK`s own frames, and the application`s with them)', () => {
-    const fake = fakeZone();
-    const sameFile = () =>
-      (new Error().stack ?? '').replace(/\n[^\n]*\n/, `\n    at learn (${FIXTURE_FILE}:1:1)\n`);
-    const { result, seen } = hook(fake, { currentStack: sameFile });
-    expect(result).toBeDefined();
-    const stack = `Error: x\n    at drain (${FIXTURE_FILE}:900:1)\n    at app (https://app.test/app.js:7:3)`;
-    fake.list.push({ rejection: 'bundled', promise: {}, name: 'Error', message: 'x', stack });
-    expect(seen[0]?.stack?.split('\n')[0]).toBe(`    at drain (${FIXTURE_FILE}:900:1)`);
-    // ...and a throwing executor`s catch path (learned by its own probe) is still cut by location
-    function appThrowsBundled(): void {
-      void new fake.global.Promise(() => {
-        throw 'bundled-throw';
-      });
-    }
-    appThrowsBundled();
-    expect(seen[1]?.stack?.split('\n')[0]).toMatch(/appThrowsBundled/);
-    result?.stop();
+  it('with the SDK and zone.js in ONE file the hook stays out (no zone.js file to tell its drain frames by: the marker frame stands)', () => {
+    // zone.js's frames carry the SDK hook's own file name, as when both are bundled together
+    const hookFile = FIXTURE_FILE.replace('fake-zone.fixture', 'rejection-origin-zone');
+    const fake = fakeZone('__zone_symbol__', (stack) => stack.replaceAll(FIXTURE_FILE, hookFile));
+    const { result } = hook(fake);
+    expect(result).toBeUndefined();
+    expect(Object.hasOwn(fake.list, 'push')).toBe(false);
+    expect(Object.hasOwn(fake.list, 'shift')).toBe(false);
   });
 
   it('every entry of a multi-item push is reported (and a probe-shaped single item is not the only case)', () => {

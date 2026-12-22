@@ -1474,23 +1474,24 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 `Promise.reject`, an executor's `reject` and `withResolvers().reject` all go through that one place.
 
 - **zone.js's own frames** (`resolvePromise`, its resolver closures, `new ZoneAwarePromise`) would otherwise lead the stack and become the
-  issue's grouping location. At install the hook rejects throwaway promises (through an executor, through the static `reject`, and through a throwing executor) from a
+  issue's grouping location. At install the hook rejects throwaway promises (through an executor and through the static `reject`) from a
   function of its own, learns zone.js's frame locations and resolver file from those stacks (see the "Chains" bullet), and drops them from
   every real stack. If the probe cannot be read, the hook stays out. The V8 header (`Error: <message>`) is cut by its exact text, so a reason whose text looks like a frame cannot forge one.
 - **The stack is read once, at the call** (the hook's holder is lazy, the recorder reads it at once; then the Error is released: it also holds the promise, the zone and the task).
 - **Frames that reach the report with a stackless reason are its caller's.** In NgZone the rejection arrives at `ErrorHandler.handleError`,
   whose call-site frames are zone.js's drain loop. The hook also patches the list's `shift`: an entry zone.js drains was unhandled for good
   (a handled one is removed, never drained), and only then is the origin marked `stackless`, so a `logException(sameText)` for an unrelated
-  failure keeps its own frames. The enricher (`async-origin-report.ts`) now puts a recorded stackless origin
+  failure whose earlier same-text rejection was HANDLED keeps its own frames (see the limits below for the drained case). The enricher (`async-origin-report.ts`) now puts a recorded stackless origin
   (`AsyncOrigin.stackless`, set by the zone variant only, and only for a value with no stack of its own: an Error reaching the report through a `cause` keeps its own top frames) FIRST and keeps the caller's frames behind it. A platform API's origin
   keeps the old rule (an error's own frames win).
 - **Chains and `throw` in a `then`:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own
   microtask drain, and a `throw` in a callback the same way. In Chromium and WebKit such a stack has no application frame once zone.js's
   are cut: it is no call site, so nothing is recorded (a derived promise is lent its reason's origin). Firefox appends the async stack
   (`promise callback*`), whose application frames follow zone.js's drain frames: after the cut it leads with the application's call.
-  zone.js's frames are cut by LOCATION (`file:line:col`, learned by a probe of the executor, static and throwing-executor paths: V8 names a
+  zone.js's frames are cut by LOCATION (`file:line:col`, learned by a probe of the executor and static paths: V8 names a
   frame by how it was called, `reject`, `Object.reject`, `Def.r`, so whole lines do not match) and, as the leading run, by the FILE of its
-  resolver (and `node:` / native frames). With the SDK and zone.js in ONE bundle only locations are cut; with zone.js and the application
+  resolver (and `node:` / native frames). With the SDK and zone.js in ONE file the hook stays out (it could not tell zone.js's drain frames from a call site, and a derived link would
+  replace the application's record); with zone.js and the application
   in one file the leading cut takes the application's frames too: the first frame of ANOTHER file (the caller) becomes the call site, or, with none, nothing is recorded (the marker frame stands). Every stack is read at once so
   the zone.js Error (it holds the promise, zone and task) is not retained by the ring or by a long-lived reason. The newest call site of a
   repeated primitive wins, as on a wrapped Promise.

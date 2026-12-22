@@ -1122,6 +1122,17 @@ describe('installRejectionOrigins — under zone.js', () => {
     });
   });
 
+  it('an entry with no promise of ours still confirms the reason`s origin (lookup by reason)', () => {
+    const fake = zoneGlobal();
+    const recorder = installRejectionOrigins({ global: fake.global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    appRejects(fake.global.Promise, 'by-reason');
+    fake.list.splice(0, 1);
+    fake.list.push({ rejection: 'by-reason', promise: undefined, stack: '' } as never);
+    fake.list.shift();
+    expect(recorder.originOf('by-reason')?.stackless).toBe(true);
+  });
+
   it('draining something nobody recorded is harmless', () => {
     const fake = zoneGlobal();
     const recorder = installRejectionOrigins({ global: fake.global }) as AsyncOriginRecorder;
