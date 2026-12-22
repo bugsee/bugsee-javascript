@@ -1355,4 +1355,31 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
       pageloads(perfPosts).filter((t) => t.attributes?.terminated_early === true),
     ).toHaveLength(1);
   });
+
+  it('stop() resolves true once the grace finalize and the core drain are done', async () => {
+    const { scheduler, fire } = fakeScheduler();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler })));
+    const stopped = client.stop();
+    await fire(STOP_GRACE_MS);
+    expect(await stopped).toBe(true);
+  });
+
+  it('a bounded stop(timeout) answers false at its deadline when the grace period outlasts it', async () => {
+    const { scheduler, fire } = fakeScheduler();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler })));
+    const stopped = client.stop(321);
+    await fire(321); // the deadline passes before the grace timer would
+    expect(await stopped).toBe(false);
+    await fire(STOP_GRACE_MS);
+  });
+
+  it('a bounded stop(timeout) that finishes in time answers true and clears its deadline timer', async () => {
+    const { scheduler, fire, intervals, cleared } = fakeScheduler();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler })));
+    const stopped = client.stop(321);
+    await fire(STOP_GRACE_MS);
+    expect(await stopped).toBe(true);
+    const deadline = intervals.find((i) => i.ms === 321);
+    expect(cleared).toContain(deadline?.id);
+  });
 });

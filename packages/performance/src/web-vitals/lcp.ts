@@ -1,5 +1,5 @@
 import { sanitizeUrl } from '@bugsee/protocol';
-import { MathMax, MathMin } from '@bugsee/util';
+import { MathMax, MathMin, ObjectAssign } from '@bugsee/util';
 import type { DomEventLike, PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getActivationStart, getNavigationEntry, getNavigationType } from './navigation';
@@ -193,7 +193,7 @@ export function onLCP(
     offs.push(() => env.window?.removeEventListener?.(type, onStop, { capture: true }));
   }
   offs.push(onHidden(env, finalize));
-  return Object.assign(
+  return ObjectAssign(
     () => {
       for (const off of offs) off();
       watcher.dispose();

@@ -291,7 +291,7 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
         return [];
       },
     };
-    const { wired, fire } = setup({
+    const { wired, fire, pageloads } = setup({
       stopGraceMs: 777,
       onError,
       env: { performance: throwing } as unknown as WebVitalsEnv,
@@ -301,5 +301,9 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     await fire(777);
     await pending; // resolved, not hung
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'host broke' }));
+    // …and the transaction is not lost: finished with what was collected, marked, and sent
+    expect(pageloads()).toHaveLength(1);
+    expect(attrs(pageloads()[0]).terminated_early).toBe(true);
+    expect(pageloads()[0]?.endTimestampMs).toBeDefined();
   });
 });

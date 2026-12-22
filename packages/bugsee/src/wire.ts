@@ -445,7 +445,24 @@ export function wireUmbrella<C extends BugseeClient>(
       // The stop relaunch() issues: its launch comes after this stop settles, so it could never cancel the wait. Finalize now instead.
       if (getCarrier(carrierOf(options)).relaunching === true)
         cancelPendingStopFinalizations(carrierOf(options));
-      stopping = Promise.all([finalizing, coreStopped]).then(([, drained]) => drained);
+      // A bounded stop(timeout) answers false at its deadline, grace period and finalize flush included (a repeat stop() gets this same answer).
+      const scheduler = client.getService(SchedulerToken);
+      const bounded =
+        timeout === undefined
+          ? finalizing.then(() => true)
+          : new Promise<boolean>((resolve) => {
+              const timer = scheduler.setInterval(() => {
+                scheduler.clearInterval(timer);
+                resolve(false);
+              }, timeout);
+              void finalizing.then(() => {
+                scheduler.clearInterval(timer);
+                resolve(true);
+              });
+            });
+      stopping = Promise.all([bounded, coreStopped]).then(
+        ([finalized, drained]) => finalized && drained,
+      );
       return stopping;
     }
     return (async (): Promise<boolean> => {

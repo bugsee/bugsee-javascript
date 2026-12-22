@@ -1,4 +1,4 @@
-import { ArrayIsArray, MathMax } from '@bugsee/util';
+import { ArrayIsArray, MathMax, ObjectAssign } from '@bugsee/util';
 import type { PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getNavigationType } from './navigation';
@@ -149,7 +149,7 @@ export function onCLS(
     report(true);
   };
   const offHidden = onHidden(env, finalize);
-  return Object.assign(
+  return ObjectAssign(
     () => {
       offHidden();
       observer.disconnect();

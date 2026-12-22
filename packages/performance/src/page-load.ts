@@ -1,5 +1,5 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
-import { MathRound, NumberIsFinite, resolveTimeOrigin } from '@bugsee/util';
+import { MathRound, NumberIsFinite, ObjectAssign, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import { createInpLoafLink } from './inp-loaf-link';
 import { collectLongAnimationFrames } from './long-animation-frames';
@@ -249,6 +249,7 @@ export function collectPageLoadVitals(
   );
   offs.push(collectLongTasks(env, transaction)); // observed live across the load (records as they arrive)
   let finalized = false;
+  let started = false; // finalize() ran (or is running): the once-only guard
   let onFinalized: (() => void) | undefined;
   // Chromium LoAF script attribution (self-skips elsewhere); returns false once finalized, ending per-frame work.
   const flushLoaf = collectLongAnimationFrames(env, transaction, (frame) => {
@@ -265,22 +266,28 @@ export function collectPageLoadVitals(
   // pagehide) or `client.stop()` ({@link PageLoadHandle.finalizeForStop}). Collects navigation + resource
   // timing then finishes — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
   const finalize = (stoppedBySdk: boolean): boolean => {
-    if (finalized) return false;
-    if (stoppedBySdk) for (const force of forceFinal) force();
-    flushLoaf();
-    stampInpDerived();
-    finalized = true;
-    stopUserTiming?.();
-    // Android parity (UIPerformanceProvider.terminateBringup): a transaction closed before its natural
-    // end carries `terminated_early=true` + `termination_reason`, so partial vitals are never mistaken for final ones.
-    if (stoppedBySdk) {
-      transaction.setAttribute(TERMINATED_EARLY_ATTRIBUTE, true);
-      transaction.setAttribute(TERMINATION_REASON_ATTRIBUTE, STOP_TERMINATION_REASON);
+    if (started) return false;
+    started = true;
+    try {
+      if (stoppedBySdk) for (const force of forceFinal) force();
+      flushLoaf();
+      stampInpDerived();
+      finalized = true; // after the LoAF drain: it ends the per-frame work
+      stopUserTiming?.();
+      // Android parity (UIPerformanceProvider.terminateBringup): a transaction closed before its natural
+      // end carries `terminated_early=true` + `termination_reason`, so partial vitals are never mistaken for final ones.
+      if (stoppedBySdk) {
+        transaction.setAttribute(TERMINATED_EARLY_ATTRIBUTE, true);
+        transaction.setAttribute(TERMINATION_REASON_ATTRIBUTE, STOP_TERMINATION_REASON);
+      }
+      collectNavigationTiming(env, transaction);
+      collectResourceTiming(env, transaction);
+    } finally {
+      // Whatever a host API threw above, the transaction is finished (with what was collected), never lost.
+      finalized = true;
+      transaction.finish();
+      onFinalized?.();
     }
-    collectNavigationTiming(env, transaction);
-    collectResourceTiming(env, transaction);
-    transaction.finish();
-    onFinalized?.();
     return true;
   };
   offs.push(onHidden(env, () => void finalize(false)));
@@ -290,8 +297,8 @@ export function collectPageLoadVitals(
     for (const off of offs) off();
     stopUserTiming?.();
   };
-  return Object.assign(teardown, {
-    isInFlight: () => !finalized,
+  return ObjectAssign(teardown, {
+    isInFlight: () => !started,
     finalizeForStop: () => finalize(true),
     onFinalized: (callback: () => void) => {
       onFinalized = callback;
