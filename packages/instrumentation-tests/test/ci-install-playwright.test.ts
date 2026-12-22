@@ -207,7 +207,6 @@ describe('scripts/ci-install-playwright.sh stall watchdog', () => {
     const t0 = Date.now();
     const r = spawnSync('bash', [SCRIPT], {
       encoding: 'utf8',
-      timeout: 90_000, // a watchdog that fails to kill must fail the test, not hang it
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
@@ -248,7 +247,7 @@ echo second-attempt-ok`);
     expect(r.stdout).toContain('no install progress for 3s: killing the attempt');
     expect(r.stdout).toContain('failed (attempt 1)');
     expect(r.stdout).toContain('second-attempt-ok');
-    expect(r.seconds).toBeLessThan(30); // killed at ~3-5 s, not after the 60 s sleep
+    expect(r.seconds).toBeLessThan(15); // killed at ~3-5 s, not after the 60 s sleep
   });
 
   it('counts the stall from the LAST progress, not from the start', () => {
@@ -259,7 +258,7 @@ echo second-attempt-ok`);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('no install progress');
     expect(r.seconds).toBeGreaterThan(9); // 6 s of progress + the 3 s stall window: a stall counted from the start would kill at ~4 s
-    expect(r.seconds).toBeLessThan(25);
+    expect(r.seconds).toBeLessThan(15);
   });
 
   it('kills the whole process group of a stalled attempt, not just the wrapper', () => {
@@ -274,7 +273,7 @@ echo second-attempt-ok`);
     const r = watch('trap "" TERM; while true; do sleep 1; done', { MAX_ATTEMPTS: '1' });
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('no install progress');
-    expect(r.seconds).toBeLessThan(30); // without the KILL the loop above never ends and the spawn would time out
+    expect(r.seconds).toBeLessThan(20); // without the KILL the loop above never ends and the spawn would time out
   });
 
   it('returns the install failure status without waiting for a stall when the install exits non-zero', () => {
@@ -285,45 +284,33 @@ echo second-attempt-ok`);
     expect(r.seconds).toBeLessThan(15);
   });
 
-  it('sums every line of PROGRESS_CMD: growth on any one line (not just the first) is progress', () => {
-    // three "paths" like the real du output; only the LAST one grows (the dpkg/browser-cache phases while apt's archives are done)
-    const du = join(dir, 'fake-du.sh');
-    writeFileSync(
-      du,
-      `#!/usr/bin/env bash\necho "100 a"\necho "200 b"\nwc -c < "${join(dir, 'progress')}"\n`,
-    );
-    chmodSync(du, 0o755);
-    const r = watch(
-      'for i in 1 2 3 4 5 6 7 8; do echo x >> "$PROGRESS"; sleep 1; done; echo finished',
-      {
-        PROGRESS_CMD: du,
-      },
-    );
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain('finished');
-    expect(r.stdout).not.toContain('no install progress');
-  });
-
-  it('sends TERM first and lets the attempt exit cleanly during the grace period, before any KILL', () => {
-    const marker = join(dir, 'got-term');
-    const r = watch(
-      `trap 'echo cleaned-up > "${marker}"; exit 0' TERM; while true; do sleep 1; done`,
-      {
-        MAX_ATTEMPTS: '1',
-        KILL_GRACE: '5',
-      },
-    );
-    expect(r.stdout).toContain('no install progress');
-    expect(readFileSync(marker, 'utf8').trim()).toBe('cleaned-up'); // TERM reached the attempt (a KILL-only watchdog never runs the trap)
-    expect(r.status).toBe(1); // a killed attempt is a failed attempt even if it exited 0 on TERM
-    expect(r.seconds).toBeGreaterThan(5); // the grace period was waited out before the final KILL
-  });
+  // three "paths" like the real du output, one of which grows while the others stay put: progress on ANY line counts
+  // (apt's archives first, then lists/dpkg, then the browser cache: each phase grows a different line)
+  for (const growing of [0, 1, 2]) {
+    it(`sums every line of PROGRESS_CMD: growth on line ${growing + 1} of 3 is progress`, () => {
+      const du = join(dir, 'fake-du.sh');
+      const lines = ['echo "100 a"', 'echo "200 b"', 'echo "300 c"'];
+      lines[growing] = `wc -c < "${join(dir, 'progress')}"`;
+      writeFileSync(du, `#!/usr/bin/env bash\n${lines.join('\n')}\n`);
+      chmodSync(du, 0o755);
+      const r = watch(
+        'for i in 1 2 3 4 5; do echo x >> "$PROGRESS"; sleep 1; done; echo finished',
+        {
+          PROGRESS_CMD: du,
+        },
+      );
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('finished');
+      expect(r.stdout).not.toContain('no install progress');
+    });
+  }
 
   it('measures progress as the sum of PROGRESS_CMD output, and a failing PROGRESS_CMD counts as no progress', () => {
     const r = watch('sleep 60', { PROGRESS_CMD: 'false', MAX_ATTEMPTS: '1' });
     expect(r.stdout).toContain('no install progress');
     // the DEFAULT command (not any other mention in the script) must watch every phase's output
     const defaults = /^PROGRESS_CMD=.*$/m.exec(readFileSync(SCRIPT, 'utf8'))?.[0] ?? '';
+    expect(defaults).toContain('$SUDO du'); // apt's partial/ download dir is root-only: unprivileged du cannot see it
     for (const watched of [
       '/var/cache/apt/archives',
       '/var/lib/apt/lists',

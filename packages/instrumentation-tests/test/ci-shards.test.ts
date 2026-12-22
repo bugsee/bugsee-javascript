@@ -435,6 +435,8 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect((job?.['timeout-minutes'] ?? 0) * 60).toBeGreaterThanOrEqual(stepSeconds + 25 * 60);
     // the stall window must be long enough not to mistake a slow phase for a stall (a wall-clock cap is what failed in #605)
     expect(knob('STALL_TIMEOUT')).toBeGreaterThanOrEqual(120);
+    expect(knob('WATCH_POLL')).toBeLessThanOrEqual(knob('STALL_TIMEOUT') / 10); // the stall window is not coarsened by the probe interval
+    expect(knob('KILL_GRACE')).toBeGreaterThan(0); // TERM gets a grace period before the KILL
     expect(install?.env).not.toHaveProperty('STALL_TIMEOUT'); // CI runs the tested default
   });
 
