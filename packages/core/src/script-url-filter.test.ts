@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { CrashFrame, CrashJson } from './crash';
 import { createReportingRequest, type ReportingRequest } from './reporting';
 import {
@@ -144,7 +144,33 @@ describe('markUrlFiltered', () => {
     expect(isUrlFiltered(a)).toBe(true);
     expect(isUrlFiltered(b)).toBe(false);
   });
-  it('an own-extension frame is not an extension frame for the built-in rule', () => {
-    expect(isExtensionOnlyReport(request([EXT]))).toBe(true);
+  it('an own-extension frame is not an extension frame for the built-in rule; another extension still is', async () => {
+    vi.resetModules();
+    const Real = Error;
+    class Fake extends Real {
+      constructor(message?: string) {
+        super(message);
+        this.stack = 'Error\n    at x (chrome-extension://ownid/content.js:1:2)';
+      }
+    }
+    vi.stubGlobal('Error', Fake);
+    const mod = await import('./script-url-filter');
+    vi.unstubAllGlobals();
+    const own = 'chrome-extension://ownid/bundle.js';
+    expect(mod.isExtensionOnlyReport(request([own]))).toBe(false);
+    expect(mod.isExtensionOnlyReport(request([own, EXT]))).toBe(false);
+    expect(mod.isExtensionOnlyReport(request([EXT]))).toBe(true);
+    vi.resetModules();
+  });
+
+  it("skips the SDK's own non-user frames (its Promise hook) but not an extension's, which are non-user too", () => {
+    const sdk: CrashFrame = { ...frame('https://app.example/bundle.js'), user: false };
+    const ext: CrashFrame = { ...frame(EXT), user: false };
+    expect(isExtensionOnlyReport(request([ext, sdk, ext]))).toBe(true);
+    expect(isExtensionOnlyReport(request([sdk]))).toBe(false); // nothing to judge
+    expect(isExtensionOnlyReport(request([ext, frame(APP)]))).toBe(false);
+    const widget = createScriptUrlIgnorer(['cdn.widget']);
+    const w: CrashFrame = frame('https://cdn.widget/a.js');
+    expect(widget(request([w, sdk, w]))).toBe(true);
   });
 });

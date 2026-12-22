@@ -317,7 +317,10 @@ const EXTENSION_ORIGIN = /((?:chrome|moz|safari-web|safari|ms-browser)-extension
  */
 export const OWN_EXTENSION_ORIGIN: string | undefined = (() => {
   try {
-    return EXTENSION_ORIGIN.exec(new Error().stack ?? '')?.[1]?.toLowerCase();
+    // The first FRAME line only (this module's own), past a V8 `Error` header: an extension that merely wraps the load further down the
+    // stack is not the SDK's own origin.
+    const frame = (new Error().stack ?? '').split('\n').find((line) => /^\s*at\s|@/.test(line));
+    return frame === undefined ? undefined : EXTENSION_ORIGIN.exec(frame)?.[1]?.toLowerCase();
   } catch {
     /* v8 ignore next -- defensive: reading a fresh Error's stack does not throw */
     return undefined;

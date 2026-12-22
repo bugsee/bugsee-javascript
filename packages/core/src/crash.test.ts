@@ -3388,6 +3388,17 @@ describe('an application that IS a browser extension (own origin)', () => {
     return mod;
   };
 
+  it('only the module own (first) frame names the own origin, past an Error header', async () => {
+    const deeper = await loadAs(
+      'Error\n    at x (https://app.example/sdk.js:1:2)\n    at wrap (chrome-extension://other/w.js:1:1)',
+    );
+    expect(deeper.OWN_EXTENSION_ORIGIN).toBeUndefined();
+    const headed = await loadAs('Error: boom\n    at x (moz-extension://u/c.js:1:2)');
+    expect(headed.OWN_EXTENSION_ORIGIN).toBe('moz-extension://u');
+    const none = await loadAs('');
+    expect(none.OWN_EXTENSION_ORIGIN).toBeUndefined();
+  });
+
   it('on a web page / server there is no own origin', () => {
     expect(OWN_EXTENSION_ORIGIN).toBeUndefined();
     expect(isOwnExtensionFile('chrome-extension://abc/a.js')).toBe(false);

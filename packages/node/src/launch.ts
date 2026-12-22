@@ -385,6 +385,22 @@ export interface BugseeLaunchOptions {
    */
   ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
+   * Drop a DETECTED error (an uncaught error or unhandled rejection; never an explicit `logException`) whose EVERY script frame's URL
+   * matches: a string matches as a SUBSTRING, a RegExp as a search, a `{ source, flags }` as a RegExp that went through JSON. Meant for
+   * third-party scripts whose errors are not the application's (a chat widget, an ad tag). It needs ALL frames to match, not the top
+   * one: an application error that merely passes through a matched script (its callback, a patched `fetch`) is still reported. Frames
+   * with no script (`[native code]`) are skipped; a report with no frame to judge is sent. An invalid value ignores nothing and is
+   * reported through `onError`. A RegExp is never run on a URL longer than 1000 characters (it does not match, so the report is sent). Default none.
+   */
+  ignoreScriptUrls?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
+  /**
+   * Drop a DETECTED error whose every script frame is a browser extension's (`chrome-extension://`, `moz-extension://`,
+   * `safari-web-extension://`): another party's code in the page, not the application's to fix. Counted, and told through `onError`
+   * at the 1st, 10th, 100th... drop, never silently. An explicit `logException` is never dropped, nor is anything on a page that is
+   * itself an extension, nor an application that IS an extension (the SDK running from a `chrome-extension://` script). Set `false` to report them. Default `true`.
+   */
+  ignoreExtensionErrors?: boolean;
+  /**
    * Flood control of DETECTED errors: uncaught errors, unhandled rejections and detected HTTP errors. Never limited by
    * it: your own `logException` (under its own storm guard; the errors a framework adapter or a server adapter reports for you, an Angular/React/Vue error hook or a request error, are DETECTED reports and are limited), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
    * process (its exiting `uncaughtException` / `unhandledRejection`; later errors thrown while it flushes before exiting

@@ -51,9 +51,15 @@ function scriptUrls(request: ReportingRequest): string[] | undefined {
       crash != null ? (crash as { exception?: { frames?: unknown } }).exception?.frames : undefined;
     if (!ArrayIsArray(frames) || frames.length > MAX_JUDGED_FRAMES) return undefined;
     const urls: string[] = [];
-    for (const frame of frames as { data?: { source?: unknown; line?: unknown } | null }[]) {
+    for (const frame of frames as {
+      user?: unknown;
+      data?: { source?: unknown; line?: unknown } | null;
+    }[]) {
       const source = frame?.data?.source;
       if (typeof source !== 'string') continue;
+      // The SDK's own frames (its rejection-origin hook's `instrumented` / `Object.construct`, in the application's bundle) and the
+      // runtime's are `user: false` and say nothing about whose error this is. An extension's frames are `user: false` too: they count.
+      if (frame.user === false && !isExtensionFile(source)) continue;
       if (isEngineFile(source, frame.data?.line as number | undefined)) continue;
       urls.push(source);
     }

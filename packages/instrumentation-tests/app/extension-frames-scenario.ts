@@ -52,6 +52,12 @@ async function main(): Promise<void> {
         throw withStack(`ext-more-uncaught-dropped-${i}`, EXT);
       });
   }
+  // REAL engine frames (not a synthetic stack): code run from a string timer with an extension `sourceURL` has no application frame under
+  // it, and the Error is made inside a `new Promise` executor, so the SDK's own rejection-origin hook frames (in this bundle) sit in
+  // the stack among the extension's. They must not make the report look like the application's.
+  setTimeout(
+    "new Promise((_, reject) => reject(new Error('ext-real-executor-dropped')));\n//# sourceURL=chrome-extension://abcdefghijklmnop/real.js",
+  );
   void Promise.reject(withStack('widget-rejection-dropped', WIDGET, WIDGET));
   void Promise.reject(withStack('ext-passthrough-reported', EXT, APP));
   void Promise.reject(withStack('widget-under-app-reported', APP, WIDGET));
