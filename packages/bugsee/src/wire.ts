@@ -33,6 +33,7 @@ import {
   wirePerformance,
 } from '@bugsee/performance';
 import { type EnvironmentEnvelope, sanitizeLocationName } from '@bugsee/protocol';
+import { NumberIsFinite } from '@bugsee/util';
 import { withPerformanceFacade } from './performance-facade';
 
 /**
@@ -430,9 +431,7 @@ export function wireUmbrella<C extends BugseeClient>(
     await flushExtensions();
     return flushClient(timeout);
   };
-  let stopping: Promise<boolean> | undefined;
   client.stop = (timeout?: number): Promise<boolean> => {
-    if (stopping !== undefined) return stopping; // a repeat stop() during the grace period: the same stop
     void spanProcessor?.shutdown();
     offPropagation?.();
     // An in-flight pageload transaction (the page was not hidden yet) is finalized with the values so far
@@ -445,10 +444,11 @@ export function wireUmbrella<C extends BugseeClient>(
       // The stop relaunch() issues: its launch comes after this stop settles, so it could never cancel the wait. Finalize now instead.
       if (getCarrier(carrierOf(options)).relaunching === true)
         cancelPendingStopFinalizations(carrierOf(options));
-      // A bounded stop(timeout) answers false at its deadline, grace period and finalize flush included (a repeat stop() gets this same answer).
+      // A bounded stop(timeout) answers false at its deadline, grace period and finalize flush included. A repeat stop() gets the same
+      // finalization (wired.stopWithGrace() returns its one promise) and the core's own repeat-stop answer, each within ITS timeout.
       const scheduler = client.getService(SchedulerToken);
       const bounded =
-        timeout === undefined
+        typeof timeout !== 'number' || !NumberIsFinite(timeout) // core's own reading: not a finite number = no bound
           ? finalizing.then(() => true)
           : new Promise<boolean>((resolve) => {
               const timer = scheduler.setInterval(() => {
@@ -460,10 +460,9 @@ export function wireUmbrella<C extends BugseeClient>(
                 resolve(true);
               });
             });
-      stopping = Promise.all([bounded, coreStopped]).then(
+      return Promise.all([bounded, coreStopped]).then(
         ([finalized, drained]) => finalized && drained,
       );
-      return stopping;
     }
     return (async (): Promise<boolean> => {
       await flushExtensions();

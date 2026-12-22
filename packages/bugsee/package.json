@@ -241,6 +241,7 @@
     "@bugsee/opentelemetry": "workspace:*",
     "@bugsee/performance": "workspace:*",
     "@bugsee/protocol": "workspace:*",
+    "@bugsee/util": "workspace:*",
     "@bugsee/vercel-edge": "workspace:*",
     "@bugsee/webworker": "workspace:*"
   }

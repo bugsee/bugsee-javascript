@@ -467,6 +467,9 @@ importers:
       '@bugsee/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
       '@bugsee/vercel-edge':
         specifier: workspace:*
         version: link:../vercel-edge

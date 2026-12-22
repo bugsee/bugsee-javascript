@@ -1294,14 +1294,17 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     expect(txn?.endTimestampMs).toBeDefined();
   });
 
-  it('stop twice returns the same pending stop and sends one transaction', async () => {
+  it('stop twice sends one transaction, and each call answers within its own timeout', async () => {
     const { scheduler, fire } = fakeScheduler();
     const { fn: transport, perfPosts } = recordingTransport();
     const client = await track(launch('tok', base({ carrier: {}, scheduler, transport })));
     const first = client.stop();
-    expect(client.stop()).toBe(first);
+    const repeat = client.stop(222); // bounded by ITS timeout, not the first call's grace wait
+    await fire(222);
+    expect(await repeat).toBe(false);
     await fire(STOP_GRACE_MS);
-    await first;
+    expect(await first).toBe(true);
+    expect(await client.stop()).toBe(true); // once settled, a repeat answers at once
     expect(pageloads(perfPosts)).toHaveLength(1);
   });
 
@@ -1381,5 +1384,37 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     expect(await stopped).toBe(true);
     const deadline = intervals.find((i) => i.ms === 321);
     expect(cleared).toContain(deadline?.id);
+  });
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ])('a non-finite stop(%s) is no bound at all (like core): it waits for the finalize', async (_n, value) => {
+    const { scheduler, fire, intervals } = fakeScheduler();
+    const client = await track(launch('tok', base({ carrier: {}, scheduler })));
+    const stopped = client.stop(value);
+    expect(intervals.some((i) => i.ms === value)).toBe(false); // no deadline timer was armed
+    await fire(STOP_GRACE_MS);
+    expect(await stopped).toBe(true);
+  });
+
+  it('stop() answers false when the core drain misses its deadline even though the finalize succeeded', async () => {
+    const { scheduler, fire } = fakeScheduler();
+    const { fn: inner } = recordingTransport();
+    // reports get no answer until the test releases them: the core drain cannot complete
+    const release: Array<() => void> = [];
+    const transport = vi.fn<HttpTransport>(async (url, opts) =>
+      url.includes('/v2/performance/') || url.endsWith('/v2/sessions')
+        ? inner(url, opts)
+        : new Promise<HttpResponse>((resolve) =>
+            release.push(() => resolve({ status: 200, headers: {}, body: new Uint8Array() })),
+          ),
+    );
+    const client = await track(launch('tok', base({ carrier: {}, scheduler, transport })));
+    void client.logException(new Error('pending report'));
+    const stopped = client.stop(40); // core's own (real-timer) bound
+    await fire(STOP_GRACE_MS); // the finalize completes well inside it
+    expect(await stopped).toBe(false);
+    for (const r of release) r(); // let teardown's own stop() settle
   });
 });

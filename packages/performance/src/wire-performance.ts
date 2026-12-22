@@ -220,7 +220,9 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
     stop: teardown,
     stopWithGrace() {
       if (stopFinalization !== undefined) return stopFinalization;
-      if (offPageload === undefined || !offPageload.isInFlight()) return undefined;
+      // Nothing to finalize; and a client that is no longer launched (killed by a rejected token) must not send again.
+      if (offPageload === undefined || !offPageload.isInFlight() || !options.client.isLaunched())
+        return undefined;
       const pageload = offPageload;
       // stop() means stop: nothing new is recorded during the window (only the pageload keeps collecting its late vitals).
       stopSessionCollectors();

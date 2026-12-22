@@ -306,4 +306,13 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     expect(attrs(pageloads()[0]).terminated_early).toBe(true);
     expect(pageloads()[0]?.endTimestampMs).toBeDefined();
   });
+
+  it('a client that is no longer launched (killed by a rejected token) has nothing to finalize: no request is sent', async () => {
+    const { wired, state, send, live } = setup();
+    state.launched = false;
+    expect(wired?.stopWithGrace()).toBeUndefined();
+    expect(live(STOP_GRACE_MS)).toHaveLength(0);
+    await wired?.flush();
+    expect(send).not.toHaveBeenCalled();
+  });
 });
