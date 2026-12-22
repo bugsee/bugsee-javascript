@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import terser from '@rollup/plugin-terser';
 import { rspack } from '@rspack/core';
-import { rollup } from 'rollup';
+import { VERSION as ROLLUP_VERSION, rollup } from 'rollup';
 import { type Plugin as VitePlugin, build as viteBuild } from 'vite';
 import { build as vite7Build } from 'vite7';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -35,6 +35,12 @@ import { resolveBugseeCli, runBugseeCli } from './run-cli';
 let server: Server;
 let endpoint: string;
 let root: string;
+
+// Rollup 5 (5.0.2+) no longer writes the empty map for such a chunk: it maps the chunk like any other, so the
+// facade-specific shapes below only occur on Rollup 4 (the suite runs against both, see vitest.config.ts) and
+// Rollup 5 is held to the invariant that matters: no map error on a re-export barrel.
+const ROLLUP_MAJOR = Number(ROLLUP_VERSION.split('.')[0]);
+const ROLLUP_EMPTIES_FACADE_MAPS = ROLLUP_MAJOR < 5;
 
 const cli = resolveBugseeCli();
 const probe = cli.endsWith('.js')
@@ -461,6 +467,43 @@ describeReal('doctor on multi-output and nested-directory Rollup builds', () => 
   });
 });
 
+// Rollup 5 writes ECMA-426 `scopes` + `ranges` into every map by default (`output.sourcemapScopes`). The in-build stamp
+// rewrites those maps (adds `debugId`), so it must keep the new fields and the doctor must stay clean on them.
+describeReal('Rollup source maps carrying scopes and ranges', () => {
+  it.skipIf(ROLLUP_MAJOR < 5)(
+    'are stamped with a debug id that matches the bundle, keep scopes + ranges, and diagnose clean',
+    async () => {
+      const app = makeApp('doc-rollup-scopes', { lazy: false });
+      const bundle = await rollup({
+        input: join(app.dir, 'index.js'),
+        plugins: [bugseeRollupPlugin(pluginOptions())],
+      });
+      await bundle.write({ file: join(app.out, 'index.js'), format: 'iife', sourcemap: true });
+      await bundle.close();
+      const map = JSON.parse(readFileSync(join(app.out, 'index.js.map'), 'utf8')) as {
+        debugId?: string;
+        scopes?: unknown;
+        ranges?: unknown;
+      };
+      const code = readFileSync(join(app.out, 'index.js'), 'utf8');
+      // the stamp only adds the debugId: scopes + ranges equal what Rollup wrote for the same input, unstamped
+      const plain = makeApp('doc-rollup-scopes-plain', { lazy: false });
+      const unstamped = await rollup({ input: join(plain.dir, 'index.js') });
+      const { output } = await unstamped.generate({ format: 'iife', sourcemap: true });
+      await unstamped.close();
+      const original = output[0]?.map as unknown as { scopes?: unknown; ranges?: unknown };
+      expect(map.ranges).toEqual(expect.anything());
+      expect(map.scopes).toEqual(expect.anything());
+      expect(map.ranges).toEqual(original.ranges);
+      expect(map.scopes).toEqual(original.scopes);
+      expect(map.debugId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(code).toContain(`//# debugId=${map.debugId}`);
+      const report = await doctor(app.out);
+      expect(report.summary).toMatchObject({ bundles: 1, maps: 1, errors: 0, warnings: 0 });
+    },
+  );
+});
+
 describeReal('doctor on real, problematic build output', () => {
   it('an unstamped Vite build (plugin disabled) is an error per bundle', async () => {
     const app = makeApp('vite8-unstamped');
@@ -527,6 +570,11 @@ describeReal('doctor on real, problematic build output', () => {
 // and for CommonJS it writes the `export *` loop and the interop helpers in ES5 or (with generatedCode: 'es2015', which
 // Vite 7 library mode uses) arrow form. The doctor must read every one of them as a facade, from the real emitted text.
 describe('facade chunks in real Rollup / Vite output', () => {
+  // Matrix guard: a mis-wired `rollup4` alias would run the Rollup 5 suite twice and stay green.
+  it('runs against the Rollup major the matrix asked for', () => {
+    expect(ROLLUP_MAJOR).toBe(process.env.BUGSEE_TEST_ROLLUP === '4' ? 4 : 5);
+  });
+
   const sources = (dir: string): void => {
     mkdirSync(join(dir, 'src'), { recursive: true });
     writeFileSync(
@@ -540,7 +588,11 @@ describe('facade chunks in real Rollup / Vite output', () => {
   };
   const externals = ['ext-a', 'ext-b', 'ext-c', 'ext-d'];
 
-  const check = async (out: string, indexFiles: string[]): Promise<void> => {
+  const check = async (
+    out: string,
+    indexFiles: string[],
+    emptiesFacadeMaps = true,
+  ): Promise<void> => {
     const report = await diagnoseBuildOutput(out, { skipEnv: true, projectRoot: dirname(out) });
     for (const file of indexFiles) {
       const code = readFileSync(join(out, file), 'utf8');
@@ -548,7 +600,14 @@ describe('facade chunks in real Rollup / Vite output', () => {
       const note = report.findings.find(
         (f) => f.id === 'map.no-sources' && f.file === `${file}.map`,
       );
-      expect(note?.severity, `${file}.map`).toBe('info');
+      // Rollup 5 maps the barrel like any other chunk: there is no empty map to note
+      expect(note?.severity, `${file}.map`).toBe(emptiesFacadeMaps ? 'info' : undefined);
+      if (!emptiesFacadeMaps) {
+        const barrelMap = JSON.parse(readFileSync(join(out, `${file}.map`), 'utf8')) as {
+          sources: string[];
+        };
+        expect(barrelMap.sources.length, `${file}.map sources`).toBeGreaterThan(0);
+      }
     }
     // the chunk with real code keeps a REAL map: it exists, it maps to original positions, and the doctor has
     // nothing to say against it
@@ -591,7 +650,7 @@ describe('facade chunks in real Rollup / Vite output', () => {
         const out = join(dir, 'dist');
         await bundle.write({ dir: out, format, sourcemap: true, generatedCode, interop: 'auto' });
         await bundle.close();
-        await check(out, ['index.js']);
+        await check(out, ['index.js'], ROLLUP_EMPTIES_FACADE_MAPS);
       });
     }
   }
@@ -711,7 +770,14 @@ describe('facade chunks in real Rollup / Vite output', () => {
   for (const format of ['cjs', 'amd', 'es', 'system'] as const) {
     for (const minify of [false, true]) {
       it(`every empty-map chunk Rollup writes for ${format}${minify ? ' with terser' : ''} (option sweep) is a facade`, async () => {
-        expect(await sweep(format, minify)).toBeGreaterThan(minify ? 20 : 100);
+        const facades = await sweep(format, minify);
+        // a Rollup that still writes empty maps must have produced plenty of them to judge (else the sweep proves
+        // nothing); one that maps every chunk must have produced none
+        if (ROLLUP_EMPTIES_FACADE_MAPS) {
+          expect(facades).toBeGreaterThan(minify ? 20 : 100);
+        } else {
+          expect(facades).toBe(0);
+        }
       }, 300_000);
     }
   }
@@ -812,7 +878,12 @@ describe('facade chunks in real Rollup / Vite output', () => {
   for (const format of ['iife', 'umd'] as const) {
     for (const minify of [false, true]) {
       it(`every empty-map chunk Rollup writes for ${format}${minify ? ' with terser' : ''} (option sweep, named, dotted, default-only, extend, noConflict) is a facade`, async () => {
-        expect(await wrapperSweep(format, minify)).toBeGreaterThan(30);
+        const facades = await wrapperSweep(format, minify);
+        if (ROLLUP_EMPTIES_FACADE_MAPS) {
+          expect(facades).toBeGreaterThan(30);
+        } else {
+          expect(facades).toBe(0);
+        }
       }, 300_000);
     }
   }
