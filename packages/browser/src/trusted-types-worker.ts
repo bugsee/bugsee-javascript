@@ -12,7 +12,7 @@ import { hostRead } from './host-global';
  * terminates it), so the answer is the one the recording will get, and the named policy it creates is the one the recording
  * reuses (a second `createPolicy('bugsee-rrweb')` would be refused as a duplicate, so the SDK never creates the policy itself).
  * A page whose window has no `trustedTypes` is never probed (nothing can refuse a string there). Every other page (all current
- * engines expose it, policy or not) gets one short-lived empty worker, and may see violation reports of the kind the recorder's own
+ * engines expose it, policy or not) gets one short-lived real canvas worker (the recorder's own, built through `record.canBuildCanvasWorker`, terminated at once), and may see violation reports of the kind the recorder's own
  * worker would raise: `securitypolicyviolation`, the SDK's own `csp.violation` breadcrumb, and a report to the site's endpoint, if
  * any (a refused policy name, then the two string attempts; a `worker-src`/`script-src` CSP under Chromium/WebKit; a report-only
  * policy). The probe runs against the GLOBAL, whatever `options.window` is. A probe that throws counts as a refusal.

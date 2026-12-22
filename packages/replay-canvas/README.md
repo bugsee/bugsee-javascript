@@ -56,7 +56,7 @@ const policy = window.trustedTypes.createPolicy('my-app-worker', {
 await launch('YOUR_APP_TOKEN', { replay: { canvas: { trustedTypesPolicy: policy } } });
 ```
 
-If neither works, canvas snapshots stay off for the page, `onError` gets one notice, and the DOM replay is unaffected. `fps: 'all'` builds no worker and needs none of this. Creating a policy that the allowlist refuses is reported by the browser as a `securitypolicyviolation` (and to the site's CSP report endpoint, if any).
+Keep the policy as narrow as you can: whoever holds it can turn any URL it accepts into a `TrustedScriptURL`, which is broader than the recorder's own `bugsee-rrweb` policy (that one accepts only the exact URL it is handed at that moment, and is never exposed). If neither works, canvas snapshots stay off for the page, `onError` gets one notice, and the DOM replay is unaffected. `fps: 'all'` builds no worker and needs none of this. Creating a policy that the allowlist refuses is reported by the browser as a `securitypolicyviolation` (and to the site's CSP report endpoint, if any).
 
 ## Links
 
