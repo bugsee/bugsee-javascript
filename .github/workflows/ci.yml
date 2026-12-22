@@ -275,6 +275,11 @@ jobs:
             package: '@bugsee/instrumentation-tests'
             args: test/stackless-followup.browser.e2e.ts
             browsers: chromium firefox webkit
+          # Real multi-tab / multi-context scenarios of the opt-in legacy-database cleanup (#595): ~2 min per engine of waits on purpose.
+          - shard: instrumentation-legacy-cleanup
+            package: '@bugsee/instrumentation-tests'
+            args: test/legacy-cleanup.browser.e2e.ts
+            browsers: chromium firefox webkit
           - shard: instrumentation-rest
             package: '@bugsee/instrumentation-tests'
             args: >-
@@ -285,6 +290,7 @@ jobs:
               --exclude test/stackless.browser.e2e.ts --exclude test/sw-event.browser.e2e.ts --exclude test/send-beacon.browser.e2e.ts
               --exclude test/concurrent-launch.browser.e2e.ts
               --exclude test/marker-journal-recovery.browser.e2e.ts --exclude test/stackless-followup.browser.e2e.ts
+              --exclude test/legacy-cleanup.browser.e2e.ts
             # all three, not just what its files launch today: a NEW multi-engine file lands here first
             browsers: chromium firefox webkit
           - shard: nextjs-source-maps

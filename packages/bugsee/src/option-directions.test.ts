@@ -125,6 +125,22 @@ const RAW_STRICT: Record<string, RawEntry> = {
   'nextjs:traceResponse': { safe: 'n/a', why: 'forwarded to the node read' },
   'nuxt:traceResponse': { safe: 'n/a', why: 'forwarded to the node read' },
   'browser:recover': { safe: 'n/a', why: 'durability of already-persisted data' },
+  'browser:deleteDrainedLegacyDatabases': {
+    safe: 'n/a',
+    why: 'opt-in storage hygiene (#595): OFF unless true or an object; only deletes databases already drained and guarded',
+  },
+  'bugsee:deleteDrainedLegacyDatabases': {
+    safe: 'n/a',
+    why: 'opt-in storage hygiene (#595): OFF unless true or an object; only deletes databases already drained and guarded',
+  },
+  'electron:deleteDrainedLegacyDatabases': {
+    safe: 'n/a',
+    why: 'opt-in storage hygiene (#595): OFF unless true or an object; only deletes databases already drained and guarded',
+  },
+  'nuxt:deleteDrainedLegacyDatabases': {
+    safe: 'n/a',
+    why: 'opt-in storage hygiene (#595): OFF unless true or an object; only deletes databases already drained and guarded',
+  },
   'browser:captureAsyncOrigins': {
     safe: 'n/a',
     why: 'default ON, not a privacy switch: it only adds the call site of a stackless platform rejection; only boolean false opts out',

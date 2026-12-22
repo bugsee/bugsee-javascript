@@ -5408,6 +5408,93 @@ describe('launch', () => {
     expect(open).toHaveBeenCalledWith('bugsee', expect.objectContaining({ durability: 'relaxed' }));
   });
 
+  describe('deleteDrainedLegacyDatabases (opt-in)', () => {
+    const legacyWorld = async () => {
+      const legacy = new IDBFactory();
+      vi.stubGlobal('indexedDB', legacy);
+      const local = new Map<string, string>();
+      vi.stubGlobal('localStorage', {
+        get length() {
+          return local.size;
+        },
+        key: (n: number) => [...local.keys()][n] ?? null,
+        getItem: (k: string) => local.get(k) ?? null,
+        setItem: (k: string, v: string) => void local.set(k, v),
+        removeItem: (k: string) => void local.delete(k),
+      });
+      await createIdbBlobStore({
+        databaseName: coexistenceDatabaseName('tok'),
+        indexedDB: legacy,
+      }).put('olddead/b1', pendingBundle('left by an older SDK'));
+      const base = fakeWebLocks();
+      const held = new Set<string>();
+      const locks: LockManagerLike = {
+        request: (name, options, callback) => {
+          if (!options.ifAvailable) held.add(name);
+          return base.request(name, options, callback);
+        },
+        query: () => Promise.resolve({ held: [...held].map((name) => ({ name })) }),
+      };
+      const bucket = new IDBFactory();
+      const launchOnce = async (over: Partial<BugseeLaunchOptions>) => {
+        const client = await launchTracked(
+          'tok',
+          baseOptions({
+            persist: true,
+            captureStore: memStore(),
+            storageBuckets: { open: () => Promise.resolve({ indexedDB: bucket }) },
+            locks,
+            ...over,
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 150)); // the scan and the cleanup behind it
+        await client.stop();
+      };
+      const ours = async () =>
+        (await legacy.databases())
+          .map((d) => d.name)
+          .filter((n) => n === coexistenceDatabaseName('tok'));
+      const stamps = () => [...local.keys()].filter((k) => k.startsWith('bugsee-legacy-cleanup:'));
+      return { launchOnce, stamps, ours };
+    };
+
+    it('is off by default: the drained legacy database stays and no clock is kept', async () => {
+      const w = await legacyWorld();
+      await w.launchOnce({});
+      await w.launchOnce({});
+      expect(await w.ours()).toHaveLength(1);
+      expect(w.stamps()).toEqual([]);
+    });
+
+    it('null (a plain-JS caller) is off, with no error', async () => {
+      const w = await legacyWorld();
+      await w.launchOnce({
+        deleteDrainedLegacyDatabases: null as unknown as undefined,
+        onError: (e: unknown) => {
+          throw e;
+        },
+      });
+      expect(w.stamps()).toEqual([]);
+      expect(await w.ours()).toHaveLength(1);
+    });
+
+    it('true: keeps the default minimum age (the clock starts, nothing is deleted yet)', async () => {
+      const w = await legacyWorld();
+      await w.launchOnce({ deleteDrainedLegacyDatabases: true });
+      await w.launchOnce({ deleteDrainedLegacyDatabases: true });
+      await vi.waitFor(() => expect(w.stamps()).toHaveLength(1));
+      expect(await w.ours()).toHaveLength(1);
+    });
+
+    it('{ minAgeMs } is passed through: an age of 0 deletes it on the next launch', async () => {
+      const w = await legacyWorld();
+      await w.launchOnce({ deleteDrainedLegacyDatabases: { minAgeMs: 0 } });
+      expect(await w.ours()).toHaveLength(1);
+      await w.launchOnce({ deleteDrainedLegacyDatabases: { minAgeMs: 0 } });
+      await vi.waitFor(async () => expect(await w.ours()).toEqual([]));
+    });
+  });
+
   it('storageBuckets: null keeps the default IndexedDB', async () => {
     const open = vi.fn();
     vi.stubGlobal('navigator', { storageBuckets: { open } });

@@ -140,3 +140,47 @@ describe('createWebLockLiveness — unavailable (degrade)', () => {
     expect(() => createWebLockLiveness(undefined).holdSelf('x')).not.toThrow();
   });
 });
+
+describe('createWebLockLiveness - ran / tryExclusive / heldNames', () => {
+  it('recoverIfDead and tryExclusive resolve with WHETHER fn ran (false: held, a live sibling)', async () => {
+    const locks = fakeLocks();
+    const liveness = createWebLockLiveness(locks.manager);
+    liveness.holdSelf('alive');
+    expect(await liveness.recoverIfDead('alive', () => Promise.resolve())).toBe(false);
+    expect(await liveness.recoverIfDead('dead', () => Promise.resolve())).toBe(true);
+    expect(await liveness.tryExclusive('alive', () => Promise.resolve())).toBe(false);
+    expect(await liveness.tryExclusive('free', () => Promise.resolve())).toBe(true);
+  });
+
+  it('tryExclusive holds the lock while fn runs: a concurrent caller does not run', async () => {
+    const locks = fakeLocks();
+    const liveness = createWebLockLiveness(locks.manager);
+    let release!: () => void;
+    const first = liveness.tryExclusive('c', () => new Promise<void>((r) => (release = r)));
+    const second = await liveness.tryExclusive('c', () => Promise.resolve());
+    release();
+    expect(second).toBe(false);
+    expect(await first).toBe(true);
+  });
+
+  it('unavailable Web Locks: nothing runs, nothing is held', async () => {
+    const liveness = createWebLockLiveness(undefined);
+    expect(await liveness.recoverIfDead('x', () => Promise.resolve())).toBe(false);
+    expect(await liveness.tryExclusive('x', () => Promise.resolve())).toBe(false);
+    expect(await liveness.heldNames()).toBeUndefined();
+  });
+
+  it('heldNames lists the held lock names; undefined when query is absent or throws', async () => {
+    const base = fakeLocks().manager;
+    const withQuery: LockManagerLike = {
+      ...base,
+      query: () => Promise.resolve({ held: [{ name: 'a' }, {}] }),
+    };
+    expect(await createWebLockLiveness(withQuery).heldNames()).toEqual(['a', '']);
+    const noHeld: LockManagerLike = { ...base, query: () => Promise.resolve({}) };
+    expect(await createWebLockLiveness(noHeld).heldNames()).toEqual([]);
+    expect(await createWebLockLiveness(base).heldNames()).toBeUndefined();
+    const throwing: LockManagerLike = { ...base, query: () => Promise.reject(new Error('x')) };
+    expect(await createWebLockLiveness(throwing).heldNames()).toBeUndefined();
+  });
+});

@@ -904,6 +904,12 @@ export interface BugseeLaunchOptions {
   indexedDB?: IDBFactory;
   /** The Storage Bucket manager the durable stores open their bucket from. Default `navigator.storageBuckets`; `null` opts out. */
   storageBuckets?: StorageBucketManagerLike | null;
+  /**
+   * OPT-IN (default off): delete the legacy default-IndexedDB databases an SDK from before the Storage Bucket left, once they are
+   * drained. Guarded (no older SDK tab alive, quiescence re-check, one cleanup at a time, a minimum age of `minAgeMs`, default 7 days),
+   * and only where this launch keeps its data in the bucket. See docs/research/legacy-db-cleanup.md for the residual risk.
+   */
+  deleteDrainedLegacyDatabases?: boolean | { minAgeMs?: number };
   /** Injectable device-id storage seams (tests). Default real browser stores. */
   deviceIdEnv?: DeviceIdEnv;
 }
@@ -1257,6 +1263,12 @@ async function buildLaunch(
     ...(options.locks !== undefined ? { locks: options.locks } : {}),
     ...(options.indexedDB !== undefined ? { indexedDB: options.indexedDB } : {}),
     ...(options.storageBuckets !== undefined ? { storageBuckets: options.storageBuckets } : {}),
+    ...(options.deleteDrainedLegacyDatabases === true
+      ? { deleteDrainedLegacyDatabases: {} }
+      : typeof options.deleteDrainedLegacyDatabases === 'object' &&
+          options.deleteDrainedLegacyDatabases !== null
+        ? { deleteDrainedLegacyDatabases: options.deleteDrainedLegacyDatabases }
+        : {}),
   });
   const bundleStore = coexistence.bundleStore;
   if (bundleStore !== undefined) {

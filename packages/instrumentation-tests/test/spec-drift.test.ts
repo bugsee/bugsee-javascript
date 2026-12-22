@@ -69,7 +69,7 @@ const NOT_A_WIRE_NAME: Readonly<
   },
   'browser-utils/src/coexistence.ts': {
     reason: "a directory/key segment named 'capture'",
-    literals: { capture: 2 },
+    literals: { capture: 3 },
   },
   'capture/src/detector-url-sanitizer.ts': {
     reason: "the sanitizer's 'url' kind",
