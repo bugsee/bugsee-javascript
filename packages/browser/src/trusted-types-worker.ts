@@ -5,7 +5,7 @@ import { hostRead } from './host-global';
  * builds that worker from a `blob:` (then `data:`) URL, a Trusted Types sink: on a page that enforces
  * `require-trusted-types-for 'script'` it passes the URL through the application's `trustedTypesPolicy` if one was given, else
  * through its own private policy `bugsee-rrweb`, and only a page that refuses both (a `trusted-types` allowlist without that name
- * and no working app policy, with a `default` policy that also refuses the plain string; a `default` policy alone does not matter
+ * and no working app policy, and no `default` policy that accepts the plain string; a `default` policy alone does not matter
  * while `bugsee-rrweb` is allowed, the engine never gives it a `TrustedScriptURL`) loses the worker; the constructor then throws and the whole recorder
  * fails to start. `fps: 'all'` builds no worker and is unaffected.
  *
