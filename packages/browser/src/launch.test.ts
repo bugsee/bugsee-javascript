@@ -7649,7 +7649,8 @@ describe('launch — abnormal termination', () => {
     expect(request.labels).toEqual(['AppExit::Unknown', 'probable']);
     const crash = json(put, 'crash.json');
     expect(crash).toMatchObject({
-      handled: false,
+      exception_type: 'exception',
+      handled: true,
       exception: { name: 'AppExit', domain: 'AppExit::Unknown' },
     });
     const manifest = JSON.stringify(json(put, 'manifest.json'));

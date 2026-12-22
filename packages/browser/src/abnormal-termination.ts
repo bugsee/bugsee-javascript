@@ -107,9 +107,10 @@ function terminationRequest(
     description: `${TERMINATION_DOMAIN}: the page session ended without a clean exit (probable crash, out of memory or kill)`,
     labels: [TERMINATION_DOMAIN, 'probable'],
     crash: {
-      exception_type: 'error',
+      // The contract's `Abnormal exit` row (crash.json report kinds): `exception`, `handled: true` (recovered), `ndkCrash: false`.
+      exception_type: 'exception',
       ndkCrash: false,
-      handled: false,
+      handled: true,
       exception: {
         name: 'AppExit',
         reason: TERMINATION_DOMAIN,

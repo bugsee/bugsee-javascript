@@ -114,9 +114,9 @@ describe('createTerminationSentinel', () => {
     );
     // the whole crash object: the one synthetic frame is what groups every termination of an app as ONE issue
     expect(marker.request.report.crash).toEqual({
-      exception_type: 'error',
+      exception_type: 'exception', // the `Abnormal exit` row of the crash.json report-kind table
       ndkCrash: false,
-      handled: false,
+      handled: true, // `true` = recovered (the contract's own word for an exit rebuilt on the next launch)
       exception: {
         name: 'AppExit',
         reason: 'AppExit::Unknown',
