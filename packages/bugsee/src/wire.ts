@@ -452,9 +452,17 @@ export function wireUmbrella<C extends BugseeClient>(
           ? finalizing.then(() => true)
           : new Promise<boolean>((resolve) => {
               let timer: unknown;
+              // A scheduler that throws on clearInterval must neither leave the answer unresolved nor surface as a rejection.
+              const clearDeadline = (): void => {
+                try {
+                  scheduler.clearInterval(timer);
+                } catch (error) {
+                  internals.onError?.(error);
+                }
+              };
               try {
                 timer = scheduler.setInterval(() => {
-                  scheduler.clearInterval(timer);
+                  clearDeadline();
                   resolve(false);
                 }, timeout);
               } catch (error) {
@@ -462,7 +470,7 @@ export function wireUmbrella<C extends BugseeClient>(
                 internals.onError?.(error);
               }
               void finalizing.then(() => {
-                if (timer !== undefined) scheduler.clearInterval(timer);
+                if (timer !== undefined) clearDeadline();
                 resolve(true);
               });
             });

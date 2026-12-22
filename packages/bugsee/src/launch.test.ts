@@ -1273,7 +1273,12 @@ describe('umbrella relaunch / getStatus (browser)', () => {
 describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', () => {
   const pageloads = (posts: { body: string }[]) =>
     posts
-      .flatMap((p) => JSON.parse(p.body).transactions as Array<Record<string, any>>)
+      .flatMap(
+        (p) =>
+          JSON.parse(p.body).transactions as Array<
+            Record<string, unknown> & { attributes?: Record<string, unknown> }
+          >,
+      )
       .filter((t) => t.operation === 'pageload');
 
   it('waits the grace period, then sends the pageload marked terminated_early, and tears down', async () => {
@@ -1437,5 +1442,29 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
     await fake.fire(STOP_GRACE_MS);
     expect(await stopped).toBe(true);
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'deadline broke' }));
+  });
+
+  it('a scheduler whose clearInterval throws still lets a bounded stop(timeout) answer, at the deadline and when finished in time', async () => {
+    const onError = vi.fn();
+    for (const outcome of [false, true]) {
+      const fake = fakeScheduler();
+      let throwing = false;
+      const scheduler = {
+        ...fake.scheduler,
+        clearInterval: (h: unknown) => {
+          if (throwing && fake.intervals.find((i) => i.id === h)?.ms === 321)
+            throw new Error('clear broke'); // only the deadline's
+          fake.scheduler.clearInterval(h);
+        },
+      };
+      const client = await track(launch('tok', base({ carrier: {}, scheduler, onError })));
+      throwing = true;
+      const stopped = client.stop(321);
+      await fake.fire(outcome ? STOP_GRACE_MS : 321);
+      expect(await stopped).toBe(outcome);
+      throwing = false;
+      if (!outcome) await fake.fire(STOP_GRACE_MS);
+    }
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'clear broke' }));
   });
 });
