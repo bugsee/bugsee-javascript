@@ -1,24 +1,3 @@
-diff --git a/packages/rrweb-snapshot/src/css.ts b/packages/rrweb-snapshot/src/css.ts
-index 11d10d5e..609ddca5 100644
---- a/packages/rrweb-snapshot/src/css.ts
-+++ b/packages/rrweb-snapshot/src/css.ts
-@@ -21,13 +21,13 @@ const mediaSelectorPlugin: AcceptedPlugin = {
- const pseudoClassPlugin: AcceptedPlugin = {
-   postcssPlugin: 'postcss-hover-classes',
-   prepare: function () {
--    const fixed: Rule[] = [];
-+    const fixed = new WeakSet<Rule>();
-     return {
-       Rule: function (rule) {
--        if (fixed.indexOf(rule) !== -1) {
-+        if (fixed.has(rule)) {
-           return;
-         }
--        fixed.push(rule);
-+        fixed.add(rule);
-         rule.selectors.forEach(function (selector) {
-           if (selector.includes(':hover')) {
-             rule.selector += ',\n' + selector.replace(/:hover/g, '.\\:hover');
 diff --git a/packages/rrweb-snapshot/src/index.ts b/packages/rrweb-snapshot/src/index.ts
 index 0218c36b..ab444116 100644
 --- a/packages/rrweb-snapshot/src/index.ts
@@ -7827,7 +7806,7 @@ index 4c76dfb4..2a09fd04 100644
  }
  
 diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
-index 755cef93..1e0319fa 100644
+index 4f8b0e8d..1e0319fa 100644
 --- a/packages/rrweb/src/record/observer.ts
 +++ b/packages/rrweb/src/record/observer.ts
 @@ -1,9 +1,12 @@
@@ -7952,17 +7931,7 @@ index 755cef93..1e0319fa 100644
          return;
        }
        let pointerType: PointerTypes | null = null;
-@@ -246,6 +283,9 @@ function initMouseInteractionObserver({
-             // we are actually listening on 'pointerup'
-             thisEventKey = 'TouchEnd';
-           }
-+        } else if (eventKey === 'TouchCancel') {
-+          // we are listening on 'pointercancel'
-+          return;
-         } else if (pointerType === PointerTypes.Pen) {
-           // TODO: these will get incorrectly emitted as MouseDown/MouseUp
-         }
-@@ -271,15 +311,19 @@ function initMouseInteractionObserver({
+@@ -274,15 +311,19 @@ function initMouseInteractionObserver({
        if (!e) {
          return;
        }
@@ -7990,18 +7959,7 @@ index 755cef93..1e0319fa 100644
      };
    };
    Object.keys(MouseInteractions)
-@@ -301,6 +345,10 @@ function initMouseInteractionObserver({
-               'pointer',
-             ) as unknown as typeof eventName;
-             break;
-+          case MouseInteractions.TouchCancel:
-+            // e.g. when the touch scrolls the page, instead of pointerup
-+            eventName = 'pointercancel' as unknown as typeof eventName;
-+            break;
-           case MouseInteractions.TouchStart:
-           case MouseInteractions.TouchEnd:
-             // these are handled by pointerdown/pointerup
-@@ -320,41 +368,81 @@ export function initScrollObserver({
+@@ -327,41 +368,81 @@ export function initScrollObserver({
    mirror,
    blockClass,
    blockSelector,
@@ -8113,7 +8071,7 @@ index 755cef93..1e0319fa 100644
  }
  
  function initViewportResizeObserver(
-@@ -391,30 +479,78 @@ function initInputObserver({
+@@ -398,30 +479,78 @@ function initInputObserver({
    mirror,
    blockClass,
    blockSelector,
@@ -8196,7 +8154,7 @@ index 755cef93..1e0319fa 100644
      ) {
        return;
      }
-@@ -425,25 +561,14 @@ function initInputObserver({
+@@ -432,25 +561,14 @@ function initInputObserver({
      ) {
        return;
      }
@@ -8224,7 +8182,7 @@ index 755cef93..1e0319fa 100644
      cbWithDedup(
        target,
        userTriggeredOnInput
-@@ -454,19 +579,43 @@ function initInputObserver({
+@@ -461,19 +579,43 @@ function initInputObserver({
      // the other radios with the same name attribute will be unchecked.
      const name: string | undefined = (target as HTMLInputElement).name;
      if (type === 'radio' && name && isChecked) {
@@ -8281,7 +8239,7 @@ index 755cef93..1e0319fa 100644
      }
    }
    function cbWithDedup(target: EventTarget, v: inputValue) {
-@@ -476,8 +625,11 @@ function initInputObserver({
+@@ -483,8 +625,11 @@ function initInputObserver({
        lastInputValue.text !== v.text ||
        lastInputValue.isChecked !== v.isChecked
      ) {
@@ -8294,7 +8252,7 @@ index 755cef93..1e0319fa 100644
        callbackWrapper(inputCb)({
          ...v,
          id,
-@@ -533,6 +685,37 @@ function initInputObserver({
+@@ -540,6 +685,37 @@ function initInputObserver({
    });
  }
  
@@ -8332,7 +8290,7 @@ index 755cef93..1e0319fa 100644
  type GroupingCSSRule =
    | CSSGroupingRule
    | CSSMediaRule
-@@ -606,6 +789,9 @@ function initStyleSheetObserver(
+@@ -613,6 +789,9 @@ function initStyleSheetObserver(
      };
    }
  
@@ -8342,7 +8300,7 @@ index 755cef93..1e0319fa 100644
    // eslint-disable-next-line @typescript-eslint/unbound-method
    const insertRule = win.CSSStyleSheet.prototype.insertRule;
    win.CSSStyleSheet.prototype.insertRule = new Proxy(insertRule, {
-@@ -627,7 +813,7 @@ function initStyleSheetObserver(
+@@ -634,7 +813,7 @@ function initStyleSheetObserver(
            styleSheetRuleCb({
              id,
              styleId,
@@ -8351,7 +8309,7 @@ index 755cef93..1e0319fa 100644
            });
          }
          return target.apply(thisArg, argumentsList);
-@@ -707,7 +893,7 @@ function initStyleSheetObserver(
+@@ -714,7 +893,7 @@ function initStyleSheetObserver(
              styleSheetRuleCb({
                id,
                styleId,
@@ -8360,7 +8318,7 @@ index 755cef93..1e0319fa 100644
              });
            }
            return target.apply(thisArg, argumentsList);
-@@ -739,7 +925,7 @@ function initStyleSheetObserver(
+@@ -746,7 +925,7 @@ function initStyleSheetObserver(
              styleSheetRuleCb({
                id,
                styleId,
@@ -8369,7 +8327,7 @@ index 755cef93..1e0319fa 100644
              });
            }
            return target.apply(thisArg, argumentsList);
-@@ -807,7 +993,11 @@ function initStyleSheetObserver(
+@@ -814,7 +993,11 @@ function initStyleSheetObserver(
                  styleId,
                  adds: [
                    {
@@ -8382,7 +8340,7 @@ index 755cef93..1e0319fa 100644
                      index: [
                        ...getNestedCSSRulePositions(thisArg),
                        index || 0, // defaults to 0
-@@ -901,34 +1091,47 @@ export function initAdoptedStyleSheetObserver(
+@@ -908,34 +1091,47 @@ export function initAdoptedStyleSheetObserver(
      };
  
    // Patch adoptedStyleSheets by overriding the original one.
@@ -8454,7 +8412,7 @@ index 755cef93..1e0319fa 100644
    });
  }
  
-@@ -941,6 +1144,8 @@ function initStyleDeclarationObserver(
+@@ -948,6 +1144,8 @@ function initStyleDeclarationObserver(
    }: observerParam,
    { win }: { win: IWindow },
  ): listenerHandler {
@@ -8463,7 +8421,7 @@ index 755cef93..1e0319fa 100644
    // eslint-disable-next-line @typescript-eslint/unbound-method
    const setProperty = win.CSSStyleDeclaration.prototype.setProperty;
    win.CSSStyleDeclaration.prototype.setProperty = new Proxy(setProperty, {
-@@ -967,7 +1172,11 @@ function initStyleDeclarationObserver(
+@@ -974,7 +1172,11 @@ function initStyleDeclarationObserver(
              styleId,
              set: {
                property,
@@ -8476,7 +8434,7 @@ index 755cef93..1e0319fa 100644
                priority,
              },
              // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-@@ -1025,6 +1234,7 @@ function initMediaInteractionObserver({
+@@ -1032,6 +1234,7 @@ function initMediaInteractionObserver({
    mediaInteractionCb,
    blockClass,
    blockSelector,
@@ -8484,7 +8442,7 @@ index 755cef93..1e0319fa 100644
    mirror,
    sampling,
    doc,
-@@ -1035,15 +1245,26 @@ function initMediaInteractionObserver({
+@@ -1042,15 +1245,26 @@ function initMediaInteractionObserver({
          const target = getEventTarget(event);
          if (
            !target ||
@@ -8515,7 +8473,7 @@ index 755cef93..1e0319fa 100644
            currentTime,
            volume,
            muted,
-@@ -1081,7 +1302,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+@@ -1088,7 +1302,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
    const originalFontFace = win.FontFace;
    win.FontFace = function FontFace(
      family: string,
@@ -8524,7 +8482,7 @@ index 755cef93..1e0319fa 100644
      descriptors?: FontFaceDescriptors,
    ) {
      const fontFace = new originalFontFace(family, source, descriptors);
-@@ -1102,7 +1323,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+@@ -1109,7 +1323,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
      'add',
      function (original: (font: FontFace) => void) {
        return function (this: FontFaceSet, fontFace: FontFace) {
@@ -8533,7 +8491,7 @@ index 755cef93..1e0319fa 100644
            callbackWrapper(() => {
              const p = fontMap.get(fontFace);
              if (p) {
-@@ -1128,7 +1349,15 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+@@ -1135,7 +1349,15 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
  }
  
  function initSelectionObserver(param: observerParam): listenerHandler {
@@ -8550,7 +8508,7 @@ index 755cef93..1e0319fa 100644
    let collapsed = true;
  
    const updateSelection = callbackWrapper(() => {
-@@ -1138,7 +1367,7 @@ function initSelectionObserver(param: observerParam): listenerHandler {
+@@ -1145,7 +1367,7 @@ function initSelectionObserver(param: observerParam): listenerHandler {
  
      collapsed = selection.isCollapsed || false;
  
@@ -8559,7 +8517,7 @@ index 755cef93..1e0319fa 100644
      const count = selection.rangeCount || 0;
  
      for (let i = 0; i < count; i++) {
-@@ -1147,25 +1376,50 @@ function initSelectionObserver(param: observerParam): listenerHandler {
+@@ -1154,25 +1376,50 @@ function initSelectionObserver(param: observerParam): listenerHandler {
        const { startContainer, startOffset, endContainer, endOffset } = range;
  
        const blocked =
@@ -9765,7 +9723,7 @@ index 0bd68c06..ced905af 100644
  
  export type ReplayPlugin = {
 diff --git a/packages/rrweb/src/utils.ts b/packages/rrweb/src/utils.ts
-index bd1f7e02..8a350083 100644
+index bb37fe40..8a350083 100644
 --- a/packages/rrweb/src/utils.ts
 +++ b/packages/rrweb/src/utils.ts
 @@ -11,9 +11,22 @@ import type {
@@ -10059,27 +10017,6 @@ index bd1f7e02..8a350083 100644
  export function isSerialized(n: Node, mirror: Mirror): boolean {
    return mirror.getId(n) !== -1;
  }
-@@ -414,6 +560,20 @@ export function hasShadowRoot<T extends Node | RRNode>(
-   return Boolean(dom.shadowRoot(n as unknown as Element));
- }
- 
-+/**
-+ * Whether a node can contain children, i.e. is an Element, Document or
-+ * DocumentFragment which properly support appendChild or removeChild.
-+ * Duck typing against those methods won't work as they are in fact present
-+ * on leaf nodes, but throw a HierarchyRequestError/DOMException when used
-+ */
-+export function canContainChildren(node: Node | RRNode): boolean {
-+  return (
-+    node.nodeType === Node.ELEMENT_NODE ||
-+    node.nodeType === Node.DOCUMENT_NODE ||
-+    node.nodeType === Node.DOCUMENT_FRAGMENT_NODE
-+  );
-+}
-+
- /**
-  * Traverses a CSSRuleList to find a nested rule at the given position.
-  *
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
 index 38ce0066..01c48b53 100644
 --- a/packages/types/src/index.ts

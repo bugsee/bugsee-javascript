@@ -14,11 +14,11 @@ describe('@bugsee/rrweb wrapper', () => {
     expect(typeof record).toBe('function');
   });
 
-  it('is wired to the 2.4.0-labelled record-only bundle', () => {
+  it('is wired to the 2.4.1-labelled record-only bundle', () => {
     const pkg = JSON.parse(
       readFileSync(join(dirname(require.resolve('@bugsee/rrweb-record')), 'package.json'), 'utf8'),
     ) as { version: string };
-    expect(pkg.version).toBe('2.4.0');
+    expect(pkg.version).toBe('2.4.1');
   });
 
   // Dev-env guard (#383): a `file:` dependency is installed as a COPY, so editing/pulling a change to the
