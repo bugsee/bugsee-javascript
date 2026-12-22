@@ -223,7 +223,7 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     expect(complete()).toBe(false);
   });
 
-  it('does not report complete when only some .debs were copied (a non-zero cp the script swallows)', () => {
+  it('does not report complete when only some .debs were copied and the repair copy fails too (a non-zero cp the script swallows)', () => {
     debs(archives, ['a', 'b', 'c']);
     const stub = join(dir, 'half-sudo');
     // copies the first .deb only, then reports failure
@@ -246,6 +246,26 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     expect(complete()).toBe(true);
   });
 
+  it('repairs a staged .deb that has the SAME size but different bytes (the check is byte-for-byte, not a length check)', () => {
+    debs(archives, ['a']);
+    debs(cache, ['a']);
+    writeFileSync(join(cache, 'a.deb'), 'Z'); // 1 byte like the archived 'a'
+    expect(run().status).toBe(0);
+    expect(readFileSync(join(cache, 'a.deb'), 'utf8')).toBe('a');
+    expect(complete()).toBe(true);
+  });
+
+  it('does not report complete for a same-size differing .deb that cannot be repaired', () => {
+    debs(archives, ['a']);
+    debs(cache, ['a']);
+    writeFileSync(join(cache, 'a.deb'), 'Z');
+    const stub = join(dir, 'failing-sudo3');
+    writeFileSync(stub, '#!/usr/bin/env bash\n[ "$1" = cp ] && exit 1\nexec "$@"\n');
+    chmodSync(stub, 0o755);
+    expect(run({ SUDO: stub }).status).toBe(0);
+    expect(complete()).toBe(false);
+  });
+
   it('does not report complete when a differing staged .deb cannot be repaired either', () => {
     debs(archives, ['a']);
     debs(cache, ['a']);
@@ -265,16 +285,15 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     writeFileSync(join(cache, 'a.deb'), 'trunc');
     const log = join(dir, 'sudo-log-repair');
     const stub = join(dir, 'sudo-stub-repair');
-    writeFileSync(stub, `#!/usr/bin/env bash\necho "$1 $2" >> "${log}"\nexec "$@"\n`);
+    writeFileSync(stub, `#!/usr/bin/env bash\necho "$@" >> "${log}"\nexec "$@"\n`);
     chmodSync(stub, 0o755);
     expect(run({ SUDO: stub }).status).toBe(0);
-    // the per-file chown takes `uid:gid` as its first operand
-    expect(
-      readFileSync(log, 'utf8')
-        .trim()
-        .split('\n')
-        .map((l) => l.replace(/ \d+:\d+$/, ' <uid:gid>')),
-    ).toEqual(['cp -n', 'chown -R', 'cp -f', 'chown <uid:gid>']);
+    // the per-file chown takes `uid:gid` (this user, in that order) and the STAGED file
+    const owner = `${process.getuid?.()}:${process.getgid?.()}`;
+    const lines = readFileSync(log, 'utf8').trim().split('\n');
+    expect(lines.map((l) => l.split(' ')[0])).toEqual(['cp', 'chown', 'cp', 'chown']);
+    expect(lines[2]).toBe(`cp -f ${archives}/a.deb ${cache}/a.deb`);
+    expect(lines[3]).toBe(`chown ${owner} ${cache}/a.deb`);
     expect(complete()).toBe(true);
   });
 });
