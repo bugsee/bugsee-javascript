@@ -1,0 +1,45 @@
+// REAL Chromium: errors raised entirely by browser-extension scripts are not reported as the application's (#625), an app error that
+// merely passes through an extension frame still is, an explicit logException is never dropped, and `ignoreScriptUrls` drops only a
+// report whose EVERY frame matches. Synthetic extension stacks (no real extension is loaded).
+import { fileURLToPath } from 'node:url';
+import { parseBundles, startMockCollector } from '@bugsee/e2e-kit';
+import { chromium } from 'playwright';
+import { describe, expect, it } from 'vitest';
+import { bundleEntry, runPage, startPageServer, waitForUploads } from './support/browser-harness';
+
+const scenarioPath = fileURLToPath(new URL('../app/extension-frames-scenario.ts', import.meta.url));
+
+describe('extension frames and ignoreScriptUrls - real Chromium', () => {
+  it('drops only the reports with no application frame, and says so once', async () => {
+    const browser = await chromium.launch({ headless: true });
+    const collector = await startMockCollector();
+    const pages = await startPageServer(await bundleEntry(scenarioPath), {});
+    try {
+      const { sdkErrors } = await runPage(browser, pages.url, '/', collector.url, async () => {
+        await waitForUploads(collector, 3);
+        await new Promise((resolve) => setTimeout(resolve, 500)); // a late fourth would be a dropped one sent
+      });
+      const summaries = parseBundles(collector)
+        .map((bundle) => (bundle.request as { summary: string }).summary)
+        .sort();
+      expect(summaries).toHaveLength(3);
+      expect(summaries.filter((s) => s.includes('-dropped'))).toEqual([]);
+      for (const kept of [
+        'ext-passthrough-reported',
+        'ext-explicit-reported',
+        'widget-under-app-reported',
+      ]) {
+        expect(
+          summaries.some((s) => s.includes(kept)),
+          kept,
+        ).toBe(true);
+      }
+      // told, not silent: the first extension-only drop (the second, uncaught one is the 2nd drop: counted only)
+      expect(sdkErrors.filter((e) => e.includes('browser-extension scripts'))).toHaveLength(1);
+    } finally {
+      await pages.close();
+      await collector.close();
+      await browser.close();
+    }
+  }, 120_000);
+});

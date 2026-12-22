@@ -5906,6 +5906,156 @@ describe('createClient — wire-level options are not reachable from the public 
   });
 });
 
+describe('createClient — URL-based report filtering (extension frames + ignoreScriptUrls)', () => {
+  const EXT = 'chrome-extension://abc/executors/200.js';
+  const APP = 'https://app.example/main.js';
+  const detected = (
+    sources: string[],
+    mechanism: 'uncaught' | 'unhandledrejection' | 'programmatic' = 'unhandledrejection',
+  ): ReportingRequest =>
+    createReportingRequest({
+      source: { type: 'crash', mechanism },
+      summary: 'boom',
+      crash: {
+        exception_type: 'error',
+        ndkCrash: false,
+        handled: false,
+        exception: {
+          name: 'Error',
+          reason: 'boom',
+          frames: sources.map((source) => ({
+            trace: `at f (${source})`,
+            user: true,
+            data: { source, line: 1 },
+          })),
+        },
+      },
+    });
+  const make = (options: Record<string, unknown> = {}) => {
+    const onError = vi.fn();
+    const resolved = resolveLaunchOptions(options, COMMON_OPTION_DEFINITIONS, onError);
+    const upload = fakeUpload();
+    const markers = fakeMarkers();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      launchOptions: resolved.options,
+      reportMarkers: { store: markers.store, generation: 1 },
+      onError,
+    });
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    return { client, fire, onError, ...upload, ...markers };
+  };
+
+  it('drops a detected error whose every frame is an extension: no marker, no upload, told ONCE (then at the 10th, 100th)', async () => {
+    const { fire, enqueue, put, onError } = make();
+    fire(detected([EXT, 'moz-extension://u/a.js']));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({ message: expect.stringContaining('Dropped 1 detected') }),
+    );
+    for (let i = 0; i < 8; i++) fire(detected([EXT]));
+    expect(onError).toHaveBeenCalledTimes(1); // 2..9: counted, not repeated
+    fire(detected([EXT]));
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(onError.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({ message: expect.stringContaining('Dropped 10 detected') }),
+    );
+    for (let i = 0; i < 10; i++) fire(detected([EXT])); // 11..20: 20 is not a power of ten
+    expect(onError).toHaveBeenCalledTimes(2);
+    fire(detected([APP]));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reports an app error that merely passes through an extension frame', async () => {
+    const { fire, enqueue, onError } = make();
+    fire(detected([EXT, APP]));
+    fire(detected([APP, EXT], 'uncaught'));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('never drops an explicit logException, even one thrown by an extension', async () => {
+    const { client, enqueue } = make();
+    const err = new Error('x');
+    err.stack = `Error: x\n    at a (${EXT}:1:2)`;
+    await client.logException(err);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignoreExtensionErrors: false reports them again', async () => {
+    const { fire, enqueue } = make({ ignoreExtensionErrors: false });
+    fire(detected([EXT]));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it('a page that IS an extension keeps its own errors', async () => {
+    vi.stubGlobal('location', { href: 'chrome-extension://me/popup.html' });
+    try {
+      const { fire, enqueue } = make();
+      fire(detected([EXT]));
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a web page (location.href given) still drops them', async () => {
+    vi.stubGlobal('location', { href: 'https://app.example/' });
+    try {
+      const { fire, enqueue, onError } = make();
+      fire(detected([EXT]));
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ignoreScriptUrls drops when ALL frames match, keeps when any frame (the top one included) does not', async () => {
+    const { fire, enqueue, put } = make({
+      ignoreScriptUrls: ['cdn.chat.example', /^https:\/\/w\./],
+    });
+    fire(detected(['https://cdn.chat.example/a.js', 'https://w.x/b.js']));
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    fire(detected(['https://cdn.chat.example/a.js', APP]));
+    fire(detected([APP, 'https://cdn.chat.example/a.js']));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
+  });
+
+  it('ignoreScriptUrls never drops an explicit logException; an invalid value ignores nothing and is told', async () => {
+    const { client, enqueue, fire, onError } = make({ ignoreScriptUrls: 'chat' });
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('ignoreScriptUrls') }),
+    );
+    fire(detected(['https://chat/a.js']));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    const valid = make({ ignoreScriptUrls: ['chat'] });
+    const err = new Error('x');
+    err.stack = 'Error: x\n    at a (https://chat/a.js:1:2)';
+    await valid.client.logException(err);
+    expect(valid.enqueue).toHaveBeenCalledTimes(1);
+    expect(client).toBeDefined();
+  });
+
+  it('the URL filters run with ignoreErrors: a failing filter fails open', async () => {
+    const { fire, enqueue } = make({ ignoreErrors: ['nomatch'] });
+    const hostile = detected([APP]);
+    Object.defineProperty(hostile.report, 'crash', {
+      get() {
+        throw new Error('revoked');
+      },
+    });
+    fire(hostile);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+});
+
 describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore)', () => {
   const ignoring = (rules: unknown, onError: (error: unknown) => void = vi.fn()) => {
     const resolved = resolveLaunchOptions(

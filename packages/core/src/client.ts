@@ -88,6 +88,7 @@ import {
   describeThrown,
   errorSummary,
   type FrameEnricher,
+  isExtensionFile,
   stackOf,
   stackWithHeader,
   takeDisplayOnlyContext,
@@ -147,6 +148,8 @@ import {
   createOptionsContainer,
   DETECTED_REPORT_LIMIT_OPTION_KEY,
   IGNORE_ERRORS_OPTION_KEY,
+  IGNORE_EXTENSION_ERRORS_OPTION_KEY,
+  IGNORE_SCRIPT_URLS_OPTION_KEY,
 } from './options';
 import { createRateLimiter, type RateLimiterOptions } from './rate-limiter';
 import { createReportIgnorer, type IgnoreErrorRule, isFilterableReport } from './report-ignore';
@@ -179,6 +182,11 @@ import {
   type RequestContextSnapshot,
   readContextString,
 } from './request-context';
+import {
+  createScriptUrlIgnorer,
+  isDetectedScriptReport,
+  isExtensionOnlyReport,
+} from './script-url-filter';
 import type { ServiceRegistrar, ServiceResolver } from './services';
 import { messageKey, messageText } from './text-bound';
 import {
@@ -2072,6 +2080,36 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const ignoredByOption = createReportIgnorer(
     ArrayIsArray(configuredIgnores) ? (configuredIgnores as IgnoreErrorRule[]) : [],
   );
+  // `ignoreScriptUrls`: a DETECTED error whose every script frame matches. Decided with `ignoreErrors`, before `ignore` / `before`.
+  const configuredScriptUrls = launchOptions.get<unknown>(IGNORE_SCRIPT_URLS_OPTION_KEY, []);
+  const ignoredByScriptUrl = createScriptUrlIgnorer(
+    ArrayIsArray(configuredScriptUrls) ? (configuredScriptUrls as IgnoreErrorRule[]) : [],
+  );
+  // A DETECTED error made only of browser-extension frames is the extension's, not the application's (an unreadable stack from a content
+  // script lands on every page the user visits). Never for a page that IS an extension (its own code runs under that scheme), and never
+  // for an application's own `logException`. Counted; told through `onError` at the 1st, 10th, 100th... drop, never silently.
+  const isExtensionPage = (): boolean => {
+    const href = (globalThis as unknown as { location?: { href?: unknown } }).location?.href;
+    return typeof href === 'string' && isExtensionFile(href);
+  };
+  const dropsExtensionErrors =
+    launchOptions.get<boolean>(IGNORE_EXTENSION_ERRORS_OPTION_KEY, true) && !isExtensionPage();
+  let extensionDrops = 0;
+  const droppedForExtension = (request: ReportingRequest): boolean => {
+    if (!dropsExtensionErrors || !isDetectedScriptReport(request)) return false;
+    if (!isExtensionOnlyReport(request)) return false;
+    extensionDrops += 1;
+    let tens = extensionDrops;
+    while (tens % 10 === 0) tens /= 10;
+    if (tens === 1) {
+      onErrorSafe(
+        new Error(
+          `Dropped ${extensionDrops} detected error(s) raised entirely by browser-extension scripts (ignoreExtensionErrors; set it to false to report them)`,
+        ),
+      );
+    }
+    return true;
+  };
   const shouldIgnoreReport = (request: ReportingRequest): boolean => {
     // Every read of the (possibly hostile) request and every user callback is guarded: a filter that cannot
     // decide FAILS OPEN (the report is sent). `onErrorSafe`, not `onError`: a throwing host sink must not
@@ -2085,7 +2123,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       return false; // a request that cannot even be classified is not filtered at all
     }
     try {
-      if (ignoredByOption(request)) {
+      if (ignoredByOption(request) || ignoredByScriptUrl(request) || droppedForExtension(request)) {
         return true;
       }
     } catch (error) {

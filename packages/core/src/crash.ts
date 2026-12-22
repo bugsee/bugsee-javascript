@@ -277,11 +277,13 @@ export function isUserFrame(frame: StackFrame): boolean {
   if (PENDING_WRAPPER_PROBES.length > 0) resolveWrapperProbes(parseV8Stack);
   const file = frame.file;
   if (file === undefined) return true; // nothing to judge by; assume the application's
+  // A browser extension's script (content script, injected helper): another party's code running in the application's page.
+  if (isExtensionFile(file)) return false;
   // `node:internal/...`, `node:events` — the runtime's own modules, never application code.
   if (file.startsWith('node:')) return false;
   // The engine's own native code: JavaScriptCore's `[native code]`, V8's `<anonymous>` WITHOUT a line (a builtin such as
   // `new Promise`). `<anonymous>` WITH a line is code the application made with `new Function` / `eval`, so it stays the user's.
-  if (file === NATIVE_CODE || (file === V8_ANONYMOUS && frame.line === undefined)) return false;
+  if (isEngineFile(file, frame.line)) return false;
   // Bun's (measured, 1.4.5): its JS builtins `forEach (native:1:11)` / `new Promise (native:1:11)`, its host functions
   // `parse (unknown)` (no line), and its JSON parser `<parse> (:0)` (no file at all). Exact names only: `/srv/native`, `unknown.js`
   // and `unknown:3:4` are an application's files.
@@ -296,6 +298,21 @@ export function isUserFrame(frame: StackFrame): boolean {
   // application's, where no path can tell them apart.
   if (SDK_FRAME_LOCATIONS.has(locationKey(file, frame.line, frame.column))) return false;
   return !SDK_PACKAGE_FILE.test(file);
+}
+
+/**
+ * Is this frame file a browser extension's script? The schemes extensions run under: `chrome-extension:` (Chromium, Edge, Brave, Opera),
+ * `moz-extension:` (Firefox), `safari-web-extension:` (Safari), and the legacy `safari-extension:` / `ms-browser-extension:`.
+ */
+export function isExtensionFile(file: string): boolean {
+  return EXTENSION_SCHEME.test(file);
+}
+const EXTENSION_SCHEME =
+  /^(?:chrome-extension|moz-extension|safari-web-extension|safari-extension|ms-browser-extension):\/\//i;
+
+/** Is this frame the engine's own code (no script behind it): JavaScriptCore's `[native code]`, a lineless V8 `<anonymous>`? */
+export function isEngineFile(file: string, line: number | undefined): boolean {
+  return file === NATIVE_CODE || (file === V8_ANONYMOUS && line === undefined);
 }
 
 const NATIVE_CODE = '[native code]';

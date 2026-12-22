@@ -13,6 +13,9 @@ import {
   displayOnlyContextOf,
   errorName,
   errorSummary,
+  isEngineFile,
+  isExtensionFile,
+  isUserFrame,
   markSdkFrames,
   markSdkPatch,
   markSdkWrapper,
@@ -3315,5 +3318,49 @@ describe('stack headers and bounded cause text (round 2)', () => {
     (err as { cause?: unknown }).cause = { message: 'm'.repeat(5000) };
     const link = buildCrashJson(err, { parseStack: parseV8Stack })?.exception.cause;
     expect(link?.reason?.length).toBe(1024);
+  });
+});
+
+describe('browser-extension frames', () => {
+  it.each([
+    'chrome-extension://abcdef/executors/200.js',
+    'moz-extension://3f2a-uuid/content.js',
+    'safari-web-extension://UUID/inject.js',
+    'safari-extension://com.x/a.js',
+    'ms-browser-extension://id/a.js',
+    'CHROME-EXTENSION://ABC/a.js',
+  ])('%s is an extension file and NOT a user frame', (file) => {
+    expect(isExtensionFile(file)).toBe(true);
+    expect(isUserFrame({ file, line: 1 })).toBe(false);
+  });
+
+  it.each([
+    'https://app.example/chrome-extension://x.js',
+    '/srv/chrome-extension.js',
+    'chrome-extensions://a/b.js',
+    'xchrome-extension://a/b.js',
+    'extension://a/b.js',
+    'https://app.example/main.js',
+  ])('%s is not an extension file, and stays a user frame', (file) => {
+    expect(isExtensionFile(file)).toBe(false);
+    expect(isUserFrame({ file, line: 1 })).toBe(true);
+  });
+
+  it('a stack of extension frames marks every crash frame user:false; one app frame stays user:true', () => {
+    const err = new Error('x');
+    err.stack = [
+      'Error: x',
+      '    at a (chrome-extension://abc/executors/200.js:1:2)',
+      '    at b (https://app.example/main.js:3:4)',
+    ].join('\n');
+    const frames = buildCrashJson(err, { parseStack: parseV8Stack })?.exception.frames;
+    expect(frames?.map((f) => f.user)).toEqual([false, true]);
+  });
+
+  it('isEngineFile: [native code] and a lineless <anonymous> only', () => {
+    expect(isEngineFile('[native code]', undefined)).toBe(true);
+    expect(isEngineFile('<anonymous>', undefined)).toBe(true);
+    expect(isEngineFile('<anonymous>', 3)).toBe(false);
+    expect(isEngineFile('a.js', undefined)).toBe(false);
   });
 });

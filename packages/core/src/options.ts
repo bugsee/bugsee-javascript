@@ -136,6 +136,18 @@ export function resolveFailClosedBoolean(value: unknown, fallback: boolean): boo
 export const IGNORE_ERRORS_OPTION_KEY = 'com.bugsee.option.js.ignore-errors';
 
 /**
+ * Canonical identifier of the (JS-only) `ignoreScriptUrls` option: drop a DETECTED error whose every script frame matches a URL rule
+ * (`script-url-filter.ts`). Held like `ignoreErrors`, as a serialisable rule list.
+ */
+export const IGNORE_SCRIPT_URLS_OPTION_KEY = 'com.bugsee.option.js.ignore-script-urls';
+
+/**
+ * Canonical identifier of the (JS-only) `ignoreExtensionErrors` option: drop a DETECTED error whose every script frame is a browser
+ * extension's. Boolean, default `true`.
+ */
+export const IGNORE_EXTENSION_ERRORS_OPTION_KEY = 'com.bugsee.option.js.ignore-extension-errors';
+
+/**
  * Canonical identifier of the (JS-only, every runtime) `limitDetectedReports` option: flood control of detected reports
  * (`detected-report-limiter.ts`). Held in the resolved record as a boolean; the bag's fields are read by the client from the
  * host's raw value.
@@ -328,6 +340,22 @@ export const COMMON_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     normalize: normalizeIgnoreErrors,
     expected:
       'an array of non-empty strings, RegExps and { source, flags } objects with a valid pattern',
+  },
+  // Drop a DETECTED error whose every script frame's URL matches (string = substring, RegExp = search): a third-party widget's own errors.
+  {
+    friendly: 'ignoreScriptUrls',
+    key: IGNORE_SCRIPT_URLS_OPTION_KEY,
+    default: undefined,
+    normalize: normalizeIgnoreErrors,
+    expected:
+      'an array of non-empty strings, RegExps and { source, flags } objects with a valid pattern',
+  },
+  // Drop a DETECTED error whose every script frame is a browser extension's (not the application's to fix). On by default.
+  {
+    friendly: 'ignoreExtensionErrors',
+    key: IGNORE_EXTENSION_ERRORS_OPTION_KEY,
+    default: true,
+    ...boolean,
   },
   // Flood control of DETECTED reports (a per-signature budget + a long-window cap, both sliding windows). Default ON; only boolean `false`
   // turns it off, and an invalid scalar keeps it ON (the safe side). A bag tunes it (`{ perSignature, perSignatureWindowMs,

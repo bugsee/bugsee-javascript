@@ -198,6 +198,8 @@ const RESET_OPTIONS: readonly string[] = [
   'hangSevereMs',
   'holdBlackout',
   'ignoreErrors',
+  'ignoreExtensionErrors',
+  'ignoreScriptUrls',
   'instrumentIncomingRequests',
   'limitDetectedReports',
   'ipcMain',

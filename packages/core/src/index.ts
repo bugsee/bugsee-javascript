@@ -340,6 +340,8 @@ export {
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
   FAIL_ON_BOOLEAN_OPTION,
   IGNORE_ERRORS_OPTION_KEY,
+  IGNORE_EXTENSION_ERRORS_OPTION_KEY,
+  IGNORE_SCRIPT_URLS_OPTION_KEY,
   type OptionDefinition,
   type ResolvedLaunchOptions,
   resolveFailClosedBoolean,

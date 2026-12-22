@@ -8,6 +8,8 @@ import {
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
   FAIL_ON_BOOLEAN_OPTION,
   IGNORE_ERRORS_OPTION_KEY,
+  IGNORE_EXTENSION_ERRORS_OPTION_KEY,
+  IGNORE_SCRIPT_URLS_OPTION_KEY,
   type OptionDefinition,
   resolveFailClosedBoolean,
   resolveFailOnBoolean,
@@ -196,6 +198,7 @@ describe('COMMON_OPTION_DEFINITIONS', () => {
       [BugseeOption.ReportingDefaultErrorPriority]: 'high',
       [BugseeOption.ReportingDefaultBugPriority]: 'high',
       [DETECTED_REPORT_LIMIT_OPTION_KEY]: true,
+      [IGNORE_EXTENSION_ERRORS_OPTION_KEY]: true,
       [BugseeOption.NotifyFlushDelay]: 0,
     });
   });
@@ -356,6 +359,7 @@ describe('every boolean launch option: undefined / null / 0 / "" / "false" / "tr
     'detectCrashes',
     'captureNetworkDefaultSanitizer',
     'limitDetectedReports', // flood control: protective, invalid keeps it ON
+    'ignoreExtensionErrors', // invalid keeps the default (ON)
   ] as const;
   const defaultOff = ['captureNetworkBodyWithoutType', 'detectHttpErrors'] as const;
   const invalids: unknown[] = [null, 0, '', 'false', 'true', 1];
@@ -592,5 +596,27 @@ describe('option normalisers', () => {
     expect(onError).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(ok.canonical)).toContain('ignore-errors');
     expect(JSON.stringify(bad.canonical)).not.toContain('ignore-errors');
+  });
+
+  it('ignoreScriptUrls / ignoreExtensionErrors: recorded, defaults, invalid values reported', () => {
+    const onError = vi.fn();
+    const ok = resolveLaunchOptions(
+      { ignoreScriptUrls: ['cdn', /w\./g], ignoreExtensionErrors: false },
+      COMMON_OPTION_DEFINITIONS,
+      onError,
+    );
+    expect(ok.canonical[IGNORE_SCRIPT_URLS_OPTION_KEY]).toEqual([
+      'cdn',
+      { source: 'w\\.', flags: 'g' },
+    ]);
+    expect(ok.canonical[IGNORE_EXTENSION_ERRORS_OPTION_KEY]).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    const dflt = resolveLaunchOptions({}, COMMON_OPTION_DEFINITIONS, onError);
+    expect(dflt.canonical[IGNORE_EXTENSION_ERRORS_OPTION_KEY]).toBe(true);
+    expect(dflt.canonical[IGNORE_SCRIPT_URLS_OPTION_KEY]).toBeUndefined();
+    resolveLaunchOptions({ ignoreScriptUrls: 'cdn' }, COMMON_OPTION_DEFINITIONS, onError);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(IGNORE_SCRIPT_URLS_OPTION_KEY).toBe('com.bugsee.option.js.ignore-script-urls');
+    expect(IGNORE_EXTENSION_ERRORS_OPTION_KEY).toBe('com.bugsee.option.js.ignore-extension-errors');
   });
 });

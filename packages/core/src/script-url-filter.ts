@@ -1,0 +1,88 @@
+import { ArrayIsArray } from '@bugsee/util';
+import { isEngineFile, isExtensionFile } from './crash';
+import { type IgnoreErrorRule, MAX_MATCH_LENGTH } from './report-ignore';
+import type { ReportingRequest } from './reporting';
+
+// URL-based report filters, the sibling of the message-based `ignoreErrors` (report-ignore.ts). Two rules share one judgment, "does
+// EVERY script frame of this DETECTED report come from a source the application does not own?":
+//   - built in (`ignoreExtensionErrors`, default on): the source is a browser extension (`chrome-extension://…`);
+//   - the application's own (`ignoreScriptUrls`): a string (substring) or RegExp matched against the frame's script URL.
+// ALL frames, never the top one: an application error that merely passes THROUGH a widget's or an extension's frame (its callback, a
+// patched `fetch`) is still the application's to fix, and only a stack with nothing of the application's in it is noise. Frames with no
+// script (the engine's `[native code]` / a lineless `<anonymous>`) say nothing either way and are skipped; a frame with a file that does
+// not match keeps the report, and so does a report with no judgeable frame at all (fail open: it is sent).
+
+/** Mechanisms of a DETECTED error that carry a script stack (`http-error` carries none, an application's `logException` is its own data). */
+const DETECTED_STACK_MECHANISMS: readonly unknown[] = ['uncaught', 'unhandledrejection'];
+
+/** Is this report an automatically captured error with a script stack? An application's own `logException` never is. */
+export function isDetectedScriptReport(request: ReportingRequest): boolean {
+  return (
+    (request.report.type === 'crash' || request.report.type === 'error') &&
+    DETECTED_STACK_MECHANISMS.includes(request.source.mechanism)
+  );
+}
+
+/** The most frames judged: a longer list (a handler can leave a million) is not judged, so the report is sent. */
+const MAX_JUDGED_FRAMES = 1024;
+
+/**
+ * The script URLs the exception's own frames run in (engine-native frames left out). `undefined`: nothing judgeable, or a report that
+ * cannot be read (a revoked Proxy, a throwing getter): the filter fails open and says nothing, the report path tells what it cannot read.
+ */
+function scriptUrls(request: ReportingRequest): string[] | undefined {
+  try {
+    const crash = request.report.crash;
+    const frames: unknown =
+      crash != null ? (crash as { exception?: { frames?: unknown } }).exception?.frames : undefined;
+    if (!ArrayIsArray(frames) || frames.length > MAX_JUDGED_FRAMES) return undefined;
+    const urls: string[] = [];
+    for (const frame of frames as { data?: { source?: unknown; line?: unknown } | null }[]) {
+      const source = frame?.data?.source;
+      if (typeof source !== 'string') continue;
+      if (isEngineFile(source, frame.data?.line as number | undefined)) continue;
+      urls.push(source);
+    }
+    return urls.length === 0 ? undefined : urls;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Does every script frame of the report satisfy `matches`? False for a report with none to judge. */
+export function allScriptFramesMatch(
+  request: ReportingRequest,
+  matches: (url: string) => boolean,
+): boolean {
+  const urls = scriptUrls(request);
+  return urls !== undefined && urls.every(matches);
+}
+
+/** The built-in rule: every script frame is a browser extension's. */
+export const isExtensionOnlyReport = (request: ReportingRequest): boolean =>
+  allScriptFramesMatch(request, isExtensionFile);
+
+const compileUrlRule = (rule: IgnoreErrorRule): ((url: string) => boolean) | undefined => {
+  if (typeof rule === 'string') return (url) => url.includes(rule);
+  try {
+    const pattern = new RegExp(rule.source, rule.flags);
+    return (url) => {
+      if (url.length > MAX_MATCH_LENGTH) return false;
+      pattern.lastIndex = 0; // g/y keep state between calls
+      return pattern.test(url);
+    };
+  } catch {
+    return undefined;
+  }
+};
+
+/** The predicate of the `ignoreScriptUrls` rules (already validated by `normalizeIgnoreErrors`): true when every script frame matches a rule. */
+export function createScriptUrlIgnorer(
+  rules: readonly IgnoreErrorRule[],
+): (request: ReportingRequest) => boolean {
+  const matchers = rules.flatMap((rule) => compileUrlRule(rule) ?? []);
+  if (matchers.length === 0) return () => false;
+  return (request) =>
+    isDetectedScriptReport(request) &&
+    allScriptFramesMatch(request, (url) => matchers.some((matches) => matches(url)));
+}
