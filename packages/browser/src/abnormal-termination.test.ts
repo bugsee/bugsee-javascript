@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createTerminationSentinel,
   linkPageSession,
-  PAGE_SESSION_KEY,
+  pageSessionKey,
   TERMINATION_DOMAIN,
   TERMINATION_HEARTBEAT_MS,
   vetTerminationMarkers,
@@ -593,13 +593,36 @@ describe('vetTerminationMarkers', () => {
 
 describe('linkPageSession', () => {
   it('returns the previous session id and stores the new one', () => {
-    const items = new Map<string, string>([[PAGE_SESSION_KEY, 'previous']]);
+    const items = new Map<string, string>([[pageSessionKey('tok'), 'previous']]);
     const storage = {
       getItem: (k: string) => items.get(k) ?? null,
       setItem: (k: string, v: string) => void items.set(k, v),
     };
-    expect(linkPageSession(storage, 'now')).toBe('previous');
-    expect(items.get(PAGE_SESSION_KEY)).toBe('now');
+    expect(linkPageSession(storage, 'tok', 'now')).toBe('previous');
+    expect(items.get(pageSessionKey('tok'))).toBe('now');
+  });
+
+  it('keeps one predecessor per app token: two tokens in one tab never overwrite each other', () => {
+    const items = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+    };
+    expect(linkPageSession(storage, 'a', 'a1')).toBeUndefined();
+    expect(linkPageSession(storage, 'b', 'b1')).toBeUndefined();
+    expect(linkPageSession(storage, 'a', 'a2')).toBe('a1');
+    expect(linkPageSession(storage, 'b', 'b2')).toBe('b1');
+    expect(pageSessionKey('a')).not.toBe(pageSessionKey('b'));
+    expect(pageSessionKey('secret-token')).not.toContain('secret-token');
+  });
+
+  it('ignores the unscoped key an earlier build wrote', () => {
+    const items = new Map<string, string>([['bugsee:page-session', 'legacy']]);
+    const storage = {
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+    };
+    expect(linkPageSession(storage, 'tok', 'now')).toBeUndefined();
   });
 
   it('is undefined for a first session or no storage', () => {
@@ -608,9 +631,9 @@ describe('linkPageSession', () => {
       getItem: (k: string) => items.get(k) ?? null,
       setItem: (k: string, v: string) => void items.set(k, v),
     };
-    expect(linkPageSession(storage, 'first')).toBeUndefined();
-    expect(items.get(PAGE_SESSION_KEY)).toBe('first');
-    expect(linkPageSession(undefined, 'x')).toBeUndefined();
+    expect(linkPageSession(storage, 'tok', 'first')).toBeUndefined();
+    expect(items.get(pageSessionKey('tok'))).toBe('first');
+    expect(linkPageSession(undefined, 'tok', 'x')).toBeUndefined();
   });
 
   it('a failed write keeps the predecessor it already read (a discard restore is still recognised)', () => {
@@ -621,7 +644,7 @@ describe('linkPageSession', () => {
         throw new Error('QuotaExceededError');
       },
     };
-    expect(linkPageSession(storage, 'now', (e) => errors.push((e as Error).message))).toBe(
+    expect(linkPageSession(storage, 'tok', 'now', (e) => errors.push((e as Error).message))).toBe(
       'previous',
     );
     expect(errors).toEqual(['QuotaExceededError']);
@@ -635,7 +658,9 @@ describe('linkPageSession', () => {
       },
       setItem: () => {},
     };
-    expect(linkPageSession(blocked, 'x', (e) => errors.push((e as Error).message))).toBeUndefined();
+    expect(
+      linkPageSession(blocked, 'tok', 'x', (e) => errors.push((e as Error).message)),
+    ).toBeUndefined();
     expect(errors).toEqual(['SecurityError']);
   });
 });
