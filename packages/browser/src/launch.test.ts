@@ -7574,6 +7574,7 @@ describe('launch — abnormal termination', () => {
     locks: LockManagerLike,
     p: ReturnType<typeof page>,
     wallNow = 1000,
+    over: Partial<BugseeLaunchOptions> = {},
   ) => {
     const recorded = recordingTransport();
     return {
@@ -7591,6 +7592,7 @@ describe('launch — abnormal termination', () => {
             window: p.win,
             document: p.doc,
             carrier: {}, // one tab = one process Carrier: each launch here is its own page
+            ...over,
           }),
         ),
     };
@@ -7766,6 +7768,79 @@ describe('launch — abnormal termination', () => {
     const text = new TextDecoder().decode(entry?.[1]);
     expect(text).toContain('exit_probable');
     expect(text).not.toContain('exit_route');
+  });
+
+  it('a blocked sessionStorage costs only the discard link, and is reported', async () => {
+    const errors: string[] = [];
+    const p = page();
+    (p.win as unknown as { sessionStorage: unknown }).sessionStorage = {
+      getItem: () => {
+        throw new Error('storage-blocked');
+      },
+      setItem: () => {
+        throw new Error('storage-blocked');
+      },
+    };
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), p, 1000, {
+      onError: (e: unknown) => errors.push((e as Error).message),
+    }).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the record is still written
+    expect(errors).toContain('storage-blocked');
+  });
+
+  it('a record write the store refuses is reported, not thrown into the page', async () => {
+    const errors: string[] = [];
+    const real = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (
+        value instanceof Uint8Array &&
+        new TextDecoder().decode(value).includes('exit_probable')
+      ) {
+        throw new Error('record-refused');
+      }
+      return real.call(this, value, key);
+    });
+    try {
+      await termination(new IDBFactory(), fakeWebLocks(), page(), 1000, {
+        onError: (e: unknown) => errors.push((e as Error).message),
+      }).launch();
+      await vi.waitFor(() => expect(errors).toContain('record-refused'));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a dead page session that could not be re-stamped is still reported, and the failure is told', async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page(), 1_000_000).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const errors: string[] = [];
+    const real = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (value instanceof Uint8Array && new TextDecoder().decode(value).includes('age_ms')) {
+        throw new Error('stamp-failed');
+      }
+      return real.call(this, value, key);
+    });
+    try {
+      const second = termination(idb, fakeWebLocks(), page(), 1_090_000, {
+        onError: (e: unknown) => errors.push((e as Error).message),
+      });
+      await second.launch();
+      await vi.waitFor(() => expect(second.recorded.puts).toHaveLength(1));
+      await vi.waitFor(() => expect(errors).toContain('stamp-failed'));
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('recover:false writes no record at all, and nothing into the page sessionStorage', async () => {

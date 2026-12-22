@@ -269,6 +269,8 @@ export function vetTerminationMarkers(options: {
         markers.remove(id);
         continue;
       }
+      // Stamped by an earlier launch whose upload did not settle: the age is how old the record was when it was FIRST found.
+      if (typeof attributes.exit_last_heartbeat_age_ms === 'number') continue;
       const heartbeat = attributes.exit_last_heartbeat; // `attributes` is an object here: the flag above was read from it
       if (typeof heartbeat !== 'number') continue; // unreadable record: reported as it stands, with no age
       const stamped = markers.put({

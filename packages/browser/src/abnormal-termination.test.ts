@@ -503,6 +503,17 @@ describe('vetTerminationMarkers', () => {
     }
   });
 
+  it('a record an earlier launch already stamped keeps its first age (a retried upload is not re-aged)', () => {
+    const put = vi.fn();
+    const remove = vi.fn();
+    vetTerminationMarkers({
+      markers: { list: () => [recordOf({ exit_last_heartbeat_age_ms: 5 })], put, remove },
+      now: 10_000_000,
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it('a visible record with an unreadable heartbeat is kept as it stands (no age)', async () => {
     const put = vi.fn();
     const remove = vi.fn();
