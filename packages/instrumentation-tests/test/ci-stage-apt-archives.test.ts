@@ -208,10 +208,35 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     expect(complete()).toBe(true);
   });
 
-  it('reports complete=true for an empty archives directory (nothing to miss)', () => {
-    expect(run().status).toBe(0);
-    expect(complete()).toBe(true);
+  it('does not report complete for an empty archives directory: an empty complete entry is as harmful as a partial one', () => {
+    const r = run();
+    expect(r.status).toBe(0);
+    expect(complete()).toBe(false);
+    expect(r.stdout).toContain('no .deb files found in');
   });
+
+  it('does not report complete when ARCHIVES_DIR is missing', () => {
+    rmSync(archives, { recursive: true, force: true });
+    const r = run();
+    expect(r.status).toBe(0);
+    expect(complete()).toBe(false);
+    expect(r.stdout).toContain('no .deb files found in');
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'does not report complete when ARCHIVES_DIR is unreadable',
+    () => {
+      debs(archives, ['a']);
+      chmodSync(archives, 0o000);
+      try {
+        const r = run();
+        expect(r.status).toBe(0);
+        expect(complete()).toBe(false);
+      } finally {
+        chmodSync(archives, 0o755);
+      }
+    },
+  );
 
   it('does not report complete when the copy fails outright', () => {
     debs(archives, ['a', 'b']);

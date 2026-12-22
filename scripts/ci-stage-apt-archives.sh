@@ -5,7 +5,8 @@
 # worth writing when this run added at least MIN_NEW_DEBS .debs beyond the set that was restored into CACHE_DIR.
 # It also says whether the COMPLETE entry may be published (`complete=true`): only when every archived .deb is in CACHE_DIR
 # byte for byte. A staged file that differs (e.g. truncated by an earlier failed run, which `cp -n` never replaces) is overwritten
-# in place and compared again; one that still differs keeps the entry from being published.
+# in place and compared again; one that still differs keeps the entry from being published, as does an unreadable or empty
+# ARCHIVES_DIR (nothing to publish).
 # Every path/command is an env knob so the logic is testable without a real apt (ci-stage-apt-archives.test.ts).
 set -euo pipefail
 
@@ -39,8 +40,10 @@ $SUDO chown -R "$(id -u):$(id -g)" "$CACHE_DIR"
 # The complete cache entry is immutable and an exact hit skips staging, so it must only be published from a COMPLETE set: every
 # archived .deb has to be in CACHE_DIR, byte for byte (the swallowed `|| true` above must not hide a failed or partial copy).
 complete=true
+seen=0
 for deb in "$ARCHIVES_DIR"/*.deb; do
   [ -e "$deb" ] || continue
+  seen=$((seen + 1))
   staged="$CACHE_DIR/$(basename "$deb")"
   if ! cmp -s "$deb" "$staged"; then
     # `cp -n` never replaces a file already there, so a truncated copy left by an earlier failed run would otherwise block the
@@ -53,6 +56,12 @@ for deb in "$ARCHIVES_DIR"/*.deb; do
     fi
   fi
 done
+# Fail closed on a set it could not read: a missing/unreadable ARCHIVES_DIR leaves the glob literal, and an empty one has nothing
+# to publish; either would save an empty complete entry that every later exact hit restores.
+if [ "$seen" -eq 0 ]; then
+  echo "no .deb files found in $ARCHIVES_DIR: not publishing the complete entry"
+  complete=false
+fi
 # counted AFTER the repair pass: a bulk copy that failed midway may have had its remaining files staged by the repairs
 after=$(count_debs)
 added=$((after - before))
