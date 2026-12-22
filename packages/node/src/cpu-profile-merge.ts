@@ -40,7 +40,7 @@ function sampleTimes(profile: CpuProfile): number[] {
  * sequentially and rewrites `samples` and `children` to match; the root stays id 1.
  */
 function pruneUnsampled(nodes: NodeLike[], samples: number[]): void {
-  const keep = new Set<number>([1]);
+  const keep = new Set<number>();
   for (const id of samples) keep.add(id);
   // children come after their parent id-wise within a segment, but not across the merged list: walk from the leaves
   const parent = new Map<number, number>();
@@ -51,7 +51,9 @@ function pruneUnsampled(nodes: NodeLike[], samples: number[]): void {
   }
   const renumbered = new Map<number, number>();
   const kept = nodes.filter((n) => keep.has(n.id));
-  kept.forEach((n, i) => renumbered.set(n.id, i + 1));
+  kept.forEach((n, i) => {
+    renumbered.set(n.id, i + 1);
+  });
   for (const n of kept) {
     n.children = (n.children ?? []).flatMap((c) => {
       const mapped = renumbered.get(c);
