@@ -15,15 +15,19 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const read = (path: string): string => readFileSync(join(root, path), 'utf8');
 
 interface Step {
+  id?: string;
   name?: string;
   run?: string;
   uses?: string;
   if?: string;
   env?: Record<string, string>;
+  with?: Record<string, string>;
+  'timeout-minutes'?: number;
   'continue-on-error'?: unknown;
 }
 interface Job {
   name: string;
+  'timeout-minutes'?: number;
   if?: string;
   'continue-on-error'?: unknown;
   needs?: string[];
@@ -262,6 +266,16 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
   const ALLOWED_STEP_IFS: Readonly<Record<string, string>> = {
     "e2e-suite/Install Playwright's browsers (${{ matrix.browsers }})": "matrix.browsers != ''", // a shard that launches none
     'e2e-suite/Release the harness ports': 'always()', // cleanup, also after a failure
+    // #605 install caches: none runs a check. Staging and saving also run after a FAILED install, on purpose, so the apt
+    // archives it did download are kept for the next run; they cannot mask that failure (the install step above fails the job).
+    'e2e-suite/Playwright cache key (${{ matrix.browsers }})': "matrix.browsers != ''",
+    'e2e-suite/Restore Playwright browsers and apt archives': "matrix.browsers != ''",
+    'e2e-suite/Stage apt archives for the cache':
+      "always() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'",
+    'e2e-suite/Save Playwright browsers and apt archives':
+      "success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'",
+    'e2e-suite/Save partial Playwright cache after a failed install':
+      "failure() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true' && steps.pw-stage.outputs.worthwhile == 'true'",
     // PR metrics (pr-metrics.yml): report this shard's coverage even when a threshold failed. They run MORE often, never less, and
     // cannot mask a failure: the test step above still fails the job.
     'coverage/Collect coverage metrics': '${{ !cancelled() }}',
@@ -297,6 +311,135 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     }
     expect(tolerant.sort()).toEqual(ALLOWED_CONTINUE_ON_ERROR);
     expect(conditions).toEqual(ALLOWED_STEP_IFS);
+  });
+
+  // #605: the Playwright cache. Nothing else would notice Restore and Save drifting apart (actions/cache versions an entry by its
+  // paths, so a mismatch is a silent permanent miss), a failed run saving under the FINAL key (it would become an exact hit that is
+  // never completed), or the install step's worst case outgrowing its timeout-minutes.
+  it('the Playwright cache restores and saves the same paths and key, and a failed run never takes the final key', () => {
+    const steps = workflow().jobs['e2e-suite']?.steps ?? [];
+    const named = (n: string) => steps.find((x) => x.name?.startsWith(n));
+    const restore = named('Restore Playwright browsers');
+    const save = named('Save Playwright browsers');
+    const partial = named('Save partial Playwright');
+    const stage = steps.findIndex((x) => x.name?.startsWith('Stage apt archives'));
+    expect(restore?.with?.path).toContain('~/.cache/ms-playwright');
+    expect(restore?.with?.path).toContain('~/.cache/bugsee-apt-archives');
+    expect(save?.with?.path).toBe(restore?.with?.path);
+    expect(partial?.with?.path).toBe(restore?.with?.path);
+    expect(save?.with?.key).toBe(restore?.with?.key);
+    const keyRun = steps.find((x) => x.name?.startsWith('Playwright cache key'))?.run ?? '';
+    const emitted = (k: string) => new RegExp(`echo "${k}=([^"]+)"`).exec(keyRun)?.[1] ?? '';
+    const [completePrefix, partialPrefix] = (restore?.with?.['restore-keys'] ?? '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    // restore order: the COMPLETE-entry prefix first, the partial one last, each from its own output
+    expect(completePrefix).toContain('steps.pw-key.outputs.complete_prefix');
+    expect(partialPrefix).toContain('steps.pw-key.outputs.partial_prefix');
+    expect(restore?.with?.['restore-keys']?.split('\n').filter((l) => l.trim()).length).toBe(2);
+    expect(restore?.with?.key).toBe('${{ steps.pw-key.outputs.key }}');
+    expect(save?.with?.key).toBe(restore?.with?.key);
+    expect(partial?.with?.key).toBe('${{ steps.pw-key.outputs.partial_key }}');
+    // distinct prefixes: no complete key or prefix can match a partial one, and the other way round
+    const completeKey = emitted('key');
+    const partialKey = emitted('partial_key');
+    expect(completeKey.startsWith(emitted('complete_prefix'))).toBe(true);
+    expect(partialKey.startsWith(emitted('partial_prefix'))).toBe(true);
+    expect(partialKey.startsWith(emitted('complete_prefix'))).toBe(false);
+    expect(completeKey.startsWith(emitted('partial_prefix'))).toBe(false);
+    for (const prefix of [emitted('complete_prefix'), emitted('partial_prefix')]) {
+      for (const part of ['${version}', '${ImageOS}', '${browsers}'])
+        expect(prefix).toContain(part);
+      expect(prefix).not.toContain('${ImageVersion}');
+    }
+    expect(completeKey).toContain('${ImageVersion}');
+    // one partial slot per run attempt and set: run id + attempt, and NO shard (a shard would multiply ~1 GB entries)
+    expect(partialKey).toContain('${GITHUB_RUN_ID}');
+    expect(partialKey).toContain('${GITHUB_RUN_ATTEMPT}');
+    expect(partialKey).not.toContain('shard');
+    // no browser set's prefix may match another set's key (chromium-- must not restore chromium-firefox-webkit--)
+    const withSet = (t: string, b: string) => t.replace('${browsers}', b);
+    for (const [prefix, key] of [
+      [emitted('complete_prefix'), completeKey],
+      [emitted('partial_prefix'), partialKey],
+    ] as const) {
+      expect(withSet(key, 'chromium-firefox-webkit').startsWith(withSet(prefix, 'chromium'))).toBe(
+        false,
+      );
+      expect(withSet(key, 'chromium').startsWith(withSet(prefix, 'chromium-firefox-webkit'))).toBe(
+        false,
+      );
+    }
+    // a partial is saved only when staging found enough new .debs
+    expect(partial?.if).toContain("steps.pw-stage.outputs.worthwhile == 'true'");
+    expect(steps[stage]?.id).toBe('pw-stage');
+    expect(steps[stage]?.run).toBe('scripts/ci-stage-apt-archives.sh'); // the staging logic is behaviour-tested on its own
+    expect(steps[stage]?.env?.MIN_NEW_DEBS).toMatch(/^[1-9]\d*$/);
+    const install = steps.findIndex((x) => x.name?.startsWith('Install Playwright'));
+    // the `steps.<id>.outputs` references must name real step ids (a rename would read as '' and silently drop the guards)
+    expect(steps.find((x) => x.name?.startsWith('Playwright cache key'))?.id).toBe('pw-key');
+    expect(restore?.id).toBe('pw-cache');
+    // the version really is the last word of `playwright --version`, and CI runs the script's tested defaults
+    expect(steps.find((x) => x.name?.startsWith('Playwright cache key'))?.run).toContain(
+      "awk '{print $NF}'",
+    );
+    const e2e = steps.findIndex((x) => x.name?.startsWith('E2E suites'));
+    expect(steps.findIndex((x) => x === save)).toBeLessThan(e2e); // a failing test must not turn the final save into a partial one
+    expect(steps.findIndex((x) => x === partial)).toBeLessThan(e2e);
+    expect(steps.find((x) => x.name?.startsWith('Playwright cache key'))?.run).toContain('exit 1'); // an unreadable version is not a key
+    const keyStep = steps.findIndex((x) => x.name?.startsWith('Playwright cache key'));
+    expect(keyStep).toBeLessThan(steps.findIndex((x) => x === restore));
+    expect(steps.findIndex((x) => x === restore)).toBeLessThan(install);
+    expect(steps[stage]?.if).toContain("steps.pw-key.outputs.key != ''");
+    expect(partial?.if).toContain("steps.pw-key.outputs.key != ''");
+    expect(steps[install]?.run?.indexOf('cp -n')).toBeLessThan(
+      steps[install]?.run?.indexOf('scripts/ci-install-playwright.sh') ?? -1,
+    );
+    expect(steps[install]?.run).toMatch(
+      /sudo cp -n .*bugsee-apt-archives.*\/var\/cache\/apt\/archives/,
+    ); // the restored .debs are seeded
+    expect(steps.findIndex((x) => x === partial)).toBeGreaterThan(stage);
+    expect(stage).toBeGreaterThan(steps.findIndex((x) => x.name?.startsWith('Install Playwright')));
+    expect(stage).toBeLessThan(steps.findIndex((x) => x === save));
+  });
+
+  it('a cold install on a slow mirror fits the install step, and the job outlives the step', () => {
+    const job = workflow().jobs['e2e-suite'];
+    const install = job?.steps.find((x) => x.name?.startsWith('Install Playwright'));
+    const script = readFileSync(
+      new URL('../../../scripts/ci-install-playwright.sh', import.meta.url),
+      'utf8',
+    );
+    // the workflow's env wins over the script's default, exactly as at run time (an empty value is unset to `${VAR:-default}`)
+    const knob = (name: string): number => {
+      const v =
+        install?.env?.[name] || new RegExp(`${name}=\\$\\{${name}:-(\\d+)\\}`).exec(script)?.[1];
+      expect(Number.isFinite(Number(v)) && v !== undefined, `${name} must be readable`).toBe(true);
+      return Number(v);
+    };
+    // Run 51088211557: ~100 kB/s for 140 MB of archives, progressing the whole time. Such a run must complete: the attempt is
+    // only killed when it stalls (so it never is), and the step limit has to cover the whole slow download.
+    const downloadSeconds = 140_000 / 100;
+    const aptDpkgAndBrowsers = 600;
+    const stalledAttempts = knob('MAX_ATTEMPTS') - 1;
+    const stall = knob('STALL_TIMEOUT') + knob('KILL_GRACE');
+    let backoff = 0;
+    for (let n = 1; n <= stalledAttempts; n++) backoff += n * knob('BACKOFF');
+    const lockWaits = knob('MAX_ATTEMPTS') * knob('LOCK_WAIT'); // contention before every attempt, the worst case
+    const total =
+      downloadSeconds + aptDpkgAndBrowsers + stalledAttempts * stall + backoff + lockWaits;
+    const stepSeconds = (install?.['timeout-minutes'] ?? 0) * 60;
+    expect(total).toBeLessThan(stepSeconds);
+    // the job must outlive the step (else the job limit, not the step's, ends a slow run) with room for setup and the suites
+    expect((job?.['timeout-minutes'] ?? 0) * 60).toBeGreaterThanOrEqual(stepSeconds + 25 * 60);
+    // the stall window must be long enough not to mistake a slow phase for a stall (a wall-clock cap is what failed in #605)
+    expect(knob('STALL_TIMEOUT')).toBeGreaterThanOrEqual(120);
+    expect(knob('WATCH_POLL')).toBeLessThanOrEqual(knob('STALL_TIMEOUT') / 10); // the stall window is not coarsened by the probe interval
+    expect(knob('KILL_GRACE')).toBeGreaterThan(0); // TERM gets a grace period before the KILL
+    // the defaults CI runs, pinned: a quiet edit of any of them changes how long a slow install may stall or take
+    expect([knob('STALL_TIMEOUT'), knob('WATCH_POLL'), knob('KILL_GRACE')]).toEqual([180, 5, 15]);
+    expect(install?.env).not.toHaveProperty('STALL_TIMEOUT'); // CI runs the tested default
   });
 
   // Round 16: the gate's jobs run the steps of the repository's own composite actions too (`uses: ./.github/actions/setup`): a
