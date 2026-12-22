@@ -686,7 +686,12 @@ export interface BugseeLaunchOptions {
    * complete. Only where a durable store exists (`persist`). Default TRUE; only boolean `false` opts out.
    */
   diskProtection?: boolean;
-  /** Detect window errors + unhandled rejections. Default true. */
+  /**
+   * Detect window errors + unhandled rejections, and (with `persist` and Web Locks) a page session that ended abnormally
+   * (a tab crash, an out-of-memory kill), reported as a probable `AppExit::Unknown` crash by the next launch. That report is
+   * rebuilt after the page is gone, so it does NOT pass `before` / `ignore`: an app that must send nothing without consent sets
+   * this to `false` (or `recover: false`). Default true.
+   */
   detectCrashes?: boolean;
   /**
    * Record where an asynchronous platform call was made (`video.play()`, `navigator.clipboard.*`, `getUserMedia`, ...), so that a
