@@ -46,10 +46,11 @@ If your page has a `trusted-types` allowlist, either:
 - pass your own policy, which must be on the allowlist too. Anything with `createScriptURL(url)` works (such as the result of `trustedTypes.createPolicy`), or a function `(url) => TrustedScriptURL`. Only the recorder's own `blob:` or `data:` worker URL is ever given to it:
 
 ```ts
-// This is the minimum: accept only the recorder's own blob: or data: worker URL, and nothing else.
+// Accept only a blob: URL of your own origin (the recorder's worker URL). A data: URL is refused on purpose: the recorder only
+// falls back to it when the blob: one failed, and a data: URL carries arbitrary script, which a policy should not bless.
 const policy = window.trustedTypes.createPolicy('my-app-worker', {
   createScriptURL: (url) => {
-    if (url.startsWith('blob:') || url.startsWith('data:text/javascript')) return url;
+    if (url.startsWith(`blob:${location.origin}/`)) return url;
     throw new TypeError('not the Bugsee worker');
   },
 });

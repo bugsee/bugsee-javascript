@@ -229,6 +229,8 @@ describe.each(ENGINES)('canvas replay under Trusted Types - real $name (#545)', 
     const out = await run(`${TT}; trusted-types app-worker-policy`, 'APP_POLICY');
     if (out === 'unsupported') return ctx.skip();
     expectCanvasWorks(out);
+    // the app's policy is tried first: bugsee-rrweb is never created, so the allowlist never refuses it (no violation)
+    expect(out.violations).toEqual([]);
   }, 120_000);
 
   it('an app policy that refuses, on an allowlist without bugsee-rrweb: skipped with the notice', async (ctx) => {
