@@ -191,7 +191,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
         return undefined;
       }
       // The merged chunk format orders samples by time: a profile that breaks the contract (not both arrays, or fewer
-      // `timeDeltas` than `samples`) has samples that cannot be placed in the window (those are left out; no profile.json when none can be placed), so say so
+      // `timeDeltas` than `samples`) may carry samples that cannot be placed in the window (any such are left out; no profile.json when none can be placed), so say so
       // once per controller (the latch is never reset) instead of dropping them silently.
       if (
         !reportedNonConforming &&
@@ -205,7 +205,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
         try {
           deps.onError?.(
             new Error(
-              'Bugsee: the cpuProfiler returned a profile without timestamped samples (`samples` and `timeDeltas` arrays, a `timeDeltas` entry for every sample); its samples cannot all be placed in the window (the ones without a timestamp are left out of profile.json)',
+              'Bugsee: the cpuProfiler returned a profile without timestamped samples (`samples` and `timeDeltas` arrays, a `timeDeltas` entry for every sample); any samples without a timestamp are left out of profile.json, and there is none when no sample has one',
             ),
           );
         } catch {
