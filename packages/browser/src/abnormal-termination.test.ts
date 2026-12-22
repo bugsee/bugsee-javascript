@@ -98,16 +98,31 @@ describe('createTerminationSentinel', () => {
     expect(marker.attributes).toEqual({});
     expect(marker.userIdentifier).toBeNull();
     expect(marker.request.id).toBe('crash-1');
-    expect(marker.request.source).toMatchObject({ type: 'crash', mechanism: 'uncaught' });
+    expect(marker.request.source).toEqual({
+      type: 'crash',
+      mechanism: 'uncaught',
+      origin: 'abnormal-termination',
+    });
     expect(marker.request.report).toMatchObject({
       type: 'crash',
       severity: 'blocker',
       summary: 'Application process exited',
       labels: [TERMINATION_DOMAIN, 'probable'],
     });
-    expect(marker.request.report.crash).toMatchObject({
+    expect(marker.request.report.description).toBe(
+      'AppExit::Unknown: the page session ended without a clean exit (probable crash, out of memory or kill)',
+    );
+    // the whole crash object: the one synthetic frame is what groups every termination of an app as ONE issue
+    expect(marker.request.report.crash).toEqual({
+      exception_type: 'error',
+      ndkCrash: false,
       handled: false,
-      exception: { name: 'AppExit', domain: 'AppExit::Unknown' },
+      exception: {
+        name: 'AppExit',
+        reason: 'AppExit::Unknown',
+        domain: 'AppExit::Unknown',
+        frames: [{ trace: 'BugseeDetector.appExit', user: false }],
+      },
     });
     expect(attrsOf(marker)).toEqual({
       [TERMINATION_PROBABLE]: true,
