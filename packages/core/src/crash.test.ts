@@ -3331,6 +3331,7 @@ describe('browser-extension frames', () => {
     'safari-extension://com.x/a.js',
     'ms-browser-extension://id/a.js',
     'CHROME-EXTENSION://ABC/a.js',
+    'webkit-masked-url://hidden/',
   ])('%s is an extension file and NOT a user frame', (file) => {
     expect(isExtensionFile(file)).toBe(true);
     expect(isUserFrame({ file, line: 1 })).toBe(false);
@@ -3342,6 +3343,9 @@ describe('browser-extension frames', () => {
     'chrome-extensions://a/b.js',
     'xchrome-extension://a/b.js',
     'extension://a/b.js',
+    'chrome-extension:foo.js',
+    'moz-extension:x',
+    'webkit-masked-url:hidden',
     'https://app.example/main.js',
   ])('%s is not an extension file, and stays a user frame', (file) => {
     expect(isExtensionFile(file)).toBe(false);
@@ -3407,6 +3411,9 @@ describe('an application that IS a browser extension (own origin)', () => {
         line: 1,
       }),
     ).toBe(true);
+    const masked = await loadAs('global code@webkit-masked-url://hidden/:1:2');
+    expect(masked.OWN_EXTENSION_ORIGIN).toBe('webkit-masked-url://hidden');
+    expect(masked.isUserFrame({ file: 'webkit-masked-url://hidden/', line: 1 })).toBe(true);
     const none = await loadAs('');
     expect(none.OWN_EXTENSION_ORIGIN).toBeUndefined();
   });
