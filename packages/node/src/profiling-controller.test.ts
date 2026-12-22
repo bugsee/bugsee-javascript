@@ -739,6 +739,44 @@ describe('chunked retention', () => {
     expect((p?.timeDeltas ?? []).every((d) => d >= 0)).toBe(true);
   });
 
+  it('the backstop limits are inclusive: exactly the budget is kept whole, with no marker', async () => {
+    const bySamples = make(
+      [chunk(0, MAX_RETAINED_SAMPLES / 2), chunk(1e6, MAX_RETAINED_SAMPLES / 2)],
+      1e9,
+    );
+    await tick(bySamples.s);
+    const p = await snap(bySamples.c);
+    expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES);
+    expect(p?.bugsee).toBeUndefined();
+    const byNodes = make(
+      [chunk(0, 2, MAX_RETAINED_NODES / 2), chunk(1e6, 2, MAX_RETAINED_NODES / 2)],
+      1e9,
+    );
+    await tick(byNodes.s);
+    const q = await snap(byNodes.c);
+    expect(q?.samples).toHaveLength(4);
+    expect(q?.bugsee).toBeUndefined();
+  });
+
+  it('stop() forgets the retained chunks and the recorded drops', async () => {
+    const half = MAX_RETAINED_SAMPLES / 2 + 1;
+    const { c, s } = make([chunk(0, half), chunk(1e6, half), chunk(2e6, 2)], 1e9);
+    await tick(s);
+    await tick(s); // two chunks retained, the older dropped (a recorded drop)
+    c.stop();
+    const p = await snap(c);
+    expect(p?.samples).toHaveLength(2); // only the report's own segment
+    expect(p?.bugsee).toBeUndefined();
+  });
+
+  it('an expired chunk leaves the retained history, so a lone fresh chunk is returned as it is', async () => {
+    const fresh = chunk(100e6, 2);
+    const { c, s } = make([chunk(0, 2), fresh], 60_000);
+    await tick(s); // retains the first chunk
+    const data = (await c.snapshot(1))[0]?.data; // collects the second; the first ended > 60 s before it
+    expect(data).toBe(fresh);
+  });
+
   it('drops the OLDEST chunk when retained samples pass the backstop, never the newest, and marks it', async () => {
     const half = MAX_RETAINED_SAMPLES / 2 + 1;
     const { c, s } = make([chunk(0, half), chunk(1e9, half), chunk(2e9, half)], 1e9);

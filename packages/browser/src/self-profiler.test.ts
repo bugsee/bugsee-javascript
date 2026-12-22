@@ -561,6 +561,34 @@ describe('chunked retention', () => {
     });
   });
 
+  it('the backstop limits are inclusive: exactly the budget is kept whole, with no marker', async () => {
+    const run = async (a: ProfilerTrace, b: ProfilerTrace) => {
+      const { sp, ticks, setNow } = setup([a, b], { windowMs: 1e13 });
+      sp.start();
+      setNow(60_000);
+      ticks[0]?.();
+      await flush();
+      setNow(1e11 + 1);
+      return profileOf(sp);
+    };
+    const half = MAX_RETAINED_SAMPLES / 2;
+    const bySamples = await run(
+      trace({ samples: samplesAt(0, half, 10_000) }),
+      trace({ samples: samplesAt(1e11, half, 10_000) }),
+    );
+    expect(real(bySamples)).toHaveLength(MAX_RETAINED_SAMPLES);
+    expect(bySamples?.bugsee).toBeUndefined();
+    const stacky = (from: number) =>
+      trace({
+        frames: [{ name: 'f' }],
+        stacks: Array.from({ length: MAX_RETAINED_STACKS / 2 }, () => ({ frameId: 0 })),
+        samples: samplesAt(from, 2, 10_000),
+      });
+    const byStacks = await run(stacky(0), stacky(1e11));
+    expect(real(byStacks)).toHaveLength(4);
+    expect(byStacks?.bugsee).toBeUndefined();
+  });
+
   it('backstop on stacks: a few samples but many unique stacks still trips it', async () => {
     const stacky = (from: number) =>
       trace({
