@@ -14,13 +14,12 @@
 // explicit override — so it exercises the one path where the bug cannot appear. This file deliberately
 // leaves the preset unset and lets Nitro detect it, which is what a customer's CI does.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { appDir, readServerTree } from './app-dir';
 
-const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-const workerBundle = join(appDir, 'dist', '_worker.js', 'chunks', 'nitro', 'nitro.mjs');
+const workerBundle = join(appDir, 'dist', '_worker.js'); // the whole worker tree: its layout differs by Nitro major
 
 describe('@bugsee/nuxt — auto-detected Cloudflare preset', () => {
   let bundle = '';
@@ -42,7 +41,7 @@ describe('@bugsee/nuxt — auto-detected Cloudflare preset', () => {
     if (!existsSync(workerBundle)) {
       throw new Error(`worker bundle not found at ${workerBundle}`);
     }
-    bundle = readFileSync(workerBundle, 'utf8');
+    bundle = readServerTree(workerBundle);
   });
 
   afterAll(() => {

@@ -6,11 +6,10 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { appDir } from './app-dir';
 
-const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const outputDir = join(appDir, '.output');
 const serverDir = join(outputDir, 'server');
 const DEBUG_ID = /\/\/# debugId=([0-9a-f-]{36})/i;
@@ -88,7 +87,8 @@ describe('@bugsee/nuxt — real Nuxt build, server source maps', () => {
     await build('keep');
     const mapped = bundles().filter((f) => existsSync(`${f}.map`));
     expect(mapped.length).toBeGreaterThan(5);
-    expect(mapped.some((f) => f.includes(join('chunks', 'routes')))).toBe(true);
+    // Nitro 2 writes routes under `chunks/routes`, Nitro 3 under `_routes`.
+    expect(mapped.some((f) => /[\\/](?:chunks[\\/]routes|_routes)[\\/]/.test(f))).toBe(true);
     const ids = mapped.map(debugIdOf);
     expect(ids.every((id) => id !== undefined)).toBe(true);
     const sent = bodies.join('\n');

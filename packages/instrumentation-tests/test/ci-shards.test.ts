@@ -273,7 +273,7 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     'e2e-suite/Stage apt archives for the cache':
       "always() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'",
     'e2e-suite/Save Playwright browsers and apt archives':
-      "success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'",
+      "success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true' && steps.pw-stage.outputs.complete == 'true'",
     'e2e-suite/Save partial Playwright cache after a failed install':
       "failure() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true' && steps.pw-stage.outputs.worthwhile == 'true'",
     // PR metrics (pr-metrics.yml): report this shard's coverage even when a threshold failed. They run MORE often, never less, and
@@ -373,6 +373,8 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     }
     // a partial is saved only when staging found enough new .debs
     expect(partial?.if).toContain("steps.pw-stage.outputs.worthwhile == 'true'");
+    // the immutable complete entry is only published from a completely staged set
+    expect(save?.if).toContain("steps.pw-stage.outputs.complete == 'true'");
     expect(steps[stage]?.id).toBe('pw-stage');
     expect(steps[stage]?.run).toBe('scripts/ci-stage-apt-archives.sh'); // the staging logic is behaviour-tested on its own
     expect(steps[stage]?.env?.MIN_NEW_DEBS).toMatch(/^[1-9]\d*$/);

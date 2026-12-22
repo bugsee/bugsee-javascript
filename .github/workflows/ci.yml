@@ -303,6 +303,20 @@ jobs:
             package: '@bugsee/nuxt-e2e'
             args: ''
             browsers: ''
+          # The same test files as `nuxt`, against a Nuxt 5 alpha fixture on Nitro v3 / on Nitro v2 (nuxt and nitro exact-pinned; nitropack ^2.14 held by the lockfile)
+          - shard: nuxt5
+            package: '@bugsee/nuxt5-e2e'
+            args: ''
+            browsers: ''
+          - shard: nuxt5-nitro2
+            package: '@bugsee/nuxt5-nitro2-e2e'
+            args: ''
+            browsers: ''
+          # Nuxt 4.5: older than 4.6 (no `nuxt/server`), so the module's legacy nitropack/runtime plugins run for real
+          - shard: nuxt4-legacy
+            package: '@bugsee/nuxt4-legacy-e2e'
+            args: ''
+            browsers: ''
           - shard: sveltekit
             package: '@bugsee/sveltekit-e2e'
             args: ''
@@ -418,7 +432,9 @@ jobs:
       # Runs after a failure too (see the cache comment above). Not on an exact hit: that entry is already complete.
       # It also decides whether a FAILED install is worth a partial entry: only when it downloaded at least MIN_NEW_DEBS
       # .debs beyond the restored set (scripts/ci-stage-apt-archives.sh, tested in ci-stage-apt-archives.test.ts). A partial is ~1 GB against a 10 GB repo cache that the turbo/pnpm caches share, so
-      # an empty one (the install died before apt fetched anything) must not be written.
+      # an empty one (the install died before apt fetched anything) must not be written. It also reports `complete=true` only when
+      # every archived .deb was staged byte for byte; the immutable complete entry is saved only then (a swallowed copy failure
+      # must not publish an incomplete set that an exact hit could never repair).
       - name: Stage apt archives for the cache
         if: always() && steps.pw-key.outputs.key != '' && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'
         id: pw-stage
@@ -427,7 +443,7 @@ jobs:
         run: scripts/ci-stage-apt-archives.sh
 
       - name: Save Playwright browsers and apt archives
-        if: success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true'
+        if: success() && matrix.browsers != '' && steps.pw-cache.outputs.cache-hit != 'true' && steps.pw-stage.outputs.complete == 'true'
         uses: actions/cache/save@v6
         with:
           path: |

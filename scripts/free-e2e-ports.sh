@@ -24,11 +24,15 @@ cd "$(dirname "$0")/.."
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
-PORTS=$(grep -rhoE '^[[:space:]]*const port = [0-9]+' packages/*-e2e/test/*.e2e.ts 2>/dev/null \
-  | grep -oE '[0-9]+' | sort -u)
+# `const port = <n>` literals, plus the `BUGSEE_E2E_PORT` override the four Nuxt suites share one test file with
+# (its default in the test file, each suite's own port in its vitest.config.ts).
+PORTS=$( {
+  grep -rhoE '^[[:space:]]*const port = [0-9]+' packages/*-e2e/test/*.e2e.ts 2>/dev/null | grep -oE '[0-9]+'
+  grep -rhoE 'BUGSEE_E2E_PORT[^0-9]*[0-9]+' packages/*-e2e/test/*.e2e.ts packages/*-e2e/vitest.config.ts 2>/dev/null | grep -oE '[0-9]+$'
+} | sort -u)
 
 if [ -z "$PORTS" ]; then
-  echo "free-e2e-ports: found no 'const port = <n>' in packages/*-e2e/test/*.e2e.ts." >&2
+  echo "free-e2e-ports: found no 'const port = <n>' / BUGSEE_E2E_PORT in packages/*-e2e/test/*.e2e.ts or vitest.config.ts." >&2
   echo "  The harnesses moved or changed shape; this guard is no longer pointed at anything." >&2
   exit 1
 fi

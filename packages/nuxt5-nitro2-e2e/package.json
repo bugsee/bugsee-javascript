@@ -1,0 +1,23 @@
+{
+  "name": "@bugsee/nuxt5-nitro2-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Real-Nuxt 5 + Nitro v2 (nitropack) e2e: the @bugsee/nuxt-e2e files run against a Nuxt 5 fixture that keeps Nitro v2. Not in `pnpm test`.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "vitest run"
+  },
+  "dependencies": {
+    "@bugsee/e2e-kit": "workspace:*",
+    "@bugsee/nuxt": "workspace:*",
+    "@bugsee/util": "workspace:*",
+    "@bugsee/vite-plugin": "workspace:*"
+  },
+  "devDependencies": {
+    "@nuxt/nitropack-server": "5.0.0-alpha.0",
+    "nitropack": "^2.14.0",
+    "nuxt": "5.0.0-alpha.0",
+    "vitest": "^4.1.12"
+  }
+}

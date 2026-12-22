@@ -184,6 +184,102 @@ describe('installBugseeNitroEdge', () => {
     expect(resolveWaitUntil).toHaveBeenCalledWith(cfCtx); // Cloudflare path
   });
 
+  // Nitro v3 (h3 v2): the ExecutionContext is NOT on `event.context`; the request carries `waitUntil` (`req.waitUntil`) and
+  // the platform bag is `event.runtime.cloudflare`.
+  it('Nitro v3: resolves waitUntil from `event.req.waitUntil`, bound to the request', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    const seen: Array<{ self: unknown; promise: unknown }> = [];
+    const req = {
+      waitUntil(this: unknown, promise: unknown) {
+        seen.push({ self: this, promise });
+      },
+    };
+    fireError(new Error('x'), { event: { req } } as never);
+
+    const ctx = resolveWaitUntil.mock.calls.at(-1)?.[0] as { waitUntil: (p: unknown) => void };
+    const p = Promise.resolve();
+    ctx.waitUntil(p);
+    expect(seen).toEqual([{ self: req, promise: p }]);
+  });
+
+  it('Nitro v3: falls back to `event.runtime.cloudflare.context`', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    const cfCtx = { waitUntil: vi.fn() };
+    fireError(new Error('x'), { event: { runtime: { cloudflare: { context: cfCtx } } } } as never);
+
+    expect(resolveWaitUntil).toHaveBeenCalledWith(cfCtx);
+  });
+
+  it('Nitro v3: a `req` WITHOUT waitUntil does not shadow `event.runtime.cloudflare.context`', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    const cfCtx = { waitUntil: vi.fn() };
+    fireError(new Error('x'), {
+      event: { req: {}, runtime: { cloudflare: { context: cfCtx } } },
+    } as never);
+
+    expect(resolveWaitUntil).toHaveBeenCalledWith(cfCtx);
+  });
+
+  it('Nitro v3: `req.waitUntil` wins over `event.runtime.cloudflare.context` when both exist', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    const reqWait = vi.fn();
+    const cfCtx = { waitUntil: vi.fn() };
+    fireError(new Error('x'), {
+      event: { req: { waitUntil: reqWait }, runtime: { cloudflare: { context: cfCtx } } },
+    } as never);
+
+    const ctx = resolveWaitUntil.mock.calls.at(-1)?.[0] as { waitUntil: (p: unknown) => void };
+    expect(ctx).not.toBe(cfCtx);
+    ctx.waitUntil(Promise.resolve());
+    expect(reqWait).toHaveBeenCalledTimes(1);
+    expect(cfCtx.waitUntil).not.toHaveBeenCalled();
+  });
+
+  it('Nitro v3: a `waitUntil` getter that throws on its SECOND read cannot break the error hook', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    let reads = 0;
+    const fn = vi.fn();
+    const req = {
+      get waitUntil() {
+        if (++reads > 1) throw new Error('hostile');
+        return fn;
+      },
+    };
+    fireError(new Error('x'), { event: { req } } as never);
+
+    const ctx = resolveWaitUntil.mock.calls.at(-1)?.[0] as { waitUntil: (p: unknown) => void };
+    expect(() => ctx.waitUntil(Promise.resolve())).not.toThrow();
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefers the Nitro v2 `event.context.cloudflare.context` when both exist', () => {
+    const { nitroApp, fireError } = fakeNitro();
+    captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => fakeClient() as never });
+
+    const cfCtx = { waitUntil: vi.fn() };
+    fireError(new Error('x'), {
+      event: { context: { cloudflare: { context: cfCtx } }, req: { waitUntil: vi.fn() } },
+    } as never);
+
+    expect(resolveWaitUntil).toHaveBeenCalledWith(cfCtx);
+  });
+
   it('resolves waitUntil with no ctx on Vercel Edge (falls back to the global symbol)', () => {
     const { nitroApp, fireError } = fakeNitro();
     captureWaitUntil();
