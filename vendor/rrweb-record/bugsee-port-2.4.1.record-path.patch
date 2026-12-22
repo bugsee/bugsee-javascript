@@ -9154,11 +9154,10 @@ index aa9be94d..89280680 100644
  
 diff --git a/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts b/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts
 new file mode 100644
-index 00000000..42d961f5
+index 00000000..27055469
 --- /dev/null
 +++ b/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts
-@@ -0,0 +1,154 @@
-+import { untaintedAddEventListener } from '@rrweb/utils';
+@@ -0,0 +1,185 @@
 +import workerSource from '../../workers/image-bitmap-data-url-worker?worker-source';
 +import type { ImageBitmapDataURLRequestWorker } from '../../workers/image-bitmap-data-url-worker';
 +
@@ -9214,34 +9213,62 @@ index 00000000..42d961f5
 +}
 +
 +/**
-+ * The value to give `new Worker()` for the recorder's own `url`: from the injected policy, else from the named one, else
-+ * the string itself (a page without Trusted Types, or one that refuses both, where it fails exactly as before).
++ * A worker blob's own first act: free the `blob:` URL it was started from (a worker that started has no more use for it, and
++ * the page would otherwise hold the whole worker source in memory until it unloads). The `data:` fallback has no such URL.
 + */
-+function toWorkerURL(url: string, injected?: WorkerScriptURLPolicy): unknown {
-+  if (injected) {
++const REVOKE_SELF =
++  'try{(self.URL||self.webkitURL).revokeObjectURL(self.location.href)}catch(e){}\n';
++
++/**
++ * `new Worker()` for the recorder's own `url`, trying in order: what the injected policy makes of it, what the named one makes
++ * of it, the string itself. A candidate that the policy refuses (throws or answers nothing) or that the browser then refuses
++ * at the constructor is skipped for the next one, so an app policy the page does not accept still leaves `bugsee-rrweb`; the
++ * string comes last and throws the page's own error (a page without Trusted Types accepts it; one that refuses everything
++ * fails exactly as before).
++ */
++function constructWorker(
++  url: string,
++  injected?: WorkerScriptURLPolicy,
++): Worker {
++  const attempt = (arg: unknown): Worker | undefined => {
 +    try {
-+      const out =
++      return new Worker(arg as string);
++    } catch {
++      return undefined;
++    }
++  };
++  if (injected) {
++    let arg: unknown;
++    try {
++      arg =
 +        typeof injected === 'function'
 +          ? injected(url)
 +          : injected.createScriptURL(url);
-+      if (out != null) return out;
 +    } catch {
 +      // the app's policy refused it: try the named one
++    }
++    if (arg != null) {
++      const worker = attempt(arg);
++      if (worker) return worker;
 +    }
 +  }
 +  const policy = getNamedPolicy();
 +  if (policy) {
++    let arg: unknown;
 +    allowed.add(url);
 +    try {
-+      const out = policy.createScriptURL(url);
-+      if (out != null) return out;
++      arg = policy.createScriptURL(url);
 +    } catch {
 +      // refused
 +    } finally {
 +      allowed.delete(url);
 +    }
++    if (arg != null) {
++      const worker = attempt(arg);
++      if (worker) return worker;
++    }
 +  }
-+  return url;
++  return new Worker(url);
 +}
 +
 +/**
@@ -9249,7 +9276,8 @@ index 00000000..42d961f5
 + * `blob:` URL and then a `data:` one; that is a Trusted Types sink and a page that enforces
 + * `require-trusted-types-for 'script'` throws on both, so the whole recorder failed to start. The same two attempts, in the
 + * same order, now pass the URL through `injected` or the private `bugsee-rrweb` policy first. A page without Trusted Types
-+ * gets the strings, as before, and one that refuses the policy name keeps failing as before.
++ * gets the strings, as before, and one that refuses the policy name keeps failing as before. In the non-inline (web store)
++ * build the worker is Vite's own emitted file and `injected` has no effect.
 + */
 +export function createImageBitmapWorker(
 +  injected?: WorkerScriptURLPolicy,
@@ -9258,30 +9286,33 @@ index 00000000..42d961f5
 +    // the web-store build: Vite's own non-inline worker, no URL is built here
 +    return new (workerSource as unknown as new () => ImageBitmapDataURLRequestWorker)();
 +  }
-+  const make = (url: unknown) =>
-+    new Worker(url as string) as unknown as ImageBitmapDataURLRequestWorker;
 +  let objURL: string | undefined;
++  const host = self as unknown as Host;
++  const urlApi = host.URL || host.webkitURL;
 +  try {
-+    const host = self as unknown as Host;
-+    const urlApi = host.URL || host.webkitURL;
 +    objURL = urlApi!.createObjectURL(
-+      new Blob([workerSource], { type: 'text/javascript;charset=utf-8' }),
++      new Blob([REVOKE_SELF + workerSource], {
++        type: 'text/javascript;charset=utf-8',
++      }),
 +    );
 +    if (!objURL) throw new Error('no blob URL');
-+    const blobURL = objURL;
-+    const worker = make(toWorkerURL(blobURL, injected));
-+    untaintedAddEventListener(worker as unknown as EventTarget, 'error', () => {
-+      urlApi!.revokeObjectURL(blobURL);
-+    });
-+    return worker;
++    return constructWorker(
++      objURL,
++      injected,
++    ) as unknown as ImageBitmapDataURLRequestWorker;
 +  } catch {
-+    return make(
-+      toWorkerURL(
-+        'data:text/javascript;charset=utf-8,' +
-+          encodeURIComponent(workerSource),
-+        injected,
-+      ),
-+    );
++    // nothing started from the blob URL, so nothing would free it
++    if (objURL) {
++      try {
++        urlApi!.revokeObjectURL(objURL);
++      } catch {
++        // nothing to free
++      }
++    }
++    return constructWorker(
++      'data:text/javascript;charset=utf-8,' + encodeURIComponent(workerSource),
++      injected,
++    ) as unknown as ImageBitmapDataURLRequestWorker;
 +  }
 +}
 +
@@ -9736,7 +9767,7 @@ index 00000000..4447da25
 +  untaintedSetTimeout(fn, 0);
 +}
 diff --git a/packages/rrweb/src/types.ts b/packages/rrweb/src/types.ts
-index 0bd68c06..9c912986 100644
+index 0bd68c06..2de23830 100644
 --- a/packages/rrweb/src/types.ts
 +++ b/packages/rrweb/src/types.ts
 @@ -4,8 +4,12 @@ import type {
@@ -9860,7 +9891,7 @@ index 0bd68c06..9c912986 100644
 +   * snapshot worker's URL is passed through, for a page whose `trusted-types` CSP allowlist does not include the recorder's own
 +   * policy, `bugsee-rrweb`. Without it the recorder creates that one private policy per page (it only ever passes its own
 +   * worker URL). A page that refuses both keeps the old behaviour: building the worker throws. Used only by the canvas
-+   * snapshot mode (`recordCanvas` with a numeric `sampling.canvas`).
++   * snapshot mode (`recordCanvas` with a numeric `sampling.canvas`), and has no effect in the non-inline (web store) build.
 +   */
 +  workerScriptURLPolicy?: WorkerScriptURLPolicy;
    recordDOM?: boolean;
