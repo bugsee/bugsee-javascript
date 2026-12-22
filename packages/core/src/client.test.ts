@@ -3097,6 +3097,64 @@ describe('createClient — lifecycle', () => {
     expect(client.getStatus()).toBe(BugseeStatus.Stopped);
   });
 
+  describe('flush / stop timeout normalisation (#603)', () => {
+    const hung = () => {
+      const flush = vi.fn((_timeout?: number) => new Promise<boolean>(() => {}));
+      return { flush, uploadPipeline: { flush } as unknown as UploadPipeline };
+    };
+
+    it.each([
+      ['NaN', Number.NaN],
+      ['a negative value', -7],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+    ])('flush(%s) is no wait: the pipeline gets 0 and the call gives up at once', async (_n, value) => {
+      const { flush, uploadPipeline } = hung();
+      const client = createClient({ uploadPipeline });
+      expect(await client.flush(value)).toBe(false);
+      expect(flush).toHaveBeenCalledWith(0);
+    });
+
+    it.each([
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['2^31 (a timer would overflow and fire at once)', 2 ** 31],
+      ['2^31 - 1', 2 ** 31 - 1],
+    ])('flush(%s) is unbounded: the pipeline gets no timeout and the call keeps waiting', async (_n, value) => {
+      const { flush, uploadPipeline } = hung();
+      const client = createClient({ uploadPipeline });
+      let settled = false;
+      void client.flush(value).then(() => {
+        settled = true;
+      });
+      await later(30);
+      expect(flush).toHaveBeenCalledWith(undefined);
+      expect(settled).toBe(false);
+    });
+
+    it('stop(NaN) gives up at once, stop(2^31) keeps waiting', async () => {
+      const first = createClient({ uploadPipeline: hung().uploadPipeline });
+      first.launch();
+      expect(await first.stop(Number.NaN)).toBe(false);
+      const second = createClient({ uploadPipeline: hung().uploadPipeline });
+      second.launch();
+      let settled = false;
+      void second.stop(2 ** 31).then(() => {
+        settled = true;
+      });
+      await later(30);
+      expect(settled).toBe(false);
+    });
+
+    it('a number is not told about, a non-number still is', async () => {
+      const errors: unknown[] = [];
+      const client = createClient({ onError: (e: unknown) => errors.push(e) });
+      await client.flush(Number.POSITIVE_INFINITY);
+      await client.flush(Number.NaN);
+      expect(errors).toEqual([]);
+      await client.flush('x' as never);
+      expect(errors).toHaveLength(1);
+    });
+  });
+
   it('getLaunchOptions / getHostLaunchOptions return copies of the supplied view (empty by default)', () => {
     expect(createClient().getLaunchOptions()).toEqual({});
     expect(createClient().getHostLaunchOptions()).toEqual({});

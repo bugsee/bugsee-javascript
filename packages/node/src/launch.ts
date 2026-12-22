@@ -98,6 +98,7 @@ import type { ActiveSpanStore } from '@bugsee/performance';
 import { BugseeOption, DEFAULT_FILENAMES, type EnvironmentEnvelope } from '@bugsee/protocol';
 import { processTrackerFor } from '@bugsee/trackers/node';
 import {
+  normalizeTimeout,
   readCallerOptions,
   reportGuarded,
   reportOncePerMessage,
@@ -1718,7 +1719,8 @@ function buildLaunch(
       if (recoverySettled) {
         return;
       }
-      if (timeout === undefined) {
+      const bound = normalizeTimeout(timeout);
+      if (bound === undefined) {
         await recoveryDone;
         return;
       }
@@ -1726,7 +1728,7 @@ function buildLaunch(
       await Promise.race([
         recoveryDone,
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeout);
+          timer = setTimeout(resolve, bound);
         }),
       ]);
       clearTimeout(timer);

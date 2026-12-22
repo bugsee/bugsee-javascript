@@ -121,7 +121,7 @@ No public method throws into your code. Each of these values is dropped, or chan
 - a breadcrumb that is not a plain object;
 - an event or trace name that is not a string;
 - a filter that is not a function (the previous filter is kept);
-- a `flush` / `stop` timeout that is not a finite number.
+- a `flush` / `stop` timeout that is not a number (no timeout is applied). A number is read as a timer would need it and is not reported: `NaN`, a negative value or `-Infinity` means do not wait, `Infinity` (or 2^31-1 ms or more) means no bound.
 
 ## CPU profiling (opt-in, Chromium)
 

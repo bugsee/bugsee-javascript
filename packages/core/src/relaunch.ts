@@ -1,4 +1,4 @@
-import { reportGuarded } from '@bugsee/util';
+import { normalizeTimeout, reportGuarded } from '@bugsee/util';
 import {
   bumpCarrierRelaunchEpoch,
   getCarrier,
@@ -39,8 +39,12 @@ const globalTimeout = globalThis as unknown as {
   clearTimeout(handle: unknown): void;
 };
 
-/** Resolve with `work`, or give up on it after `ms` (never rejects; the timer never keeps a process alive). */
-async function bounded(work: Promise<unknown>, ms: number): Promise<void> {
+/** Resolve with `work`, or give up on it after `ms` (never rejects; the timer never keeps a process alive). An `undefined` `ms` waits for `work` with no bound. */
+async function bounded(work: Promise<unknown>, ms: number | undefined): Promise<void> {
+  if (ms === undefined) {
+    await work.then(undefined, () => undefined); // unbounded
+    return;
+  }
   let handle: unknown;
   const deadline = new Promise<void>((resolve) => {
     handle = globalTimeout.setTimeout(resolve, ms);
@@ -134,7 +138,7 @@ export function relaunchHost(carrierHost?: object): object | undefined {
  * A launch that is still being built (async platforms) is waited for first, however long it takes, so the
  * relaunch stops THAT client and builds a new one with the new options instead of being answered with the
  * old client. The previous client is then stopped and drained, bounded by `stopTimeoutMs` (default 5 s) so a
- * stuck upload cannot hang the relaunch.
+ * stuck upload cannot hang the relaunch (`Infinity`, or 2^31-1 ms or more, lifts the bound).
  *
  * `carrierHost` is the carrier host the launch used (injectable for tests). Omitted, or unable to hold the SDK's state (ignored, and
  * the options' `onError` told which host is used instead): the host remembered from the last launch (`launch(token, { carrier })`),
@@ -152,7 +156,12 @@ export async function relaunchWith<
   carrierHost?: object,
   config: { stopTimeoutMs?: number } = {},
 ): Promise<Client> {
-  const timeout = config.stopTimeoutMs ?? DEFAULT_RELAUNCH_STOP_TIMEOUT_MS;
+  // Normalised like stop(timeout): NaN / negative = do not wait, Infinity or 2^31-1 ms or more = unbounded (a larger value would overflow
+  // a timer and fire at once). Anything that is not a number (undefined, null, a string) keeps the default.
+  const timeout =
+    typeof config.stopTimeoutMs === 'number'
+      ? normalizeTimeout(config.stopTimeoutMs)
+      : DEFAULT_RELAUNCH_STOP_TIMEOUT_MS;
   // Told which host? Use it, when it can hold the SDK's state (round 23: a revoked Proxy or a frozen object made the relaunch reject
   // with the engine's TypeError). Otherwise the host the last launch remembered (`launch(t, { carrier: X })` followed by a plain
   // `relaunch()`), when IT still can (round 24), else, with none remembered, the real global.

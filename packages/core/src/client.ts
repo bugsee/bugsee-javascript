@@ -29,6 +29,7 @@ import {
   MathFloor,
   NumberIsFinite,
   NumberIsInteger,
+  normalizeTimeout,
   ObjectCreate,
   ObjectDefineProperty,
   ObjectEntries,
@@ -667,9 +668,12 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    * unless another, bounded stop() gives up meanwhile: the retries belong to the one shared drain, so the latest
    * caller's "give up" suspends them for every caller (the SDK is being stopped; nobody is left to keep them).
    * The stop relaunch() issues is the exception: the process stays up, so the old client's retries keep running.
+   *
+   * `timeout` (ms) is normalised once: `NaN`, a negative value or `-Infinity` means "do not wait" (0); `Infinity` or
+   * 2^31-1 ms or more means no bound, like omitting it (a larger value would overflow a timer and fire at once).
    */
   stop(timeout?: number): Promise<boolean>;
-  /** Drain pending uploads. Resolves true if drained within `timeout`. */
+  /** Drain pending uploads. Resolves true if drained within `timeout` (ms; normalised like {@link BugseeClient.stop}'s). */
   flush(timeout?: number): Promise<boolean>;
 }
 
@@ -2053,14 +2057,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const tellProblems = (method: string, problems: readonly string[]): void => {
     if (problems.length > 0) onErrorSafe(new Error(`${method}: ${problems.join('; ')}`));
   };
-  /** A `flush` / `stop` timeout: a finite number of ms, else none (told) (round 19: a Symbol or a BigInt rejected the call). */
+  /** A `flush` / `stop` timeout: a number of ms normalised for a timer ({@link normalizeTimeout}), else none (told) (round 19: a Symbol or a BigInt rejected the call). */
   const timeoutOf = (method: string, timeout: unknown): number | undefined => {
     if (timeout === undefined) return undefined;
-    if (typeof timeout === 'number' && NumberIsFinite(timeout)) return timeout;
+    if (typeof timeout === 'number') return normalizeTimeout(timeout);
     onErrorSafe(
-      new Error(
-        `${method}: ignoring a timeout that is not a finite number (no timeout is applied)`,
-      ),
+      new Error(`${method}: ignoring a timeout that is not a number (no timeout is applied)`),
     );
     return undefined;
   };

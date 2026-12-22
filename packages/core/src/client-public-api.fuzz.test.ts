@@ -365,13 +365,13 @@ describe('public Client methods: what a hostile argument becomes (round 19)', ()
     expect(errors).toEqual(['ReportHandler.before is not a function: it is ignored']);
   });
 
-  it('flush / stop: a timeout that is not a finite number is none, told', async () => {
+  it('flush / stop: a timeout that is not a number is none, told', async () => {
     const { client, errors } = setup();
     await expect(client.flush(Symbol('t') as never)).resolves.toBe(true);
-    await expect(client.stop(Number.NaN)).resolves.toBe(true);
+    await expect(client.stop(Symbol('s') as never)).resolves.toBe(true);
     expect(errors).toEqual([
-      'flush: ignoring a timeout that is not a finite number (no timeout is applied)',
-      'stop: ignoring a timeout that is not a finite number (no timeout is applied)',
+      'flush: ignoring a timeout that is not a number (no timeout is applied)',
+      'stop: ignoring a timeout that is not a number (no timeout is applied)',
     ]);
   });
 });

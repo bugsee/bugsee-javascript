@@ -33,7 +33,7 @@ import {
   wirePerformance,
 } from '@bugsee/performance';
 import { type EnvironmentEnvelope, sanitizeLocationName } from '@bugsee/protocol';
-import { NumberIsFinite } from '@bugsee/util';
+import { normalizeTimeout } from '@bugsee/util';
 import { withPerformanceFacade } from './performance-facade';
 
 /**
@@ -448,8 +448,9 @@ export function wireUmbrella<C extends BugseeClient>(
       // A bounded stop(timeout) answers false at its deadline, grace period and finalize flush included. A repeat stop() gets the same
       // finalization (wired.stopWithGrace() returns its one promise) and the core's own repeat-stop answer, each within ITS timeout.
       const scheduler = client.getService(SchedulerToken);
+      const deadlineMs = normalizeTimeout(timeout); // core's own reading: unbounded, or a delay a timer can hold
       const bounded =
-        typeof timeout !== 'number' || !NumberIsFinite(timeout) // core's own reading: not a finite number = no bound
+        deadlineMs === undefined
           ? finalizing.then(() => true)
           : new Promise<boolean>((resolve) => {
               let timer: unknown;
@@ -465,7 +466,7 @@ export function wireUmbrella<C extends BugseeClient>(
                 timer = scheduler.setInterval(() => {
                   clearDeadline();
                   resolve(false);
-                }, timeout);
+                }, deadlineMs);
               } catch (error) {
                 // A scheduler that cannot arm the deadline: no deadline (the finalize itself is bounded by the grace period).
                 internals.onError?.(error);

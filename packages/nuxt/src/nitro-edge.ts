@@ -142,8 +142,8 @@ export function installBugseeNitroEdge(
             detected: true, // a request error the hook caught: flood-controlled like an HTTP error
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
           });
-          // A non-finite deadline means NO deadline: `flush` races `sleep(timeout)`, and
-          // `setTimeout(fn, Infinity)` coerces to 0 and fires at once, which would abandon immediately.
+          // A non-finite deadline means NO deadline (this option keeps NaN and
+          // -Infinity unbounded too; `target.flush` itself reads NaN as "do not wait"). `undefined` is the unbounded form.
           const delivered = await target.flush(
             Number.isFinite(flushTimeoutMs) ? flushTimeoutMs : (undefined as unknown as number),
           );
