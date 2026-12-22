@@ -2363,7 +2363,9 @@ async function buildLaunch(
     // double-upload — reconciled in browser-utils).
     // Abnormal tab termination (#600): this page session's liveness record, plus the link to the session a discard restore replaces.
     const crashId = randomId();
-    const abnormalTermination = reportMarkers !== undefined;
+    // Without Web Locks nothing can ever recover (or remove) a dead instance's record, so none is written.
+    const abnormalTermination =
+      reportMarkers !== undefined && (options.locks !== undefined || navigatorLocksPresent());
     const discardedCrashId = (() => {
       if (!abnormalTermination) return undefined; // the feature is off: nothing is written, not even into the page's sessionStorage
       const previous = linkPageSession(
@@ -2381,13 +2383,11 @@ async function buildLaunch(
     })();
     const recordRoute = resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
     const terminationSentinel =
-      reportMarkers !== undefined
+      reportMarkers !== undefined && abnormalTermination
         ? createTerminationSentinel({
             markers: reportMarkers,
             generation: captureGeneration,
             crashId,
-            attributes: () => client.getAllAttributes(),
-            userIdentifier: () => client.getUserIdentifier(),
             route: () => {
               if (!recordRoute) return undefined; // `captureUrl: false`: the address is not recorded by any path
               const href = hostRead(
@@ -2416,6 +2416,8 @@ async function buildLaunch(
           })
         : undefined;
     terminationSentinel?.start();
+    // A switched-off SDK (a collector KILL verdict) sends nothing more, and leaves no record that would file a report for it.
+    asInternalClient(client).onKill(() => terminationSentinel?.disarm());
     let recoverySettled = false;
     let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
     const recoveryDone = runLaunchRecovery({

@@ -2061,6 +2061,49 @@ describe('launch — RelaunchedAfterCrash needs evidence', () => {
   });
 });
 
+// A page session's abnormal-termination record (#600) is judged by a PAGE: a worker (no `document`, no localStorage journal) must neither
+// report it nor take it as evidence of a crash, and must leave it in place for a page.
+describe('launch — a page session termination record left by a dead sibling', () => {
+  it('is neither uploaded nor counted as a crash by a worker, and stays for a page to judge', async () => {
+    const idb = new IDBFactory();
+    await seedSibling(idb, 'deadpage', 500, { m: 'page capture' }, false);
+    const record = {
+      generation: 500,
+      request: createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught' },
+        id: 'page-crash-id',
+      }),
+      attributes: {},
+      userIdentifier: null,
+    };
+    record.request.report.attributes = { exit_probable: true, exit_foreground: false };
+    await markerStoreFor(idb).put(
+      'deadpage/page-crash-id',
+      new TextEncoder().encode(JSON.stringify(record)),
+    );
+    const seen: string[] = [];
+    const transport = uploadTransport();
+    track(
+      'tok',
+      baseOptions({
+        transport,
+        platformType: 'service-worker',
+        clock: recoveryClock,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        lifecycleEventsListener: (type) => seen.push(type),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 400));
+    expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
+    expect(transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues'))).toHaveLength(
+      0,
+    );
+    const keys = (await markerStoreFor(idb).loadAll()).map(([key]) => key);
+    expect(keys).toEqual(['deadpage/page-crash-id']);
+  });
+});
+
 describe('app identity resolution', () => {
   const reportedApp = async (over: Partial<BugseeWorkerLaunchOptions> = {}) => {
     const transport = uploadTransport();

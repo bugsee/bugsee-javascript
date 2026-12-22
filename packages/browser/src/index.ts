@@ -29,6 +29,8 @@ export {
   EnvironmentTracker,
   environmentTrackerFor,
 } from '@bugsee/trackers/browser';
+// A worker tier that cannot judge a page's abnormal-termination records leaves them for a page (see its recovery).
+export { isTerminationMarker, terminationRecordIds } from './abnormal-termination';
 export { COMPONENT_ATTRIBUTE, componentNameFromElement } from './component-name';
 export {
   type CspViolationDeduper,

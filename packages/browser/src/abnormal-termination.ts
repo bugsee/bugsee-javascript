@@ -58,10 +58,6 @@ export interface TerminationSentinelDeps {
   generation: number;
   /** This page session's crash id; also the report id. */
   crashId: string;
-  /** The incident-time global attributes (Environment.getAllAttributes()). */
-  attributes: () => Record<string, AttributeValue>;
-  /** The global user identifier (Environment.getUserIdentifier()), carried as the live incident markers carry it. */
-  userIdentifier: () => string | null;
   /** The page's address, ALREADY sanitized (and the application's hook applied); undefined to leave it out. Must not throw. */
   route: () => string | undefined;
   /** Wall clock. */
@@ -158,8 +154,11 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
           ...(route !== undefined ? { exit_route: route } : {}),
           ...(heap !== undefined ? { exit_js_heap_bytes: heap } : {}),
         }),
-        attributes: deps.attributes(),
-        userIdentifier: deps.userIdentifier(),
+        // Nothing the APPLICATION supplied is stored: this record is rebuilt without passing the app's `before` / `ignore` handlers, so
+        // its global attributes and user identifier (which those handlers may scrub) are never written, and a hidden page's leftover
+        // record holds none of them.
+        attributes: {},
+        userIdentifier: null,
       };
       const written = deps.markers.put(marker);
       if (isThenable(written)) Promise.resolve(written).catch(tell);
@@ -222,6 +221,32 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
   };
 }
 
+/** Whether a marker is a page session's termination record rather than an incident's. Marker JSON is untrusted: never throws. */
+export function isTerminationMarker(marker: ReportMarker): boolean {
+  try {
+    return (
+      (marker.request.report as { attributes?: Record<string, unknown> }).attributes?.[
+        TERMINATION_PROBABLE
+      ] === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The ids of a dead sibling's termination records. A tier that cannot judge them (a worker: no `document`, no `localStorage` journal)
+ * passes these to `recoverReports` as `skipReportIds`, which leaves them for a page to report; it also leaves them out of its own
+ * "the previous run did not end cleanly" evidence.
+ */
+export function terminationRecordIds(markers: Pick<ReportMarkerStore, 'list'>): Set<string> {
+  const ids = new Set<string>();
+  for (const marker of markers.list()) {
+    if (isTerminationMarker(marker)) ids.add(marker.request.id);
+  }
+  return ids;
+}
+
 /**
  * Decide, for ONE dead sibling about to be recovered, which of its termination records are reported. Run it BEFORE `recoverReports`,
  * on the sibling's own (hydrated) marker store: the records it leaves are rebuilt and delivered, the ones it removes are not.
@@ -249,9 +274,9 @@ export function vetTerminationMarkers(options: {
   }
   for (const marker of listed) {
     try {
-      const attributes = (marker.request.report as { attributes?: Record<string, unknown> })
+      if (!isTerminationMarker(marker)) continue; // an incident's marker: not ours to judge
+      const attributes = (marker.request.report as { attributes: Record<string, unknown> })
         .attributes;
-      if (attributes?.[TERMINATION_PROBABLE] !== true) continue; // an incident's marker: not ours to judge
       const id = marker.request.id;
       if (attributes.exit_foreground !== true || id === discardedCrashId) {
         markers.remove(id);

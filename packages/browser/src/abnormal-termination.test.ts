@@ -2,11 +2,13 @@ import type { ReportMarker } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createTerminationSentinel,
+  isTerminationMarker,
   linkPageSession,
   PAGE_SESSION_KEY,
   TERMINATION_DOMAIN,
   TERMINATION_HEARTBEAT_MS,
   TERMINATION_PROBABLE,
+  terminationRecordIds,
   vetTerminationMarkers,
 } from './abnormal-termination';
 
@@ -55,8 +57,6 @@ function setup(over: Partial<Parameters<typeof createTerminationSentinel>[0]> = 
     },
     generation: 77,
     crashId: 'crash-1',
-    attributes: () => ({ plan: 'pro' }),
-    userIdentifier: () => 'u@example.test',
     route: () => '/checkout',
     now: () => clock,
     scheduler: {
@@ -96,8 +96,9 @@ describe('createTerminationSentinel', () => {
     expect(puts).toHaveLength(1);
     const [marker] = puts as [ReportMarker];
     expect(marker.generation).toBe(77);
-    expect(marker.attributes).toEqual({ plan: 'pro' });
-    expect(marker.userIdentifier).toBe('u@example.test'); // as live incident markers carry it
+    // nothing the application supplied is stored: global attributes and the user identifier stay out of the record
+    expect(marker.attributes).toEqual({});
+    expect(marker.userIdentifier).toBeNull();
     expect(marker.request.id).toBe('crash-1');
     expect(marker.request.source).toMatchObject({ type: 'crash', mechanism: 'uncaught' });
     expect(marker.request.report).toMatchObject({
@@ -333,8 +334,6 @@ describe('createTerminationSentinel', () => {
         markers: { put: (m) => void puts.push(m), remove: () => {} },
         generation: 1,
         crashId: 'g',
-        attributes: () => ({}),
-        userIdentifier: () => null,
         route: () => undefined,
         now: () => 1,
         scheduler: { setInterval: () => 1, clearInterval: () => {} },
@@ -352,6 +351,33 @@ describe('createTerminationSentinel', () => {
     const { sentinel, puts } = setup({ window: undefined, document: undefined });
     sentinel.start();
     expect(attrsOf(puts[0] as ReportMarker).exit_visibility).toBe('hidden');
+  });
+});
+
+describe('isTerminationMarker / terminationRecordIds', () => {
+  const marker = (attributes: unknown, id = 'm'): ReportMarker =>
+    ({
+      generation: 1,
+      request: { id, source: { type: 'crash' }, report: { attributes } },
+      attributes: {},
+      userIdentifier: null,
+    }) as unknown as ReportMarker;
+
+  it('recognises a termination record by its flag, and nothing else', () => {
+    expect(isTerminationMarker(marker({ [TERMINATION_PROBABLE]: true }))).toBe(true);
+    expect(isTerminationMarker(marker({ [TERMINATION_PROBABLE]: 'yes' }))).toBe(false);
+    expect(isTerminationMarker(marker({}))).toBe(false);
+    expect(isTerminationMarker(marker(undefined))).toBe(false);
+    expect(isTerminationMarker({} as ReportMarker)).toBe(false); // untrusted JSON: no request at all
+  });
+
+  it("lists the ids of a store's termination records, not its incidents", () => {
+    const list = () => [
+      marker({ [TERMINATION_PROBABLE]: true }, 'a'),
+      marker({}, 'incident'),
+      marker({ [TERMINATION_PROBABLE]: true }, 'b'),
+    ];
+    expect([...terminationRecordIds({ list })].sort()).toEqual(['a', 'b']);
   });
 });
 

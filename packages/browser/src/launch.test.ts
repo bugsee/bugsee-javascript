@@ -7767,7 +7767,7 @@ describe('launch — abnormal termination', () => {
     expect(sessionStorageFake.getItem('bugsee:page-session')).toBeNull();
   });
 
-  it('the record carries the user identifier as of its latest write', async () => {
+  it('the record holds nothing the application supplied: no global attributes, no user identifier', async () => {
     const idb = new IDBFactory();
     const p = page();
     const client = await launchTracked(
@@ -7782,10 +7782,133 @@ describe('launch — abnormal termination', () => {
       }),
     );
     client.setUserIdentifier('carol@example.test');
+    client.setAttribute('plan', 'enterprise-secret');
     p.hide(); // a state change rewrites the record
+    await new Promise((r) => setTimeout(r, 100));
+    const [entry] = await markerStoreFor(idb).loadAll();
+    const text = new TextDecoder().decode(entry?.[1]);
+    expect(text).toContain('exit_probable');
+    expect(text).not.toContain('carol@example.test');
+    expect(text).not.toContain('enterprise-secret');
+  });
+
+  it('records the page JS heap where the browser exposes one', async () => {
+    const idb = new IDBFactory();
+    const p = page();
+    Object.defineProperty(p.win, 'performance', {
+      value: Object.create(globalThis.performance, {
+        memory: { value: { usedJSHeapSize: 123_456 } },
+      }),
+    });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: p.win,
+        document: p.doc,
+      }),
+    );
     await vi.waitFor(async () => {
       const [entry] = await markerStoreFor(idb).loadAll();
-      expect(new TextDecoder().decode(entry?.[1])).toContain('carol@example.test');
+      expect(new TextDecoder().decode(entry?.[1])).toContain('"exit_js_heap_bytes":123456');
+    });
+  });
+
+  it('without Web Locks no record is written (nothing could ever recover or remove it)', async () => {
+    const idb = new IDBFactory();
+    const items = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return items.size;
+      },
+      key: (n: number) => [...items.keys()][n] ?? null,
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+      removeItem: (k: string) => void items.delete(k),
+    }); // a page with localStorage (the journal works) but no Web Locks
+    vi.stubGlobal(
+      'navigator',
+      Object.create(globalThis.navigator, { locks: { value: undefined } }),
+    ); // Node ships navigator.locks; a browser without Web Locks has none
+    try {
+      await launchTracked(
+        'tok',
+        baseOptions({ persist: true, indexedDB: idb, carrier: {}, window: page().win }),
+      );
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await markerCount(idb)).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a collector KILL verdict removes the record: a switched-off SDK leaves nothing to report', async () => {
+    const idb = new IDBFactory();
+    const transport = vi.fn<HttpTransport>(async (url: string) => {
+      if (url.endsWith('/v2/sessions')) {
+        return { status: 200, headers: {}, body: jsonBody({ access_token: 'access' }) };
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: jsonBody({ ok: false, error: { type: 'KillSdk', message: 'off', code: 99099 } }),
+      } satisfies HttpResponse;
+    });
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        transport,
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+      }),
+    );
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBeGreaterThanOrEqual(1));
+    await client.logException(new Error('trips the kill verdict'));
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0));
+  });
+
+  describe('RelaunchedAfterCrash', () => {
+    const relaunched = async (visibility: 'visible' | 'hidden'): Promise<boolean> => {
+      const idb = new IDBFactory();
+      const p = page();
+      await termination(idb, fakeWebLocks(), p).launch();
+      await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+      if (visibility === 'hidden') p.hide();
+      await new Promise((r) => setTimeout(r, 30));
+      const seen: string[] = [];
+      const recorded = recordingTransport();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          transport: recorded.fn,
+          persist: true,
+          clock: recoveryClock,
+          scheduler: noopScheduler,
+          indexedDB: idb,
+          locks: fakeWebLocks(),
+          carrier: {},
+          window: page().win,
+          document: page().doc,
+          lifecycleEventsListener: (type) => seen.push(type),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      return seen.includes(LifecycleEvents.RelaunchedAfterCrash);
+    };
+
+    it('is told for a dead page session that was visible', async () => {
+      expect(await relaunched('visible')).toBe(true);
+    });
+
+    it('is NOT told for one the vetting dropped (last seen hidden): judged BEFORE the evidence is counted', async () => {
+      expect(await relaunched('hidden')).toBe(false);
     });
   });
 
