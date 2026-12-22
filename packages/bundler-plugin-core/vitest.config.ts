@@ -1,7 +1,12 @@
 import { defineConfig } from 'vitest/config';
 
+// `BUGSEE_TEST_ROLLUP=4` re-runs the whole suite against Rollup 4 (the `rollup4` devDependency alias): the default
+// run is Rollup 5, and the plugin supports both (`pnpm test:rollup4`, chained after the coverage run).
+const rollup4 = process.env.BUGSEE_TEST_ROLLUP === '4';
+
 // Coverage gate: 100% line/functions/statements, >=90% branch.
 export default defineConfig({
+  resolve: rollup4 ? { alias: { rollup: 'rollup4' } } : {},
   test: {
     // The runner is far slower than a dev machine — roughly 7-18x under coverage instrumentation — and
     // this repo has legitimately heavy suites (IndexedDB queues, property tests, CPU profiling, linearity
