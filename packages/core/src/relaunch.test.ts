@@ -183,6 +183,19 @@ describe('relaunchWith — bounded stop', () => {
     expect(await relaunching).toBe(next);
   });
 
+  it.each([
+    ['null', null],
+    ['a string', '100'],
+  ])('a stopTimeoutMs that is %s keeps the default bound, not an unbounded wait (#603)', async (_n, value) => {
+    const g = {};
+    const stop = vi.fn(async () => true);
+    setCarrierClient({ stop }, g);
+    setCarrierLastLaunch('tok', {}, g);
+    const next = { stop: vi.fn() };
+    await relaunchWith(() => next, undefined, g, { stopTimeoutMs: value as never });
+    expect(stop).toHaveBeenCalledWith(5000);
+  });
+
   it('an unbounded stopTimeoutMs still relaunches when the old stop() rejects (#603)', async () => {
     const g = {};
     const stop = vi.fn(() => Promise.reject(new Error('stop failed')));

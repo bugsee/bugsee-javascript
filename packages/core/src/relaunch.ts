@@ -156,11 +156,12 @@ export async function relaunchWith<
   carrierHost?: object,
   config: { stopTimeoutMs?: number } = {},
 ): Promise<Client> {
-  // Normalised like stop(timeout): NaN / negative = do not wait, Infinity or 2^31-1 ms or more = unbounded (a timer would fire at once).
+  // Normalised like stop(timeout): NaN / negative = do not wait, Infinity or 2^31-1 ms or more = unbounded (a larger value would overflow
+  // a timer and fire at once). Anything that is not a number (undefined, null, a string) keeps the default.
   const timeout =
-    config.stopTimeoutMs === undefined
-      ? DEFAULT_RELAUNCH_STOP_TIMEOUT_MS
-      : normalizeTimeout(config.stopTimeoutMs);
+    typeof config.stopTimeoutMs === 'number'
+      ? normalizeTimeout(config.stopTimeoutMs)
+      : DEFAULT_RELAUNCH_STOP_TIMEOUT_MS;
   // Told which host? Use it, when it can hold the SDK's state (round 23: a revoked Proxy or a frozen object made the relaunch reject
   // with the engine's TypeError). Otherwise the host the last launch remembered (`launch(t, { carrier: X })` followed by a plain
   // `relaunch()`), when IT still can (round 24), else, with none remembered, the real global.
