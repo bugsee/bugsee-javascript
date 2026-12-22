@@ -189,6 +189,11 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   }
 
   let finalizingStop = false;
+  // A KILL_SDK verdict (a rejected token) landing while stop() waits out its grace period ends the right to send.
+  let killed = false;
+  (options.client as { onKill?: (listener: () => void) => void }).onKill?.(() => {
+    killed = true;
+  });
   const uploader = createPerformanceUploader({
     store: extension.store,
     send: options.send,
@@ -196,7 +201,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
     flushIntervalMs: options.flushIntervalMs,
     ...(options.realtime === true ? { realtime: true } : {}),
     // `finalizingStop`: client.stop() freed the client first, yet the finalized pageload must still be sent.
-    isActive: () => options.client.isLaunched() || finalizingStop,
+    isActive: () => options.client.isLaunched() || (finalizingStop && !killed),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
   uploader.start();
@@ -247,14 +252,25 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
           // `uploader.flush()` never rejects (a failed batch goes to onError and is dropped).
           void uploader.flush().finally(() => {
             finalizingStop = false;
-            teardown();
-            resolve();
+            try {
+              teardown();
+            } catch (error) {
+              options.onError?.(error); // a host API that throws on removal must not leave stop() hanging
+            } finally {
+              resolve();
+            }
           });
         };
         pending.add(finalize);
         // A page hide inside the window finalizes the transaction on its own, and the page may be leaving: send at once.
         pageload.onFinalized(finalize);
-        timer = options.scheduler.setInterval(finalize, options.stopGraceMs ?? STOP_GRACE_MS);
+        try {
+          timer = options.scheduler.setInterval(finalize, options.stopGraceMs ?? STOP_GRACE_MS);
+        } catch (error) {
+          // No timer, no grace period: finalize now rather than leave stop() waiting for a tick that will never come.
+          options.onError?.(error);
+          finalize();
+        }
       });
       return stopFinalization;
     },

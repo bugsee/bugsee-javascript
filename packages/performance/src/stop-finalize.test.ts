@@ -16,12 +16,15 @@ const clock: Clock = { wallNow: () => 1000, monotonicNow: () => 0 };
 function setup(over: Partial<WirePerformanceOptions> = {}) {
   const registry = new Map<string, unknown>();
   const state = { launched: true };
+  const kills: Array<() => void> = [];
+  const boom = { armed: false };
   const client = {
     isLaunched: () => state.launched,
     getService: (token: unknown) => (token === ClockToken ? clock : undefined),
     registerExt: (name: string, api: unknown) => registry.set(name, api),
     ext: (name: string) => registry.get(name),
     addCaptureProvider: () => {},
+    onKill: (listener: () => void) => void kills.push(listener),
   } as unknown as BugseeClient;
   // Manual timers: `fire(ms)` runs every live interval registered with that period.
   const timers = new Map<number, { ms: number; fn: () => void }>();
@@ -53,7 +56,10 @@ function setup(over: Partial<WirePerformanceOptions> = {}) {
   };
   const win = {
     addEventListener: doc.addEventListener,
-    removeEventListener: doc.removeEventListener,
+    removeEventListener: (type: string, fn: () => void) => {
+      if (boom.armed) throw new Error('remove broke');
+      doc.removeEventListener(type, fn);
+    },
   };
   const hide = () => {
     doc.visibilityState = 'hidden';
@@ -71,7 +77,22 @@ function setup(over: Partial<WirePerformanceOptions> = {}) {
     ...over,
   });
   const pageloads = () => sent.filter((t) => t.operation === 'pageload');
-  return { wired, state, timers, live, fire, sent, send, pageloads, hide, registry, listeners };
+  return {
+    scheduler,
+    kills,
+    boom,
+    wired,
+    state,
+    timers,
+    live,
+    fire,
+    sent,
+    send,
+    pageloads,
+    hide,
+    registry,
+    listeners,
+  };
 }
 
 const attrs = (t: TransactionWire | undefined) =>
@@ -314,5 +335,41 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     expect(live(STOP_GRACE_MS)).toHaveLength(0);
     await wired?.flush();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('a kill landing inside the window ends the right to send: no request goes out', async () => {
+    const { wired, fire, send, state, kills } = setup({ stopGraceMs: 777 });
+    const pending = wired?.stopWithGrace();
+    state.launched = false;
+    for (const kill of kills) kill(); // the collector rejected the token while we waited
+    await fire(777);
+    await pending;
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('a throwing teardown is reported and does not hang stop()', async () => {
+    const onError = vi.fn();
+    const { wired, fire, boom } = setup({ stopGraceMs: 777, onError });
+    const pending = wired?.stopWithGrace();
+    boom.armed = true;
+    await fire(777);
+    await pending; // resolved, not hung
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'remove broke' }));
+  });
+
+  it('a scheduler that cannot arm the grace timer finalizes at once instead of hanging stop()', async () => {
+    const onError = vi.fn();
+    const base = setup({ stopGraceMs: 777, onError });
+    const wired = base.wired;
+    // (the harness scheduler is armed AFTER wiring: only the grace timer's arming throws)
+    const real = base.scheduler.setInterval;
+    base.scheduler.setInterval = () => {
+      throw new Error('scheduler broke');
+    };
+    const pending = wired?.stopWithGrace();
+    base.scheduler.setInterval = real;
+    await pending;
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'scheduler broke' }));
+    expect(base.pageloads()).toHaveLength(1);
   });
 });

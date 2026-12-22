@@ -1368,11 +1368,13 @@ describe('umbrella stop() finalizes the in-flight pageload transaction (#577)', 
   });
 
   it('a bounded stop(timeout) answers false at its deadline when the grace period outlasts it', async () => {
-    const { scheduler, fire } = fakeScheduler();
+    const { scheduler, fire, intervals, cleared } = fakeScheduler();
     const client = await track(launch('tok', base({ carrier: {}, scheduler })));
     const stopped = client.stop(321);
+    const deadline = intervals.find((i) => i.ms === 321);
     await fire(321); // the deadline passes before the grace timer would
     expect(await stopped).toBe(false);
+    expect(cleared).toContain(deadline?.id); // the deadline tick does not re-fire
     await fire(STOP_GRACE_MS);
   });
 
