@@ -55,6 +55,7 @@ export {
 } from './storage-bucket';
 export {
   isTerminationMarker,
+  TERMINATION_ORIGIN,
   TERMINATION_PROBABLE,
   terminationRecordIds,
 } from './termination-records';

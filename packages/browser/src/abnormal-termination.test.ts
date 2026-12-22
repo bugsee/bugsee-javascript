@@ -1,4 +1,4 @@
-import { TERMINATION_PROBABLE } from '@bugsee/browser-utils';
+import { TERMINATION_ORIGIN, TERMINATION_PROBABLE } from '@bugsee/browser-utils';
 import type { ReportMarker } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -358,7 +358,7 @@ describe('vetTerminationMarkers', () => {
       generation: 5,
       request: {
         id,
-        source: { type: 'crash', mechanism: 'uncaught' },
+        source: { type: 'crash', mechanism: 'uncaught', origin: TERMINATION_ORIGIN },
         report: {
           id,
           type: 'crash',
@@ -436,7 +436,7 @@ describe('vetTerminationMarkers', () => {
 
   it("leaves an incident's marker alone", async () => {
     const incident = recordOf();
-    (incident.request.report.attributes as Record<string, unknown>)[TERMINATION_PROBABLE] = false;
+    (incident.request as { source: { origin?: string } }).source.origin = undefined; // an incident's marker
     const put = vi.fn();
     const remove = vi.fn();
     vetTerminationMarkers({ markers: { list: () => [incident], put, remove }, now: 1 });

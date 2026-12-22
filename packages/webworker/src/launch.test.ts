@@ -2070,7 +2070,7 @@ describe('launch — a page session termination record left by a dead sibling', 
     const record = {
       generation: 500,
       request: createReportingRequest({
-        source: { type: 'crash', mechanism: 'uncaught' },
+        source: { type: 'crash', mechanism: 'uncaught', origin: 'abnormal-termination' },
         id: 'page-crash-id',
       }),
       attributes: {},

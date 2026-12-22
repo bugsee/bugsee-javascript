@@ -4,17 +4,16 @@ import type { ReportMarker, ReportMarkerStore } from '@bugsee/core';
 // The page tier writes and judges them (`@bugsee/browser`); a tier that cannot judge them (a worker) must recognise them to leave them
 // alone. The ONE definition of "is a termination record" lives here, below both.
 
-/** The marker attribute that tells a page session's termination record from an incident's marker; it is also sent with the report. */
+/** The report attribute that says the report is inferred (sent with it). The application can write report attributes, so it is NOT what recognises a record. */
 export const TERMINATION_PROBABLE = 'exit_probable';
+
+/** `source.origin` of a termination record. The SDK alone writes a request's source (a report handler edits the report, not its source), so this recognises a record. */
+export const TERMINATION_ORIGIN = 'abnormal-termination';
 
 /** Whether a marker is a page session's termination record rather than an incident's. Marker JSON is untrusted: never throws. */
 export function isTerminationMarker(marker: ReportMarker): boolean {
   try {
-    return (
-      (marker.request.report as { attributes?: Record<string, unknown> }).attributes?.[
-        TERMINATION_PROBABLE
-      ] === true
-    );
+    return (marker.request.source as { origin?: unknown }).origin === TERMINATION_ORIGIN;
   } catch {
     return false;
   }

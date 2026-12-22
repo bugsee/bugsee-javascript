@@ -1,4 +1,8 @@
-import { isTerminationMarker, TERMINATION_PROBABLE } from '@bugsee/browser-utils';
+import {
+  isTerminationMarker,
+  TERMINATION_ORIGIN,
+  TERMINATION_PROBABLE,
+} from '@bugsee/browser-utils';
 import {
   type AttributeValue,
   createReportingRequest,
@@ -97,7 +101,7 @@ function terminationRequest(
 ): ReportingRequest {
   const request = createReportingRequest({
     id: crashId,
-    source: { type: 'crash', mechanism: 'uncaught' },
+    source: { type: 'crash', mechanism: 'uncaught', origin: TERMINATION_ORIGIN },
     ...(severity !== undefined ? { severity } : {}),
     summary: 'Application process exited',
     description: `${TERMINATION_DOMAIN}: the page session ended without a clean exit (probable crash, out of memory or kill)`,
