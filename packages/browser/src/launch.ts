@@ -112,10 +112,17 @@ import {
   NumberIsFinite,
   normalizeTimeout,
   ObjectHasOwn,
+  randomId,
   readCallerOptions,
   reportGuarded,
   withGuardedOnError,
 } from '@bugsee/util';
+import {
+  createTerminationSentinel,
+  linkPageSession,
+  type PageSessionStorage,
+  vetTerminationMarkers,
+} from './abnormal-termination';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
 import { type BackgroundScheduler, createBackgroundScheduler } from './background-scheduler';
 import { cookieChangeSourceFor, createCookieChangeProvider } from './cookie-change-source';
@@ -186,7 +193,7 @@ import { browserTraceEnvFrom, createBrowserSystemTraceProducers } from './trace-
 import { scriptUrlStringsBlocked } from './trusted-types-worker';
 import { createUiBreadcrumbProvider, createUiBreadcrumbSource } from './ui-breadcrumb-source';
 import { createUiStateProvider, uiStateSourceFor } from './ui-state-source';
-import { type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
+import { sanitizeAddressWithHook, type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
 import { createUserIdentifierStore } from './user-identifier-store';
 import { createBrowserViewportSource } from './viewport-source';
 import { createViewtreeSnapshotSource } from './viewtree';
@@ -2354,6 +2361,56 @@ async function buildLaunch(
     // incidents its bundle-queue leg already settled with (`skipReportIds`), so one incident is delivered
     // once even when the sibling left BOTH a staged bundle and that incident's marker (the recovery
     // double-upload — reconciled in browser-utils).
+    // Abnormal tab termination (#600): this page session's liveness record, plus the link to the session a discard restore replaces.
+    const crashId = randomId();
+    const discardedCrashId = (() => {
+      const previous = linkPageSession(
+        hostRead(
+          () => (win as { sessionStorage?: PageSessionStorage } | undefined)?.sessionStorage,
+        ),
+        crashId,
+        options.onError,
+      );
+      return hostRead(
+        () => (domDocument as { wasDiscarded?: boolean } | undefined)?.wasDiscarded,
+      ) === true
+        ? previous
+        : undefined;
+    })();
+    const terminationSentinel =
+      reportMarkers !== undefined
+        ? createTerminationSentinel({
+            markers: reportMarkers,
+            generation: captureGeneration,
+            crashId,
+            attributes: () => client.getAllAttributes(),
+            route: () => {
+              const href = hostRead(
+                () => (win as { location?: { href?: string } })?.location?.href,
+              );
+              if (typeof href !== 'string') return undefined;
+              try {
+                return sanitizeAddressWithHook(href, options.urlSanitizer);
+              } catch (error) {
+                reportGuarded(options.onError, error);
+                return undefined;
+              }
+            },
+            now: () => clock.wallNow(),
+            heapBytes: () => {
+              const used = hostRead(
+                () =>
+                  (win as { performance?: { memory?: { usedJSHeapSize?: number } } })?.performance
+                    ?.memory?.usedJSHeapSize,
+              );
+              return typeof used === 'number' ? used : undefined;
+            },
+            ...(win !== undefined ? { window: win as never } : {}),
+            ...(domDocument !== undefined ? { document: domDocument as never } : {}),
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          })
+        : undefined;
+    terminationSentinel?.start();
     let recoverySettled = false;
     let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
     const recoveryDone = runLaunchRecovery({
@@ -2377,6 +2434,14 @@ async function buildLaunch(
                   skipReportIds,
                   uploadPipeline: recoveryPipeline,
                 }) => {
+                  // First: judge the sibling's abnormal-termination records (a hidden or discarded page is no crash), so the
+                  // check below and the rebuild after it see only the ones that are reported.
+                  await vetTerminationMarkers({
+                    markers,
+                    now: clock.wallNow(),
+                    discardedCrashId,
+                    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+                  });
                   // A dead sibling that left an incident marker behind never settled that incident, which is
                   // the honest evidence this tier has that the previous run did not end cleanly. (A tab closed
                   // normally after a failed upload leaves one too, so this can over-report; it never invents one.)
@@ -2584,6 +2649,7 @@ async function buildLaunch(
           clearCarrierClient(publicClient, carrier);
         }
         uninstallPageHideFlush();
+        terminationSentinel?.disarm(); // a stop() is a clean exit: no record may outlive it
         asyncOrigins?.stop();
         stopDiskFeed?.();
         stopReplayCheckout?.();
