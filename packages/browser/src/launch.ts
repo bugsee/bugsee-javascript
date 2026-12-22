@@ -83,6 +83,7 @@ import {
   LifecycleEvents,
   type LifecycleEventsListener,
   type OptionDefinition,
+  parseSeverityName,
   ReportMarkerStoreToken,
   type ReportSnapshotSource,
   recoverReports,
@@ -2364,8 +2365,11 @@ async function buildLaunch(
     // Abnormal tab termination (#600): this page session's liveness record, plus the link to the session a discard restore replaces.
     const crashId = randomId();
     // Without Web Locks nothing can ever recover (or remove) a dead instance's record, so none is written.
+    // `detectCrashes: false` is the opt-out of crash reports, and this is one.
     const abnormalTermination =
-      reportMarkers !== undefined && (options.locks !== undefined || navigatorLocksPresent());
+      reportMarkers !== undefined &&
+      resolved.isEnabled(BugseeOption.DetectCrash) &&
+      (options.locks !== undefined || navigatorLocksPresent());
     const discardedCrashId = (() => {
       if (!abnormalTermination) return undefined; // the feature is off: nothing is written, not even into the page's sessionStorage
       const previous = linkPageSession(
@@ -2381,7 +2385,15 @@ async function buildLaunch(
         ? previous
         : undefined;
     })();
-    const recordRoute = resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
+    // The address and the heap size are system-trace values: they are recorded only where those traces are (`captureUrl` needs
+    // `captureSystemTraces`), so neither opt-out is bypassed by this record.
+    const systemTraces = resolved.isEnabled(BugseeOption.CaptureSystemTraces);
+    const recordRoute = systemTraces && resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
+    const urlHook = typeof options.urlSanitizer === 'function' ? options.urlSanitizer : undefined; // an invalid one is ignored, as for the `url` trace
+    // The app's own default for a crash (`reportDefaultCrashPriority`): this record does not pass the filter that applies it.
+    const crashSeverity = parseSeverityName(
+      resolved.options.get<unknown>(BugseeOption.ReportingDefaultCrashPriority, 'blocker'),
+    );
     const terminationSentinel =
       reportMarkers !== undefined && abnormalTermination
         ? createTerminationSentinel({
@@ -2395,14 +2407,17 @@ async function buildLaunch(
               );
               if (typeof href !== 'string') return undefined;
               try {
-                return sanitizeAddressWithHook(href, options.urlSanitizer);
+                return sanitizeAddressWithHook(href, urlHook);
               } catch (error) {
                 reportGuarded(options.onError, error);
                 return undefined;
               }
             },
             now: () => clock.wallNow(),
+            ...(crashSeverity !== undefined ? { severity: crashSeverity } : {}),
+            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
             heapBytes: () => {
+              if (!systemTraces) return undefined;
               const used = hostRead(
                 () =>
                   (win as { performance?: { memory?: { usedJSHeapSize?: number } } })?.performance

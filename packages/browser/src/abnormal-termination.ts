@@ -10,6 +10,7 @@ import { isThenable, MathMax, reportGuarded } from '@bugsee/util';
 import type { WindowEvents } from './detection-providers';
 import { hostGlobal } from './host-global';
 import type { VisibilityDocument } from './page-lifecycle';
+import type { SeverityName } from './report-dialog';
 
 // Abnormal tab termination, found on the NEXT launch (#600).
 //
@@ -59,6 +60,8 @@ export interface TerminationSentinelDeps {
   crashId: string;
   /** The page's address, ALREADY sanitized (and the application's hook applied); undefined to leave it out. Must not throw. */
   route: () => string | undefined;
+  /** The app's default severity for a crash (`reportDefaultCrashPriority`); the SDK's own default when absent. */
+  severity?: SeverityName;
   /** Wall clock. */
   now: () => number;
   /** `setInterval`/`clearInterval`, default the global timers. */
@@ -90,10 +93,12 @@ const globalDocument = (): VisibilityDocument | undefined =>
 function terminationRequest(
   crashId: string,
   attributes: Record<string, AttributeValue>,
+  severity: SeverityName | undefined,
 ): ReportingRequest {
   const request = createReportingRequest({
     id: crashId,
     source: { type: 'crash', mechanism: 'uncaught' },
+    ...(severity !== undefined ? { severity } : {}),
     summary: 'Application process exited',
     description: `${TERMINATION_DOMAIN}: the page session ended without a clean exit (probable crash, out of memory or kill)`,
     labels: [TERMINATION_DOMAIN, 'probable'],
@@ -142,17 +147,21 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
       const heap = deps.heapBytes?.();
       const marker: ReportMarker = {
         generation: deps.generation,
-        request: terminationRequest(deps.crashId, {
-          [TERMINATION_PROBABLE]: true,
-          exit_signal: 'page_session_lost',
-          exit_foreground: visible,
-          exit_visibility: visible ? 'visible' : 'hidden',
-          exit_last_heartbeat: deps.now(),
-          exit_session_started: startedAt,
-          exit_crash_id: deps.crashId,
-          ...(route !== undefined ? { exit_route: route } : {}),
-          ...(heap !== undefined ? { exit_js_heap_bytes: heap } : {}),
-        }),
+        request: terminationRequest(
+          deps.crashId,
+          {
+            [TERMINATION_PROBABLE]: true,
+            exit_signal: 'page_session_lost',
+            exit_foreground: visible,
+            exit_visibility: visible ? 'visible' : 'hidden',
+            exit_last_heartbeat: deps.now(),
+            exit_session_started: startedAt,
+            exit_crash_id: deps.crashId,
+            ...(route !== undefined ? { exit_route: route } : {}),
+            ...(heap !== undefined ? { exit_js_heap_bytes: heap } : {}),
+          },
+          deps.severity,
+        ),
         // Nothing the APPLICATION supplied is stored: this record is rebuilt without passing the app's `before` / `ignore` handlers, so
         // its global attributes and user identifier (which those handlers may scrub) are never written, and a hidden page's leftover
         // record holds none of them.

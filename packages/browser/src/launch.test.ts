@@ -7792,6 +7792,96 @@ describe('launch — abnormal termination', () => {
     expect(text).not.toContain('enterprise-secret');
   });
 
+  /** Launch one page over a fresh store with extra options; the marker JSON it leaves (after the first write). */
+  const recordWith = async (
+    over: Partial<BugseeLaunchOptions>,
+    expectRecord = true,
+  ): Promise<string | undefined> => {
+    const idb = new IDBFactory();
+    const p = page();
+    Object.defineProperty(p.win, 'performance', {
+      value: Object.create(globalThis.performance, {
+        memory: { value: { usedJSHeapSize: 777 } },
+      }),
+    });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: p.win,
+        document: p.doc,
+        ...over,
+      }),
+    );
+    if (!expectRecord) {
+      await new Promise((r) => setTimeout(r, 150));
+      expect(await markerCount(idb)).toBe(0);
+      return undefined;
+    }
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const [entry] = await markerStoreFor(idb).loadAll();
+    return new TextDecoder().decode(entry?.[1]);
+  };
+
+  it('detectCrashes:false writes no record: it is a crash report, and that is the opt-out', async () => {
+    await recordWith({ detectCrashes: false } as Partial<BugseeLaunchOptions>, false);
+  });
+
+  it('captureSystemTraces:false keeps the address and the heap size out of the record', async () => {
+    const text = await recordWith({ captureSystemTraces: false } as Partial<BugseeLaunchOptions>);
+    expect(text).toContain('exit_probable');
+    expect(text).not.toContain('exit_route');
+    expect(text).not.toContain('exit_js_heap_bytes');
+  });
+
+  it('an invalid urlSanitizer is ignored as for the url trace: the default-sanitized route, told once', async () => {
+    const errors: unknown[] = [];
+    const text = await recordWith({
+      urlSanitizer: true,
+      onError: (e: unknown) => errors.push(e),
+    } as unknown as Partial<BugseeLaunchOptions>);
+    expect(text).toContain('exit_route');
+    expect(text).not.toContain('abc123');
+    // told ONCE, by the url trace's own validation; the record neither repeats it nor drops its route over it
+    expect(
+      errors.filter((e) => String((e as Error).message).includes('urlSanitizer')),
+    ).toHaveLength(1);
+  });
+
+  it("the app's reportDefaultCrashPriority is the record's severity", async () => {
+    const text = await recordWith({ reportDefaultCrashPriority: 'low' });
+    expect(text).toContain('"severity":"low"');
+  });
+
+  it("the heartbeat runs on the host's injected scheduler", async () => {
+    const heartbeats = async (over: Partial<BugseeLaunchOptions>, expectRecord: boolean) => {
+      const intervals: number[] = [];
+      await recordWith(
+        {
+          scheduler: {
+            setInterval: (_cb: () => void, ms: number) => {
+              intervals.push(ms);
+              return 'h';
+            },
+            clearInterval: () => {},
+          },
+          ...over,
+        },
+        expectRecord,
+      );
+      return intervals.filter((ms) => ms === 60_000).length;
+    };
+    const without = await heartbeats(
+      { detectCrashes: false } as Partial<BugseeLaunchOptions>,
+      false,
+    );
+    const withIt = await heartbeats({}, true);
+    expect(withIt).toBe(without + 1); // the record's own heartbeat, and nothing else, differs
+  });
+
   it('records the page JS heap where the browser exposes one', async () => {
     const idb = new IDBFactory();
     const p = page();
