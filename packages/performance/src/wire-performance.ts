@@ -210,7 +210,13 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   const stopSessionCollectors = (): void => {
     const offs = [offInteractions, offNav, offHttp];
     offInteractions = offNav = offHttp = undefined;
-    for (const off of offs) off?.();
+    for (const off of offs) {
+      try {
+        off?.();
+      } catch (error) {
+        options.onError?.(error); // a host that throws on listener removal must not break stop() or skip the rest
+      }
+    }
   };
   const teardown = (): void => {
     stopSessionCollectors();

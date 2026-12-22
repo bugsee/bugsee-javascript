@@ -456,4 +456,30 @@ describe('wirePerformance.stopWithGrace (#577)', () => {
     expect(h.pageloads()).toHaveLength(1);
     expect(attrs(h.pageloads()[0]).terminated_early).toBe(true);
   });
+
+  it('a collector whose teardown throws at the start of stop() is reported; the rest is still torn down', () => {
+    const onError = vi.fn();
+    let second = 0;
+    const throwing = {
+      on: () => () => {
+        throw new Error('off broke');
+      },
+      onAny: () => () => {},
+    };
+    const counting = {
+      on: () => () => {
+        second += 1;
+      },
+      onAny: () => () => {},
+    };
+    const { wired } = setup({
+      stopGraceMs: 777,
+      onError,
+      interactionSource: throwing as never,
+      navigationSource: counting as never,
+    });
+    expect(() => wired?.stopWithGrace()).not.toThrow();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'off broke' }));
+    expect(second).toBe(1); // the next collector was still torn down
+  });
 });
