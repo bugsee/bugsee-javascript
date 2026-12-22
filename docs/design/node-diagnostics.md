@@ -74,7 +74,7 @@ domain**, so CPU profiling works on both runtimes while a live-inspector ANR sta
   `maxRecordingTime` window under a memory backstop (retained samples and nodes; oldest chunk dropped first, never
   the newest); a report merges them into one profile and marks a backstop-truncated one with a top-level `bugsee`
   key (`truncated`, `reason`, `droppedChunks`, `droppedSamples` = all samples of the dropped chunks). The browser
-  self-profiler (#568) does the same and also pauses while the tab is hidden; a gap of over 100 ms between two chunks is closed with one `(program)` sample 10 ms after the earlier chunk's last, so the last stack before the pause is not charged for it.
+  self-profiler (#568) does the same and also pauses while the tab is hidden; a gap between two chunks of over max(100 ms, 5 sampling intervals) is closed with one `(program)` sample one sampling interval after the earlier chunk's last, so the last stack before the pause is not charged for it.
 - Gated by `profiling` (default off). Wired in `node/launch.ts`. Bun: the Profiler works (benchmarked).
 
 ## Feature 2 — ANR / event-loop-block detection (Android-canonical hang)
