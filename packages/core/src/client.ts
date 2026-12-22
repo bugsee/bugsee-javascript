@@ -2126,7 +2126,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     try {
       if (
         ignoredByOption(request) ||
-        (!isUrlFiltered(request) && (ignoredByScriptUrl(request) || droppedForExtension(request)))
+        ignoredByScriptUrl(request) ||
+        (!isUrlFiltered(request) && droppedForExtension(request))
       ) {
         return true;
       }

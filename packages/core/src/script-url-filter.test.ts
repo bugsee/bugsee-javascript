@@ -126,6 +126,21 @@ describe('createScriptUrlIgnorer', () => {
     expect(createScriptUrlIgnorer([{ source: '(', flags: '' }])(request([EXT]))).toBe(false);
   });
 
+  it('RegExp flags are honoured, and the 1000-character limit is exact', () => {
+    const ignore = createScriptUrlIgnorer([{ source: 'WIDGET', flags: 'i' }]);
+    expect(ignore(request(['https://cdn.widget/a.js']))).toBe(true);
+    const at = (n: number) => `https://widget/${'a'.repeat(n - 'https://widget/'.length)}`;
+    expect(ignore(request([at(1000)]))).toBe(true);
+    expect(ignore(request([at(1001)]))).toBe(false);
+  });
+
+  it("skips V8's async combinator pseudo-frame (no script behind `index 0`)", () => {
+    expect(isExtensionOnlyReport(request([EXT, 'index 0', EXT]))).toBe(true);
+    expect(isExtensionOnlyReport(request([EXT, 'index 12', APP]))).toBe(false);
+    expect(isExtensionOnlyReport(request(['index 0']))).toBe(false);
+    expect(isExtensionOnlyReport(request([EXT, 'index 0x', EXT]))).toBe(false); // not the pseudo-location
+  });
+
   it('a g/y RegExp gives the same answer on every call, and a very long URL is never matched', () => {
     const ignore = createScriptUrlIgnorer([{ source: 'chat', flags: 'g' }]);
     const r = request(['https://chat/a.js']);

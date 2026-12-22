@@ -37,6 +37,9 @@ export function isDetectedScriptReport(request: ReportingRequest): boolean {
   );
 }
 
+/** V8's async promise-combinator pseudo-frame (`at async Promise.all (index 0)`): no script behind it. */
+const COMBINATOR_LOCATION = /^index \d+$/;
+
 /** The most frames judged: a longer list (a handler can leave a million) is not judged, so the report is sent. */
 const MAX_JUDGED_FRAMES = 1024;
 
@@ -60,7 +63,11 @@ function scriptUrls(request: ReportingRequest): string[] | undefined {
       // The SDK's own frames (its rejection-origin hook's `instrumented` / `Object.construct`, in the application's bundle) and the
       // runtime's are `user: false` and say nothing about whose error this is. An extension's frames are `user: false` too: they count.
       if (frame.user === false && !isExtensionFile(source)) continue;
-      if (isEngineFile(source, frame.data?.line as number | undefined)) continue;
+      if (
+        isEngineFile(source, frame.data?.line as number | undefined) ||
+        COMBINATOR_LOCATION.test(source)
+      )
+        continue;
       urls.push(source);
     }
     return urls.length === 0 ? undefined : urls;

@@ -3395,6 +3395,18 @@ describe('an application that IS a browser extension (own origin)', () => {
     expect(deeper.OWN_EXTENSION_ORIGIN).toBeUndefined();
     const headed = await loadAs('Error: boom\n    at x (moz-extension://u/c.js:1:2)');
     expect(headed.OWN_EXTENSION_ORIGIN).toBe('moz-extension://u');
+    const safari = await loadAs(
+      'global code@safari-web-extension://E2A0F1F1-AAAA-BBBB-CCCC-123456789ABC/c.js:1:2',
+    );
+    expect(safari.OWN_EXTENSION_ORIGIN).toBe(
+      'safari-web-extension://e2a0f1f1-aaaa-bbbb-cccc-123456789abc',
+    );
+    expect(
+      safari.isUserFrame({
+        file: 'safari-web-extension://E2A0F1F1-AAAA-BBBB-CCCC-123456789ABC/c.js',
+        line: 1,
+      }),
+    ).toBe(true);
     const none = await loadAs('');
     expect(none.OWN_EXTENSION_ORIGIN).toBeUndefined();
   });

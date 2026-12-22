@@ -6062,11 +6062,14 @@ describe('createClient — URL-based report filtering (extension frames + ignore
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
   });
 
-  it('a request already judged by a forwarding client (markUrlFiltered) is not judged again', async () => {
+  it("a request a forwarding client already judged (markUrlFiltered): the built-in extension rule is not applied again, this client's own ignoreScriptUrls is", async () => {
     const { fire, enqueue } = make({ ignoreScriptUrls: ['cdn.widget'] });
     fire(markUrlFiltered(detected([EXT])));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
     fire(markUrlFiltered(detected(['https://cdn.widget/a.js'])));
+    fire(detected([APP]));
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
+    expect(enqueue).toHaveBeenCalledTimes(2); // the widget one never arrives
   });
 });
 
