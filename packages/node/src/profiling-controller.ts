@@ -1,5 +1,5 @@
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
-import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
+import { ArrayIsArray, MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
 import { type MergedCpuProfile, mergeCpuProfiles } from './cpu-profile-merge';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
 
@@ -23,6 +23,8 @@ export interface ProfilingControllerDeps {
   chunkMs?: number;
   /** Wall-clock ms; injectable for tests. Default `Date.now`. */
   now?: () => number;
+  /** Told ONCE when the profiler returns a profile without timestamped samples (see `CpuProfiler` / the `cpuProfiler` option). */
+  onError?: (error: unknown) => void;
 }
 
 /**
@@ -121,6 +123,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
   /** Chunks the backstop dropped that were still in the window: the profile-clock time each ended, and its samples. */
   let dropped: { endUs: number; at: number; samples: number; reason: 'samples' | 'stacks' }[] = [];
   let segmentSince = now();
+  let reportedNonConforming = false;
   let epoch = 0; // bumped by stop(): a collect still in flight then must not record its segment
 
   const samplesOf = (s: Segment): number => s.profile.samples?.length ?? 0;
@@ -186,6 +189,28 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
         chunks = chunks.filter((c) => at - c.at < windowMs);
         dropped = dropped.filter((d) => at - d.at < windowMs);
         return undefined;
+      }
+      // The merged chunk format orders samples by time: a profile that breaks the contract (not both arrays, or fewer
+      // `timeDeltas` than `samples`) may carry samples that cannot be placed in the window (any such are left out; no profile.json when none can be placed), so say so
+      // once per controller (the latch is never reset) instead of dropping them silently.
+      if (
+        !reportedNonConforming &&
+        !(
+          ArrayIsArray(profile.samples) &&
+          ArrayIsArray(profile.timeDeltas) &&
+          profile.timeDeltas.length >= profile.samples.length
+        )
+      ) {
+        reportedNonConforming = true;
+        try {
+          deps.onError?.(
+            new Error(
+              'Bugsee: the cpuProfiler returned a profile without timestamped samples (`samples` and `timeDeltas` arrays, a `timeDeltas` entry for every sample); any samples without a timestamp are left out of profile.json, and there is none when no sample has one',
+            ),
+          );
+        } catch {
+          // a throwing sink must not break the collect chain
+        }
       }
       const segment = { profile, since, at };
       // Not kept when stop() ran meanwhile, nor for an on-time tick: that one ended before any later stall was

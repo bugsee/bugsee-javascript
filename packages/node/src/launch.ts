@@ -526,7 +526,12 @@ export interface BugseeLaunchOptions {
    * nothing (a throw is reported through `onError`).
    */
   hardwareExtras?: () => HardwareExtras | undefined;
-  /** CPU profiler override (advanced / tests — avoids the real node:inspector). Default the V8 profiler. */
+  /**
+   * CPU profiler override (advanced / tests — avoids the real node:inspector). Default the V8 profiler.
+   * CONTRACT: `collect()` must return a V8 `.cpuprofile` WITH timestamped samples (`samples` and `timeDeltas` arrays, a `timeDeltas` entry for every sample):
+   * retained 60 s chunks are merged by sample time, so a profile without them cannot be placed in the window. Samples
+   * without a time delta are left out of `profile.json` (no `profile.json` when none has one) and the first profile that breaks this contract since launch is reported ONCE through `onError`.
+   */
   cpuProfiler?: CpuProfiler;
   /** Hang watchdog factory (advanced / tests — avoids the real worker_threads). Default the real one. */
   hangWatchdogFactory?: (deps: EventLoopWatchdogDeps) => EventLoopWatchdog;
@@ -1169,6 +1174,7 @@ function buildLaunch(
           }),
         scheduler: client.getService(SchedulerToken),
         rollingIntervalMs: maxRecordingTime * 1000, // the retention window: chunks of 60 s are kept for all of it
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
       });
     }
 

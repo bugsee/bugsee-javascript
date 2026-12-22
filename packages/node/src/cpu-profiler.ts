@@ -13,7 +13,7 @@ import inspector from 'node:inspector';
 // tests assert outcomes that require them — and the per-entity mutator loop confirms every guard is caught.
 // The package gate (global ≥90% branch) passes; do not contort the control flow to satisfy the artifact.
 
-/** A V8 CPU profile (the `.cpuprofile` object Profiler.stop returns). Passed through verbatim to the bundle. */
+/** A V8 CPU profile (the `.cpuprofile` object Profiler.stop returns). The controller merges the retained chunks by sample time into `profile.json`, so a profiler must return timestamped samples (see `collect()`). */
 export interface CpuProfile {
   nodes: unknown[];
   startTime: number;
@@ -40,6 +40,8 @@ export interface CpuProfiler {
   /**
    * Stop the current segment, return its V8 profile, and RESTART sampling (the rolling-window primitive) —
    * the session stays connected. Returns undefined when not running or on failure.
+   * CONTRACT: the profile carries `samples` and `timeDeltas` arrays, a `timeDeltas` entry for every sample; samples
+   * without one are left out of `profile.json`, and the first profile that breaks this is reported through `onError`.
    */
   collect(): Promise<CpuProfile | undefined>;
   /** Final teardown: stop sampling, return the last segment, and disconnect the session. */
