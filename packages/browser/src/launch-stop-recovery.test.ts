@@ -236,7 +236,10 @@ describe('browser stop(timeout) normalises the timeout it waits the recovery for
 
   it('a normal value still bounds the wait', async () => {
     const { client, finish } = await launchWithHungRecovery();
+    const armed = vi.spyOn(globalThis, 'setTimeout');
     expect(await client.stop(40)).toBe(true);
+    expect(armed.mock.calls.some((call) => call[1] === 40)).toBe(true); // the recovery wait is armed at the caller's own 40 ms
+    armed.mockRestore();
     finish();
   });
 });
