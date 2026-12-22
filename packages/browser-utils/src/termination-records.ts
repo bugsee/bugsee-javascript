@@ -1,6 +1,6 @@
 import type { ReportMarker, ReportMarkerStore } from '@bugsee/core';
 
-// A page session's abnormal-termination record (#600) is an ordinary pending-report marker, told from an incident's by one attribute.
+// A page session's abnormal-termination record (#600) is an ordinary pending-report marker, told from an incident's by a reserved `source.origin`.
 // The page tier writes and judges them (`@bugsee/browser`); a tier that cannot judge them (a worker) must recognise them to leave them
 // alone. The ONE definition of "is a termination record" lives here, below both.
 

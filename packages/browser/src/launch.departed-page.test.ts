@@ -3,10 +3,11 @@ import {
   coexistenceDatabaseName,
   createFetchTransport,
   createIdbBlobStore,
+  isTerminationMarker,
   type LockManagerLike,
   markerDatabaseName,
 } from '@bugsee/browser-utils';
-import type { UploadResult } from '@bugsee/core';
+import type { ReportMarker, UploadResult } from '@bugsee/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetBrowserDeviceIdCache } from './device-id';
@@ -178,11 +179,7 @@ const markers = async (idb: IDBFactory) =>
   )
     .filter(
       ([, bytes]) =>
-        (
-          JSON.parse(new TextDecoder().decode(bytes)) as {
-            request: { report: { attributes?: Record<string, unknown> } };
-          }
-        ).request.report.attributes?.exit_probable !== true,
+        !isTerminationMarker(JSON.parse(new TextDecoder().decode(bytes)) as ReportMarker), // the page's own liveness record is not an incident
     )
     .map(([key]) => key);
 const staged = (idb: IDBFactory) => keysOf(idb, coexistenceDatabaseName('tok'));
