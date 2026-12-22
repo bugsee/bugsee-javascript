@@ -126,6 +126,19 @@ describe('convertProfilerTraces', () => {
     expect(p?.samples).toEqual([2, 2, 3]); // the real (program) sample, the filler, then y
   });
 
+  it('prunes a huge stack table without overflowing the call stack', () => {
+    const count = 300_000;
+    const t = trace({
+      frames: [{ name: 'f' }],
+      stacks: Array.from({ length: count + 1 }, () => ({ frameId: 0 })),
+      samples: [
+        { timestamp: 10, stackId: count }, // trimmed: only its own frame goes
+        ...Array.from({ length: count }, (_, i) => ({ timestamp: 20 + i, stackId: i })),
+      ],
+    });
+    expect(convertProfilerTraces([t], 15)?.nodes).toHaveLength(count + 1); // root + every kept stack
+  });
+
   it('tolerates a frame with no resource, no position, an unknown frame, parent or stack', () => {
     const p = convertProfilerTraces([
       trace({

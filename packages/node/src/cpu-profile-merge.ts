@@ -62,7 +62,7 @@ function pruneUnsampled(nodes: NodeLike[], samples: number[]): void {
     n.id = renumbered.get(n.id) as number;
   }
   nodes.length = 0;
-  nodes.push(...kept);
+  for (const node of kept) nodes.push(node);
   samples.forEach((id, i) => {
     samples[i] = renumbered.get(id) as number;
   });
@@ -105,7 +105,7 @@ export function mergeCpuProfiles(
         if (mapped !== undefined) children.push(mapped);
       }
       if (node.id === rootId) {
-        (root.children as number[]).push(...children);
+        for (const child of children) (root.children as number[]).push(child);
       } else {
         // `positionTicks` (per-line ticks) is dropped: it would still count samples the cutoff trims, and hitCount is recounted.
         const { positionTicks: _ticks, ...rest } = node;

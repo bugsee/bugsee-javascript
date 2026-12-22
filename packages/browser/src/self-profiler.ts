@@ -237,7 +237,7 @@ function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number
     node.id = renumbered.get(node.id) as number;
   }
   nodes.length = 0;
-  nodes.push(...kept);
+  for (const node of kept) nodes.push(node);
   for (const point of points) point.id = renumbered.get(point.id) as number;
 }
 

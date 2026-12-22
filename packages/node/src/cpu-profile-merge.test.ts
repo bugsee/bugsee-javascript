@@ -124,6 +124,26 @@ describe('mergeCpuProfiles', () => {
     expect(merged?.samples).toEqual([1, 3]);
   });
 
+  it('prunes a huge node list without overflowing the call stack', () => {
+    const count = 300_000;
+    const nodes = Array.from({ length: count + 1 }, (_, i) => ({
+      id: i + 1,
+      hitCount: 0,
+      children: [] as number[],
+      callFrame: { functionName: 'f' },
+    }));
+    (nodes[0] as { children: number[] }).children = nodes.slice(1).map((n) => n.id);
+    const big: CpuProfile = {
+      nodes,
+      startTime: 0,
+      endTime: count + 100,
+      samples: [count + 1, ...Array.from({ length: count - 1 }, (_, i) => i + 2)],
+      timeDeltas: [10, ...Array.from({ length: count - 1 }, () => 1)],
+    };
+    // the first sample (node count+1) is before the cutoff; every other node is kept
+    expect(mergeCpuProfiles([big], 10.5)?.nodes).toHaveLength(count); // root + count-1 sampled nodes
+  });
+
   it('keeps the first chunk start when the cutoff trims nothing', () => {
     expect(mergeCpuProfiles([seg(5, [10]), seg(100, [110])], 5)?.startTime).toBe(5);
   });
