@@ -434,7 +434,8 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
 
   // Reconcile with the tab's visibility: hidden stops the chunk (no replacement), visible starts a new one.
   // `sawHidden` remembers a hide whose task has not run yet: a show queued behind it (both behind a pending stop)
-  // would otherwise leave the running profiler sampling through the hidden interval.
+  // would otherwise find the tab visible and leave the running chunk spanning the hidden interval. The chunk is
+  // ended when this task runs; the show's own queued task then opens the next one.
   let sawHidden = false;
   const syncVisibility = (): Promise<void> =>
     enqueue(async () => {
@@ -447,7 +448,6 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
         } finally {
           await rotate(false, false); // stop the profiler even when disarming threw
         }
-        if (!stopped && !refused && !visibility.isHidden()) arm(); // shown again meanwhile: a fresh chunk
       } else if (active === undefined) {
         arm();
       }

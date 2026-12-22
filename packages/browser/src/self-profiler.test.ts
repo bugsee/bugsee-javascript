@@ -797,7 +797,7 @@ describe('chunked retention', () => {
     expect(real(await profileOf(sp))).toHaveLength(3); // the report still runs
   });
 
-  it('a hide and show queued behind a pending stop still cuts the chunk at the hide', async () => {
+  it('a hide and show queued behind a pending stop still ends the running chunk and opens a fresh one', async () => {
     const v = fakeVisibility();
     let release: (t: ProfilerTrace) => void = () => undefined;
     const made: Array<{ stop: ReturnType<typeof vi.fn> }> = [];
@@ -824,7 +824,7 @@ describe('chunked retention', () => {
     release(trace({ samples: samplesAt(0, 3) }));
     await flush();
     await flush();
-    // the rotation opened made[1]; the hide must still have cut it, and the show opened made[2]
+    // the rotation opened made[1]; the hide task must still end it, and the show's task opens made[2]
     expect(made).toHaveLength(3);
     expect(made[1]?.stop).toHaveBeenCalledTimes(1);
   });
