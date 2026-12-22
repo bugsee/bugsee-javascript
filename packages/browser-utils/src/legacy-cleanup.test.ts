@@ -367,6 +367,16 @@ describe('cleanupLegacyDatabases', () => {
     expect(await cleanupLegacyDatabases(b.value)).toBe('unsupported');
   });
 
+  it('a throw inside the locked section is a failure, not a busy lock', async () => {
+    const d = deps({
+      closeStores: async () => {
+        throw new Error('close threw');
+      },
+    });
+    await cleanupLegacyDatabases(d.value); // first sight: starts the clock
+    expect(await cleanupLegacyDatabases(d.value)).toBe('failed');
+  });
+
   it('leftovers found by this launch restart the clock even when another launch holds the cleanup lock', async () => {
     const s = store();
     const busy = deps({

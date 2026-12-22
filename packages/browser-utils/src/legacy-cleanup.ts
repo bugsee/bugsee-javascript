@@ -207,8 +207,10 @@ export async function cleanupLegacyDatabases(
   const restart = deps.report.discovered > 0;
   if (restart) quietly(() => storage.setItem(key, String(deps.now())));
   let outcome: LegacyCleanupOutcome = 'failed';
+  let entered = false;
   const ran = await deps.liveness
     .tryExclusive(legacyCleanupLockName(deps.appToken), async () => {
+      entered = true;
       // What exists NOW (a peer may have deleted the databases since this launch listed them).
       let names: string[] | undefined;
       try {
@@ -287,5 +289,7 @@ export async function cleanupLegacyDatabases(
       outcome = 'deleted';
     })
     .catch(() => false);
+  // A throw inside the locked section is a failure (told to `onError`), not a busy lock: the lock was ours.
+  if (!ran && entered) return 'failed';
   return ran ? outcome : 'lock-busy';
 }
