@@ -101,6 +101,8 @@ export const Counter = instrumentDurableObject((env) => env.BUGSEE_APP_TOKEN, Co
 });
 ```
 
+SDK-internal problems found while a Durable Object runs (an invalid `flushTimeoutMs`, an abandoned flush) go to the first `onError` that is set: the one in the options above, then the one in this class's launch config, then the one the isolate's client was launched with (or, if it was launched without one, the first launch config with an `onError` that has run). The last only works when the Worker's `withBugsee`/`launch` runs in the same isolate as the Durable Object, which a deployed Durable Object often does not. Give the Durable Object its own `onError` if you need to be sure.
+
 ## Options
 
 Instead of a token string, the callback passed to `withBugsee` (or `instrumentDurableObject`) may return an options object that includes `appToken`:
