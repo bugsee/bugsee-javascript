@@ -54,6 +54,12 @@ export {
   type StorageBucketManagerLike,
 } from './storage-bucket';
 export {
+  isTerminationMarker,
+  TERMINATION_ORIGIN,
+  TERMINATION_PROBABLE,
+  terminationRecordIds,
+} from './termination-records';
+export {
   createWebLockLiveness,
   type LockManagerLike,
   WEB_LOCKS_UNAVAILABLE_WARNING,

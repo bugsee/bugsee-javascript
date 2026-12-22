@@ -2061,6 +2061,107 @@ describe('launch — RelaunchedAfterCrash needs evidence', () => {
   });
 });
 
+// A page session's abnormal-termination record (#600) is judged by a PAGE: a worker (no `document`, no localStorage journal) must neither
+// report it nor take it as evidence of a crash, and must leave it in place for a page.
+describe('launch — a page session termination record left by a dead sibling', () => {
+  it('is neither uploaded nor counted as a crash by a worker, and stays for a page to judge', async () => {
+    const idb = new IDBFactory();
+    await seedSibling(idb, 'deadpage', 500, { m: 'page capture' }, false);
+    const record = {
+      generation: 500,
+      request: createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught', origin: 'abnormal-termination' },
+        id: 'page-crash-id',
+      }),
+      attributes: {},
+      userIdentifier: null,
+    };
+    record.request.report.attributes = { exit_probable: true, exit_foreground: false };
+    await markerStoreFor(idb).put(
+      'deadpage/page-crash-id',
+      new TextEncoder().encode(JSON.stringify(record)),
+    );
+    const seen: string[] = [];
+    const transport = uploadTransport();
+    // The dead sibling's recovery runs under its own lock: wait until that request has FINISHED, so the negative checks below
+    // run after the scan reached the page record, not after a guess.
+    const base = fakeWebLocks();
+    const recovered: string[] = [];
+    const locks: LockManagerLike = {
+      request: (name, options, callback) => {
+        const result = base.request(name, options, callback);
+        if (options.ifAvailable) void result.then(() => recovered.push(name));
+        return result;
+      },
+    };
+    track(
+      'tok',
+      baseOptions({
+        transport,
+        platformType: 'service-worker',
+        clock: recoveryClock,
+        indexedDB: idb,
+        locks,
+        lifecycleEventsListener: (type) => seen.push(type),
+      }),
+    );
+    await vi.waitFor(() => expect(recovered.some((name) => name.includes('deadpage'))).toBe(true), {
+      timeout: 4000,
+    });
+    expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
+    expect(transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues'))).toHaveLength(
+      0,
+    );
+    const keys = (await markerStoreFor(idb).loadAll()).map(([key]) => key);
+    expect(keys).toEqual(['deadpage/page-crash-id']);
+  });
+
+  it('still tells RelaunchedAfterCrash for, and uploads, an incident left beside a page record, and leaves only the record', async () => {
+    const idb = new IDBFactory();
+    await seedSibling(idb, 'deadmix', 500, { m: 'mixed capture' }, true); // an incident marker: inc-deadmix
+    const record = {
+      generation: 500,
+      request: createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught', origin: 'abnormal-termination' },
+        id: 'page-crash-id',
+      }),
+      attributes: {},
+      userIdentifier: null,
+    };
+    record.request.report.attributes = { exit_probable: true, exit_foreground: true };
+    await markerStoreFor(idb).put(
+      'deadmix/page-crash-id',
+      new TextEncoder().encode(JSON.stringify(record)),
+    );
+    const seen: string[] = [];
+    const transport = uploadTransport();
+    track(
+      'tok',
+      baseOptions({
+        transport,
+        platformType: 'service-worker',
+        clock: recoveryClock,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        lifecycleEventsListener: (type) => seen.push(type),
+      }),
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')),
+        ).toHaveLength(1),
+      { timeout: 4000 },
+    );
+    expect(seen).toContain(LifecycleEvents.RelaunchedAfterCrash);
+    await vi.waitFor(async () =>
+      expect((await markerStoreFor(idb).loadAll()).map(([key]) => key)).toEqual([
+        'deadmix/page-crash-id',
+      ]),
+    );
+  });
+});
+
 describe('app identity resolution', () => {
   const reportedApp = async (over: Partial<BugseeWorkerLaunchOptions> = {}) => {
     const transport = uploadTransport();

@@ -8,6 +8,7 @@ import {
   observeWorkerSessions,
   type PageEvents,
   type StorageBucketManagerLike,
+  terminationRecordIds,
 } from '@bugsee/browser-utils';
 import {
   CaptureStateProducer,
@@ -83,6 +84,7 @@ import {
   LifecycleEvents,
   type LifecycleEventsListener,
   type OptionDefinition,
+  parseSeverityName,
   ReportMarkerStoreToken,
   type ReportSnapshotSource,
   recoverReports,
@@ -112,10 +114,17 @@ import {
   NumberIsFinite,
   normalizeTimeout,
   ObjectHasOwn,
+  randomId,
   readCallerOptions,
   reportGuarded,
   withGuardedOnError,
 } from '@bugsee/util';
+import {
+  createTerminationSentinel,
+  linkPageSession,
+  type PageSessionStorage,
+  vetTerminationMarkers,
+} from './abnormal-termination';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
 import { type BackgroundScheduler, createBackgroundScheduler } from './background-scheduler';
 import { cookieChangeSourceFor, createCookieChangeProvider } from './cookie-change-source';
@@ -186,7 +195,7 @@ import { browserTraceEnvFrom, createBrowserSystemTraceProducers } from './trace-
 import { scriptUrlStringsBlocked } from './trusted-types-worker';
 import { createUiBreadcrumbProvider, createUiBreadcrumbSource } from './ui-breadcrumb-source';
 import { createUiStateProvider, uiStateSourceFor } from './ui-state-source';
-import { type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
+import { sanitizeAddressWithHook, type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
 import { createUserIdentifierStore } from './user-identifier-store';
 import { createBrowserViewportSource } from './viewport-source';
 import { createViewtreeSnapshotSource } from './viewtree';
@@ -678,7 +687,12 @@ export interface BugseeLaunchOptions {
    * complete. Only where a durable store exists (`persist`). Default TRUE; only boolean `false` opts out.
    */
   diskProtection?: boolean;
-  /** Detect window errors + unhandled rejections. Default true. */
+  /**
+   * Detect window errors + unhandled rejections, and (with `persist`, Web Locks and `localStorage`) a page session that ended abnormally
+   * (a tab crash, an out-of-memory kill), reported as a probable `AppExit::Unknown` crash by the next launch. That report is
+   * rebuilt after the page is gone, so it does NOT pass `before` / `ignore`: an app that must send nothing without consent sets
+   * this to `false` (or `recover: false`). Default true.
+   */
   detectCrashes?: boolean;
   /**
    * Record where an asynchronous platform call was made (`video.play()`, `navigator.clipboard.*`, `getUserMedia`, ...), so that a
@@ -2354,6 +2368,78 @@ async function buildLaunch(
     // incidents its bundle-queue leg already settled with (`skipReportIds`), so one incident is delivered
     // once even when the sibling left BOTH a staged bundle and that incident's marker (the recovery
     // double-upload — reconciled in browser-utils).
+    // Abnormal tab termination (#600): this page session's liveness record, plus the link to the session a discard restore replaces.
+    const crashId = randomId();
+    // Without Web Locks nothing can ever recover (or remove) a dead instance's record, so none is written.
+    // `detectCrashes: false` is the opt-out of crash reports, and this is one.
+    const abnormalTermination =
+      reportMarkers !== undefined &&
+      coexistence.markerJournaled && // the clean exit's removal must survive the page: only the synchronous journal guarantees it
+      resolved.isEnabled(BugseeOption.DetectCrash) &&
+      (options.locks !== undefined || navigatorLocksPresent());
+    const discardedCrashId = (() => {
+      if (!abnormalTermination) return undefined; // the feature is off: nothing is written, not even into the page's sessionStorage
+      const previous = linkPageSession(
+        hostRead(
+          () => (win as { sessionStorage?: PageSessionStorage } | undefined)?.sessionStorage,
+        ),
+        crashId,
+        options.onError,
+      );
+      return hostRead(
+        () => (domDocument as { wasDiscarded?: boolean } | undefined)?.wasDiscarded,
+      ) === true
+        ? previous
+        : undefined;
+    })();
+    // The address and the heap size are system-trace values: they are recorded only where those traces are (`captureUrl` needs
+    // `captureSystemTraces`), so neither opt-out is bypassed by this record.
+    const systemTraces = resolved.isEnabled(BugseeOption.CaptureSystemTraces);
+    const recordRoute = systemTraces && resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
+    const urlHook = typeof options.urlSanitizer === 'function' ? options.urlSanitizer : undefined; // an invalid one is ignored, as for the `url` trace
+    // The app's own default for a crash (`reportDefaultCrashPriority`): this record does not pass the filter that applies it.
+    const crashSeverity = parseSeverityName(
+      resolved.options.get<unknown>(BugseeOption.ReportingDefaultCrashPriority, 'blocker'),
+    );
+    const terminationSentinel =
+      reportMarkers !== undefined && abnormalTermination
+        ? createTerminationSentinel({
+            markers: reportMarkers,
+            generation: captureGeneration,
+            crashId,
+            route: () => {
+              if (!recordRoute) return undefined; // `captureUrl: false`: the address is not recorded by any path
+              const href = hostRead(
+                () => (win as { location?: { href?: string } })?.location?.href,
+              );
+              if (typeof href !== 'string') return undefined;
+              try {
+                return sanitizeAddressWithHook(href, urlHook);
+              } catch (error) {
+                reportGuarded(options.onError, error);
+                return undefined;
+              }
+            },
+            now: () => clock.wallNow(),
+            ...(crashSeverity !== undefined ? { severity: crashSeverity } : {}),
+            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+            heapBytes: () => {
+              if (!systemTraces) return undefined;
+              const used = hostRead(
+                () =>
+                  (win as { performance?: { memory?: { usedJSHeapSize?: number } } })?.performance
+                    ?.memory?.usedJSHeapSize,
+              );
+              return typeof used === 'number' ? used : undefined;
+            },
+            ...(win !== undefined ? { window: win as never } : {}),
+            ...(domDocument !== undefined ? { document: domDocument as never } : {}),
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          })
+        : undefined;
+    terminationSentinel?.start();
+    // A switched-off SDK (a collector KILL verdict) sends nothing more, and leaves no record that would file a report for it.
+    asInternalClient(client).onKill(() => terminationSentinel?.disarm());
     let recoverySettled = false;
     let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
     const recoveryDone = runLaunchRecovery({
@@ -2377,10 +2463,34 @@ async function buildLaunch(
                   skipReportIds,
                   uploadPipeline: recoveryPipeline,
                 }) => {
+                  // First: judge the sibling's abnormal-termination records (a hidden or discarded page is no crash), so the
+                  // check below and the rebuild after it see only the ones that are reported.
+                  // A page without the journal cannot see the tombstone a clean exit left for a dropped delete, so it cannot judge a
+                  // record: it leaves them for a page that can (as a worker does), and they are no evidence of a crash here.
+                  // `detectCrashes: false` is the opt-out of crash reports: a record an earlier session of this origin left is dropped
+                  // (it would otherwise be reported, or pin its capture for ever), and is no evidence of a crash either.
+                  if (!resolved.isEnabled(BugseeOption.DetectCrash)) {
+                    for (const id of terminationRecordIds(markers)) markers.remove(id);
+                  }
+                  const unjudged = coexistence.markerJournaled
+                    ? new Set<string>()
+                    : terminationRecordIds(markers);
+                  if (coexistence.markerJournaled) {
+                    vetTerminationMarkers({
+                      markers,
+                      now: clock.wallNow(),
+                      discardedCrashId,
+                      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+                    });
+                  }
                   // A dead sibling that left an incident marker behind never settled that incident, which is
                   // the honest evidence this tier has that the previous run did not end cleanly. (A tab closed
                   // normally after a failed upload leaves one too, so this can over-report; it never invents one.)
-                  if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
+                  if (
+                    !crashSignalled &&
+                    markers.list().some((marker) => !unjudged.has(marker.request.id)) &&
+                    client.isLaunched()
+                  ) {
                     crashSignalled = true;
                     asInternalClient(client).emitLifecycleEvent(
                       LifecycleEvents.RelaunchedAfterCrash,
@@ -2402,7 +2512,10 @@ async function buildLaunch(
                       clock,
                     }),
                     uploadPipeline: recoveryPipeline,
-                    skipReportIds,
+                    skipReportIds:
+                      unjudged.size === 0
+                        ? skipReportIds
+                        : new Set([...skipReportIds, ...unjudged]),
                     ...(options.onError !== undefined ? { onError: options.onError } : {}),
                   });
                   // recoverReports deletes the sibling's generations through the backend's write QUEUE, which
@@ -2584,6 +2697,7 @@ async function buildLaunch(
           clearCarrierClient(publicClient, carrier);
         }
         uninstallPageHideFlush();
+        terminationSentinel?.disarm(); // a stop() is a clean exit: no record may outlive it
         asyncOrigins?.stop();
         stopDiskFeed?.();
         stopReplayCheckout?.();

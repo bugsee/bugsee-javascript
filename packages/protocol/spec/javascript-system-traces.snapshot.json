@@ -2,8 +2,8 @@
   "source": {
     "repo": "bugsee/specs",
     "path": "sdk/reporting/platforms/javascript.md",
-    "commit": "f4283fe1cc322240a481c164ef12c12750ffc8dd",
-    "committed": "2026-12-21T23:40:17+05:00"
+    "commit": "40ee67d92b25dd9b10f95e881864be372245b41d",
+    "committed": "2026-12-22T19:53:56+05:00"
   },
   "traces": [
     {

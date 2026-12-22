@@ -60,26 +60,36 @@ export class UrlProducer extends TraceProducerBase implements TraceProducer {
   #write(href: string | undefined): void {
     if (href === undefined) return;
     try {
-      let value = sanitizeLocationUrl(href);
-      if (this.#deps.urlSanitizer !== undefined) {
-        const custom: unknown = this.#deps.urlSanitizer(value);
-        if (custom === null) return;
-        if (typeof custom !== 'string') {
-          throw new Error('Bugsee: urlSanitizer must return a string or null; nothing was written');
-        }
-        // Bounded like the default (which clips its INPUT at 8 KiB): the hook runs synchronously inside the app's own
-        // `pushState`, and what it returns is uploaded as given, so an unbounded result is a bundle-size and
-        // main-thread hazard.
-        value =
-          custom.length > MAX_HOOK_RESULT_CHARS
-            ? custom.slice(0, MAX_HOOK_RESULT_CHARS) + TRUNCATED_URL_MARKER
-            : custom;
-      }
-      this.emitIfChanged(TraceName.URL, value);
+      const value = sanitizeAddressWithHook(href, this.#deps.urlSanitizer);
+      if (value !== undefined) this.emitIfChanged(TraceName.URL, value);
     } catch (error) {
       reportGuarded(this.#deps.onError, error); // never into the host; nothing is written
     }
   }
+}
+
+/**
+ * The page's address as it may leave the page: the default sanitizer, then the application's own `urlSanitizer`. `undefined` when the
+ * hook answered `null` (write nothing). THROWS on a hook that misbehaves (the caller reports it and writes nothing: fail closed).
+ * Shared by every writer of the address, so none can send what another withholds.
+ */
+export function sanitizeAddressWithHook(
+  href: string,
+  urlSanitizer: UrlSanitizer | undefined,
+): string | undefined {
+  const value = sanitizeLocationUrl(href);
+  if (urlSanitizer === undefined) return value;
+  const custom: unknown = urlSanitizer(value);
+  if (custom === null) return undefined;
+  if (typeof custom !== 'string') {
+    throw new Error('Bugsee: urlSanitizer must return a string or null; nothing was written');
+  }
+  // Bounded like the default (which clips its INPUT at 8 KiB): the hook runs synchronously inside the app's own
+  // `pushState`, and what it returns is uploaded as given, so an unbounded result is a bundle-size and
+  // main-thread hazard.
+  return custom.length > MAX_HOOK_RESULT_CHARS
+    ? custom.slice(0, MAX_HOOK_RESULT_CHARS) + TRUNCATED_URL_MARKER
+    : custom;
 }
 
 const hasFns = (value: unknown, ...names: string[]): boolean =>

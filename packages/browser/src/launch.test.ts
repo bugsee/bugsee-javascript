@@ -62,7 +62,7 @@ import {
 } from '@bugsee/trackers/browser';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { IDBFactory } from 'fake-indexeddb';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type DeviceIdLocalStorage, resetBrowserDeviceIdCache } from './device-id';
 import { type BrowserProbe, BrowserProbeToken } from './environment';
 import { type Bugsee, type BugseeLaunchOptions, launch, launchCore, relaunch } from './launch';
@@ -7522,5 +7522,700 @@ describe("launch — a Bugsee worker's echoed uncaught error (#265)", () => {
     w.emit('error', echo());
     await client.flush();
     expect(puts(transport)).toHaveLength(1);
+  });
+});
+
+// --- abnormal tab termination (#600): a dead page session is reported ONCE, on the next launch -------
+
+describe('launch — abnormal termination', () => {
+  /** A page: its window + document, with the events a browser fires and the tab's sessionStorage. */
+  function page(over: { visibility?: DocumentVisibilityState; wasDiscarded?: boolean } = {}) {
+    const w = fakeWindow();
+    const docListeners = new Map<string, Set<(event: Event) => void>>();
+    const doc = {
+      visibilityState: over.visibility ?? 'visible',
+      wasDiscarded: over.wasDiscarded ?? false,
+      addEventListener: (type: string, l: (event: Event) => void) => {
+        docListeners.set(type, (docListeners.get(type) ?? new Set()).add(l));
+      },
+      removeEventListener: (type: string, l: (event: Event) => void) => {
+        docListeners.get(type)?.delete(l);
+      },
+    };
+    return {
+      win: Object.assign(w.win, {
+        location: { href: 'https://shop.test/cart?token=abc123&step=2' },
+        sessionStorage: sessionStorageFake,
+      }) as unknown as Window,
+      doc: doc as unknown as Document,
+      raw: doc,
+      pagehide: (persisted = false) => w.emit('pagehide', { persisted }),
+      pageshow: (persisted: boolean) => w.emit('pageshow', { persisted }),
+      hide: () => {
+        doc.visibilityState = 'hidden';
+        for (const l of [...(docListeners.get('visibilitychange') ?? [])]) l({} as Event);
+      },
+    };
+  }
+  let sessionStorageFake: {
+    getItem(k: string): string | null;
+    setItem(k: string, v: string): void;
+  };
+  beforeEach(() => {
+    const items = new Map<string, string>();
+    sessionStorageFake = {
+      getItem: (k) => items.get(k) ?? null,
+      setItem: (k, v) => void items.set(k, v),
+    };
+    // The origin's localStorage, shared by every page of a test: the marker journal that makes a clean exit's removal survive the page.
+    const local = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return local.size;
+      },
+      key: (n: number) => [...local.keys()][n] ?? null,
+      getItem: (k: string) => local.get(k) ?? null,
+      setItem: (k: string, v: string) => void local.set(k, v),
+      removeItem: (k: string) => void local.delete(k),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const termination = (
+    idb: IDBFactory,
+    locks: LockManagerLike,
+    p: ReturnType<typeof page>,
+    wallNow = 1000,
+    over: Partial<BugseeLaunchOptions> = {},
+  ) => {
+    const recorded = recordingTransport();
+    return {
+      recorded,
+      launch: () =>
+        launchTracked(
+          'tok',
+          baseOptions({
+            transport: recorded.fn,
+            persist: true,
+            clock: { wallNow: () => wallNow, monotonicNow: () => 0 },
+            scheduler: noopScheduler,
+            indexedDB: idb,
+            locks,
+            window: p.win,
+            document: p.doc,
+            carrier: {}, // one tab = one process Carrier: each launch here is its own page
+            ...over,
+          }),
+        ),
+    };
+  };
+  const markerCount = async (idb: IDBFactory): Promise<number> =>
+    (await markerStoreFor(idb).loadAll()).length;
+  const filesOf = (put: Uint8Array) => unzipSync(put);
+  const json = (put: Uint8Array, name: string) =>
+    JSON.parse(strFromU8(filesOf(put)[name] as Uint8Array)) as Record<string, unknown>;
+
+  it('the report says when the dead session started, was last seen, and how long before this launch', async () => {
+    const idb = new IDBFactory();
+    const first = termination(idb, fakeWebLocks(), page(), 1_000_000);
+    await first.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const second = termination(idb, fakeWebLocks(), page(), 1_090_000); // 90 s of wall time later
+    await second.launch();
+    await vi.waitFor(() => expect(second.recorded.puts).toHaveLength(1));
+    const manifest = JSON.stringify(json(second.recorded.puts[0] as Uint8Array, 'manifest.json'));
+    expect(manifest).toMatch(/exit_last_heartbeat"?:\s*1000000\b/);
+    expect(manifest).toMatch(/exit_session_started"?:\s*1000000\b/);
+    expect(manifest).toMatch(/exit_last_heartbeat_age_ms"?:\s*90000\b/);
+  });
+
+  it('a page that dies without a clean exit is reported once, as a probable AppExit crash, by the next launch', async () => {
+    const idb = new IDBFactory();
+    const first = termination(idb, fakeWebLocks(), page());
+    await first.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the record is durable
+    // The tab dies: its Web Locks are gone with it (a fresh lock manager), nothing else runs.
+    const locks2 = fakeWebLocks();
+    const second = termination(idb, locks2, page());
+    await second.launch();
+    await vi.waitFor(() => expect(second.recorded.puts).toHaveLength(1));
+    const put = second.recorded.puts[0] as Uint8Array;
+    const request = json(put, 'request.json');
+    expect(request).toMatchObject({
+      type: 'crash',
+      summary: 'Application process exited',
+      severity: 5, // blocker
+    });
+    expect(request.labels).toEqual(['AppExit::Unknown', 'probable']);
+    const crash = json(put, 'crash.json');
+    expect(crash).toMatchObject({
+      handled: false,
+      exception: { name: 'AppExit', domain: 'AppExit::Unknown' },
+    });
+    const manifest = JSON.stringify(json(put, 'manifest.json'));
+    expect(manifest).toContain('exit_probable');
+    expect(manifest).toContain('exit_last_heartbeat_age_ms');
+    expect(manifest).toContain('exit_visibility');
+    // the address went through the sanitizer: the token never reaches the report
+    expect(manifest).toContain('/cart');
+    expect(manifest).not.toContain('abc123');
+    // delivered, so the record is retired and never reported again
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // only the SECOND page's own record remains
+    // a THIRD launch (the second page still holds its lock) finds nothing left to file: the report is not filed twice
+    const third = termination(idb, locks2, page());
+    await third.launch();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(third.recorded.puts).toHaveLength(0);
+    expect(second.recorded.puts).toHaveLength(1);
+  });
+
+  it('two tabs launching at once file it exactly once (the dead instance is recovered under its lock)', async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const shared = fakeWebLocks(); // the two new tabs see each other's locks
+    const a = termination(idb, shared, page());
+    const b = termination(idb, shared, page());
+    await Promise.all([a.launch(), b.launch()]);
+    await vi.waitFor(() =>
+      expect(a.recorded.puts.length + b.recorded.puts.length).toBeGreaterThanOrEqual(1),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    expect(a.recorded.puts.length + b.recorded.puts.length).toBe(1);
+  });
+
+  it.each([
+    [
+      'a normal close / reload / navigation (pagehide)',
+      (p: ReturnType<typeof page>) => p.pagehide(false),
+    ],
+    ['a bfcache entry (pagehide persisted)', (p: ReturnType<typeof page>) => p.pagehide(true)],
+  ])('%s files nothing', async (_name, leave) => {
+    const idb = new IDBFactory();
+    const p = page();
+    await termination(idb, fakeWebLocks(), p).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    leave(p);
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0));
+    const second = termination(idb, fakeWebLocks(), page());
+    await second.launch();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(second.recorded.puts).toHaveLength(0);
+  });
+
+  it('a bfcache restore (pageshow persisted) arms the record again, so a crash after it IS reported', async () => {
+    const idb = new IDBFactory();
+    const p = page();
+    await termination(idb, fakeWebLocks(), p).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    p.pagehide(true);
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0));
+    p.pageshow(true);
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const second = termination(idb, fakeWebLocks(), page());
+    await second.launch();
+    await vi.waitFor(() => expect(second.recorded.puts).toHaveLength(1));
+  });
+
+  it('stop() is a clean exit', async () => {
+    const idb = new IDBFactory();
+    const first = termination(idb, fakeWebLocks(), page());
+    const client = await first.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    await client.stop(0);
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0));
+    const second = termination(idb, fakeWebLocks(), page());
+    await second.launch();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(second.recorded.puts).toHaveLength(0);
+  });
+
+  it('a tab last seen HIDDEN (a discard looks the same) is not reported', async () => {
+    const idb = new IDBFactory();
+    const p = page();
+    await termination(idb, fakeWebLocks(), p).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    p.hide(); // the last thing the page does; then the browser discards it: no pagehide, no cleanup
+    await new Promise((r) => setTimeout(r, 30));
+    const second = termination(idb, fakeWebLocks(), page());
+    await second.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the hidden record is dropped, the new one remains
+    await new Promise((r) => setTimeout(r, 50));
+    expect(second.recorded.puts).toHaveLength(0);
+  });
+
+  it('a discard restore (document.wasDiscarded) drops the record of the session it replaces', async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch(); // same tab: the sessionStorage is shared
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const second = termination(idb, fakeWebLocks(), page({ wasDiscarded: true }));
+    await second.launch();
+    // recovery has run once the dead record is gone (only this page's own remains), and it filed nothing
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(second.recorded.puts).toHaveLength(0);
+  });
+
+  it('an application urlSanitizer that throws costs the record its route only, and is told', async () => {
+    const idb = new IDBFactory();
+    const errors: string[] = [];
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+        urlSanitizer: () => {
+          throw new Error('hook broke');
+        },
+        onError: (error: unknown) => errors.push((error as Error).message),
+      }),
+    );
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    expect(errors).toContain('hook broke');
+    const [entry] = await markerStoreFor(idb).loadAll();
+    const text = new TextDecoder().decode(entry?.[1]);
+    expect(text).toContain('exit_probable');
+    expect(text).not.toContain('exit_route');
+  });
+
+  it('a blocked sessionStorage costs only the discard link, and is reported', async () => {
+    const errors: string[] = [];
+    const p = page();
+    (p.win as unknown as { sessionStorage: unknown }).sessionStorage = {
+      getItem: () => {
+        throw new Error('storage-blocked');
+      },
+      setItem: () => {
+        throw new Error('storage-blocked');
+      },
+    };
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), p, 1000, {
+      onError: (e: unknown) => errors.push((e as Error).message),
+    }).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the record is still written
+    expect(errors).toContain('storage-blocked');
+  });
+
+  it('a record write the store refuses is reported, not thrown into the page', async () => {
+    const errors: string[] = [];
+    const real = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (
+        value instanceof Uint8Array &&
+        new TextDecoder().decode(value).includes('exit_probable')
+      ) {
+        throw new Error('record-refused');
+      }
+      return real.call(this, value, key);
+    });
+    try {
+      await termination(new IDBFactory(), fakeWebLocks(), page(), 1000, {
+        onError: (e: unknown) => errors.push((e as Error).message),
+      }).launch();
+      await vi.waitFor(() => expect(errors).toContain('record-refused'));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a dead page session that could not be re-stamped is still reported, and the failure is told', async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page(), 1_000_000).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const errors: string[] = [];
+    const real = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (value instanceof Uint8Array && new TextDecoder().decode(value).includes('age_ms')) {
+        throw new Error('stamp-failed');
+      }
+      return real.call(this, value, key);
+    });
+    try {
+      const second = termination(idb, fakeWebLocks(), page(), 1_090_000, {
+        onError: (e: unknown) => errors.push((e as Error).message),
+      });
+      await second.launch();
+      await vi.waitFor(() => expect(second.recorded.puts).toHaveLength(1));
+      await vi.waitFor(() => expect(errors).toContain('stamp-failed'));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('recover:false writes no record at all, and nothing into the page sessionStorage', async () => {
+    const idb = new IDBFactory();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        recover: false,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 100)); // an asynchronous write would have landed by now
+    expect(await markerCount(idb)).toBe(0);
+    expect(sessionStorageFake.getItem('bugsee:page-session')).toBeNull();
+  });
+
+  it('the record holds nothing the application supplied: no global attributes, no user identifier', async () => {
+    const idb = new IDBFactory();
+    const p = page();
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: p.win,
+        document: p.doc,
+      }),
+    );
+    client.setUserIdentifier('carol@example.test');
+    client.setAttribute('plan', 'enterprise-secret');
+    p.hide(); // a state change rewrites the record
+    await new Promise((r) => setTimeout(r, 100));
+    const [entry] = await markerStoreFor(idb).loadAll();
+    const text = new TextDecoder().decode(entry?.[1]);
+    expect(text).toContain('exit_probable');
+    expect(text).not.toContain('carol@example.test');
+    expect(text).not.toContain('enterprise-secret');
+  });
+
+  /** Launch one page over a fresh store with extra options; the marker JSON it leaves (after the first write). */
+  const recordWith = async (
+    over: Partial<BugseeLaunchOptions>,
+    expectRecord = true,
+  ): Promise<string | undefined> => {
+    const idb = new IDBFactory();
+    const p = page();
+    Object.defineProperty(p.win, 'performance', {
+      value: Object.create(globalThis.performance, {
+        memory: { value: { usedJSHeapSize: 777 } },
+      }),
+    });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: p.win,
+        document: p.doc,
+        ...over,
+      }),
+    );
+    if (!expectRecord) {
+      await new Promise((r) => setTimeout(r, 150));
+      expect(await markerCount(idb)).toBe(0);
+      return undefined;
+    }
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const [entry] = await markerStoreFor(idb).loadAll();
+    return new TextDecoder().decode(entry?.[1]);
+  };
+
+  it('detectCrashes:false writes no record: it is a crash report, and that is the opt-out', async () => {
+    await recordWith({ detectCrashes: false } as Partial<BugseeLaunchOptions>, false);
+  });
+
+  it('captureSystemTraces:false keeps the address and the heap size out of the record', async () => {
+    const text = await recordWith({ captureSystemTraces: false } as Partial<BugseeLaunchOptions>);
+    expect(text).toContain('exit_probable');
+    expect(text).not.toContain('exit_route');
+    expect(text).not.toContain('exit_js_heap_bytes');
+  });
+
+  it('an invalid urlSanitizer is ignored as for the url trace: the default-sanitized route, told once', async () => {
+    const errors: unknown[] = [];
+    const text = await recordWith({
+      urlSanitizer: true,
+      onError: (e: unknown) => errors.push(e),
+    } as unknown as Partial<BugseeLaunchOptions>);
+    expect(text).toContain('exit_route');
+    expect(text).not.toContain('abc123');
+    // told ONCE, by the url trace's own validation; the record neither repeats it nor drops its route over it
+    expect(
+      errors.filter((e) => String((e as Error).message).includes('urlSanitizer')),
+    ).toHaveLength(1);
+  });
+
+  it("the app's reportDefaultCrashPriority is the record's severity", async () => {
+    const text = await recordWith({ reportDefaultCrashPriority: 'low' });
+    expect(text).toContain('"severity":"low"');
+  });
+
+  it("the heartbeat runs on the host's injected scheduler", async () => {
+    const heartbeats = async (over: Partial<BugseeLaunchOptions>, expectRecord: boolean) => {
+      const intervals: number[] = [];
+      await recordWith(
+        {
+          scheduler: {
+            setInterval: (_cb: () => void, ms: number) => {
+              intervals.push(ms);
+              return 'h';
+            },
+            clearInterval: () => {},
+          },
+          ...over,
+        },
+        expectRecord,
+      );
+      return intervals.filter((ms) => ms === 60_000).length;
+    };
+    const without = await heartbeats(
+      { detectCrashes: false } as Partial<BugseeLaunchOptions>,
+      false,
+    );
+    const withIt = await heartbeats({}, true);
+    expect(withIt).toBe(without + 1); // the record's own heartbeat, and nothing else, differs
+  });
+
+  it('records the page JS heap where the browser exposes one', async () => {
+    const idb = new IDBFactory();
+    const p = page();
+    Object.defineProperty(p.win, 'performance', {
+      value: Object.create(globalThis.performance, {
+        memory: { value: { usedJSHeapSize: 123_456 } },
+      }),
+    });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: p.win,
+        document: p.doc,
+      }),
+    );
+    await vi.waitFor(async () => {
+      const [entry] = await markerStoreFor(idb).loadAll();
+      expect(new TextDecoder().decode(entry?.[1])).toContain('"exit_js_heap_bytes":123456');
+    });
+  });
+
+  it("detectCrashes:false drops a dead sibling's record instead of reporting it, and tells no RelaunchedAfterCrash", async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the dead page's record
+    const seen: string[] = [];
+    const optedOut = termination(idb, fakeWebLocks(), page(), 1000, {
+      detectCrashes: false,
+      lifecycleEventsListener: (type: string) => seen.push(type),
+    } as Partial<BugseeLaunchOptions>);
+    await optedOut.launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0)); // consumed, and no record of its own
+    expect(optedOut.recorded.puts).toHaveLength(0);
+    expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
+  });
+
+  it('detectCrashes:false drops only the record: an incident the dead page left beside it is still reported and told', async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    // an ordinary incident marker in the same dead instance: the record's JSON, without the reserved origin, under another id
+    const [entry] = await markerStoreFor(idb).loadAll();
+    const [key, bytes] = entry as [string, Uint8Array];
+    const incident = JSON.parse(new TextDecoder().decode(bytes)) as {
+      request: { id: string; source: { origin?: string }; report: { attributes?: unknown } };
+    };
+    incident.request.id = 'incident-1';
+    incident.request.source.origin = undefined;
+    incident.request.report.attributes = {};
+    await markerStoreFor(idb).put(
+      key.replace(/[^/]*$/, 'incident-1'),
+      new TextEncoder().encode(JSON.stringify(incident)),
+    );
+    const seen: string[] = [];
+    const optedOut = termination(idb, fakeWebLocks(), page(), 1000, {
+      detectCrashes: false,
+      lifecycleEventsListener: (type: string) => seen.push(type),
+    } as Partial<BugseeLaunchOptions>);
+    await optedOut.launch();
+    await vi.waitFor(() => expect(optedOut.recorded.puts).toHaveLength(1)); // the incident, not the record
+    expect(
+      JSON.stringify(json(optedOut.recorded.puts[0] as Uint8Array, 'request.json')),
+    ).not.toContain('exit_probable');
+    expect(seen).toContain(LifecycleEvents.RelaunchedAfterCrash);
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0));
+  });
+
+  it('without a localStorage journal no record is written (a clean exit could not reliably remove it)', async () => {
+    vi.stubGlobal('localStorage', undefined);
+    const idb = new IDBFactory();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    expect(await markerCount(idb)).toBe(0);
+  });
+
+  it("a page with no localStorage journal leaves a dead sibling's record for one that has it: no report, no RelaunchedAfterCrash", async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the dead page's record
+    const journal = (globalThis as { localStorage?: unknown }).localStorage;
+    vi.stubGlobal('localStorage', undefined); // this page cannot see a clean exit's tombstone
+    const seen: string[] = [];
+    const blind = termination(idb, fakeWebLocks(), page(), 1000, {
+      lifecycleEventsListener: (type: string) => seen.push(type),
+    });
+    await blind.launch();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(blind.recorded.puts).toHaveLength(0);
+    expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
+    expect(await markerCount(idb)).toBe(1); // still there: nothing was written either, and the dead page's record stays
+    vi.stubGlobal('localStorage', journal); // a page that can judge it
+    const judged: string[] = [];
+    const judge = termination(idb, fakeWebLocks(), page(), 1000, {
+      lifecycleEventsListener: (type: string) => judged.push(type),
+    });
+    await judge.launch();
+    await vi.waitFor(() => expect(judge.recorded.puts).toHaveLength(1));
+    expect(judged).toContain(LifecycleEvents.RelaunchedAfterCrash);
+  });
+
+  it('without Web Locks no record is written (nothing could ever recover or remove it)', async () => {
+    const idb = new IDBFactory();
+    const items = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return items.size;
+      },
+      key: (n: number) => [...items.keys()][n] ?? null,
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+      removeItem: (k: string) => void items.delete(k),
+    }); // a page with localStorage (the journal works) but no Web Locks
+    vi.stubGlobal(
+      'navigator',
+      Object.create(globalThis.navigator, { locks: { value: undefined } }),
+    ); // Node ships navigator.locks; a browser without Web Locks has none
+    try {
+      await launchTracked(
+        'tok',
+        baseOptions({ persist: true, indexedDB: idb, carrier: {}, window: page().win }),
+      );
+      await new Promise((r) => setTimeout(r, 100));
+      expect(await markerCount(idb)).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a collector KILL verdict removes the record: a switched-off SDK leaves nothing to report', async () => {
+    const idb = new IDBFactory();
+    const transport = vi.fn<HttpTransport>(async (url: string) => {
+      if (url.endsWith('/v2/sessions')) {
+        return { status: 200, headers: {}, body: jsonBody({ access_token: 'access' }) };
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: jsonBody({ ok: false, error: { type: 'KillSdk', message: 'off', code: 99099 } }),
+      } satisfies HttpResponse;
+    });
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        transport,
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+      }),
+    );
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBeGreaterThanOrEqual(1));
+    await client.logException(new Error('trips the kill verdict'));
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(0));
+  });
+
+  describe('RelaunchedAfterCrash', () => {
+    const relaunched = async (visibility: 'visible' | 'hidden'): Promise<boolean> => {
+      const idb = new IDBFactory();
+      const p = page();
+      await termination(idb, fakeWebLocks(), p).launch();
+      await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+      if (visibility === 'hidden') p.hide();
+      await new Promise((r) => setTimeout(r, 30));
+      const seen: string[] = [];
+      const recorded = recordingTransport();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          transport: recorded.fn,
+          persist: true,
+          clock: recoveryClock,
+          scheduler: noopScheduler,
+          indexedDB: idb,
+          locks: fakeWebLocks(),
+          carrier: {},
+          window: page().win,
+          document: page().doc,
+          lifecycleEventsListener: (type) => seen.push(type),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      return seen.includes(LifecycleEvents.RelaunchedAfterCrash);
+    };
+
+    it('is told for a dead page session that was visible', async () => {
+      expect(await relaunched('visible')).toBe(true);
+    });
+
+    it('is NOT told for one the vetting dropped (last seen hidden): judged BEFORE the evidence is counted', async () => {
+      expect(await relaunched('hidden')).toBe(false);
+    });
+  });
+
+  it('captureUrl:false keeps the page address out of the record', async () => {
+    const idb = new IDBFactory();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+        captureUrl: false,
+      }),
+    );
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const [entry] = await markerStoreFor(idb).loadAll();
+    const text = new TextDecoder().decode(entry?.[1]);
+    expect(text).toContain('exit_probable');
+    expect(text).not.toContain('exit_route');
+    expect(text).not.toContain('shop.test');
   });
 });

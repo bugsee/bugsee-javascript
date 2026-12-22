@@ -16,6 +16,7 @@ import {
   fetchTransport,
   type LockManagerLike,
   type StorageBucketManagerLike,
+  terminationRecordIds,
 } from '@bugsee/browser-utils';
 import {
   createAsyncOriginReporting,
@@ -582,7 +583,14 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
                 }) => {
                   // an unsettled incident marker left by a dead sibling is this tier's honest evidence that
                   // the previous activation did not end cleanly (told at most once, to a client still running).
-                  if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
+                  // A page session's termination record (#600) is judged by a PAGE (it alone can read `document.wasDiscarded` and
+                  // the localStorage journal that hides a record a clean exit removed): left for one, and no evidence here.
+                  const pageRecords = terminationRecordIds(markers);
+                  if (
+                    !crashSignalled &&
+                    markers.list().some((marker) => !pageRecords.has(marker.request.id)) &&
+                    client.isLaunched()
+                  ) {
                     crashSignalled = true;
                     asInternalClient(client).emitLifecycleEvent(
                       LifecycleEvents.RelaunchedAfterCrash,
@@ -598,7 +606,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
                     markers,
                     context: () => ({ appToken, environment: getEnvironment(), clock }),
                     uploadPipeline: recoveryPipeline,
-                    skipReportIds,
+                    skipReportIds: new Set([...skipReportIds, ...pageRecords]),
                     ...(options.onError !== undefined ? { onError: options.onError } : {}),
                   });
                 },

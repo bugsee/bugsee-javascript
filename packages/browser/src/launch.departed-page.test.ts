@@ -3,12 +3,13 @@ import {
   coexistenceDatabaseName,
   createFetchTransport,
   createIdbBlobStore,
+  isTerminationMarker,
   type LockManagerLike,
   markerDatabaseName,
 } from '@bugsee/browser-utils';
-import type { UploadResult } from '@bugsee/core';
+import type { ReportMarker, UploadResult } from '@bugsee/core';
 import { IDBFactory } from 'fake-indexeddb';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetBrowserDeviceIdCache } from './device-id';
 import type { BrowserProbe } from './environment';
 import { type Bugsee, type BugseeLaunchOptions, launch } from './launch';
@@ -103,8 +104,38 @@ function webLocks() {
 
 const window_ = { addEventListener() {}, removeEventListener() {} } as unknown as Window;
 
+/** A window that delivers its events, so a page can fire `pagehide` as the browser does on a navigation (#600: that is a clean exit). */
+function eventWindow() {
+  const listeners = new Map<string, Array<(event: Event) => void>>();
+  const win = {
+    addEventListener: (type: string, l: (event: Event) => void) =>
+      void listeners.set(type, [...(listeners.get(type) ?? []), l]),
+    removeEventListener: () => {},
+  } as unknown as Window;
+  return {
+    win,
+    emit: (type: string, event: object) => {
+      for (const l of listeners.get(type) ?? []) l(event as Event);
+    },
+  };
+}
+
 const clients: Bugsee[] = [];
+beforeEach(() => {
+  // The origin's localStorage: the marker journal a page's termination record needs (without it no record is written).
+  const local = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    get length() {
+      return local.size;
+    },
+    key: (n: number) => [...local.keys()][n] ?? null,
+    getItem: (k: string) => local.get(k) ?? null,
+    setItem: (k: string, v: string) => void local.set(k, v),
+    removeItem: (k: string) => void local.delete(k),
+  });
+});
 afterEach(async () => {
+  vi.unstubAllGlobals();
   backoff.park = false;
   vi.restoreAllMocks();
   await Promise.all(clients.splice(0).map((client) => client.stop(1_000)));
@@ -118,11 +149,12 @@ async function openPage(
   locks: LockManagerLike,
   transport: BugseeLaunchOptions['transport'],
   errors: unknown[],
+  win: Window = window_,
 ): Promise<Bugsee> {
   delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__; // a new page is a new realm: no client yet
   resetBrowserDeviceIdCache();
   const options: BugseeLaunchOptions = {
-    window: window_,
+    window: win,
     transport,
     systemProbe: probe,
     systemMetricsSampler: () => [],
@@ -150,7 +182,20 @@ const keysOf = async (idb: IDBFactory, databaseName: string, storeName?: string)
       indexedDB: idb,
     }).loadAll()
   ).map(([key]) => key);
-const markers = (idb: IDBFactory) => keysOf(idb, markerDatabaseName('tok'), 'markers');
+// The INCIDENT markers: a page's abnormal-termination record (#600) is a marker too, and is not what these tests are about.
+const markers = async (idb: IDBFactory) =>
+  (
+    await createIdbBlobStore({
+      databaseName: markerDatabaseName('tok'),
+      storeName: 'markers',
+      indexedDB: idb,
+    }).loadAll()
+  )
+    .filter(
+      ([, bytes]) =>
+        !isTerminationMarker(JSON.parse(new TextDecoder().decode(bytes)) as ReportMarker), // the page's own liveness record is not an incident
+    )
+    .map(([key]) => key);
 const staged = (idb: IDBFactory) => keysOf(idb, coexistenceDatabaseName('tok'));
 
 /**
@@ -177,6 +222,7 @@ async function departingPage(
   });
   const before = new Set(locks.held);
   let asked = 0;
+  const windowA = eventWindow();
   const pageA = await openPage(
     idb,
     locks.manager,
@@ -187,6 +233,7 @@ async function departingPage(
       },
     }),
     errors,
+    windowA.win,
   );
   const lockA = [...locks.held].filter((name) => !before.has(name));
   const result: Promise<UploadResult> = pageA.logException(new Error('departed incident'));
@@ -197,6 +244,7 @@ async function departingPage(
   });
   /** The window shows the next document now, and the browser has let go of A's locks. */
   const depart = (): void => {
+    windowA.emit('pagehide', { persisted: false }); // a navigation: a clean exit, before the locks go
     left = true;
     for (const name of lockA) locks.held.delete(name);
   };
