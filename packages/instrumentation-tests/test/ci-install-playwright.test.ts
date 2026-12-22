@@ -207,6 +207,9 @@ describe('scripts/ci-install-playwright.sh stall watchdog', () => {
     const t0 = Date.now();
     const r = spawnSync('bash', [SCRIPT], {
       encoding: 'utf8',
+      // a watchdog that fails to kill would block spawnSync (and the vitest worker) for good: fail the test instead
+      timeout: 45_000,
+      killSignal: 'SIGKILL',
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
@@ -223,6 +226,7 @@ describe('scripts/ci-install-playwright.sh stall watchdog', () => {
         ...env,
       },
     });
+    expect(r.error, 'the watchdog hung').toBeUndefined();
     return { ...r, seconds: (Date.now() - t0) / 1000 };
   };
 
@@ -304,6 +308,18 @@ echo second-attempt-ok`);
       expect(r.stdout).not.toContain('no install progress');
     });
   }
+
+  it('sends TERM first and lets the attempt exit cleanly during the grace period, before any KILL', () => {
+    const marker = join(dir, 'got-term');
+    const r = watch(
+      `trap 'echo cleaned-up > "${marker}"; exit 0' TERM; while true; do sleep 1; done`,
+      { MAX_ATTEMPTS: '1', KILL_GRACE: '5' },
+    );
+    expect(r.stdout).toContain('no install progress');
+    expect(readFileSync(marker, 'utf8').trim()).toBe('cleaned-up'); // TERM reached the attempt (a KILL-only watchdog never runs the trap)
+    expect(r.status).toBe(1); // a killed attempt is a failed attempt even if it exited 0 on TERM
+    expect(r.seconds).toBeGreaterThan(5); // the grace period was waited out before the final KILL
+  });
 
   it('measures progress as the sum of PROGRESS_CMD output, and a failing PROGRESS_CMD counts as no progress', () => {
     const r = watch('sleep 60', { PROGRESS_CMD: 'false', MAX_ATTEMPTS: '1' });
