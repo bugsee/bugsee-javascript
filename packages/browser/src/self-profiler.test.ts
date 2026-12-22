@@ -176,10 +176,21 @@ describe('chunked retention', () => {
           timeDeltas: number[];
           startTime: number;
           endTime: number;
-          nodes: { id: number; children: number[]; hitCount: number }[];
+          nodes: {
+            id: number;
+            children: number[];
+            hitCount: number;
+            callFrame: { functionName: string };
+          }[];
           bugsee?: unknown;
         }
       | undefined;
+
+  // The samples that came from a chunk: without the `(program)` fillers a gap between chunks gets.
+  const real = (p: Awaited<ReturnType<typeof profileOf>>) =>
+    (p?.samples ?? []).filter(
+      (id) => p?.nodes.find((n) => n.id === id)?.callFrame.functionName !== '(program)',
+    );
 
   it('merges chunk boundaries into one time-ordered profile with consistent nodes', async () => {
     const c1 = trace({ samples: samplesAt(0, 3, 10_000) }); // 0, 10 s, 20 s
@@ -194,7 +205,7 @@ describe('chunked retention', () => {
     await flush();
     setNow(121_000);
     const p = await profileOf(sp);
-    expect(p?.samples).toHaveLength(6);
+    expect(real(p)).toHaveLength(6);
     expect(p?.startTime).toBe(0);
     expect(p?.endTime).toBe(120_000 * 1000);
     // the deltas include the real 40 s / 50 s gaps between chunks, and add up to the span
@@ -205,7 +216,9 @@ describe('chunked retention', () => {
     expect(ids.size).toBe(p?.nodes.length);
     for (const n of p?.nodes ?? []) for (const c of n.children) expect(ids.has(c)).toBe(true);
     for (const id of p?.samples ?? []) expect(ids.has(id)).toBe(true);
-    expect(p?.nodes.reduce((a, n) => a + n.hitCount, 0)).toBe(6);
+    // 6 real samples + the 2 (program) fillers that close the stacks before the two chunk gaps
+    expect(p?.samples).toHaveLength(8);
+    expect(p?.nodes.reduce((a, n) => a + n.hitCount, 0)).toBe(8);
     expect(p?.bugsee).toBeUndefined();
   });
 
@@ -221,14 +234,14 @@ describe('chunked retention', () => {
     ticks[0]?.();
     await flush();
     setNow(200_001);
-    expect((await profileOf(sp))?.samples).toHaveLength(3); // exact (2) + the report's chunk (1)
+    expect(real(await profileOf(sp))).toHaveLength(3); // exact (2) + the report's chunk (1)
   });
 
   it('keeps a short chunk that a REPORT ended: the moments before an incident', async () => {
     const { sp, setNow } = setup([trace({ samples: samplesAt(10, 3) })]);
     sp.start();
     setNow(100);
-    expect((await profileOf(sp))?.samples).toHaveLength(3);
+    expect(real(await profileOf(sp))).toHaveLength(3);
   });
 
   it('a report right after a resume still carries the samples leading up to the hide (the fresh chunk is empty)', async () => {
@@ -245,7 +258,7 @@ describe('chunked retention', () => {
     v.set(false);
     await flush();
     const p = await profileOf(sp);
-    expect(p?.samples).toHaveLength(3); // the short hide-cut chunk is newer than any substantial one
+    expect(real(p)).toHaveLength(3); // the short hide-cut chunk is newer than any substantial one
   });
 
   it('keeps EVERY short chunk newer than the newest substantial one (the lead-up), even when a resume chunk has samples', async () => {
@@ -262,7 +275,7 @@ describe('chunked retention', () => {
     v.set(false);
     await flush();
     setNow(1100);
-    expect((await profileOf(sp))?.samples).toHaveLength(5);
+    expect(real(await profileOf(sp))).toHaveLength(5);
   });
 
   it('but an older short hide-cut chunk is dropped once a newer chunk has samples', async () => {
@@ -279,7 +292,7 @@ describe('chunked retention', () => {
     v.set(false);
     await flush();
     setNow(120_000);
-    expect((await profileOf(sp))?.samples).toHaveLength(2);
+    expect(real(await profileOf(sp))).toHaveLength(2);
   });
 
   it('pauses while hidden: the chunk stops, no profiler runs, the timer is cleared; visible starts a new chunk', async () => {
@@ -328,7 +341,35 @@ describe('chunked retention', () => {
     await flush();
     setNow(510_001);
     const p = await profileOf(sp);
-    expect(p?.timeDeltas).toEqual([0, 10_000_000, 490_000_000, 10_000_000]);
+    // a (program) filler 10 ms after the last sample before the gap closes that stack; the rest of the gap follows it
+    expect(p?.timeDeltas).toEqual([0, 10_000_000, 10_000, 489_990_000, 10_000_000]);
+    const names = p?.samples.map((id) => p.nodes.find((n) => n.id === id)?.callFrame.functionName);
+    expect(names?.[2]).toBe('(program)');
+  });
+
+  it('puts one (program) filler after the last sample before a gap between chunks, only for gaps over 100 ms', async () => {
+    const mk = (gapMs: number) =>
+      setup([trace({ samples: samplesAt(0, 3) }), trace({ samples: samplesAt(20 + gapMs, 3) })]);
+    for (const [gapMs, fillers] of [
+      [100, 0],
+      [101, 1],
+      [5000, 1],
+    ] as const) {
+      const { sp, ticks, setNow } = mk(gapMs);
+      sp.start();
+      setNow(60_000);
+      ticks[0]?.();
+      await flush();
+      setNow(61_000);
+      const p = await profileOf(sp);
+      expect(p?.samples.length).toBe(6 + fillers);
+      expect(p?.nodes.filter((n) => n.callFrame.functionName === '(program)')).toHaveLength(
+        fillers,
+      );
+      expect(p?.nodes.find((n) => n.callFrame.functionName === '(program)')?.hitCount ?? 0).toBe(
+        fillers,
+      );
+    }
   });
 
   it('starts hidden: nothing runs until the first visible; a report meanwhile is empty', async () => {
@@ -389,7 +430,7 @@ describe('chunked retention', () => {
     setNow(2e11 + 1);
     const p = await profileOf(sp);
     // c1 + c2 > limit -> c1 dropped at the 2nd keep; c3 (report) + c2 > limit -> c2 dropped; c3 stays
-    expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES / 2 + 1);
+    expect(real(p)).toHaveLength(MAX_RETAINED_SAMPLES / 2 + 1);
     expect(p?.startTime).toBe(2e11 * 1000);
     expect(p?.bugsee).toEqual({
       truncated: true,
@@ -413,7 +454,7 @@ describe('chunked retention', () => {
     await flush();
     setNow(120_000);
     const p = await profileOf(sp);
-    expect(p?.samples).toHaveLength(2);
+    expect(real(p)).toHaveLength(2);
     expect(p?.startTime).toBe(100_000_000);
     expect(p?.bugsee).toMatchObject({
       truncated: true,
@@ -429,7 +470,7 @@ describe('chunked retention', () => {
     sp.start();
     setNow(1);
     const p = await profileOf(sp);
-    expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES + 5);
+    expect(real(p)).toHaveLength(MAX_RETAINED_SAMPLES + 5);
     expect(p?.bugsee).toBeUndefined();
   });
 
@@ -461,12 +502,12 @@ describe('chunked retention', () => {
     ]);
     sp.start();
     setNow(100);
-    expect((await profileOf(sp))?.samples).toHaveLength(3);
+    expect(real(await profileOf(sp))).toHaveLength(3);
     setNow(120_000);
     ticks[0]?.();
     await flush();
     setNow(120_001);
-    expect((await profileOf(sp))?.samples).toHaveLength(5);
+    expect(real(await profileOf(sp))).toHaveLength(5);
   });
 
   it('a hidden tab reports no truncation for a drop that has left the window (no rotation prunes it)', async () => {
@@ -637,7 +678,7 @@ describe('chunked retention', () => {
       throw new Error('scheduler gone');
     });
     setNow(100);
-    expect((await profileOf(sp))?.samples).toHaveLength(3);
+    expect(real(await profileOf(sp))).toHaveLength(3);
     expect(onError).toHaveBeenCalledTimes(1);
     scheduler.clearInterval.mockReset();
     setNow(200);
@@ -664,7 +705,7 @@ describe('chunked retention', () => {
     await flush();
     setNow(60);
     const p = await profileOf(sp);
-    expect(p?.samples).toHaveLength(3);
+    expect(real(p)).toHaveLength(3);
     expect(p?.bugsee).toBeUndefined();
   });
 
@@ -704,7 +745,7 @@ describe('chunked retention', () => {
     v.set(true);
     await flush();
     setNow(100);
-    expect((await profileOf(sp))?.samples).toHaveLength(3); // the report still runs
+    expect(real(await profileOf(sp))).toHaveLength(3); // the report still runs
   });
 
   it('exposes sane budget constants (~23 MB of heap at the limits)', () => {

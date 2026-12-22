@@ -71,6 +71,10 @@ export interface TruncationMarker {
 
 /** V8's own name for time with no JS on the stack (native work, or idle): a sample that carries no `stackId`. */
 const PROGRAM = '(program)';
+/** A gap between two samples above this (100 ms, ten sampling intervals) is a pause, not sampling jitter. */
+const GAP_MICROS = 100_000;
+/** Where the filler sits after the last real sample before a gap: one sampling interval (10 ms). */
+const GAP_FILLER_MICROS = 10_000;
 
 /**
  * Convert sampled traces to ONE V8 cpuprofile. Each trace stack becomes one call-tree node (its `parentId` is the
@@ -97,9 +101,31 @@ export function convertProfilerTraces(
     },
   ];
   let programId: number | undefined;
+  const ensureProgram = (): number => {
+    if (programId === undefined) {
+      programId = nodes.length + 1;
+      nodes.push({
+        id: programId,
+        callFrame: {
+          functionName: PROGRAM,
+          scriptId: '0',
+          url: '',
+          lineNumber: -1,
+          columnNumber: -1,
+        },
+        hitCount: 0,
+        children: [],
+      });
+      nodes[0]?.children.push(programId);
+    }
+    return programId;
+  };
   const points: Array<{ id: number; time: number }> = [];
+  // The first and last kept sample time (microseconds) of each trace that kept any, in trace order.
+  const spans: Array<[number, number]> = [];
 
   for (const trace of traces) {
+    const before = points.length;
     const urls = trace.resources.map((resource) => sanitizeUrl(resource));
     const ids: number[] = [];
     for (const stack of trace.stacks) {
@@ -130,27 +156,16 @@ export function convertProfilerTraces(
     for (const sample of trace.samples) {
       if (sample.timestamp < cutoffMs) continue;
       let id = sample.stackId === undefined ? undefined : ids[sample.stackId];
-      if (id === undefined) {
-        if (programId === undefined) {
-          programId = nodes.length + 1;
-          nodes.push({
-            id: programId,
-            callFrame: {
-              functionName: PROGRAM,
-              scriptId: '0',
-              url: '',
-              lineNumber: -1,
-              columnNumber: -1,
-            },
-            hitCount: 0,
-            children: [],
-          });
-          nodes[0]?.children.push(programId);
-        }
-        id = programId;
-      }
+      if (id === undefined) id = ensureProgram();
       (nodes[id - 1] as CpuProfileNode).hitCount += 1;
       points.push({ id, time: MathRound(sample.timestamp * 1000) });
+    }
+    if (points.length > before) {
+      // a trace's samples are in time order: its kept span runs from its first kept sample to its last
+      spans.push([
+        (points[before] as { time: number }).time,
+        (points[points.length - 1] as { time: number }).time,
+      ]);
     }
   }
 
@@ -158,8 +173,23 @@ export function convertProfilerTraces(
   // A rotation starts the next profiler before the previous one is stopped, so neighbouring traces overlap in time:
   // put the samples back in time order (the sort is stable) so the deltas are real intervals.
   points.sort((a, b) => a.time - b.time);
-  const samples = points.map((point) => point.id);
-  const times = points.map((point) => point.time);
+  // A sample's node runs until the NEXT sample, so the silent gap between two chunks (a hidden tab pauses the profiler)
+  // would be charged to the last stack before it. Chromium samples every ~10 ms even when idle: a gap between chunks
+  // this long is ours, and one `(program)` sample just after the last real sample of the earlier chunk closes that
+  // stack, leaving the rest of the gap as non-JS time.
+  const withFillers = [...points];
+  for (let i = 0; i + 1 < spans.length; i++) {
+    const [, earlierLast] = spans[i] as [number, number];
+    const [laterFirst] = spans[i + 1] as [number, number];
+    if (laterFirst - earlierLast > GAP_MICROS) {
+      const id = ensureProgram();
+      (nodes[id - 1] as CpuProfileNode).hitCount += 1;
+      withFillers.push({ id, time: earlierLast + GAP_FILLER_MICROS });
+    }
+  }
+  withFillers.sort((x, y) => x.time - y.time);
+  const samples = withFillers.map((point) => point.id);
+  const times = withFillers.map((point) => point.time);
   const startTime = times[0] as number;
   return {
     nodes,
