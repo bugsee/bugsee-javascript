@@ -213,26 +213,27 @@ describe('instrumentDurableObject: the launch config flushTimeoutMs', () => {
     const I = instrumentDurableObject(
       config,
       MyDO,
-      own === undefined ? {} : { flushTimeoutMs: own as number },
+      own === undefined ? {} : { flushTimeoutMs: own },
     );
     await new (I as unknown as new (c: unknown, e: unknown) => MyDO)(ctxStub(), {}).fetch(
       new Request('https://x.test/'),
     );
     return flush;
   };
-  it('is the deadline when the class gives none, and the class option wins', async () => {
-    expect(await run({ appToken: 'tok', flushTimeoutMs: 9_000 })).toHaveBeenCalledWith(9_000);
+  // The config's value is the Worker's background-flush deadline; a Durable Object's flush holds the response open, so it must never
+  // inherit a (possibly huge or Infinity) Worker value.
+  it('is NOT inherited: a Durable Object uses its own option, else its 3 s default', async () => {
+    expect(await run({ appToken: 'tok', flushTimeoutMs: 9_000 })).toHaveBeenCalledWith(3_000);
+    expect(
+      await run({ appToken: 'tok', flushTimeoutMs: Number.POSITIVE_INFINITY }),
+    ).toHaveBeenCalledWith(3_000);
     expect(await run({ appToken: 'tok', flushTimeoutMs: 9_000 }, 4_000)).toHaveBeenCalledWith(
       4_000,
     );
-    expect(await run('tok')).toHaveBeenCalledWith(3_000);
   });
-  it('a null class option is invalid (told to onError), not a missing one that falls back to the config', async () => {
+  it('a null class option is invalid (told to onError), not a missing one', async () => {
     const onError = vi.fn();
-    const flush = await run(
-      { appToken: 'tok', flushTimeoutMs: 9_000, onError },
-      null as unknown as number,
-    );
+    const flush = await run({ appToken: 'tok', onError }, null as unknown as number);
     expect(flush).toHaveBeenCalledWith(3_000);
     expect(messagesOf(onError, 'flushTimeoutMs')).toHaveLength(1);
   });

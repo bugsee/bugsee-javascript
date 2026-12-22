@@ -40,7 +40,7 @@ export interface DurableObjectInstrumentOptions {
   /** Also instrument arbitrary RPC / prototype methods (default `false`): `true` = all, or a list of names. */
   instrumentRpcMethods?: boolean | string[];
   /**
-   * Deadline in milliseconds for the incident flush, default 3 s (`AWAITED_FLUSH_TIMEOUT_MS`); when unset, the `flushTimeoutMs` of the class's launch config is used.
+   * Deadline in milliseconds for the incident flush, default 3 s (`AWAITED_FLUSH_TIMEOUT_MS`); a `flushTimeoutMs` in the launch config is the Worker's and is not used here.
    *
    * A Durable Object's `ctx.waitUntil` is inert, so the flush is AWAITED in-request — it holds the
    * response open, which is why the default is short. That also makes this the one path where the
@@ -107,13 +107,10 @@ export function instrumentDurableObject<C extends DurableObjectClass, Env = any>
     // every other tenant's data.
     durableObjectOwner,
     {
-      // Getters: resolved at each invocation (the launch config is read lazily, on the first one).
-      get flushTimeoutMs() {
-        // `!== undefined`, not `??`: a `null` is an invalid value to report, not a missing one.
-        return options.flushTimeoutMs !== undefined
-          ? options.flushTimeoutMs
-          : settings.flushTimeoutMs;
-      },
+      // Only this class's own option: the launch config's `flushTimeoutMs` is the Worker's background-flush deadline, and a Durable Object's
+      // flush holds the response open, so it is never inherited.
+      flushTimeoutMs: options.flushTimeoutMs,
+      // A getter: resolved at each invocation (the launch config is read lazily, on the first one).
       get onError() {
         return firstSink(options.onError, settings.onError);
       },

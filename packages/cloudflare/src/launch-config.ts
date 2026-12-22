@@ -11,7 +11,7 @@ import { adoptLaunchedOnError, getLaunchedClient, getLaunchedOnError, launch } f
 /** The launch options plus the per-invocation flush deadline. `flushTimeoutMs` belongs to the wrapper, not to the launch: it is read
  *  out of the config and is never handed to `launch`. */
 export type BugseeWorkerLaunchOptions = BugseeEdgeLaunchOptions & {
-  /** Deadline in milliseconds for the incident flush the Worker defers to `ctx.waitUntil` (default 15 s). A Durable Object given this config and no `flushTimeoutMs` of its own uses it as the deadline of its awaited, response-holding flush (default 3 s). An invalid value (`NaN`, negative, not a number) falls back to the default and is reported once through `onError`. */
+  /** Deadline in milliseconds for the incident flush the Worker defers to `ctx.waitUntil` (default 15 s). It applies to Worker handlers only; a Durable Object uses its own `flushTimeoutMs` option. An invalid value (`NaN`, negative, not a number) falls back to the default and is reported once through `onError`. */
   flushTimeoutMs?: number;
 };
 
@@ -79,7 +79,7 @@ export function firstSink(...candidates: unknown[]): Sink | undefined {
 }
 
 /** What every wrapper hands `runInEdgeContext` for the config it was given: where SDK-internal problems go (the config's own `onError`,
- *  else the one the isolate's client was launched with) and the config's `flushTimeoutMs`. Getters: the config is resolved by the lazy launcher
+ *  else the one the isolate's client was launched with) and the config's `flushTimeoutMs` (the Worker handlers use both; a Durable Object takes only `onError`, since its flush holds the response open and has its own `flushTimeoutMs` option). Getters: the config is resolved by the lazy launcher
  *  on the first invocation, and the isolate's client may gain its `onError` later. Read it AFTER `ensureClient`. */
 export function createInvocationSettings(): {
   settings: { readonly flushTimeoutMs?: number; readonly onError?: Sink };
