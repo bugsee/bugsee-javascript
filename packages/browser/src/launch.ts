@@ -8,6 +8,7 @@ import {
   observeWorkerSessions,
   type PageEvents,
   type StorageBucketManagerLike,
+  terminationRecordIds,
 } from '@bugsee/browser-utils';
 import {
   CaptureStateProducer,
@@ -2464,16 +2465,27 @@ async function buildLaunch(
                 }) => {
                   // First: judge the sibling's abnormal-termination records (a hidden or discarded page is no crash), so the
                   // check below and the rebuild after it see only the ones that are reported.
-                  vetTerminationMarkers({
-                    markers,
-                    now: clock.wallNow(),
-                    discardedCrashId,
-                    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-                  });
+                  // A page without the journal cannot see the tombstone a clean exit left for a dropped delete, so it cannot judge a
+                  // record: it leaves them for a page that can (as a worker does), and they are no evidence of a crash here.
+                  const unjudged = coexistence.markerJournaled
+                    ? new Set<string>()
+                    : terminationRecordIds(markers);
+                  if (coexistence.markerJournaled) {
+                    vetTerminationMarkers({
+                      markers,
+                      now: clock.wallNow(),
+                      discardedCrashId,
+                      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+                    });
+                  }
                   // A dead sibling that left an incident marker behind never settled that incident, which is
                   // the honest evidence this tier has that the previous run did not end cleanly. (A tab closed
                   // normally after a failed upload leaves one too, so this can over-report; it never invents one.)
-                  if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
+                  if (
+                    !crashSignalled &&
+                    markers.list().some((marker) => !unjudged.has(marker.request.id)) &&
+                    client.isLaunched()
+                  ) {
                     crashSignalled = true;
                     asInternalClient(client).emitLifecycleEvent(
                       LifecycleEvents.RelaunchedAfterCrash,
@@ -2495,7 +2507,10 @@ async function buildLaunch(
                       clock,
                     }),
                     uploadPipeline: recoveryPipeline,
-                    skipReportIds,
+                    skipReportIds:
+                      unjudged.size === 0
+                        ? skipReportIds
+                        : new Set([...skipReportIds, ...unjudged]),
                     ...(options.onError !== undefined ? { onError: options.onError } : {}),
                   });
                   // recoverReports deletes the sibling's generations through the backend's write QUEUE, which

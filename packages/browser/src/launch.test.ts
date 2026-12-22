@@ -8031,6 +8031,31 @@ describe('launch — abnormal termination', () => {
     expect(await markerCount(idb)).toBe(0);
   });
 
+  it("a page with no localStorage journal leaves a dead sibling's record for one that has it: no report, no RelaunchedAfterCrash", async () => {
+    const idb = new IDBFactory();
+    await termination(idb, fakeWebLocks(), page()).launch();
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the dead page's record
+    const journal = (globalThis as { localStorage?: unknown }).localStorage;
+    vi.stubGlobal('localStorage', undefined); // this page cannot see a clean exit's tombstone
+    const seen: string[] = [];
+    const blind = termination(idb, fakeWebLocks(), page(), 1000, {
+      lifecycleEventsListener: (type: string) => seen.push(type),
+    });
+    await blind.launch();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(blind.recorded.puts).toHaveLength(0);
+    expect(seen).not.toContain(LifecycleEvents.RelaunchedAfterCrash);
+    expect(await markerCount(idb)).toBe(1); // still there: nothing was written either, and the dead page's record stays
+    vi.stubGlobal('localStorage', journal); // a page that can judge it
+    const judged: string[] = [];
+    const judge = termination(idb, fakeWebLocks(), page(), 1000, {
+      lifecycleEventsListener: (type: string) => judged.push(type),
+    });
+    await judge.launch();
+    await vi.waitFor(() => expect(judge.recorded.puts).toHaveLength(1));
+    expect(judged).toContain(LifecycleEvents.RelaunchedAfterCrash);
+  });
+
   it('without Web Locks no record is written (nothing could ever recover or remove it)', async () => {
     const idb = new IDBFactory();
     const items = new Map<string, string>();

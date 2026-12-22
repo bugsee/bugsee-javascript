@@ -9,7 +9,7 @@ import {
 } from '@bugsee/browser-utils';
 import type { ReportMarker, UploadResult } from '@bugsee/core';
 import { IDBFactory } from 'fake-indexeddb';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetBrowserDeviceIdCache } from './device-id';
 import type { BrowserProbe } from './environment';
 import { type Bugsee, type BugseeLaunchOptions, launch } from './launch';
@@ -121,7 +121,21 @@ function eventWindow() {
 }
 
 const clients: Bugsee[] = [];
+beforeEach(() => {
+  // The origin's localStorage: the marker journal a page's termination record needs (without it no record is written).
+  const local = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    get length() {
+      return local.size;
+    },
+    key: (n: number) => [...local.keys()][n] ?? null,
+    getItem: (k: string) => local.get(k) ?? null,
+    setItem: (k: string, v: string) => void local.set(k, v),
+    removeItem: (k: string) => void local.delete(k),
+  });
+});
 afterEach(async () => {
+  vi.unstubAllGlobals();
   backoff.park = false;
   vi.restoreAllMocks();
   await Promise.all(clients.splice(0).map((client) => client.stop(1_000)));
