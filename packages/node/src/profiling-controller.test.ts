@@ -1003,6 +1003,64 @@ describe('chunked retention', () => {
     expect(((await c.snapshot(1))[0]?.data as CpuProfile).samples).toHaveLength(2); // 30 s and 59 s; not 0 s
   });
 
+  it('window boundaries are inclusive: a sample, a retained chunk and a drop exactly at the edge still count', async () => {
+    const edge = (): CpuProfile => ({
+      nodes: [{ id: 1, hitCount: 0, children: [] }],
+      startTime: 0,
+      endTime: 2000,
+      samples: [1],
+      timeDeltas: [2000], // the one sample sits exactly at the chunk's end
+    });
+    // (a) a chunk that ends exactly at the cutoff is retained, and its edge sample is reported
+    const s1 = fakeScheduler();
+    let t = 0;
+    const c1 = createProfilingController({
+      profiler: sequence([edge(), chunk(60_000_000, 2)]), // the newest ends at 60_002_000: cutoff 2000
+      scheduler: s1.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => t,
+    });
+    c1.start();
+    t = 1000;
+    s1.fire();
+    await flush();
+    t = 1100;
+    expect(((await c1.snapshot(1))[0]?.data as CpuProfile).samples).toHaveLength(3);
+    // (b) after a failed collect, a chunk collected exactly one window ago is expired, one a ms younger is not
+    const s2 = fakeScheduler();
+    t = 0;
+    const c2 = createProfilingController({
+      profiler: sequence([edge()]),
+      scheduler: s2.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => t,
+    });
+    c2.start();
+    t = 10_000;
+    s2.fire();
+    await flush();
+    t = 69_999;
+    expect(((await c2.snapshot(2))[0]?.data as CpuProfile).samples).toHaveLength(1);
+    t = 70_000;
+    expect(await c2.snapshot(3)).toEqual([]);
+    // (c) a drop that ended exactly at the window start is still reported
+    const half = MAX_RETAINED_NODES / 2 + 1;
+    const s3 = fakeScheduler();
+    t = 0;
+    const c3 = createProfilingController({
+      profiler: sequence([chunk(0, 2, half), chunk(1e6, 3, half)]),
+      scheduler: s3.scheduler,
+      rollingIntervalMs: 1001, // the newest ends at 1_003_000: cutoff 2000 = where the dropped chunk ended
+      now: () => t,
+    });
+    c3.start();
+    t = 1000;
+    await c3.snapshot(4); // collects the first chunk
+    t = 1100;
+    const out = (await c3.snapshot(5))[0]?.data as CpuProfile & { bugsee?: unknown };
+    expect(out.bugsee).toMatchObject({ droppedChunks: 1 });
+  });
+
   it('a clock that steps backwards never widens the window', async () => {
     const s = fakeScheduler();
     let t = 0;

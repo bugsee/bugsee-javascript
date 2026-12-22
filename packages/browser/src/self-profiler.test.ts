@@ -679,6 +679,8 @@ describe('chunked retention', () => {
     setNow(300_000);
     const p = await profileOf(sp);
     expect(p?.bugsee).toMatchObject({ droppedChunks: 1 });
+    setNow(1_000_000 + MAX_RETAINED_SAMPLES / 2); // the window now starts exactly where chunk 1 ended: it still counts
+    expect((await profileOf(sp))?.bugsee).toMatchObject({ droppedChunks: 1 });
     setNow(1_150_000); // chunk 1 ended ~75 k..: out of window; chunk 2 (ended 100 k + 75 k) is in
     expect((await profileOf(sp))?.bugsee).toBeUndefined();
   });
