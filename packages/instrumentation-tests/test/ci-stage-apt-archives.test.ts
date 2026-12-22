@@ -237,11 +237,25 @@ describe('scripts/ci-stage-apt-archives.sh', () => {
     expect(complete()).toBe(false);
   });
 
-  it('does not report complete when a staged .deb differs from the archived one (a truncated copy)', () => {
+  it('repairs a staged .deb that differs from the archived one (a truncated copy from an earlier failed run), then reports complete', () => {
     debs(archives, ['a']);
     debs(cache, ['a']);
-    writeFileSync(join(cache, 'a.deb'), 'trunc'); // same name, different bytes: cp -n will not overwrite it
+    writeFileSync(join(cache, 'a.deb'), 'trunc'); // same name, different bytes: `cp -n` alone would never replace it
     expect(run().status).toBe(0);
+    expect(readFileSync(join(cache, 'a.deb'), 'utf8')).toBe('a'); // overwritten with the archived bytes
+    expect(complete()).toBe(true);
+  });
+
+  it('does not report complete when a differing staged .deb cannot be repaired either', () => {
+    debs(archives, ['a']);
+    debs(cache, ['a']);
+    writeFileSync(join(cache, 'a.deb'), 'trunc');
+    const stub = join(dir, 'failing-sudo2');
+    writeFileSync(stub, '#!/usr/bin/env bash\n[ "$1" = cp ] && exit 1\nexec "$@"\n');
+    chmodSync(stub, 0o755);
+    const r = run({ SUDO: stub });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('not staged intact: a.deb');
     expect(complete()).toBe(false);
   });
 });

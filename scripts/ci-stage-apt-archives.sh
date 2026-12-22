@@ -41,9 +41,16 @@ echo "staged ${after} .deb files, ${added} new ($(du -sh "$CACHE_DIR" | cut -f1)
 complete=true
 for deb in "$ARCHIVES_DIR"/*.deb; do
   [ -e "$deb" ] || continue
-  if ! cmp -s "$deb" "$CACHE_DIR/$(basename "$deb")"; then
-    echo "not staged intact: $(basename "$deb")"
-    complete=false
+  staged="$CACHE_DIR/$(basename "$deb")"
+  if ! cmp -s "$deb" "$staged"; then
+    # `cp -n` never replaces a file already there, so a truncated copy left by an earlier failed run would otherwise block the
+    # complete entry for good: repair it (overwrite), then compare again
+    $SUDO cp -f "$deb" "$staged" 2>/dev/null || true
+    $SUDO chown "$(id -u):$(id -g)" "$staged" 2>/dev/null || true
+    if ! cmp -s "$deb" "$staged"; then
+      echo "not staged intact: $(basename "$deb")"
+      complete=false
+    fi
   fi
 done
 if [ "$complete" = true ]; then echo "complete=true" >> "${GITHUB_OUTPUT:-/dev/null}"; fi
