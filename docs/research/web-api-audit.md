@@ -6,6 +6,46 @@ SDK already collects, to find what is still worth using for data and state colle
 **Builds on `docs/research/capture-apis/` (Sept 2026).** That study's verdicts stand unless this file says they have
 changed. The main reason they change here is browser compatibility that shifted in the last three months.
 
+## Status (2026-12-22)
+
+This is a point-in-time audit, written against `main` on 2026-12-20. The tiers below were the plan at that time. Every
+item was filed as an issue (#492–#522, tracked in #523), and all but two are now built. Descriptions of what the SDK
+"does not capture today" refer to the code at the time of the audit.
+
+| Item | Issue | PR |
+|---|---|---|
+| A1 | #493 | #530 |
+| A2 | #494 | #526 |
+| A3 | #492 | #527 |
+| A4 | #495, #496 | #528, #540 |
+| A5 | #497 | #524 |
+| A6 | #498 | #525 |
+| A7 | #499 | #533 |
+| A8 | #500 | #536 |
+| A9 | #501 | #532 |
+| A10 | #502 | #570 |
+| A11 | #503 | #529 |
+| A12 | #504 | #531 |
+| A13 | #505 | #534 |
+| B1 | #506 | #549 |
+| B2 | #507 | open: needs bugsee-appserver#415 |
+| B3 | #508 | #550 |
+| B4 | #509 | #538 |
+| B5 | #510 | #547 |
+| B6 | #511 | #560 |
+| B7 | #512 | #584 |
+| B8 | #513 | #541 |
+| B9 | #514 | #585 |
+| B10 | #515 | #594 |
+| B11 | #516 | #562 |
+| B12 | #517 | #556 |
+| C1 | — | #479, #489 (before the audit) |
+| C2 | #518 | open: needs bugsee-appserver#416 |
+| C3 | #519 | #588 |
+| C4 | #520 | #561 |
+| C5 | #521 | #591 |
+| C6 | #522 | #548 |
+
 ## Method
 
 - **API list**: the 149 entries in MDN's "Specifications" index, fetched 2026-12-20.
@@ -59,8 +99,8 @@ register in `system-names.ts`.
 |---|---|---|---|---|---|
 | A1 | **Reporting API `ReportingObserver`** (`deprecation`, `intervention`, `csp-violation`; `buffered: true` catches reports from before `launch()`) | 69 / 149 / 16.4 (which report types exist varies by engine) | The browser's own warnings: "you called a deprecated API that stops working in M…", "the browser blocked or slowed your code" (intervention), and CSP violations. Each report has `sourceFile`/`lineNumber`. | New breadcrumb kind, or `events.system` (`browser_deprecation`, `browser_intervention`). | One observer; fires rarely. URLs go through `sanitizeUrl`. |
 | A2 | **`securitypolicyviolation` event** (on `document`) | 41 / 63 / 10 | `blockedURI`, `effectiveDirective`, `disposition`, `sourceFile:line`, `sample` (first 40 characters). Trusted Types violations also arrive here. | Breadcrumb ("a script from x.example was blocked by CSP"). Dedupe against A1, because Chromium delivers both. | **Drop `sample` by default**: it can contain the inline script or the value that was injected. Was T1 in September and is still not built. |
-| A3 | **Resource-load failures**: a capture-phase `error` listener on `window` for `<img>`, `<script>`, `<link rel=stylesheet>`, `<video>`/`<audio>`/`<source>`, plus `MediaError.code`/`.message`; status from `PerformanceResourceTiming.responseStatus` | Event: all engines. `responseStatus`: 109 / 129 / **no** | A broken image, a missing CSS file, a 404 on a third-party script, an unsupported media codec. **Not captured today**: `detection-providers.ts:251` registers `error` without `capture`, and element errors do not bubble. | `network` entry (failed) or breadcrumb. The resource URL plus `MediaError.code`. | One listener. URLs go through `sanitizeUrl`. Throttle per URL, because a broken image in a list fires N times. |
-| A4 | **Resource Timing fields we already have but do not read**: `serverTiming`, `nextHopProtocol`, `deliveryType`, `finalResponseHeadersStart`, `firstInterimResponseStart` (103 Early Hints), `renderBlockingStatus`, `contentEncoding` | `serverTiming` all engines (TAO needed cross-origin). The others vary; see the compat section above. | **`serverTiming`**: the backend span ID returned cross-origin, which closes the BE→FE trace link. `http-spans.ts:66` still calls this "the deferred passive path". The rest: cache hit, protocol downgrade, early hints, whether a resource blocked rendering. | Existing `http.client` / `resource.*` span attributes. | Zero new observers; field reads on entries already iterated. |
+| A3 | **Resource-load failures**: a capture-phase `error` listener on `window` for `<img>`, `<script>`, `<link rel=stylesheet>`, `<video>`/`<audio>`/`<source>`, plus `MediaError.code`/`.message`; status from `PerformanceResourceTiming.responseStatus` | Event: all engines. `responseStatus`: 109 / 129 / **no** | A broken image, a missing CSS file, a 404 on a third-party script, an unsupported media codec. **Not captured at the time of the audit**: the window `error` listener in `detection-providers.ts` was registered without `capture`, and element errors do not bubble. | `network` entry (failed) or breadcrumb. The resource URL plus `MediaError.code`. | One listener. URLs go through `sanitizeUrl`. Throttle per URL, because a broken image in a list fires N times. |
+| A4 | **Resource Timing fields we already have but do not read**: `serverTiming`, `nextHopProtocol`, `deliveryType`, `finalResponseHeadersStart`, `firstInterimResponseStart` (103 Early Hints), `renderBlockingStatus`, `contentEncoding` | `serverTiming` all engines (TAO needed cross-origin). The others vary by engine (see the BCD row in "What changed since the September study"). | **`serverTiming`**: the backend span ID returned cross-origin, which closes the BE→FE trace link. At the time of the audit, `http-spans.ts` still called this "the deferred passive path". The rest: cache hit, protocol downgrade, early hints, whether a resource blocked rendering. | Existing `http.client` / `resource.*` span attributes. | Zero new observers; field reads on entries already iterated. |
 | A5 | **INP split** (`PerformanceEventTiming.processingStart`/`processingEnd`) | 76 / 89 / 26.2 | Splits each slow interaction into input delay, handler time and presentation delay. That answers "was the main thread busy, or was my handler slow?" | Existing INP / `interact` data. | Two field reads. T1 in September; now cross-browser. |
 | A6 | **LCP element and CLS source attribution** (`LargestContentfulPaint.element`/`.url`/`.size`, `LayoutShift.sources[].node`) | LCP 77 / 122 / 26.2. CLS sources Chromium only. | Which element was the LCP and which nodes shifted. That turns a number into something a developer can fix. | Existing `web_vital.*`, through the masked `describeTarget`. | The entries are already kept; nothing reads these fields. |
 | A7 | **`rejectionhandled`** | 49 / 69 / 11 | A rejection we already reported as unhandled was caught later. | Mark or retract the earlier crash entry (less noise). | Negligible. |
@@ -92,12 +132,12 @@ register in `system-names.ts`.
 
 | # | API | Support | Use |
 |---|---|---|---|
-| C1 | **`CompressionStream('gzip')`** | 80 / 113 / 16.4 | **Done on `main`** (#479, #489): native gzip for `replay.bin` and the file stream encoder, with `fflate` as the fallback. My branch was behind `main` when I first checked. |
+| C1 | **`CompressionStream('gzip')`** | 80 / 113 / 16.4 | **Done on `main`** (#479, #489): native gzip for `replay.bin` and the file stream encoder, with `fflate` as the fallback. |
 | C2 | **`fetchLater()`** | 135 / no / no | Final flush on unload that survives tab close without `sendBeacon`'s 64 KB limit. Feature-detect and fall back to the current path. |
 | C3 | **`scheduler.postTask` / `scheduler.yield`** | 94 / 142 / no | Run SDK work (snapshots, serialization) at `background` priority so it does not hurt the customer's INP. `yield` is already referenced in `async-origin.ts`. |
 | C4 | **`URLPattern`** | 95 / 142 / 26 | Route templating for transaction names and URL allow/deny rules (with a fallback for older Safari). |
 | C5 | **Storage Buckets** (`navigator.storageBuckets`) | 122 / no / no | A dedicated, separately-evicted IndexedDB bucket for the capture buffer, so the app's quota pressure cannot evict our crash-recovery data. |
-| C6 | **Trusted Types compliance** (audit item) | 83 / 148 / 26 | Under `require-trusted-types-for 'script'` a page throws on `innerHTML` sinks. **Checked: no `innerHTML`/`insertAdjacentHTML` in `browser`, `replay` or `webview` `src`.** Keep it that way; add a lint rule. |
+| C6 | **Trusted Types compliance** (audit item) | 83 / 148 / 26 | Under `require-trusted-types-for 'script'` a page throws on `innerHTML` sinks. **Checked: no `innerHTML`/`insertAdjacentHTML` in `browser`, `replay` or `webview` `src`.** Kept that way by the lint rule from #522 (`scripts/lint/no-trusted-types-sinks.grit`, run by `pnpm lint`). |
 
 ## Not usable — grouped, with the reason
 
@@ -112,7 +152,7 @@ register in `system-names.ts`.
 | **Background / install APIs** | Background Fetch, Background Sync, Periodic Background Sync, Content Index, Speculation Rules (we read the result through `prerendering`/`activationStart`), Background Tasks (`requestIdleCallback`, already used) | They run in service-worker context. Failure capture there belongs to `@bugsee/webworker` SW support, not page capture. |
 | **Generic infrastructure** | DOM, HTML DOM, CSSOM, URL, Encoding, Streams, File, File System, File and Directory Entries, Channel Messaging, Observable, Intersection Observer, Resize Observer, URL Fragment Text Directives | Utilities. Already used where needed (Resize Observer in detection providers, Streams in network bodies). Intersection Observer would help only a future "element visible" heuristic. |
 
-## Suggested order
+## Suggested order (as planned on 2026-12-20; see Status for what was built)
 
 1. **A3, A1, A2** (resource-load failures, Reporting API, CSP). These are whole classes of incident the SDK cannot see
    today, are cross-browser, and each needs one listener.
