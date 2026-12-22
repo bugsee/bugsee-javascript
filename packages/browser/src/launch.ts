@@ -2363,7 +2363,9 @@ async function buildLaunch(
     // double-upload — reconciled in browser-utils).
     // Abnormal tab termination (#600): this page session's liveness record, plus the link to the session a discard restore replaces.
     const crashId = randomId();
+    const abnormalTermination = reportMarkers !== undefined;
     const discardedCrashId = (() => {
+      if (!abnormalTermination) return undefined; // the feature is off: nothing is written, not even into the page's sessionStorage
       const previous = linkPageSession(
         hostRead(
           () => (win as { sessionStorage?: PageSessionStorage } | undefined)?.sessionStorage,
@@ -2377,6 +2379,7 @@ async function buildLaunch(
         ? previous
         : undefined;
     })();
+    const recordRoute = resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
     const terminationSentinel =
       reportMarkers !== undefined
         ? createTerminationSentinel({
@@ -2384,7 +2387,9 @@ async function buildLaunch(
             generation: captureGeneration,
             crashId,
             attributes: () => client.getAllAttributes(),
+            userIdentifier: () => client.getUserIdentifier(),
             route: () => {
+              if (!recordRoute) return undefined; // `captureUrl: false`: the address is not recorded by any path
               const href = hostRead(
                 () => (win as { location?: { href?: string } })?.location?.href,
               );
@@ -2436,7 +2441,7 @@ async function buildLaunch(
                 }) => {
                   // First: judge the sibling's abnormal-termination records (a hidden or discarded page is no crash), so the
                   // check below and the rebuild after it see only the ones that are reported.
-                  await vetTerminationMarkers({
+                  vetTerminationMarkers({
                     markers,
                     now: clock.wallNow(),
                     discardedCrashId,

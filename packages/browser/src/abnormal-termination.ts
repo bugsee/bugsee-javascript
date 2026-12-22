@@ -33,6 +33,8 @@ import type { VisibilityDocument } from './page-lifecycle';
 //   - a hidden tab the browser discards: nothing runs on a discard, so a record last seen HIDDEN is never reported (a
 //     background kill cannot be told from a discard here), and a restored page that reads `document.wasDiscarded` drops the
 //     record of the session it replaces (linked through sessionStorage, which survives the restore).
+//   - shutdown / sleep: the browser tells a page nothing (a quit browser or a sleeping machine looks like a kill, and a tab restored
+//     after either has `wasDiscarded` false), so these CANNOT be told apart and a report may be filed. That is why it says PROBABLE.
 //   - two tabs of one app: each has its own marker under its own instance prefix; only a DEAD instance's counts.
 //
 // The crash id is the marker's request id, minted once per page session: the same id `window.crashReport` (#507) will carry,
@@ -44,7 +46,7 @@ export const TERMINATION_DOMAIN = 'AppExit::Unknown';
 export const TERMINATION_PROBABLE = 'exit_probable';
 
 /** How often a VISIBLE page refreshes its record. Tiny writes; a hidden page writes once, on the way to hidden. */
-export const TERMINATION_HEARTBEAT_MS = 15_000;
+export const TERMINATION_HEARTBEAT_MS = 60_000;
 
 /** The sessionStorage key holding the previous page session's crash id (it survives a reload and a discard restore). */
 export const PAGE_SESSION_KEY = 'bugsee:page-session';
@@ -58,6 +60,8 @@ export interface TerminationSentinelDeps {
   crashId: string;
   /** The incident-time global attributes (Environment.getAllAttributes()). */
   attributes: () => Record<string, AttributeValue>;
+  /** The global user identifier (Environment.getUserIdentifier()), carried as the live incident markers carry it. */
+  userIdentifier: () => string | null;
   /** The page's address, ALREADY sanitized (and the application's hook applied); undefined to leave it out. Must not throw. */
   route: () => string | undefined;
   /** Wall clock. */
@@ -94,7 +98,7 @@ function terminationRequest(
 ): ReportingRequest {
   const request = createReportingRequest({
     id: crashId,
-    source: { type: 'crash', mechanism: 'uncaught', origin: 'abnormal-termination' },
+    source: { type: 'crash', mechanism: 'uncaught' },
     summary: 'Application process exited',
     description: `${TERMINATION_DOMAIN}: the page session ended without a clean exit (probable crash, out of memory or kill)`,
     labels: [TERMINATION_DOMAIN, 'probable'],
@@ -123,6 +127,7 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
   const startedAt = deps.now();
   let timer: unknown;
   let started = false;
+  let disarmed = false; // stop() ran: nothing of this sentinel may act again, whatever the page later does
   let ended = false; // a clean exit is on record: nothing may write the marker again until `pageshow` restores the page
 
   const tell = (error: unknown): void => reportGuarded(deps.onError, error);
@@ -154,7 +159,7 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
           ...(heap !== undefined ? { exit_js_heap_bytes: heap } : {}),
         }),
         attributes: deps.attributes(),
-        userIdentifier: null,
+        userIdentifier: deps.userIdentifier(),
       };
       const written = deps.markers.put(marker);
       if (isThenable(written)) Promise.resolve(written).catch(tell);
@@ -170,7 +175,7 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
     remove();
   };
   const onPageShow = (event: Event): void => {
-    if ((event as { persisted?: boolean }).persisted === true && started) {
+    if ((event as { persisted?: boolean }).persisted === true && started && !disarmed) {
       ended = false;
       write();
     }
@@ -205,7 +210,8 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
       });
     },
     disarm() {
-      if (!started || ended) return;
+      if (!started || disarmed) return;
+      disarmed = true;
       ended = true;
       remove();
       guard(() => scheduler.clearInterval(timer));
@@ -226,12 +232,12 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
  *
  * Never throws; a store that fails is told to `onError` and the record is left for the next launch.
  */
-export async function vetTerminationMarkers(options: {
+export function vetTerminationMarkers(options: {
   markers: Pick<ReportMarkerStore, 'list' | 'put' | 'remove'>;
   now: number;
   discardedCrashId?: string | undefined;
   onError?: (error: unknown) => void;
-}): Promise<void> {
+}): void {
   const { markers, now, discardedCrashId } = options;
   const tell = (error: unknown): void => reportGuarded(options.onError, error);
   let listed: ReportMarker[];
@@ -266,7 +272,9 @@ export async function vetTerminationMarkers(options: {
           },
         },
       });
-      if (isThenable(stamped)) await Promise.resolve(stamped);
+      // Not awaited: the store has taken the new record in memory, which is all the rebuild reads. A database that never answers (a
+      // silent marker load) must not hold the whole recovery, and the lock, behind this write.
+      if (isThenable(stamped)) Promise.resolve(stamped).catch(tell);
     } catch (error) {
       tell(error);
     }

@@ -56,6 +56,7 @@ function setup(over: Partial<Parameters<typeof createTerminationSentinel>[0]> = 
     generation: 77,
     crashId: 'crash-1',
     attributes: () => ({ plan: 'pro' }),
+    userIdentifier: () => 'u@example.test',
     route: () => '/checkout',
     now: () => clock,
     scheduler: {
@@ -96,7 +97,7 @@ describe('createTerminationSentinel', () => {
     const [marker] = puts as [ReportMarker];
     expect(marker.generation).toBe(77);
     expect(marker.attributes).toEqual({ plan: 'pro' });
-    expect(marker.userIdentifier).toBeNull();
+    expect(marker.userIdentifier).toBe('u@example.test'); // as live incident markers carry it
     expect(marker.request.id).toBe('crash-1');
     expect(marker.request.source).toMatchObject({ type: 'crash', mechanism: 'uncaught' });
     expect(marker.request.report).toMatchObject({
@@ -124,10 +125,10 @@ describe('createTerminationSentinel', () => {
   it('a visible page refreshes the heartbeat on its timer; a hidden one does not', () => {
     const { sentinel, puts, advance, tick, doc } = setup();
     sentinel.start();
-    advance(15_000);
+    advance(60_000);
     tick();
     expect(puts).toHaveLength(2);
-    expect(attrsOf(puts[1] as ReportMarker).exit_last_heartbeat).toBe(16_000);
+    expect(attrsOf(puts[1] as ReportMarker).exit_last_heartbeat).toBe(61_000);
     expect(attrsOf(puts[1] as ReportMarker).exit_session_started).toBe(1_000);
     doc.target.visibilityState = 'hidden';
     tick();
@@ -190,6 +191,35 @@ describe('createTerminationSentinel', () => {
     expect(win.count('pagehide')).toBe(0);
     expect(win.count('pageshow')).toBe(0);
     expect(doc.count('visibilitychange')).toBe(0);
+  });
+
+  it('stop() after pagehide (an app stopping from its own pagehide) still detaches, and a later bfcache restore writes nothing', () => {
+    const { sentinel, puts, win, doc, cleared } = setup();
+    sentinel.start();
+    win.fire('pagehide', { persisted: true });
+    sentinel.disarm();
+    expect(cleared).toEqual(['timer']);
+    expect(win.count('pageshow')).toBe(0);
+    expect(doc.count('visibilitychange')).toBe(0);
+    win.fire('pageshow', { persisted: true });
+    expect(puts).toHaveLength(1);
+  });
+
+  it('a pageshow that reaches a disarmed sentinel writes nothing even when its listener could not be detached', () => {
+    const listeners: Array<(event: Event) => void> = [];
+    const stuck = {
+      addEventListener: (type: string, l: (event: Event) => void) => {
+        if (type === 'pageshow') listeners.push(l);
+      },
+      removeEventListener: () => {
+        throw new Error('cannot detach');
+      },
+    };
+    const { sentinel, puts } = setup({ window: stuck, onError: () => {} });
+    sentinel.start();
+    sentinel.disarm();
+    for (const l of listeners) l({ persisted: true } as unknown as Event);
+    expect(puts).toHaveLength(1);
   });
 
   it('disarm before start is a no-op', () => {
@@ -304,6 +334,7 @@ describe('createTerminationSentinel', () => {
         generation: 1,
         crashId: 'g',
         attributes: () => ({}),
+        userIdentifier: () => null,
         route: () => undefined,
         now: () => 1,
         scheduler: { setInterval: () => 1, clearInterval: () => {} },
@@ -368,9 +399,9 @@ describe('vetTerminationMarkers', () => {
     };
   }
 
-  it('keeps a visible record and stamps the age of its last heartbeat', async () => {
+  it('keeps a visible record and stamps the age of its last heartbeat', () => {
     const { api, state } = store([recordOf()]);
-    await vetTerminationMarkers({ markers: api, now: 70_000 });
+    vetTerminationMarkers({ markers: api, now: 70_000 });
     expect(state.removed).toEqual([]);
     expect((state.markers[0] as ReportMarker).request.report.attributes).toMatchObject({
       exit_last_heartbeat: 10_000,
@@ -379,29 +410,29 @@ describe('vetTerminationMarkers', () => {
     expect(state.markers[0]?.generation).toBe(5);
   });
 
-  it('never reports a negative age (a clock that went back)', async () => {
+  it('never reports a negative age (a clock that went back)', () => {
     const { api, state } = store([recordOf()]);
-    await vetTerminationMarkers({ markers: api, now: 1 });
+    vetTerminationMarkers({ markers: api, now: 1 });
     expect(state.markers[0]?.request.report.attributes).toMatchObject({
       exit_last_heartbeat_age_ms: 0,
     });
   });
 
-  it('removes a record last seen hidden (a discard cannot be told from a background kill)', async () => {
+  it('removes a record last seen hidden (a discard cannot be told from a background kill)', () => {
     const { api, state } = store([recordOf({ exit_foreground: false })]);
-    await vetTerminationMarkers({ markers: api, now: 70_000 });
+    vetTerminationMarkers({ markers: api, now: 70_000 });
     expect(state.removed).toEqual(['dead-1']);
   });
 
-  it('a record with no foreground flag is not a visible one', async () => {
+  it('a record with no foreground flag is not a visible one', () => {
     const { api, state } = store([recordOf({ exit_foreground: undefined })]);
-    await vetTerminationMarkers({ markers: api, now: 70_000 });
+    vetTerminationMarkers({ markers: api, now: 70_000 });
     expect(state.removed).toEqual(['dead-1']);
   });
 
-  it('removes the record of the session a discard restore replaces, and only that one', async () => {
+  it('removes the record of the session a discard restore replaces, and only that one', () => {
     const { api, state } = store([recordOf({}, 'old'), recordOf({}, 'other')]);
-    await vetTerminationMarkers({ markers: api, now: 70_000, discardedCrashId: 'old' });
+    vetTerminationMarkers({ markers: api, now: 70_000, discardedCrashId: 'old' });
     expect(state.removed).toEqual(['old']);
     expect(state.markers.map((m) => m.request.id)).toEqual(['other']);
   });
@@ -411,7 +442,7 @@ describe('vetTerminationMarkers', () => {
     (incident.request.report.attributes as Record<string, unknown>)[TERMINATION_PROBABLE] = false;
     const put = vi.fn();
     const remove = vi.fn();
-    await vetTerminationMarkers({ markers: { list: () => [incident], put, remove }, now: 1 });
+    vetTerminationMarkers({ markers: { list: () => [incident], put, remove }, now: 1 });
     expect(put).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
   });
@@ -421,7 +452,7 @@ describe('vetTerminationMarkers', () => {
     (odd.request.report as { attributes?: unknown }).attributes = undefined;
     const put = vi.fn();
     const remove = vi.fn();
-    await vetTerminationMarkers({ markers: { list: () => [odd], put, remove }, now: 1 });
+    vetTerminationMarkers({ markers: { list: () => [odd], put, remove }, now: 1 });
     expect(put).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
   });
@@ -429,7 +460,7 @@ describe('vetTerminationMarkers', () => {
   it('a visible record with an unreadable heartbeat is kept as it stands (no age)', async () => {
     const put = vi.fn();
     const remove = vi.fn();
-    await vetTerminationMarkers({
+    vetTerminationMarkers({
       markers: { list: () => [recordOf({ exit_last_heartbeat: 'soon' })], put, remove },
       now: 1,
     });
@@ -437,28 +468,33 @@ describe('vetTerminationMarkers', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it('awaits an asynchronous put', async () => {
-    let done = false;
-    await vetTerminationMarkers({
+  it('does not wait for a put that never settles (a silent database must not hold the recovery), and tells one that rejects', async () => {
+    vetTerminationMarkers({
       markers: {
         list: () => [recordOf()],
-        put: () =>
-          new Promise<void>((resolve) =>
-            setTimeout(() => {
-              done = true;
-              resolve();
-            }, 0),
-          ),
+        put: () => new Promise<void>(() => {}),
         remove: () => {},
       },
       now: 2,
+    }); // returns at once
+    const errors: string[] = [];
+    vetTerminationMarkers({
+      markers: {
+        list: () => [recordOf()],
+        put: () => Promise.reject(new Error('quota')),
+        remove: () => {},
+      },
+      now: 2,
+      onError: (e) => errors.push((e as Error).message),
     });
-    expect(done).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(errors).toEqual(['quota']);
   });
 
   it('a failing store is told and never thrown; the record stays for the next launch', async () => {
     const errors: string[] = [];
-    await vetTerminationMarkers({
+    vetTerminationMarkers({
       markers: {
         list: () => [recordOf()],
         put: () => {
@@ -469,7 +505,7 @@ describe('vetTerminationMarkers', () => {
       now: 2,
       onError: (e) => errors.push((e as Error).message),
     });
-    await vetTerminationMarkers({
+    vetTerminationMarkers({
       markers: {
         list: () => {
           throw new Error('list failed');

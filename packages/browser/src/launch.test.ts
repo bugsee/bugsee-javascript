@@ -7602,7 +7602,8 @@ describe('launch — abnormal termination', () => {
     await first.launch();
     await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // the record is durable
     // The tab dies: its Web Locks are gone with it (a fresh lock manager), nothing else runs.
-    const second = termination(idb, fakeWebLocks(), page());
+    const locks2 = fakeWebLocks();
+    const second = termination(idb, locks2, page());
     await second.launch();
     await vi.waitFor(() => expect(second.recorded.puts).toHaveLength(1));
     const put = second.recorded.puts[0] as Uint8Array;
@@ -7627,18 +7628,11 @@ describe('launch — abnormal termination', () => {
     expect(manifest).not.toContain('abc123');
     // delivered, so the record is retired and never reported again
     await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1)); // only the SECOND page's own record remains
-    await launchTracked(
-      'tok',
-      baseOptions({
-        transport: recordingTransport().fn,
-        persist: true,
-        clock: recoveryClock,
-        scheduler: noopScheduler,
-        indexedDB: idb,
-        locks: fakeWebLocks(),
-        carrier: {},
-      }),
-    );
+    // a THIRD launch (the second page still holds its lock) finds nothing left to file: the report is not filed twice
+    const third = termination(idb, locks2, page());
+    await third.launch();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(third.recorded.puts).toHaveLength(0);
     expect(second.recorded.puts).toHaveLength(1);
   });
 
@@ -7723,6 +7717,8 @@ describe('launch — abnormal termination', () => {
     await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
     const second = termination(idb, fakeWebLocks(), page({ wasDiscarded: true }));
     await second.launch();
+    // recovery has run once the dead record is gone (only this page's own remains), and it filed nothing
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
     await new Promise((r) => setTimeout(r, 50));
     expect(second.recorded.puts).toHaveLength(0);
   });
@@ -7753,7 +7749,7 @@ describe('launch — abnormal termination', () => {
     expect(text).not.toContain('exit_route');
   });
 
-  it('recover:false writes no record at all', async () => {
+  it('recover:false writes no record at all, and nothing into the page sessionStorage', async () => {
     const idb = new IDBFactory();
     await launchTracked(
       'tok',
@@ -7763,8 +7759,55 @@ describe('launch — abnormal termination', () => {
         indexedDB: idb,
         locks: fakeWebLocks(),
         carrier: {},
+        window: page().win,
       }),
     );
+    await new Promise((r) => setTimeout(r, 100)); // an asynchronous write would have landed by now
     expect(await markerCount(idb)).toBe(0);
+    expect(sessionStorageFake.getItem('bugsee:page-session')).toBeNull();
+  });
+
+  it('the record carries the user identifier as of its latest write', async () => {
+    const idb = new IDBFactory();
+    const p = page();
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: p.win,
+        document: p.doc,
+      }),
+    );
+    client.setUserIdentifier('carol@example.test');
+    p.hide(); // a state change rewrites the record
+    await vi.waitFor(async () => {
+      const [entry] = await markerStoreFor(idb).loadAll();
+      expect(new TextDecoder().decode(entry?.[1])).toContain('carol@example.test');
+    });
+  });
+
+  it('captureUrl:false keeps the page address out of the record', async () => {
+    const idb = new IDBFactory();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        indexedDB: idb,
+        locks: fakeWebLocks(),
+        carrier: {},
+        window: page().win,
+        document: page().doc,
+        captureUrl: false,
+      }),
+    );
+    await vi.waitFor(async () => expect(await markerCount(idb)).toBe(1));
+    const [entry] = await markerStoreFor(idb).loadAll();
+    const text = new TextDecoder().decode(entry?.[1]);
+    expect(text).toContain('exit_probable');
+    expect(text).not.toContain('exit_route');
+    expect(text).not.toContain('shop.test');
   });
 });
