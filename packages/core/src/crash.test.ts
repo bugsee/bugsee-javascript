@@ -1884,11 +1884,11 @@ describe('labels for a value with no message and no name (never empty, never its
     expect(crash.exception.frames.map((f) => f.trace)).toEqual(['at Object (<unknown>)']);
   });
 
-  it('a blank thrown string is summarised by its type, never as empty (its marker stays "<no message>")', () => {
+  it('a blank thrown string is summarised by its type, never as empty (its marker is "<thrown an empty string>")', () => {
     expect(describeThrown('')).toBe('String');
     expect(describeThrown(' \n\t')).toBe('String');
     expect(describeThrown(' x ')).toBe(' x '); // text is never trimmed otherwise
-    expect(buildCrashJson('').exception.frames[0]?.data?.member).toBe('<no message>');
+    expect(buildCrashJson('').exception.frames[0]?.data?.member).toBe('<thrown an empty string>');
   });
 
   it('an object WITH content keeps its JSON (unchanged)', () => {
@@ -2364,6 +2364,66 @@ describe('buildCrashJson — hostile and degenerate values (batch 0)', () => {
     });
   });
 
+  describe('the marker frame of an unlocated primitive (#626: the issue title must say what it is)', () => {
+    // The worker titles an issue "<name> at <top frame location>" and groups on the same pair, so the marker must read as prose.
+    it.each([
+      [null, 'Null', '<thrown null>'],
+      [undefined, 'Undefined', '<thrown undefined>'],
+      [false, 'Boolean', '<thrown false>'],
+      [0, 'Number', '<thrown 0>'],
+      [-0.5, 'Number', '<thrown -0.5>'],
+      ['', 'String', '<thrown an empty string>'],
+      ['  \n ', 'String', '<thrown an empty string>'],
+      [10n, 'Bigint', '<thrown 10>'],
+      [Symbol('why'), 'Symbol', '<thrown Symbol(why)>'],
+    ])('%s is located as an unlocated marker, not as a file-less "<unknown>"', (value, name, marker) => {
+      const { exception } = buildCrashJson(value);
+      expect(exception.name).toBe(name);
+      expect(exception.frames).toHaveLength(1);
+      expect(exception.frames[0]?.trace).toBe(`at ${marker} (<unlocated>)`);
+      expect(exception.frames[0]?.data).toEqual({ member: marker, source: '<unlocated>' });
+      expect(exception.frames[0]?.user).toBe(true);
+    });
+
+    it('clips a long primitive marker to the 256-character marker cap', () => {
+      const fn = buildCrashJson(10n ** 400n).exception.frames[0]?.data?.member as string;
+      expect(fn).toHaveLength(256);
+      expect(fn.startsWith('<thrown 1000')).toBe(true);
+      expect(fn.endsWith('\u2026')).toBe(true);
+    });
+
+    it('groups per reason: equal values share a trace, different ones do not', () => {
+      const trace = (v: unknown) => buildCrashJson(v).exception.frames[0]?.trace;
+      expect(trace(null)).toBe(trace(null));
+      expect(trace(null)).not.toBe(trace(undefined));
+      expect(trace(0)).not.toBe(trace(false));
+      expect(trace(0)).not.toBe(trace(1));
+    });
+
+    it('a non-empty string keeps its text as the marker (the message is what identifies it)', () => {
+      const frame = buildCrashJson('boom').exception.frames[0];
+      expect(frame?.trace).toBe('at boom (<unknown>)');
+    });
+
+    it('a located primitive (caller frames) is unchanged', () => {
+      const frames = buildCrashJson(null, {
+        syntheticFrames: [{ file: 'app.js', line: 1, column: 2, function: 'f' }],
+      }).exception.frames;
+      expect(frames.map((f) => f.trace)).toEqual(['at f (app.js:1:2)']);
+    });
+
+    it('with markerLeads the marker still leads and the caller frames follow as context', () => {
+      const frames = buildCrashJson(undefined, {
+        markerLeads: true,
+        syntheticFrames: [{ file: 'fw.js', line: 1, column: 2, function: 'hook' }],
+      }).exception.frames;
+      expect(frames.map((f) => f.trace)).toEqual([
+        'at <thrown undefined> (<unlocated>)',
+        'at hook (fw.js:1:2)',
+      ]);
+    });
+  });
+
   describe('the marker frame when there is nothing to name it by', () => {
     it.each([
       ['an empty string', ''],
@@ -2371,10 +2431,10 @@ describe('buildCrashJson — hostile and degenerate values (batch 0)', () => {
     ])('exists for %s, so the report still has a grouping location', (_l, value) => {
       const frames = buildCrashJson(value).exception.frames;
       expect(frames).toHaveLength(1);
-      expect(frames[0]?.data?.member).toBe('<no message>');
+      expect(frames[0]?.data?.member).toBe('<thrown an empty string>');
     });
 
-    it('an opaque object is named by its class, not "<no message>" (stable, never its contents)', () => {
+    it('an opaque object is named by its class, not a primitive marker (stable, never its contents)', () => {
       const frames = buildCrashJson(new Map([['secret', 1]])).exception.frames;
       expect(frames.map((f) => f.data?.member)).toEqual(['Map']);
     });
