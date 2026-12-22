@@ -5,7 +5,6 @@ import {
   nextTask,
   parseStack,
   respectingNetworkFilter,
-  terminationRecordIds,
   type WindowEvents,
 } from '@bugsee/browser';
 import {
@@ -17,6 +16,7 @@ import {
   fetchTransport,
   type LockManagerLike,
   type StorageBucketManagerLike,
+  terminationRecordIds,
 } from '@bugsee/browser-utils';
 import {
   createAsyncOriginReporting,

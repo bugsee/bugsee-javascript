@@ -1,3 +1,4 @@
+import { isTerminationMarker, TERMINATION_PROBABLE } from '@bugsee/browser-utils';
 import {
   type AttributeValue,
   createReportingRequest,
@@ -42,8 +43,6 @@ import type { VisibilityDocument } from './page-lifecycle';
 
 /** The exception domain of the report (Android `AppExit::*`; `Unknown` = no cause is known). */
 export const TERMINATION_DOMAIN = 'AppExit::Unknown';
-/** The marker attribute that tells this record from an incident's marker; it is also sent, so the report says it is a guess. */
-export const TERMINATION_PROBABLE = 'exit_probable';
 
 /** How often a VISIBLE page refreshes its record. Tiny writes; a hidden page writes once, on the way to hidden. */
 export const TERMINATION_HEARTBEAT_MS = 60_000;
@@ -219,32 +218,6 @@ export function createTerminationSentinel(deps: TerminationSentinelDeps): Termin
       unlisten(doc, 'visibilitychange', onVisibilityChange);
     },
   };
-}
-
-/** Whether a marker is a page session's termination record rather than an incident's. Marker JSON is untrusted: never throws. */
-export function isTerminationMarker(marker: ReportMarker): boolean {
-  try {
-    return (
-      (marker.request.report as { attributes?: Record<string, unknown> }).attributes?.[
-        TERMINATION_PROBABLE
-      ] === true
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The ids of a dead sibling's termination records. A tier that cannot judge them (a worker: no `document`, no `localStorage` journal)
- * passes these to `recoverReports` as `skipReportIds`, which leaves them for a page to report; it also leaves them out of its own
- * "the previous run did not end cleanly" evidence.
- */
-export function terminationRecordIds(markers: Pick<ReportMarkerStore, 'list'>): Set<string> {
-  const ids = new Set<string>();
-  for (const marker of markers.list()) {
-    if (isTerminationMarker(marker)) ids.add(marker.request.id);
-  }
-  return ids;
 }
 
 /**

@@ -1,14 +1,12 @@
+import { TERMINATION_PROBABLE } from '@bugsee/browser-utils';
 import type { ReportMarker } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createTerminationSentinel,
-  isTerminationMarker,
   linkPageSession,
   PAGE_SESSION_KEY,
   TERMINATION_DOMAIN,
   TERMINATION_HEARTBEAT_MS,
-  TERMINATION_PROBABLE,
-  terminationRecordIds,
   vetTerminationMarkers,
 } from './abnormal-termination';
 
@@ -351,33 +349,6 @@ describe('createTerminationSentinel', () => {
     const { sentinel, puts } = setup({ window: undefined, document: undefined });
     sentinel.start();
     expect(attrsOf(puts[0] as ReportMarker).exit_visibility).toBe('hidden');
-  });
-});
-
-describe('isTerminationMarker / terminationRecordIds', () => {
-  const marker = (attributes: unknown, id = 'm'): ReportMarker =>
-    ({
-      generation: 1,
-      request: { id, source: { type: 'crash' }, report: { attributes } },
-      attributes: {},
-      userIdentifier: null,
-    }) as unknown as ReportMarker;
-
-  it('recognises a termination record by its flag, and nothing else', () => {
-    expect(isTerminationMarker(marker({ [TERMINATION_PROBABLE]: true }))).toBe(true);
-    expect(isTerminationMarker(marker({ [TERMINATION_PROBABLE]: 'yes' }))).toBe(false);
-    expect(isTerminationMarker(marker({}))).toBe(false);
-    expect(isTerminationMarker(marker(undefined))).toBe(false);
-    expect(isTerminationMarker({} as ReportMarker)).toBe(false); // untrusted JSON: no request at all
-  });
-
-  it("lists the ids of a store's termination records, not its incidents", () => {
-    const list = () => [
-      marker({ [TERMINATION_PROBABLE]: true }, 'a'),
-      marker({}, 'incident'),
-      marker({ [TERMINATION_PROBABLE]: true }, 'b'),
-    ];
-    expect([...terminationRecordIds({ list })].sort()).toEqual(['a', 'b']);
   });
 });
 
