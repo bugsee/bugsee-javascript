@@ -670,10 +670,10 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    * The stop relaunch() issues is the exception: the process stays up, so the old client's retries keep running.
    *
    * `timeout` (ms) is normalised once: `NaN`, a negative value or `-Infinity` means "do not wait" (0); `Infinity` or
-   * 2^31-1 ms and over (a timer cannot hold it and would fire at once) means no bound, like omitting it.
+   * 2^31-1 ms or more means no bound, like omitting it (a larger value would overflow a timer and fire at once).
    */
   stop(timeout?: number): Promise<boolean>;
-  /** Drain pending uploads. Resolves true if drained within `timeout` (ms; normalised like {@link Client.stop}'s). */
+  /** Drain pending uploads. Resolves true if drained within `timeout` (ms; normalised like {@link BugseeClient.stop}'s). */
   flush(timeout?: number): Promise<boolean>;
 }
 
