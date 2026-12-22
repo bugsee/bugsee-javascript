@@ -189,9 +189,9 @@ export interface BugseeWorkerLaunchOptions {
   ignoreScriptUrls?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
    * Drop a DETECTED error whose every script frame is a browser extension's (`chrome-extension://`, `moz-extension://`,
-   * `safari-web-extension://`, or the `webkit-masked-url://hidden/` Safari shows in their place): another party's code in the page, not the application's to fix. Counted, and told through `onError`
+   * `safari-web-extension://`): another party's code in the page, not the application's to fix. Counted, and told through `onError`
    * at the 1st, 10th, 100th... drop, never silently. An explicit `logException` is never dropped, nor is anything on a page that is
-   * itself an extension, nor an application that IS an extension (the SDK running from a `chrome-extension://` script). Set `false` to report them. Default `true`.
+   * itself an extension, nor an application that IS an extension (the SDK running from a `chrome-extension://` script). Limitation: only the frames the engine captured are judged (V8 keeps 10 by default), so an application error buried under more than that many extension frames can look extension-only. Safari hides extension URLs from page stacks, so this rule does not catch Safari extensions. Set `false` to report them. Default `true`.
    */
   ignoreExtensionErrors?: boolean;
   /**

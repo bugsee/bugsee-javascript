@@ -302,17 +302,16 @@ export function isUserFrame(frame: StackFrame): boolean {
 
 /**
  * Is this frame file a browser extension's script? The schemes extensions run under: `chrome-extension:` (Chromium, Edge, Brave, Opera),
- * `moz-extension:` (Firefox), `safari-web-extension:` (Safari), and the legacy `safari-extension:` / `ms-browser-extension:`. Safari does
- * not show a page an extension's URL at all: it masks it as `webkit-masked-url://hidden/` (WebKit bug 246010), counted here too.
+ * `moz-extension:` (Firefox), `safari-web-extension:` (Safari), and the legacy `safari-extension:` / `ms-browser-extension:`. (Safari hides an
+ * extension's URL from a page's stack as `webkit-masked-url://hidden/`; that is NOT counted here: it is not confirmed that only
+ * extension code is masked, and a wrong guess would silently drop a whole application's errors.)
  */
 export function isExtensionFile(file: string): boolean {
   return EXTENSION_SCHEME.test(file);
 }
-const EXTENSION_SCHEME =
-  /^(?:(?:chrome|moz|safari-web|safari|ms-browser)-extension|webkit-masked-url):\/\//i;
+const EXTENSION_SCHEME = /^(?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\//i;
 
-const EXTENSION_ORIGIN =
-  /((?:(?:chrome|moz|safari-web|safari|ms-browser)-extension|webkit-masked-url):\/\/[^/\s)@:]+)/i;
+const EXTENSION_ORIGIN = /((?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\/[^/\s)@:]+)/i;
 /**
  * The extension origin the SDK ITSELF runs under (`chrome-extension://<id>`), when the application is a browser extension (a content
  * script, a popup, a service worker): read once from this module's own stack. `undefined` on a web page or a server.
