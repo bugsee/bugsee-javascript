@@ -229,12 +229,15 @@ export function installRejectionOrigins(
         onError,
         onUnhandled: (reason, promise, holder) => {
           if (!recordable(reason)) return;
-          // zone.js records EVERY link of a `.then` chain that rejects unhandled, and the derived links are raised from its own microtask
-          // drain (no application frame). The first record of a reason is the application's call: it is kept, and a later link of the
-          // same reason does not replace it (it only lends the derived promise that origin).
-          const known = lookup(reason);
-          if (known !== undefined) {
-            if (isObject(promise)) byPromise.set(promise, known);
+          // zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own microtask drain, and a
+          // `throw` inside a `then` callback the same way: none has an application frame once zone.js's own are cut. Such a stack is no
+          // call site (it would lead with zone.js and set the issue's location): nothing is recorded, and a derived promise is lent the
+          // origin its reason already has. The stack is read NOW: the zone.js Error holds the promise, the zone and the task, and the
+          // records live as long as the reason (a sentinel object) or the ring.
+          const stack = holder.stack;
+          if (typeof stack !== 'string' || !hasFrames(stack)) {
+            const known = lookup(reason);
+            if (known !== undefined && isObject(promise)) byPromise.set(promise, known);
             return;
           }
           const origin: AsyncOrigin = {
@@ -244,9 +247,6 @@ export function installRejectionOrigins(
             skip: 0,
             stackless: true,
           };
-          // A primitive lives in the ring, which is not weak: read the stack NOW so the zone.js Error (it holds the promise, zone and task)
-          // is let go instead of being kept for the ring's lifetime.
-          if (!isObject(reason)) void holder.stack;
           remember(reason, origin);
           if (isObject(promise)) byPromise.set(promise, origin);
         },

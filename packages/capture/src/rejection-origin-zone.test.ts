@@ -1,70 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { type Fake, type FakePromise, FIXTURE_FILE, fakeZone, KEY } from './fake-zone.fixture';
 import {
   hookZoneUncaughtRejections,
   type ZoneHookOptions,
   type ZoneUncaught,
 } from './rejection-origin-zone';
-
-// A faithful model of zone.js's `ZoneAwarePromise` (0.8 - 0.16): `Promise` is NOT the engine's, `Zone.__symbol__` builds the key
-// `uncaughtPromiseErrors` is stored under ON the Promise, and a rejection that nothing has handled yet makes zone.js build
-// `new Error('Uncaught (in promise): ...')` AT THE CALL (so its stack holds the rejecting call site) and `push` it onto that list.
-const KEY = '__zone_symbol__uncaughtPromiseErrors';
-
-interface Fake {
-  global: { Promise: FakePromise; Zone: { __symbol__(name: string): string } };
-  list: ZoneUncaught[];
-  drain(): ZoneUncaught[];
-}
-interface FakePromise {
-  new (executor: (resolve: (v: unknown) => void, reject: (r: unknown) => void) => void): object;
-  reject(reason: unknown): object;
-  [key: string]: unknown;
-}
-
-function fakeZone(
-  prefix = '__zone_symbol__',
-  reshape?: (stack: string) => string,
-  instrument?: (error: Error) => void,
-): Fake {
-  const list: ZoneUncaught[] = [];
-  const settle = (promise: object, reason: unknown): void => {
-    // Defined as a function of its own: its frame is "zone.js's resolvePromise" at a FIXED position, as in the real library.
-    const error = new Error(`Uncaught (in promise): ${String(reason)}`) as Error & ZoneUncaught;
-    if (reshape) error.stack = reshape(error.stack ?? '');
-    instrument?.(error);
-    error.rejection = reason;
-    error.promise = promise;
-    list.push(error);
-  };
-  function resolveRejected(promise: object, reason: unknown): object {
-    settle(promise, reason);
-    return promise;
-  }
-  const onceWrapper = (fn: (v: unknown) => void) => (v: unknown) => fn(v);
-  class ZoneAwarePromise {
-    constructor(executor?: (resolve: (v: unknown) => void, reject: (r: unknown) => void) => void) {
-      executor?.(
-        onceWrapper(() => undefined),
-        onceWrapper((r) => resolveRejected(this, r)),
-      );
-    }
-    static reject(reason: unknown): object {
-      return resolveRejected(new ZoneAwarePromise(), reason);
-    }
-  }
-  // zone.js's `Zone` is a CLASS: a function with statics
-  const Zone = Object.assign(function Zone() {}, {
-    __symbol__: (name: string) => `${prefix}${name}`,
-  });
-  (ZoneAwarePromise as unknown as Record<string, unknown>)[
-    Zone.__symbol__('uncaughtPromiseErrors')
-  ] = list;
-  return {
-    global: { Promise: ZoneAwarePromise as unknown as FakePromise, Zone },
-    list,
-    drain: () => list.splice(0),
-  };
-}
 
 const stackless = { hasFrames: (s: string) => /^\s*at\s|@\S+:\d+:\d+/m.test(s) };
 
@@ -109,6 +49,93 @@ describe('hookZoneUncaughtRejections', () => {
     expect(frames[1]).toMatch(/appRejectsFromExecutor/);
     expect(seen[0]?.stack).not.toMatch(/ZoneAwarePromise/);
     expect(seen[0]?.stack).not.toMatch(/resolveRejected|settle|onceWrapper/);
+    result?.stop();
+  });
+
+  it('cuts zone.js`s resolver however it was CALLED (V8 names the frame by the caller: `reject`, `Object.reject`)', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    let resolver: ((r: unknown) => void) | undefined;
+    void new fake.global.Promise((_res, rej) => {
+      resolver = rej;
+    });
+    const holder = { r: resolver as (r: unknown) => void };
+    function appCallsAMethod(): void {
+      holder.r('late');
+    }
+    appCallsAMethod();
+    const frames = (seen[0]?.stack ?? '').split('\n').filter((l) => /^\s*at\s/.test(l));
+    expect(frames[0]).toMatch(/appCallsAMethod/);
+    result?.stop();
+  });
+
+  it('a `throw` in an executor is cut the same way (zone.js`s catch path)', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    function appThrows(): void {
+      void new fake.global.Promise(function appThrowingExecutor() {
+        throw 'thrown';
+      });
+    }
+    appThrows();
+    const frames = (seen[0]?.stack ?? '').split('\n').filter((l) => /^\s*at\s/.test(l));
+    // the executor has unwound by the time zone.js catches: the caller is the top frame
+    expect(frames[0]).toMatch(/appThrows/);
+    expect(seen[0]?.stack).not.toMatch(/fake-zone/);
+    result?.stop();
+  });
+
+  it('a rejection raised from zone.js`s own drain has NO call site: its stack is empty, never zone.js`s frames', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    return fake.drainReject('derived').then(() => {
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.stack).toBe('');
+      result?.stop();
+    });
+  });
+
+  it.each([
+    [
+      'Node`s own scheduler frame',
+      'Error: x\n    at processTicksAndRejections (node:internal/process/task_queues:105:5)',
+    ],
+  ])('%s is not an application call site either', (_name, stack) => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    fake.list.push({ rejection: 'engine', promise: {}, name: 'Error', message: 'x', stack });
+    expect(seen[0]?.stack).toBe('');
+    result?.stop();
+  });
+
+  it('cuts the LEADING run from zone.js`s file even at a location the probe never saw (a derived link reached through the drain)', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    const zoneFile = FIXTURE_FILE;
+    const stack = `Error: x\n    at drain (${zoneFile}:900:1)\n    at again (${zoneFile}:901:1)\n    at app (https://app.test/app.js:7:3)\n    at run (${zoneFile}:902:1)`;
+    fake.list.push({ rejection: 'async', promise: {}, name: 'Error', message: 'x', stack });
+    // the application's frame leads; zone.js's later frame (it ran the app) is context
+    expect(seen[0]?.stack?.split('\n')[0]).toBe('    at app (https://app.test/app.js:7:3)');
+    result?.stop();
+  });
+
+  it('with the SDK and zone.js in ONE file only LOCATIONS are cut (a file cut would take the SDK`s own frames, and the application`s with them)', () => {
+    const fake = fakeZone();
+    const sameFile = () =>
+      (new Error().stack ?? '').replace(/\n[^\n]*\n/, `\n    at learn (${FIXTURE_FILE}:1:1)\n`);
+    const { result, seen } = hook(fake, { currentStack: sameFile });
+    expect(result).toBeDefined();
+    const stack = `Error: x\n    at drain (${FIXTURE_FILE}:900:1)\n    at app (https://app.test/app.js:7:3)`;
+    fake.list.push({ rejection: 'bundled', promise: {}, name: 'Error', message: 'x', stack });
+    expect(seen[0]?.stack?.split('\n')[0]).toBe(`    at drain (${FIXTURE_FILE}:900:1)`);
+    // ...and a throwing executor`s catch path (learned by its own probe) is still cut by location
+    function appThrowsBundled(): void {
+      void new fake.global.Promise(() => {
+        throw 'bundled-throw';
+      });
+    }
+    appThrowsBundled();
+    expect(seen[1]?.stack?.split('\n')[0]).toMatch(/appThrowsBundled/);
     result?.stop();
   });
 

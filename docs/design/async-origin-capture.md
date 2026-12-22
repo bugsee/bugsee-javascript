@@ -1481,12 +1481,18 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 - **The stack is read lazily** (one read, then the Error is released: it also holds the promise, the zone and the task).
 - **Frames that reach the report with a stackless reason are its caller's.** In NgZone the rejection arrives at `ErrorHandler.handleError`,
   whose call-site frames are zone.js's drain loop; the enricher (`async-origin-report.ts`) now puts a recorded stackless origin
-  (`AsyncOrigin.stackless`, set by both the Proxy and the zone variants) FIRST and keeps the caller's frames behind it. A platform API's origin
+  (`AsyncOrigin.stackless`, set by the zone variant only, and only for a value with no stack of its own: an Error reaching the report through a `cause` keeps its own top frames) FIRST and keeps the caller's frames behind it. A platform API's origin
   keeps the old rule (an error's own frames win).
-- **Chains:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own microtask drain (no app
-  frame). The first record of a reason is kept and a later one only lends the derived promise that origin (a repeat of the same text from
-  another site within the 30 s ring keeps the first site). A primitive's stack is read at once so the zone.js Error (which holds the promise,
-  zone and task) is not retained by the ring.
+- **Chains and `throw` in a `then`:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own
+  microtask drain, and a `throw` in a callback the same way. In Chromium and WebKit such a stack has no application frame once zone.js's
+  are cut: it is no call site, so nothing is recorded (a derived promise is lent its reason's origin). Firefox appends the async stack
+  (`promise callback*`), whose application frames follow zone.js's drain frames: after the cut it leads with the application's call.
+  zone.js's frames are cut by LOCATION (`file:line:col`, learned by a probe of the executor, static and throwing-executor paths: V8 names a
+  frame by how it was called, `reject`, `Object.reject`, `Def.r`, so whole lines do not match) and, as the leading run, by the FILE of its
+  resolver (and `node:` / native frames). With the SDK and zone.js in ONE bundle only locations are cut; with zone.js and the application
+  in one file the leading cut can empty a stack, which then records nothing (the marker frame stands). Every stack is read at once so
+  the zone.js Error (it holds the promise, zone and task) is not retained by the ring or by a long-lived reason. The newest call site of a
+  repeated primitive wins, as on a wrapped Promise.
 - **Not located:** zone.js loaded AFTER the SDK (the Proxy is installed, then zone.js replaces `Promise` and the zone hook is never installed;
   pre-existing). `stackless` is set only by this variant; the Proxy variant leaves a framework's or `logException`'s own frames leading.
 - **Limit:** only a rejection with no reaction attached at the moment of the call is recorded (that is what zone.js records). A promise that

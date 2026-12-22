@@ -21,6 +21,7 @@
 
 import {
   ArrayIsArray,
+  MathMax,
   ObjectDefineProperty,
   ReflectApply,
   ReflectDeleteProperty,
@@ -56,6 +57,15 @@ export interface ZoneHook {
   stop(): void;
 }
 
+/** The `file:line:col` / file of a stack line, V8 (`at fn (url:1:2)`, `at url:1:2`) or Firefox/Safari (`fn@url:1:2`). */
+const locationOf = (line: string): string => {
+  const bare = line.trim().replace(/\)$/, '');
+  return bare.slice(
+    MathMax(bare.lastIndexOf('('), bare.lastIndexOf('@'), bare.lastIndexOf(' ')) + 1,
+  );
+};
+const fileOf = (line: string): string => locationOf(line).replace(/:\d+:\d+$/, '');
+
 const isObjectLike = <T>(v: T | undefined): v is NonNullable<T> =>
   (typeof v === 'object' && v !== null) || typeof v === 'function';
 
@@ -80,7 +90,12 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
   let probing = true;
   let probeStack: string | undefined;
   const PROBE = {};
-  const zoneLines = new Set<string>();
+  // V8 names a frame by how it was called (`reject`, `Object.reject`, `Def.r`): the same location reads differently by caller, so
+  // zone.js's frames are matched by LOCATION (`file:line:col`), not by their whole line.
+  const zoneLocations = new Set<string>();
+  // The files zone.js's resolver lives in: a stack's leading run from them is zone.js's own drain, not an application's call (a `throw`
+  // in a `then` callback, a derived chain link); a stack with nothing left is no call site.
+  const zoneFiles = new Set<string>();
 
   const frameLines = (text: string): string[] => text.split('\n').filter((l) => hasFrames(l));
   // V8 puts `Name: message` (several lines when the message has them) in front of the frames; the reason's own text is in the message.
@@ -88,6 +103,9 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     const header = `${String(error.name)}: ${String(error.message)}`;
     return stack.startsWith(header) ? stack.slice(header.length) : stack;
   };
+  // Zone.js's own files, and what the engine itself shows (Node's `processTicksAndRejections`): neither is an application's call
+  const isZoneSide = (file: string): boolean => zoneFiles.has(file) || file.startsWith('node:');
+
   const callSite = (error: ZoneUncaught): string => {
     const stack = error.stack;
     if (typeof stack !== 'string') return '';
@@ -95,10 +113,11 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     let at = 0;
     while (at < lines.length && !hasFrames(lines[at] as string)) at++; // whatever is left of the header
     // zone.js's frames anywhere (its constructor sits BETWEEN an executor and its caller), not only on top
-    return lines
-      .slice(at)
-      .filter((line) => !zoneLines.has(line))
-      .join('\n');
+    // ...and the LEADING run from zone.js's own file(s): the resolver however it was reached (a derived chain link in Firefox reaches it
+    // through the drain loop first, then the application's frames of the async stack)
+    while (at < lines.length && isZoneSide(fileOf(lines[at] as string))) at++;
+    const kept = lines.slice(at).filter((line) => !zoneLocations.has(locationOf(line)));
+    return kept.join('\n');
   };
 
   const holderOf = (error: ZoneUncaught): { stack?: string } => {
@@ -161,7 +180,7 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     enumerable: false,
   });
 
-  // Learn which lines are zone.js's: the same rejection through an executor and through the static `reject`, from named functions
+  // Learn which locations are zone.js's: the same rejection through an executor and through the static `reject`, from named functions
   // here, so each stack is zone.js's frames, then ours, then the caller's.
   const learn = (raise: () => void): boolean => {
     const outer = currentStack();
@@ -174,7 +193,10 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     for (const line of frameLines(outer).slice(1)) {
       const at = innerFrames.indexOf(line);
       if (at > 0) {
-        for (const own of innerFrames.slice(0, at)) zoneLines.add(own);
+        for (const own of innerFrames.slice(0, at)) zoneLocations.add(locationOf(own));
+        // zone.js's resolver is the TOP frame; its file counts, unless the SDK shares it (one bundle: locations only)
+        const top = fileOf(innerFrames[0] as string);
+        if (top !== fileOf(frameLines(outer)[0] as string)) zoneFiles.add(top);
         return true;
       }
     }
@@ -188,8 +210,14 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     const fromStatic = learn(function probeStatic() {
       void Native.reject(PROBE);
     });
+    // zone.js's catch path of a throwing executor is a third frame layout; learned when it can be, never required
+    learn(function probeThrow() {
+      void new Native(() => {
+        throw PROBE;
+      });
+    });
     probing = false;
-    if (fromExecutor && fromStatic && zoneLines.size > 0) {
+    if (fromExecutor && fromStatic && zoneLocations.size > 0) {
       return {
         stop() {
           active = false;

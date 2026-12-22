@@ -1,6 +1,7 @@
 import { buildCrashJson, type CrashJson, parseV8Stack } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AsyncOrigin, AsyncOriginRecorder } from './async-origin';
+import { fakeZone } from './fake-zone.fixture';
 import {
   installRejectionOrigins,
   mergeOriginRecorders,
@@ -1038,33 +1039,10 @@ describe('installRejectionOrigins — a wrapped Promise`s origin does not claim 
 });
 
 describe('installRejectionOrigins — under zone.js', () => {
-  type Uncaught = Error & { rejection?: unknown; promise?: unknown };
   const zoneGlobal = () => {
-    const list: Uncaught[] = [];
-    function resolveRejected(promise: object, reason: unknown): object {
-      const error: Uncaught = new Error(`Uncaught (in promise): ${String(reason)}`);
-      error.rejection = reason;
-      error.promise = promise;
-      list.push(error);
-      return promise;
-    }
-    class ZoneAwarePromise {
-      constructor(executor?: (resolve: () => void, reject: (r: unknown) => void) => void) {
-        executor?.(
-          () => undefined,
-          (r) => resolveRejected(this, r),
-        );
-      }
-      static reject(reason: unknown): object {
-        return resolveRejected(new ZoneAwarePromise(), reason);
-      }
-    }
-    Object.assign(ZoneAwarePromise, { __zone_symbol__uncaughtPromiseErrors: list });
-    const Zone = Object.assign(function Zone() {}, {
-      __symbol__: (name: string) => `__zone_symbol__${name}`,
-    });
-    const global = { Promise: ZoneAwarePromise as unknown as PromiseConstructor, Error, Zone };
-    return { global, list, P: ZoneAwarePromise };
+    const fake = fakeZone();
+    const global = fake.global as unknown as { Promise: PromiseConstructor; Zone: object };
+    return { ...fake, global };
   };
   const appRejects = (P: typeof Promise, reason: unknown): object =>
     P.reject(reason) as unknown as object;
@@ -1110,37 +1088,53 @@ describe('installRejectionOrigins — under zone.js', () => {
   });
 
   it('a later link of a chain (zone.js`s own drain, no app frame) does not replace the application`s record', () => {
-    const { global, list } = zoneGlobal();
+    const fake = zoneGlobal();
+    const { global } = fake;
     const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
     installed.push(recorder);
     const first = appRejects(global.Promise, 'chained');
     const before = recorder.originOf('chained');
-    const derived = {};
-    list.push({
-      rejection: 'chained',
-      promise: derived,
-      name: 'Error',
-      message: 'x',
-      stack: 'Error: x\n    at drain (zone.js:1:1)',
-    } as never);
-    expect(recorder.originOf('chained')).toBe(before);
-    expect(recorder.originOfPromise(derived)).toBe(before);
-    expect(recorder.originOfPromise(first)).toBe(before);
+    return fake.drainReject('chained').then((derived) => {
+      expect(recorder.originOf('chained')).toBe(before);
+      expect(recorder.originOfPromise(derived)).toBe(before);
+      expect(recorder.originOfPromise(first)).toBe(before);
+    });
   });
 
   it('a derived link of an OBJECT reason is no new record either', () => {
-    const { global, list } = zoneGlobal();
-    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    const fake = zoneGlobal();
+    const recorder = installRejectionOrigins({ global: fake.global }) as AsyncOriginRecorder;
     installed.push(recorder);
     const reason = { a: 1 };
-    appRejects(global.Promise, reason);
+    appRejects(fake.global.Promise, reason);
     const before = recorder.originOf(reason);
-    list.push({
-      rejection: reason,
-      promise: undefined,
-      stack: 'Error\n    at drain (zone.js:1:1)',
-    } as never);
-    expect(recorder.originOf(reason)).toBe(before);
+    return fake.drainReject(reason).then(() => {
+      expect(recorder.originOf(reason)).toBe(before);
+    });
+  });
+
+  it('a stack with no call site leaves a repeated primitive`s record alone', () => {
+    const fake = zoneGlobal();
+    const recorder = installRejectionOrigins({ global: fake.global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    return fake.drainReject('nothing').then(() => {
+      expect(recorder.originOf('nothing')).toBeUndefined();
+    });
+  });
+
+  it('the NEWEST call site of a repeated primitive wins (as on a wrapped Promise)', () => {
+    const { global } = zoneGlobal();
+    const recorder = installRejectionOrigins({ global }) as AsyncOriginRecorder;
+    installed.push(recorder);
+    function siteA(): void {
+      appRejects(global.Promise, null);
+    }
+    function siteB(): void {
+      appRejects(global.Promise, null);
+    }
+    siteA();
+    siteB();
+    expect(frames(recorder.originOf(null)).join('\n')).toMatch(/siteB/);
   });
 
   it('a primitive`s stack is read at once (the ring is not weak, the zone.js Error must not be kept)', () => {

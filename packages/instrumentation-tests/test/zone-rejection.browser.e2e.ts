@@ -103,7 +103,7 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
     let sdkErrors: string[];
     let bridge: Bridge;
     beforeAll(async () => {
-      ({ collector, bundles, sdkErrors, bridge } = await run(browser, '/zone', 16));
+      ({ collector, bundles, sdkErrors, bridge } = await run(browser, '/zone', 19));
     }, 120_000);
     afterAll(async () => {
       await collector?.close();
@@ -229,6 +229,8 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
         ['zr-origin-static', 'originFromStatic'],
         ['zr-origin-resolvers', 'originFromWithResolvers'],
         ['zr-origin-chain', 'originFromChain'],
+        ['zr-origin-method', 'originFromMethod'],
+        ['zr-origin-throw', 'originFromThrow'],
       ])('%s: located, and the app function %s is on the call site', (reason, fn) => {
         const frames = located(mentions(reason));
         expect(frames.length).toBeGreaterThan(0);
@@ -262,6 +264,13 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
         ).toContain('originFromObject');
       });
 
+      // Chromium and WebKit have no frame of the application for it (raised from zone.js's microtask drain); Firefox's async stack has
+      // the `then` call. Either way, zone.js's drain loop is never given as the call site.
+      it('a `throw` in a then callback is never located at zone.js`s drain', () => {
+        const frames = located(mentions('zr-origin-then'));
+        expect(frames[0]?.trace ?? '').not.toMatch(/zone\.js/);
+      });
+
       it('inside an NgZone (the ErrorHandler path) it is located as well', () => {
         const frames = located(mentions('zr-origin-in-zone'));
         expect(frames.length).toBeGreaterThan(0);
@@ -274,6 +283,9 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
           'zr-origin-static',
           'zr-origin-resolvers',
           'zr-origin-chain',
+          'zr-origin-method',
+          'zr-origin-throw',
+          'zr-origin-then',
         ]) {
           const traces = framesOf(mentions(reason)).map((f) => f.trace);
           expect(traces.join('\n')).not.toMatch(/resolvePromise|ZoneAwarePromise\.reject/);
@@ -285,7 +297,7 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
     });
 
     it('nothing else was uploaded', () => {
-      expect(bundles).toHaveLength(16);
+      expect(bundles).toHaveLength(19);
     });
   });
 

@@ -46,7 +46,7 @@ export function createAsyncOriginEnricher(
       // Without frames at all, the call site stands in. A reason that was STACKLESS when it was rejected (`origin.stackless`) cannot have
       // brought the frames that came with it: they are its caller's (a framework's handler, `logException`), so the call site of the
       // rejection leads and they follow as context.
-      if (origin !== undefined && (!own || origin.stackless === true)) {
+      if (origin !== undefined && (!own || (origin.stackless === true && !hasOwnStack(error)))) {
         const stack = origin.holder.stack;
         if (typeof stack === 'string') {
           const located = parseStack(stack)
@@ -60,6 +60,18 @@ export function createAsyncOriginEnricher(
     }
     return own ? frames : given;
   };
+}
+
+// Does the value carry a stack of its own? A primitive cannot; an Error does, and an Error found only through its `cause` must keep its own
+// top frames (a recorded origin belongs to the CAUSE).
+function hasOwnStack(value: unknown): boolean {
+  try {
+    if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false;
+    const stack = (value as { stack?: unknown }).stack;
+    return typeof stack === 'string' && stack !== '';
+  } catch {
+    return false;
+  }
 }
 
 // The frames without the ones at `at`; the SAME array when none matched (callers compare identity).

@@ -95,6 +95,30 @@ describe('createAsyncOriginEnricher - a STACKLESS reason handed to a framework (
     );
   });
 
+  it('an Error that has a stack of its own keeps its frames on top (the origin found belongs to its CAUSE)', () => {
+    const error = Object.assign(new Error('wrapper'), { cause: 'x' });
+    const frames = createAsyncOriginEnricher(recorderFor(stackless), parseV8Stack)(error, caller);
+    expect(frames).toBe(caller);
+  });
+
+  it('an object whose stack cannot be read is treated as having none', () => {
+    const hostile = {
+      get stack(): string {
+        throw new Error('hostile');
+      },
+    };
+    const frames = createAsyncOriginEnricher(recorderFor(stackless), parseV8Stack)(hostile, caller);
+    expect(frames.map((f) => f.function)).toEqual(['playClip', 'onClick', 'drain']);
+  });
+
+  it('a stackless OBJECT (an empty stack) is led by the recorded call site too', () => {
+    const frames = createAsyncOriginEnricher(recorderFor(stackless), parseV8Stack)(
+      { stack: '' },
+      caller,
+    );
+    expect(frames[0]?.origin).toBe('call');
+  });
+
   it('with the recorded stack unreadable, the caller`s frames stand', () => {
     const none = origin({ api: 'Promise', stackless: true, holder: {} });
     expect(createAsyncOriginEnricher(recorderFor(none), parseV8Stack)('x', caller)).toBe(caller);

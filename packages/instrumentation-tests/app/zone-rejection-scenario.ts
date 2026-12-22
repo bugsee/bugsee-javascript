@@ -56,6 +56,25 @@ function originFromChain(): void {
     .then(() => 1)
     .then(() => 2);
 }
+function originFromMethod(): void {
+  // the resolver is called as a METHOD (V8 names zone.js's frame `Object.reject`, not `reject`)
+  const deferred = {} as { settle?: (r: unknown) => void };
+  void new Promise((_resolve, reject) => {
+    deferred.settle = reject;
+  });
+  deferred.settle?.('zr-origin-method');
+}
+function originFromThrow(): void {
+  void new Promise(() => {
+    throw 'zr-origin-throw';
+  });
+}
+function originFromThen(): void {
+  // raised from zone.js's own microtask drain: there is no call site to give
+  void Promise.resolve().then(() => {
+    throw 'zr-origin-then';
+  });
+}
 function originFromObject(): void {
   void new Promise((_resolve, reject) => reject({ zrOriginObject: 1 }));
 }
@@ -133,6 +152,12 @@ async function main(): Promise<void> {
     Zone.root.run(originFromObject);
     await pause(400);
     Zone.root.run(originFromChain);
+    await pause(400);
+    Zone.root.run(originFromMethod);
+    await pause(400);
+    Zone.root.run(originFromThrow);
+    await pause(400);
+    Zone.root.run(originFromThen);
     await pause(400);
     // inside an "NgZone": onHandleError hands the error to the ErrorHandler and reports it handled (returns false)
     const ngZone = Zone.current.fork({
