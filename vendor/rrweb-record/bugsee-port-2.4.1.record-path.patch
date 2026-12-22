@@ -4078,7 +4078,7 @@ index edff63d7..ed1474cb 100644
  
    private transformCrossOriginEvent(
 diff --git a/packages/rrweb/src/record/index.ts b/packages/rrweb/src/record/index.ts
-index 2caa88aa..17c02408 100644
+index 2caa88aa..d65d91ef 100644
 --- a/packages/rrweb/src/record/index.ts
 +++ b/packages/rrweb/src/record/index.ts
 @@ -3,8 +3,29 @@ import {
@@ -4122,7 +4122,7 @@ index 2caa88aa..17c02408 100644
  } from '../utils';
  import type { recordOptions } from '../types';
  import {
-@@ -25,26 +48,65 @@ import {
+@@ -25,26 +48,69 @@ import {
    IncrementalSource,
    type listenerHandler,
    type mutationCallbackParam,
@@ -4136,6 +4136,10 @@ index 2caa88aa..17c02408 100644
 +import { yieldToPage } from './yield';
  import { ShadowDomManager } from './shadow-dom-manager';
  import { CanvasManager } from './observers/canvas/canvas-manager';
++import {
++  canCreateImageBitmapWorker,
++  type WorkerScriptURLPolicy,
++} from './observers/canvas/image-bitmap-worker';
  import { StylesheetManager } from './stylesheet-manager';
  import ProcessedNodeManager from './processed-node-manager';
 +import { MutationStormManager } from './mutation-storm';
@@ -4189,7 +4193,7 @@ index 2caa88aa..17c02408 100644
  let canvasManager!: CanvasManager;
  let recording = false;
  
-@@ -66,21 +128,33 @@ const mirror = createMirror();
+@@ -66,26 +132,39 @@ const mirror = createMirror();
  function record<T = eventWithTime>(
    options: recordOptions<T> = {},
  ): listenerHandler | undefined {
@@ -4223,7 +4227,13 @@ index 2caa88aa..17c02408 100644
      maskTextFn,
      hooks,
      packFn,
-@@ -100,6 +174,10 @@ function record<T = eventWithTime>(
+     sampling = {},
+     dataURLOptions = {},
++    workerScriptURLPolicy,
+     mousemoveWait,
+     recordDOM = true,
+     recordCanvas = false,
+@@ -100,6 +179,10 @@ function record<T = eventWithTime>(
      keepIframeSrcFn = () => false,
      ignoreCSSAttributes = new Set([]),
      errorHandler,
@@ -4234,7 +4244,7 @@ index 2caa88aa..17c02408 100644
    } = options;
  
    registerErrorHandler(errorHandler);
-@@ -139,24 +217,7 @@ function record<T = eventWithTime>(
+@@ -139,24 +222,7 @@ function record<T = eventWithTime>(
  
    const maskInputOptions: MaskInputOptions =
      maskAllInputs === true
@@ -4260,7 +4270,7 @@ index 2caa88aa..17c02408 100644
        : _maskInputOptions !== undefined
        ? _maskInputOptions
        : { password: true };
-@@ -183,7 +244,50 @@ function record<T = eventWithTime>(
+@@ -183,7 +249,50 @@ function record<T = eventWithTime>(
      }
      return e as unknown as T;
    };
@@ -4311,7 +4321,7 @@ index 2caa88aa..17c02408 100644
      const e = r as eventWithTime;
      e.timestamp = nowTimestamp();
      if (
-@@ -234,6 +338,7 @@ function record<T = eventWithTime>(
+@@ -234,6 +343,7 @@ function record<T = eventWithTime>(
          checkoutEveryNth && incrementalSnapshotCount >= checkoutEveryNth;
        const exceedTime =
          checkoutEveryNms &&
@@ -4319,7 +4329,7 @@ index 2caa88aa..17c02408 100644
          e.timestamp - lastFullSnapshotEvent.timestamp > checkoutEveryNms;
        if (exceedCount || exceedTime) {
          takeFullSnapshot(true);
-@@ -241,6 +346,77 @@ function record<T = eventWithTime>(
+@@ -241,6 +351,77 @@ function record<T = eventWithTime>(
      }
    };
  
@@ -4397,7 +4407,7 @@ index 2caa88aa..17c02408 100644
    const wrappedMutationEmit = (m: mutationCallbackParam) => {
      wrappedEmit({
        type: EventType.IncrementalSnapshot,
-@@ -249,6 +425,7 @@ function record<T = eventWithTime>(
+@@ -249,6 +430,7 @@ function record<T = eventWithTime>(
          ...m,
        },
      });
@@ -4405,7 +4415,7 @@ index 2caa88aa..17c02408 100644
    };
    const wrappedScrollEmit: scrollCallback = (p) =>
      wrappedEmit({
-@@ -276,17 +453,26 @@ function record<T = eventWithTime>(
+@@ -276,17 +458,26 @@ function record<T = eventWithTime>(
        },
      });
  
@@ -4435,7 +4445,7 @@ index 2caa88aa..17c02408 100644
    });
  
    /**
-@@ -303,6 +489,25 @@ function record<T = eventWithTime>(
+@@ -303,6 +494,25 @@ function record<T = eventWithTime>(
    }
  
    const processedNodeManager = new ProcessedNodeManager();
@@ -4461,7 +4471,7 @@ index 2caa88aa..17c02408 100644
  
    canvasManager = new CanvasManager({
      recordCanvas,
-@@ -310,24 +515,32 @@ function record<T = eventWithTime>(
+@@ -310,24 +520,33 @@ function record<T = eventWithTime>(
      win: window,
      blockClass,
      blockSelector,
@@ -4469,6 +4479,7 @@ index 2caa88aa..17c02408 100644
      mirror,
      sampling: sampling.canvas,
      dataURLOptions,
++    workerScriptURLPolicy,
    });
  
    const shadowDomManager = new ShadowDomManager({
@@ -4494,7 +4505,7 @@ index 2caa88aa..17c02408 100644
        recordCanvas,
        inlineImages,
        sampling,
-@@ -337,48 +550,129 @@ function record<T = eventWithTime>(
+@@ -337,48 +556,129 @@ function record<T = eventWithTime>(
        canvasManager,
        keepIframeSrcFn,
        processedNodeManager,
@@ -4563,7 +4574,9 @@ index 2caa88aa..17c02408 100644
 +      metaSize = { width: getWindowWidth(), height: getWindowHeight() };
 +      emitMeta();
 +    }
-+
+ 
+-    // When we take a full snapshot, old tracked StyleSheets need to be removed.
+-    stylesheetManager.reset();
 +    // P12: a synchronous checkout covers everything pending, so the buffers are locked and their sliced work dropped
 +    // before the shadow observers are reset: stopping one flushes its buffer, which must not emit (an emit could
 +    // even start a nested checkout, with `checkoutEveryNth`).
@@ -4591,9 +4604,7 @@ index 2caa88aa..17c02408 100644
 +          setNewBuffersLocked(false);
 +        }
 +      }
- 
--    // When we take a full snapshot, old tracked StyleSheets need to be removed.
--    stylesheetManager.reset();
++
 +      // When we take a full snapshot, old tracked StyleSheets need to be removed.
 +      stylesheetManager.reset();
  
@@ -4640,7 +4651,7 @@ index 2caa88aa..17c02408 100644
          if (isSerializedIframe(n, mirror)) {
            iframeManager.addIframe(n as HTMLIFrameElement);
          }
-@@ -391,66 +685,615 @@ function record<T = eventWithTime>(
+@@ -391,66 +691,615 @@ function record<T = eventWithTime>(
          }
        },
        onIframeLoad: (iframe, childSn) => {
@@ -5005,9 +5016,18 @@ index 2caa88aa..17c02408 100644
 +        ownTakeFullSnapshot(true);
 +      }),
 +      delay,
-+    );
-+  };
-+
+     );
+-    canvasManager.unlock();
+-    mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
+-
+-    // Some old browsers don't support adoptedStyleSheets.
+-    if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
+-      stylesheetManager.adoptStyleSheets(
+-        document.adoptedStyleSheets,
+-        mirror.getId(document),
+-      );
+   };
+ 
 +  /**
 +   * P11: the owner node of the stylesheet a held edit is about, if the pass had not reached it when the edit was made.
 +   * When the pass then serializes it with its rules (`_cssText`), the edit is in the snapshot, and replaying it too
@@ -5084,18 +5104,9 @@ index 2caa88aa..17c02408 100644
 +    return (
 +      !n ||
 +      isBlockedForRecord(n, blockClass, blockSelector, unblockSelector, true)
-     );
--    canvasManager.unlock();
--    mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
--
--    // Some old browsers don't support adoptedStyleSheets.
--    if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
--      stylesheetManager.adoptStyleSheets(
--        document.adoptedStyleSheets,
--        mirror.getId(document),
--      );
-   };
- 
++    );
++  };
++
 +  /**
 +   * P11: deliver the events held during a pass (`attaches`: only the iframe attaches; else all the others), each
 +   * checked against the page as it is now, as it would have been had it been emitted now: an event of an iframe
@@ -5278,7 +5289,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.ViewportResize,
-@@ -458,7 +1301,7 @@ function record<T = eventWithTime>(
+@@ -458,7 +1307,7 @@ function record<T = eventWithTime>(
                },
              }),
            inputCb: (v) =>
@@ -5287,7 +5298,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Input,
-@@ -466,7 +1309,7 @@ function record<T = eventWithTime>(
+@@ -466,7 +1315,7 @@ function record<T = eventWithTime>(
                },
              }),
            mediaInteractionCb: (p) =>
@@ -5296,7 +5307,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.MediaInteraction,
-@@ -474,7 +1317,7 @@ function record<T = eventWithTime>(
+@@ -474,7 +1323,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleSheetRuleCb: (r) =>
@@ -5305,7 +5316,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleSheetRule,
-@@ -482,7 +1325,7 @@ function record<T = eventWithTime>(
+@@ -482,7 +1331,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleDeclarationCb: (r) =>
@@ -5314,7 +5325,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleDeclaration,
-@@ -491,7 +1334,7 @@ function record<T = eventWithTime>(
+@@ -491,7 +1340,7 @@ function record<T = eventWithTime>(
              }),
            canvasMutationCb: wrappedCanvasMutationEmit,
            fontCb: (p) =>
@@ -5323,7 +5334,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Font,
-@@ -499,7 +1342,7 @@ function record<T = eventWithTime>(
+@@ -499,7 +1348,7 @@ function record<T = eventWithTime>(
                },
              }),
            selectionCb: (p) => {
@@ -5332,7 +5343,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Selection,
-@@ -508,7 +1351,7 @@ function record<T = eventWithTime>(
+@@ -508,7 +1357,7 @@ function record<T = eventWithTime>(
              });
            },
            customElementCb: (c) => {
@@ -5341,7 +5352,7 @@ index 2caa88aa..17c02408 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.CustomElement,
-@@ -521,6 +1364,9 @@ function record<T = eventWithTime>(
+@@ -521,6 +1370,9 @@ function record<T = eventWithTime>(
            ignoreSelector,
            maskTextClass,
            maskTextSelector,
@@ -5351,7 +5362,7 @@ index 2caa88aa..17c02408 100644
            maskInputOptions,
            inlineStylesheet,
            sampling,
-@@ -531,9 +1377,12 @@ function record<T = eventWithTime>(
+@@ -531,9 +1383,12 @@ function record<T = eventWithTime>(
            collectFonts,
            doc,
            maskInputFn,
@@ -5364,7 +5375,7 @@ index 2caa88aa..17c02408 100644
            slimDOMOptions,
            dataURLOptions,
            mirror,
-@@ -541,6 +1390,9 @@ function record<T = eventWithTime>(
+@@ -541,6 +1396,9 @@ function record<T = eventWithTime>(
            stylesheetManager,
            shadowDomManager,
            processedNodeManager,
@@ -5374,7 +5385,7 @@ index 2caa88aa..17c02408 100644
            canvasManager,
            ignoreCSSAttributes,
            plugins:
-@@ -550,7 +1402,7 @@ function record<T = eventWithTime>(
+@@ -550,7 +1408,7 @@ function record<T = eventWithTime>(
                  observer: p.observer!,
                  options: p.options,
                  callback: (payload: object) =>
@@ -5383,7 +5394,7 @@ index 2caa88aa..17c02408 100644
                      type: EventType.Plugin,
                      data: {
                        plugin: p.name,
-@@ -566,8 +1418,11 @@ function record<T = eventWithTime>(
+@@ -566,8 +1424,11 @@ function record<T = eventWithTime>(
      // Observers of same-origin iframe documents, stopped when the document unloads.
      const iframeObservers = new Map<Document, listenerHandler>();
      iframeManager.addLoadListener((iframeEl) => {
@@ -5396,7 +5407,7 @@ index 2caa88aa..17c02408 100644
          // Iframes are attached again on every full snapshot, but each document needs to be observed only once.
          if (iframeObservers.has(doc)) return;
          iframeObservers.set(doc, observe(doc));
-@@ -577,6 +1432,7 @@ function record<T = eventWithTime>(
+@@ -577,6 +1438,7 @@ function record<T = eventWithTime>(
        }
      });
      iframeManager.addUnloadListener((doc) => {
@@ -5404,7 +5415,7 @@ index 2caa88aa..17c02408 100644
        const stopObserving = iframeObservers.get(doc);
        if (!stopObserving) return;
        iframeObservers.delete(doc);
-@@ -617,6 +1473,15 @@ function record<T = eventWithTime>(
+@@ -617,6 +1479,15 @@ function record<T = eventWithTime>(
        );
      }
      return () => {
@@ -5420,7 +5431,7 @@ index 2caa88aa..17c02408 100644
        [...handlers, ...iframeObservers.values()].forEach((handler) => {
          try {
            handler();
-@@ -637,6 +1502,12 @@ function record<T = eventWithTime>(
+@@ -637,6 +1508,12 @@ function record<T = eventWithTime>(
          }
        });
        iframeObservers.clear();
@@ -5433,7 +5444,7 @@ index 2caa88aa..17c02408 100644
        iframeManager.destroy();
        processedNodeManager.destroy();
        shadowDomManager.reset();
-@@ -647,6 +1518,9 @@ function record<T = eventWithTime>(
+@@ -647,6 +1524,9 @@ function record<T = eventWithTime>(
    } catch (error) {
      // TODO: handle internal error
      console.warn(error);
@@ -5443,7 +5454,7 @@ index 2caa88aa..17c02408 100644
    }
  }
  
-@@ -672,9 +1546,49 @@ record.addAnnotation = (annotation: annotationData) => {
+@@ -672,9 +1552,56 @@ record.addAnnotation = (annotation: annotationData) => {
  
  record.freezePage = () => {
    canvasManager.freeze();
@@ -5483,6 +5494,13 @@ index 2caa88aa..17c02408 100644
 +  if (!kept) releaseInteractions();
 +  if (failures.length) throw failures[0];
 +};
++
++/**
++ * P30: whether the canvas snapshot worker can be built on this page (see `canCreateImageBitmapWorker`); `policy` is the
++ * `workerScriptURLPolicy` the recording would get.
++ */
++record.canBuildCanvasWorker = (policy?: WorkerScriptURLPolicy): boolean =>
++  canCreateImageBitmapWorker(policy);
 +
 +/**
 + * Bugsee P26: ms the recorder spent in the last full snapshot (slices, Meta incl. the sink's handling of it, no yields),
@@ -8650,7 +8668,7 @@ index ce1332a8..c67719a1 100644
              cb(this.canvas, {
                type: CanvasContext['2D'],
 diff --git a/packages/rrweb/src/record/observers/canvas/canvas-manager.ts b/packages/rrweb/src/record/observers/canvas/canvas-manager.ts
-index 82c756ba..6ea6fa6d 100644
+index 82c756ba..aa778db0 100644
 --- a/packages/rrweb/src/record/observers/canvas/canvas-manager.ts
 +++ b/packages/rrweb/src/record/observers/canvas/canvas-manager.ts
 @@ -1,4 +1,10 @@
@@ -8665,7 +8683,7 @@ index 82c756ba..6ea6fa6d 100644
  import type {
    blockClass,
    canvasManagerMutationCallback,
-@@ -10,7 +16,7 @@ import type {
+@@ -10,12 +16,15 @@ import type {
    CanvasArg,
    DataURLOptions,
  } from '@rrweb/types';
@@ -8674,7 +8692,16 @@ index 82c756ba..6ea6fa6d 100644
  import { CanvasContext } from '@rrweb/types';
  import initCanvas2DMutationObserver from './2d';
  import initCanvasContextObserver from './canvas';
-@@ -25,21 +31,47 @@ type pendingCanvasMutationsMap = Map<
+ import initCanvasWebGLMutationObserver from './webgl';
+-import ImageBitmapDataURLWorker from '../../workers/image-bitmap-data-url-worker?worker&inline';
++import {
++  createImageBitmapWorker,
++  type WorkerScriptURLPolicy,
++} from './image-bitmap-worker';
+ import type { ImageBitmapDataURLRequestWorker } from '../../workers/image-bitmap-data-url-worker';
+ 
+ export type RafStamps = { latestId: number; invokeId: number | null };
+@@ -25,21 +34,47 @@ type pendingCanvasMutationsMap = Map<
    canvasMutationWithType[]
  >;
  
@@ -8722,7 +8749,7 @@ index 82c756ba..6ea6fa6d 100644
    public freeze() {
      this.frozen = true;
    }
-@@ -62,6 +94,7 @@ export class CanvasManager {
+@@ -62,33 +97,59 @@ export class CanvasManager {
      win: IWindow;
      blockClass: blockClass;
      blockSelector: string | null;
@@ -8730,13 +8757,17 @@ index 82c756ba..6ea6fa6d 100644
      mirror: Mirror;
      sampling?: 'all' | number;
      dataURLOptions: DataURLOptions;
-@@ -71,24 +104,46 @@ export class CanvasManager {
++    workerScriptURLPolicy?: WorkerScriptURLPolicy;
+   }) {
+     const {
+       sampling = 'all',
        win,
        blockClass,
        blockSelector,
 +      unblockSelector = null,
        recordCanvas,
        dataURLOptions,
++      workerScriptURLPolicy,
      } = options;
      this.mutationCb = options.mutationCb;
      this.mirror = options.mirror;
@@ -8769,6 +8800,7 @@ index 82c756ba..6ea6fa6d 100644
 +        unblockSelector,
 +        {
 +          dataURLOptions,
++          workerScriptURLPolicy,
 +        },
 +      );
    }
@@ -8781,27 +8813,33 @@ index 82c756ba..6ea6fa6d 100644
      const newFrame =
        this.rafStamps.invokeId &&
        this.rafStamps.latestId !== this.rafStamps.invokeId;
-@@ -107,6 +162,7 @@ export class CanvasManager {
+@@ -107,8 +168,10 @@ export class CanvasManager {
      win: IWindow,
      blockClass: blockClass,
      blockSelector: string | null,
 +    unblockSelector: string | null,
      options: {
        dataURLOptions: DataURLOptions;
++      workerScriptURLPolicy?: WorkerScriptURLPolicy;
      },
-@@ -116,13 +172,28 @@ export class CanvasManager {
+   ) {
+     const canvasContextReset = initCanvasContextObserver(
+@@ -116,13 +179,29 @@ export class CanvasManager {
        blockClass,
        blockSelector,
        true,
 +      unblockSelector,
      );
      const snapshotInProgressMap: Map<number, boolean> = new Map();
+-    const worker =
+-      new ImageBitmapDataURLWorker() as ImageBitmapDataURLRequestWorker;
+-    worker.onmessage = (e) => {
 +    // canvases that could not be read, with their size then: resizing resets the bitmap, which clears the taint
 +    const unreadable = new WeakMap<HTMLCanvasElement, string>();
 +    const sizeOf = (c: HTMLCanvasElement) => `${c.width}x${c.height}`;
-     const worker =
-       new ImageBitmapDataURLWorker() as ImageBitmapDataURLRequestWorker;
--    worker.onmessage = (e) => {
++    const worker: ImageBitmapDataURLRequestWorker = createImageBitmapWorker(
++      options.workerScriptURLPolicy,
++    );
 +    // P22: untainted (Zone.js wraps `onmessage` of workers and runs change detection per message)
 +    const onWorkerMessage = (
 +      e: Parameters<ImageBitmapDataURLRequestWorker['onmessage']>[0],
@@ -8819,7 +8857,7 @@ index 82c756ba..6ea6fa6d 100644
  
        if (!('base64' in e.data)) return;
  
-@@ -155,15 +226,27 @@ export class CanvasManager {
+@@ -155,15 +234,27 @@ export class CanvasManager {
          ],
        });
      };
@@ -8850,7 +8888,7 @@ index 82c756ba..6ea6fa6d 100644
            matchedCanvas.push(canvas);
          }
        });
-@@ -175,7 +258,7 @@ export class CanvasManager {
+@@ -175,7 +266,7 @@ export class CanvasManager {
          lastSnapshotTime &&
          timestamp - lastSnapshotTime < timeBetweenSnapshots
        ) {
@@ -8859,7 +8897,7 @@ index 82c756ba..6ea6fa6d 100644
          return;
        }
        lastSnapshotTime = timestamp;
-@@ -191,49 +274,59 @@ export class CanvasManager {
+@@ -191,49 +282,59 @@ export class CanvasManager {
            // Assuming the same happens with height
            if (canvas.width === 0 || canvas.height === 0) return;
  
@@ -8953,7 +8991,7 @@ index 82c756ba..6ea6fa6d 100644
      };
    }
  
-@@ -241,6 +334,7 @@ export class CanvasManager {
+@@ -241,6 +342,7 @@ export class CanvasManager {
      win: IWindow,
      blockClass: blockClass,
      blockSelector: string | null,
@@ -8961,7 +8999,7 @@ index 82c756ba..6ea6fa6d 100644
    ): void {
      this.startRAFTimestamping();
      this.startPendingCanvasMutationFlusher();
-@@ -250,12 +344,14 @@ export class CanvasManager {
+@@ -250,12 +352,14 @@ export class CanvasManager {
        blockClass,
        blockSelector,
        false,
@@ -8976,7 +9014,7 @@ index 82c756ba..6ea6fa6d 100644
      );
  
      const canvasWebGL1and2Reset = initCanvasWebGLMutationObserver(
-@@ -263,6 +359,7 @@ export class CanvasManager {
+@@ -263,6 +367,7 @@ export class CanvasManager {
        win,
        blockClass,
        blockSelector,
@@ -8984,7 +9022,7 @@ index 82c756ba..6ea6fa6d 100644
      );
  
      this.resetObservers = () => {
-@@ -273,15 +370,15 @@ export class CanvasManager {
+@@ -273,15 +378,15 @@ export class CanvasManager {
    }
  
    private startPendingCanvasMutationFlusher() {
@@ -9003,7 +9041,7 @@ index 82c756ba..6ea6fa6d 100644
    }
  
    flushPendingCanvasMutations() {
-@@ -291,7 +388,7 @@ export class CanvasManager {
+@@ -291,7 +396,7 @@ export class CanvasManager {
          this.flushPendingCanvasMutationFor(canvas, id);
        },
      );
@@ -9012,7 +9050,7 @@ index 82c756ba..6ea6fa6d 100644
    }
  
    flushPendingCanvasMutationFor(canvas: HTMLCanvasElement, id: number) {
-@@ -300,16 +397,60 @@ export class CanvasManager {
+@@ -300,16 +405,60 @@ export class CanvasManager {
      }
  
      const valuesWithType = this.pendingCanvasMutations.get(canvas);
@@ -9114,6 +9152,232 @@ index aa9be94d..89280680 100644
              const ctxName = getNormalizedContextName(contextType);
              if (!('__context' in this)) (this as ICanvas).__context = ctxName;
  
+diff --git a/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts b/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts
+new file mode 100644
+index 00000000..4e4d9506
+--- /dev/null
++++ b/packages/rrweb/src/record/observers/canvas/image-bitmap-worker.ts
+@@ -0,0 +1,220 @@
++import workerSource from '../../workers/image-bitmap-data-url-worker?worker-source';
++import { untaintedAddEventListener } from '@rrweb/utils';
++import type { ImageBitmapDataURLRequestWorker } from '../../workers/image-bitmap-data-url-worker';
++
++/**
++ * A Trusted Types policy (anything with `createScriptURL`) or a factory function, supplied by the host application to turn
++ * the recorder's own worker URL into the `TrustedScriptURL` its page accepts (`record({ workerScriptURLPolicy })`). Its
++ * result is handed to `new Worker()` as is.
++ */
++export type WorkerScriptURLPolicy =
++  | { createScriptURL(url: string): unknown }
++  | ((url: string) => unknown);
++
++/** The name of the one private policy the recorder creates, once per page, when no policy was supplied (P30). */
++export const TRUSTED_TYPES_POLICY_NAME = 'bugsee-rrweb';
++
++type PolicyLike = { createScriptURL(url: string): unknown };
++
++type Host = {
++  trustedTypes?: {
++    createPolicy?(
++      name: string,
++      rules: { createScriptURL(url: string): string },
++    ): PolicyLike;
++  };
++  URL?: typeof URL;
++  webkitURL?: typeof URL;
++};
++
++/**
++ * The state is PRIVATE to this module, on purpose: the policy's allowed URL is the only thing that keeps `bugsee-rrweb` from
++ * blessing an arbitrary URL, so no other script on the page may reach it (a handle on a global would let any script mint a
++ * `TrustedScriptURL`, which is what a `trusted-types` allowlist exists to prevent). The cost: a second copy of the recorder on
++ * the same page cannot reuse the policy and is refused the name as a duplicate (unless the page's directive has
++ * `'allow-duplicates'`); it falls through to the injected policy or the plain strings.
++ */
++/** The one URL the named policy may pass at this moment: the one the recorder is about to hand to `new Worker` (a plain string, compared with `===`: nothing a page can patch). */
++let allowedURL: string | undefined;
++/** `undefined` until the first attempt; `null` when the page refused the policy (an allowlist), which is not retried. */
++let named: PolicyLike | null | undefined;
++
++function getNamedPolicy(): PolicyLike | null {
++  if (named !== undefined) return named;
++  named = null;
++  try {
++    const tt = (self as unknown as Host).trustedTypes;
++    if (tt && typeof tt.createPolicy === 'function') {
++      named = tt.createPolicy(TRUSTED_TYPES_POLICY_NAME, {
++        createScriptURL: (url) => {
++          if (url !== allowedURL)
++            throw new TypeError('bugsee-rrweb: only the recorder worker URL');
++          return url;
++        },
++      });
++    }
++  } catch {
++    // an allowlist (`trusted-types` CSP directive) that lacks the name, or a duplicate: as if there were no policy
++    named = null;
++  }
++  return named;
++}
++
++/**
++ * A worker blob's own first act: free the `blob:` URL it was started from (a worker that started has no more use for it, and
++ * the page would otherwise hold the whole worker source in memory until it unloads). The `data:` fallback has no such URL.
++ */
++const REVOKE_SELF =
++  'try{(self.URL||self.webkitURL).revokeObjectURL(self.location.href)}catch(e){}\n';
++
++/**
++ * `new Worker()` for the recorder's own `url`, trying in order: what the injected policy makes of it, what the named one makes
++ * of it, the string itself. A candidate that the policy refuses (throws or answers nothing) or that the browser then refuses
++ * at the constructor is skipped for the next one, so an app policy the page does not accept still leaves `bugsee-rrweb`; the
++ * string comes last and throws the page's own error (a page without Trusted Types accepts it; one that refuses everything
++ * fails exactly as before).
++ */
++function constructWorker(
++  url: string,
++  injected?: WorkerScriptURLPolicy,
++): Worker {
++  const attempt = (arg: unknown): Worker | undefined => {
++    try {
++      return new Worker(arg as string);
++    } catch {
++      return undefined;
++    }
++  };
++  if (injected) {
++    let arg: unknown;
++    try {
++      arg =
++        typeof injected === 'function'
++          ? injected(url)
++          : injected.createScriptURL(url);
++    } catch {
++      // the app's policy refused it: try the named one
++    }
++    if (arg != null) {
++      const worker = attempt(arg);
++      if (worker) return worker;
++    }
++  }
++  const policy = getNamedPolicy();
++  if (policy) {
++    let arg: unknown;
++    allowedURL = url;
++    try {
++      arg = policy.createScriptURL(url);
++    } catch {
++      // refused
++    } finally {
++      allowedURL = undefined;
++    }
++    if (arg != null) {
++      const worker = attempt(arg);
++      if (worker) return worker;
++    }
++  }
++  return new Worker(url);
++}
++
++/**
++ * Builds the canvas snapshot worker (P30). It was Vite's `?worker&inline` wrapper, which gave `new Worker(<string>)` for a
++ * `blob:` URL and then a `data:` one; that is a Trusted Types sink and a page that enforces
++ * `require-trusted-types-for 'script'` throws on both, so the whole recorder failed to start. The same two attempts, in the
++ * same order, now pass the URL through `injected` or the private `bugsee-rrweb` policy first. A page without Trusted Types
++ * gets the strings, as before, and one that refuses the policy name keeps failing as before. In the non-inline (web store)
++ * build the worker is Vite's own emitted file and `injected` has no effect.
++ */
++export function createImageBitmapWorker(
++  injected?: WorkerScriptURLPolicy,
++): ImageBitmapDataURLRequestWorker {
++  return buildWorker(injected).worker;
++}
++
++type Built = {
++  worker: ImageBitmapDataURLRequestWorker;
++  /** The `blob:` URL the worker was started from, when it was (its own prefix frees it once it runs). */
++  free?: () => void;
++};
++
++function buildWorker(injected?: WorkerScriptURLPolicy): Built {
++  if (typeof workerSource !== 'string') {
++    // the web-store build: Vite's own non-inline worker, no URL is built here
++    return {
++      worker:
++        new (workerSource as unknown as new () => ImageBitmapDataURLRequestWorker)(),
++    };
++  }
++  const urlApi = ((self as unknown as Host).URL ||
++    (self as unknown as Host).webkitURL)!;
++  const revoke = (url: string) => {
++    try {
++      urlApi.revokeObjectURL(url);
++    } catch {
++      // nothing to free
++    }
++  };
++  let objURL: string | undefined;
++  try {
++    objURL = urlApi.createObjectURL(
++      new Blob([REVOKE_SELF + workerSource], {
++        type: 'text/javascript;charset=utf-8',
++      }),
++    );
++    if (!objURL) throw new Error('no blob URL');
++    const blobURL = objURL;
++    const worker = constructWorker(
++      blobURL,
++      injected,
++    ) as unknown as ImageBitmapDataURLRequestWorker;
++    // a worker that never runs its script (a CSP refusing blob: reports asynchronously) cannot free the URL itself
++    untaintedAddEventListener(worker as unknown as EventTarget, 'error', () =>
++      revoke(blobURL),
++    );
++    return { worker, free: () => revoke(blobURL) };
++  } catch {
++    // nothing started from the blob URL, so nothing would free it
++    if (objURL) revoke(objURL);
++    return {
++      worker: constructWorker(
++        'data:text/javascript;charset=utf-8,' +
++          encodeURIComponent(workerSource),
++        injected,
++      ) as unknown as ImageBitmapDataURLRequestWorker,
++    };
++  }
++}
++
++/**
++ * Whether the canvas snapshot worker can be built on this page, by building the real one through the same path
++ * (`injected`, then `bugsee-rrweb`, then the strings) and terminating it at once. A host reads this before it turns canvas
++ * snapshots on, so a page that refuses every way (an allowlist) is known up front. The named policy this creates is the
++ * cached one a later real worker reuses (private to this copy of the recorder). A worker terminated
++ * before it ran cannot free its own `blob:` URL, so this does. It answers what a SYNCHRONOUS refusal shows (Trusted Types, an
++ * unusable policy): a failure that only arrives later as the worker's `error` event (a `worker-src` CSP block under some engines,
++ * a script that fails to load) is not seen here.
++ */
++export function canCreateImageBitmapWorker(
++  injected?: WorkerScriptURLPolicy,
++): boolean {
++  try {
++    const { worker, free } = buildWorker(injected);
++    try {
++      worker.terminate();
++    } catch {
++      // built, which is what is asked
++    }
++    free?.();
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++/** Test seam: forget the cached named policy (a fresh page). */
++export function resetNamedPolicyForTests(): void {
++  named = undefined;
++  allowedURL = undefined;
++}
 diff --git a/packages/rrweb/src/record/observers/canvas/serialize-args.ts b/packages/rrweb/src/record/observers/canvas/serialize-args.ts
 index 30e20fcb..f3125949 100644
 --- a/packages/rrweb/src/record/observers/canvas/serialize-args.ts
@@ -9538,22 +9802,23 @@ index 00000000..4447da25
 +  untaintedSetTimeout(fn, 0);
 +}
 diff --git a/packages/rrweb/src/types.ts b/packages/rrweb/src/types.ts
-index 0bd68c06..ced905af 100644
+index 0bd68c06..2de23830 100644
 --- a/packages/rrweb/src/types.ts
 +++ b/packages/rrweb/src/types.ts
-@@ -4,8 +4,11 @@ import type {
+@@ -4,8 +4,12 @@ import type {
    SlimDOMOptions,
    MaskInputFn,
    MaskTextFn,
 +  MaskAttributeFn,
 +  ScrollTracker,
  } from 'rrweb-snapshot';
++import type { WorkerScriptURLPolicy } from './record/observers/canvas/image-bitmap-worker';
  import type { IframeManager } from './record/iframe-manager';
 +import type { BlockedSizeTracker } from './record/blocked-size';
  import type { ShadowDomManager } from './record/shadow-dom-manager';
  import type { Replayer } from './replay';
  import type { RRNode } from 'rrdom';
-@@ -40,21 +43,98 @@ import type {
+@@ -40,21 +44,98 @@ import type {
    UnpackFn,
  } from '@rrweb/types';
  import type ProcessedNodeManager from './record/processed-node-manager';
@@ -9652,7 +9917,22 @@ index 0bd68c06..ced905af 100644
    slimDOMOptions?: SlimDOMOptions | 'all' | true;
    ignoreCSSAttributes?: Set<string>;
    /**
-@@ -95,13 +175,20 @@ export type observerParam = {
+@@ -66,6 +147,14 @@ export type recordOptions<T> = {
+   packFn?: PackFn;
+   sampling?: SamplingStrategy;
+   dataURLOptions?: DataURLOptions;
++  /**
++   * A Trusted Types policy (an object with `createScriptURL`) or a function `(url) => TrustedScriptURL` that the canvas
++   * snapshot worker's URL is passed through, for a page whose `trusted-types` CSP allowlist does not include the recorder's own
++   * policy, `bugsee-rrweb`. Without it the recorder creates that one private policy per page (it only ever passes its own
++   * worker URL). A page that refuses both keeps the old behaviour: building the worker throws. Used only by the canvas
++   * snapshot mode (`recordCanvas` with a numeric `sampling.canvas`), and has no effect in the non-inline (web store) build.
++   */
++  workerScriptURLPolicy?: WorkerScriptURLPolicy;
+   recordDOM?: boolean;
+   recordCanvas?: boolean;
+   recordCrossOriginIframes?: boolean;
+@@ -95,13 +184,20 @@ export type observerParam = {
    selectionCb: selectionCallback;
    blockClass: blockClass;
    blockSelector: string | null;
@@ -9673,7 +9953,7 @@ index 0bd68c06..ced905af 100644
    keepIframeSrcFn: KeepIframeSrcFn;
    inlineStylesheet: boolean;
    styleSheetRuleCb: styleSheetRuleCallback;
-@@ -124,6 +211,16 @@ export type observerParam = {
+@@ -124,6 +220,16 @@ export type observerParam = {
    shadowDomManager: ShadowDomManager;
    canvasManager: CanvasManager;
    processedNodeManager: ProcessedNodeManager;
@@ -9690,7 +9970,7 @@ index 0bd68c06..ced905af 100644
    ignoreCSSAttributes: Set<string>;
    plugins: Array<{
      observer: (
-@@ -139,14 +236,21 @@ export type observerParam = {
+@@ -139,14 +245,21 @@ export type observerParam = {
  export type MutationBufferParam = Pick<
    observerParam,
    | 'mutationCb'
@@ -9712,7 +9992,7 @@ index 0bd68c06..ced905af 100644
    | 'keepIframeSrcFn'
    | 'recordCanvas'
    | 'inlineImages'
-@@ -159,6 +263,9 @@ export type MutationBufferParam = Pick<
+@@ -159,6 +272,9 @@ export type MutationBufferParam = Pick<
    | 'shadowDomManager'
    | 'canvasManager'
    | 'processedNodeManager'
@@ -10017,6 +10297,20 @@ index bb37fe40..8a350083 100644
  export function isSerialized(n: Node, mirror: Mirror): boolean {
    return mirror.getId(n) !== -1;
  }
+diff --git a/packages/rrweb/src/worker-source.d.ts b/packages/rrweb/src/worker-source.d.ts
+new file mode 100644
+index 00000000..c9e040af
+--- /dev/null
++++ b/packages/rrweb/src/worker-source.d.ts
+@@ -0,0 +1,8 @@
++/**
++ * `?worker-source` (see `vite-plugin-worker-source.ts` at the repo root): the bundled text of a worker entry, or, in the
++ * non-inline build, the worker constructor.
++ */
++declare module '*?worker-source' {
++  const source: string | (new () => Worker);
++  export default source;
++}
 diff --git a/packages/types/src/index.ts b/packages/types/src/index.ts
 index 38ce0066..01c48b53 100644
 --- a/packages/types/src/index.ts
@@ -10414,3 +10708,63 @@ index 615b1385..df5c347c 100644
  // guard against old third party libraries which redefine Date.now
  let nowTimestamp = Date.now;
  
+diff --git a/vite-plugin-worker-source.ts b/vite-plugin-worker-source.ts
+new file mode 100644
+index 00000000..ba3385a2
+--- /dev/null
++++ b/vite-plugin-worker-source.ts
+@@ -0,0 +1,54 @@
++import { build } from 'esbuild';
++import type { Plugin } from 'vite';
++
++/**
++ * Query that turns a worker entry into its bundled SOURCE TEXT (a string), instead of Vite's own `?worker&inline`
++ * constructor. The recorder needs the text, not a constructor, so that it builds the Worker URL itself and can pass it
++ * through a Trusted Types policy (P30). Vite's generated wrapper does `new Worker(<string>)`, which a page that enforces
++ * `require-trusted-types-for 'script'` refuses, and there is no seam to change that.
++ */
++export const WORKER_SOURCE_QUERY = '?worker-source';
++
++/**
++ * `import src from './x-worker?worker-source'` is the bundled (IIFE, minified) text of `./x-worker`.
++ *
++ * With `inline: false` (the Chrome web store build, which forbids inlined workers) the default export is instead the
++ * worker CONSTRUCTOR of Vite's plain `?worker` (a separate emitted file), so the caller can tell the two apart by type.
++ */
++export function workerSourcePlugin({
++  inline = true,
++}: { inline?: boolean } = {}): Plugin {
++  return {
++    name: 'rrweb-worker-source',
++    enforce: 'pre',
++    async resolveId(source, importer, options) {
++      if (!source.endsWith(WORKER_SOURCE_QUERY)) return null;
++      const resolved = await this.resolve(
++        source.slice(0, -WORKER_SOURCE_QUERY.length),
++        importer,
++        { ...options, skipSelf: true },
++      );
++      return resolved ? resolved.id + WORKER_SOURCE_QUERY : null;
++    },
++    async load(id) {
++      if (!id.endsWith(WORKER_SOURCE_QUERY)) return null;
++      const file = id.slice(0, -WORKER_SOURCE_QUERY.length);
++      if (!inline) {
++        return `import Worker from ${JSON.stringify(
++          file + '?worker',
++        )};\nexport default Worker;`;
++      }
++      const result = await build({
++        entryPoints: [file],
++        bundle: true,
++        write: false,
++        format: 'iife',
++        minify: true,
++        target: 'es2019',
++        legalComments: 'none',
++      });
++      this.addWatchFile(file);
++      return `export default ${JSON.stringify(result.outputFiles[0].text)};`;
++    },
++  };
++}

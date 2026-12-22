@@ -14,6 +14,32 @@ export interface CanvasReplayOptions {
   quality?: number;
   /** Snapshot image encoding. Default 'image/webp' (smaller); 'image/jpeg' for broader support. */
   imageType?: 'image/webp' | 'image/jpeg';
+  /**
+   * For a page that enforces Trusted Types (`require-trusted-types-for 'script'`) AND restricts policy names with a `trusted-types`
+   * allowlist that does not include `bugsee-rrweb`: your own Trusted Types policy (anything with `createScriptURL(url)`) or a
+   * `(url) => TrustedScriptURL` function. The snapshot worker's own `blob:`/`data:` URL (never anything else) is passed through it.
+   * Not needed otherwise: the recorder creates one private policy, `bugsee-rrweb`, on its own (add that name to your allowlist).
+   * Only the snapshot mode (`fps` not `'all'`) builds a worker. Anything that is neither a function nor such an object is ignored.
+   */
+  trustedTypesPolicy?: CanvasWorkerPolicy;
+}
+
+/** A Trusted Types policy (an object with `createScriptURL`) or a function from the worker URL to a `TrustedScriptURL`. */
+export type CanvasWorkerPolicy =
+  | { createScriptURL(url: string): unknown }
+  | ((url: string) => unknown);
+
+/** Only a function or an object with a `createScriptURL` function is a policy; anything else is dropped (never thrown on). */
+function resolvePolicy(policy: unknown): CanvasWorkerPolicy | undefined {
+  if (typeof policy === 'function') return policy as CanvasWorkerPolicy;
+  if (
+    typeof policy === 'object' &&
+    policy !== null &&
+    typeof (policy as { createScriptURL?: unknown }).createScriptURL === 'function'
+  ) {
+    return policy as CanvasWorkerPolicy;
+  }
+  return undefined;
 }
 
 const DEFAULT_FPS = 2;
@@ -52,6 +78,7 @@ function resolveSamplingCanvas(fps: number | 'all' | undefined): 'all' | number 
  * `@bugsee/replay` (spread into the rrweb `record()` call). Pure; cheap defaults; every value clamped.
  */
 export function createCanvasRecordConfig(options: CanvasReplayOptions = {}): CanvasRecordConfig {
+  const workerScriptURLPolicy = resolvePolicy(options.trustedTypesPolicy);
   return {
     recordCanvas: true,
     sampling: { canvas: resolveSamplingCanvas(options.fps) },
@@ -59,5 +86,6 @@ export function createCanvasRecordConfig(options: CanvasReplayOptions = {}): Can
       type: resolveImageType(options.imageType),
       quality: resolveQuality(options.quality),
     },
+    ...(workerScriptURLPolicy !== undefined ? { workerScriptURLPolicy } : {}),
   };
 }

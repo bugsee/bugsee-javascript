@@ -10,7 +10,7 @@ import {
   type FileStreamEncoder,
   readCallerOptions,
 } from '@bugsee/core';
-import { record as rrwebRecord } from '@bugsee/rrweb';
+import { record as rrwebRecord, type WorkerScriptURLPolicy } from '@bugsee/rrweb';
 import { encodeReplay } from './encoder';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
 import { probeRecorderPatches } from './patch-probe';
@@ -22,6 +22,18 @@ import {
   type ReplayRecordFn,
 } from './recorder';
 import { createReplayStreamEncoder } from './stream-encoder';
+
+/**
+ * Whether the canvas snapshot worker can be built on this page (the vendored recorder's P30 probe: the real worker, built
+ * through `policy`, else the recorder's own `bugsee-rrweb` Trusted Types policy, else plain strings, then terminated). A
+ * recorder without the probe (a swapped `record`) answers `true`: nothing is known to be refused.
+ */
+export function canBuildCanvasWorker(
+  policy?: WorkerScriptURLPolicy,
+  record: ReplayRecordFn = rrwebRecord,
+): boolean {
+  return record.canBuildCanvasWorker?.(policy) ?? true;
+}
 
 /** The client surface `registerReplay` needs (structural — no hard @bugsee/core client dep). */
 export interface ReplayClientLike {

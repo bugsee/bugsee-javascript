@@ -192,7 +192,7 @@ import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
 import { browserTraceEnvFrom, createBrowserSystemTraceProducers } from './trace-producers';
-import { scriptUrlStringsBlocked } from './trusted-types-worker';
+import { canvasWorkerBlocked } from './trusted-types-worker';
 import { createUiBreadcrumbProvider, createUiBreadcrumbSource } from './ui-breadcrumb-source';
 import { createUiStateProvider, uiStateSourceFor } from './ui-state-source';
 import { sanitizeAddressWithHook, type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
@@ -490,7 +490,21 @@ export interface ReplayLaunchOptions {
    */
   canvas?:
     | boolean
-    | { fps?: number | 'all'; quality?: number; imageType?: 'image/webp' | 'image/jpeg' };
+    | {
+        fps?: number | 'all';
+        quality?: number;
+        imageType?: 'image/webp' | 'image/jpeg';
+        /**
+         * Trusted Types. On a page that enforces `require-trusted-types-for 'script'`, the snapshot canvas worker's `blob:`
+         * URL must be a `TrustedScriptURL`. The recorder creates ONE private policy, `bugsee-rrweb`, for that (it only ever
+         * passes its own worker URL; no default policy is installed), which works unless the page's `trusted-types` CSP
+         * allowlist refuses the name: add `bugsee-rrweb` to the allowlist, or pass your own policy here (anything with
+         * `createScriptURL(url)`, e.g. one from `trustedTypes.createPolicy`, or a `(url) => TrustedScriptURL` function).
+         * If neither works, snapshot canvas stays OFF for the page (one `onError` notice) and the DOM replay is unaffected.
+         * `fps: 'all'` builds no worker and needs none of this.
+         */
+        trustedTypesPolicy?: { createScriptURL(url: string): unknown } | ((url: string) => unknown);
+      };
 }
 
 export interface BugseeLaunchOptions {
@@ -2121,29 +2135,35 @@ async function buildLaunch(
           // Canvas is an opt-in add-on: lazy-`import()` @bugsee/replay-canvas ONLY when replay.canvas is set,
           // resolve the rrweb canvas options, and thread them into the recorder. A no-canvas
           // replay never loads it.
-          // Snapshot mode builds an image-bitmap worker from a string URL (a Trusted Types sink); where the page refuses that,
-          // the recorder would fail to start and take the WHOLE replay with it (#545). Record DOM-only instead and say so once.
-          // (`fps: 'all'` builds no worker.) Probed on the GLOBAL, not `options.window`: the recorder's `new Worker` is a bare global.
-          const canvasNeedsWorker =
-            canvasEnabled && !(canvasIsBag && (canvasOption as { fps?: unknown }).fps === 'all');
+          const canvasConfig = canvasEnabled
+            ? (await import('@bugsee/replay-canvas')).createCanvasRecordConfig(
+                canvasIsBag
+                  ? (canvasOption as Exclude<typeof canvasOption, boolean | undefined>)
+                  : {},
+              )
+            : undefined;
+          // Snapshot mode builds an image-bitmap worker from a blob:/data: URL (a Trusted Types sink). The recorder passes it
+          // through the app's `canvas.trustedTypesPolicy`, else its own private `bugsee-rrweb` policy; only where the page
+          // refuses both would the recorder fail to start and take the WHOLE replay with it (#545, #576). Record DOM-only
+          // then and say so once. (`fps: 'all'` builds no worker.) The probe is the recorder's own, on the GLOBAL (its
+          // `new Worker` is a bare global); it creates the named policy the recording then reuses.
           const canvasBlocked =
-            canvasNeedsWorker && scriptUrlStringsBlocked(globalThis, options.onError);
+            canvasConfig !== undefined &&
+            canvasConfig.sampling.canvas !== 'all' &&
+            canvasWorkerBlocked(
+              globalThis,
+              () => m.canBuildCanvasWorker(canvasConfig.workerScriptURLPolicy),
+              options.onError,
+            );
           if (canvasBlocked) {
             reportGuarded(
               options.onError,
               new Error(
-                "Bugsee: this page refuses a string script URL for a Worker (Trusted Types, require-trusted-types-for 'script'), which blocks the canvas snapshot worker; canvas replay stays OFF and the DOM replay is unaffected. Use replay.canvas.fps 'all' (no worker) to keep canvas on this page",
+                "Bugsee: this page refuses the canvas snapshot worker's script URL (Trusted Types, require-trusted-types-for 'script', and no usable policy: add 'bugsee-rrweb' to the trusted-types allowlist or pass replay.canvas.trustedTypesPolicy); canvas replay stays OFF and the DOM replay is unaffected. Use replay.canvas.fps 'all' (no worker) to keep canvas on this page",
               ),
             );
           }
-          const canvas =
-            canvasEnabled && !canvasBlocked
-              ? (await import('@bugsee/replay-canvas')).createCanvasRecordConfig(
-                  canvasIsBag
-                    ? (canvasOption as Exclude<typeof canvasOption, boolean | undefined>)
-                    : {},
-                )
-              : undefined;
+          const canvas = canvasBlocked ? undefined : canvasConfig;
           const recorder = m.registerReplay(client, fileEncoders, {
             ...(streamEncoders !== undefined ? { streamEncoders } : {}),
             // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at

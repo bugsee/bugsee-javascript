@@ -9,8 +9,13 @@ import {
 import type { eventWithTime, recordOptions } from '@bugsee/rrweb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeReplay } from './encoder';
-import type { ReplayRecorder } from './recorder';
-import { type ReplayFileEncoders, type ReplayStreamEncoders, registerReplay } from './register';
+import type { ReplayRecorder, ReplayRecordFn } from './recorder';
+import {
+  canBuildCanvasWorker,
+  type ReplayFileEncoders,
+  type ReplayStreamEncoders,
+  registerReplay,
+} from './register';
 
 function fakeClient() {
   const providers: CaptureProvider[] = [];
@@ -369,5 +374,29 @@ describe('registerReplay', () => {
     recorder.init(fakeInit());
     recorder.start({} as never);
     expect(rec.getOptions()?.recordCanvas).toBeUndefined();
+  });
+});
+
+describe("canBuildCanvasWorker (the recorder's Trusted Types probe)", () => {
+  it('asks the record function, handing it the policy, and returns its answer', () => {
+    const policy = (u: string) => u;
+    const probe = vi.fn((_p?: unknown) => false);
+    const record = Object.assign(vi.fn(), {
+      canBuildCanvasWorker: probe,
+    }) as unknown as ReplayRecordFn;
+    expect(canBuildCanvasWorker(policy, record)).toBe(false);
+    expect(probe).toHaveBeenCalledWith(policy);
+    probe.mockReturnValue(true);
+    expect(canBuildCanvasWorker(undefined, record)).toBe(true);
+    expect(probe).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('a record function without the probe answers true (nothing is known to be refused)', () => {
+    expect(canBuildCanvasWorker(undefined, vi.fn() as unknown as ReplayRecordFn)).toBe(true);
+  });
+
+  it('the vendored recorder has the probe (it really builds, and here cannot: no Worker)', () => {
+    // jsdom has no Worker: the real probe answers false, where a bundle without the probe would answer true (the fallback)
+    expect(canBuildCanvasWorker()).toBe(false);
   });
 });

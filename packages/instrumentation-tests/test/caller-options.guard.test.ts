@@ -309,6 +309,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/performance:onTTFB#opts',
     '@bugsee/performance:wirePerformance#options',
     '@bugsee/replay-canvas:createCanvasRecordConfig#options',
+    '@bugsee/replay:canBuildCanvasWorker#policy',
+    '@bugsee/replay:canBuildCanvasWorker#record',
     '@bugsee/replay:createReplayCaptureProvider#options',
     '@bugsee/replay:registerReplay#client',
     '@bugsee/replay:registerReplay#fileEncoders',

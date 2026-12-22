@@ -19,6 +19,7 @@ export {
   type ReplayRecordFn,
 } from './recorder';
 export {
+  canBuildCanvasWorker,
   type RegisterReplayOptions,
   type ReplayClientLike,
   type ReplayFileEncoders,

@@ -62,4 +62,38 @@ describe('createCanvasRecordConfig', () => {
     expect(createCanvasRecordConfig().sampling.canvas).toBe(2);
     expect(createCanvasRecordConfig({ fps: 5 }).sampling.canvas).toBe(5);
   });
+
+  describe("trustedTypesPolicy (a page whose Trusted Types allowlist refuses the recorder's own policy)", () => {
+    it('a function is passed on as workerScriptURLPolicy, by identity', () => {
+      const policy = (u: string) => u;
+      expect(createCanvasRecordConfig({ trustedTypesPolicy: policy }).workerScriptURLPolicy).toBe(
+        policy,
+      );
+    });
+
+    it('an object with createScriptURL is passed on, by identity', () => {
+      const policy = { createScriptURL: (u: string) => u };
+      expect(createCanvasRecordConfig({ trustedTypesPolicy: policy }).workerScriptURLPolicy).toBe(
+        policy,
+      );
+    });
+
+    it('no policy leaves the key out entirely', () => {
+      expect('workerScriptURLPolicy' in createCanvasRecordConfig()).toBe(false);
+      expect('workerScriptURLPolicy' in createCanvasRecordConfig({ fps: 3 })).toBe(false);
+    });
+
+    it.each([
+      ['a string', 'policy'],
+      ['null', null],
+      ['a number', 3],
+      ['an object without createScriptURL', {}],
+      ['an object whose createScriptURL is not a function', { createScriptURL: 'x' }],
+      ['an array', []],
+    ])('%s is ignored, never thrown on', (_name, bad) => {
+      const c = createCanvasRecordConfig({ trustedTypesPolicy: bad as never });
+      expect('workerScriptURLPolicy' in c).toBe(false);
+      expect(c.recordCanvas).toBe(true);
+    });
+  });
 });
