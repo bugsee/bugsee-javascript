@@ -372,6 +372,21 @@ describe('chunked retention', () => {
     }
   });
 
+  it('adds no filler where chunks OVERLAP in time, however much (a rotation starts the next profiler first)', async () => {
+    const { sp, ticks, setNow } = setup([
+      trace({ samples: samplesAt(1000, 3, 100) }), // 1000..1200 ms
+      trace({ samples: samplesAt(500, 3, 100) }), // starts 700 ms before the earlier chunk's end
+    ]);
+    sp.start();
+    setNow(60_000);
+    ticks[0]?.();
+    await flush();
+    setNow(60_500);
+    const p = await profileOf(sp);
+    expect(p?.samples).toHaveLength(6);
+    expect(p?.nodes.some((n) => n.callFrame.functionName === '(program)')).toBe(false);
+  });
+
   it('starts hidden: nothing runs until the first visible; a report meanwhile is empty', async () => {
     const v = fakeVisibility(true);
     const { sp, made } = setup([], { visibility: v.visibility });

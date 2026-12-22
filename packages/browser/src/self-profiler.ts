@@ -170,14 +170,11 @@ export function convertProfilerTraces(
   }
 
   if (points.length === 0) return undefined;
-  // A rotation starts the next profiler before the previous one is stopped, so neighbouring traces overlap in time:
-  // put the samples back in time order (the sort is stable) so the deltas are real intervals.
-  points.sort((a, b) => a.time - b.time);
   // A sample's node runs until the NEXT sample, so the silent gap between two chunks (a hidden tab pauses the profiler)
   // would be charged to the last stack before it. Chromium samples every ~10 ms even when idle: a gap between chunks
   // this long is ours, and one `(program)` sample just after the last real sample of the earlier chunk closes that
   // stack, leaving the rest of the gap as non-JS time.
-  const withFillers = [...points];
+  const withFillers = points; // sorted below, once the fillers are in
   for (let i = 0; i + 1 < spans.length; i++) {
     const [, earlierLast] = spans[i] as [number, number];
     const [laterFirst] = spans[i + 1] as [number, number];
@@ -187,6 +184,8 @@ export function convertProfilerTraces(
       withFillers.push({ id, time: earlierLast + GAP_FILLER_MICROS });
     }
   }
+  // A rotation starts the next profiler before the previous one is stopped, so neighbouring traces overlap in time:
+  // put the samples back in time order (the sort is stable) so the deltas are real intervals.
   withFillers.sort((x, y) => x.time - y.time);
   const samples = withFillers.map((point) => point.id);
   const times = withFillers.map((point) => point.time);

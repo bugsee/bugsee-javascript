@@ -216,6 +216,10 @@ describe('CPU profiling - real Chromium (#508)', () => {
     const profile = readJson<CpuProfile>(bundle, 'profile.json');
     const biggestGapUs = Math.max(...profile.timeDeltas);
     expect(biggestGapUs).toBeGreaterThan(2_000_000); // ~2.5 s hidden, no samples in it
+    // the sample right before the gap is a (program) filler, not the busy function charged for the whole pause
+    const gapAt = profile.timeDeltas.indexOf(biggestGapUs);
+    const before = profile.nodes.find((n) => n.id === profile.samples[gapAt - 1]);
+    expect(before?.callFrame.functionName).toBe('(program)');
     expect(biggestGapUs).toBeLessThan(5_000_000);
     expect(profile.samples.length).toBeGreaterThan(300); // both sides of the gap
     const ids = new Set(profile.nodes.map((n) => n.id));
