@@ -61,7 +61,9 @@ export function createPerformanceUploader(deps: PerformanceUploaderDeps): Perfor
   const flush = async (): Promise<void> => {
     const mine = flushOnce();
     inFlight.add(mine);
-    void mine.finally(() => inFlight.delete(mine));
+    // then(done, done), not finally(): the failure is the caller's (the await below), never a second, unhandled rejection.
+    const done = (): void => void inFlight.delete(mine);
+    void mine.then(done, done);
     await Promise.all([...inFlight]);
   };
 

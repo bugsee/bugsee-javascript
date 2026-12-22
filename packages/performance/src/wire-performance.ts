@@ -259,8 +259,9 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
           } catch (error) {
             options.onError?.(error);
           }
-          // `uploader.flush()` never rejects (a failed batch goes to onError and is dropped).
-          void uploader.flush().finally(() => {
+          // flush() normally resolves (a failed batch goes to onError and is dropped); only a scheduler that throws
+          // while the uploader stops itself can reject it, and stop() must settle and teardown either way.
+          const settle = (): void => {
             finalizingStop = false;
             try {
               teardown();
@@ -269,6 +270,10 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
             } finally {
               resolve();
             }
+          };
+          void uploader.flush().then(settle, (error: unknown) => {
+            options.onError?.(error);
+            settle();
           });
         };
         pending.add(finalize);

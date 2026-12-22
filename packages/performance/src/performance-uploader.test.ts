@@ -210,4 +210,32 @@ describe('flush() waits for realtime sends already in flight', () => {
     await flushed;
     expect(done).toBe(true);
   });
+
+  it('forgets a flush once it settles, and a failed flush rejects to its caller only (no second, unhandled rejection)', async () => {
+    const unhandled = vi.fn();
+    const host = globalThis as unknown as {
+      process: { on(e: string, f: () => void): void; off(e: string, f: () => void): void };
+      setTimeout(f: () => void, ms: number): unknown;
+    };
+    host.process.on('unhandledRejection', unhandled);
+    const del = vi.spyOn(Set.prototype, 'delete');
+    const uploader = createPerformanceUploader({
+      store: createTransactionStore(),
+      send: async () => {},
+      scheduler: {
+        setInterval: () => 'h',
+        clearInterval: () => {
+          throw new Error('clear broke');
+        },
+      },
+      isActive: () => false, // flush stops the (started) uploader, whose clearInterval throws
+    });
+    uploader.start();
+    await expect(uploader.flush()).rejects.toThrow('clear broke');
+    await new Promise<void>((r) => host.setTimeout(r, 0));
+    expect(del.mock.calls.some(([v]) => v instanceof Promise)).toBe(true); // the settled flush left the in-flight set
+    expect(unhandled).not.toHaveBeenCalled();
+    del.mockRestore();
+    host.process.off('unhandledRejection', unhandled);
+  });
 });
