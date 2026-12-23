@@ -36,7 +36,7 @@ function accepts(
 
 /**
  * Build a `file → debugId` map from the registration map: parse each registered stack and key the debug-ID
- * by its TOP frame's file (the bundle that registered it).
+ * by its TOP frame's file (the bundle that registered it). A file two registrations give different ids is left out.
  */
 export function buildDebugIdMap(
   debugIds: Record<string, string>,
@@ -44,12 +44,18 @@ export function buildDebugIdMap(
   accept?: (file: string, debugId: string) => boolean,
 ): Map<string, string> {
   const map = new Map<string, string>();
+  // Two registrations can scrub to ONE key (`a.js?token=A` and `a.js?token=B` both read `a.js?token=<redacted>`); with different ids
+  // the key is dropped: a missing join is better than another script's id.
+  const conflicting = new Set<string>();
   for (const [stack, debugId] of ObjectEntries(debugIds)) {
     const file = parseStack(stack)[0]?.file;
     if (file !== undefined && (accept === undefined || accepts(accept, file, debugId))) {
+      const known = map.get(file);
+      if (known !== undefined && known !== debugId) conflicting.add(file);
       map.set(file, debugId);
     }
   }
+  for (const file of conflicting) map.delete(file);
   return map;
 }
 

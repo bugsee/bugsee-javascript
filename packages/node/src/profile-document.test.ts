@@ -1,4 +1,4 @@
-import { setStackAppRoot } from '@bugsee/core';
+import { parseV8Stack, setStackAppRoot } from '@bugsee/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CpuProfile } from './cpu-profiler';
 import { buildProfileDocument, type ProfileDocument } from './profile-document';
@@ -440,6 +440,20 @@ describe('buildProfileDocument', () => {
         },
       );
       expect(frameUrls(doc)).toEqual(['', 'node_modules/my pkg/a.cjs']);
+    });
+
+    it('a ?query holding a url does not defeat the application-root cut, and the frame equals the crash-frame file of the same url', () => {
+      setStackAppRoot('/srv/app');
+      const url = 'file:///srv/app/a.mjs?next=https://cdn.example/x';
+      const doc = buildProfileDocument(profile([url]), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+        fileUrlToPath: (u) => u.replace('file://', '').replace(/[?#].*/, ''),
+      });
+      // what an ES module's crash frame carries for the same url
+      const crashFile = parseV8Stack(`Error\n    at <anonymous> (${url}:1:2)`)[0]?.file;
+      expect(crashFile).toBe('./a.mjs?next=https://cdn.example/x');
+      expect(frameUrls(doc)).toEqual(['', crashFile]);
     });
 
     posixIt('asks the resolver for each distinct form once', () => {

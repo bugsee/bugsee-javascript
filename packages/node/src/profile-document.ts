@@ -74,7 +74,9 @@ function formsOf(
   } catch {
     return { shown: encoded, alt: undefined }; // not a local path (a remote host, a malformed escape)
   }
-  const scrubbed = scrubFramePath(path + suffix);
+  // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
+  // skip the application-root cut (the crash frame of the same ES module url scrubs the path part only).
+  const scrubbed = scrubFramePath(path) + suffix;
   // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
   // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
   // encoded spelling (an ES module crash frame's), which the cut handles.

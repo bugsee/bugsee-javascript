@@ -67,6 +67,43 @@ describe('buildDebugIdMap', () => {
     const map = buildDebugIdMap({ 'no frames here': 'x' }, parseV8Stack);
     expect(map.size).toBe(0);
   });
+
+  it('omits a file that two registrations give DIFFERENT ids (two urls that scrub to one key): a missing join beats a wrong one', () => {
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+        [bundleStack('https://cdn/ok.js')]: 'id-ok',
+      },
+      parseV8Stack,
+    );
+    expect(map.has('https://cdn/a.js?token=%3Credacted%3E')).toBe(false);
+    expect(map.get('https://cdn/ok.js')).toBe('id-ok');
+    expect(map.size).toBe(1);
+  });
+
+  it('keeps a file that two registrations agree on', () => {
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'same',
+        [bundleStack('https://cdn/a.js?token=B')]: 'same',
+      },
+      parseV8Stack,
+    );
+    expect(map.get('https://cdn/a.js?token=%3Credacted%3E')).toBe('same');
+  });
+
+  it('a conflict stays omitted whatever the registration order, and a rejected registration takes no part in it', () => {
+    const regs = {
+      [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+      [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+      [bundleStack('https://cdn/a.js?token=C')]: 'id-C',
+    };
+    expect(buildDebugIdMap(regs, parseV8Stack).size).toBe(0);
+    // the verifier rejects B and C: only A remains, so there is no conflict
+    const map = buildDebugIdMap(regs, parseV8Stack, (_f, id) => id === 'id-A');
+    expect(map.get('https://cdn/a.js?token=%3Credacted%3E')).toBe('id-A');
+  });
 });
 
 describe('attachDebugIds', () => {
@@ -95,6 +132,25 @@ describe('applyDebugIds', () => {
       parseStack: parseV8Stack,
     });
     expect(frames[0]?.debugId).toBe('app-id');
+  });
+
+  it('the crash-frame path never stamps an id for a file two registrations disagree on', () => {
+    const frames: StackFrame[] = [
+      { file: 'https://cdn/a.js?token=%3Credacted%3E', line: 1, column: 1 },
+      { file: 'https://cdn/ok.js', line: 1, column: 1 },
+    ];
+    applyDebugIds(frames, {
+      globalObject: {
+        _bugseeDebugIds: {
+          [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+          [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+          [bundleStack('https://cdn/ok.js')]: 'id-ok',
+        },
+      },
+      parseStack: parseV8Stack,
+    });
+    expect(frames[0]?.debugId).toBeUndefined();
+    expect(frames[1]?.debugId).toBe('id-ok');
   });
 
   it('is a no-op when there is no _bugseeDebugIds (no plugin ran)', () => {
