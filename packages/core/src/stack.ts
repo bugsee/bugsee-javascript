@@ -226,29 +226,42 @@ export function sanitizeQueryTail(url: string): string {
 const foldAscii = (text: string): string => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /**
- * A Windows ES module frame, `file:///C:/Users/alice/app/src/a.mjs` stripped to `/C:/Users/alice/app/src/a.mjs`, against the
- * stored root (`C:\\Users\\alice\\app\\`, its own separators): the path is read as the file it names (decoded, compared with the root without case, either separator in the root) and, under the root, written `./src/a.mjs`, so neither the volume nor the
- * user name ships (#657). A `?`, `#` or `%` in the decoded remainder keeps each segment encoded, so the spelling stays injective
- * (it is the debug-id join key). `undefined` when the url is not a drive-letter path under the root.
+ * An ES module frame (`file:///…`, stripped of its scheme) against the stored root, compared as the FILE the url names rather than as
+ * spelled: the url path is decoded (a url spells a space `%20` and a non-ASCII character as UTF-8 escapes, a cwd does not) and, under the
+ * root, written `./src/a.mjs`, so neither the volume nor the user name ships (#657, #660). Three root shapes:
+ * a drive letter (`C:\Users\alice\app\`, any separator, compared without case), a UNC share (`\\server\share\app\`, url
+ * `file://server/share/app/…`, without case) and a POSIX path (`/Users/John Smith/app/`, case-sensitive). Only ASCII is folded
+ * (`toLowerCase` also changes lengths and maps characters Windows keeps apart, e.g. the Kelvin sign), so the remainder is sliced from the
+ * frame's own spelling at the root's length. A `?`, `#`, `%` or `\` in the decoded remainder keeps each segment encoded, so the spelling stays
+ * injective (it is the debug-id join key). `undefined` when the url is not a path under the root, or holds a malformed escape (Node's loader rejects such a url).
+ * Known limits: a POSIX root with a backslash in a folder name (the root's backslashes are read as separators), and a UNC host with a
+ * non-ASCII name (Node writes the url host in punycode) are not matched and ship as before.
  */
-function windowsRootRelative(stripped: string, root: string): string | undefined {
+function fileUrlRootRelative(stripped: string, root: string): string | undefined {
   const cut = stripped.search(/[?#]/);
   const suffix = cut < 0 ? '' : stripped.slice(cut);
   let decoded: string;
   try {
-    decoded = decodeURIComponent(cut < 0 ? stripped : stripped.slice(0, cut)).slice(1);
+    decoded = decodeURIComponent(cut < 0 ? stripped : stripped.slice(0, cut));
   } catch {
     return undefined; // a malformed escape names no file
   }
-  // Only a drive-letter path is a Windows file (a POSIX frame under a case-sensitive filesystem must not be folded).
-  if (!/^[A-Za-z]:\//.test(decoded)) return undefined;
   const base = root.replace(/\\/g, '/');
-  // Windows paths are case-insensitive: a cwd typed in lower case reaches the process as `c:\\users\\…` while a module url is canonical.
-  // Only ASCII is folded (`toLowerCase` also changes lengths and maps characters Windows keeps apart, e.g. the Kelvin sign), so the
-  // remainder is sliced from the frame's own spelling at the root's length.
-  if (foldAscii(decoded.slice(0, base.length)) !== foldAscii(base)) return undefined;
-  const rest = decoded.slice(base.length);
-  const written = /[?#%]/.test(rest) ? rest.split('/').map(encodeURIComponent).join('/') : rest;
+  let candidate: string;
+  let foldCase = true;
+  if (/^[A-Za-z]:\//.test(base)) {
+    candidate = decoded.slice(1); // `/C:/…`
+  } else if (base.startsWith('//')) {
+    // UNC: `file://server/share/…` strips to `server/share/…`; `file:////server/share/…` to `//server/share/…`.
+    candidate = decoded.startsWith('/') ? decoded : `//${decoded}`;
+  } else {
+    candidate = decoded;
+    foldCase = false; // a POSIX filesystem is case-sensitive
+  }
+  const head = candidate.slice(0, base.length);
+  if (foldCase ? foldAscii(head) !== foldAscii(base) : head !== base) return undefined;
+  const rest = candidate.slice(base.length);
+  const written = /[?#%\\]/.test(rest) ? rest.split('/').map(encodeURIComponent).join('/') : rest;
   return `./${written}${suffix}`;
 }
 
@@ -296,13 +309,10 @@ export function scrubFramePath(path: string): string {
   // Application code: relative to the app root, which keeps everything a symbolicator or a reader needs
   // (the path WITHIN the project) and drops everything that identifies the machine it was built on.
   const appRoot = APP_ROOT.root;
-  if (appRoot !== undefined && scrubbed.startsWith(appRoot)) {
-    return `./${scrubbed.slice(appRoot.length)}`;
-  }
-  if (appRoot !== undefined && path.startsWith('file://')) {
-    return windowsRootRelative(scrubbed, appRoot) ?? scrubbed;
-  }
-  return scrubbed;
+  if (appRoot === undefined) return scrubbed;
+  // An ES module url keeps its URL encoding while the root is a plain path, so it is compared decoded (#657, #660).
+  if (path.startsWith('file://')) return fileUrlRootRelative(scrubbed, appRoot) ?? scrubbed;
+  return scrubbed.startsWith(appRoot) ? `./${scrubbed.slice(appRoot.length)}` : scrubbed;
 }
 
 const LOCATION = /^(.+):(\d+):(\d+)$/;

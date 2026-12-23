@@ -58,9 +58,9 @@ function readTail(path: string): string {
 /**
  * The filesystem paths a scrubbed frame `file` may denote, most literal first.
  *
- * Core's scrubber strips `file://` by slicing WITHOUT URL-decoding, so an ESM frame arrives percent-encoded and may
- * carry the import's `?v=1` / `#hash`: `/…/my%20app/dist/a.mjs` (posix), `/C:/app/dist/a.mjs` (Windows), and, for the
- * common case of a file UNDER the app root, `./dist/my%20chunk.mjs?v=1`. The literal path is tried first (a file
+ * Core's scrubber strips `file://` without decoding a url that is NOT under the app root, so such an ESM frame arrives percent-encoded and may
+ * carry the import's `?v=1` / `#hash`: `/…/my%20app/dist/a.mjs` (posix), `/C:/app/dist/a.mjs` (Windows). A file UNDER the app root
+ * arrives decoded (`./dist/my chunk.mjs?v=1`; a `?`, `#`, `%` or `\` in a segment stays encoded, #660). The literal path is tried first (a file
  * really named `a%20b`), then the decoded reading with the query/hash stripped, then the stripped literal.
  */
 function candidatePaths(file: string, appRoot: string): string[] {

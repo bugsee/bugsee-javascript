@@ -235,10 +235,10 @@ describe('createStampedBundleVerifier', () => {
     });
   });
 
-  describe('ESM frames UNDER the app root (scrubbed to `./…`, still percent-encoded)', () => {
+  describe('ESM frames UNDER the app root (scrubbed to `./…`)', () => {
     afterEach(() => setStackAppRoot(undefined));
     // The common case: launch() sets appRoot = cwd, so core rewrites `file:///<root>/dist/x.mjs` to `./dist/x.mjs`
-    // WITHOUT decoding. Every test here feeds the verifier the real output of parseV8Stack with that root set.
+    // (decoded, #660). Every test here feeds the verifier the real output of parseV8Stack with that root set.
     const frameFile = (root: string, rel: string, suffix = ''): string => {
       setStackAppRoot(root);
       const url = `${pathToFileURL(join(root, rel)).href}${suffix}`;
@@ -253,7 +253,8 @@ describe('createStampedBundleVerifier', () => {
       const root = fixture();
       stamped(root, 'dist/my chunk.mjs');
       const file = frameFile(root, 'dist/my chunk.mjs');
-      expect(file).toBe('./dist/my%20chunk.mjs');
+      // the url path is read as the file it names (#660), so a space ships decoded; a `%`, `?` or `#` in a segment stays encoded
+      expect(file).toBe('./dist/my chunk.mjs');
       expect(createStampedBundleVerifier({ appRoot: root })(file, ID)).toBe(true);
     });
 

@@ -71,11 +71,11 @@ function readsAsModuleKey(decoded: string): boolean {
 /**
  * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (the `alts`).
  * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
- * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
+ * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL (outside the application root; under it, it is decoded as the CommonJS one is unless a segment holds `?`, `#`, `%` or `\`, which stays encoded, #660).
  * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
  * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) a file under a drive-letter application root is
- * written as an ES module crash frame is (relative, forward slashes; the decoded backslash form only serves the join); a file under a `\\server\share` root is written as its decoded relative form; any other
+ * written as an ES module crash frame is (relative, forward slashes; the decoded backslash form only serves the join); a file under a `\\server\share` root likewise (#660); any other
  * path (outside the root) keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
  * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the decoded spelling then only serving the join (an ES module crash frame under a drive-letter root ships that same relative spelling since #657); a decoded spelling holding `?`, `#` or `%` is not a join alternate when it could read as another module's key (see `readsAsModuleKey`).
  */
@@ -107,25 +107,19 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
   // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
   const scrubbed = scrubFramePath(path) + suffix;
-  // A backslash path that did not take the drive-letter route above (a `\\server\share` root, or outside the root): the decoded form is
-  // written only when it came out relative to the root; any other path keeps the encoded spelling (an ES module crash frame's).
+  // A backslash path that did not take the route above (a dependency, or outside the root) keeps the encoded spelling (an ES module crash frame's).
   // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
   // suffix or as another file's escape and collide with a different module's frame: keep an encoded spelling, which is
-  // injective (the absolute one, or on a backslash host under the root the relative one below). Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
+  // injective (the absolute one outside the root; under it, the relative one with each segment encoded). Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
   const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
   if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
-    // On a backslash host a file under the application root keeps the root cut AND the injective spelling: its decoded relative
-    // path with each segment encoded (`./src/C%23/util.js`). A file under a drive-letter root returned above, unless it is a dependency
-    // (the crash frame is cut to `node_modules/…`, no `./`), which gets here too; so does a file under a `\\server\share` root.
-    const relative =
-      path.includes('\\') && scrubbed.startsWith('./')
-        ? `./${decoded.slice(2).split('\\').map(encodeURIComponent).join('/')}${suffix}`
-        : undefined;
-    const shown = relative ?? encoded;
+    // The frame shows the url's own crash-frame spelling (`encoded`): a file under the application root already carries the relative,
+    // segment-encoded one (`./src/C%23/util.js`, #657/#660), a dependency its `node_modules/…` cut, anything else the encoded absolute path.
+    const shown = encoded;
     // The decoded spelling is a join alternate only where it cannot read as another module's key: `a%3Fb.mjs` decodes to `a?b.mjs`,
     // which is ALSO the written url of the distinct module `file:///srv/app/a?b.mjs` (file `a`, query `?b.mjs`), so it must not supply
     // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). A backslash path is exempt
-    // here: an ES module crash frame is written `./…` only for a file directly under a drive-letter root (handled above) and a dependency's
+    // here: an ES module crash frame under the root is written `./…` with every backslash encoded (handled above) and a dependency's
     // is cut to `node_modules/…`, so a `./…` spelling holding a backslash has no module key to collide with.
     const ambiguous = /[?#%]/.test(decoded) && !path.includes('\\');
     return { shown, alts: [encoded, ...(ambiguous ? [] : [scrubbed])].filter((f) => f !== shown) };
