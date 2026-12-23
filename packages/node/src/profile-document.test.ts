@@ -435,6 +435,16 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ './src\\a.js': 'unc-id' });
     });
 
+    it('under a UNC root a CommonJS file in a directory holding a # still joins its registration', () => {
+      setStackAppRoot('\\\\server\\share\\app');
+      const doc = buildProfileDocument(profile(['file://server/share/app/x%23y/z.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => ({ './x#y\\z.js': 'unc-hash' }),
+        fileUrlToPath: () => '\\\\server\\share\\app\\x#y\\z.js',
+      });
+      expect(Object.values(doc.debugIds ?? {})).toEqual(['unc-hash']);
+    });
+
     it('a Windows file under the root joins a CommonJS registration and an ES module one', () => {
       setStackAppRoot('C:\\app');
       const seen: string[][] = [];

@@ -51,17 +51,6 @@ interface FrameNode {
 }
 
 /**
- * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (the `alts`).
- * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
- * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
- * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
- * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
- * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) a file under a drive-letter application root is
- * written as an ES module crash frame is (relative, forward slashes; the decoded backslash form only serves the join); a file under a `\\server\share` root is written as its decoded relative form; any other
- * path (outside the root) keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
- * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the decoded spelling then only serving the join (an ES module crash frame under a drive-letter root ships that same relative spelling since #657); a decoded spelling holding `?`, `#` or `%` on a POSIX host is never a join alternate (it would read as another module's key).
- */
-/**
  * Whether a decoded spelling could be the written url of ANOTHER module: it holds `?`, `#` or `%` (a query, a fragment or an escape),
  * unless a backslash comes first. An ES module's written url has a `\` only inside its query or fragment (the URL parser turns one in a
  * file path into `/`), so a spelling whose first backslash precedes its first `?`, `#` or `%` is a CommonJS path that no ES module shares.
@@ -73,6 +62,17 @@ function readsAsModuleKey(decoded: string): boolean {
   return backslash < 0 || backslash > special;
 }
 
+/**
+ * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (the `alts`).
+ * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
+ * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
+ * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
+ * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
+ * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) a file under a drive-letter application root is
+ * written as an ES module crash frame is (relative, forward slashes; the decoded backslash form only serves the join); a file under a `\\server\share` root is written as its decoded relative form; any other
+ * path (outside the root) keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
+ * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the decoded spelling then only serving the join (an ES module crash frame under a drive-letter root ships that same relative spelling since #657); a decoded spelling holding `?`, `#` or `%` is not a join alternate when it could read as another module's key (see `readsAsModuleKey`).
+ */
 function formsOf(url: string, toPath: (url: string) => string): { shown: string; alts: string[] } {
   const encoded = scrubFramePath(url);
   if (!url.startsWith('file://')) return { shown: encoded, alts: [] };
@@ -85,7 +85,7 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   } catch {
     return { shown: encoded, alts: [] }; // not a local path (a remote host, a malformed escape)
   }
-  // A backslash host (Windows) with the file under the application root: an ES module crash frame of this very url is written relative too
+  // A path with a backslash (a Windows host; a POSIX file with a `\\` in its name takes this route too, and gets the same, injective spelling) under the application root: an ES module crash frame of this very url is written relative too
   // (`./src/a.js`, forward slashes, no volume or user name; #657), so that is what the frame shows. The decoded backslash spelling is what
   // a CommonJS frame (and its registration) has and only serves the join.
   if (path.includes('\\') && encoded.startsWith('./')) {
@@ -118,9 +118,10 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
     const shown = relative ?? encoded;
     // The decoded spelling is a join alternate only where it cannot read as another module's key: `a%3Fb.mjs` decodes to `a?b.mjs`,
     // which is ALSO the written url of the distinct module `file:///srv/app/a?b.mjs` (file `a`, query `?b.mjs`), so it must not supply
-    // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). On a backslash host the
-    // spelling is exempt only when a backslash comes before its first such character (see `readsAsModuleKey`).
-    const ambiguous = readsAsModuleKey(decoded);
+    // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). A backslash path is exempt
+    // here: this route is never reached for a drive-letter root (handled above), and no ES module crash frame is written `./…` under any
+    // other, so a backslash spelling has no module key to collide with.
+    const ambiguous = /[?#%]/.test(decoded) && !path.includes('\\');
     return { shown, alts: [encoded, ...(ambiguous ? [] : [scrubbed])].filter((f) => f !== shown) };
   }
   return { shown: scrubbed, alts: encoded === scrubbed ? [] : [encoded] };
