@@ -1,6 +1,7 @@
 import type { Bugsee } from '@bugsee/browser';
 import { BUGSEE_SDK_VERSION } from '@bugsee/core';
 import { ObjectAssign } from '@bugsee/util';
+import { unlocatedRejectionLine } from '@bugsee/web-adapter';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BugseeErrorHandler, createAngularErrorHandler, reportAngularError } from './error';
 
@@ -257,6 +258,21 @@ describe('reportAngularError: an in-NgZone unhandled rejection (zone.js wrapper)
     reportAngularError(zoneWrapper('a string'), { getClient: () => client });
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('unhandledrejection');
     expect(logException.mock.calls[0]?.[0]).toBe('a string');
+    const options = logException.mock.calls[0]?.[1] as {
+      extraDescription?: string;
+      labels?: string[];
+    };
+    expect(options.extraDescription).toBe(unlocatedRejectionLine('a string')); // the structural "cannot be named" line
+    expect(options.labels?.length).toBeGreaterThan(0);
+  });
+
+  it('a caller `mechanism` is ignored on the rejection path: the wrapper IS an unhandledrejection', () => {
+    const { client, logException } = fakeClient();
+    reportAngularError(zoneWrapper(new Error('r')), {
+      getClient: () => client,
+      mechanism: 'react.error_boundary',
+    } as never);
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('unhandledrejection');
   });
 
   it('a sync error with only some of the wrapper fields stays `angular.error_handler`, unhandled', () => {
@@ -340,7 +356,9 @@ describe('reportAngularError: an in-NgZone unhandled rejection (zone.js wrapper)
     };
     expect(options.displayContext).toBe(displayContext);
     expect(options.extraDescription).toMatch(/^while loading\n/);
-    expect(options.extraDescription?.length).toBeGreaterThan('while loading\n'.length);
+    expect(options.extraDescription).toBe(
+      `while loading\n${unlocatedRejectionLine('plain string')}`,
+    );
   });
 
   it('a located (Error) rejection keeps only the caller`s own description', () => {
