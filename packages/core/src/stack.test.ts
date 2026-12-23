@@ -1699,6 +1699,7 @@ describe('Windows ES module frames (#657)', () => {
     withRoot('C:\\Users\\alice\\app', () => {
       expect(esm('file:///C:/Users/alice/other/a.mjs').file).toBe('/C:/Users/alice/other/a.mjs');
       expect(esm('file:///D:/app/a.mjs').file).toBe('/D:/app/a.mjs');
+      expect(esm('file:///srv/app/a.mjs').file).toBe('/srv/app/a.mjs');
     });
     expect(esm('file:///C:/Users/alice/app/a.mjs').file).toBe('/C:/Users/alice/app/a.mjs');
   });
