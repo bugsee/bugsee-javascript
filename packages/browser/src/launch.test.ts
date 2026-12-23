@@ -6849,6 +6849,18 @@ describe('launch — session replay (lazy)', () => {
       expect(onError.mock.calls.map((c) => String(c[0]))).toContain('Error: getter blew up');
     });
 
+    it('the canvas policy is not even read when the worker is off or has its own policy', async () => {
+      const reads = vi.fn();
+      const canvas = {
+        get trustedTypesPolicy(): undefined {
+          reads();
+          return undefined;
+        },
+      };
+      await forwarded({ canvas });
+      expect(reads).not.toHaveBeenCalled();
+    });
+
     it.each([['yes'], [1], [null], [['a']]])('%j is OFF and reported', async (bad) => {
       const onError = vi.fn();
       const options = await forwarded({ compressionWorker: bad }, { onError });

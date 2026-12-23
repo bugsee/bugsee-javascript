@@ -676,6 +676,8 @@ describe('createGzipWorker when a message carries no data', () => {
 describe('createGzipWorker when `done` carries unusable parts', () => {
   it.each([
     [[]],
+    [[new Uint8Array(0)]],
+    [[new Uint8Array(0), new Uint8Array(0)]],
     [['not bytes']],
     [[new Uint8Array(1), {}]],
     ['x'],
@@ -692,6 +694,21 @@ describe('createGzipWorker when `done` carries unusable parts', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(String(onError.mock.calls[0]?.[0])).toContain('no usable parts');
     expect(String(onError.mock.calls[0]?.[0])).not.toContain('undefined');
+  });
+});
+
+describe('createGzipWorker when `done` carries empty chunks beside real ones', () => {
+  it('resolves with every chunk (empty ones add no bytes)', async () => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError });
+    worker.start();
+    await ready();
+    const finishing = worker.begin()?.finish();
+    const parts = [new Uint8Array(0), new Uint8Array(3)];
+    made[0]?.onmessage?.({ data: { op: 'done', job: 0, parts } });
+    await expect(finishing).resolves.toEqual(parts);
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 
