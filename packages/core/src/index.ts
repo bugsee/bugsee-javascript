@@ -441,6 +441,7 @@ export {
   parseLocation,
   parseV8Stack,
   type StackFrame,
+  sanitizeQueryTail,
   scrubFramePath,
   setStackAppRoot,
 } from './stack';

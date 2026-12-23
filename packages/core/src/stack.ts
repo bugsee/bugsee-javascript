@@ -213,7 +213,7 @@ const EVAL_SUFFIX = /^([\s\S]*?)( line \d+ > [\s\S]*)$/;
  * A `file://` / `webpack://` frame file with its query / fragment sanitized; the path (and Firefox's eval suffix) is left byte-for-byte.
  * Not the whole-URL sanitizer: a webpack namespace `@scope/app` would read as userinfo, and a directory `auth=v2` as a pair.
  */
-function sanitizeQueryTail(url: string): string {
+export function sanitizeQueryTail(url: string): string {
   const match = EVAL_SUFFIX.exec(url);
   const file = match === null ? url : (match[1] as string);
   const cut = file.search(/[?#]/);

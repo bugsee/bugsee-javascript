@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { debugIdsForFiles, scrubFramePath } from '@bugsee/core';
+import { debugIdsForFiles, sanitizeQueryTail, scrubFramePath } from '@bugsee/core';
 import { NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
@@ -66,7 +66,8 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   const encoded = scrubFramePath(url);
   if (!url.startsWith('file://')) return { shown: encoded, alts: [] };
   const cut = url.search(/[?#]/);
-  const suffix = cut < 0 ? '' : url.slice(cut);
+  // The suffix is sanitized exactly as an ES module crash frame sanitizes it (its `?token=…` must not ship, and the written url is the join key).
+  const suffix = cut < 0 ? '' : sanitizeQueryTail(url.slice(cut));
   let path: string;
   try {
     path = toPath(cut < 0 ? url : url.slice(0, cut));

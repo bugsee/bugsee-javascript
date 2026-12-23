@@ -495,6 +495,21 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc)).toEqual(['', crashFile]);
     });
 
+    it('a sensitive query on a module url is redacted exactly as its ES module crash frame redacts it, and joins its registration', () => {
+      setStackAppRoot('/srv/app');
+      const url = 'file:///srv/app/a%20b.mjs?token=SECRET&v=2#frag';
+      const crashFile = parseV8Stack(`Error\n    at <anonymous> (${url}:1:2)`)[0]?.file as string;
+      expect(crashFile).not.toContain('SECRET');
+      const doc = buildProfileDocument(profile([url]), {
+        timeOriginEpochMs: 0,
+        debugIds: () => ({ [crashFile]: 'esm-id' }),
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file://', '').replace(/[?#].*/, '')),
+      });
+      expect(JSON.stringify(doc)).not.toContain('SECRET');
+      expect(frameUrls(doc)[1]).toBe(`./a b.mjs${crashFile.slice(crashFile.indexOf('?'))}`);
+      expect(doc.debugIds).toEqual({ [frameUrls(doc)[1] as string]: 'esm-id' });
+    });
+
     posixIt('asks the resolver for each distinct form once', () => {
       setStackAppRoot('/srv/my app');
       const seen: string[][] = [];

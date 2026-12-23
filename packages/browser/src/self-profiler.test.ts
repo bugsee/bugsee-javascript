@@ -10,6 +10,7 @@ import {
   type ProfilerTrace,
   SELF_PROFILING_POLICY_HINT,
 } from './self-profiler';
+import { parseStack } from './stack';
 
 const trace = (over: Partial<ProfilerTrace> = {}): ProfilerTrace => ({
   resources: ['https://app.example/main.js?token=SECRET123'],
@@ -1312,6 +1313,23 @@ describe('profile.json header and debugIds', () => {
       expect(data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '')).toEqual([
         'data:%3Credacted%3E',
       ]);
+    });
+
+    it('a file:// or webpack:// script with a nested raw url in its query equals the crash-frame file of the same script (sanitized once)', async () => {
+      const files = [
+        'file:///app/n.js?next=https://y.example/?token=S6',
+        'webpack://app/./src/n.js?next=https://y.example/?token=S7',
+      ];
+      const crash = files.map(
+        (f) => parseStack(`Error\n    at <anonymous> (${f}:1:2)`)[0]?.file as string,
+      );
+      const data = await withRegistry(
+        Object.fromEntries(files.map((f, i) => [bundleStack(f), `id-${i}`])),
+        files,
+      );
+      expect(data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '')).toEqual(crash);
+      expect(data.debugIds).toEqual({ [crash[0] as string]: 'id-0', [crash[1] as string]: 'id-1' });
+      expect(JSON.stringify(data)).not.toContain('S6');
     });
 
     it('has no debugIds without a stamped build', async () => {

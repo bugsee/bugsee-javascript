@@ -86,8 +86,8 @@ export interface ProfileHeader {
   droppedSamples?: number;
 }
 
-/** Resources the crash-frame scrubber does not sanitize itself (see `convertProfilerTraces`). */
-const SANITIZE_FIRST = /^(?:file:\/\/|webpack:\/\/|data:)|^(?!.*:\/\/)/;
+/** Resources the crash-frame scrubber does not sanitize itself (see `convertProfilerTraces`): every `data:` url and any scheme with no `://`. */
+const SANITIZE_FIRST = /^data:|^(?!.*:\/\/)/;
 
 /** V8's own name for time with no JS on the stack (native work, or idle): a sample that carries no `stackId`. */
 const PROGRAM = '(program)';
@@ -154,9 +154,9 @@ export function convertProfilerTraces(
     // Whatever a crash frame of the same script carries as its `file` (and so what the debug-id registrations are keyed by); a
     // `data:` script is redacted here and not in a crash frame (the safer side; it is never stamped).
     const urls = trace.resources.map((resource) =>
-      // A URL goes through the crash-frame scrubber alone: it runs the URL sanitizer itself, once (sanitizing first would encode a
-      // nested url twice and no longer equal a crash frame's `file`). The sanitizer runs FIRST where the scrubber would not reach
-      // it: a `file://` or `webpack://` script (the scrubber strips the scheme) and every `data:` url and any other scheme with no `://`.
+      // A URL goes through the crash-frame scrubber alone: it sanitizes it itself, once (a `file://`/`webpack://` query tail too;
+      // sanitizing first would encode a nested url twice and no longer equal a crash frame's `file`). The sanitizer runs FIRST only
+      // where the scrubber would not reach it: every `data:` url and any other scheme with no `://`.
       scrubFramePath(SANITIZE_FIRST.test(resource) ? sanitizeUrl(resource) : resource),
     );
     const ids: number[] = [];
