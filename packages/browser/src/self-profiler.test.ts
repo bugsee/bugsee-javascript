@@ -1123,6 +1123,37 @@ describe('profile.json header and debugIds', () => {
     expect(data.nodes.map((n) => n.callFrame.url)).toContain(Object.keys(data.debugIds ?? {})[0]);
   });
 
+  it('never calls the resolver for a profile that references no script (an idle page)', async () => {
+    const resolver = vi.fn(() => ({ 'x.js': 'id' }));
+    const idle = trace({
+      resources: [],
+      frames: [],
+      stacks: [],
+      samples: [{ timestamp: 10 }, { timestamp: 20 }],
+    });
+    const data = await dataOf(setup({ debugIds: resolver }, [idle]));
+    expect(resolver).not.toHaveBeenCalled();
+    expect('debugIds' in data).toBe(false);
+  });
+
+  it('keeps only referenced urls with string ids from a resolver that answers for more', async () => {
+    const data = await dataOf(
+      setup({
+        debugIds: () => ({
+          'https://app.example/main.js?token=%3Credacted%3E': 'ok',
+          'https://other.example/x.js': 'unreferenced',
+        }),
+      }),
+    );
+    expect(data.debugIds).toEqual({ 'https://app.example/main.js?token=%3Credacted%3E': 'ok' });
+    const bad = await dataOf(
+      setup({
+        debugIds: () => ({ 'https://app.example/main.js?token=%3Credacted%3E': 7 as never }),
+      }),
+    );
+    expect('debugIds' in bad).toBe(false);
+  });
+
   it('omits debugIds when the resolver finds none (never an empty object)', async () => {
     const data = await dataOf(setup({ debugIds: () => undefined }));
     expect('debugIds' in data).toBe(false);

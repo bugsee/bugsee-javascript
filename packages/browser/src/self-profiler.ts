@@ -6,7 +6,7 @@ import {
   scrubFramePath,
 } from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
-import { MathCeil, MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
+import { MathCeil, MathMax, MathRound, NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
 import { parseStack } from './stack';
 
 // Opt-in sampled CPU profiling in the browser, over the JS Self-Profiling API (`new Profiler({ sampleInterval,
@@ -279,9 +279,17 @@ function addDebugIds(
 ): void {
   const urls = new Set<string>();
   for (const node of profile.nodes) if (node.callFrame.url !== '') urls.add(node.callFrame.url);
+  if (urls.size === 0) return; // an idle page: nothing to join
   try {
     const ids = resolve([...urls]);
-    if (ids !== undefined) profile.debugIds = ids;
+    if (ids === undefined) return;
+    // Only urls this profile references, with string ids, and never an empty map (a custom resolver may answer for more).
+    const found = new Map<string, string>();
+    for (const url of urls) {
+      const id = ids[url];
+      if (typeof id === 'string') found.set(url, id);
+    }
+    if (found.size > 0) profile.debugIds = ObjectFromEntries(found);
   } catch (error) {
     try {
       onError?.(error); // every time, not through the one-shot latch: it must not hide a later "cannot profile" report (nor be hidden by one)

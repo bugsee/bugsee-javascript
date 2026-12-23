@@ -869,7 +869,7 @@ describe('profile.json document (anchor, urls, debugIds)', () => {
     }
   });
 
-  it('adds the debugIds of the stamped scripts the profile references, and reports a failing registry once', async () => {
+  it('adds the debugIds of the stamped scripts the profile references, and reports a failing registry', async () => {
     setStackAppRoot('/srv/app');
     const g = globalThis as { _bugseeDebugIds?: unknown };
     const prev = g._bugseeDebugIds;
