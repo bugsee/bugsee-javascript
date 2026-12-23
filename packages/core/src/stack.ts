@@ -224,6 +224,30 @@ export function sanitizeQueryTail(url: string): string {
 }
 
 /**
+ * A Windows ES module frame, `file:///C:/Users/alice/app/src/a.mjs` stripped to `/C:/Users/alice/app/src/a.mjs`, against the
+ * stored root (`C:\\Users\\alice\\app\\`, its own separators): the path is read as the file it names (decoded, a drive letter
+ * compared without case, either separator in the root) and, under the root, written `./src/a.mjs`, so neither the volume nor the
+ * user name ships (#657). A `?`, `#` or `%` in the decoded remainder keeps each segment encoded, so the spelling stays injective
+ * (it is the debug-id join key). `undefined` when the url is not a drive-letter path under the root.
+ */
+function windowsRootRelative(stripped: string, root: string): string | undefined {
+  if (!/^\/[A-Za-z]:\//.test(stripped) || !/^[A-Za-z]:[\\/]/.test(root)) return undefined;
+  const cut = stripped.search(/[?#]/);
+  const suffix = cut < 0 ? '' : stripped.slice(cut);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(cut < 0 ? stripped : stripped.slice(0, cut)).slice(1);
+  } catch {
+    return undefined; // a malformed escape names no file
+  }
+  const base = root.replace(/\\/g, '/');
+  if (decoded.slice(0, 1).toLowerCase() !== base.slice(0, 1).toLowerCase()) return undefined;
+  if (!decoded.slice(1).startsWith(base.slice(1))) return undefined;
+  const rest = decoded.slice(base.length);
+  const written = /[?#%]/.test(rest) ? rest.split('/').map(encodeURIComponent).join('/') : rest;
+  return `./${written}${suffix}`;
+}
+
  * Scrub ONE frame location (no `:line:col`) by the rules every crash frame goes through: a URL through the URL sanitizer,
  * `file://` stripped, a dependency cut at its first `node_modules/`, an application path relative to the app root.
  * Exported for `profile.json`, whose `callFrame.url` must be the same data class (and the same join key) as a crash frame's `file`.
@@ -269,6 +293,9 @@ export function scrubFramePath(path: string): string {
   const appRoot = APP_ROOT.root;
   if (appRoot !== undefined && scrubbed.startsWith(appRoot)) {
     return `./${scrubbed.slice(appRoot.length)}`;
+  }
+  if (appRoot !== undefined && path.startsWith('file://')) {
+    return windowsRootRelative(scrubbed, appRoot) ?? scrubbed;
   }
   return scrubbed;
 }

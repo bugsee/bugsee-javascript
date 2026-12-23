@@ -1624,5 +1624,102 @@ describe('scrubFramePath (shared with profile.json frame urls)', () => {
     } finally {
       setStackAppRoot(undefined);
     }
+
+describe('Windows ES module frames (#657)', () => {
+  const withRoot = (root: string, run: () => void) => {
+    setStackAppRoot(root);
+    try {
+      run();
+    } finally {
+      setStackAppRoot(undefined);
+    }
+  };
+  const esm = (url: string) => parseV8Stack(`Error\n    at f (${url}:3:4)`)[0] as StackFrame;
+
+  it('ships a file under the app root relative, not as /C:/Users/<name>/…', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      const frame = esm('file:///C:/Users/alice/app/src/a.mjs');
+      expect(frame.file).toBe('./src/a.mjs');
+      expect(frame.line).toBe(3);
+      expect(frame.column).toBe(4);
+    });
+  });
+
+  it('matches a forward-slash root, a lower-case drive letter and a trailing separator', () => {
+    for (const root of ['C:/Users/alice/app', 'C:\\Users\\alice\\app\\', 'c:\\Users\\alice\\app']) {
+      withRoot(root, () => {
+        expect(esm('file:///C:/Users/alice/app/src/a.mjs').file).toBe('./src/a.mjs');
+        expect(esm('file:///c:/Users/alice/app/src/a.mjs').file).toBe('./src/a.mjs');
+      });
+    }
+  });
+
+  it('reads an encoded root (a space in a directory name) as the path it is', () => {
+    withRoot('C:\\Users\\alice smith\\my app', () => {
+      expect(esm('file:///C:/Users/alice%20smith/my%20app/src/a.mjs').file).toBe('./src/a.mjs');
+    });
+  });
+
+  it('does not match a sibling directory that merely starts with the root', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/apples/a.mjs').file).toBe('/C:/Users/alice/apples/a.mjs');
+    });
+  });
+
+  it('keeps an encoded spelling, segment by segment, when the path holds ?, # or %', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/src/C%23/a%3Fb.mjs').file).toBe(
+        './src/C%23/a%3Fb.mjs',
+      );
+      expect(esm('file:///C:/Users/alice/app/src/a%2520b.mjs').file).toBe('./src/a%2520b.mjs');
+    });
+  });
+
+  it('keeps the sanitized query and fragment of the module url', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      const file = esm('file:///C:/Users/alice/app/src/a.mjs?token=SECRET&v=2#frag').file as string;
+      expect(file.startsWith('./src/a.mjs?')).toBe(true);
+      expect(file).not.toContain('SECRET');
+      expect(file.endsWith('#frag')).toBe(true);
+    });
+  });
+
+  it('cuts a dependency at node_modules as before', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/node_modules/x/y.mjs').file).toBe(
+        'node_modules/x/y.mjs',
+      );
+    });
+  });
+
+  it("keeps today's output outside the app root, on another volume, or with no root (open question)", () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/other/a.mjs').file).toBe('/C:/Users/alice/other/a.mjs');
+      expect(esm('file:///D:/app/a.mjs').file).toBe('/D:/app/a.mjs');
+    });
+    expect(esm('file:///C:/Users/alice/app/a.mjs').file).toBe('/C:/Users/alice/app/a.mjs');
+  });
+
+  it('leaves a malformed escape alone rather than throwing', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/a%E0%A4%A.mjs').file).toBe(
+        '/C:/Users/alice/app/a%E0%A4%A.mjs',
+      );
+    });
+  });
+
+  it('does not touch a POSIX root or a POSIX file url', () => {
+    withRoot('/Users/alice/app', () => {
+      expect(esm('file:///Users/alice/app/src/a.mjs').file).toBe('./src/a.mjs');
+      expect(esm('file:///C:/Users/alice/app/a.mjs').file).toBe('/C:/Users/alice/app/a.mjs');
+    });
+  });
+
+  it('leaves the CommonJS (decoded, backslash) frame as it was', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(parseV8Stack('Error\n    at f (C:\\Users\\alice\\app\\src\\a.js:3:4)')[0]?.file).toBe(
+        './src\\a.js',
+      );
+    });
   });
 });
