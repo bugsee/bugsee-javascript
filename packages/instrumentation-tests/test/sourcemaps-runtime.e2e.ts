@@ -88,8 +88,8 @@ describe('debug-ID stamping under runtime source-map support (#185)', () => {
     mkdirSync(esmNoMap, { recursive: true });
     build(esmMap, true, true);
     build(esmNoMap, false, true);
-    // ESM bundles UNDER the app root (the common case: appRoot = cwd). Core scrubs the frame to `./dist/...` WITHOUT
-    // decoding it, so a space in the file name stays `%20`, and an import query stays in the path.
+    // ESM bundles UNDER the app root (the common case: appRoot = cwd). Core scrubs the frame to `./dist/...`, decoded
+    // (a space in the file name ships as a space, #660), and an import query stays in the path.
     underSpace = join(dir, 'under-space');
     underQuery = join(dir, 'under-query');
     mkdirSync(underSpace);
@@ -145,10 +145,8 @@ describe('debug-ID stamping under runtime source-map support (#185)', () => {
       `${name}: ESM bundle UNDER the app root with a space in its NAME, flag on, map deleted -> stays stamped`,
       () => {
         const r = run(bin as string, underSpace, ['--enable-source-maps'], 'on', 'my chunk.mjs');
-        // Node: the frame is scrubbed to `./dist/my%20chunk.mjs` (relative, still encoded); Bun: the plain relative path.
-        expect(bundleFrames(r)[0]?.at).toContain(
-          name === 'node' ? './dist/my%20chunk.mjs' : './dist/my chunk.mjs',
-        );
+        // The frame is scrubbed to the relative, decoded path on both runtimes (#660).
+        expect(bundleFrames(r)[0]?.at).toContain('./dist/my chunk.mjs');
         expect(originalFrames(r)).toHaveLength(0);
         expect(bundleFrames(r).length).toBeGreaterThan(0);
         for (const f of bundleFrames(r)) expect(f.debug_id).toBe(DEBUG_ID);

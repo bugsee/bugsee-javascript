@@ -1826,6 +1826,13 @@ describe('POSIX and UNC ES module frames (#660)', () => {
     });
   });
 
+  it('reads a backslash in a POSIX folder name as the one name it is, not as a separator', () => {
+    withRoot('/srv/a\\b', () => {
+      expect(esm('file:///srv/a%5Cb/x.mjs').file).toBe('./x.mjs');
+      expect(esm('file:///srv/a/b/x.mjs').file).toBe('/srv/a/b/x.mjs');
+    });
+  });
+
   it('is case-sensitive on POSIX', () => {
     withRoot('/Users/John Smith/app', () => {
       expect(esm('file:///users/john%20smith/app/a.mjs').file).toBe(
@@ -1847,8 +1854,19 @@ describe('POSIX and UNC ES module frames (#660)', () => {
 
   it('leaves a malformed escape alone rather than throwing', () => {
     withRoot('/Users/John Smith/app', () => {
+      // nothing is decoded, and the encoded root cannot match by its literal prefix: the frame is left as it is
       expect(esm('file:///Users/John%20Smith/app/a%E0%A4%A.mjs').file).toBe(
         '/Users/John%20Smith/app/a%E0%A4%A.mjs',
+      );
+    });
+    // a POSIX root still cuts by its literal prefix, as before #660 (no user name leaks); a path outside it is left as it is
+    withRoot('/srv/app', () => {
+      expect(esm('file:///srv/app/a%E0%A4%A.mjs').file).toBe('./a%E0%A4%A.mjs');
+      expect(esm('file:///srv/other/a%E0%A4%A.mjs').file).toBe('/srv/other/a%E0%A4%A.mjs');
+    });
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/a%E0%A4%A.mjs').file).toBe(
+        '/C:/Users/alice/app/a%E0%A4%A.mjs',
       );
     });
   });

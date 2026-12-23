@@ -233,9 +233,9 @@ const foldAscii = (text: string): string => text.replace(/[A-Z]/g, (c) => c.toLo
  * `file://server/share/app/…`, without case) and a POSIX path (`/Users/John Smith/app/`, case-sensitive). Only ASCII is folded
  * (`toLowerCase` also changes lengths and maps characters Windows keeps apart, e.g. the Kelvin sign), so the remainder is sliced from the
  * frame's own spelling at the root's length. A `?`, `#`, `%` or `\` in the decoded remainder keeps each segment encoded, so the spelling stays
- * injective (it is the debug-id join key). `undefined` when the url is not a path under the root, or holds a malformed escape (Node's loader rejects such a url).
- * Known limits: a POSIX root with a backslash in a folder name (the root's backslashes are read as separators), and a UNC host with a
- * non-ASCII name (Node writes the url host in punycode) are not matched and ship as before.
+ * injective (it is the debug-id join key). `undefined` when the url is not a path under the root.
+ * Known limits: a UNC host with a non-ASCII name (Node writes the url host in punycode) is not matched and ships as before; a
+ * CommonJS file whose name literally holds `%XX` shares its key with the ES module the escape spells (the #657 drive-letter route has it too).
  */
 function fileUrlRootRelative(stripped: string, root: string): string | undefined {
   const cut = stripped.search(/[?#]/);
@@ -244,9 +244,12 @@ function fileUrlRootRelative(stripped: string, root: string): string | undefined
   try {
     decoded = decodeURIComponent(cut < 0 ? stripped : stripped.slice(0, cut));
   } catch {
-    return undefined; // a malformed escape names no file
+    // A malformed escape names no file, so nothing is decoded: a root still cuts by its literal prefix (as before #660; only a
+    // POSIX root can match the url's own spelling), anything else is left as it is.
+    return stripped.startsWith(root) ? `./${stripped.slice(root.length)}` : undefined;
   }
-  const base = root.replace(/\\/g, '/');
+  // A POSIX root keeps its backslashes (a folder `a\b` is one name, which a url spells `a%5Cb`); a Windows root's are separators.
+  const base = root.startsWith('/') ? root : root.replace(/\\/g, '/');
   let candidate: string;
   let foldCase = true;
   if (/^[A-Za-z]:\//.test(base)) {
