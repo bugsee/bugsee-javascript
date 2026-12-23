@@ -412,7 +412,8 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
   /**
    * The caller RETHROWS the error to the host, where nothing catches it (a Service Worker event handler): report
    * it as the crash it is — trigger `crash`, `handled: false`, the crash severity default, mechanism `uncaught`
-   * unless given — exactly what the global detector would file, which then skips the same object. Ignored while
+   * unless given — exactly what the global detector would file, which then skips the same object. Never for the `unhandledrejection`
+   * mechanism (a rejection is not a crash). Ignored while
    * crash detection is off (`detectCrashes: false`): the report keeps the handled error shape.
    */
   uncaught?: boolean;

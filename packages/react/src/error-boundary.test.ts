@@ -119,8 +119,11 @@ describe('BugseeErrorBoundary', () => {
       expect(report({ fallback: 'FALLBACK', handled: false })?.unhandled).toBe(true);
     });
 
-    it('a `null` fallback renders nothing, exactly what no fallback renders: UNHANDLED', () => {
-      expect(report({ fallback: null })?.unhandled).toBe(true);
+    it('a fallback that renders nothing (null, false, true, empty string) is no recovery UI: UNHANDLED', () => {
+      for (const fallback of [null, false, true, ''] as const) {
+        expect(report({ fallback })?.unhandled).toBe(true);
+      }
+      expect('unhandled' in (report({ fallback: 0 }) ?? {})).toBe(false); // 0 renders a "0"
     });
   });
 
