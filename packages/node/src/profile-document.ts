@@ -107,7 +107,7 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
   // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
   const scrubbed = scrubFramePath(path) + suffix;
-  // A backslash path that did not take the route above (outside the root; on Windows also a dependency, which the scrubber cuts only at a forward-slash `/node_modules/`) is shown with the encoded crash-frame spelling below (the decoded form then only serves the join).
+  // A backslash path that did not take the route above and is not under the root (or whose decoded path holds `?`, `#` or `%`) is shown with the encoded crash-frame spelling below (the decoded form then only serves the join). A Windows dependency under the root without those characters is shown decoded by the final return (the scrubber cuts only at a forward-slash `/node_modules/`).
   // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
   // suffix or as another file's escape and collide with a different module's frame: keep an encoded spelling, which is
   // injective (the absolute one outside the root; under it, the relative one with each segment encoded). Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
