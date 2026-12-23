@@ -822,6 +822,38 @@ describe('profile.json document (anchor, urls, debugIds)', () => {
     expect(data.bugsee.timeOriginEpochMs).toBe(t0 - 90_002);
   });
 
+  it('with several chunks the anchor comes from the NEWEST one', async () => {
+    let t = 1_700_000_000_000;
+    const chunks = [
+      one({ startTime: 5_000_000, endTime: 5_003_000 }),
+      one({ startTime: 61_000_000, endTime: 61_003_000 }),
+    ];
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: {
+        running: true,
+        start: async () => {},
+        collect: async () => chunks.shift(),
+        stop: async () => undefined,
+      },
+      scheduler: s.scheduler,
+      rollingIntervalMs: 3_600_000,
+      now: () => t,
+    });
+    c.start();
+    t += 60_000;
+    s.fire(); // chunk 1, collected at t1
+    await flush();
+    t += 60_000;
+    const t2 = t;
+    const data = (await c.snapshot(1))[0]?.data as {
+      bugsee: { timeOriginEpochMs: number };
+      samples: number[];
+    };
+    expect(data.samples).toHaveLength(2); // both chunks are in the document
+    expect(data.bugsee.timeOriginEpochMs).toBe(t2 - 61_003);
+  });
+
   it('rounds the anchor to a whole millisecond', async () => {
     const data = await run(one({ endTime: 90_002_600 }), () => 1_700_000_000_000);
     expect(data.bugsee.timeOriginEpochMs).toBe(1_700_000_000_000 - 90_003);

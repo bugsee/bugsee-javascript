@@ -14,7 +14,7 @@ import type { CpuProfile } from './cpu-profiler';
 
 /** The top-level `bugsee` key of `profile.json`. */
 export interface ProfileHeader {
-  /** Epoch ms at which the profile's monotonic clock read 0. */
+  /** Epoch ms at which the profile's clock read 0, measured when the newest chunk was collected. */
   timeOriginEpochMs: number;
   truncated?: true;
   /** The budget that tripped (the most recent drop's). */
@@ -38,6 +38,8 @@ export interface ProfileDocumentOptions {
   };
   /** The `debugIds` of the (scrubbed) urls; default: the crash-frame stamp's registrations. */
   debugIds?: (urls: string[]) => Record<string, string> | undefined;
+  /** `file://` url to local path; default `node:url`'s `fileURLToPath` (injectable so the Windows spelling is testable anywhere). */
+  fileUrlToPath?: (url: string) => string;
   /** Told when the resolver throws (the map is then left out; the profile is kept). */
   onError?: (error: unknown) => void;
 }
@@ -51,19 +53,28 @@ interface FrameNode {
  * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
  * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
  * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
- * however it is spelled) and a registration under either spelling joins it.
+ * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
+ * (they tell two instances of one file apart). On a host whose paths use backslashes the scrubber's `/node_modules/` cut and
+ * app-root match cannot see the decoded form, so there the frame keeps the encoded spelling (an ES module crash frame's) and the
+ * decoded form only serves the join.
  */
-function formsOf(url: string): { shown: string; alt: string | undefined } {
+function formsOf(
+  url: string,
+  toPath: (url: string) => string,
+): { shown: string; alt: string | undefined } {
   const encoded = scrubFramePath(url);
   if (!url.startsWith('file://')) return { shown: encoded, alt: undefined };
+  const cut = url.search(/[?#]/);
   let decoded: string;
   try {
-    decoded = fileURLToPath(url);
+    decoded = toPath(cut < 0 ? url : url.slice(0, cut)) + (cut < 0 ? '' : url.slice(cut));
   } catch {
     return { shown: encoded, alt: undefined }; // not a local path (a remote host, a malformed escape)
   }
-  const shown = scrubFramePath(decoded);
-  return { shown, alt: encoded === shown ? undefined : encoded };
+  const scrubbed = scrubFramePath(decoded);
+  if (decoded.includes('\\'))
+    return { shown: encoded, alt: scrubbed === encoded ? undefined : scrubbed };
+  return { shown: scrubbed, alt: encoded === scrubbed ? undefined : encoded };
 }
 
 /** Build the document from a merged profile, WITHOUT touching it (a lone retained chunk comes back from the merge as is). */
@@ -71,6 +82,7 @@ export function buildProfileDocument(
   profile: CpuProfile,
   options: ProfileDocumentOptions,
 ): ProfileDocument {
+  const toPath = options.fileUrlToPath ?? fileURLToPath;
   const forms = new Map<string, { shown: string; alt: string | undefined }>();
   const asked = new Set<string>();
   const nodes = profile.nodes.map((raw) => {
@@ -82,7 +94,7 @@ export function buildProfileDocument(
     if (typeof url !== 'string') return rest;
     let form = forms.get(url);
     if (form === undefined) {
-      form = formsOf(url);
+      form = formsOf(url, toPath);
       forms.set(url, form);
     }
     if (form.shown !== '') asked.add(form.shown);

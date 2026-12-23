@@ -149,7 +149,8 @@ export function convertProfilerTraces(
   for (const trace of traces) {
     const before = points.length;
     // The URL sanitizer first (credentials, sensitive query values, `data:` payloads), then the crash-frame scrubber: whatever a
-    // crash frame of the same script carries as its `file` (and so what the debug-id registrations are keyed by), by construction.
+    // crash frame of the same script carries as its `file` (and so what the debug-id registrations are keyed by) for every `http(s)`
+    // script; a `data:` script is redacted here and not in a crash frame (the safer side; it is never stamped).
     const urls = trace.resources.map((resource) => scrubFramePath(sanitizeUrl(resource)));
     const ids: number[] = [];
     for (const stack of trace.stacks) {
@@ -264,7 +265,7 @@ function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number
  * Add the `debugIds` map of the scripts `profile` references. A resolver that throws costs the map (reported through `onError`),
  * never the profile.
  */
-function attachDebugIds(
+function addDebugIds(
   profile: BrowserCpuProfile,
   resolve: (urls: string[]) => Record<string, string> | undefined,
   onError: ((error: unknown) => void) | undefined,
@@ -587,7 +588,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
           const cutoff = perfNow() - windowMs;
           const profile = convertProfilerTraces(reportChunks(cutoff), cutoff, sampleIntervalMs);
           if (profile === undefined) return [];
-          attachDebugIds(profile, debugIdsFor, onError);
+          addDebugIds(profile, debugIdsFor, onError);
           const lost = dropped.filter((d) => d.end >= cutoff);
           profile.bugsee = {
             // Measured now, against the clock the samples are on (`performance.now()`): robust to the page's clock being adjusted

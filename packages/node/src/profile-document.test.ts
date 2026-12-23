@@ -137,6 +137,20 @@ describe('buildProfileDocument', () => {
     expect('debugIds' in doc).toBe(false);
   });
 
+  it('a throwing onError sink does not cost the profile either', () => {
+    const doc = buildProfileDocument(profile(['/a.js']), {
+      timeOriginEpochMs: 0,
+      debugIds: () => {
+        throw new Error('registry');
+      },
+      onError: () => {
+        throw new Error('sink');
+      },
+    });
+    expect(doc.samples).toHaveLength(1);
+    expect('debugIds' in doc).toBe(false);
+  });
+
   it('a throwing resolver costs the map, never the profile', () => {
     const failures: unknown[] = [];
     const doc = buildProfileDocument(profile(['/a.js']), {
@@ -182,6 +196,10 @@ describe('buildProfileDocument', () => {
     }
   });
 
+  // The default decoder is the host's `fileURLToPath`: the POSIX-path cases run on POSIX hosts only (the Windows spelling is
+  // exercised through the injected decoder).
+  const posixIt = it.skipIf(process.platform === 'win32');
+
   describe('file:// urls (the profile carries the URL form, a CommonJS stack the decoded path)', () => {
     const stack = (file: string) => `Error\n    at <anonymous> (${file}:1:234)`;
     const withRegistry = (registry: Record<string, string>, urls: string[]) => {
@@ -196,25 +214,31 @@ describe('buildProfileDocument', () => {
       }
     };
 
-    it('writes the decoded, app-root-relative path (as a CommonJS crash frame does) for a path with a space', () => {
-      setStackAppRoot('/srv/my app');
-      const doc = withRegistry({ [stack('/srv/my app/dist/a.cjs')]: 'id-cjs' }, [
-        'file:///srv/my%20app/dist/a.cjs',
-      ]);
-      expect(frameUrls(doc)).toEqual(['', './dist/a.cjs']);
-      expect(doc.debugIds).toEqual({ './dist/a.cjs': 'id-cjs' });
-    });
+    posixIt(
+      'writes the decoded, app-root-relative path (as a CommonJS crash frame does) for a path with a space',
+      () => {
+        setStackAppRoot('/srv/my app');
+        const doc = withRegistry({ [stack('/srv/my app/dist/a.cjs')]: 'id-cjs' }, [
+          'file:///srv/my%20app/dist/a.cjs',
+        ]);
+        expect(frameUrls(doc)).toEqual(['', './dist/a.cjs']);
+        expect(doc.debugIds).toEqual({ './dist/a.cjs': 'id-cjs' });
+      },
+    );
 
-    it('still joins a registration keyed by the encoded URL form (an ESM crash frame), under the frame url shown', () => {
-      setStackAppRoot('/srv/my app');
-      const doc = withRegistry({ [stack('file:///srv/my%20app/dist/b.mjs')]: 'id-esm' }, [
-        'file:///srv/my%20app/dist/b.mjs',
-      ]);
-      expect(frameUrls(doc)).toEqual(['', './dist/b.mjs']);
-      expect(doc.debugIds).toEqual({ './dist/b.mjs': 'id-esm' });
-    });
+    posixIt(
+      'still joins a registration keyed by the encoded URL form (an ESM crash frame), under the frame url shown',
+      () => {
+        setStackAppRoot('/srv/my app');
+        const doc = withRegistry({ [stack('file:///srv/my%20app/dist/b.mjs')]: 'id-esm' }, [
+          'file:///srv/my%20app/dist/b.mjs',
+        ]);
+        expect(frameUrls(doc)).toEqual(['', './dist/b.mjs']);
+        expect(doc.debugIds).toEqual({ './dist/b.mjs': 'id-esm' });
+      },
+    );
 
-    it('prefers the decoded registration when both forms are registered', () => {
+    posixIt('prefers the decoded registration when both forms are registered', () => {
       setStackAppRoot('/srv/my app');
       const doc = withRegistry(
         {
@@ -226,7 +250,7 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ './dist/c.js': 'decoded' });
     });
 
-    it('keeps the scrubbed encoded form when the URL cannot be turned into a path', () => {
+    posixIt('keeps the scrubbed encoded form when the URL cannot be turned into a path', () => {
       const doc = buildProfileDocument(profile(['file://remote-host/share/x.js']), {
         timeOriginEpochMs: 0,
         debugIds: () => undefined,
@@ -234,7 +258,55 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc)).toEqual(['', 'remote-host/share/x.js']);
     });
 
-    it('asks the resolver for each distinct form once', () => {
+    posixIt(
+      'keeps a query string or fragment of a module URL: two cache-busted instances stay two frames with their own ids',
+      () => {
+        setStackAppRoot('/srv/app');
+        const doc = withRegistry(
+          {
+            [stack('file:///srv/app/dist/a.mjs?v=1')]: 'v1',
+            [stack('file:///srv/app/dist/a.mjs?v=2#top')]: 'v2',
+          },
+          ['file:///srv/app/dist/a.mjs?v=1', 'file:///srv/app/dist/a.mjs?v=2#top'],
+        );
+        expect(frameUrls(doc)).toEqual(['', './dist/a.mjs?v=1', './dist/a.mjs?v=2#top']);
+        expect(doc.debugIds).toEqual({ './dist/a.mjs?v=1': 'v1', './dist/a.mjs?v=2#top': 'v2' });
+      },
+    );
+
+    posixIt('decodes a non-ASCII path', () => {
+      setStackAppRoot('/srv/café');
+      const doc = withRegistry({ [stack('/srv/café/a.cjs')]: 'id-nonascii' }, [
+        'file:///srv/caf%C3%A9/a.cjs',
+      ]);
+      expect(frameUrls(doc)).toEqual(['', './a.cjs']);
+      expect(doc.debugIds).toEqual({ './a.cjs': 'id-nonascii' });
+    });
+
+    // A Windows host: `fileURLToPath` answers with backslashes, which the scrubber's `/node_modules/` cut and its app-root match
+    // (`/`-spelled) cannot see, so the frame keeps the ENCODED url's scrubbed spelling (the one an ES module crash frame has) and
+    // the decoded path only serves the join (a CommonJS registration is `C:\...`).
+    it('on a backslash-path host keeps the encoded spelling for the frame and joins a decoded registration', () => {
+      const doc = (() => {
+        const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+        const prev = g._bugseeDebugIds;
+        g._bugseeDebugIds = { [stack('C:\\proj\\node_modules\\pkg\\a.js')]: 'win-id' };
+        try {
+          return buildProfileDocument(profile(['file:///C:/proj/node_modules/pkg/a.js']), {
+            timeOriginEpochMs: 0,
+            fileUrlToPath: () => 'C:\\proj\\node_modules\\pkg\\a.js',
+          });
+        } finally {
+          if (prev === undefined) delete g._bugseeDebugIds;
+          else g._bugseeDebugIds = prev;
+        }
+      })();
+      // the dependency path is cut (no absolute `C:` path ships), exactly as an ES module crash frame
+      expect(frameUrls(doc)).toEqual(['', 'node_modules/pkg/a.js']);
+      expect(doc.debugIds).toEqual({ 'node_modules/pkg/a.js': 'win-id' });
+    });
+
+    posixIt('asks the resolver for each distinct form once', () => {
       setStackAppRoot('/srv/my app');
       const seen: string[][] = [];
       buildProfileDocument(
