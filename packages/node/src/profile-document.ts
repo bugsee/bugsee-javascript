@@ -80,7 +80,7 @@ function formsOf(
   // encoded spelling (an ES module crash frame's), which the cut handles.
   // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
   // suffix or as another file's escape and collide with a different module's frame: keep the encoded spelling, which is
-  // injective. Only what the scrubber WRITES counts: the application root and a `node_modules/` prefix are cut off, so they cannot make two frames collide.
+  // injective. Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
   const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
   if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
