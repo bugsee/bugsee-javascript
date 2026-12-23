@@ -196,7 +196,7 @@ export interface BugseeWorkerLaunchOptions {
   ignoreExtensionErrors?: boolean;
   /**
    * Report an unhandled promise rejection as HANDLED (`crash.json` `handled: true`) instead of unhandled. A rejection is an `error` report
-   * either way (never a crash) with the `unhandledrejection` mechanism. For an app that treats a stray rejection as expected noise. Default `false`.
+   * either way (never a crash) with the `unhandledrejection` mechanism. For an app that treats a stray rejection as expected noise. Never applied to the rejection that ENDS a Node process (it stays `handled: false`), and an Electron renderer's own setting wins over main's for the reports it forwards. Default `false`.
    */
   reportUnhandledRejectionsAsHandled?: boolean;
   /**
