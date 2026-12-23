@@ -549,23 +549,27 @@ describe('parseYarnBerryLockfile', () => {
       expect(
         parseYarnCatalogs(
           'catalog:\n  debug: 4.3.4\n  bad: [1]\ncatalogs:\n  r:\n    react: 18.2.0\n  s: nope\n',
+          null,
         ),
       ).toEqual({ default: { debug: '4.3.4' }, named: { r: { react: '18.2.0' }, s: {} } });
       // number-, boolean- and null-looking values are strings to Yarn (FAILSAFE schema): the range "2", not 2
       expect(
         parseYarnCatalogs(
           'catalog:\n  ms: 2\n  debug: 4.3\n  flag: true\n  nil: null\ncatalogs:\n  r:\n    react: 18\n',
+          null,
         ),
       ).toEqual({
         default: { ms: '2', debug: '4.3', flag: 'true', nil: 'null' },
         named: { r: { react: '18' } },
       });
-      expect(parseYarnCatalogs('nodeLinker: pnp\n')).toEqual({ default: {}, named: {} });
-      expect(parseYarnCatalogs('- not\n- a mapping\n')).toEqual({ default: {}, named: {} });
+      expect(parseYarnCatalogs('nodeLinker: pnp\n', null)).toEqual({ default: {}, named: {} });
+      expect(parseYarnCatalogs('- not\n- a mapping\n', null)).toEqual({ default: {}, named: {} });
     });
 
     it('a duplicate key does not empty the catalog: the last one wins, as Yarn reads it (#432 item 12)', () => {
-      expect(parseYarnCatalogs('catalog:\n  debug: 2.6.9\n  ms: 2.1.2\n  debug: 4.3.4\n')).toEqual({
+      expect(
+        parseYarnCatalogs('catalog:\n  debug: 2.6.9\n  ms: 2.1.2\n  debug: 4.3.4\n', null),
+      ).toEqual({
         default: { debug: '4.3.4', ms: '2.1.2' },
         named: {},
       });
@@ -599,8 +603,18 @@ describe('parseYarnBerryLockfile', () => {
       ).toEqual({ b: '1.0.0' });
     });
 
+    it('the environment is a required argument: an unchecked one is null, never an implicit empty one (#645)', () => {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+      const rc = 'catalog:\n  a: ${V:-x}\n';
+      // @ts-expect-error `env` has no default: omitting it must not typecheck
+      const omitted = parseYarnCatalogs(rc);
+      // omitted at runtime (an untyped caller) it still behaves as unknown, not as `{}`, so no fallback is guessed
+      expect(omitted.default).toEqual({});
+      expect(parseYarnCatalogs(rc, {}).default).toEqual({ a: 'x' });
+    });
+
     it('a file that is not YAML is an empty catalog, never an error', () => {
-      expect(parseYarnCatalogs('a: [unclosed')).toEqual({ default: {}, named: {} });
+      expect(parseYarnCatalogs('a: [unclosed', null)).toEqual({ default: {}, named: {} });
     });
 
     const lockOf = (declared: string) => `__metadata:
