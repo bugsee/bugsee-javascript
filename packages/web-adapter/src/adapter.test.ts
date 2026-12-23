@@ -101,7 +101,7 @@ describe('reportError', () => {
     expect(opts?.mechanism).toBe('angular.error_handler');
   });
 
-  it('`handled: true` reports a handled error: no `unhandled` flag, the mechanism kept, `programmatic` when none was given', () => {
+  it('`handled: true` reports a handled error: no `unhandled` flag, the mechanism kept, `uncaught` (flood-controlled) when none was given', () => {
     const { client, logException } = fakeClient();
     reportError(new Error('x'), {
       getClient: () => client,
@@ -112,7 +112,7 @@ describe('reportError', () => {
     const [first, second] = logException.mock.calls.map((call) => call[1]);
     expect(first?.mechanism).toBe('react.error_boundary');
     expect('unhandled' in (first ?? {})).toBe(false);
-    expect(second?.mechanism).toBe('programmatic');
+    expect(second?.mechanism).toBe('uncaught');
     expect('unhandled' in (second ?? {})).toBe(false);
   });
 

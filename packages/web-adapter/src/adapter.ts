@@ -47,8 +47,8 @@ export interface AdapterClientOptions {
 
 export interface ReportErrorOptions extends AdapterClientOptions {
   /**
-   * Capture mechanism (a framework hook label such as `angular.error_handler`, or `unhandledrejection`). Default `uncaught` when the
-   * report is unhandled, `programmatic` when it is handled.
+   * Capture mechanism (a framework hook label such as `angular.error_handler`, or `unhandledrejection`). Default `uncaught` (a detected, flood-controlled
+   * mechanism: a report with no label of its own must still be limited like a window error). Every adapter passes its own label.
    */
   mechanism?: AdapterMechanism;
   /**
@@ -280,7 +280,7 @@ export function reportError(error: unknown, givenOptions: ReportErrorOptions = {
   const callSiteStack =
     options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportError);
   const handled = options.handled === true;
-  const mechanism = options.mechanism ?? (handled ? 'programmatic' : 'uncaught');
+  const mechanism = options.mechanism ?? 'uncaught';
   neverThrow(() => {
     runWithClient(options, (client) => {
       neverThrow(
