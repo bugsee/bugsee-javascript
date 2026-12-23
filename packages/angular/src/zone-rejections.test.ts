@@ -121,9 +121,12 @@ describe('observeZoneUnhandledRejections', () => {
       for (const l of [...(listeners.get(type) ?? [])]) l(event);
     };
     const count = (type: string) => listeners.get(type)?.size ?? 0;
+    const adds: string[] = [];
     const installWindow = () => {
       const g = globalThis as Record<string, unknown>;
+      adds.length = 0;
       g.addEventListener = (type: string, l: Listener) => {
+        adds.push(type);
         listeners.set(type, (listeners.get(type) ?? new Set()).add(l));
       };
       g.removeEventListener = (type: string, l: Listener) => void listeners.get(type)?.delete(l);
@@ -183,6 +186,83 @@ describe('observeZoneUnhandledRejections', () => {
       expect(logException).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
       expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a DOM Event and a plain object reason are held back too (core cannot dedupe a described Event by identity)', () => {
+      const { zone, logException } = setup();
+      const event = new Event('x');
+      const object = { code: 1 };
+      slotOf(zone).call(undefined, wrapped(event));
+      slotOf(zone).call(undefined, wrapped(object));
+      expect(logException).not.toHaveBeenCalled();
+      fireWindow('unhandledrejection', { reason: event });
+      fireWindow('unhandledrejection', { reason: object });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled();
+    });
+
+    it('NaN is the same reason on both paths', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped(Number.NaN));
+      fireWindow('unhandledrejection', { reason: Number.NaN });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled();
+    });
+
+    it('one window event answers ONE held rejection: two equal reasons are filed once by the window, once by us', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('same'));
+      slotOf(zone).call(undefined, wrapped('same'));
+      fireWindow('unhandledrejection', { reason: 'same' });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a burst shares ONE pair of listeners, and releases them when the last one is settled', () => {
+      const { zone, logException } = setup();
+      for (let i = 0; i < 50; i++) slotOf(zone).call(undefined, wrapped(`burst ${i}`));
+      expect(count('unhandledrejection')).toBe(1);
+      expect(count('pagehide')).toBe(1);
+      expect(adds).toEqual(['unhandledrejection', 'pagehide']); // added once, not once per rejection
+      fireWindow('unhandledrejection', { reason: 'burst 3' });
+      expect(count('unhandledrejection')).toBe(1); // 49 still waiting
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(49);
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0);
+    });
+
+    it('a failing delayed report is contained (onError), never thrown out of the timer', () => {
+      const onError = vi.fn();
+      installWindow();
+      const zone: FakeZone = {};
+      const { client } = fakeClient();
+      restore.push(observe({ zone, onError, getClient: () => client }));
+      // an object that is fine while the observer decides to hold it back, and hostile by the time the report reads it
+      let armed = false;
+      const hostile = new Proxy(
+        {},
+        {
+          getPrototypeOf: () => {
+            if (armed) throw new Error('hostile reason');
+            return Object.prototype;
+          },
+          get: (_t, key) => {
+            if (armed) throw new Error('hostile reason');
+            return key === 'then' ? undefined : undefined;
+          },
+          has: () => {
+            if (armed) throw new Error('hostile reason');
+            return false;
+          },
+          ownKeys: () => {
+            if (armed) throw new Error('hostile reason');
+            return [];
+          },
+        },
+      );
+      slotOf(zone).call(undefined, wrapped(hostile));
+      armed = true;
+      expect(() => vi.advanceTimersByTime(WINDOW_GRACE_MS)).not.toThrow();
     });
 
     it('a wrapped Error is reported at once (core dedupes it by identity), without listening', () => {

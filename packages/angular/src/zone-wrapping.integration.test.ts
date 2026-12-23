@@ -31,7 +31,7 @@ interface ZoneGlobal {
   };
 }
 
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 100)); // zone.js drains microtasks; reports are synchronous after that
 
 function harness(options: Record<string, unknown> = {}) {
   const report = vi.fn<TriggerPipeline['report']>(async () => ({ ok: true }));
