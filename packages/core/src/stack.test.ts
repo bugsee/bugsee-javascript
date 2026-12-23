@@ -1674,6 +1674,7 @@ describe('Windows ES module frames (#657)', () => {
         './src/C%23/a%3Fb.mjs',
       );
       expect(esm('file:///C:/Users/alice/app/src/a%2520b.mjs').file).toBe('./src/a%2520b.mjs');
+      expect(esm('file:///C:/Users/alice/app/src/a%3Fb.mjs').file).toBe('./src/a%3Fb.mjs');
     });
   });
 

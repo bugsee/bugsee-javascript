@@ -59,7 +59,7 @@ interface FrameNode {
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
  * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
  * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
- * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the encoded absolute and (on a backslash host only) the decoded spelling then only serving the join; a decoded spelling holding `?`, `#` or `%` on a POSIX host is never a join alternate (it would read as another module's key).
+ * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the decoded spelling then only serving the join (an ES module crash frame under a drive-letter root ships that same relative spelling since #657); a decoded spelling holding `?`, `#` or `%` on a POSIX host is never a join alternate (it would read as another module's key).
  */
 function formsOf(url: string, toPath: (url: string) => string): { shown: string; alts: string[] } {
   const encoded = scrubFramePath(url);
@@ -77,8 +77,15 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   // (`./src/a.js`, forward slashes, no volume or user name; #657), so that is what the frame shows. The decoded backslash spelling is what
   // a CommonJS frame (and its registration) has and only serves the join.
   if (path.includes('\\') && encoded.startsWith('./')) {
-    const decodedSpelling = scrubFramePath(path) + suffix;
-    return { shown: encoded, alts: decodedSpelling === encoded ? [] : [decodedSpelling] };
+    const decodedPath = scrubFramePath(path);
+    const decodedSpelling = decodedPath + suffix;
+    // Never a join alternate when it holds `?`, `#` or `%` (`./a#b.mjs` is also the written url of the distinct module `a` + fragment `#b.mjs`).
+    // A backslash anywhere in it (a file below the root's top level) already keeps it apart from a forward-slash ES module key.
+    const ambiguous = /[?#%]/.test(decodedPath) && !decodedPath.includes('\\');
+    return {
+      shown: encoded,
+      alts: ambiguous ? [] : [decodedSpelling],
+    };
   }
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
   // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
@@ -92,8 +99,8 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
   if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     // On a backslash host a file under the application root keeps the root cut AND the injective spelling: its decoded relative
-    // path with each segment encoded (`./src/C%23/util.js`); the encoded absolute spelling an ES module crash frame carries there
-    // (`/C:/Users/…`, which names the volume and the user) is then only a join spelling, as is the decoded one.
+    // path with each segment encoded (`./src/C%23/util.js`). Only a root the crash-frame scrubber cannot read as a drive-letter path (a
+    // `\\server\share` root) gets here with a path under the root: a drive-letter one returned above.
     const relative =
       path.includes('\\') && scrubbed.startsWith('./')
         ? `./${decoded.slice(2).split('\\').map(encodeURIComponent).join('/')}${suffix}`
@@ -101,8 +108,8 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
     const shown = relative ?? encoded;
     // The decoded spelling is a join alternate only where it cannot read as another module's key: `a%3Fb.mjs` decodes to `a?b.mjs`,
     // which is ALSO the written url of the distinct module `file:///srv/app/a?b.mjs` (file `a`, query `?b.mjs`), so it must not supply
-    // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). A Windows host is exempt: a
-    // Windows ES module registration is keyed by the absolute `/C:/…` spelling and never takes the root cut, so nothing collides.
+    // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). A backslash host is exempt here:
+    // its decoded spelling is backslash-separated, so it cannot equal an ES module's forward-slash key.
     const ambiguous = /[?#%]/.test(decoded) && !path.includes('\\');
     return { shown, alts: [encoded, ...(ambiguous ? [] : [scrubbed])].filter((f) => f !== shown) };
   }

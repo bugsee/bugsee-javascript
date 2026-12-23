@@ -348,6 +348,53 @@ describe('buildProfileDocument', () => {
       }
     });
 
+    it('a Windows CommonJS file named a#b.mjs at the root does not take the id of the ES module a + fragment #b.mjs', () => {
+      setStackAppRoot('C:\\app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // registered by the ES module `file:///C:/app/a#b.mjs` (file `a`, fragment `#b.mjs`): its key is `./a#b.mjs`
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///C:/app/a#b.mjs:1:234)': 'esm-fragment',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///C:/app/a%23b.mjs']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(frameUrls(doc)).toEqual(['', './a%23b.mjs']);
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
+    it('a Windows file under the root joins a CommonJS registration and an ES module one', () => {
+      setStackAppRoot('C:\\app');
+      const seen: string[][] = [];
+      const doc = buildProfileDocument(profile(['file:///C:/app/src/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: (urls) => {
+          seen.push(urls);
+          return { './src\\a.js': 'cjs-id' };
+        },
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(doc.debugIds).toEqual({ './src/a.js': 'cjs-id' });
+      expect(seen[0]).toEqual(['./src/a.js', './src\\a.js']);
+      // a root-level file has one spelling: nothing is asked twice
+      const flat = buildProfileDocument(profile(['file:///C:/app/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: (urls) => {
+          seen.push(urls);
+          return undefined;
+        },
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(flat.debugIds).toBeUndefined();
+      expect(seen[1]).toEqual(['./a.js']);
+    });
+
     it('the backslash test looks at the path only, not at a backslash in the query', () => {
       setStackAppRoot('/srv/app');
       const doc = buildProfileDocument(profile(['file:///srv/app/a.mjs?p=a\\b']), {
