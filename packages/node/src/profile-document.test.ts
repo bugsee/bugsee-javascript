@@ -432,6 +432,16 @@ describe('buildProfileDocument', () => {
       // joined through the absolute spelling a Windows ES module crash frame carries
       expect(doc.debugIds).toEqual({ './src/C%23/util%20x.js': 'esm-id' });
       expect(seen[0]).toContain('/C:/Users/alice/app/src/C%23/util%20x.js');
+      // a CommonJS registration (the decoded, backslash spelling) joins the same frame
+      const cjs = buildProfileDocument(
+        profile(['file:///C:/Users/alice/app/src/C%23/util%20x.js']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => ({ './src\\C#\\util x.js': 'cjs-id' }),
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        },
+      );
+      expect(cjs.debugIds).toEqual({ './src/C%23/util%20x.js': 'cjs-id' });
     });
 
     it('a backslash-path file OUTSIDE the root whose name holds a # keeps the encoded absolute spelling', () => {

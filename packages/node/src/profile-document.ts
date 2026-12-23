@@ -10,7 +10,9 @@ import type { CpuProfile } from './cpu-profiler';
 // Frame urls are scrubbed by the SAME rules as a crash frame's `file` (`file://` stripped, a dependency cut at its first
 // `node_modules/`, an application path relative to the app root), so the profile carries the same data class as a crash
 // report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way) equal the urls the frames carry.
-// Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2).
+// Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). One deliberate exception:
+// on a Windows host a file under the app root whose path holds `?`, `#` or `%` is written relative (`./src/C%23/util.js`), where an ES
+// module crash frame still ships the absolute `/C:/Users/…` (bugsee-javascript#657); the debug-id join covers both spellings.
 
 /** The top-level `bugsee` key of `profile.json`. */
 export interface ProfileHeader {
@@ -58,7 +60,7 @@ interface FrameNode {
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
  * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
  * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
- * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide).
+ * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the encoded absolute and the decoded spellings then only serving the join.
  */
 function formsOf(url: string, toPath: (url: string) => string): { shown: string; alts: string[] } {
   const encoded = scrubFramePath(url);
@@ -78,8 +80,8 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
   // encoded spelling (an ES module crash frame's), which the cut handles.
   // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
-  // suffix or as another file's escape and collide with a different module's frame: keep the encoded spelling, which is
-  // injective. Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
+  // suffix or as another file's escape and collide with a different module's frame: keep an encoded spelling, which is
+  // injective (the absolute one, or on a backslash host under the root the relative one below). Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
   const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
   if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     // On a backslash host a file under the application root keeps the root cut AND the injective spelling: its decoded relative
