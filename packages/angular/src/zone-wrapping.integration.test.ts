@@ -1,5 +1,6 @@
-// Imported FIRST (and only for its side effect): puts REAL zone.js 0.16 into its wrapping mode for this file. Vitest isolates module
-// state per test file, so the patched `Promise` does not leak into any other suite.
+// Imported FIRST (and only for its side effect): puts REAL zone.js 0.16 into its wrapping mode for this file. zone.js patches globals
+// (`Promise`, `setTimeout`); vitest runs each test file in its own worker (`isolate` is on by default, set nowhere here), so the patch
+// does not leak into any other suite.
 import './zone-wrapping-flag';
 import 'zone.js/node';
 import { NgZone } from '@angular/core';

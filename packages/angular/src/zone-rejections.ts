@@ -1,3 +1,4 @@
+import { ObjectIs } from '@bugsee/util';
 import {
   type AdapterClientOptions,
   isErrorLike,
@@ -146,16 +147,15 @@ interface Pending {
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 type WindowTarget = {
-  addEventListener?: (type: string, listener: (event: never) => void) => void;
-  removeEventListener?: (type: string, listener: (event: never) => void) => void;
+  addEventListener?: (type: string, listener: (event: never) => void, capture?: boolean) => void;
+  removeEventListener?: (type: string, listener: (event: never) => void, capture?: boolean) => void;
 };
 
 /** Rejections waiting for the window's own event: ONE pair of listeners serves them all, so a burst costs no more than its size. */
 const pending: Pending[] = [];
 
-/** `Object.is`: a NaN reason is the same reason on both paths. */
-const sameReason = (a: unknown, b: unknown): boolean =>
-  a === b || (typeof a === 'number' && typeof b === 'number' && isNaN(a) && isNaN(b));
+/** `Object.is` (NaN is the same reason on both paths) and `===` (+0 and -0 are one value for a rejection too). */
+const sameReason = (a: unknown, b: unknown): boolean => a === b || ObjectIs(a, b);
 
 function onWindowRejection(event: { reason?: unknown }): void {
   // ONE window event answers ONE held rejection (two held rejections with equal reasons have two window events coming).
@@ -173,7 +173,7 @@ function settle(entry: Pending, send: boolean): void {
   if (pending.length === 0) {
     const g = globalThis as unknown as WindowTarget;
     g.removeEventListener?.call(g, 'unhandledrejection', onWindowRejection as never);
-    g.removeEventListener?.call(g, 'pagehide', onPageHide);
+    g.removeEventListener?.call(g, 'pagehide', onPageHide, true);
   }
   if (send) entry.send();
 }
@@ -182,7 +182,8 @@ function settle(entry: Pending, send: boolean): void {
  * Run `send` unless the window reports the SAME reason itself (core then files it, so sending would double it), after at most
  * `WINDOW_GRACE_MS` (Firefox never delivers it) or at once when the page is unloading (a pending report must not be lost with it).
  * Without a window to listen on, send now. Known limit: with `detectCrashes: false` nothing files the window's event, so the report
- * this cancels is not filed at all (on Chromium and WebKit).
+ * this cancels is not filed at all (on Chromium and WebKit); and on Firefox a NATIVE rejection of an equal reason within the wait cancels
+ * the held one (core files only the native one).
  */
 function sendUnlessWindowHears(reason: unknown, send: () => void): void {
   const g = globalThis as unknown as WindowTarget;
@@ -193,7 +194,9 @@ function sendUnlessWindowHears(reason: unknown, send: () => void): void {
   const entry: Pending = { reason, send, timer: undefined };
   if (pending.length === 0) {
     g.addEventListener('unhandledrejection', onWindowRejection as never);
-    g.addEventListener('pagehide', onPageHide);
+    // CAPTURE: at the window itself capture listeners run first, so this runs BEFORE the SDK's own unload flush (registered at launch, in
+    // the bubble phase) and the report we send is in flight when it flushes.
+    g.addEventListener('pagehide', onPageHide, true);
   }
   pending.push(entry);
   entry.timer = setTimeout(() => settle(entry, true), WINDOW_GRACE_MS);

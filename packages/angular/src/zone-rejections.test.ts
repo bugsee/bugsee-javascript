@@ -122,14 +122,19 @@ describe('observeZoneUnhandledRejections', () => {
     };
     const count = (type: string) => listeners.get(type)?.size ?? 0;
     const adds: string[] = [];
+    let pageHideCapture = false;
     const installWindow = () => {
       const g = globalThis as Record<string, unknown>;
       adds.length = 0;
-      g.addEventListener = (type: string, l: Listener) => {
+      g.addEventListener = (type: string, l: Listener, capture?: boolean) => {
         adds.push(type);
+        if (type === 'pagehide') pageHideCapture = capture === true;
         listeners.set(type, (listeners.get(type) ?? new Set()).add(l));
       };
-      g.removeEventListener = (type: string, l: Listener) => void listeners.get(type)?.delete(l);
+      g.removeEventListener = (type: string, l: Listener, capture?: boolean) => {
+        if (type === 'pagehide' && capture !== true) return; // a capture listener is removed with capture: true only
+        listeners.get(type)?.delete(l);
+      };
       vi.useFakeTimers();
       restore.push(() => {
         vi.useRealTimers();
@@ -263,6 +268,23 @@ describe('observeZoneUnhandledRejections', () => {
       slotOf(zone).call(undefined, wrapped(hostile));
       armed = true;
       expect(() => vi.advanceTimersByTime(WINDOW_GRACE_MS)).not.toThrow();
+    });
+
+    it('every held rejection is sent when the page unloads, and the unload listener is a CAPTURE one (it runs before the SDK flushes)', () => {
+      const { zone, logException } = setup();
+      for (const r of ['a', 'b', 'c']) slotOf(zone).call(undefined, wrapped(r));
+      expect(pageHideCapture).toBe(true);
+      fireWindow('pagehide');
+      expect(logException.mock.calls.map((c) => c[0])).toEqual(['a', 'b', 'c']);
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0);
+    });
+
+    it('+0 and -0 are one reason', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped(0));
+      fireWindow('unhandledrejection', { reason: -0 });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled();
     });
 
     it('a wrapped Error is reported at once (core dedupes it by identity), without listening', () => {
