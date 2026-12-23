@@ -429,6 +429,19 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc)).toEqual(['', './a b.mjs?v=2', './b c.mjs#frag']);
     });
 
+    it('a ? # or % in the application root does not stop a dependency under it being written decoded either', () => {
+      setStackAppRoot('/srv/100%/C#/app');
+      const doc = buildProfileDocument(
+        profile(['file:///srv/100%25/C%23/app/node_modules/my%20pkg/a.cjs']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file://', '')),
+        },
+      );
+      expect(frameUrls(doc)).toEqual(['', 'node_modules/my pkg/a.cjs']);
+    });
+
     posixIt('asks the resolver for each distinct form once', () => {
       setStackAppRoot('/srv/my app');
       const seen: string[][] = [];

@@ -58,7 +58,7 @@ interface FrameNode {
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
  * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
  * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
- * is likewise kept when the decoded path (below the application root) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide).
+ * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide).
  */
 function formsOf(
   url: string,
@@ -80,10 +80,8 @@ function formsOf(
   // encoded spelling (an ES module crash frame's), which the cut handles.
   // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
   // suffix or as another file's escape and collide with a different module's frame: keep the encoded spelling, which is
-  // injective. For a file under the application root only the part below it counts (the root itself is the same for every frame).
-  const decoded = scrubbed.startsWith('./')
-    ? scrubbed.slice(0, scrubbed.length - suffix.length)
-    : path;
+  // injective. Only what the scrubber WRITES counts: the application root and a `node_modules/` prefix are cut off, so they cannot make two frames collide.
+  const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
   if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
   }
