@@ -11,8 +11,8 @@
 //
 // The Error's first frames are zone.js's own (its resolver). At install the hook rejects throwaway promises (through an executor, through
 // the static `reject`) from functions of its own, and learns zone.js's frame LOCATIONS (`file:line:col`;
-// V8 names a frame by how it was called, so whole lines would not match) and its resolver's FILE from those stacks (the frames before the
-// first one the hook's caller shares). A real stack loses every frame at a learned location and the leading run from that file. If the
+// V8 names a frame by how it was called, so whole lines would not match) and zone.js's FILE(S) from those stacks (every file among the frames before the
+// first one the hook's caller shares, except the SDK's own). A real stack loses every frame at a learned location and the leading run from that file. If the
 // probe cannot be read the hook stays out: a call site with zone.js's frames on top would be the issue's grouping location.
 //
 // `shift` is patched the same way: an entry zone.js DRAINS was unhandled for good (a handled one is removed, never drained), which the
