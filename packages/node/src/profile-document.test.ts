@@ -445,6 +445,26 @@ describe('buildProfileDocument', () => {
       expect(Object.values(doc.debugIds ?? {})).toEqual(['unc-hash']);
     });
 
+    it('a POSIX file with a backslash and a ? in its name is not offered as the key of an ES module with a query', () => {
+      setStackAppRoot('/srv/app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // the ES module `a` + query `?b\\c.js` has the key `./a?b\\c.js`
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///srv/app/a?b\\c.js:1:2)': 'esm-query',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///srv/app/a%3Fb%5Cc.js']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: () => '/srv/app/a?b\\c.js',
+        });
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
     it('a Windows file under the root joins a CommonJS registration and an ES module one', () => {
       setStackAppRoot('C:\\app');
       const seen: string[][] = [];

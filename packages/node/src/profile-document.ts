@@ -11,7 +11,7 @@ import type { CpuProfile } from './cpu-profiler';
 // `node_modules/`, an application path relative to the app root), so the profile carries the same data class as a crash
 // report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way) equal the urls the frames carry.
 // Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). On a Windows host a file under the
-// app root (outside `node_modules/`) is written relative with forward slashes, as an ES module crash frame is (bugsee-javascript#657); a dependency under the root is written `./node_modules\\…` here where its crash frame is cut to `node_modules/…`, and the join covers both spellings.
+// app root (outside `node_modules/`) is written relative with forward slashes, as an ES module crash frame is (bugsee-javascript#657); a dependency under the root is written here as `./node_modules\\…` (or, when its path holds `?`, `#` or `%`, as `./node_modules/…` with encoded segments) where its crash frame is cut to `node_modules/…`, and the join covers both spellings.
 
 /** The top-level `bugsee` key of `profile.json`. */
 export interface ProfileHeader {
@@ -109,8 +109,8 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
   if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     // On a backslash host a file under the application root keeps the root cut AND the injective spelling: its decoded relative
-    // path with each segment encoded (`./src/C%23/util.js`). Only a root the crash-frame scrubber cannot read as a drive-letter path (a
-    // `\\server\share` root) gets here with a path under the root: a drive-letter one returned above.
+    // path with each segment encoded (`./src/C%23/util.js`). A file under a drive-letter root returned above, unless it is a dependency
+    // (the crash frame is cut to `node_modules/…`, no `./`), which gets here too; so does a file under a `\\server\share` root.
     const relative =
       path.includes('\\') && scrubbed.startsWith('./')
         ? `./${decoded.slice(2).split('\\').map(encodeURIComponent).join('/')}${suffix}`
@@ -119,8 +119,8 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
     // The decoded spelling is a join alternate only where it cannot read as another module's key: `a%3Fb.mjs` decodes to `a?b.mjs`,
     // which is ALSO the written url of the distinct module `file:///srv/app/a?b.mjs` (file `a`, query `?b.mjs`), so it must not supply
     // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). A backslash path is exempt
-    // here: this route is never reached for a drive-letter root (handled above), and no ES module crash frame is written `./…` under any
-    // other, so a backslash spelling has no module key to collide with.
+    // here: an ES module crash frame is written `./…` only for a file directly under a drive-letter root (handled above) and a dependency's
+    // is cut to `node_modules/…`, so a `./…` spelling holding a backslash has no module key to collide with.
     const ambiguous = /[?#%]/.test(decoded) && !path.includes('\\');
     return { shown, alts: [encoded, ...(ambiguous ? [] : [scrubbed])].filter((f) => f !== shown) };
   }

@@ -1680,6 +1680,12 @@ describe('Windows ES module frames (#657)', () => {
     });
   });
 
+  it('folds every ASCII letter of the root, A to Z', () => {
+    withRoot('C:\\abcdefghijklmnopqrstuvwxyz\\app', () => {
+      expect(esm('file:///C:/ABCDEFGHIJKLMNOPQRSTUVWXYZ/app/a.mjs').file).toBe('./a.mjs');
+    });
+  });
+
   it('leaves a space or a non-ASCII character in the remainder decoded', () => {
     withRoot('C:\\Users\\alice\\app', () => {
       expect(esm('file:///C:/Users/alice/app/my%20dir/a.mjs').file).toBe('./my dir/a.mjs');
