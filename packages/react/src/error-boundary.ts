@@ -32,7 +32,7 @@ export interface BugseeErrorBoundaryProps {
   handled?: boolean;
 }
 
-/** A fallback that renders something: `undefined`, `null`, `false`, `true` and `''` render nothing, so they are no recovery UI. */
+/** A fallback that renders something: `undefined`, `null`, `false`, `true` and `''` render nothing, so they are no recovery UI. A function fallback counts as one (whatever it returns is not known until React calls it). */
 const isRenderedFallback = (fallback: BugseeErrorBoundaryProps['fallback']): boolean =>
   fallback !== undefined && fallback !== null && typeof fallback !== 'boolean' && fallback !== '';
 

@@ -40,7 +40,7 @@ import { BugseeErrorBoundary } from "@bugsee/react";
 </BugseeErrorBoundary>;
 ```
 
-A boundary that renders a `fallback` is reported as a HANDLED error; one without a rendered fallback is reported UNHANDLED (`handled: false`, still an `error` report, never a crash). Pass `handled` to override either way. Reports carry the mechanism `react.error_boundary`.
+A boundary that renders a `fallback` is reported as a HANDLED error; one without a rendered fallback is reported UNHANDLED (`handled: false`, still an `error` report, never a crash). A function `fallback` always counts as rendered (what it returns is not known up front); pass `handled` to override either way. Reports carry the mechanism `react.error_boundary`.
 
 A higher-order component is available as well:
 

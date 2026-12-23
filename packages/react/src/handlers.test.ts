@@ -70,15 +70,18 @@ describe('createBugseeErrorHandlers', () => {
         throw new Error('app broke');
       },
     });
-    const unhandled: unknown[] = [];
-    const listener = (reason: unknown): void => void unhandled.push(reason);
-    process.once('unhandledRejection', listener);
+    const timers: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      timers.push(fn);
+      return 0;
+    }) as never);
     handlers.onCaughtError(new Error('b'), errorInfo(null));
     await afterCaught();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    process.off('unhandledRejection', listener);
+    spy.mockRestore();
     expect(logException).toHaveBeenCalledTimes(1);
-    expect((unhandled[0] as Error)?.message).toBe('app broke'); // the app's own error is not swallowed
+    // the app's own error is rethrown as an uncaught error (React's behaviour), never a rejection of the deferral
+    expect(timers).toHaveLength(1);
+    expect(() => timers[0]?.()).toThrow('app broke');
   });
 
   it('with a BugseeErrorBoundary that has NO fallback, the boundary`s own unhandled classification stands (the hook`s deferred report is a dedup no-op)', async () => {

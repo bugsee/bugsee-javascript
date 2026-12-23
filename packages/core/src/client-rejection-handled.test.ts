@@ -199,6 +199,12 @@ describe('framework-hook mechanisms are detected like a window error', () => {
     expect(crashOf().handled).toBe(false);
   });
 
+  it('the PUBLIC logException ignores the internal `unhandled` flag (an application cannot set it)', async () => {
+    const { client, crashOf } = setup();
+    await client.logException(new Error('app'), { unhandled: true } as never);
+    expect(crashOf().handled).toBe(true);
+  });
+
   it('with `uncaught` too the crash wins (a rethrown error)', async () => {
     const { client, last, crashOf } = setup();
     await asInternalClient(client).logException(new Error('f'), {

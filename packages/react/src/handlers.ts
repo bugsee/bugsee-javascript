@@ -72,7 +72,15 @@ export function createBugseeErrorHandlers(
           try {
             file();
           } finally {
-            chain();
+            try {
+              chain();
+            } catch (appError) {
+              // The app's own callback threw: surface it as the uncaught error it is (what React does for a throwing root callback), not as
+              // a rejection of this deferral, which the SDK's own detector would then file as an unhandled rejection.
+              setTimeout(() => {
+                throw appError;
+              }, 0);
+            }
           }
         });
       } else {

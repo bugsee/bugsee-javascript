@@ -953,7 +953,7 @@ function exposePublicSurface(
       // `sdkFrames: 2` remove the application frame in the fallback path.
       const result = internal.logException(
         error,
-        withoutWireOptions(options, ['mechanism', 'detected'], {
+        withoutWireOptions(options, ['mechanism', 'detected', 'unhandled'], {
           callSite: { boundary: logException, sdkFrames: 2 },
         }),
       );
