@@ -493,6 +493,9 @@ export interface BugseeLaunchOptions {
   /**
    * Call process.exit(1) after flushing an uncaught EXCEPTION. Default true.
    *
+   * It also decides the report's type: an exception that ends the process (this option on, no host listener) is a `crash`; one the
+   * process survives (this option off, or a host listener) is an unhandled `error` (mechanism `uncaught`).
+   *
    * Governs the `uncaughtException` path only. The unhandled-REJECTION path is governed by
    * {@link NodeLaunchOptions.unhandledRejections}: set it to `'warn'` to keep the process alive there.
    * Setting this to `false` does not affect rejections — it used to, which silently downgraded the
