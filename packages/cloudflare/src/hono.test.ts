@@ -367,6 +367,22 @@ describe('honoOnError recovery classification (#684)', () => {
     expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
   });
 
+  it("files UNHANDLED when the returned thenable's then THROWS when called", () => {
+    const hostile = {
+      then(): never {
+        throw new Error('then');
+      },
+    };
+    const { client, logException } = fakeClient();
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const out = honoOnError({ client, handler: (() => hostile) as never })(
+      new Error('orig'),
+      c as never,
+    );
+    expect(out).toBe(hostile);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
   it('files UNHANDLED immediately when there is no app handler', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { client, logException } = fakeClient();

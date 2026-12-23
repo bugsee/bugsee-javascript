@@ -1,4 +1,4 @@
-import { readCallerOptions } from '@bugsee/util';
+import { ReflectApply, readCallerOptions } from '@bugsee/util';
 import {
   type Bugsee,
   type CaptureEdgeErrorOptions,
@@ -72,9 +72,10 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
     'handler',
   ]);
   const onError = (error: Error, c: C): Response | Promise<Response> => {
-    // Captured NOW: a report filed after an async handler settles would see only microtask frames (#684).
-    const callSiteStack = captureEdgeCallSite(onError);
     const deliberate = isHttpException(error);
+    // Captured NOW (not for a never-reported HTTPException): a report filed after an async handler settles would see only
+    // microtask frames (#684).
+    const callSiteStack = deliberate ? undefined : captureEdgeCallSite(onError);
     const file = (recovered: boolean): void => {
       captureEdgeError(error, {
         ...(options.client !== undefined ? { client: options.client } : {}),
@@ -96,28 +97,33 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
         throw thrown;
       }
       if (deliberate) return result;
-      let thenable = false;
+      // `then` is read ONCE and called through that reference: a hostile getter or a throwing `then` proves no recovery.
+      let thenFn: unknown;
       try {
-        thenable = typeof (result as Promise<Response> | null)?.then === 'function';
+        thenFn = (result as Promise<Response> | null)?.then;
       } catch {
-        // A hostile `then` getter on the handler's return value: cannot be awaited, so no recovery is proven.
         file(false);
         return result;
       }
-      if (!thenable) {
+      if (typeof thenFn !== 'function') {
         file(true);
         return result;
       }
-      return (result as Promise<Response>).then(
-        (res) => {
-          file(true);
-          return res;
-        },
-        (thrown: unknown) => {
-          file(false);
-          throw thrown;
-        },
-      );
+      try {
+        return ReflectApply(thenFn, result, [
+          (res: Response) => {
+            file(true);
+            return res;
+          },
+          (thrown: unknown) => {
+            file(false);
+            throw thrown;
+          },
+        ]) as Promise<Response>;
+      } catch {
+        file(false);
+        return result;
+      }
     }
     if (!deliberate) file(false); // no app recovery path: Hono's default 500 is not one
     if (deliberate) {

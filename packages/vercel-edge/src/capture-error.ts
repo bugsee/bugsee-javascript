@@ -16,7 +16,7 @@ export interface CaptureEdgeErrorOptions {
    */
   recovered?: boolean;
   /**
-   * A call-site stack the caller captured SYNCHRONOUSLY at the framework hook (`captureCallSiteStack`), for a report filed later
+   * A call-site stack the caller captured SYNCHRONOUSLY at the framework hook (`captureEdgeCallSite`), for a report filed later
    * (after an async app handler settles, the live stack is only microtask frames). Default: captured here (#684).
    */
   callSiteStack?: string;
@@ -24,7 +24,7 @@ export interface CaptureEdgeErrorOptions {
 
 /**
  * Report an error a framework's error hook caught and turned into a response, from inside the active invocation context.
- * It is filed as an UNHANDLED error by default (`handled: false`, never a crash; HANDLED when `recovered` is set): the SDK sees no app recovery path, and the isolate survives (#678).
+ * It is filed as an UNHANDLED error by default (`handled: false`, never a crash): the SDK sees no app recovery path, and the isolate survives (#678). `recovered: true` files it HANDLED instead (#684).
  *
  * `withBugsee` / `runInEdgeContext` only see errors that PROPAGATE out of the handler. A framework that
  * catches the throw and turns it into a response (Hono's `compose`, for one) hides it from them; the
