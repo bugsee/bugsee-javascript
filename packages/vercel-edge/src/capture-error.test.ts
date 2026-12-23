@@ -26,8 +26,10 @@ describe('captureEdgeError', () => {
     expect(logException).toHaveBeenCalledWith(error, {
       mechanism: 'uncaught',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
+    expect((logException.mock.calls as unknown[][])[0]?.[1]).not.toHaveProperty('uncaught'); // never a crash (#678)
   });
 
   it('falls back to the isolate singleton client (carrier) when none is given', () => {
@@ -39,6 +41,7 @@ describe('captureEdgeError', () => {
     expect(logException).toHaveBeenCalledWith(error, {
       mechanism: 'uncaught',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });
