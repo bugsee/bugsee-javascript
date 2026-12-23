@@ -1,7 +1,11 @@
 import type { Bugsee } from '@bugsee/browser';
 import { ObjectAssign } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observeZoneUnhandledRejections, type ZoneRejectionOptions } from './zone-rejections';
+import {
+  observeZoneUnhandledRejections,
+  WINDOW_GRACE_MS,
+  type ZoneRejectionOptions,
+} from './zone-rejections';
 
 /** The node test environment has no window: say it is a browser unless a test is about the server. */
 const observe = (options: ZoneRejectionOptions = {}) =>
@@ -104,6 +108,101 @@ describe('observeZoneUnhandledRejections', () => {
       const zone: FakeZone = { [HANDLER]: prior };
       restore.push(observe({ getClient: () => client, zone }));
       expect(() => slotOf(zone).call(undefined, wrapped('x'))).toThrow('task.zone is undefined');
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // #690: in the wrapping mode Chromium and WebKit deliver a window `unhandledrejection` one task AFTER zone.js's own dispatch threw; core files
+  // it, and cannot dedupe a reason that is not the same Error object. So a wrapped non-Error reason waits for that event.
+  describe('a wrapped non-Error reason is not reported twice (the window may hear of it too)', () => {
+    type Listener = (event: { reason?: unknown }) => void;
+    const listeners = new Map<string, Set<Listener>>();
+    const fireWindow = (type: string, event: { reason?: unknown } = {}) => {
+      for (const l of [...(listeners.get(type) ?? [])]) l(event);
+    };
+    const count = (type: string) => listeners.get(type)?.size ?? 0;
+    const installWindow = () => {
+      const g = globalThis as Record<string, unknown>;
+      g.addEventListener = (type: string, l: Listener) => {
+        listeners.set(type, (listeners.get(type) ?? new Set()).add(l));
+      };
+      g.removeEventListener = (type: string, l: Listener) => void listeners.get(type)?.delete(l);
+      vi.useFakeTimers();
+      restore.push(() => {
+        vi.useRealTimers();
+        listeners.clear();
+        delete g.addEventListener;
+        delete g.removeEventListener;
+      });
+    };
+    const setup = () => {
+      installWindow();
+      const { client, logException } = fakeClient();
+      const zone: FakeZone = {};
+      restore.push(observe({ getClient: () => client, zone }));
+      return { zone, logException };
+    };
+
+    it('the window event for the SAME reason cancels the report (core files that one): exactly one report in all', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('twice'));
+      expect(logException).not.toHaveBeenCalled(); // held back
+      fireWindow('unhandledrejection', { reason: 'twice' });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled(); // the window path reports it; ours never does
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0); // listeners released
+    });
+
+    it('with no window event (Firefox) it is sent once the grace period ends, never lost', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('only once'));
+      vi.advanceTimersByTime(WINDOW_GRACE_MS - 1);
+      expect(logException).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe('only once');
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0);
+      fireWindow('unhandledrejection', { reason: 'only once' }); // a late event does nothing more
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a window event for ANOTHER reason does not cancel it', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('mine'));
+      fireWindow('unhandledrejection', { reason: 'someone else' });
+      fireWindow('unhandledrejection', {});
+      expect(count('unhandledrejection')).toBe(1); // still waiting
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a page going away sends it at once (the pending report is not lost with the page), and only once', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('leaving'));
+      fireWindow('pagehide');
+      expect(logException).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a wrapped Error is reported at once (core dedupes it by identity), without listening', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped(new Error('same object')));
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(count('unhandledrejection')).toBe(0);
+    });
+
+    it('a RAW (unwrapped) rejection is reported at once: the window never hears of it', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, 'raw string');
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(count('unhandledrejection')).toBe(0);
+    });
+
+    it('a window without removeEventListener cannot hold anything back: sent at once', () => {
+      const { zone, logException } = setup();
+      delete (globalThis as Record<string, unknown>).removeEventListener;
+      slotOf(zone).call(undefined, wrapped('no remove'));
       expect(logException).toHaveBeenCalledTimes(1);
     });
   });

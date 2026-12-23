@@ -301,6 +301,9 @@ importers:
       '@types/node':
         specifier: ^22.20.8
         version: 22.20.8
+      zone.js:
+        specifier: 0.16.4
+        version: 0.16.4
 
   packages/astro:
     dependencies:
