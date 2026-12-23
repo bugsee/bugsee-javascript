@@ -148,8 +148,8 @@ describe('one thrown object is one report, through flood control and the fail-op
   it.each([
     ['a throwing scrubber', throwingScrubber],
     ['a copy-returning scrubber', copyScrubber],
-  ])('logged then rethrown to window.onerror with %s: ONE report, the crash, scrubbed', async (_name, before) => {
-    const { client, w, requests, leaked } = setup({ before });
+  ])('logged then rethrown to window.onerror with %s: ONE report, an UNHANDLED error (never a crash), scrubbed', async (_name, before) => {
+    const { client, w, requests, leaked, bundles } = setup({ before });
     const error = new Error(SECRET);
     const result = client.logException(error);
     w.rethrow(error); // the app's `catch (e) { Bugsee.logException(e); throw e }`
@@ -157,11 +157,15 @@ describe('one thrown object is one report, through flood control and the fail-op
     await client.flush();
     expect(requests()).toHaveLength(1);
     expect(requests()[0]).toMatchObject({
-      type: 'crash',
+      type: 'error',
       summary: '[R]',
       description: '[R]',
-      source: { type: 'crash', mechanism: 'uncaught' },
+      source: { type: 'error', mechanism: 'programmatic' },
     });
+    // The rethrow says nobody recovered from it: the logged report's crash.json turns unhandled (#659).
+    expect(
+      (JSON.parse(bundles()[0]?.['crash.json'] as string) as { handled: boolean }).handled,
+    ).toBe(false);
     expect(leaked()).toEqual([]); // nowhere: not in a bundle file, not in any marker written along the way
   });
 
@@ -180,67 +184,66 @@ describe('one thrown object is one report, through flood control and the fail-op
     expect(leaked()).toEqual([]);
   });
 
-  // Round 15 (finding 2, owner rule: only an explicit null from `before` vetoes THAT report). A handler that drops ERRORS but keeps
-  // crashes, with the app's `catch (e) { logException(e); throw e }`: the vetoed error must not silence the crash it turns out to be.
-  // And the mirror: a vetoed crash does not silence a later rejection of the same object.
-  it('a vetoed logged ERROR: its rethrow to window.onerror is filed as the crash, through `before`', async () => {
+  // Round 15 (owner rule: only an explicit null from `before` vetoes THAT report). A page-alive uncaught error is the same TYPE as a logged
+  // error (#659), so an error the app's handler vetoed stays quiet when its rethrow reaches window.onerror: one decision, one veto.
+  it('a vetoed logged ERROR: its rethrow to window.onerror stays quiet behind the veto (never handed to `before` twice)', async () => {
     const seen: string[] = [];
     const { client, w, requests } = setup({
       before: (request) => {
         seen.push(request.report.type);
-        return request.report.type === 'error' ? null : request;
+        return null;
       },
     });
     const error = new Error('logged, vetoed as an error, rethrown');
     expect(await client.logException(error)).toEqual({ ok: false });
     w.rethrow(error);
     await client.flush();
-    expect(seen).toEqual(['error', 'crash']);
-    expect(requests().map((r) => [r.type, (r.source as { mechanism: string }).mechanism])).toEqual([
-      ['crash', 'uncaught'],
-    ]);
+    expect(seen).toEqual(['error']);
+    expect(requests()).toEqual([]);
   });
 
-  it('a vetoed CRASH (window.onerror): a later rejection of the same object is filed as the error; a second crash stays quiet', async () => {
-    const { client, w, requests } = setup({
-      before: (request) => (request.report.type === 'crash' ? null : request),
-    });
-    const error = new Error('crash vetoed, then rejected');
-    w.rethrow(error);
-    w.reject(error);
-    w.rethrow(error);
-    await client.flush();
-    expect(requests().map((r) => r.type)).toEqual(['error']);
-  });
-
-  it('a vetoed CRASH: the same object crashing again stays quiet behind the veto (never handed to `before` twice); logging it files the error', async () => {
+  it('a vetoed uncaught error (window.onerror): a later rejection and a second throw of the same object stay quiet behind the veto', async () => {
     const seen: string[] = [];
     const { client, w, requests } = setup({
       before: (request) => {
         seen.push(request.report.type);
-        return request.report.type === 'crash' ? null : request;
+        return null;
       },
     });
-    const error = new Error('crash vetoed, crashes again, then logged');
+    const error = new Error('uncaught vetoed, then rejected and thrown again');
     w.rethrow(error);
+    w.reject(error);
     w.rethrow(error);
     await client.flush();
-    expect(seen).toEqual(['crash']);
-    expect(await client.logException(error)).toEqual({ ok: true });
-    await client.flush();
-    expect(seen).toEqual(['crash', 'error']);
-    expect(requests().map((r) => r.type)).toEqual(['error']);
+    expect(seen).toEqual(['error']);
+    expect(requests()).toEqual([]);
   });
 
-  it('a detected rejection then the crash of the same object: ONE report, and flood control counted it ONCE', async () => {
-    // 2 per signature: the incident (rejection upgraded to the crash) must leave room for exactly ONE more of the same signature.
+  it('a vetoed uncaught error: the application’s own logException of the same object is quiet behind that veto too (same type, one decision)', async () => {
+    const seen: string[] = [];
+    const { client, w, requests } = setup({
+      before: (request) => {
+        seen.push(request.report.type);
+        return null;
+      },
+    });
+    const error = new Error('uncaught vetoed, then logged');
+    w.rethrow(error);
+    expect(await client.logException(error)).toEqual({ ok: false });
+    await client.flush();
+    expect(seen).toEqual(['error']); // `before` was asked once
+    expect(requests()).toEqual([]);
+  });
+
+  it('a detected rejection then the uncaught throw of the same object: ONE report, and flood control counted it ONCE', async () => {
+    // 2 per signature: the incident must leave room for exactly ONE more of the same signature.
     const { client, w, requests, told } = setup({ before: copyScrubber, perSignature: 2 });
     const make = (): Error => new Error('same signature every time');
     const first = make();
     w.reject(first);
-    w.rethrow(first); // the upgrade: no second report, no second token
+    w.rethrow(first); // the same incident: no second report, no second token
     await client.flush();
-    expect(requests().map((r) => r.type)).toEqual(['crash']);
+    expect(requests().map((r) => r.type)).toEqual(['error']);
     w.reject(make()); // the second token
     w.reject(make()); // over the limit: dropped
     await client.flush();
@@ -248,45 +251,23 @@ describe('one thrown object is one report, through flood control and the fail-op
     expect(told.some((text) => /flood|limit/i.test(text))).toBe(true);
   });
 
-  it('logException spends no flood budget, and neither does its crash upgrade', async () => {
+  it('logException spends no flood budget, and neither does the rethrow of the same object', async () => {
     const { client, w, requests } = setup({ perSignature: 1 });
     const make = (): Error => new Error('same signature every time'); // one line: one stack, one signature
     const error = make();
     const result = client.logException(error);
-    w.rethrow(error); // upgraded: not a detected report of its own
+    w.rethrow(error); // the same incident: not a detected report of its own
     await result;
     w.rethrow(make()); // the ONE detected token of this signature
     w.rethrow(make()); // dropped
     await client.flush();
-    expect(requests().map((r) => r.type)).toEqual(['crash', 'crash']);
+    expect(requests().map((r) => [r.type, (r.source as { mechanism: string }).mechanism])).toEqual([
+      ['error', 'programmatic'],
+      ['error', 'uncaught'],
+    ]);
   });
 
-  it('a detection flood control DROPPED is forgotten: a crash of the same object is filed, not lost behind an old veto', async () => {
-    const vetoedOnce = new Set<unknown>();
-    let first: Error | undefined;
-    const { client, w, requests, advance } = setup({
-      perSignature: 1,
-      before: (request) => {
-        // The app vetoes the FIRST occurrence of `first` only.
-        if (request.report.type === 'error' && first !== undefined && !vetoedOnce.has(first)) {
-          vetoedOnce.add(first);
-          return null;
-        }
-        return request;
-      },
-    });
-    const make = (): Error => new Error('same signature every time');
-    first = make();
-    w.reject(first); // vetoed: this client stays quiet behind it for the dedup window
-    advance(11_000); // past the 10 s dedup window: the same object is a new occurrence
-    w.reject(make()); // spends the one token of the signature
-    w.reject(first); // a new occurrence, admitted by nobody: flood control drops it, no report stands for it
-    w.rethrow(first); // the crash of that object: filed on its own (a different signature), NOT read as the old veto
-    await client.flush();
-    expect(requests().map((r) => r.type)).toEqual(['error', 'crash']);
-  });
-
-  it('the crash upgrade does not fill in an email the error’s `before` removed; the attributes ride along as the error left them', async () => {
+  it('the unhandled flip does not fill in an email the error’s `before` removed; the attributes ride along as the error left them', async () => {
     const { client, w, requests, markers } = setup({
       userIdentifier: 'user@secret.example',
       before: (request) => {
@@ -303,26 +284,26 @@ describe('one thrown object is one report, through flood control and the fail-op
     await result;
     await client.flush();
     expect(requests()).toHaveLength(1);
-    expect(requests()[0]).toMatchObject({ type: 'crash' });
+    expect(requests()[0]).toMatchObject({ type: 'error' });
     expect(requests()[0]).not.toHaveProperty('email');
     expect(JSON.stringify(markers)).not.toContain('user@secret.example');
-    expect(markers.map((m) => m.request.report.type)).toEqual(['error', 'crash']);
+    expect(markers.map((m) => m.request.report.type)).toEqual(['error', 'error']);
     expect(markers.at(-1)?.request.report.attributes).toEqual({ kept: 'yes' });
   });
 
-  it('without a `before`, the upgraded crash keeps the email populated for the error (it was not removed)', async () => {
+  it('without a `before`, the rethrown error keeps the email populated (it was not removed)', async () => {
     const { client, w, requests } = setup({ userIdentifier: 'u@e.com' });
     const error = new Error('logged, rethrown');
     const result = client.logException(error);
     w.rethrow(error);
     await result;
     await client.flush();
-    expect(requests()).toEqual([expect.objectContaining({ type: 'crash', email: 'u@e.com' })]);
+    expect(requests()).toEqual([expect.objectContaining({ type: 'error', email: 'u@e.com' })]);
   });
 });
 
-describe('the recovery marker of an upgraded report', () => {
-  it('a marker rewrite that fails on the upgrade RETIRES the marker (it holds the error as it was)', async () => {
+describe('the recovery marker of a report made unhandled', () => {
+  it('a marker rewrite that fails on the unhandled flip RETIRES the marker (it holds the error as it was)', async () => {
     const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
     let puts = 0;
     const remove = vi.fn();
@@ -358,7 +339,7 @@ describe('the recovery marker of an upgraded report', () => {
     await result;
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect((enqueue.mock.calls[0]?.[0] as IdentifiedBundle).request).toMatchObject({
-      type: 'crash',
+      type: 'error',
     });
   });
 });
@@ -366,11 +347,10 @@ describe('the recovery marker of an upgraded report', () => {
 // An object submitted again (a `before` that returns one fixed request) goes on as a COPY (the stackless follow-up): the dedup must
 // record the copy that is actually in flight, so the crash upgrade reaches what ships instead of the earlier, already read submission.
 describe('the dedup records the request in flight', () => {
-  it('a `before` returning a fixed request: the second error goes on as a copy, and its rethrow upgrades THAT copy', async () => {
+  it('a `before` returning a fixed request: the second error goes on as a copy, and its rethrow flips THAT copy unhandled', async () => {
     let fixed: ReportingRequest | undefined;
-    const { client, w, requests } = setup({
+    const { client, w, requests, bundles } = setup({
       before: (request) => {
-        if (request.report.type !== 'error') return request; // the crash candidate is left as it is
         fixed ??= request;
         return fixed;
       },
@@ -382,6 +362,12 @@ describe('the dedup records the request in flight', () => {
     w.rethrow(second);
     await result;
     await client.flush();
-    expect(requests().map((r) => r.type)).toEqual(['error', 'crash']); // not a third report beside an un-upgraded copy
+    expect(requests().map((r) => r.type)).toEqual(['error', 'error']); // not a third report beside an unflipped copy
+    // The first submission stays handled; only the copy that ships second is flipped.
+    expect(
+      bundles().map(
+        (files) => (JSON.parse(files['crash.json'] as string) as { handled: boolean }).handled,
+      ),
+    ).toEqual([true, false]);
   });
 });

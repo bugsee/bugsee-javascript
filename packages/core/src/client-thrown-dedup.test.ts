@@ -761,8 +761,10 @@ function built(
     return { ok: true };
   });
   const markerTypes: string[] = []; // read AT put time: the marker may share objects with the live report
+  const markerHandled: unknown[] = []; // the `crash.json` handled flag each marker write carried
   const put = vi.fn<(marker: ReportMarker) => void>((marker) => {
     markerTypes.push(marker.request.report.type);
+    markerHandled.push((marker.request.report.crash as { handled?: boolean } | undefined)?.handled);
     if (options.putThrows === true) {
       throw new Error('marker write failed (ENOSPC)');
     }
@@ -797,8 +799,11 @@ function built(
     stop: () => {},
   });
   client.launch();
-  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): unknown =>
-    sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
+  const detect = (
+    thrown: unknown,
+    type: 'crash' | 'error' = 'crash',
+    mechanism: 'uncaught' | 'unhandledrejection' = 'uncaught',
+  ): unknown => sink?.(createReportingRequest({ source: { type, mechanism }, thrown }));
   interface Uploaded {
     type?: string;
     severity?: number;
@@ -814,7 +819,17 @@ function built(
   const advance = (ms: number): void => {
     now += ms;
   };
-  return { client, detect, enqueue, put, markerTypes, uploaded, crashJsonOf, advance };
+  return {
+    client,
+    detect,
+    enqueue,
+    put,
+    markerTypes,
+    markerHandled,
+    uploaded,
+    crashJsonOf,
+    advance,
+  };
 }
 
 describe('createClient — the URL filters and the crash upgrade of a logged report', () => {
@@ -1080,7 +1095,7 @@ describe('createClient — a crash detector upgrades the unread logException rep
     const { client, detect, uploaded, markerTypes } = built();
     const error = new Error('rejected after logging');
     const result = client.logException(error);
-    detect(error, 'error');
+    detect(error, 'error', 'unhandledrejection');
     await result;
     expect(uploaded()).toEqual([
       expect.objectContaining({
@@ -1089,6 +1104,122 @@ describe('createClient — a crash detector upgrades the unread logException rep
       }),
     ]);
     expect(markerTypes).toEqual(['error']);
+  });
+
+  // #659: a page-alive uncaught error is an unhandled ERROR, never a crash. A logged object that reaches it was not recovered from.
+  it('a page-alive uncaught error (type error) reaching a logged object makes the ONE report unhandled, still an error', async () => {
+    const { client, detect, uploaded, markerTypes, markerHandled, crashJsonOf } = built();
+    const error = new Error('logged, then escaped');
+    const result = client.logException(error);
+    expect(detect(error, 'error')).toBe(true);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+    ]);
+    expect(crashJsonOf(0).handled).toBe(false);
+    expect(markerTypes).toEqual(['error', 'error']); // written, then rewritten with the flipped flag
+    expect(markerHandled).toEqual([true, false]); // the recovery marker of a page that dies now says unhandled too
+  });
+
+  it('an unhandled rejection reaching a logged object leaves the report handled', async () => {
+    const { client, detect, crashJsonOf } = built();
+    const error = new Error('logged, then rejected');
+    const result = client.logException(error);
+    detect(error, 'error', 'unhandledrejection');
+    await result;
+    expect(crashJsonOf(0).handled).toBe(true);
+  });
+
+  it('a logged object that is ALREADY unhandled is not rewritten again (no second marker write)', async () => {
+    const { client, detect, put, crashJsonOf } = built();
+    const error = new Error('already unhandled');
+    const result = asInternalClient(client).logException(error, { unhandled: true });
+    detect(error, 'error');
+    await result;
+    expect(crashJsonOf(0).handled).toBe(false);
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('an uncaught ERROR never changes a logged report that is a crash (the crash stays, one report)', async () => {
+    const { client, detect, uploaded, put } = built();
+    const error = new Error('logged as a crash');
+    const result = asInternalClient(client).logException(error, {
+      mechanism: 'uncaught',
+      uncaught: true,
+    });
+    detect(error, 'error');
+    await result;
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('a report whose `crash` the application’s `before` removed has nothing to flip: still one report, no error', async () => {
+    const onError = vi.fn();
+    const { client, detect, uploaded } = built({
+      onError,
+      before: (request) => {
+        delete (request.report as { crash?: unknown }).crash;
+        return request;
+      },
+    });
+    const error = new Error('crash removed by before');
+    const result = client.logException(error);
+    detect(error, 'error');
+    await result;
+    expect(uploaded()).toHaveLength(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('a `crash` the application’s `before` set to null has nothing to flip: one report, nothing thrown or told by the flip', async () => {
+    const told = async (withDetection: boolean): Promise<number> => {
+      const onError = vi.fn();
+      const { client, detect, uploaded } = built({
+        onError,
+        before: (request) => {
+          (request.report as { crash?: unknown }).crash = null;
+          return request;
+        },
+      });
+      const error = new Error('null crash');
+      const result = client.logException(error);
+      if (withDetection) expect(detect(error, 'error')).toBe(true);
+      await result;
+      expect(uploaded()).toHaveLength(1);
+      return onError.mock.calls.length;
+    };
+    expect(await told(true)).toBe(await told(false)); // whatever assembly tells, the flip adds nothing
+  });
+
+  it('a report the application froze keeps handled: true; the failed flip is told once and the one report still ships', async () => {
+    const onError = vi.fn();
+    const { client, detect, uploaded, crashJsonOf } = built({
+      onError,
+      before: (request) => {
+        Object.freeze(request.report);
+        return request;
+      },
+    });
+    const error = new Error('frozen by before');
+    const result = client.logException(error);
+    expect(detect(error, 'error')).toBe(true);
+    await result;
+    expect(uploaded()).toHaveLength(1);
+    expect(crashJsonOf(0).handled).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('the unhandled flip is not made once the report was read (assembly began)', async () => {
+    const { client, detect, crashJsonOf, put } = built();
+    const error = new Error('already assembling');
+    const result = client.logException(error);
+    await result;
+    await client.flush();
+    detect(error, 'error');
+    expect(crashJsonOf(0).handled).toBe(true);
+    expect(put).toHaveBeenCalledTimes(1); // nothing rewritten for a report already read
   });
 
   it('upgrades the request actually submitted, also when a handler replaced it', async () => {

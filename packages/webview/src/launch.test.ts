@@ -2075,13 +2075,18 @@ describe('launch (webview)', () => {
       lineno: 1,
       colno: 2,
     });
-    expect(
-      entriesOfType(fake.msgs(), 'crash').some((e) => JSON.stringify(e.p).includes('detected-wv')),
-    ).toBe(true);
+    const detected = entriesOfType(fake.msgs(), 'crash').filter((e) =>
+      JSON.stringify(e.p).includes('detected-wv'),
+    );
+    expect(detected).toHaveLength(1);
+    // The entry kind of the stream is native's; the REPORT inside says what it is: an unhandled error, never a crash (#659).
+    const payload = JSON.stringify(detected[0]?.p);
+    expect(payload).toContain('"source":{"type":"error","mechanism":"uncaught"}');
+    expect(payload).not.toContain('"type":"crash"');
   });
 
   // #336: catch + log + rethrow is ONE report on every engine (WebKit fires the window `error` event after the queued microtasks).
-  it('catch + logException + rethrow in one task is ONE crash entry: the detected crash upgrades the held logged report', async () => {
+  it('catch + logException + rethrow in one task is ONE entry: the uncaught error is the same incident, made unhandled (never a crash, #659)', async () => {
     const fake = fakeGlobal();
     const win = fakeEventTarget();
     const client = track(
@@ -2098,7 +2103,11 @@ describe('launch (webview)', () => {
       JSONStringify(e.p).includes('rethrown-wv'),
     );
     expect(crashes).toHaveLength(1);
-    expect(JSONStringify(crashes[0]?.p)).toContain('uncaught'); // the crash, not the handled report
+    const payload = JSONStringify(crashes[0]?.p);
+    expect(payload).toContain('"type":"error"'); // an error report, never a crash
+    expect(payload).not.toContain('"type":"crash"');
+    expect(payload).toContain('"handled":false'); // and the one report now says it was not recovered from
+    expect(payload).not.toContain('"handled":true');
   });
 
   // #336: nothing crosses behind `bye`, and nothing of the old session lands in the next one.

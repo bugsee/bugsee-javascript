@@ -169,18 +169,24 @@ describe('reportDefault{Crash,Error}Priority', () => {
   const fireWindowError = () =>
     window.dispatchEvent(new ErrorEvent('error', { message: 'boom', error: new Error('boom') }));
 
-  it('gives a detected crash the configured severity', async () => {
-    const { client, http } = await start({ reportDefaultCrashPriority: 'low' });
+  // #659: a window `error` is an unhandled ERROR (the page is alive), so it takes the ERROR priority, never the crash one.
+  it('gives a window error the configured ERROR severity, not the crash one', async () => {
+    const { client, http } = await start({
+      reportDefaultErrorPriority: 'low',
+      reportDefaultCrashPriority: 'critical',
+    });
     fireWindowError();
     await client.flush(2000);
-    expect(requestOf(uploads(http)[0] as Record<string, Uint8Array>).severity).toBe(1); // low
+    const request = requestOf(uploads(http)[0] as Record<string, Uint8Array>);
+    expect(request.source).toEqual({ type: 'error', mechanism: 'uncaught' });
+    expect(request.severity).toBe(1); // low
   });
 
-  it('keeps blocker for a crash by default', async () => {
+  it('keeps the error default (high) for a window error, not blocker', async () => {
     const { client, http } = await start();
     fireWindowError();
     await client.flush(2000);
-    expect(requestOf(uploads(http)[0] as Record<string, Uint8Array>).severity).toBe(5);
+    expect(requestOf(uploads(http)[0] as Record<string, Uint8Array>).severity).toBe(3);
   });
 
   it('gives logException the configured error severity, and an explicit severity still wins', async () => {

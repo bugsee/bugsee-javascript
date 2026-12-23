@@ -85,7 +85,7 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
     'flushTimeoutMs',
     onError,
   );
-  // `rethrown`: the error goes on to the host uncaught, so it is reported as the crash it is (what the global
+  // `rethrown`: the error goes on to the host uncaught, so it is reported as the unhandled error it is (what the global
   // `error` detector would file, which then skips the same object). A swallowed async rejection is not.
   const capture = (error: unknown, rethrown = false): void => {
     // The call site above this wrapper (round 17): what locates a value with no stack of its own, a stripped Error included, behind its
@@ -96,7 +96,8 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
         asInternalClient(client).logException(error, {
           mechanism: 'uncaught',
           detected: true, // the wrapper's own capture: flood-controlled like a detected error
-          ...(rethrown ? { uncaught: true } : {}),
+          // The worker survives the throw: an unhandled error, never a crash (the global detector files the same, and skips this object).
+          ...(rethrown ? { unhandled: true } : {}),
           ...(callSiteStack !== undefined ? { callSiteStack } : {}),
         }),
       onError,

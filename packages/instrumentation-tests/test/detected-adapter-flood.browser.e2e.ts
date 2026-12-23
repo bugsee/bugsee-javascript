@@ -1,7 +1,7 @@
 // REAL Chromium, Firefox and WebKit: flood control of the errors a framework adapter reports. An adapter (Angular's ErrorHandler, a
 // React/Vue/Svelte/Solid boundary, reached here through `reportReactError`, the same `@bugsee/web-adapter` seam) reports an error with
-// `logException`, and the SAME thrown object then reaches the SDK's window `error` detector, which upgrades the report to the crash it
-// was. Both used to bypass flood control (`logException` is exempt and the upgrade is not charged): 25 throws uploaded 25 reports.
+// `logException`, and the SAME thrown object then reaches the SDK's window `error` detector, which makes that one report unhandled
+// (`handled: false`; an error, never a crash, #659). Both used to bypass flood control (`logException` is exempt and the upgrade is not charged): 25 throws uploaded 25 reports.
 // The adapter's report is a DETECTED report now (`detected: true`): the budget is spent once per incident, a dropped incident stays
 // quiet when the window `error` meets it, and the drop is counted and noted. The application's OWN `logException` stays uncapped.
 import { fileURLToPath } from 'node:url';
@@ -100,11 +100,11 @@ describe.each(ENGINES)('flood control of adapter-reported errors - real $name', 
       await collector?.close();
     });
 
-    it('uploads 5 of the 25 identical errors (one report per incident, the crash), not 25', () => {
+    it('uploads 5 of the 25 identical errors (one report per incident, an error), not 25', () => {
       const flood = summariesOf(bundles, 'adapter flood');
       expect(flood).toHaveLength(5);
-      expect(flood.every((r) => r.type === 'crash')).toBe(true);
-      // The ADAPTER filed them (its component stack is on every one), and the window error upgraded them: not the detector alone.
+      expect(flood.every((r) => r.type === 'error')).toBe(true);
+      // The ADAPTER filed them (its component stack is on every one), and the window error met the same objects: not the detector alone.
       expect(flood.every((r) => (r.description ?? '').includes('AdapterProbe'))).toBe(true);
       expect(summariesOf(bundles, 'after the flood')).toHaveLength(1);
       expect(bundles).toHaveLength(6);

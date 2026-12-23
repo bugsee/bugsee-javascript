@@ -158,7 +158,10 @@ export interface BugseeWorkerLaunchOptions {
    * aborted requests are not reported (mobile parity). Default false.
    */
   detectHttpErrors?: boolean;
-  /** Severity a crash report starts with. Default `blocker`. */
+  /**
+   * Severity a crash report starts with. Default `blocker`. A worker-alive uncaught error here is an unhandled ERROR (#659), so it takes
+   * `reportDefaultErrorPriority`: no report this runtime files is a crash any more, and this option no longer changes anything here.
+   */
   reportDefaultCrashPriority?: SeverityLevel;
   /** Severity an error report starts with. Default `high`. */
   reportDefaultErrorPriority?: SeverityLevel;
@@ -167,7 +170,7 @@ export interface BugseeWorkerLaunchOptions {
   /** `notify()` batching window in ms (0 = send as soon as the tick ends). Default 0. */
   notifyFlushDelay?: number;
   /**
-   * Drop crash and handled-error reports whose message matches: a string matches as a SUBSTRING, a RegExp as a
+   * Drop crash and error reports (handled or not) whose message matches: a string matches as a SUBSTRING, a RegExp as a
    * search (anchor it, `/^Script error\.$/`, for an exact match). Matched against the report summary, the exception
    * reason and `Name: reason`. The report is built first and then dropped, so an opaque cross-origin "Script error."
    * can be filtered. A dropped report is neither uploaded nor queued nor recovered, and a user-initiated bug report
@@ -473,7 +476,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
       // A failed dynamic import has no stack frames in any browser engine: the shared enricher names the module instead of
       // shipping `frames: []` (the detection providers imported above already use it; this is the logException path).
       enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
-      // A logged report waits one task before assembly (#336), as in the page: catch + log + rethrow is ONE report, the crash.
+      // A logged report waits one task before assembly (#336), as in the page: catch + log + rethrow is ONE report, an unhandled error.
       holdLoggedReport: nextTask,
       ...(options.lifecycleEventsListener !== undefined
         ? { lifecycleEventsListener: options.lifecycleEventsListener }
@@ -516,7 +519,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
     // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
 
-    // Detection: global `error` → crash, `unhandledrejection` → error, on the worker scope (gated by
+    // Detection: global `error` → unhandled error, `unhandledrejection` → error, on the worker scope (gated by
     // detectCrashes via each provider's controllingOption). Skipped if there is no worker global (non-worker).
     if (scope !== undefined) {
       client.addDetectionProvider(
@@ -538,7 +541,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
       }
       client.addDetectionProvider(createUnhandledRejectionProvider(scope, originReporting));
       // Tell the page's Bugsee that this worker reports its own uncaught errors, so it drops the browser's echo of
-      // them on `window` instead of filing a second crash (#265). Dedicated workers only; gated like the detector.
+      // them on `window` instead of filing a second report (#265). Dedicated workers only; gated like the detector.
       const workerUrl = (scope as { location?: { href?: unknown } }).location?.href;
       if (platformType === 'web-worker' && typeof workerUrl === 'string') {
         let stopAnnouncing: (() => void) | undefined;

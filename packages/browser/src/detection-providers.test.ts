@@ -176,7 +176,7 @@ describe('createWindowErrorProvider', () => {
     });
   });
 
-  it('reports a crash (mechanism uncaught) with summary + scrubbed stack from event.error', () => {
+  it('reports an UNHANDLED ERROR (mechanism uncaught, never a crash: the page is alive) with summary + scrubbed stack from event.error', () => {
     const w = fakeWindow();
     const requests = started(createWindowErrorProvider(w.win));
     const err = new Error('boom');
@@ -184,8 +184,8 @@ describe('createWindowErrorProvider', () => {
     w.emit('error', { error: err });
     expect(requests).toHaveLength(1);
     const req = requests[0] as ReportingRequest;
-    expect(req.source).toEqual({ type: 'crash', mechanism: 'uncaught' });
-    expect(req.report.type).toBe('crash');
+    expect(req.source).toEqual({ type: 'error', mechanism: 'uncaught' });
+    expect(req.report.type).toBe('error');
     expect(req.report.summary).toBe('boom');
     expect(req.report.description).toBe('    at doWork (https://app.test/work.js:3:7)');
     // SC3: crash.json attached (handled:false), parsed with the browser's multi-engine parser (Firefox dialect).

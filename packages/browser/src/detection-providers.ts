@@ -31,7 +31,7 @@ import {
 
 // Browser crash/error detection providers (globalErrorInterceptor on the browser,
 // mechanisms). Each subscribes to a window event and submits a ReportingRequest via
-// DetectionProviderBase: `error` → crash (mechanism 'uncaught'), `unhandledrejection` → error
+// DetectionProviderBase: `error` → unhandled error (mechanism 'uncaught', never a crash: the page is alive), `unhandledrejection` → error
 // (mechanism 'unhandledrejection'). They DETECT + submit only; flush policy lives in launch(). The
 // window event target is injectable for tests. Unlike node there is no process.exit window — the
 // browser flushes via the pipeline / pagehide.
@@ -328,8 +328,8 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
 
   /** The page's echo of a worker error (no thrown value, the worker script as the file) can only be told from the
    *  page's own error once the observer has learned, from asynchronous replies to the `who` it posts at start,
-   *  which workers run Bugsee (those file the crash themselves, #265). That has not happened at replay time, and
-   *  reporting would double-report such a worker's crash, while waiting for the replies would lose the crash of a
+   *  which workers run Bugsee (those file the error themselves, #265). That has not happened at replay time, and
+   *  reporting would double-report such a worker's error, while waiting for the replies would lose the error of a
    *  worker that threw BEFORE its own launch. Such an early echo is therefore NOT replayed: exactly what happened
    *  to it before the early buffer existed, so nothing regresses. A page error that carries a thrown value, and an
    *  opaque cross-origin error with no file, are unaffected. */
@@ -349,7 +349,7 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   protected onDetected(event: Event): void {
     const errorEvent = event as ErrorEvent;
     // The browser echoes a dedicated worker's uncaught error on the page (`error` null: it crossed a realm). When
-    // that worker runs Bugsee it files the crash itself, so this copy would be a duplicate (#265).
+    // that worker runs Bugsee it files the error itself, so this copy would be a duplicate (#265).
     if (errorEvent.error == null && this.#workerSessions?.owns(errorEvent.filename) === true) {
       return;
     }
@@ -362,7 +362,7 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
     // The thrown value (absent for a cross-origin "Script error." → no crash.json).
     const crash = crashOfErrorEvent(errorEvent, this.origins);
     this.handleReportingRequest(
-      this.createCrashReport({
+      this.createErrorReport({
         mechanism: 'uncaught',
         summary,
         ...(description !== undefined ? { description } : {}),
@@ -487,7 +487,7 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
   }
 }
 
-/** Detect a window `error` event and report it as a crash. */
+/** Detect a window `error` event and report it as an unhandled error (the page is alive: never a crash). */
 export function createWindowErrorProvider(
   win: WindowEvents = window,
   origins?: AsyncOriginReporting,

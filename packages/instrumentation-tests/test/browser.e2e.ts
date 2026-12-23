@@ -192,7 +192,7 @@ describe('@bugsee/browser — REAL Chromium end to end', () => {
       try {
         const run = await runScenario(browser, pages.url, collector.url, 'main');
         sdkErrors = run.sdkErrors;
-        // Two reports: the logged exception and the uncaught `window.onerror` crash.
+        // Two reports: the logged exception and the uncaught `window.onerror` error.
         await waitForUploads(collector, 2);
       } finally {
         await pages.close();
@@ -250,15 +250,15 @@ describe('@bugsee/browser — REAL Chromium end to end', () => {
 
     it('reports the REAL uncaught error that reached window.onerror', () => {
       const requests = bundles.map((b) => b.request as BugseeRequest);
-      const crash = requests.find((r) => r.summary === 'e2e browser uncaught failure');
+      const uncaught = requests.find((r) => r.summary === 'e2e browser uncaught failure');
       expect(
-        crash,
-        `no uncaught crash among ${JSON.stringify(requests.map((r) => r.summary))}`,
+        uncaught,
+        `no uncaught error among ${JSON.stringify(requests.map((r) => r.summary))}`,
       ).toBeDefined();
-      // Not merely "a report arrived": it is typed as a CRASH with the uncaught mechanism, which is what
-      // separates a real `window.onerror` capture from the handled `logException` path beside it.
-      expect(crash?.type).toBe('crash');
-      expect(crash?.source?.mechanism).toBe('uncaught');
+      // Not merely "a report arrived": it is an UNHANDLED ERROR (never a crash: the page is alive, #659) with the uncaught mechanism,
+      // which is what separates a real `window.onerror` capture from the handled `logException` path beside it.
+      expect(uncaught?.type).toBe('error');
+      expect(uncaught?.source?.mechanism).toBe('uncaught');
     });
 
     it('ships a structured crash.json for the uncaught error, with real frames', () => {

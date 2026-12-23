@@ -1,8 +1,8 @@
 // Worker-session registry: lets a PAGE's Bugsee recognise an uncaught error that really belongs to a dedicated
 // Worker which runs Bugsee ITSELF. The browser re-reports a worker's uncaught error on the page's `window` (when
-// `worker.onerror` does not cancel it), so without this the page would file a second crash for the same throw.
+// `worker.onerror` does not cancel it), so without this the page would file a second report for the same throw.
 //
-// Cross-context channel: a same-origin `BroadcastChannel`. A worker announces its script URL when its crash
+// Cross-context channel: a same-origin `BroadcastChannel`. A worker announces its script URL when its error
 // detection is on; the page asks "who" when it starts observing, so a worker that launched first is found too.
 // Everything is best-effort: no channel / a throwing channel means "owns nothing" (the page reports as before).
 

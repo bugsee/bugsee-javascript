@@ -533,6 +533,52 @@ describe('launchRenderer — incidents forward instead of uploading', () => {
   });
 });
 
+describe('launchRenderer — a renderer JS error vs the renderer dying (#659)', () => {
+  it('a window `error` in the renderer (page alive) is forwarded as an unhandled ERROR, never a crash', async () => {
+    const listeners: Array<[string, (event: Event) => void]> = [];
+    const win = {
+      addEventListener: (type: string, listener: (event: Event) => void) =>
+        void listeners.push([type, listener]),
+      removeEventListener: () => {},
+    };
+    const harness = fakeBridge();
+    const posted: string[] = [];
+    const client = await launchRenderer('tok', {
+      bridge: harness.bridge,
+      post: (raw: string) => posted.push(raw),
+      window: win as never,
+      persist: false,
+      recover: false,
+      captureNetwork: false,
+    } as never);
+    harness.drive(JSON.stringify({ k: 'control', c: 'session', sid: 'main-session' }));
+    const error = new Error('renderer js error');
+    for (const [type, listener] of listeners)
+      if (type === 'error')
+        listener({
+          error,
+          message: 'Uncaught Error: renderer js error',
+          filename: 'file:///app/renderer.js',
+          lineno: 1,
+          colno: 1,
+        } as unknown as Event);
+    await client.flush();
+    const reports = posted
+      .map((raw) => JSON.parse(raw) as { k: string; p?: unknown })
+      .filter((m) => m.k === 'report');
+    expect(reports).toHaveLength(1);
+    const forwarded = reports[0]?.p as unknown as {
+      source: { type: string; mechanism: string };
+      report: { type: string; summary: string; crash: { handled: boolean } };
+    };
+    expect(forwarded.source).toEqual({ type: 'error', mechanism: 'uncaught' });
+    expect(forwarded.report.type).toBe('error');
+    expect(forwarded.report.summary).toBe('renderer js error');
+    expect(forwarded.report.crash.handled).toBe(false);
+    await client.stop();
+  });
+});
+
 describe('launchRenderer — incidents held across stop', () => {
   it('client.stop() fails held incidents at once instead of waiting out the handshake timeout', async () => {
     const posted: string[] = [];
