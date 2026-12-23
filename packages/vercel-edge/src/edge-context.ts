@@ -196,6 +196,8 @@ export async function runInEdgeContext<T>(
             asInternalClient(client).logException(error, {
               mechanism: 'uncaught',
               detected: true, // the wrapper's own capture: flood-controlled like a detected error
+              // Rethrown into an isolate that survives it: an unhandled error (`handled: false`), never a crash and never `handled: true` (#678).
+              unhandled: true,
               ...(callSiteStack !== undefined ? { callSiteStack } : {}),
             }),
           options.onError,

@@ -88,8 +88,10 @@ describe('runInEdgeContext', () => {
     expect(logException).toHaveBeenCalledWith(boom, {
       mechanism: 'uncaught',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
+    expect(logException.mock.calls[0]?.[1]).not.toHaveProperty('uncaught'); // the isolate survives: unhandled, never a crash (#678)
     expect(typeof ctxIdAtLog).toBe('string'); // logException fired INSIDE the context (report stays correlated)
     expect(flush).toHaveBeenCalledTimes(1);
   });

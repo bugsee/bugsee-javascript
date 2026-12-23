@@ -143,6 +143,7 @@ describe('withBugsee', () => {
     expect(logException).toHaveBeenCalledWith(boom, {
       mechanism: 'uncaught',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });

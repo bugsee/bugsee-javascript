@@ -13,7 +13,8 @@ export interface CaptureEdgeErrorOptions {
 }
 
 /**
- * Report an error the app has ALREADY handled, from inside the active invocation context.
+ * Report an error a framework's error hook caught and turned into a response, from inside the active invocation context.
+ * It is filed as an UNHANDLED error (`handled: false`, never a crash): the SDK sees no app recovery path, and the isolate survives (#678).
  *
  * `withBugsee` / `runInEdgeContext` only see errors that PROPAGATE out of the handler. A framework that
  * catches the throw and turns it into a response (Hono's `compose`, for one) hides it from them; the
@@ -44,6 +45,7 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
       asInternalClient(client).logException(error, {
         mechanism: 'uncaught',
         detected: true, // a framework error hook's report: flood-controlled like a detected error
+        unhandled: true, // the hook is no recovery path the SDK can see, and the isolate survives: `handled: false`, never a crash (#678)
         ...(callSiteStack !== undefined ? { callSiteStack } : {}),
       }),
     options.onError,
