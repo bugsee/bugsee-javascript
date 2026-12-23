@@ -1,8 +1,8 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import type { RegistrationVerifier } from '@bugsee/core';
-import { MathMin } from '@bugsee/util';
+import { MathMin, ObjectAssign } from '@bugsee/util';
 import { resolveFramePath } from './source-context';
 
 // #185. Under `--enable-source-maps` a debug-ID registration's top frame may have been mapped to an ORIGINAL file
@@ -16,6 +16,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const TAIL_BYTES = 16 * 1024;
 /** A registration's file does not change during a process, so answers are cached (bounded; emptied when full). */
 const CACHE_MAX = 4096;
+const STAMP_MTIME_SLACK_MS = 1000;
 
 /** The LAST `//# debugId=` stamp in `content` when it is a UUID (inject's hyphenated form, a fixed 36-char window; the bundler plugin's `readDebugId` also accepts Bun's 32-hex form). */
 export function readStampedDebugId(content: string): string | undefined {
@@ -141,5 +142,92 @@ export function createStampedBundleVerifier(
     }
     cache.set(key, verdict);
     return verdict;
+  };
+}
+
+/**
+ * #649: the debug id a SCRIPT carries in its own `//# debugId=` tail, by its `file://` url (a CPU-profile `callFrame.url`).
+ * Unlike a crash frame, a profile frame is never source-mapped by the runtime (`--enable-source-maps` does not touch it), so a
+ * registration whose top frame was mapped to an original file (and rejected by {@link createStampedBundleVerifier}) leaves the
+ * script without an id although the stamp is right there. Answers `undefined` for anything but a local `file://` url, an
+ * unstamped or missing file, or one written after the process started; definitive answers are cached (bounded), a transient read error is not.
+ */
+export function createStampedDebugIdReader(
+  options: {
+    readTail?: (path: string) => string;
+    /** Default `node:url`'s `fileURLToPath` (injectable: on Windows it accepts a host, which the posix one refuses). */
+    fileUrlToPath?: (url: URL) => string;
+    /** What the reader checks before opening a file (default `statSync`, applied when `readTail` is not injected). */
+    statFile?: (path: string) => { isFile(): boolean; mtimeMs: number };
+    /** Epoch ms and seconds since start (default `Date.now` and `process.uptime`): the process start is the difference. */
+    clock?: { now(): number; uptimeSeconds(): number };
+  } = {},
+): (fileUrl: string) => string | undefined {
+  const toPath = options.fileUrlToPath ?? fileURLToPath;
+  const stat = options.statFile ?? (options.readTail === undefined ? statSync : undefined);
+  const clock = options.clock ?? { now: () => Date.now(), uptimeSeconds: () => process.uptime() };
+  const startedAtMs = clock.now() - clock.uptimeSeconds() * 1000;
+  const readFile = options.readTail ?? readTail;
+  const read = (path: string): string => {
+    if (stat === undefined) {
+      return readFile(path);
+    }
+    const info = stat(path);
+    // Only a regular file is opened (`open` on a FIFO would block until a writer appears).
+    if (!info.isFile()) {
+      throw ObjectAssign(new Error('not a regular file'), { code: 'EISDIR' });
+    }
+    // A file written AFTER this process started is not what it loaded (a rebuild or a deploy over a running app): its stamp would
+    // name another build's source map. This is a best effort on the modification time: a copy that KEEPS an old mtime (rsync -a,
+    // cp -p, tar) is not seen. A second of slack absorbs a build clock that ran slightly ahead of this one.
+    if (info.mtimeMs > startedAtMs + STAMP_MTIME_SLACK_MS) {
+      throw ObjectAssign(new Error('written after the process started'), { code: 'ENOENT' });
+    }
+    const text = readFile(path);
+    // Replaced between the check and the read (a deploy racing this report): what was read may be the new file. Not cached.
+    if (stat(path).mtimeMs !== info.mtimeMs) {
+      throw ObjectAssign(new Error('changed while being read'), { code: 'EBUSY' });
+    }
+    return text;
+  };
+  /**
+   * A definitive answer per url (the QUERY and HASH kept: `app.mjs?v=2` and `app.mjs#b` are other module instances than `?v=1` / `#a`, so
+   * each is its own entry and meets the written-after-start check on ITS first read). A stamp already answered stays while the entry
+   * does: the frames in the profile are the script that was LOADED, and a later change of the file on disk does not change which build
+   * they belong to. Known limit: a CommonJS module reloaded through `delete require.cache[file]` keeps the same url (and so its old id).
+   * The cache is bounded and emptied when full, after which a url is judged afresh.
+   */
+  const cache = new Map<string, string | null>();
+  return (fileUrl) => {
+    let path: string;
+    try {
+      const url = new URL(fileUrl);
+      // A local path only (WHATWG already folds file://localhost/ to an empty host): on Windows `fileURLToPath` turns a host into a UNC path, which would be read over the network.
+      if (url.protocol !== 'file:' || url.hostname !== '') {
+        return undefined;
+      }
+      path = toPath(url); // drops ?query / #hash and decodes
+    } catch {
+      return undefined; // not a file url: a bare path, a malformed escape
+    }
+    const hit = cache.get(fileUrl);
+    if (hit !== undefined) {
+      return hit ?? undefined;
+    }
+    let id: string | null;
+    try {
+      id = readStampedDebugId(read(path)) ?? null;
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (typeof code !== 'string' || !NO_SUCH_FILE.has(code)) {
+        return undefined; // transient: ask again next time
+      }
+      id = null;
+    }
+    if (cache.size >= CACHE_MAX) {
+      cache.clear();
+    }
+    cache.set(fileUrl, id);
+    return id ?? undefined;
   };
 }

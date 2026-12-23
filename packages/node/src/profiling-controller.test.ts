@@ -771,7 +771,12 @@ describe('profile.json document (anchor, urls, debugIds)', () => {
     timeDeltas: [0],
     ...over,
   });
-  const run = async (profile: CpuProfile, now: () => number, onError?: (e: unknown) => void) => {
+  const run = async (
+    profile: CpuProfile,
+    now: () => number,
+    onError?: (e: unknown) => void,
+    stampedDebugId?: (fileUrl: string) => string | undefined,
+  ) => {
     const s = fakeScheduler();
     const c = createProfilingController({
       profiler: {
@@ -784,6 +789,7 @@ describe('profile.json document (anchor, urls, debugIds)', () => {
       rollingIntervalMs: 60_000,
       now,
       ...(onError !== undefined ? { onError } : {}),
+      ...(stampedDebugId !== undefined ? { stampedDebugId } : {}),
     });
     c.start();
     return (await c.snapshot(1))[0]?.data as CpuProfile & {
@@ -864,6 +870,26 @@ describe('profile.json document (anchor, urls, debugIds)', () => {
     try {
       const data = await run(one(), () => 1_700_000_000_000);
       expect((data.nodes[1] as ReturnType<typeof frame>).callFrame.url).toBe('./dist/main.js');
+    } finally {
+      setStackAppRoot(undefined);
+    }
+  });
+
+  it("joins a script's own stamp when no registration did (#649), through the stampedDebugId dep", async () => {
+    setStackAppRoot('/srv/app');
+    try {
+      const asked: string[] = [];
+      const data = await run(
+        one(),
+        () => 1_700_000_000_000,
+        undefined,
+        (url) => {
+          asked.push(url);
+          return 'stamp-id';
+        },
+      );
+      expect(asked).toEqual(['file:///srv/app/dist/main.js']);
+      expect(data.debugIds).toEqual({ './dist/main.js': 'stamp-id' });
     } finally {
       setStackAppRoot(undefined);
     }

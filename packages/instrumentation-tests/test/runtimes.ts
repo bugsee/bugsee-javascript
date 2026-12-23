@@ -141,7 +141,8 @@ export function runScenarioProcess(
     | 'native-frames'
     | 'native-server'
     | 'concurrent-server'
-    | 'once-handlers',
+    | 'once-handlers'
+    | 'profile-stamp',
   extraEnv: Record<string, string> = {},
   /** Kill the child and report `timedOut` if it has not exited by then. Used by the process-lifecycle
    *  scenarios, where "exits on its own" IS the assertion — without it a pinned process just stalls. */

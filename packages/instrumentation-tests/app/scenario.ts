@@ -4,6 +4,7 @@
 // outgoing fetch, real console output, the real V8 CPU profiler, and the real worker-thread hang
 // watchdog. The only "mock" is the upload destination (the collector), exactly as a customer's backend
 // would be the destination in production.
+import { createRequire } from 'node:module';
 import process from 'node:process';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
 import { fireBeforeCases } from './before-fail-open';
@@ -1058,6 +1059,32 @@ async function runVetoTypeScenario(launch: LaunchFn, collectorUrl: string): Prom
   await sleep(10_000); // stay alive; the SDK's uncaught-exception policy is what must end this process
 }
 
+/**
+ * #649: a profile of a BUNDLED, stamped app run under `--enable-source-maps` (the harness sets it through NODE_OPTIONS). The bundle
+ * (`BUGSEE_E2E_BUNDLE`, built by the test with its map on disk and the `sourcemaps inject` stub + `//# debugId=` tail) does named CPU
+ * work, then a logged exception attaches the profile. Its debug-id registration is mapped to the ORIGINAL source by the runtime
+ * (and so rejected by the verifier), which is exactly the case where only the script's own stamp can join the profile.
+ */
+async function runProfileStampScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const bundle = process.env.BUGSEE_E2E_BUNDLE as string;
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appRoot: process.env.BUGSEE_E2E_APP_ROOT as string,
+    appVersion: '1.2.3',
+    appBuild: '42',
+    profiling: true,
+    profilingSamplingIntervalMicros: 1000,
+    recover: false,
+    onError: noteOnError,
+  });
+  const app = createRequire(import.meta.url)(bundle) as { spin: (ms: number) => number };
+  await sleep(200); // the profiler session is up
+  app.spin(150);
+  await client.logException(new Error('e2e profile stamp'));
+  await client.flush(30_000);
+  await client.stop(10_000);
+}
+
 /** Dispatch by the BUGSEE_E2E_SCENARIO the runner sets when spawning. */
 export async function runScenario(
   launch: LaunchFn,
@@ -1065,6 +1092,10 @@ export async function runScenario(
 ): Promise<void> {
   if (opts.scenario === 'report-attributes') {
     await runReportAttributesScenario(launch, opts.collectorUrl);
+    return;
+  }
+  if (opts.scenario === 'profile-stamp') {
+    await runProfileStampScenario(launch, opts.collectorUrl);
     return;
   }
   if (opts.scenario === 'locals') {

@@ -1,10 +1,26 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { parseV8Stack, setStackAppRoot } from '@bugsee/core';
-import { afterEach, describe, expect, it } from 'vitest';
-import { createStampedBundleVerifier, readStampedDebugId } from './debug-id-verifier';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createStampedBundleVerifier,
+  createStampedDebugIdReader,
+  readStampedDebugId,
+} from './debug-id-verifier';
 
 // Hex LETTERS on purpose: an all-digit id cannot tell a case-folding mutation from the original.
 const ID = 'abcdef12-2222-5ABC-8444-55555555dEaD';
@@ -361,5 +377,275 @@ describe('createStampedBundleVerifier', () => {
       expect(verify('/x/f0.js', ID)).toBe(true); // evicted: re-read, same answer
       expect(reads).toBe(before + 1);
     });
+  });
+});
+
+// posix urls (`file:///a.js` has no drive letter, which win32's fileURLToPath refuses)
+describe.skipIf(process.platform === 'win32')('createStampedDebugIdReader (#649)', () => {
+  let dir: string | undefined;
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+  const fixture = (): string => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-reader-')));
+    writeFileSync(join(dir, 'app.js'), `console.log(1);\n//# debugId=${ID}\n`);
+    writeFileSync(join(dir, 'plain.js'), 'console.log(2);\n');
+    writeFileSync(join(dir, 'my app.js'), `x;\n//# debugId=${ID}\n`);
+    // builds that predate the process, like a deployed app's
+    for (const name of ['app.js', 'plain.js', 'my app.js'])
+      utimesSync(join(dir, name), new Date(0), new Date(0));
+    return dir;
+  };
+
+  it('reads the stamp of a file:// script from disk, lower-cased; undefined for an unstamped or missing one', () => {
+    const root = fixture();
+    const read = createStampedDebugIdReader();
+    expect(read(pathToFileURL(join(root, 'app.js')).href)).toBe(LOWER);
+    expect(read(pathToFileURL(join(root, 'plain.js')).href)).toBeUndefined();
+    expect(read(pathToFileURL(join(root, 'missing.js')).href)).toBeUndefined();
+  });
+
+  it('opens only a regular file, and one not written after the process started', () => {
+    const reads: string[] = [];
+    const stats: Record<string, { isFile(): boolean; mtimeMs: number }> = {
+      '/ok.js': { isFile: () => true, mtimeMs: 1000 },
+      '/fifo.js': { isFile: () => false, mtimeMs: 1000 },
+      '/rebuilt.js': { isFile: () => true, mtimeMs: 10_000 },
+      '/slack.js': { isFile: () => true, mtimeMs: 5500 },
+      '/edge.js': { isFile: () => true, mtimeMs: 6000 }, // exactly start + slack: still accepted
+      '/over.js': { isFile: () => true, mtimeMs: 6001 }, // one ms past it
+    };
+    const read = createStampedDebugIdReader({
+      clock: { now: () => 105_000, uptimeSeconds: () => 100 }, // started at 5000
+      statFile: (path) => stats[path] as { isFile(): boolean; mtimeMs: number },
+      readTail: (path) => {
+        reads.push(path);
+        return `//# debugId=${ID}`;
+      },
+    });
+    expect(read('file:///ok.js')).toBe(LOWER);
+    expect(read('file:///fifo.js')).toBeUndefined();
+    expect(read('file:///rebuilt.js')).toBeUndefined(); // rebuilt in place under a running process: not what it loaded
+    expect(read('file:///slack.js')).toBe(LOWER); // within the slack
+    expect(read('file:///edge.js')).toBe(LOWER);
+    expect(read('file:///over.js')).toBeUndefined();
+    expect(reads).toEqual(['/ok.js', '/slack.js', '/edge.js']);
+    // the refusals are definitive: asked once
+    let statCalls = 0;
+    const again = createStampedDebugIdReader({
+      clock: { now: () => 105_000, uptimeSeconds: () => 100 },
+      statFile: () => {
+        statCalls++;
+        return { isFile: () => false, mtimeMs: 0 };
+      },
+    });
+    again(pathToFileURL(join(tmpdir(), 'nope.js')).href);
+    again(pathToFileURL(join(tmpdir(), 'nope.js')).href);
+    expect(statCalls).toBe(1);
+    let staleCalls = 0;
+    const stale = createStampedDebugIdReader({
+      clock: { now: () => 105_000, uptimeSeconds: () => 100 },
+      statFile: () => {
+        staleCalls++;
+        return { isFile: () => true, mtimeMs: 50_000 };
+      },
+    });
+    stale('file:///stale.js');
+    stale('file:///stale.js');
+    expect(staleCalls).toBe(1);
+  });
+
+  it('a file replaced between the check and the read is not answered, and is asked again (not cached)', () => {
+    let mtime = 1000;
+    let reads = 0;
+    const read = createStampedDebugIdReader({
+      clock: { now: () => 105_000, uptimeSeconds: () => 100 },
+      statFile: () => ({ isFile: () => true, mtimeMs: mtime }),
+      readTail: () => {
+        reads++;
+        mtime = 2000; // a deploy lands while the tail is read
+        return `//# debugId=${ID}`;
+      },
+    });
+    expect(read('file:///race.js')).toBeUndefined();
+    expect(reads).toBe(1);
+    expect(read('file:///race.js')).toBe(LOWER); // settled now: the second read sees a stable mtime
+    expect(reads).toBe(2);
+  });
+
+  it('a stamp already answered stays for its url (the loaded script), while the same path under another ?query is judged afresh', () => {
+    let mtime = 1000;
+    let reads = 0;
+    const read = createStampedDebugIdReader({
+      clock: { now: () => 105_000, uptimeSeconds: () => 100 }, // started at 5000
+      statFile: () => ({ isFile: () => true, mtimeMs: mtime }),
+      readTail: () => {
+        reads++;
+        return `//# debugId=${ID}`;
+      },
+    });
+    expect(read('file:///app.mjs?v=1')).toBe(LOWER);
+    mtime = 9000; // rewritten after the process started (a deploy, a touch), then imported as ?v=2
+    expect(read('file:///app.mjs?v=1')).toBe(LOWER); // the loaded script's frames keep their id
+    expect(reads).toBe(1);
+    expect(read('file:///app.mjs?v=2')).toBeUndefined(); // another instance: refused on the stat, never read
+    expect(reads).toBe(1);
+  });
+
+  it('the hash is part of the key too (`m.mjs#a` and `m.mjs#b` are two module instances)', () => {
+    let mtime = 1000;
+    const read = createStampedDebugIdReader({
+      clock: { now: () => 105_000, uptimeSeconds: () => 100 },
+      statFile: () => ({ isFile: () => true, mtimeMs: mtime }),
+      readTail: () => `//# debugId=${ID}`,
+    });
+    expect(read('file:///m.mjs#a')).toBe(LOWER);
+    mtime = 9000;
+    expect(read('file:///m.mjs#b')).toBeUndefined();
+    expect(read('file:///m.mjs#a')).toBe(LOWER);
+  });
+
+  it('a cached stamp of a file that has since gone is still served (the frames are the loaded script)', () => {
+    let gone = false;
+    const read = createStampedDebugIdReader({
+      clock: { now: () => 105_000, uptimeSeconds: () => 100 },
+      statFile: () => {
+        if (gone) throw enoent();
+        return { isFile: () => true, mtimeMs: 1000 };
+      },
+      readTail: () => `//# debugId=${ID}`,
+    });
+    expect(read('file:///gone.js')).toBe(LOWER);
+    gone = true;
+    expect(read('file:///gone.js')).toBe(LOWER);
+  });
+
+  it('the default check: a real file written after the process started is not read, an older one is', () => {
+    const root = fixture();
+    const read = createStampedDebugIdReader();
+    const newer = join(root, 'newer.js');
+    writeFileSync(newer, `x;\n//# debugId=${ID}\n`);
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(newer, future, future);
+    expect(read(pathToFileURL(newer).href)).toBeUndefined();
+    expect(read(pathToFileURL(join(root, 'app.js')).href)).toBe(LOWER);
+  });
+
+  it('the default start is the PROCESS start (now minus process.uptime()), not the reader creation', () => {
+    const root = fixture();
+    const uptime = vi.spyOn(process, 'uptime').mockReturnValue(100); // this process "started" 100 s ago
+    try {
+      const read = createStampedDebugIdReader();
+      const between = join(root, 'between.js');
+      writeFileSync(between, `x;\n//# debugId=${ID}\n`);
+      const at = new Date(Date.now() - 90_000); // written 90 s ago: after the start, before the reader existed
+      utimesSync(between, at, at);
+      expect(read(pathToFileURL(between).href)).toBeUndefined();
+      const before = join(root, 'before.js');
+      writeFileSync(before, `x;\n//# debugId=${ID}\n`);
+      const older = new Date(Date.now() - 110_000); // written 110 s ago: before the start
+      utimesSync(before, older, older);
+      expect(read(pathToFileURL(before).href)).toBe(LOWER);
+    } finally {
+      uptime.mockRestore();
+    }
+  });
+
+  it('a FIFO is answered without blocking (a writer is held open so even an unguarded open returns)', () => {
+    const root = fixture();
+    const fifo = join(root, 'pipe.js');
+    execFileSync('mkfifo', [fifo]);
+    const writer = openSync(fifo, constants.O_RDWR);
+    try {
+      expect(createStampedDebugIdReader()(pathToFileURL(fifo).href)).toBeUndefined();
+    } finally {
+      closeSync(writer);
+    }
+  });
+
+  it('answers for file://localhost/ (a local path) but never for another host, even where the platform would convert it (a Windows UNC share)', () => {
+    const root = fixture();
+    const read = createStampedDebugIdReader();
+    expect(read(`file://localhost${pathToFileURL(join(root, 'app.js')).pathname}`)).toBe(LOWER);
+    const converted: string[] = [];
+    const reads: string[] = [];
+    const lenient = createStampedDebugIdReader({
+      fileUrlToPath: (url) => {
+        converted.push(url.href);
+        return `\\\\${url.hostname}\\share\\a.js`;
+      },
+      readTail: (p) => {
+        reads.push(p);
+        return `//# debugId=${ID}`;
+      },
+    });
+    expect(lenient('file://remote-host/share/a.js')).toBeUndefined();
+    expect(lenient('http://localhost/a.js')).toBeUndefined();
+    expect(lenient('node:internal/timers')).toBeUndefined(); // not a file url, however lenient the converter
+    expect(converted).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+
+  it('decodes a percent-encoded url and ignores an import ?query / #hash', () => {
+    const root = fixture();
+    const read = createStampedDebugIdReader();
+    expect(read(`${pathToFileURL(join(root, 'my app.js')).href}?v=2#x`)).toBe(LOWER);
+  });
+
+  it('only answers for file:// urls (a bare path, node:, http: are not read)', () => {
+    const root = fixture();
+    const reads: string[] = [];
+    const read = createStampedDebugIdReader({
+      readTail: (p) => {
+        reads.push(p);
+        return `//# debugId=${ID}`;
+      },
+    });
+    expect(read(join(root, 'app.js'))).toBeUndefined();
+    expect(read('node:internal/timers')).toBeUndefined();
+    expect(read('https://x.test/a.js')).toBeUndefined();
+    expect(read('file://remote-host/share/a.js')).toBeUndefined(); // a host: not a local path (a UNC share on Windows)
+    expect(reads).toEqual([]);
+  });
+
+  it('caches a definitive answer (hit and ENOENT) and retries a transient error', () => {
+    let calls = 0;
+    let mode: 'ok' | 'missing' | 'emfile' = 'ok';
+    const read = createStampedDebugIdReader({
+      readTail: () => {
+        calls++;
+        if (mode === 'missing') throw enoent();
+        if (mode === 'emfile') throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+        return `//# debugId=${ID}`;
+      },
+    });
+    expect(read('file:///a.js')).toBe(LOWER);
+    expect(read('file:///a.js')).toBe(LOWER);
+    expect(calls).toBe(1);
+    mode = 'missing';
+    expect(read('file:///b.js')).toBeUndefined();
+    expect(read('file:///b.js')).toBeUndefined();
+    expect(calls).toBe(2);
+    mode = 'emfile';
+    expect(read('file:///c.js')).toBeUndefined();
+    mode = 'ok';
+    expect(read('file:///c.js')).toBe(LOWER); // not cached: asked again
+  });
+
+  it('bounds the cache (emptied when full)', () => {
+    let calls = 0;
+    const read = createStampedDebugIdReader({
+      readTail: () => {
+        calls++;
+        return `//# debugId=${ID}`;
+      },
+    });
+    for (let i = 0; i < 4097; i++) read(`file:///f${i}.js`);
+    calls = 0;
+    read('file:///f4096.js');
+    expect(calls).toBe(0); // newest kept
+    read('file:///f0.js');
+    expect(calls).toBe(1); // the first was dropped when the cache filled
   });
 });

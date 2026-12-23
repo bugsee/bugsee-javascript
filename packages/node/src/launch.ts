@@ -108,7 +108,7 @@ import { createRequestScopedActiveSpanStore } from './active-span-store';
 import { createNodeAppIdentitySource } from './app-identity-source';
 import { type CpuProfiler, createCpuProfiler } from './cpu-profiler';
 import { type CapturedDataStore, ensureSecureDataRoot, resolveDataLocation } from './data-location';
-import { createStampedBundleVerifier } from './debug-id-verifier';
+import { createStampedBundleVerifier, createStampedDebugIdReader } from './debug-id-verifier';
 import {
   createFatalLatch,
   createUncaughtExceptionProvider,
@@ -1189,6 +1189,7 @@ function buildLaunch(
           }),
         scheduler: client.getService(SchedulerToken),
         rollingIntervalMs: maxRecordingTime * 1000, // the retention window: chunks of 60 s are kept for all of it
+        stampedDebugId: createStampedDebugIdReader(), // #649: a profile frame is never source-mapped, so the script's own stamp joins
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       });
     }

@@ -127,6 +127,192 @@ describe('buildProfileDocument', () => {
     expect('debugIds' in doc).toBe(false);
   });
 
+  describe('the script stamp (#649)', () => {
+    it('fills a file:// script no registration joined, keyed by the url the frame is written with', () => {
+      setStackAppRoot('/srv/app');
+      const asked: string[] = [];
+      const doc = buildProfileDocument(
+        profile(['file:///srv/app/dist/a.js', 'file:///srv/app/dist/b.js', 'node:internal/timers']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => ({ './dist/a.js': 'registered' }),
+          stampedDebugId: (url) => {
+            asked.push(url);
+            return url.endsWith('b.js') ? 'stamped-b' : 'stamped-other';
+          },
+        },
+      );
+      // a registration wins; the stamp is asked only for what it did not join, with the ORIGINAL file url
+      expect(asked).toEqual(['file:///srv/app/dist/b.js']);
+      expect(doc.debugIds).toEqual({ './dist/a.js': 'registered', './dist/b.js': 'stamped-b' });
+      const urls = new Set(frameUrls(doc));
+      for (const key of Object.keys(doc.debugIds ?? {})) expect(urls.has(key)).toBe(true);
+    });
+
+    it('is asked once per distinct script, and never for a non-file url', () => {
+      const asked: string[] = [];
+      const doc = buildProfileDocument(
+        profile(['file:///srv/x.js', 'file:///srv/x.js', '/plain/path.js', 'https://h/a.js']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          stampedDebugId: (url) => {
+            asked.push(url);
+            return 'id';
+          },
+        },
+      );
+      expect(asked).toEqual(['file:///srv/x.js']);
+      expect(doc.debugIds).toEqual({ '/srv/x.js': 'id' });
+    });
+
+    it('a throwing reader costs the stamps (reported once), not the profile or what the registrations joined', () => {
+      const errors: unknown[] = [];
+      let reads = 0;
+      const doc = buildProfileDocument(
+        profile(['file:///srv/a.js', 'file:///srv/b.js', 'file:///srv/c.js']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => ({ '/srv/a.js': 'reg-a' }),
+          stampedDebugId: () => {
+            reads++;
+            throw new Error('disk');
+          },
+          onError: (e) => errors.push(e),
+        },
+      );
+      expect(doc.debugIds).toEqual({ '/srv/a.js': 'reg-a' });
+      expect(reads).toBe(1); // the first failure stops the stamps
+      expect(errors).toHaveLength(1);
+      expect(doc.nodes).toHaveLength(4);
+    });
+
+    it('a throwing registry costs the registrations only: the stamps still join (reported once)', () => {
+      const errors: unknown[] = [];
+      const doc = buildProfileDocument(profile(['file:///srv/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => {
+          throw new Error('hostile');
+        },
+        stampedDebugId: () => 'stamp-a',
+        onError: (e) => errors.push(e),
+      });
+      expect(doc.debugIds).toEqual({ '/srv/a.js': 'stamp-a' });
+      expect(errors).toHaveLength(1);
+    });
+
+    it('two different files scrubbing to one key: neither stamp is joined (one id must not describe both)', () => {
+      setStackAppRoot('/srv/a');
+      const asked: string[] = [];
+      buildProfileDocument(
+        profile(['file:///srv/a/node_modules/x/i.js', 'file:///srv/b/node_modules/x/i.js']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          stampedDebugId: (url) => {
+            asked.push(url);
+            return 'id';
+          },
+        },
+      );
+      expect(asked).toEqual([]);
+    });
+
+    it('a file:// script and a non-file script written with the same key are ambiguous too (a vm.Script named like the scrubbed path)', () => {
+      setStackAppRoot('/srv/a');
+      const asked: string[] = [];
+      for (const order of [
+        ['file:///srv/a/node_modules/x/i.js', 'node_modules/x/i.js'],
+        ['node_modules/x/i.js', 'file:///srv/a/node_modules/x/i.js'],
+      ]) {
+        const doc = buildProfileDocument(profile(order), {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          stampedDebugId: (url) => {
+            asked.push(url);
+            return 'id';
+          },
+        });
+        expect(asked).toEqual([]);
+        expect('debugIds' in doc).toBe(false);
+      }
+    });
+
+    it('an ambiguous key does not stop the other scripts from joining (and reports no error)', () => {
+      setStackAppRoot('/srv/a');
+      const errors: unknown[] = [];
+      const doc = buildProfileDocument(
+        profile([
+          'file:///srv/a/node_modules/x/i.js',
+          'file:///srv/b/node_modules/x/i.js',
+          'file:///srv/a/dist/ok.js',
+        ]),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          stampedDebugId: () => 'id-ok',
+          onError: (e) => errors.push(e),
+        },
+      );
+      expect(doc.debugIds).toEqual({ './dist/ok.js': 'id-ok' });
+      expect(errors).toEqual([]);
+    });
+
+    it('an ambiguous key stays ambiguous however often its urls repeat (A, B, A and B, A, A)', () => {
+      setStackAppRoot('/srv/a');
+      const A = 'file:///srv/a/node_modules/x/i.js';
+      const B = 'file:///srv/b/node_modules/x/i.js';
+      for (const order of [
+        [A, B, A],
+        [B, A, A],
+        [A, A, B, A],
+      ]) {
+        const asked: string[] = [];
+        const doc = buildProfileDocument(profile(order), {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          stampedDebugId: (url) => {
+            asked.push(url);
+            return 'id';
+          },
+        });
+        expect(asked).toEqual([]);
+        expect('debugIds' in doc).toBe(false);
+      }
+    });
+
+    it('a file whose registrations CONFLICT (null) gets no stamp either: no join at all', () => {
+      const asked: string[] = [];
+      const doc = buildProfileDocument(profile(['file:///srv/a.js', 'file:///srv/b.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => ({ '/srv/a.js': null }),
+        stampedDebugId: (url) => {
+          asked.push(url);
+          return 'stamp';
+        },
+      });
+      expect(asked).toEqual(['file:///srv/b.js']);
+      expect(doc.debugIds).toEqual({ '/srv/b.js': 'stamp' });
+    });
+
+    it('only a string is an id (a reader answering anything else joins nothing)', () => {
+      const doc = buildProfileDocument(profile(['file:///srv/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+        stampedDebugId: (() => 42) as unknown as (url: string) => string | undefined,
+      });
+      expect('debugIds' in doc).toBe(false);
+    });
+
+    it('no reader, no stamp: the registrations alone decide', () => {
+      const doc = buildProfileDocument(profile(['file:///srv/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+      });
+      expect('debugIds' in doc).toBe(false);
+    });
+  });
+
   it('a url named like an inherited member (constructor, __proto__) is not given an id', () => {
     const doc = buildProfileDocument(profile(['constructor', '__proto__', 'real.js']), {
       timeOriginEpochMs: 0,
