@@ -105,7 +105,7 @@ function createCodec(out: Uint8Array[]): Codec {
   if (native !== undefined) {
     return native;
   }
-  const gzip = new Gzip();
+  const gzip = new Gzip({ mtime: 0 }); // MTIME 0, as the native zlib writes: deterministic bytes, no wall-clock stamp (#652)
   gzip.ondata = (chunk) => {
     out.push(chunk);
   };

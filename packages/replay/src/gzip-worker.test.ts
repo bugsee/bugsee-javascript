@@ -74,6 +74,7 @@ describe('GZIP_WORKER_SOURCE', () => {
     expect(done.job).toBe(1);
     const parts = done.parts as Uint8Array[];
     expect(strFromU8(gunzipSync(join(parts)))).toBe('[{"a":"é€"},{"b":2}]');
+    expect(Array.from(join(parts).subarray(4, 8))).toEqual([0, 0, 0, 0]); // MTIME 0 from the platform's zlib (#652)
   });
 
   it('keeps concurrent jobs apart', async () => {

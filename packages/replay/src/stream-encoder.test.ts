@@ -262,6 +262,21 @@ describe('createReplayStreamEncoder', () => {
       expect(encode(events, plan).bytes).toEqual(encode(events, { start: 0, end: 10_000 }).bytes);
     });
 
+    it('is deterministic across a second boundary: the gzip MTIME is 0, never the wall clock (#652)', () => {
+      vi.useFakeTimers();
+      try {
+        const events = [ev(META, 100), ev(FULL, 100), ev(INC, 4999)];
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.999Z'));
+        const first = encode(events, plan).bytes;
+        vi.setSystemTime(new Date('2026-01-01T00:00:01.001Z'));
+        const second = encode(events, plan).bytes;
+        expect(second).toEqual(first);
+        expect(Array.from(first.subarray(4, 8))).toEqual([0, 0, 0, 0]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('never goes backwards: an earlier event at the end keeps the later ones from dropping below it', () => {
       const { bytes } = encode(
         [ev(META, 4000), ev(FULL, 4000), ev(INC, 5000), ev(INC, 5200)],
@@ -320,6 +335,7 @@ describe('createReplayStreamEncoder with the native CompressionStream', () => {
     expect(out[0]).toBe(0x1f);
     expect(out[1]).toBe(0x8b);
     expect(decode(out)).toEqual(events);
+    expect(Array.from(out.subarray(4, 8))).toEqual([0, 0, 0, 0]); // native zlib: MTIME 0, like the fflate fallback (#652)
   });
 
   it('produces a stream that decodes to exactly what the fflate fallback decodes to, big events included', async () => {
