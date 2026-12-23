@@ -437,8 +437,10 @@ export {
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {
   captureCallSiteStack,
+  dataFrameSeparator,
   type FrameContext,
   formatStack,
+  isDataFrameFile,
   parseLocation,
   parseV8Stack,
   type StackFrame,

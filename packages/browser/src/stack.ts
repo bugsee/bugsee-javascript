@@ -1,4 +1,4 @@
-import { parseLocation, parseV8Stack, type StackFrame } from '@bugsee/core';
+import { dataFrameSeparator, parseLocation, parseV8Stack, type StackFrame } from '@bugsee/core';
 
 // Browser Error.stack parsing — the runtime-dispatching layer core/stack.ts anticipates. Chromium
 // emits the V8 dialect (`at fn (loc)`, handled by core's parseV8Stack); Firefox (SpiderMonkey) and
@@ -6,10 +6,12 @@ import { parseLocation, parseV8Stack, type StackFrame } from '@bugsee/core';
 // via core's parseLocation. Pure string work — the captured description is formatStack(parseStack(...)).
 
 function parseAtSignFrame(line: string): StackFrame | undefined {
-  // SpiderMonkey/JSC frame: "fn@location" or "@location". A function name never contains '@', so the
-  // FIRST '@' separates the function from the location. Lines without '@' (e.g. "[native code]") and
-  // an empty location are not frames.
-  const at = line.indexOf('@');
+  // SpiderMonkey/JSC frame: "fn@location" or "@location". A function name almost never contains '@', so the
+  // FIRST '@' separates the function from the location (a function name CAN hold one, `o["user@host"]`, so for a `data:` location, whose
+  // body is a payload that must never be read as a function name, the separator is the first '@' that precedes it). Lines without '@'
+  // (e.g. "[native code]") and an empty location are not frames.
+  const dataAt = dataFrameSeparator(line);
+  const at = dataAt >= 0 ? dataAt : line.indexOf('@');
   if (at === -1) {
     return undefined;
   }

@@ -1287,7 +1287,7 @@ describe('profile.json header and debugIds', () => {
         'app/./src/a.js',
         'data:%3Credacted%3E',
       ]);
-      // each key is the crash-frame `file` of its registration; the data: script has none
+      // each key is the crash-frame `file` of its registration; a data: script (redacted to one shared name, like its crash frame) has none
       expect(data.debugIds).toEqual({
         '/Users/alice/app/index.js': 'id-file',
         'app/./src/a.js': 'id-webpack',
