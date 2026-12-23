@@ -81,10 +81,11 @@ snapshot.stream()                           oldest-to-newest across parts, one S
 `ReportSnapshotSource`s (view tree, video) and the crash/attachment/request members are small and keep producing
 in-memory members; they are added to the same zip.
 
-**fflate behaviour verified** (fflate 0.8.3, probe in the session scratchpad): a `Zip` accepts pushes to *several members
+**fflate behaviour verified** (fflate 0.8.3, re-checked on 0.8.4, probe in the session scratchpad): a `Zip` accepts pushes to *several members
 in interleaved order*. Output for a member that is not yet at the head is **compressed and buffered**, not raw: pushing
 5 MB of a repetitive payload into the second member while the first was open buffered 4,982 bytes, all emitted when the
-first member was finalized. So single-pass demux needs **no temp files and no custom zip writer**; peak memory is
+first member was finalized (in 0.8.3 synchronously; since 0.8.4 on a microtask, so the archive is complete only at the
+`final` chunk, which the assembler awaits). So single-pass demux needs **no temp files and no custom zip writer**; peak memory is
 the *compressed* size of the members waiting behind the head, roughly an order of magnitude below the window. (S0 measures
 this on a real window, not a repetitive string.)
 
