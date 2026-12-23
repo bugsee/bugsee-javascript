@@ -16,8 +16,9 @@ for (const engine of ENGINES) {
   describe(`main-thread lag calibration - ${engine.name}`, () => {
     it('an idle page reads about 0 and a forced 300 ms block reads as a large lag', async () => {
       const pages = await startPageServer(await bundleEntry(scenarioPath));
-      const browser = await engine.launch();
+      let browser: Browser | undefined;
       try {
+        browser = await engine.launch();
         const page = await (await browser.newContext()).newPage();
         await page.goto(pages.url);
         await page.addScriptTag({ url: `${pages.url}/scenario.js` });
@@ -53,7 +54,7 @@ for (const engine of ENGINES) {
         // offset into the sampling period (180-300 of 300 here); an upper bound would only measure runner load, not the SDK.
         expect(peak).toBeGreaterThan(150);
       } finally {
-        await browser.close();
+        await browser?.close();
         await pages.close();
       }
     }, 60_000);
