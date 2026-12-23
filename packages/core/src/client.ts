@@ -411,18 +411,9 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
    */
   displayContext?: Error;
   /**
-   * The caller RETHROWS the error to the host, where nothing catches it and the PROCESS dies with it: report
-   * it as the crash it is — trigger `crash`, `handled: false`, the crash severity default, mechanism `uncaught`
-   * unless given — exactly what a Node global detector would file (a page's is an unhandled error, #659), which then skips the same object. Never for the `unhandledrejection`
-   * mechanism (a rejection is not a crash). Ignored while crash detection is off (`detectCrashes: false`): the report keeps the
-   * handled error shape. A page- or worker-ALIVE rethrow (a Service Worker handler) is not process death: it passes `unhandled` (#659).
-   */
-  uncaught?: boolean;
-  /**
    * The error was not recovered from (a framework hook with no app recovery path, or a Service Worker handler's rethrow, where the
    * worker survives) but is NOT a crash: the report stays an `error`, with
-   * `crash.json` `handled: false`. The non-crash twin of {@link uncaught}, as an unhandled promise rejection already is. Ignored when
-   * `uncaught` makes the report a crash.
+   * `crash.json` `handled: false`, as an unhandled promise rejection already is.
    */
   unhandled?: boolean;
   /**
@@ -907,7 +898,6 @@ const EXCEPTION_OPTION_KEYS = [
   'callSiteStack',
   'extraDescription',
   'displayContext',
-  'uncaught',
   'unhandled',
   'detected',
 ] as const;
@@ -1201,14 +1191,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // rejection in the host is a crash under `--unhandled-rejections=strict`.
   const onErrorSafe = (error: unknown): void => reportGuarded(userOnError, error);
   const onError = onErrorSafe;
-  const crashDetectionOn = (): boolean => {
-    try {
-      return isEnabled(BugseeOption.DetectCrash);
-    } catch (error) {
-      onErrorSafe(error);
-      return false;
-    }
-  };
   // The internal service container (the "BugseeInternal" — the per-process DI registry). It starts out
   // empty; the hand-wired seams migrate into it as registered services.
   const services = options.services ?? createServiceContainer();
@@ -3383,18 +3365,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (stopped || killed) {
         return Promise.resolve({ ok: false });
       }
-      // Only while crash detection is on: `detectCrashes: false` is an opt-out of crash reports, so an `uncaught` (crash)
-      // rethrow then stays the handled error it always was (the page-alive `unhandled` one is not a crash, and is not gated). A gate that cannot answer counts as off (as it does for
-      // the crash detectors, which it would not start).
       // An unhandled promise rejection is never a crash: its `handled` flag is the option's, its type stays `error`.
       const rejection = exceptionOptions?.mechanism === 'unhandledrejection';
-      const uncaught = !rejection && exceptionOptions?.uncaught === true && crashDetectionOn();
       // Instance dedup: a re-capture of the same thrown object — by logException or by a detector (see the
       // detection sink in launch) — is a no-op. Unless all that stands for it is a VETO of another type (round 15: a vetoed crash
       // does not silence the error the app logs for it): only an explicit null from `before` vetoes THAT report.
       if (isAlreadyCaught(error, clock.monotonicNow())) {
         const prior = takenReports.get(error as object);
-        if (!(prior instanceof Veto) || prior.vetoes(uncaught ? 'crash' : 'error')) {
+        if (!(prior instanceof Veto) || prior.vetoes('error')) {
           return Promise.resolve({ ok: false });
         }
       }
@@ -3473,9 +3451,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         const syntheticFrames = isErrorLike(error) ? takeCallSite : takeCallSite();
         const crash = buildCrashJson(error, {
           parseStack: options.stackParser,
-          handled: rejection
-            ? rejectionsAsHandled
-            : !uncaught && exceptionOptions?.unhandled !== true,
+          handled: rejection ? rejectionsAsHandled : exceptionOptions?.unhandled !== true,
           ...(options.enrichFrames !== undefined ? { enrichFrames: options.enrichFrames } : {}),
           ...(syntheticFrames !== undefined ? { syntheticFrames } : {}),
           ...(exceptionOptions?.callSiteStack !== undefined ? { markerLeads: true } : {}),
@@ -3529,9 +3505,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         applyExceptionOptions(crash, crashOptions, onErrorSafe);
         const request = createReportingRequest(
           {
-            source: uncaught
-              ? { type: 'crash', mechanism: exceptionOptions?.mechanism ?? 'uncaught' }
-              : { type: 'error', mechanism: exceptionOptions?.mechanism ?? 'programmatic' },
+            source: { type: 'error', mechanism: exceptionOptions?.mechanism ?? 'programmatic' },
             summary: message,
             ...(description !== undefined ? { description } : {}),
             ...(crash !== undefined ? { crash } : {}),
@@ -3579,7 +3553,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         // A crash detector meeting this object may still upgrade the report in flight. `handled` is never a request submitted before
         // (applyReportBefore hands a re-returned one on as its own copy, `ownSubmission`), so it IS the one in flight.
         takeReport(error, held, handled, derived);
-        if (!uncaught && identifiable(error)) heldReports.set(handled, releases); // a detection of the same task may still upgrade it (a crash) or flip it unhandled (a page error)
+        if (identifiable(error)) heldReports.set(handled, releases); // a detection of the same task may still upgrade it (a crash) or flip it unhandled (a page error)
         try {
           return submitReport(handled);
         } catch (failure) {

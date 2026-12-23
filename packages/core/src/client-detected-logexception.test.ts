@@ -258,33 +258,32 @@ describe('createClient: a detected logException is flood-controlled', () => {
 
   it("an application veto merged into a flood drop keeps the drop's exemption for the fatal report (review on #361)", async () => {
     const { client, internal, uncaughtCrash, report, fault } = setup();
-    const CRASH = { ...DETECTED, uncaught: true } as const;
-    for (let i = 0; i < 2; i += 1) await internal.logException(fault(), CRASH);
+    for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
     const dropped = fault();
-    await internal.logException(dropped, CRASH); // dropped: the flood veto of its crash
+    await internal.logException(dropped, DETECTED); // flood-dropped
     client.setReportHandler({ before: () => null });
-    await internal.logException(dropped, DETECTED); // an error report of it, vetoed by the application: merged into the flood veto
+    await internal.logException(dropped); // the application's own call, vetoed: merged into the flood veto
     expect(report).toHaveBeenCalledTimes(2);
     client.setReportHandler({});
     uncaughtCrash(dropped, true); // the first report that ends the process
     expect(report).toHaveBeenCalledTimes(3); // still exempt, so filed
   });
 
-  it("a flood drop merges into the application's earlier veto of the object, never replacing it (review on #361)", async () => {
-    const { client, internal, uncaughtCrash, sinkOf, report, fault } = setup();
-    const CRASH = { ...DETECTED, uncaught: true } as const;
-    let veto = true;
-    client.setReportHandler({ before: (request) => (veto ? null : request) });
+  it("a flood drop of a detected error keeps the application's veto of the object's crash and exempts the fatal report (review on #361)", async () => {
+    const { client, internal, uncaughtCrash, report, fault } = setup();
+    client.setReportHandler({
+      before: (request) => (request.report.type === 'crash' ? null : request),
+    });
     const error = fault();
-    await internal.logException(error, DETECTED); // an error report, vetoed by before (budget free): the veto of the error type
-    veto = false;
-    for (let i = 0; i < 2; i += 1) await internal.logException(fault(), CRASH); // the crash budget is spent
-    await internal.logException(error, CRASH); // a crash report of the object: dropped by flood control, merged into its veto
-    expect(report).toHaveBeenCalledTimes(2); // the object's crash report is the third: dropped
-    const { crash } = (report.mock.calls[0]?.[0] as ReportingRequest).report;
-    expect(sinkOf(error, 'error', crash)).toBe(true); // the application's veto of the error type survives
-    uncaughtCrash(error, true); // the first report that ends the process
-    expect(report).toHaveBeenCalledTimes(3); // the drop's exemption of it is there: filed
+    await uncaughtCrash(error); // its crash: vetoed by before (the veto of the crash type)
+    for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED); // the error budget is spent
+    expect(report).toHaveBeenCalledTimes(2);
+    await internal.logException(error, DETECTED); // its error: dropped by flood control, merged into the crash veto
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(await uncaughtCrash(error)).toBe(true); // a plain crash detection: quiet behind the veto, never asked again
+    client.setReportHandler({});
+    uncaughtCrash(error, true); // the first report that ends the process: exempt from the drop, filed
+    expect(report).toHaveBeenCalledTimes(3);
   });
 
   it('a before that vetoes only the error type does not silence the crash of the same object', async () => {
@@ -379,10 +378,10 @@ describe('createClient: a detected logException is flood-controlled', () => {
     expect(report).toHaveBeenCalledTimes(3);
   });
 
-  it('detected + uncaught (a rethrown handler error) is a crash and limited', async () => {
-    const { internal, types, fault } = setup();
+  it('a crash detection of one signature is limited like an error report', async () => {
+    const { uncaughtCrash, types, fault } = setup();
     for (let i = 0; i < 4; i += 1) {
-      await internal.logException(fault(), { ...DETECTED, uncaught: true });
+      await uncaughtCrash(fault());
     }
     expect(types()).toEqual(['crash', 'crash']);
   });
