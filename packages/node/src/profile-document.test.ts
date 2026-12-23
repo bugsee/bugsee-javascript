@@ -404,6 +404,37 @@ describe('buildProfileDocument', () => {
       expect(seen[0]).toEqual(['./src/a.js?v=2', './src\\a.js?v=2']);
     });
 
+    it('a CommonJS path whose first # comes before its first backslash is not offered as the key of an ES module with a fragment', () => {
+      setStackAppRoot('C:\\app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // the ES module `x` + fragment `#y\z.mjs`: a backslash is legal in a url fragment, its key is `./x#y\z.mjs`
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///C:/app/x#y\\z.mjs:1:2)': 'esm-frag',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///C:/app/x%23y/z.mjs']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
+    it('a file under a UNC root is written as its decoded relative path, and a CommonJS registration joins it', () => {
+      setStackAppRoot('\\\\server\\share\\app');
+      const doc = buildProfileDocument(profile(['file://server/share/app/src/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => ({ './src\\a.js': 'unc-id' }),
+        fileUrlToPath: () => '\\\\server\\share\\app\\src\\a.js',
+      });
+      expect(frameUrls(doc)).toEqual(['', './src\\a.js']);
+      expect(doc.debugIds).toEqual({ './src\\a.js': 'unc-id' });
+    });
+
     it('a Windows file under the root joins a CommonJS registration and an ES module one', () => {
       setStackAppRoot('C:\\app');
       const seen: string[][] = [];

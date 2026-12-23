@@ -1667,6 +1667,26 @@ describe('Windows ES module frames (#657)', () => {
     });
   });
 
+  it('folds ASCII case only, and only for a drive-letter file', () => {
+    withRoot('C:\\İx\\app', () => {
+      expect(esm('file:///C:/i%CC%87x/app/a.mjs').file).toBe('/C:/i%CC%87x/app/a.mjs');
+    });
+    withRoot('C:\\app\\K', () => {
+      expect(esm('file:///C:/app/%E2%84%AA/a.mjs').file).toBe('/C:/app/%E2%84%AA/a.mjs');
+      expect(esm('file:///C:/app/K/a.mjs').file).toBe('./a.mjs');
+    });
+    withRoot('/srv/app', () => {
+      expect(esm('file:////SRV/App/a.mjs').file).toBe('//SRV/App/a.mjs');
+    });
+  });
+
+  it('leaves a space or a non-ASCII character in the remainder decoded', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/my%20dir/a.mjs').file).toBe('./my dir/a.mjs');
+      expect(esm('file:///C:/Users/alice/app/%C3%A9.mjs').file).toBe('./é.mjs');
+    });
+  });
+
   it('reads an encoded root (a space in a directory name) as the path it is', () => {
     withRoot('C:\\Users\\alice smith\\my app', () => {
       expect(esm('file:///C:/Users/alice%20smith/my%20app/src/a.mjs').file).toBe('./src/a.mjs');

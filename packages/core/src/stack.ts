@@ -223,6 +223,8 @@ export function sanitizeQueryTail(url: string): string {
   return file.slice(0, cut) + tail + (match === null ? '' : (match[2] as string));
 }
 
+const foldAscii = (text: string): string => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
 /**
  * A Windows ES module frame, `file:///C:/Users/alice/app/src/a.mjs` stripped to `/C:/Users/alice/app/src/a.mjs`, against the
  * stored root (`C:\\Users\\alice\\app\\`, its own separators): the path is read as the file it names (decoded, compared with the root without case, either separator in the root) and, under the root, written `./src/a.mjs`, so neither the volume nor the
@@ -238,10 +240,13 @@ function windowsRootRelative(stripped: string, root: string): string | undefined
   } catch {
     return undefined; // a malformed escape names no file
   }
+  // Only a drive-letter path is a Windows file (a POSIX frame under a case-sensitive filesystem must not be folded).
+  if (!/^[A-Za-z]:\//.test(decoded)) return undefined;
   const base = root.replace(/\\/g, '/');
   // Windows paths are case-insensitive: a cwd typed in lower case reaches the process as `c:\\users\\…` while a module url is canonical.
-  // ASCII folding keeps lengths, so the remainder is sliced from the frame's own spelling.
-  if (!decoded.toLowerCase().startsWith(base.toLowerCase())) return undefined;
+  // Only ASCII is folded (`toLowerCase` also changes lengths and maps characters Windows keeps apart, e.g. the Kelvin sign), so the
+  // remainder is sliced from the frame's own spelling at the root's length.
+  if (foldAscii(decoded.slice(0, base.length)) !== foldAscii(base)) return undefined;
   const rest = decoded.slice(base.length);
   const written = /[?#%]/.test(rest) ? rest.split('/').map(encodeURIComponent).join('/') : rest;
   return `./${written}${suffix}`;
