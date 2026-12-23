@@ -515,6 +515,10 @@ export interface ReplayLaunchOptions {
    * without the option. `workerUrl` serves the worker from a file you host, for a CSP that allows same-origin workers only: write the string
    * `GZIP_WORKER_SOURCE` (from `@bugsee/replay/gzip-worker-source`) to a `.js` file served from your origin and pass its URL (build it from the SAME `@bugsee/replay` version the SDK runs: pin it in your own dependencies).
    *
+   * Costs: the deadline starts when the report asks for the result and does not scale with the report's size (raise `timeoutMs` for very
+   * large windows on slow devices; one timeout stops the worker for the rest of the session). Until the worker answers, the posted text is
+   * kept in memory next to the worker's own copy (bounded by the report's data size cap), which a memory-tight page should weigh.
+   *
    * Trusted Types (`require-trusted-types-for 'script'`): the worker's URL goes through `trustedTypesPolicy`, else
    * `replay.canvas.trustedTypesPolicy` (one application policy for both of the SDK's workers), else the SDK's private `bugsee-worker`
    * policy (add that name to your `trusted-types` allowlist; no `default` policy is ever created), else as a plain string.
