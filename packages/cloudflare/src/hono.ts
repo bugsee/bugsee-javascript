@@ -1,6 +1,10 @@
-import { captureCallSiteStack } from '@bugsee/core';
 import { readCallerOptions } from '@bugsee/util';
-import { type Bugsee, type CaptureEdgeErrorOptions, captureEdgeError } from '@bugsee/vercel-edge';
+import {
+  type Bugsee,
+  type CaptureEdgeErrorOptions,
+  captureEdgeCallSite,
+  captureEdgeError,
+} from '@bugsee/vercel-edge';
 
 // Hono integration for Workers. `withBugsee` only observes errors that PROPAGATE out of the handler; Hono's
 // `compose` catches a route's throw and answers through `app.onError` (default: a plain 500), so the throw
@@ -69,7 +73,7 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
   ]);
   const onError = (error: Error, c: C): Response | Promise<Response> => {
     // Captured NOW: a report filed after an async handler settles would see only microtask frames (#684).
-    const callSiteStack = captureCallSiteStack(onError);
+    const callSiteStack = captureEdgeCallSite(onError);
     const deliberate = isHttpException(error);
     const file = (recovered: boolean): void => {
       captureEdgeError(error, {

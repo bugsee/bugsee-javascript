@@ -1,6 +1,6 @@
 import { clearCarrierClient, setCarrierClient } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
-import { captureEdgeError } from './capture-error';
+import { captureEdgeCallSite, captureEdgeError } from './capture-error';
 import type { Bugsee } from './launch';
 
 const clientWith = (logException: (e: unknown, o?: unknown) => Promise<unknown>) =>
@@ -54,6 +54,14 @@ describe('captureEdgeError', () => {
     expect((logException.mock.calls as unknown[][])[0]?.[1]).toMatchObject({
       callSiteStack: 'at hook (app.ts:1:1)',
     });
+  });
+
+  it('captureEdgeCallSite returns the stack above the boundary (the hook caller), without the hook itself', () => {
+    const hook = () => captureEdgeCallSite(hook);
+    const callerOfHook = () => hook();
+    const stack = callerOfHook();
+    expect(stack).toContain('callerOfHook');
+    expect(stack).not.toMatch(/at (?:\S+\.)?hook /);
   });
 
   it('falls back to the isolate singleton client (carrier) when none is given', () => {

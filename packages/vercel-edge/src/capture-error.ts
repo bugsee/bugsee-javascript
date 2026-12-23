@@ -67,3 +67,11 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
     options.onError,
   );
 }
+
+/**
+ * Capture the application's call site NOW, to hand to {@link captureEdgeError} later as `callSiteStack` (a framework hook that
+ * reports after an async app handler settles). `boundary` is the hook function itself: frames above it are dropped (#684).
+ */
+export function captureEdgeCallSite(boundary: (...args: never[]) => unknown): string | undefined {
+  return captureCallSiteStack(boundary);
+}
