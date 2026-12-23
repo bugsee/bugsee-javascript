@@ -360,11 +360,11 @@ describe('buildProfileDocument', () => {
         './a?b.mjs',
         './a%253Fb.mjs',
       ]);
-      // each frame is keyed by its own written url (the literal `a%3Fb.mjs` file joins the registration of its decoded spelling)
+      // each frame is keyed by its own written url; the decoded spelling of an encoded name is NOT a join alternate (it would read as
+      // another module's key), so the literal `a%3Fb.mjs` file (written `./a%253Fb.mjs`) gets no id from the `./a%3Fb.mjs` registration
       expect(doc.debugIds).toEqual({
         './a%3Fb.mjs': 'id-name',
         './a?b.mjs': 'id-query',
-        './a%253Fb.mjs': 'id-name',
       });
     });
 
@@ -529,6 +529,35 @@ describe('buildProfileDocument', () => {
           debugIds: () => ({ './a.cjs': 'X', '/srv/my%20app/a.cjs': null }),
         });
         expect('debugIds' in other).toBe(false);
+      },
+    );
+
+    posixIt(
+      "a decoded alternate holding ? # or % never joins another module's id (a%3Fb.mjs vs a?b.mjs)",
+      () => {
+        setStackAppRoot('/srv/app');
+        const doc = buildProfileDocument(profile(['file:///srv/app/a%3Fb.mjs']), {
+          timeOriginEpochMs: 0,
+          // only the DISTINCT module `a?b.mjs` registered (the decoded alternate of the profiled one reads the same)
+          debugIds: () => ({ './a?b.mjs': 'other-module' }),
+        });
+        expect('debugIds' in doc).toBe(false);
+      },
+    );
+
+    posixIt(
+      'two raw urls sharing one written url: a conflict on either blocks the shared key, in any order',
+      () => {
+        setStackAppRoot('/srv/app');
+        // `/srv/app/a b.cjs` decoded from an encoded and from a raw-space spelling: both are written `./a b.cjs`
+        const urls = ['file:///srv/app/a%20b.cjs', 'file:///srv/app/a b.cjs'];
+        for (const order of [urls, [...urls].reverse()]) {
+          const doc = buildProfileDocument(profile(order), {
+            timeOriginEpochMs: 0,
+            debugIds: () => ({ './a%20b.cjs': null, './a b.cjs': 'ID' }),
+          });
+          expect('debugIds' in doc).toBe(false);
+        }
       },
     );
 

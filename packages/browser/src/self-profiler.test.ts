@@ -1337,6 +1337,14 @@ describe('profile.json header and debugIds', () => {
       expect(JSON.stringify(data)).not.toContain('S6');
     });
 
+    it('redacts a data: script whatever its case or leading whitespace', async () => {
+      const data = await withRegistry({}, [
+        "DATA:text/javascript,globalThis.p1='PRIVATE1';/*https://example.test*/",
+        " data:text/javascript,globalThis.p2='PRIVATE2';/*https://example.test*/",
+      ]);
+      expect(JSON.stringify(data)).not.toContain('PRIVATE');
+    });
+
     it('has no debugIds without a stamped build', async () => {
       const data = await withRegistry({}, ['https://cdn.example/a.js']);
       expect('debugIds' in data).toBe(false);

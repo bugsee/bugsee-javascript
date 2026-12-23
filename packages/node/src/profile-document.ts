@@ -60,7 +60,7 @@ interface FrameNode {
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
  * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
  * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
- * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the encoded absolute and the decoded spellings then only serving the join.
+ * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the encoded absolute and (on a backslash host only) the decoded spelling then only serving the join; a decoded spelling holding `?`, `#` or `%` on a POSIX host is never a join alternate (it would read as another module's key).
  */
 function formsOf(url: string, toPath: (url: string) => string): { shown: string; alts: string[] } {
   const encoded = scrubFramePath(url);
@@ -93,7 +93,11 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
         ? `./${decoded.slice(2).split('\\').map(encodeURIComponent).join('/')}${suffix}`
         : undefined;
     const shown = relative ?? encoded;
-    return { shown, alts: [encoded, scrubbed].filter((f) => f !== shown) };
+    // The decoded spelling is a join alternate only where it cannot read as another module's key: `a%3Fb.mjs` decodes to `a?b.mjs`,
+    // which is ALSO the written url of the distinct module `a.mjs?b.mjs`-style names, so it must not supply that module's id (a CommonJS
+    // file with such a name loses its join: a missing id beats a wrong one). A backslash path cannot collide with a url form.
+    const ambiguous = /[?#%]/.test(decoded) && !path.includes('\\');
+    return { shown, alts: [encoded, ...(ambiguous ? [] : [scrubbed])].filter((f) => f !== shown) };
   }
   return { shown: scrubbed, alts: encoded === scrubbed ? [] : [encoded] };
 }
@@ -146,11 +150,20 @@ export function buildProfileDocument(
         const id = ids[key];
         return id === null || typeof id === 'string' ? id : undefined;
       };
+      // A written url several raw urls share is blocked as soon as ANY of them is conflicted (whatever the iteration order).
+      const blocked = new Set<string>();
+      const answered: Array<[string, string | undefined]> = [];
       for (const { shown, alts } of forms.values()) {
         const answers = [shown, ...alts].map(own);
-        if (answers.includes(null)) continue;
-        const id = answers.find((candidate) => candidate !== undefined);
-        if (id !== undefined) found.set(shown, id as string);
+        if (answers.includes(null)) blocked.add(shown);
+        else
+          answered.push([
+            shown,
+            answers.find((candidate) => candidate !== undefined) as string | undefined,
+          ]);
+      }
+      for (const [shown, id] of answered) {
+        if (id !== undefined && !blocked.has(shown)) found.set(shown, id);
       }
       if (found.size > 0) doc.debugIds = ObjectFromEntries(found);
     }
