@@ -308,7 +308,8 @@ describe('honoOnError recovery classification (#684)', () => {
   });
 
   it('files HANDLED when an async handler resolves', async () => {
-    const { logException } = await run(() => Promise.resolve(new Response('ok')));
+    const { logException, out } = await run(() => Promise.resolve(new Response('ok')));
+    expect(await (out as Response).text()).toBe('ok');
     expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: undefined }]);
   });
 
