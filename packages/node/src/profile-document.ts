@@ -50,7 +50,7 @@ interface FrameNode {
 }
 
 /**
- * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (`alt`).
+ * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (the `alts`).
  * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
  * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
  * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
@@ -60,19 +60,16 @@ interface FrameNode {
  * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
  * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide).
  */
-function formsOf(
-  url: string,
-  toPath: (url: string) => string,
-): { shown: string; alt: string | undefined } {
+function formsOf(url: string, toPath: (url: string) => string): { shown: string; alts: string[] } {
   const encoded = scrubFramePath(url);
-  if (!url.startsWith('file://')) return { shown: encoded, alt: undefined };
+  if (!url.startsWith('file://')) return { shown: encoded, alts: [] };
   const cut = url.search(/[?#]/);
   const suffix = cut < 0 ? '' : url.slice(cut);
   let path: string;
   try {
     path = toPath(cut < 0 ? url : url.slice(0, cut));
   } catch {
-    return { shown: encoded, alt: undefined }; // not a local path (a remote host, a malformed escape)
+    return { shown: encoded, alts: [] }; // not a local path (a remote host, a malformed escape)
   }
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
   // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
@@ -85,9 +82,17 @@ function formsOf(
   // injective. Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
   const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
   if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
-    return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
+    // On a backslash host a file under the application root keeps the root cut AND the injective spelling: its decoded relative
+    // path with each segment encoded (`./src/C%23/util.js`); the encoded absolute spelling an ES module crash frame carries there
+    // (`/C:/Users/…`, which names the volume and the user) is then only a join spelling, as is the decoded one.
+    const relative =
+      path.includes('\\') && scrubbed.startsWith('./')
+        ? `./${decoded.slice(2).split('\\').map(encodeURIComponent).join('/')}${suffix}`
+        : undefined;
+    const shown = relative ?? encoded;
+    return { shown, alts: [encoded, scrubbed].filter((f) => f !== shown) };
   }
-  return { shown: scrubbed, alt: encoded === scrubbed ? undefined : encoded };
+  return { shown: scrubbed, alts: encoded === scrubbed ? [] : [encoded] };
 }
 
 /** Build the document from a merged profile, WITHOUT touching it (a lone retained chunk comes back from the merge as is). */
@@ -96,7 +101,7 @@ export function buildProfileDocument(
   options: ProfileDocumentOptions,
 ): ProfileDocument {
   const toPath = options.fileUrlToPath ?? fileURLToPath;
-  const forms = new Map<string, { shown: string; alt: string | undefined }>();
+  const forms = new Map<string, { shown: string; alts: string[] }>();
   const asked = new Set<string>();
   const nodes = profile.nodes.map((raw) => {
     const node = raw as FrameNode;
@@ -111,7 +116,7 @@ export function buildProfileDocument(
       forms.set(url, form);
     }
     if (form.shown !== '') asked.add(form.shown);
-    if (form.alt !== undefined) asked.add(form.alt);
+    for (const alt of form.alts) asked.add(alt);
     return { ...rest, callFrame: { ...node.callFrame, url: form.shown } };
   });
   const doc: ProfileDocument = {
@@ -137,8 +142,8 @@ export function buildProfileDocument(
         const id = key === undefined ? undefined : ids[key];
         return typeof id === 'string' ? id : undefined;
       };
-      for (const { shown, alt } of forms.values()) {
-        const id = own(shown) ?? own(alt);
+      for (const { shown, alts } of forms.values()) {
+        const id = [shown, ...alts].map(own).find((candidate) => candidate !== undefined);
         if (id !== undefined) found.set(shown, id);
       }
       if (found.size > 0) doc.debugIds = ObjectFromEntries(found);

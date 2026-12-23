@@ -405,14 +405,43 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc)).toEqual(['', './d%3F/b.mjs', './d?/b.mjs', './e%23/b.mjs']);
     });
 
-    it('a backslash-path file whose NAME holds a # stays encoded', () => {
+    it('a backslash-path file under the root whose NAME or directory holds a # stays encoded AND relative (no volume path, no user name)', () => {
+      setStackAppRoot('C:\\Users\\alice\\app');
+      const seen: string[][] = [];
+      const doc = buildProfileDocument(
+        profile([
+          'file:///C:/Users/alice/app/src/a%23b.js?v=2',
+          'file:///C:/Users/alice/app/src/C%23/util%20x.js',
+        ]),
+        {
+          timeOriginEpochMs: 0,
+          // an ES module registration is keyed by the ABSOLUTE encoded crash-frame spelling
+          debugIds: (urls) => {
+            seen.push(urls);
+            return { '/C:/Users/alice/app/src/C%23/util%20x.js': 'esm-id' };
+          },
+          fileUrlToPath: (u) =>
+            decodeURIComponent(u.replace('file:///', '').replace(/[?#].*/, '')).replace(
+              /\//g,
+              '\\',
+            ),
+        },
+      );
+      expect(frameUrls(doc)).toEqual(['', './src/a%23b.js?v=2', './src/C%23/util%20x.js']);
+      expect(JSON.stringify(doc)).not.toContain('alice');
+      // joined through the absolute spelling a Windows ES module crash frame carries
+      expect(doc.debugIds).toEqual({ './src/C%23/util%20x.js': 'esm-id' });
+      expect(seen[0]).toContain('/C:/Users/alice/app/src/C%23/util%20x.js');
+    });
+
+    it('a backslash-path file OUTSIDE the root whose name holds a # keeps the encoded absolute spelling', () => {
       setStackAppRoot('C:\\proj');
-      const doc = buildProfileDocument(profile(['file:///C:/proj/src/a%23b.js']), {
+      const doc = buildProfileDocument(profile(['file:///D:/other/a%23b.js']), {
         timeOriginEpochMs: 0,
         debugIds: () => undefined,
         fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
       });
-      expect(frameUrls(doc)).toEqual(['', '/C:/proj/src/a%23b.js']);
+      expect(frameUrls(doc)).toEqual(['', '/D:/other/a%23b.js']);
     });
 
     it('an ordinary ?query or #fragment on a module url is kept and does not force the encoded spelling', () => {
