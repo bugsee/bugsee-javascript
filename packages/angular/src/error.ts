@@ -67,11 +67,9 @@ export function reportAngularError(error: unknown, givenOptions: AngularErrorOpt
     const rejected = zoneRejection;
     neverThrow(
       () =>
-        reportZoneRejection(
-          rejected.rejection,
-          options,
-          options.callSiteBoundary ?? reportAngularError,
-        ),
+        // the boundary is moot (a rejection never has an application call site); a caller's `mechanism` is ignored here on purpose:
+        // the wrapper IS an `unhandledrejection`
+        reportZoneRejection(rejected.rejection, options, reportAngularError),
       options.onError,
     );
     return;

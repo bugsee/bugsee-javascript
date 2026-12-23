@@ -278,8 +278,32 @@ describe('reportAngularError: an in-NgZone unhandled rejection (zone.js wrapper)
       },
     });
     expect(() => reportAngularError(hostile, { getClient: () => client, onError })).not.toThrow();
-    expect(onError).toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(2); // the unwrap probe AND the wrapper probe each contain the trap
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('angular.error_handler');
+  });
+
+  it('a failing report of the rejection is contained and goes to onError, not out of the export', () => {
+    const onError = vi.fn();
+    const reason = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('trap');
+        },
+        get() {
+          throw new Error('trap');
+        },
+      },
+    );
+    expect(() =>
+      reportAngularError(zoneWrapper(reason), {
+        getClient: () => {
+          throw new Error('no client');
+        },
+        onError,
+      }),
+    ).not.toThrow();
+    expect(onError).toHaveBeenCalled();
   });
 
   it('through the handler: reported as a rejection and the delegate still runs', () => {
