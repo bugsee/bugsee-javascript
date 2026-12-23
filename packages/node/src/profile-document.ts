@@ -57,7 +57,8 @@ interface FrameNode {
  * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
  * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
- * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join.
+ * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
+ * is likewise kept when the decoded file NAME holds a `?`, `#` or `%` (the decoded spelling of two different files could collide).
  */
 function formsOf(
   url: string,
@@ -77,9 +78,9 @@ function formsOf(
   // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
   // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
   // encoded spelling (an ES module crash frame's), which the cut handles.
-  // A decoded `?` or `#` in the FILE NAME (`a%3Fb.mjs`) would read as a url suffix and collide with the module `a?b.mjs`: keep the
-  // encoded spelling, which stays unambiguous.
-  if (/[?#]/.test(path) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
+  // A decoded `?`, `#` or `%` in the FILE NAME (`a%3Fb.mjs`, a file literally named `a%3Fb.mjs`) would read as a url suffix or as
+  // another file's escape and collide with a different module's frame: keep the encoded spelling, which is injective.
+  if (/[?#%]/.test(path) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
   }
   return { shown: scrubbed, alt: encoded === scrubbed ? undefined : encoded };

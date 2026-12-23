@@ -344,6 +344,7 @@ describe('buildProfileDocument', () => {
           'file:///srv/app/a%3Fb.mjs',
           'file:///srv/app/c%23d.mjs',
           'file:///srv/app/a?b.mjs',
+          'file:///srv/app/a%253Fb.mjs',
         ]),
         {
           timeOriginEpochMs: 0,
@@ -355,8 +356,20 @@ describe('buildProfileDocument', () => {
         },
       );
       // the name-with-? module is NOT written as the query spelling of another module
-      expect(frameUrls(doc)).toEqual(['', './a%3Fb.mjs', './c%23d.mjs', './a?b.mjs']);
-      expect(doc.debugIds).toEqual({ './a%3Fb.mjs': 'id-name', './a?b.mjs': 'id-query' });
+      // (a file literally named `a%3Fb.mjs` is `a%253Fb.mjs` in a url: its encoded spelling stays distinct from the `?` one)
+      expect(frameUrls(doc)).toEqual([
+        '',
+        './a%3Fb.mjs',
+        './c%23d.mjs',
+        './a?b.mjs',
+        './a%253Fb.mjs',
+      ]);
+      // each frame is keyed by its own written url (the literal `a%3Fb.mjs` file joins the registration of its decoded spelling)
+      expect(doc.debugIds).toEqual({
+        './a%3Fb.mjs': 'id-name',
+        './a?b.mjs': 'id-query',
+        './a%253Fb.mjs': 'id-name',
+      });
     });
 
     posixIt('asks the resolver for each distinct form once', () => {

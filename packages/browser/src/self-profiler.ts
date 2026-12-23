@@ -156,7 +156,7 @@ export function convertProfilerTraces(
     const urls = trace.resources.map((resource) =>
       // A URL goes through the crash-frame scrubber alone: it runs the URL sanitizer itself, once (sanitizing first would encode a
       // nested url twice and no longer equal a crash frame's `file`). The sanitizer runs FIRST where the scrubber would not reach
-      // it: a `file://` or `webpack://` script (the scrubber strips the scheme) and a scheme with no `://` (`data:`).
+      // it: a `file://` or `webpack://` script (the scrubber strips the scheme) and every `data:` url and any other scheme with no `://`.
       scrubFramePath(SANITIZE_FIRST.test(resource) ? sanitizeUrl(resource) : resource),
     );
     const ids: number[] = [];
