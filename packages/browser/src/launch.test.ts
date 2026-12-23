@@ -6849,7 +6849,7 @@ describe('launch — session replay (lazy)', () => {
       expect(onError.mock.calls.map((c) => String(c[0]))).toContain('Error: getter blew up');
     });
 
-    it('the canvas policy is not even read when the worker is off or has its own policy', async () => {
+    const countingCanvas = () => {
       const reads = vi.fn();
       const canvas = {
         get trustedTypesPolicy(): undefined {
@@ -6857,7 +6857,21 @@ describe('launch — session replay (lazy)', () => {
           return undefined;
         },
       };
+      return { reads, canvas };
+    };
+
+    it('the canvas policy is not read when the worker is off', async () => {
+      const { reads, canvas } = countingCanvas();
       await forwarded({ canvas });
+      expect(reads).not.toHaveBeenCalled();
+    });
+
+    it('the canvas policy is not read when the worker has its own policy', async () => {
+      const { reads, canvas } = countingCanvas();
+      await forwarded({
+        canvas,
+        compressionWorker: { trustedTypesPolicy: { createScriptURL: (u: string) => u } },
+      });
       expect(reads).not.toHaveBeenCalled();
     });
 
