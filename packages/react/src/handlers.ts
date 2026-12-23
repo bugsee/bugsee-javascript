@@ -19,7 +19,10 @@ export interface ReactErrorInfo {
 export type BugseeRootErrorHandlerOptions = Omit<ReportReactErrorOptions, 'componentStack'> & {
   /** The app's own `onUncaughtError`. Supplying it is the recovery path: that hook then reports HANDLED. */
   onUncaughtError?: (error: unknown, errorInfo: ReactErrorInfo) => void;
-  /** The app's own `onCaughtError`, chained after the report. (That hook is always handled: a boundary caught the error.) */
+  /**
+   * The app's own `onCaughtError`, chained after the report. Delivered ONE MICROTASK after React calls the hook (it follows the deferred
+   * report, see `createBugseeErrorHandlers`), not synchronously inside React's commit. (That hook is always handled: a boundary caught the error.)
+   */
   onCaughtError?: (error: unknown, errorInfo: ReactErrorInfo) => void;
 };
 
