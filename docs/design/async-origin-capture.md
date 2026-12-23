@@ -1487,7 +1487,7 @@ real `push`: no promise is touched, no reaction is attached, timing and zone.js'
 - **Chains and `throw` in a `then`:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own
   microtask drain, and a `throw` in a callback the same way. In Chromium and WebKit such a stack has no application frame once zone.js's
   are cut: it is no call site, so nothing is recorded (a derived promise is lent its reason's origin). Firefox (and V8, for `await`ed native promises) append the stack of whatever
-  SCHEDULED the work after an ASYNC boundary (`promise callback*fn@url`, `at async fn`): the stack is read only up to that boundary, because past it
+  SCHEDULED the work after an ASYNC boundary (`promise callback*fn@url`, `FrameRequestCallback*fn@url`, `at async fn`; a function whose name itself looks like a label, e.g. `a b*c`, is an accepted limit): the stack is read only up to that boundary, because past it
   the frames are those of a timer or of zone.js's own drain (and, with DevTools or Playwright attached, of the SDK's install probe), not of the
   rejecting call. zone.js's frames are cut by LOCATION (`file:line:col`, learned by a probe of the executor and static paths: V8 names a
   frame by how it was called, `reject`, `Object.reject`, `Def.r`, so whole lines do not match) and, as the leading run, by the FILE of its

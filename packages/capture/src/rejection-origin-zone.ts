@@ -80,11 +80,12 @@ const fileOf = (line: string): string => locationOf(line).replace(/:\d+:\d+$/, '
 
 /**
  * Firefox/Safari mark the boundary by a LABEL before the function (`promise callback*fn@url`, `setTimeout handler*fn@url`,
- * `EventListener.handleEvent*fn@url`, `async*fn@url`), V8 by `at async fn (url)`. A function NAMED `a*b` or `async` is no boundary: the label
- * has a space (or is one of the two names above), and V8's `at async (url)` has its `(` right after the word.
+ * `EventListener.handleEvent*fn@url`, `async*fn@url`, `FrameRequestCallback*fn@url`), V8 by `at async fn (url)`. The label starts at column 0 and
+ * is words, a `...Callback`/`...NonNull`/`...Handler` name or one of the two names above, so a V8 line (indented `at`), a function NAMED `a*b`
+ * or `async`, and V8's `at async (url)` (its `(` right after the word) are no boundary. A name that LOOKS like a label (`a b*c`) is an accepted limit.
  */
 const ASYNC_BOUNDARY =
-  /^(?:(?:[^@*]* [^@*]*|async|EventListener\.handleEvent)\*[^@*]*@|\s*at\s+async\s(?!\())/;
+  /^(?:(?:[A-Za-z]+(?: [A-Za-z]+)+|[A-Za-z]+(?:Callback|NonNull|Handler)|async|EventListener\.handleEvent)\*[^@*]*@|\s*at\s+async\s(?!\())/;
 
 const isObjectLike = <T>(v: T | undefined): v is NonNullable<T> =>
   (typeof v === 'object' && v !== null) || typeof v === 'function';

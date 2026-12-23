@@ -311,6 +311,31 @@ describe('hookZoneUncaughtRejections', () => {
       'caller',
     ],
     [
+      'a V8 name with a star and an @ in the path',
+      '    at Object.a*b (https://cdn.test/npm/app@1.0.0/main.js:2:2)\n    at caller (https://app.test/app.js:3:3)',
+      'caller',
+    ],
+    [
+      'a plain V8 name with a star and an @ in the path',
+      '    at fn*x (https://cdn.test/npm/app@1.0.0/main.js:2:2)\n    at caller (https://app.test/app.js:3:3)',
+      'caller',
+    ],
+    [
+      'a Firefox `FrameRequestCallback*` label',
+      'fn@https://app.test/app.js:2:2\nFrameRequestCallback*sched@https://app.test/app.js:4:4',
+      null,
+    ],
+    [
+      'a Firefox `MutationCallback*` label',
+      'fn@https://app.test/app.js:2:2\nMutationCallback*sched@https://app.test/app.js:4:4',
+      null,
+    ],
+    [
+      'a Firefox `EventHandlerNonNull*` label',
+      'fn@https://app.test/app.js:2:2\nEventHandlerNonNull*sched@https://app.test/app.js:4:4',
+      null,
+    ],
+    [
       'a Firefox `async*` label',
       'fn@https://app.test/app.js:2:2\nasync*outer@https://app.test/app.js:4:4',
       null,
