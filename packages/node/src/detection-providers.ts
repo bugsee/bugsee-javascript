@@ -1,6 +1,11 @@
 import process from 'node:process';
 import type { AsyncOriginReporting } from '@bugsee/capture';
-import type { CrashJson, DetectionProvider, ReportingRequest } from '@bugsee/core';
+import type {
+  CrashJson,
+  DetectionProvider,
+  ReportingRequest,
+  ReportingRequestInit,
+} from '@bugsee/core';
 import {
   buildCrashJson,
   DetectionProviderBase,
@@ -171,10 +176,26 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
   protected abstract onDetected(value: unknown, extra?: unknown): void;
 }
 
+type UncaughtInit = Omit<ReportingRequestInit, 'source'> & { mechanism: 'uncaught' };
+
+/** The uncaught-exception detector, plus the hook launch calls from the process `exit` event. */
+export type UncaughtExceptionDetection = DetectionProvider & {
+  /**
+   * The process is exiting with `code`. A non-zero code after an uncaught exception this detector filed as a SURVIVING error means the
+   * host's own listener ended the process (`process.exit(1)`, or a non-zero `exitCode` the loop then drained): the report becomes the
+   * crash it was. Only the LAST such report, once; core upgrades it if assembly has not read it yet, and leaves it alone otherwise.
+   * No time window: the "not read yet" test is the bound (a report is read within moments of being filed), and a wall-clock number
+   * would only add a second way to be wrong. Never throws.
+   */
+  upgradeOnExit(code: unknown): void;
+};
+
 class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   readonly name = 'node-uncaught-exception';
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'uncaughtException' as const;
+  // The last uncaught exception filed as a surviving error: what a non-zero exit may turn into a crash.
+  #pending: { readonly request: ReportingRequest; readonly init: UncaughtInit } | undefined;
 
   protected onDetected(thrown: unknown): void {
     const value = plainRejectionValue(thrown);
@@ -182,17 +203,33 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     const crash = crashOf(value, this.enrichFrames);
     // "Crash" means the process died. When a host `uncaughtException` listener exists, or `exitOnUncaught: false`, the process
     // survives and this is an UNHANDLED ERROR (type `error`, `handled: false`, mechanism `uncaught`), as for a browser `onerror`.
-    // Decided here, before the report is built. Unknown (no predicate) keeps the crash. Known edge: a host listener that itself
-    // calls `process.exit()` kills the process after we classified it as surviving; that report is an error, not a crash.
-    const init = {
+    // Decided here, before the report is built. Unknown (no predicate) keeps the crash. A host listener that then ends the process
+    // (`process.exit(1)`) is caught by `upgradeOnExit`.
+    const init: UncaughtInit = {
       mechanism: 'uncaught' as const,
       summary,
       ...(description !== undefined ? { description } : {}),
       ...(crash !== undefined ? { crash } : {}),
       thrown, // the object itself: one already reported with logException is not reported again
     };
-    this.submit(
-      this.willExit() === false ? this.createErrorReport(init) : this.createCrashReport(init),
+    if (this.willExit() === false) {
+      const request = this.createErrorReport(init);
+      this.#pending = { request, init };
+      this.submit(request);
+    } else {
+      this.#pending = undefined; // this one ends the process itself: nothing left to upgrade
+      this.submit(this.createCrashReport(init));
+    }
+  }
+
+  upgradeOnExit(code: unknown): void {
+    const pending = this.#pending;
+    if (pending === undefined || typeof code !== 'number' || code === 0) return;
+    this.#pending = undefined;
+    neverThrow(() =>
+      this.handleReportingRequest(
+        this.createCrashReport({ ...pending.init, upgradeOf: pending.request }),
+      ),
     );
   }
 }
@@ -246,7 +283,7 @@ export function createUncaughtExceptionProvider(
   proc: ProcessEvents = process,
   enrichFrames?: FrameEnricher,
   isFatal?: FatalPredicate,
-): DetectionProvider {
+): UncaughtExceptionDetection {
   return new UncaughtExceptionProvider(proc, enrichFrames, isFatal);
 }
 

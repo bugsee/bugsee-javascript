@@ -1007,6 +1007,82 @@ describe('launch', () => {
     });
   });
 
+  // #691: the host's own listener logs and then ends the process. The report started as a surviving error; on a non-zero exit it is the
+  // crash it was, if assembly has not read it yet.
+  describe('a host uncaughtException listener that then ends the process', () => {
+    const issueTypes = (transport: ReturnType<typeof uploadTransport>): unknown[] =>
+      transport.mock.calls
+        .filter(([url]) => String(url).endsWith('/v2/issues'))
+        .map(([, options]) => {
+          const body = JSON.parse((options as HttpRequestOptions).body as string);
+          return `${body.type}/${body.source.mechanism}`;
+        });
+    const setup = () => {
+      const fp = fakeProcess();
+      fp.addHostListener('uncaughtException');
+      const transport = uploadTransport();
+      const client = launchTracked(
+        'tok',
+        baseOptions({ process: fp.proc, transport, captureStore: memStore() }),
+      );
+      return { fp, transport, client };
+    };
+
+    it('exit code 1 right after: ONE report, filed as the crash', async () => {
+      const { fp, transport, client } = setup();
+      fp.fire('uncaughtException', new Error('logged, then process.exit(1)'));
+      fp.fire('exit', 1);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['crash/uncaught']);
+    });
+
+    it('a non-zero exitCode counts like process.exit(1)', async () => {
+      const { fp, transport, client } = setup();
+      fp.fire('uncaughtException', new Error('exitCode 3'));
+      fp.fire('exit', 3);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['crash/uncaught']);
+    });
+
+    it('exit code 0: the process left cleanly, the report stays an error', async () => {
+      const { fp, transport, client } = setup();
+      fp.fire('uncaughtException', new Error('logged, then process.exit(0)'));
+      fp.fire('exit', 0);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['error/uncaught']);
+    });
+
+    it('a report already read for upload stays an error: no second report, no rewrite', async () => {
+      const { fp, transport, client } = setup();
+      fp.fire('uncaughtException', new Error('long since reported'));
+      await client.flush();
+      fp.fire('exit', 1);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['error/uncaught']);
+    });
+
+    it('the SDK\u2019s own rejection exit (after its flush has read the report) does not upgrade an earlier survived uncaught', async () => {
+      const fp: ReturnType<typeof fakeProcess> = fakeProcess((code) => fp.fire('exit', code));
+      fp.addHostListener('uncaughtException');
+      const transport = uploadTransport();
+      launchTracked('tok', baseOptions({ process: fp.proc, transport, captureStore: memStore() }));
+      fp.fire('uncaughtException', new Error('survived'));
+      fp.fire('unhandledRejection', new Error('then a rejection ends it'));
+      await waitForExit(fp.exit);
+      expect([...issueTypes(transport)].sort()).toEqual([
+        'error/uncaught',
+        'error/unhandledrejection',
+      ]);
+    });
+
+    it('stop() removes the exit hook', async () => {
+      const { fp, client } = setup();
+      expect(fp.count('exit')).toBeGreaterThan(0);
+      await client.stop();
+      expect(fp.count('exit')).toBe(0);
+    });
+  });
+
   // The SDK must not change how the host process lives and dies.
   it('reproduces Node’s crash for an unhandled rejection: prints and exits 1', async () => {
     // Registering ANY unhandledRejection listener disables Node's default (throw, exit 1) — so a passive
@@ -1998,7 +2074,7 @@ describe('launch', () => {
           captureSystemEvents: false,
         }),
       );
-      expect(proc.count('exit')).toBe(1); // the exit-flush hook is installed
+      expect(proc.count('exit')).toBe(2); // the uncaught-upgrade hook and the exit-flush hook are installed
       await client.stop();
       expect(proc.count('exit')).toBe(0); // …and removed on stop
     } finally {

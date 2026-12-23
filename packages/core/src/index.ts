@@ -411,6 +411,7 @@ export {
   settleEmail,
   thrownValueOf,
   unassemblableProblems,
+  upgradeTargetOf,
   withheldAttributes,
   withholdAttributes,
 } from './reporting';

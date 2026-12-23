@@ -495,9 +495,10 @@ export interface BugseeLaunchOptions {
    *
    * It also decides the report's type: an exception that ends the process (this option on, no host listener) is a `crash`; one the
    * process survives (this option off, or a host listener) is an unhandled `error` (mechanism `uncaught`).
-   * Known edge: a host `uncaughtException` listener counts as "the process survives", so a log-and-exit listener
-   * (`e => { log(e); process.exit(1) }`, a graceful-shutdown handler) still ends the process but its report is an `error` (ERROR
-   * severity default, not the crash one). Such apps can tell these reports apart by `source.mechanism === 'uncaught'`.
+   * A host `uncaughtException` listener counts as "the process survives" when the exception arrives, so its report starts as an
+   * `error`. If that listener then ENDS the process with a non-zero code (`e => { log(e); process.exit(1) }`, a graceful-shutdown handler,
+   * a non-zero `process.exitCode`), the last such report is upgraded to the `crash` it was, provided it has not been read for upload yet
+   * (a synchronous `process.exit` always meets that; a report already uploaded stays an `error`, and an exit code of 0 is never a crash).
    *
    * Governs the `uncaughtException` path only. The unhandled-REJECTION path is governed by
    * {@link NodeLaunchOptions.unhandledRejections}: set it to `'warn'` to keep the process alive there.
@@ -1338,9 +1339,12 @@ function buildLaunch(
       rejectionMode === 'preserve' &&
       foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
       nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] });
-    client.addDetectionProvider(
-      createUncaughtExceptionProvider(proc, enrichFrames, firstFatal(exitsOnUncaught)),
+    const uncaughtDetection = createUncaughtExceptionProvider(
+      proc,
+      enrichFrames,
+      firstFatal(exitsOnUncaught),
     );
+    client.addDetectionProvider(uncaughtDetection);
     // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
     if (rejectionMode !== 'none') {
@@ -1618,6 +1622,15 @@ function buildLaunch(
       emitRecordReleases.push(recordForeignListeners(proc, 'unhandledRejection'));
     }
 
+    // A host `uncaughtException` listener that ends the process (`process.exit(1)`, or a non-zero `exitCode` the loop then drained) made the
+    // detector file a SURVIVING error for a process that died: on a non-zero exit it is upgraded to the crash it was (core only does so
+    // while assembly has not read the report, and the SDK's own exits come after a flush that has read it). Registered BEFORE the buffer
+    // flush below, so the rewritten recovery marker is already durable when the exit hook flushes. Any other exit code (0) changes nothing.
+    const upgradeOnExit = (code: unknown): void => uncaughtDetection.upgradeOnExit(code);
+    if (detectCrash) {
+      proc.on('exit', upgradeOnExit);
+    }
+
     // Flush-on-exit: node's `'exit'` event is the LAST synchronous hook before the process goes — it
     // fires on a drained event loop, an explicit process.exit(), and after the crash handler's exit. Flush the
     // batched writer's buffers here so a graceful/clean shutdown reaches the page cache and loses nothing
@@ -1808,6 +1821,7 @@ function buildLaunch(
           // client. launch→stop→launch accumulated listeners: 3 after two cycles, two prints, two exits.
           proc.off('unhandledRejection', onUnhandledRejection);
         }
+        proc.off('exit', upgradeOnExit);
         if (flushesOnExit) {
           proc.off('exit', flushBuffers); // the dispose() below already flushes + closes
           for (const [signal, handler] of signalFlushHandlers) {
