@@ -221,7 +221,7 @@ describe('chunked retention', () => {
       windowMs: 3_600_000,
       sampleIntervalMs: 10,
       perfNow: () => now,
-      timeOriginMs: () => ORIGIN,
+      wallNow: () => ORIGIN + now, // the anchor (wall - perf) stays ORIGIN however the fake clock moves
       ...over,
     });
     return {
@@ -1063,7 +1063,7 @@ describe('profile.json header and debugIds', () => {
       windowMs: 3_600_000,
       sampleIntervalMs: 10,
       perfNow: () => 50,
-      timeOriginMs: () => ORIGIN,
+      wallNow: () => ORIGIN + 50,
       ...over,
     });
     sp.start();
@@ -1082,31 +1082,30 @@ describe('profile.json header and debugIds', () => {
   });
 
   it('rounds the anchor to whole milliseconds', async () => {
-    const data = await dataOf(setup({ timeOriginMs: () => 1_700_000_000_000.6 }));
+    const data = await dataOf(setup({ wallNow: () => 1_700_000_000_050.6, perfNow: () => 50 }));
     expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
       1_700_000_000_001,
     );
   });
 
-  it('defaults the anchor to performance.timeOrigin', async () => {
-    const data = await dataOf(setup({ timeOriginMs: undefined }));
+  it('measures the anchor at assembly: wall clock minus performance.now(), so a clock jump before it shows', async () => {
+    let wall = 1_700_000_000_000;
+    const sp = setup({ wallNow: () => wall, perfNow: () => 500 });
+    wall += 3_600_000; // the machine slept for an hour: wall time moved on, the page clock did not
+    const data = await dataOf(sp);
     expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
-      Math.round(performance.timeOrigin),
+      1_700_000_000_000 + 3_600_000 - 500,
     );
   });
 
-  it('falls back to wall clock minus performance.now() where timeOrigin is unavailable', async () => {
-    vi.stubGlobal('performance', { now: () => 0 });
-    const wall = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_123);
-    try {
-      const data = await dataOf(setup({ timeOriginMs: undefined, perfNow: () => 1000 }));
-      expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
-        1_699_999_999_123,
-      );
-    } finally {
-      wall.mockRestore();
-      vi.unstubAllGlobals();
-    }
+  it('defaults to Date.now() and performance.now()', async () => {
+    const before = Date.now();
+    const data = await dataOf(setup({ wallNow: undefined, perfNow: undefined }));
+    const after = Date.now();
+    const anchor = (data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs;
+    // anchor = wall - perf.now(): the wall time of performance.now() === 0, i.e. about performance.timeOrigin
+    expect(anchor).toBeGreaterThanOrEqual(Math.round(before - performance.now()) - 1);
+    expect(anchor).toBeLessThanOrEqual(Math.round(after - performance.now()) + 1);
   });
 
   it('adds debugIds keyed by the exact callFrame.url, only for urls the profile references, once each', async () => {
@@ -1188,6 +1187,30 @@ describe('profile.json header and debugIds', () => {
       expect(data.debugIds?.['https://cdn.example/a.js?v=2']).toBe('id-a');
       expect(Object.values(data.debugIds ?? {}).sort()).toEqual(['id-a', 'id-b', 'id-c']);
       expect(JSON.stringify(data)).not.toContain('SECRET');
+    });
+
+    it('writes the same url a crash frame of that script carries (file://, webpack://), and redacts a data: url', async () => {
+      const resources = [
+        'file:///Users/alice/app/index.js',
+        'webpack://app/./src/a.js',
+        'data:text/javascript,secret()',
+      ];
+      const registry = {
+        [bundleStack('/Users/alice/app/index.js')]: 'id-file',
+        [bundleStack('webpack://app/./src/a.js')]: 'id-webpack',
+      };
+      const data = await withRegistry(registry, resources);
+      expect(data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '')).toEqual([
+        '/Users/alice/app/index.js',
+        'app/./src/a.js',
+        'data:%3Credacted%3E',
+      ]);
+      // each key is the crash-frame `file` of its registration; the data: script has none
+      expect(data.debugIds).toEqual({
+        '/Users/alice/app/index.js': 'id-file',
+        'app/./src/a.js': 'id-webpack',
+      });
+      expect(JSON.stringify(data)).not.toContain('secret');
     });
 
     it('has no debugIds without a stamped build', async () => {

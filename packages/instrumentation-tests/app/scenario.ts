@@ -39,6 +39,20 @@ function e2eHangSpin(ms: number): void {
   }
 }
 
+/**
+ * ~ms of named CPU work in the stamped scenario module, run before the programmatic report so the profile attached to it holds
+ * a sampled frame of THIS file (the e2e joins its `debugIds` entry to that frame's url). Without it the segment could hold only
+ * SDK frames.
+ */
+function e2eStampedWork(ms: number): number {
+  const end = Date.now() + ms;
+  let acc = 0;
+  while (Date.now() < end) {
+    acc += Math.sqrt(acc + 1);
+  }
+  return acc;
+}
+
 const noteOnError = (e: unknown): void => {
   // Surface SDK internal errors in the e2e process output (console is the standalone app's only sink).
   console.error('[bugsee onError]', e);
@@ -70,6 +84,8 @@ async function runMainScenario(launch: LaunchFn, collectorUrl: string): Promise<
   // A real outgoing request the network interceptor captures (not internal-tagged → recorded).
   const res = await fetch(`${collectorUrl}/echo?probe=instrumentation`);
   await res.text();
+
+  e2eStampedWork(60); // under the 100 ms hang threshold: not a hang itself
 
   // A logged exception → an error report bundle (drains the capture window: logs + network).
   await client.logException(new Error('e2e instrumented failure'));

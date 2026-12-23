@@ -211,9 +211,10 @@ describe('CPU profiling - real Chromium (#508)', () => {
     // only the stamped script has an entry, and its key is the profile's own url string
     expect(profile.debugIds).toEqual({ [stamped?.callFrame.url as string]: 'e2e-debug-id-1' });
     for (const key of Object.keys(profile.debugIds ?? {})) expect(urls.has(key)).toBe(true);
-    // the anchor is the page's performance.timeOrigin, and the profile's last sample lands inside the test's wall-clock span
+    // the anchor is the wall time of the page clock's zero (about performance.timeOrigin), and the profile's last sample lands
+    // inside the test's wall-clock span
     const anchor = profile.bugsee?.timeOriginEpochMs as number;
-    expect(Math.abs(anchor - (extra as number))).toBeLessThanOrEqual(1);
+    expect(Math.abs(anchor - (extra as number))).toBeLessThanOrEqual(50);
     const lastSampleMs = anchor + profile.endTime / 1000;
     expect(lastSampleMs).toBeGreaterThan(before);
     expect(lastSampleMs).toBeLessThan(after + 1000);

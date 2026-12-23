@@ -3,6 +3,7 @@ import {
   CaptureDataEntryBase,
   debugIdsForFiles,
   type Scheduler,
+  scrubFramePath,
 } from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
 import { MathCeil, MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
@@ -74,7 +75,7 @@ export interface BrowserCpuProfile {
  */
 export interface ProfileHeader {
   /**
-   * Epoch milliseconds at which the profile's monotonic clock read 0 (`performance.timeOrigin`): the wall time of a
+   * Epoch milliseconds at which the profile's clock (`performance.now()`'s) read 0, measured when the profile is assembled: the wall time of a
    * sample is `timeOriginEpochMs + (startTime + sum(timeDeltas)) / 1000`.
    */
   timeOriginEpochMs: number;
@@ -147,7 +148,9 @@ export function convertProfilerTraces(
 
   for (const trace of traces) {
     const before = points.length;
-    const urls = trace.resources.map((resource) => sanitizeUrl(resource));
+    // The URL sanitizer first (credentials, sensitive query values, `data:` payloads), then the crash-frame scrubber: whatever a
+    // crash frame of the same script carries as its `file` (and so what the debug-id registrations are keyed by), by construction.
+    const urls = trace.resources.map((resource) => scrubFramePath(sanitizeUrl(resource)));
     const ids: number[] = [];
     for (const stack of trace.stacks) {
       const frame = trace.frames[stack.frameId];
@@ -299,8 +302,8 @@ export interface SelfProfilerDeps {
   perfNow?: () => number;
   /** Receives the one-time "cannot profile" report and any stop failure. */
   onError?: (error: unknown) => void;
-  /** Epoch milliseconds of `performance.timeOrigin`, the profile clock's zero (the wall-clock anchor); injectable for tests. */
-  timeOriginMs?: () => number;
+  /** Wall-clock epoch milliseconds (default `Date.now`); the anchor is this minus `perfNow()`. Injectable for tests. */
+  wallNow?: () => number;
   /**
    * The `debugIds` of the scripts a profile references (`urls` are its `callFrame.url`s, deduplicated, never empty):
    * `undefined` for none. Default: the crash-frame stamp's registrations and browser stack parser.
@@ -381,14 +384,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
     MIN_SAMPLE_INTERVAL_MS,
   );
   const perfNow = deps.perfNow ?? ((): number => performance.now());
-  const timeOriginMs =
-    deps.timeOriginMs ??
-    ((): number => {
-      const origin = (globalThis as unknown as { performance?: { timeOrigin?: number } })
-        .performance?.timeOrigin;
-      // A host with no `timeOrigin` still has a wall clock and `performance.now()`: their difference is the same instant.
-      return NumberIsFinite(origin) ? (origin as number) : Date.now() - perfNow();
-    });
+  const wallNow = deps.wallNow ?? ((): number => Date.now());
   const debugIdsFor = deps.debugIds ?? ((urls: string[]) => debugIdsForFiles(urls, { parseStack }));
   const chunkMs = positive(deps.chunkMs ?? CHUNK_MS, CHUNK_MS);
   // The buffer is sized from the CHUNK, never the window: it is bounded however long `maxRecordingTime` is.
@@ -590,7 +586,9 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
           attachDebugIds(profile, debugIdsFor, report);
           const lost = dropped.filter((d) => d.end >= cutoff);
           profile.bugsee = {
-            timeOriginEpochMs: MathRound(timeOriginMs()),
+            // Measured now, against the clock the samples are on (`performance.now()`): robust to the page's clock being adjusted
+            // or the machine sleeping, which `performance.timeOrigin + performance.now()` is not.
+            timeOriginEpochMs: MathRound(wallNow() - perfNow()),
             ...(lost.length > 0
               ? {
                   truncated: true as const,

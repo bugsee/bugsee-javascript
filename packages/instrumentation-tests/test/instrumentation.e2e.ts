@@ -236,12 +236,18 @@ describe.each(
       // Frame urls are scrubbed like crash-frame files: no `file://`, and nothing absolute from the app's own tree.
       const urls = new Set(profile.nodes.map((n) => n.callFrame.url));
       for (const url of urls) expect(url.startsWith('file://')).toBe(false);
-      // The stamped scenario module is joined by the EXACT url its frames carry, and only referenced scripts get an entry.
-      const spin = profile.nodes.find((n) => n.callFrame.functionName === 'e2eHangSpin');
-      const scenarioUrl = [...urls].find((u) => u.endsWith('scenario.ts'));
-      expect(scenarioUrl, `no scenario.ts frame url in ${[...urls].join(', ')}`).toBeDefined();
-      expect(profile.debugIds).toEqual({ [scenarioUrl as string]: E2E_SCENARIO_DEBUG_ID });
-      expect(spin === undefined || urls.has(spin.callFrame.url)).toBe(true);
+      // The stamped scenario module is joined by the EXACT url its frames carry, and only when the profile references it: which
+      // frames the report's segment holds depends on which report collected it first (see the hang test below), so both outcomes
+      // are asserted, never one assumed.
+      const work = profile.nodes.find((n) =>
+        ['e2eStampedWork', 'e2eHangSpin'].includes(n.callFrame.functionName),
+      );
+      if (work === undefined) {
+        expect(profile.debugIds).toBeUndefined();
+      } else {
+        expect(work.callFrame.url.endsWith('scenario.ts')).toBe(true);
+        expect(profile.debugIds).toEqual({ [work.callFrame.url]: E2E_SCENARIO_DEBUG_ID });
+      }
       for (const key of Object.keys(profile.debugIds ?? {})) expect(urls.has(key)).toBe(true);
     });
 
@@ -317,7 +323,12 @@ describe.each(
       ).toBeGreaterThan(0);
 
       type Profile = {
-        nodes: Array<{ id?: number; hitCount?: number; callFrame: { functionName: string } }>;
+        nodes: Array<{
+          id?: number;
+          hitCount?: number;
+          callFrame: { functionName: string; url: string };
+        }>;
+        debugIds?: Record<string, string>;
         startTime?: number;
         endTime?: number;
         samples?: number[];
@@ -326,6 +337,13 @@ describe.each(
       const blocking = profiles.some((p) =>
         p.nodes.some((n) => n.callFrame.functionName === 'e2eHangSpin'),
       );
+      // #621: the profile that holds the blocking frame joins it to the scenario's debug id through the EXACT url that frame carries.
+      for (const p of profiles) {
+        const spinNode = p.nodes.find((n) => n.callFrame.functionName === 'e2eHangSpin');
+        if (spinNode !== undefined) {
+          expect(p.debugIds).toEqual({ [spinNode.callFrame.url]: E2E_SCENARIO_DEBUG_ID });
+        }
+      }
 
       // Every candidate is described on failure, so a recurrence shows whether the spin's segment went
       // somewhere else or was never recorded at all.

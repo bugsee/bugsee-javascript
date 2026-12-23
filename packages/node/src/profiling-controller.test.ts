@@ -799,6 +799,29 @@ describe('profile.json document (anchor, urls, debugIds)', () => {
     expect(data.bugsee.timeOriginEpochMs).toBe(t - 90_002);
   });
 
+  it('measures the anchor on the newest chunk, not at report time: a held segment reused later keeps its own', async () => {
+    let t = 1_700_000_000_000;
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: {
+        running: true,
+        start: async () => {},
+        collect: async () => one(),
+        stop: async () => undefined,
+      },
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => t,
+    });
+    c.start();
+    const t0 = t;
+    await c.hold(50); // collects (and holds) the segment at t0
+    t += 1_000; // inside the hold window: the report reuses that segment instead of collecting again
+    const data = (await c.snapshot(1))[0]?.data as { bugsee: { timeOriginEpochMs: number } };
+    // anchored where the segment was collected (t0), not at the report (t0 + 1 s)
+    expect(data.bugsee.timeOriginEpochMs).toBe(t0 - 90_002);
+  });
+
   it('rounds the anchor to a whole millisecond', async () => {
     const data = await run(one({ endTime: 90_002_600 }), () => 1_700_000_000_000);
     expect(data.bugsee.timeOriginEpochMs).toBe(1_700_000_000_000 - 90_003);

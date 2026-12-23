@@ -73,6 +73,21 @@ describe('buildProfileDocument', () => {
     expect(doc.endTime).toBe(input.endTime);
   });
 
+  it('drops positionTicks from every node, with or without a url, without touching the input', () => {
+    const input: CpuProfile = {
+      nodes: [
+        { id: 1, positionTicks: [{ line: 1, ticks: 2 }] },
+        { ...node(2, '/a.js'), positionTicks: [{ line: 3, ticks: 4 }] },
+      ],
+      startTime: 0,
+      endTime: 1,
+    };
+    const doc = buildProfileDocument(input, { timeOriginEpochMs: 0, debugIds: () => undefined });
+    expect(JSON.stringify(doc.nodes)).not.toContain('positionTicks');
+    expect(JSON.stringify(input.nodes)).toContain('positionTicks');
+    expect((doc.nodes[1] as ReturnType<typeof node>).callFrame.url).toBe('/a.js');
+  });
+
   it('keeps nodes without a callFrame url as they are', () => {
     const doc = buildProfileDocument(
       { nodes: [{ id: 1 }, { id: 2, callFrame: { functionName: 'x' } }], startTime: 0, endTime: 0 },

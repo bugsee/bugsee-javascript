@@ -53,15 +53,18 @@ export function buildProfileDocument(
   const urls = new Set<string>();
   const nodes = profile.nodes.map((raw) => {
     const node = raw as FrameNode;
+    // `positionTicks` (per-line ticks, which a lone retained chunk still carries) is not part of the document (the merge drops it
+    // from a rebuilt one): it would cost size for a viewer that reads only `hitCount`, and it names source lines.
+    const { positionTicks: _ticks, ...rest } = raw as FrameNode & { positionTicks?: unknown };
     const url = node.callFrame?.url;
-    if (typeof url !== 'string') return raw;
+    if (typeof url !== 'string') return rest;
     let clean = scrubbed.get(url);
     if (clean === undefined) {
       clean = scrubFramePath(url);
       scrubbed.set(url, clean);
     }
     if (clean !== '') urls.add(clean);
-    return { ...node, callFrame: { ...node.callFrame, url: clean } };
+    return { ...rest, callFrame: { ...node.callFrame, url: clean } };
   });
   const doc: ProfileDocument = {
     ...profile,
