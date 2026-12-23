@@ -102,7 +102,7 @@ const GAP_INTERVALS = 5;
 /**
  * Convert sampled traces to ONE V8 cpuprofile. Each trace stack becomes one call-tree node (its `parentId` is the
  * caller), the traces' trees are kept side by side under a single root (their stack ids are per trace), and
- * `resources` (script URLs) go through the URL sanitizer. Samples earlier than `cutoffMs` are dropped, so the
+ * `resources` (script URLs) are scrubbed like a crash frame's `file` (URL sanitizer included). Samples earlier than `cutoffMs` are dropped, so the
  * result spans at most the rolling window. `undefined` when no sample remains.
  */
 export function convertProfilerTraces(
