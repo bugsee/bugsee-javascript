@@ -66,7 +66,7 @@ export class BugseeErrorBoundary extends Component<
         handled: this.props.handled ?? isRenderedFallback(this.props.fallback),
       },
       // A primitive has no instance for the core to dedup on: once THIS report is dispatched, tell the root hook the catch is filed here.
-      () => claimCatch(error, componentStack),
+      () => claimCatch(error, this, this.props.getClient),
     );
     this.props.onError?.(error, componentStack);
   }

@@ -14,6 +14,8 @@ import { type ReportReactErrorOptions, reportReactError } from './report';
 /** React's error-info side-channel (`{ componentStack }`) passed to the root error handlers. */
 export interface ReactErrorInfo {
   componentStack?: string | null | undefined;
+  /** React 19: the boundary instance that caught the error (`onCaughtError` only). */
+  errorBoundary?: unknown;
 }
 
 /** The root hooks' options: the reporting options, plus the application's OWN callbacks (chained AFTER the report). */
@@ -73,7 +75,7 @@ export function createBugseeErrorHandlers(
       };
       if (boundaryCaught) {
         // A Bugsee boundary that catches the same primitive in this commit claims the entry (its `componentDidCatch` runs after this hook).
-        const entry = registerCatch(error, errorInfo?.componentStack);
+        const entry = registerCatch(error, errorInfo?.errorBoundary, reporting.getClient);
         void Promise.resolve().then(() => {
           try {
             if (!settleCatch(entry)) file(); // claimed: the boundary filed it, with its own classification

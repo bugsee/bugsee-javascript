@@ -96,7 +96,7 @@ export function reportReactError(error: unknown, givenOptions: ReportReactErrorO
   reportReactErrorThen(error, givenOptions);
 }
 
-/** {@link reportReactError}, calling `onFiled` SYNCHRONOUSLY once the report is going to a client: delivered now, or held for a launch in flight (decided here, not at the held delivery, which lands after the root hook's deferral). Never when it goes nowhere at once: no client and no launch pending, or a throwing resolver. (A held report that is dropped LATER, the launch failing or the backlog full, has already called it: the hook has by then filed or stood down, and a differing-resolver pairing cannot be undone.) @internal */
+/** {@link reportReactError}, calling `onFiled` SYNCHRONOUSLY once the report is going to a client: delivered now, or held for a launch in flight (decided here, not at the held delivery, which lands after the root hook's deferral). Never when it goes nowhere at once: no client and no launch pending, or a throwing resolver. (A held report later dropped by the full pre-launch backlog has already called it; the hook's own report meets the same cap.) @internal */
 export function reportReactErrorThen(
   error: unknown,
   givenOptions: ReportReactErrorOptions,
