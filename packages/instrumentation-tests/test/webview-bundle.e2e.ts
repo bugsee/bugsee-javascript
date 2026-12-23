@@ -165,7 +165,7 @@ const KB = 1024;
 // tracked in #354. Raw raised to 272 KiB for the code/key URL privacy hardening in the shared @bugsee/protocol tier (closed compound
 // lists, header / Refresh scanning, the bounded nested scan, bracket segments) plus its replay / node-locals / span surfaces.
 // Raised again, on purpose, gzip to 98 KiB (100,352 B) under the owner's standing approval for the Web API audit series (2026-12-21,
-// #625): 285,632 B raw / 98,193 B gzip on main to 288,242 B raw / 99,165 B gzip (+2,610 / +972) with the extension-frame and
+// #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
 const GZIP_BUDGET = 98 * KB;
@@ -182,8 +182,8 @@ const GZIP_BUDGET = 98 * KB;
 // audit series (2026-12-21, #519): 284,372 B raw on main (after #584 / #586) to 284,820 B with the scheduler seam (+448 raw; gzip 97,752 -> 97,928 B, +176, 376 B under the 96 KiB limit): the two
 // optional `Scheduler` members' use in core (the deferred, queue-once, generation-checked capture tick and the time-sliced read loop
 // of the streaming assembler with its failure-proof `yieldOf`). The browser scheduler itself is in @bugsee/browser, not the WebView.
-// Raw raised again to 283 KiB (289,792 B) for the same #625 growth (see the gzip entry above); 288,242 B measured, 1,550 B headroom
-// (gzip: 1,187 B under 98 KiB).
+// Raw raised again to 283 KiB (289,792 B) for the same #625 growth (see the gzip entry above); 288,306 B measured, 1,486 B headroom
+// (gzip: 1,180 B under 98 KiB).
 const RAW_BUDGET = 283 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
