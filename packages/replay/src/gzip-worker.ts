@@ -4,9 +4,9 @@ import type { GzipJob, GzipWorker } from './gzip-worker-types';
 
 // The optional GZIP WORKER (#482), host side: builds the worker, talks to it, and decides when a report may use it. What the worker does
 // is in `gzip-worker-source.ts`; how a report falls back to the main thread is in `stream-encoder.ts` (the posted text is kept until
-// the worker answered). A worker that cannot be built, started, or that dies, answers late or is stopped is never an error for a
+// the worker answered). A worker that cannot be built or started, that dies, fails or refuses a job, or answers late is never an error for a
 // report: `begin()` then answers `undefined` (gzip on the main thread, as without the option), a job in flight REJECTS `finish()` (the
-// report is gzipped on the main thread from the kept text), and `onError` is told ONCE.
+// report is gzipped on the main thread from the kept text), and `onError` is told ONCE. A `stop()` does the same, silently.
 
 /** The Trusted Types policy name the SDK's own gzip worker uses (add it to a `trusted-types` allowlist, or pass a `trustedTypesPolicy`). */
 export const GZIP_WORKER_POLICY_NAME = 'bugsee-worker';
@@ -284,8 +284,8 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
           current.postMessage(message);
         } catch (error) {
           failed ??= new Error(`bugsee: gzip worker refused a message: ${String(error)}`);
-          // A worker that refuses a message is not trusted with the next report either.
-          die('refused a message', failed);
+          // A worker that refuses a message is not trusted with the next report either (unless it was replaced since: then it has no say).
+          if (worker === current) die('refused a message', failed);
         }
       };
       send({ op: 'begin', job });

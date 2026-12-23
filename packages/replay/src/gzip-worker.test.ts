@@ -649,6 +649,26 @@ describe('createGzipWorker across a stop and restart', () => {
   });
 });
 
+describe('createGzipWorker when a replaced worker refuses a message', () => {
+  it('a job of the old worker whose post throws neither kills nor reports the new worker', async () => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    worker.stop();
+    worker.start();
+    await ready();
+    (made[0] as FakeWorker).postThrows = true; // the old worker's post now throws
+    job?.push('late');
+    await expect(job?.finish()).rejects.toThrow();
+    expect(onError).not.toHaveBeenCalled();
+    expect(made[1]?.terminated).toBe(false);
+    expect(worker.begin()).toBeDefined();
+  });
+});
+
 describe('createGzipWorker when the worker fails a job early', () => {
   it('a failure told before finish() is kept: finish rejects at once with it, no timeout, ONE onError', async () => {
     const onError = vi.fn();

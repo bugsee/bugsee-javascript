@@ -2,7 +2,7 @@
 // about 8.5 MB, the size measured in #477) goes through the REAL replay stream encoder, on the main thread (`main`) and with the optional gzip
 // worker (`worker`), and a second table measures the capture-path costs the worker was NOT built for (see below).
 //
-// "sync" is the time the encoder's `write` / `end` keep the main thread before they return a promise; "blocked" is the main thread's stall
+// "sync" is the time the encoder's `write` / `end` calls keep the main thread before they return (their promises are awaited after); "blocked" is the main thread's stall
 // from the start until the work is done, seen by a 1 ms heartbeat (it also counts work inside later tasks, such as Chromium's
 // CompressionStream, which compresses on the calling thread); "wall" is the time until the gzip is complete. The heartbeat only counts
 // gaps over 8 ms, so a stall shorter than that shows in `sync` alone.
@@ -76,12 +76,18 @@ async function reportSample(
   encoder: ReturnType<typeof createReplayStreamEncoder>,
 ): Promise<Sample> {
   return measure(async () => {
-    const t0 = performance.now();
     const session = encoder.begin({ start: undefined, end: 1_000_000 });
-    await session.write(wrap(META));
-    await session.write(wrap(event));
-    const sync = performance.now() - t0;
-    await session.end();
+    // "sync" is the time each call keeps the main thread BEFORE it returns (its promise, if any, is awaited after the clock is read).
+    let sync = 0;
+    const call = async <T>(f: () => T | Promise<T>): Promise<void> => {
+      const t0 = performance.now();
+      const pending = f();
+      sync += performance.now() - t0;
+      await pending;
+    };
+    await call(() => session.write(wrap(META)));
+    await call(() => session.write(wrap(event)));
+    await call(() => session.end());
     return sync;
   });
 }
