@@ -368,7 +368,7 @@ describe('buildProfileDocument', () => {
       });
     });
 
-    it('a ?, # or % in a DIRECTORY of the path does not stop the file being written relative to the application root', () => {
+    it('a ?, # or % in the APPLICATION ROOT does not stop the file being written relative to the application root', () => {
       setStackAppRoot('/srv/C#/100%/app');
       const doc = buildProfileDocument(profile(['file:///srv/C%23/100%25/app/src/a.cjs']), {
         timeOriginEpochMs: 0,
