@@ -308,16 +308,23 @@ describe('createGzipWorker', () => {
     expect(strFromU8(gunzipSync(join(y as Uint8Array[])))).toBe('B');
   });
 
-  it("rejects finish with the worker's failure and stays usable", async () => {
+  it('a job the worker fails rejects its finish, is told ONCE, and the worker is not trusted with the next report', async () => {
+    const onError = vi.fn();
     const { h, made } = host();
-    const worker = createGzipWorker({ host: h });
+    const worker = createGzipWorker({ host: h, onError });
     worker.start();
     await ready();
     const job = worker.begin();
+    const other = worker.begin();
     const finishing = job?.finish();
+    const otherFinishing = other?.finish();
     made[0]?.onmessage?.({ data: { op: 'fail', job: 0, error: 'boom' } });
     await expect(finishing).rejects.toThrow('boom');
-    expect(worker.begin()).toBeDefined();
+    await expect(otherFinishing).rejects.toThrow('gzip worker failed a report');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String(onError.mock.calls[0]?.[0])).toContain('failed a report (boom)');
+    expect(made[0]?.terminated).toBe(true);
+    expect(worker.begin()).toBeUndefined();
   });
 
   it('a crashed worker rejects every job in flight, is told once, and answers no more jobs', async () => {
@@ -408,15 +415,18 @@ describe('createGzipWorker', () => {
     );
   });
 
-  it('a message refused mid-job fails that job (finish rejects) without touching later ones', async () => {
+  it('a message refused mid-job fails that job (finish rejects), is told once, and stops the worker', async () => {
+    const onError = vi.fn();
     const { h, made } = host();
-    const worker = createGzipWorker({ host: h });
+    const worker = createGzipWorker({ host: h, onError });
     worker.start();
     await ready();
     const job = worker.begin();
     made[0]!.postThrows = true;
     job?.push('x');
     await expect(job?.finish()).rejects.toThrow('refused a message');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(worker.begin()).toBeUndefined();
   });
 
   it('a refusal while sending `end` rejects at once', async () => {
@@ -640,7 +650,7 @@ describe('createGzipWorker across a stop and restart', () => {
 });
 
 describe('createGzipWorker when the worker fails a job early', () => {
-  it('a failure told before finish() is kept: finish rejects at once with it, no timeout, the worker stays', async () => {
+  it('a failure told before finish() is kept: finish rejects at once with it, no timeout, ONE onError', async () => {
     const onError = vi.fn();
     const { h, made } = host();
     const worker = createGzipWorker({ host: h, onError, timeoutMs: 5000 });
@@ -651,8 +661,8 @@ describe('createGzipWorker when the worker fails a job early', () => {
     const t0 = Date.now();
     await expect(job?.finish()).rejects.toThrow('cannot begin');
     expect(Date.now() - t0).toBeLessThan(2000);
-    expect(onError).not.toHaveBeenCalled();
-    expect(worker.begin()).toBeDefined();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(worker.begin()).toBeUndefined();
   });
 });
 

@@ -50,7 +50,16 @@ function fakeWorker(behaviour: { finish?: (text: string) => Promise<Uint8Array[]
           const text = state.pushed.join('');
           return behaviour.finish !== undefined
             ? behaviour.finish(text)
-            : Promise.resolve([gzipSync(strToU8(text))]);
+            : // the worker's own output is MARKED, so a report shipped from the worker is told from one the main thread gzipped
+              Promise.resolve([
+                gzipSync(
+                  strToU8(
+                    JSON.stringify(
+                      JSON.parse(text).map((e: object) => ({ ...e, viaWorker: true })),
+                    ),
+                  ),
+                ),
+              ]);
         },
         abort: () => {
           state.aborted = true;
@@ -72,16 +81,19 @@ describe('createReplayStreamEncoder with a gzip worker', () => {
   it("posts the serialized text to the job and returns the job's gzip: nothing is compressed on the main thread", async () => {
     const { worker, jobs } = fakeWorker();
     const chunks = await run(worker);
-    expect(decoded(chunks)).toEqual(EVENTS);
+    expect(decoded(chunks)).toEqual(EVENTS.map((e) => ({ ...e, viaWorker: true }))); // the worker's bytes are what ships
     expect(jobs).toHaveLength(1);
     expect(jobs[0]?.pushed.join('')).toBe(JSON.stringify(EVENTS));
     expect(jobs[0]?.finished).toBe(true);
   });
 
   it('carries the same events as the main-thread encoder writes', async () => {
-    const viaWorker = decoded(await run(fakeWorker().worker));
+    const viaWorker = decoded(await run(fakeWorker().worker)).map(
+      ({ viaWorker: _marker, ...event }: { viaWorker?: boolean }) => event,
+    );
     const main = decoded(await run(undefined));
     expect(viaWorker).toEqual(main);
+    expect(main.every((e: Record<string, unknown>) => !('viaWorker' in e))).toBe(true);
   });
 
   it('posts batched text, not one message per small record', async () => {

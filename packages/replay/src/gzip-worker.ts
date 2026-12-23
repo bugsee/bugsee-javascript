@@ -222,14 +222,23 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
           ),
         );
       } else {
-        const job = pending.get(m.job as number);
-        if (job === undefined) {
-          if (m.op === 'fail') early.set(m.job as number, new Error(m.error));
-          return;
-        }
+        const answer = pending.get(m.job as number);
         pending.delete(m.job as number);
-        if (m.op === 'done') job.resolve(m.parts as Uint8Array[]);
-        else job.reject(new Error(m.error));
+        if (m.op === 'done') {
+          answer?.resolve(m.parts as Uint8Array[]);
+        } else {
+          // A job the worker failed: that report is gzipped on the main thread, and so is every later one (the worker is not trusted
+          // again until the provider restarts), with ONE onError.
+          const error = new Error(m.error);
+          if (answer !== undefined) answer.reject(error);
+          else early.set(m.job as number, error);
+          die(
+            'failed a report',
+            new Error(
+              `bugsee: the gzip worker failed a report (${m.error}); reports gzip on the main thread`,
+            ),
+          );
+        }
       }
     };
     // A worker that never starts (a CSP `worker-src` that blocks the blob, a network error for `workerUrl`) fires `error`, not a throw.
@@ -275,6 +284,8 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
           current.postMessage(message);
         } catch (error) {
           failed ??= new Error(`bugsee: gzip worker refused a message: ${String(error)}`);
+          // A worker that refuses a message is not trusted with the next report either.
+          die('refused a message', failed);
         }
       };
       send({ op: 'begin', job });

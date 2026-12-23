@@ -8,9 +8,11 @@ import type { GzipWorkerOptions, ManagedGzipWorker } from './gzip-worker';
 export function createLazyGzipWorker(options: GzipWorkerOptions): ManagedGzipWorker {
   let real: ManagedGzipWorker | undefined;
   let wanted = false;
-  let loading: Promise<void> | undefined;
+  let loadStarted = false;
   const load = (): void => {
-    loading ??= import('./gzip-worker').then(
+    if (loadStarted) return;
+    loadStarted = true;
+    void import('./gzip-worker').then(
       (module) => {
         real = module.createGzipWorker(options);
         if (wanted) real.start();

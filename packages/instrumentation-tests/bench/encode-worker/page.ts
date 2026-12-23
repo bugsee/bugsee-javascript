@@ -98,7 +98,18 @@ async function report(mode: 'main' | 'worker', runs: number, mb: number): Promis
       `the gzip worker did not start, the numbers would be the main thread's: ${errors.map(String)}`,
     );
   }
-  const encoder = createReplayStreamEncoder(worker);
+  let jobs = 0;
+  const counting =
+    worker === undefined
+      ? undefined
+      : {
+          begin: () => {
+            const job = worker.begin();
+            if (job !== undefined) jobs += 1;
+            return job;
+          },
+        };
+  const encoder = createReplayStreamEncoder(counting);
   const out: Sample[] = [];
   for (let i = 0; i < runs + 1; i++) {
     const sample = await reportSample(event, encoder);
@@ -106,6 +117,12 @@ async function report(mode: 'main' | 'worker', runs: number, mb: number): Promis
     await sleep(100);
   }
   worker?.stop();
+  // Every sample (the warm-up included) must have been gzipped BY the worker, or the `worker` row would be the main thread's numbers.
+  if (worker !== undefined && (jobs !== runs + 1 || errors.length > 0)) {
+    throw new Error(
+      `the gzip worker served ${jobs} of ${runs + 1} samples (errors: ${errors.map(String)}); the numbers are not the worker's`,
+    );
+  }
   return out;
 }
 

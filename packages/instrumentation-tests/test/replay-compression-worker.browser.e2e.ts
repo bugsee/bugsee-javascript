@@ -183,7 +183,7 @@ describe.each(ENGINES)('replay compression worker - real $name (#482)', (engine)
         return 'unsupported';
       }
       await page.waitForTimeout(1500); // the lazy replay import and the recorder start
-      if (compressionWorker !== undefined) {
+      if (compressionWorker !== undefined || options.appPolicy === true) {
         // The worker is used only once it answered `ready` (a report earlier than that is gzipped on the main thread, silently): wait for
         // that, or for the page's refusal to be told, rather than for a fixed time.
         await page.waitForFunction(
