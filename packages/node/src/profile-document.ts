@@ -9,7 +9,7 @@ import type { CpuProfile } from './cpu-profiler';
 //
 // Frame urls are scrubbed by the SAME rules as a crash frame's `file` (`file://` stripped, a dependency cut at its first
 // `node_modules/`, an application path relative to the app root), so the profile carries the same data class as a crash
-// report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way) equal the urls the frames carry.
+// report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way, or a script's own stamp: #649) equal the urls the frames carry.
 // Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). On a Windows host a file under the
 // app root (outside `node_modules/`) is written relative with forward slashes, as an ES module crash frame is (bugsee-javascript#657); a dependency under the root is written here as `./node_modules\\…` (or, when its path holds `?`, `#` or `%`, as `./node_modules/…` with encoded segments) where its crash frame is cut to `node_modules/…`, and the join covers both spellings.
 
@@ -40,6 +40,12 @@ export interface ProfileDocumentOptions {
   };
   /** The `debugIds` of the (scrubbed) urls; default: the crash-frame stamp's registrations. */
   debugIds?: (urls: string[]) => Record<string, string | null> | undefined;
+  /**
+   * The debug id a script carries in its own `//# debugId=` stamp, by its original `file://` url: the fallback for a script no
+   * registration joined (#649: under `--enable-source-maps` the registration's top frame is the ORIGINAL file, while a profile
+   * frame always names the generated script). Asked only for `file://` urls, once per distinct script.
+   */
+  stampedDebugId?: (fileUrl: string) => string | undefined;
   /** `file://` url to local path; default `node:url`'s `fileURLToPath` (injectable so the Windows spelling is testable anywhere). */
   fileUrlToPath?: (url: string) => string;
   /** Told when the resolver throws (the map is then left out; the profile is kept). */
@@ -134,6 +140,7 @@ export function buildProfileDocument(
 ): ProfileDocument {
   const toPath = options.fileUrlToPath ?? fileURLToPath;
   const forms = new Map<string, { shown: string; alts: string[] }>();
+  const owners = new Map<string, string | null>(); // shown -> the raw url written with it (any scheme); null: several (ambiguous)
   const asked = new Set<string>();
   const nodes = profile.nodes.map((raw) => {
     const node = raw as FrameNode;
@@ -149,6 +156,12 @@ export function buildProfileDocument(
     }
     if (form.shown !== '') asked.add(form.shown);
     for (const alt of form.alts) asked.add(alt);
+    // Two different raw urls written with one key (copies of a dependency under different roots, one file imported with different secret
+    // queries, a `file://` script and a `vm.Script` named like its scrubbed path) cannot both own its entry: no stamp is joined to an
+    // ambiguous key, rather than one script's id to the other's frames.
+    const known = owners.get(form.shown);
+    if (known === undefined) owners.set(form.shown, url);
+    else if (known !== url) owners.set(form.shown, null);
     return { ...rest, callFrame: { ...node.callFrame, url: form.shown } };
   });
   const doc: ProfileDocument = {
@@ -163,12 +176,21 @@ export function buildProfileDocument(
         : {}),
     },
   };
+  const report = (error: unknown): void => {
+    try {
+      options.onError?.(error);
+    } catch {
+      // a throwing host sink must not cost the profile
+    }
+  };
+  // Keyed by the url each frame is WRITTEN with (exact equality is the contract), valued by whichever spelling was registered.
+  const found = new Map<string, string>();
+  // Written urls whose registrations CONFLICT: no join at all, the stamp fallback included (a missing id beats a possibly wrong one).
+  const blocked = new Set<string>();
   try {
     const resolve = options.debugIds ?? ((files: string[]) => debugIdsForFiles(files));
     const ids = resolve([...asked]);
     if (ids !== undefined) {
-      // Keyed by the url each frame is WRITTEN with (exact equality is the contract), valued by whichever spelling was registered.
-      const found = new Map<string, string>();
       // String values only: a url named like an inherited member (`constructor`) has no id. `null` is a CONFLICT (two registrations, two
       // ids): the file has no join at all, so no other spelling of it may revive one.
       const own = (key: string): string | null | undefined => {
@@ -176,7 +198,6 @@ export function buildProfileDocument(
         return id === null || typeof id === 'string' ? id : undefined;
       };
       // A written url several raw urls share is blocked as soon as ANY of them is conflicted (whatever the iteration order).
-      const blocked = new Set<string>();
       const answered: Array<[string, string | undefined]> = [];
       for (const { shown, alts } of forms.values()) {
         const answers = [shown, ...alts].map(own);
@@ -190,14 +211,29 @@ export function buildProfileDocument(
       for (const [shown, id] of answered) {
         if (id !== undefined && !blocked.has(shown)) found.set(shown, id);
       }
-      if (found.size > 0) doc.debugIds = ObjectFromEntries(found);
     }
   } catch (error) {
+    report(error); // the registrations are lost; the scripts' own stamps below still apply
+  }
+  // The script's own stamp joins what no registration did (#649). A failing reader stops the stamps (reported once) and
+  // keeps what was already joined.
+  if (options.stampedDebugId !== undefined) {
     try {
-      options.onError?.(error);
-    } catch {
-      // a throwing host sink must not cost the profile
+      for (const [shown, fileUrl] of owners) {
+        if (
+          fileUrl === null ||
+          !fileUrl.startsWith('file://') ||
+          found.has(shown) ||
+          blocked.has(shown)
+        )
+          continue;
+        const id = options.stampedDebugId(fileUrl);
+        if (typeof id === 'string') found.set(shown, id);
+      }
+    } catch (error) {
+      report(error);
     }
   }
+  if (found.size > 0) doc.debugIds = ObjectFromEntries(found);
   return doc;
 }

@@ -25,6 +25,8 @@ export interface ProfilingControllerDeps {
   chunkMs?: number;
   /** Wall-clock ms; injectable for tests. Default `Date.now`. */
   now?: () => number;
+  /** A script's own `//# debugId=` stamp by its `file://` url (see `ProfileDocumentOptions.stampedDebugId`, #649). */
+  stampedDebugId?: (fileUrl: string) => string | undefined;
   /** Told ONCE when the profiler returns a profile without timestamped samples (see `CpuProfiler` / the `cpuProfiler` option). */
   onError?: (error: unknown) => void;
 }
@@ -290,6 +292,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
               },
             }),
         ...(deps.onError !== undefined ? { onError: deps.onError } : {}),
+        ...(deps.stampedDebugId !== undefined ? { stampedDebugId: deps.stampedDebugId } : {}),
       });
       return [new CaptureDataEntryBase('profile', reportAt, out)];
     },

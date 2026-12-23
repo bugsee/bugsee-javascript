@@ -16,6 +16,7 @@ import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { TraceProducer } from '@bugsee/capture';
 import {
   applyDebugIds,
@@ -74,7 +75,7 @@ import {
   storageTrackerFor,
 } from '@bugsee/trackers/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { hashAppToken } from './data-location';
 import { type SystemProbe, SystemProbeToken } from './environment';
 import type { HangLevel } from './event-loop-watchdog';
@@ -3169,6 +3170,59 @@ describe('launch — capture recovery', () => {
       ...cpuProfile,
       bugsee: { timeOriginEpochMs: expect.any(Number) }, // the wall-clock anchor (#621)
     });
+  });
+
+  it("joins a profiled script's own //# debugId stamp into profile.json debugIds (#649, real file read)", async () => {
+    const stampDir = mkdtempSync(join(tmpdir(), 'bugsee-stamp-'));
+    onTestFinished(() => rmSync(stampDir, { recursive: true, force: true }));
+    const script = join(stampDir, 'app.js');
+    const id = '11111111-2222-4333-8444-555555555555';
+    writeFileSync(script, `x();\n//# debugId=${id}\n`);
+    utimesSync(script, new Date(0), new Date(0)); // a build that predates the process, like a deployed app's
+    const scriptUrl = pathToFileURL(script).href;
+    const cpuProfile = {
+      nodes: [
+        { id: 1, children: [2] },
+        {
+          id: 2,
+          callFrame: {
+            functionName: 'f',
+            scriptId: '1',
+            url: scriptUrl,
+            lineNumber: 0,
+            columnNumber: 0,
+          },
+          hitCount: 1,
+        },
+      ],
+      startTime: 0,
+      endTime: 5,
+      samples: [2],
+      timeDeltas: [0],
+    };
+    let started = false;
+    const cpuProfiler = {
+      get running() {
+        return started;
+      },
+      start: async () => {
+        started = true;
+      },
+      collect: async () => (started ? cpuProfile : undefined),
+      stop: async () => cpuProfile,
+    };
+    const transport = uploadTransport();
+    const { scheduler } = fakeScheduler();
+    const client = launchTracked(
+      'tok',
+      baseOptions({ transport, captureStore: memStore(), scheduler, profiling: true, cpuProfiler }),
+    );
+    await client.logException(new Error('boom'));
+    const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+    const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+    const profile = JSON.parse(strFromU8(files['profile.json'] as Uint8Array));
+    const shown = profile.nodes[1].callFrame.url as string;
+    expect(profile.debugIds).toEqual({ [shown]: id });
   });
 
   it('a cpuProfiler override returning a sample-less profile: one onError, no profile.json', async () => {
