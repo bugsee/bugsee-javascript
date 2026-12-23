@@ -82,6 +82,17 @@ describe('buildDebugIdMap', () => {
     expect(map.size).toBe(1);
   });
 
+  it('a non-string value for a file is no id: it neither wins nor cancels a valid one', () => {
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 42 as unknown as string,
+      },
+      parseV8Stack,
+    );
+    expect(map.get('https://cdn/a.js?token=%3Credacted%3E')).toBe('id-A');
+  });
+
   it('keeps a file that two registrations agree on', () => {
     const map = buildDebugIdMap(
       {

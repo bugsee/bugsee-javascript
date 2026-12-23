@@ -75,7 +75,7 @@ function formsOf(
     return { shown: encoded, alt: undefined }; // not a local path (a remote host, a malformed escape)
   }
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
-  // skip the application-root cut (the crash frame of the same ES module url scrubs the path part only).
+  // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
   const scrubbed = scrubFramePath(path) + suffix;
   // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
   // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the

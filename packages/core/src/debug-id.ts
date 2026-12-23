@@ -49,6 +49,8 @@ export function buildDebugIdMap(
   const conflicting = new Set<string>();
   for (const [stack, debugId] of ObjectEntries(debugIds)) {
     const file = parseStack(stack)[0]?.file;
+    // the registration global is page-writable: a non-string value is no id and must not cancel a valid one
+    if (typeof debugId !== 'string') continue;
     if (file !== undefined && (accept === undefined || accepts(accept, file, debugId))) {
       const known = map.get(file);
       if (known !== undefined && known !== debugId) conflicting.add(file);
