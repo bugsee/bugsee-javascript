@@ -87,6 +87,16 @@ describe('reportVueError', () => {
       expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
     });
 
+    it('an explicit `handled: false` overrides the app-handler rule (what @bugsee/nuxt passes): UNHANDLED, previous handler still chained', () => {
+      const { client, logException } = fakeClient();
+      const previous = vi.fn(); // unmarked: indistinguishable from an app handler (Nuxt before 4.4.3)
+      const app: VueAppLike = { config: { errorHandler: previous } };
+      installBugseeErrorHandler(app, { getClient: () => client, handled: false });
+      callHandler(app, new Error('x'), null, 'setup function');
+      expect(previous).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[1]?.unhandled).toBe(true);
+    });
+
     it('a chained app errorHandler: HANDLED, and still called', () => {
       const { client, logException } = fakeClient();
       const previous = vi.fn();
