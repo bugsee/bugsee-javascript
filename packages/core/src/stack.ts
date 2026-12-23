@@ -375,12 +375,13 @@ const LOCATION = /^([\s\S]+):(\d+):(\d+)$/;
 // Bun keeps a raw newline inside a `data:` url, so a frame of a `data:` module is spread over several lines: `at fn (data:<body line 1>`, the rest of the body, and
 // the last one ending in `:line:col)`. The first line is OPEN: it is shaped like a data url and has no position (its own `)` may be source code, `foo()`, not a closer);
 // the lines up to the one that closes it are body (#654).
-// Shaped as a data url (`data:<mime>[;params],`, whitespace allowed AROUND the mime as Bun does, bounded so the scan stays linear; one inside it is caught by BODY_DATA_* below): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
-const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]{0,128}\s{0,16}[;,])/i;
+// Shaped as a data url (`data:<mime>[;params],`, whitespace allowed AROUND the mime as Bun does, the token and the runs of whitespace are disjoint, so the scan stays linear; one inside it is caught by BODY_DATA_* below): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
+const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]*\s{0,16}[;,])/i;
 // With a body line right after, ANY `data:` location is open, whatever its mime looks like (Bun accepts whitespace and newlines inside it): fail closed.
-const BODY_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E)/i;
-const BODY_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E)/i;
-const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]{0,128}\s{0,16}[;,])/i;
+const BODY_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:[:)\s]|$))/i;
+const BODY_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:[:)\s]|$))/i;
+const PATH_PREFIX = /[\\/]/;
+const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]*\s{0,16}[;,])/i;
 // What ends an ANONYMOUS data: frame (`:line:col`, the `)` optional: a `)` is the next ordinary frame's, not a closer of its own), unless the tail is a clock /
 // ISO time (`// built 12:30:45`, `T16:13:13`): the end of a source line, not a position. A body ending in a digit whose position reads like a clock
 // (a two-digit line and a two-digit column) is then read as open, the safe side: frames up to the next one with a position are spent as body. A NAMED frame is closed only by NAMED_LOCATION_CLOSE.
@@ -415,9 +416,9 @@ function openDataSiteFunction(site: string, bodyFollows = false): string | undef
     return !bodyFollows && endsAnonymousFrame(site) ? undefined : '';
   const open = (bodyFollows ? BODY_DATA_SITE : OPEN_DATA_SITE).exec(site);
   // A NAMED frame is closed by its `:line:col)`; one clipped mid-body (a description cut at its length cap) that happens to end in `:N:N` is not (#654).
-  return open !== null && (bodyFollows || !NAMED_LOCATION_CLOSE.test(site))
-    ? (open[1] as string)
-    : undefined;
+  if (open === null || !(bodyFollows || !NAMED_LOCATION_CLOSE.test(site))) return undefined;
+  // A prefix that is a path (` (data:` inside a local path, not a function name) is no name: it would ship as one, unsanitized.
+  return PATH_PREFIX.test(open[1] as string) ? '' : (open[1] as string);
 }
 
 const AT_LINE = /^\s+at /;

@@ -1419,6 +1419,39 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       }
     });
 
+    it('a mime of any length opens a span; the redacted marker as a mime prefix still does; a path in front of ` (data:` is no function name', () => {
+      const long = 'a'.repeat(300);
+      for (const head of [`data:${long},`, 'data:%3Credacted%3E,']) {
+        const named = [
+          'Error: boom',
+          `    at f (${head}export function f(){ throw new Error("boom"); } /*`,
+          '    at SECRET_BODY (x:1:2)',
+          'rest',
+          '*/:1:32)',
+          '    at /app/t.mjs:10:40',
+        ].join('\n');
+        expect(scrubStackText(named)).toBe(`Error: boom\n    at f (${R})\n    at /app/t.mjs:10:40`);
+        expect(parseV8Stack(named)).toEqual([
+          { function: 'f', file: R },
+          { file: '/app/t.mjs', line: 10, column: 40 },
+        ]);
+        const anon = `    at ${head}throw 1 /*\n    at SECRET_BODY (x:1:2)\nrest\n*/:1:12\n    at /app/t.mjs:10:40`;
+        expect(scrubStackText(anon)).toBe(`    at ${R}\n    at /app/t.mjs:10:40`);
+        // a body line (not a frame line) right after the opener: the any-mime rule, with the marker exemption narrowed
+        const body = `    at f (${head}export function f(){ throw 1 }\n/*\n    at SECRET_BODY (x:1:2)\n*/:1:32)\n    at /app/t.mjs:10:40`;
+        expect(scrubStackText(body)).toBe(`    at f (${R})\n    at /app/t.mjs:10:40`);
+        const anonBody = `    at ${head}throw 1\n/*\n    at SECRET_BODY (x:1:2)\n*/:1:12\n    at /app/t.mjs:10:40`;
+        expect(scrubStackText(anonBody)).toBe(`    at ${R}\n    at /app/t.mjs:10:40`);
+      }
+      const path = ['    at /home/u/app (data:x/y.js:1:2', 'Caused by: Error: i'].join('\n');
+      expect(scrubStackText(path)).toBe(`    at ${R}`);
+      expect(parseV8Stack(path)).toEqual([{ file: R }]);
+      // the complete redacted marker (with its position or wrapper) is no open span
+      for (const done of [`    at f (${R}:1:2)`, `    at f (${R})`, `    at ${R}`]) {
+        expect(scrubStackText(`${done}\nCaused by: x`)).toBe(`${done}\nCaused by: x`);
+      }
+    });
+
     it('an already redacted named frame followed by a message line opens no span (idempotent)', () => {
       const once = `Error: o\n    at f (${R})\nCaused by: Error: i\n    at g (/a.js:1:2)`;
       expect(scrubStackText(once)).toBe(once);
