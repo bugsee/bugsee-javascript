@@ -233,7 +233,8 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
     const { json } = await drive(
       '<input type="text" autocomplete="webauthn one-time-code" class="bugsee-unmask" value="123456">',
     );
-    expect(json).not.toContain('123456');
+    // whole-number match: the events carry real wall-clock timestamps that can contain these digits (#676)
+    expect(json).not.toMatch(/\b123456\b/);
   });
 
   it('STILL un-masks a benign input marked `.bugsee-unmask` — the escape hatch survives', async () => {
