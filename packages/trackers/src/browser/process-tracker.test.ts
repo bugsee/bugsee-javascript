@@ -485,6 +485,234 @@ function lagEnv(extra: Partial<Env> = {}, visible = 'visible') {
 }
 
 describe('ProcessTracker — mainThreadLag (timer drift)', () => {
+  // Timer-slack calibration (issue #628): fire the tick `delay` ms after the previous due time, repeatedly.
+  const slackRun = (warm?: number) => {
+    const { s, clock, env } = lagEnv();
+    const t = new ProcessTracker(env);
+    const out: number[] = [];
+    t.on('mainThreadLag', (l) => out.push(l.lagMs));
+    let due = 2000; // the first tick is due at start (1000) + interval
+    const fire = (delay: number) => {
+      clock.set(due + delay);
+      s.tick();
+      due = due + delay + 1000;
+    };
+    // `warm`: run the 5 warm-up ticks at that slack first (the floor is 0 until 5 samples exist), then forget their readings.
+    if (warm !== undefined) {
+      for (let i = 0; i < 5; i += 1) fire(warm);
+      out.length = 0;
+    }
+    return { out, fire, t, clock, s, due: () => due };
+  };
+
+  it('WARM-UP (#628 review): heavy jank in the first ticks of a zero-slack engine reads in full, never 50 ms low', () => {
+    const { out, fire } = slackRun();
+    fire(120);
+    fire(120);
+    fire(120);
+    expect(out).toEqual([120, 120, 120]); // fewer than 5 samples: no floor is trusted yet
+  });
+
+  it('a constant slack is raw for exactly the 5 warm-up ticks, then reads 0', () => {
+    const { out, fire } = slackRun();
+    for (let i = 0; i < 8; i += 1) fire(20);
+    expect(out).toEqual([20, 20, 20, 20, 20, 0, 0, 0]);
+  });
+
+  it('a block right after warm-up reads its full duration (slack + block - slack)', () => {
+    const { out, fire } = slackRun();
+    for (let i = 0; i < 5; i += 1) fire(20);
+    fire(20 + 100);
+    fire(20);
+    expect(out.slice(5)).toEqual([100, 0]);
+  });
+
+  it('a real block on top of the slack still reads its true duration', () => {
+    const { out, fire } = slackRun(20);
+    fire(20 + 100); // slack + a 100 ms block
+    fire(20);
+    expect(out).toEqual([100, 0]);
+  });
+
+  it('a block does not lift the floor: the same slack after the block still reads 0', () => {
+    const { out, fire } = slackRun(20);
+    fire(500);
+    fire(20);
+    fire(20);
+    expect(out).toEqual([480, 0, 0]);
+  });
+
+  it('a slack that DROPS is adopted at once; one that RISES reads as lag until the window forgets the old floor', () => {
+    const { out, fire } = slackRun(20);
+    fire(5); // dropped: below the floor -> 0, and the floor becomes 5
+    fire(5);
+    expect(out).toEqual([0, 0]);
+    out.length = 0;
+    fire(40); // rose to 40: 35 over the floor of 5
+    expect(out).toEqual([35]);
+    out.length = 0;
+    for (let i = 0; i < 30; i += 1) fire(40); // the 5 ms samples leave the 30-tick window
+    expect(out[out.length - 1]).toBe(0);
+    expect(out.slice(0, 3)).toEqual([35, 35, 35]);
+  });
+
+  it('a slack above the 50 ms cap is genuine lag: only the capped part is subtracted', () => {
+    const { out, fire } = slackRun(80); // the warm-up ticks themselves were raw 80
+    fire(80);
+    fire(80);
+    expect(out).toEqual([30, 30]);
+  });
+
+  it('readings are rounded to 0.1 ms (no float noise) and never negative', () => {
+    const { out, fire } = slackRun(0);
+    fire(20.000000000007276);
+    fire(0.04);
+    fire(0.06);
+    fire(0.26);
+    expect(out).toEqual([20, 0, 0.1, 0.3]);
+  });
+
+  it('a hidden/visible cycle starts a FRESH calibration (the new run has no history, so it is raw again)', () => {
+    const { s, lc, clock, doc, env } = lagEnv();
+    const t = new ProcessTracker(env);
+    const out: number[] = [];
+    t.on('mainThreadLag', (l) => out.push(l.lagMs));
+    for (let i = 1; i <= 6; i += 1) {
+      clock.set(1000 + 1020 * i);
+      s.tick();
+    }
+    doc.visibilityState = 'hidden';
+    lc.emit(false);
+    clock.set(900_000);
+    doc.visibilityState = 'visible';
+    lc.emit(true);
+    clock.set(901_020);
+    s.tick(); // fresh run: raw 20 again
+    expect(out).toEqual([20, 20, 20, 20, 20, 0, 20]);
+  });
+
+  it('the window holds exactly the last 30 ticks', () => {
+    const { out, fire } = slackRun();
+    fire(5); // sample 1
+    for (let i = 0; i < 29; i += 1) fire(40); // samples 2..30: the 5 is still inside the window
+    expect(out[out.length - 1]).toBe(35);
+    fire(40); // read against a floor of 5 (the window is full), then pushes the 5 out
+    expect(out[out.length - 1]).toBe(35);
+    fire(40);
+    expect(out[out.length - 1]).toBe(0);
+  });
+
+  it('a probe that reads 0 after the floor still consumes the overdue tick (the next tick does not re-read it)', () => {
+    const { due, t, clock, out, s } = slackRun(20);
+    const d = due();
+    clock.set(d + 20); // 20 over: lag 0 after the floor
+    expect(t.sampleLag()).toEqual({ lagMs: 0 });
+    clock.set(d + 20 + 1000 + 20); // 20 ms over probe + interval: 0 after the floor
+    s.tick();
+    expect(out).toEqual([0]);
+  });
+
+  it('a tick that fires EARLY records 0, not a negative sample (it must not raise later readings)', () => {
+    const { out, fire } = slackRun(20);
+    fire(-1);
+    fire(20);
+    expect(out).toEqual([0, 20]); // the early tick's 0 is a real sample: the floor is 0, so the slack reads raw again
+  });
+
+  it('the tick that fires right after a probe is not a slack sample: the floor survives (a 0 must not erase it)', () => {
+    const { due, t, clock, out, s } = slackRun(40);
+    const d = due();
+    clock.set(d + 10); // 10 over: below the floor, so lag 0 - but it consumes the interval (baseline d + 1010)
+    expect(t.sampleLag()).toEqual({ lagMs: 0 });
+    clock.set(d + 11);
+    s.tick(); // fires right after the probe: raw 0 against the future baseline
+    clock.set(d + 1051); // the next regular tick, 40 ms of slack again
+    s.tick();
+    // the floor is still 40: a stored 0 or 10 would make the last reading 40 or 30
+    expect(out).toEqual([0, 0]);
+  });
+
+  it('after the probe-adjacent tick, ticks feed the window again (the skip is for ONE tick only)', () => {
+    const { due, t, clock, out, s } = slackRun(40);
+    const d = due();
+    clock.set(d + 10);
+    t.sampleLag(); // consumes: baseline d + 1010
+    clock.set(d + 11);
+    s.tick(); // skipped (baseline d + 1011)
+    clock.set(d + 1020); // 9 over: sampled, the floor becomes 9
+    s.tick();
+    clock.set(d + 2060); // 40 over (baseline d + 2020): 31 above the lowered floor of 9
+    s.tick();
+    expect(out.slice(-2)).toEqual([0, 31]);
+  });
+
+  it('an unreadable-clock tick after a probe keeps the skip: the baseline is still ahead, so the next good tick reads ~0 and is not a sample', () => {
+    const { due, t, clock, out, s } = slackRun(40);
+    const d = due();
+    clock.set(d + 10);
+    t.sampleLag(); // consumes: baseline d + 1010
+    clock.set(Number.NaN);
+    s.tick(); // the timer's slot right after the probe, unreadable: skipped (baseline d + 2010)
+    clock.set(d + 1080); // fires early against the baseline: raw 0, must NOT enter the window
+    s.tick();
+    clock.set(d + 2120); // 40 late again (baseline d + 2080): the floor must still be 40
+    s.tick();
+    expect(out.slice(-2)).toEqual([0, 0]);
+  });
+
+  it('a THROWING clock tick after a probe keeps the skip too (reported, not sampled)', () => {
+    let now = 1000;
+    let broken = false;
+    const onError = vi.fn();
+    const { s, env } = lagEnv({
+      performance: {
+        now: () => {
+          if (broken) throw new Error('clock');
+          return now;
+        },
+      },
+    });
+    const t = new ProcessTracker(env, onError);
+    const out: number[] = [];
+    t.on('mainThreadLag', (l) => out.push(l.lagMs));
+    for (let i = 1; i <= 5; i += 1) {
+      now = 1000 + 1040 * i; // 40 ms of slack on every period
+      s.tick();
+    }
+    out.length = 0;
+    const d = now + 1000;
+    now = d + 10;
+    t.sampleLag(); // consumes: baseline d + 1010
+    broken = true;
+    s.tick(); // skipped and reported (baseline d + 2010)
+    broken = false;
+    now = d + 1080; // early against the baseline: raw 0, not a sample
+    s.tick();
+    now = d + 2120; // 40 late again: the floor must still be 40
+    s.tick();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(out.slice(-2)).toEqual([0, 0]);
+  });
+
+  it('a probe that finds nothing overdue skips nothing: the next tick is still a slack sample', () => {
+    const { due, t, clock, out, s } = slackRun(40);
+    const d = due();
+    clock.set(d - 580);
+    t.sampleLag(); // nothing overdue
+    clock.set(d + 10); // 10 over: must be sampled
+    s.tick();
+    clock.set(d + 1050); // 40 over (baseline d + 1010): 30 above the floor of 10
+    s.tick();
+    expect(out.slice(-2)).toEqual([0, 30]);
+  });
+
+  it('sampleLag subtracts the calibrated floor too, and does not feed the calibration', () => {
+    const { due, t, clock, out } = slackRun(20);
+    clock.set(due() + 20 + 100); // 120 over due
+    expect(t.sampleLag()).toEqual({ lagMs: 100 });
+    expect(out).toEqual([]);
+  });
+
   it('a clock that is non-finite at the start gives no baseline: that tick emits nothing (never NaN), then it recovers', () => {
     const onError = vi.fn();
     let t = Number.NaN;
