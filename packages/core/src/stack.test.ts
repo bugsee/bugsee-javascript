@@ -1405,6 +1405,20 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       );
     });
 
+    it('a long run of whitespace after `data:` costs time linear in its length (no polynomial backtracking)', () => {
+      const run = ' '.repeat(60000);
+      for (const stack of [
+        `    at f (data:${run}x\n    at g (/a.js:1:2)`,
+        `    at data:${run}x\n    at g (/a.js:1:2)`,
+        `    at f (data: (data: (data:${run}x\n    at g (/a.js:1:2)`,
+      ]) {
+        const started = Date.now();
+        parseV8Stack(stack);
+        scrubStackText(stack);
+        expect(Date.now() - started).toBeLessThan(1500);
+      }
+    });
+
     it('an already redacted named frame followed by a message line opens no span (idempotent)', () => {
       const once = `Error: o\n    at f (${R})\nCaused by: Error: i\n    at g (/a.js:1:2)`;
       expect(scrubStackText(once)).toBe(once);

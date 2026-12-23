@@ -375,12 +375,12 @@ const LOCATION = /^([\s\S]+):(\d+):(\d+)$/;
 // Bun keeps a raw newline inside a `data:` url, so a frame of a `data:` module is spread over several lines: `at fn (data:<body line 1>`, the rest of the body, and
 // the last one ending in `:line:col)`. The first line is OPEN: it is shaped like a data url and has no position (its own `)` may be source code, `foo()`, not a closer);
 // the lines up to the one that closes it are body (#654).
-// Shaped as a data url (`data:<mime>[;params],`): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
-const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s*[^\s,;]*\s*[;,])/i;
+// Shaped as a data url (`data:<mime>[;params],`, whitespace allowed AROUND the mime as Bun does, bounded so the scan stays linear; one inside it is caught by BODY_DATA_* below): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
+const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]{0,128}\s{0,16}[;,])/i;
 // With a body line right after, ANY `data:` location is open, whatever its mime looks like (Bun accepts whitespace and newlines inside it): fail closed.
 const BODY_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E)/i;
 const BODY_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E)/i;
-const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s*[^\s,;]*\s*[;,])/i;
+const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]{0,128}\s{0,16}[;,])/i;
 // What ends an ANONYMOUS data: frame (`:line:col`, the `)` optional: a `)` is the next ordinary frame's, not a closer of its own), unless the tail is a clock /
 // ISO time (`// built 12:30:45`, `T16:13:13`): the end of a source line, not a position. A body ending in a digit whose position reads like a clock
 // (a two-digit line and a two-digit column) is then read as open, the safe side: frames up to the next one with a position are spent as body. A NAMED frame is closed only by NAMED_LOCATION_CLOSE.
