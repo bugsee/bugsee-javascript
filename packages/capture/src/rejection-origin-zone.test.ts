@@ -321,6 +321,16 @@ describe('hookZoneUncaughtRejections', () => {
       'caller',
     ],
     [
+      'a one-word Firefox name with a star',
+      'ab*c@https://app.test/app.js:2:2\ncaller@https://app.test/app.js:3:3',
+      'caller',
+    ],
+    [
+      'a Firefox `EventHandler*` label',
+      'fn@https://app.test/app.js:2:2\nSomeHandler*sched@https://app.test/app.js:4:4',
+      null,
+    ],
+    [
       'a Firefox `FrameRequestCallback*` label',
       'fn@https://app.test/app.js:2:2\nFrameRequestCallback*sched@https://app.test/app.js:4:4',
       null,
