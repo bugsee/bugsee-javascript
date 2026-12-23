@@ -1,4 +1,6 @@
+import { fileURLToPath } from 'node:url';
 import { debugIdsForFiles, scrubFramePath } from '@bugsee/core';
+import { ObjectFromEntries } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
 // The `profile.json` DOCUMENT on node/bun (spec: `sdk/reporting/bundle/profile.md`): the merged V8 `.cpuprofile` plus a
@@ -44,13 +46,33 @@ interface FrameNode {
   callFrame?: { url?: unknown };
 }
 
+/**
+ * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (`alt`).
+ * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
+ * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
+ * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
+ * however it is spelled) and a registration under either spelling joins it.
+ */
+function formsOf(url: string): { shown: string; alt: string | undefined } {
+  const encoded = scrubFramePath(url);
+  if (!url.startsWith('file://')) return { shown: encoded, alt: undefined };
+  let decoded: string;
+  try {
+    decoded = fileURLToPath(url);
+  } catch {
+    return { shown: encoded, alt: undefined }; // not a local path (a remote host, a malformed escape)
+  }
+  const shown = scrubFramePath(decoded);
+  return { shown, alt: encoded === shown ? undefined : encoded };
+}
+
 /** Build the document from a merged profile, WITHOUT touching it (a lone retained chunk comes back from the merge as is). */
 export function buildProfileDocument(
   profile: CpuProfile,
   options: ProfileDocumentOptions,
 ): ProfileDocument {
-  const scrubbed = new Map<string, string>();
-  const urls = new Set<string>();
+  const forms = new Map<string, { shown: string; alt: string | undefined }>();
+  const asked = new Set<string>();
   const nodes = profile.nodes.map((raw) => {
     const node = raw as FrameNode;
     // `positionTicks` (per-line ticks, which a lone retained chunk still carries) is not part of the document (the merge drops it
@@ -58,13 +80,14 @@ export function buildProfileDocument(
     const { positionTicks: _ticks, ...rest } = raw as FrameNode & { positionTicks?: unknown };
     const url = node.callFrame?.url;
     if (typeof url !== 'string') return rest;
-    let clean = scrubbed.get(url);
-    if (clean === undefined) {
-      clean = scrubFramePath(url);
-      scrubbed.set(url, clean);
+    let form = forms.get(url);
+    if (form === undefined) {
+      form = formsOf(url);
+      forms.set(url, form);
     }
-    if (clean !== '') urls.add(clean);
-    return { ...rest, callFrame: { ...node.callFrame, url: clean } };
+    if (form.shown !== '') asked.add(form.shown);
+    if (form.alt !== undefined) asked.add(form.alt);
+    return { ...rest, callFrame: { ...node.callFrame, url: form.shown } };
   });
   const doc: ProfileDocument = {
     ...profile,
@@ -78,8 +101,21 @@ export function buildProfileDocument(
   };
   try {
     const resolve = options.debugIds ?? ((files: string[]) => debugIdsForFiles(files));
-    const ids = resolve([...urls]);
-    if (ids !== undefined) doc.debugIds = ids;
+    const ids = resolve([...asked]);
+    if (ids !== undefined) {
+      // Keyed by the url each frame is WRITTEN with (exact equality is the contract), valued by whichever spelling was registered.
+      const found = new Map<string, string>();
+      // String values only: a url named like an inherited member (`constructor`) has no id.
+      const own = (key: string | undefined): string | undefined => {
+        const id = key === undefined ? undefined : ids[key];
+        return typeof id === 'string' ? id : undefined;
+      };
+      for (const { shown, alt } of forms.values()) {
+        const id = own(shown) ?? own(alt);
+        if (id !== undefined) found.set(shown, id);
+      }
+      if (found.size > 0) doc.debugIds = ObjectFromEntries(found);
+    }
   } catch (error) {
     try {
       options.onError?.(error);

@@ -121,6 +121,22 @@ describe('buildProfileDocument', () => {
     expect('debugIds' in doc).toBe(false);
   });
 
+  it('a url named like an inherited member (constructor, __proto__) is not given an id', () => {
+    const doc = buildProfileDocument(profile(['constructor', '__proto__', 'real.js']), {
+      timeOriginEpochMs: 0,
+      debugIds: () => ({ 'real.js': 'id' }),
+    });
+    expect(doc.debugIds).toEqual({ 'real.js': 'id' });
+  });
+
+  it('writes no debugIds when the resolver answers only for urls the profile does not reference', () => {
+    const doc = buildProfileDocument(profile(['/a.js']), {
+      timeOriginEpochMs: 0,
+      debugIds: () => ({ '/other.js': 'id' }),
+    });
+    expect('debugIds' in doc).toBe(false);
+  });
+
   it('a throwing resolver costs the map, never the profile', () => {
     const failures: unknown[] = [];
     const doc = buildProfileDocument(profile(['/a.js']), {
@@ -164,6 +180,79 @@ describe('buildProfileDocument', () => {
       if (prev === undefined) delete g._bugseeDebugIds;
       else g._bugseeDebugIds = prev;
     }
+  });
+
+  describe('file:// urls (the profile carries the URL form, a CommonJS stack the decoded path)', () => {
+    const stack = (file: string) => `Error\n    at <anonymous> (${file}:1:234)`;
+    const withRegistry = (registry: Record<string, string>, urls: string[]) => {
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      g._bugseeDebugIds = registry;
+      try {
+        return buildProfileDocument(profile(urls), { timeOriginEpochMs: 0 });
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    };
+
+    it('writes the decoded, app-root-relative path (as a CommonJS crash frame does) for a path with a space', () => {
+      setStackAppRoot('/srv/my app');
+      const doc = withRegistry({ [stack('/srv/my app/dist/a.cjs')]: 'id-cjs' }, [
+        'file:///srv/my%20app/dist/a.cjs',
+      ]);
+      expect(frameUrls(doc)).toEqual(['', './dist/a.cjs']);
+      expect(doc.debugIds).toEqual({ './dist/a.cjs': 'id-cjs' });
+    });
+
+    it('still joins a registration keyed by the encoded URL form (an ESM crash frame), under the frame url shown', () => {
+      setStackAppRoot('/srv/my app');
+      const doc = withRegistry({ [stack('file:///srv/my%20app/dist/b.mjs')]: 'id-esm' }, [
+        'file:///srv/my%20app/dist/b.mjs',
+      ]);
+      expect(frameUrls(doc)).toEqual(['', './dist/b.mjs']);
+      expect(doc.debugIds).toEqual({ './dist/b.mjs': 'id-esm' });
+    });
+
+    it('prefers the decoded registration when both forms are registered', () => {
+      setStackAppRoot('/srv/my app');
+      const doc = withRegistry(
+        {
+          [stack('/srv/my app/dist/c.js')]: 'decoded',
+          [stack('file:///srv/my%20app/dist/c.js')]: 'encoded',
+        },
+        ['file:///srv/my%20app/dist/c.js'],
+      );
+      expect(doc.debugIds).toEqual({ './dist/c.js': 'decoded' });
+    });
+
+    it('keeps the scrubbed encoded form when the URL cannot be turned into a path', () => {
+      const doc = buildProfileDocument(profile(['file://remote-host/share/x.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+      });
+      expect(frameUrls(doc)).toEqual(['', 'remote-host/share/x.js']);
+    });
+
+    it('asks the resolver for each distinct form once', () => {
+      setStackAppRoot('/srv/my app');
+      const seen: string[][] = [];
+      buildProfileDocument(
+        profile([
+          'file:///srv/my%20app/dist/a.cjs',
+          'file:///srv/my%20app/dist/a.cjs',
+          '/plain.js',
+        ]),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: (urls) => {
+            seen.push([...urls]);
+            return undefined;
+          },
+        },
+      );
+      expect(seen).toEqual([['./dist/a.cjs', '/srv/my%20app/dist/a.cjs', '/plain.js']]);
+    });
   });
 
   it('the result is still a valid .cpuprofile for DevTools/speedscope (extra top-level keys only)', () => {

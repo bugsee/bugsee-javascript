@@ -261,13 +261,13 @@ function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number
 }
 
 /**
- * Add the `debugIds` map of the scripts `profile` references. A resolver that throws costs the map (reported once through
- * `onError`), never the profile.
+ * Add the `debugIds` map of the scripts `profile` references. A resolver that throws costs the map (reported through `onError`),
+ * never the profile.
  */
 function attachDebugIds(
   profile: BrowserCpuProfile,
   resolve: (urls: string[]) => Record<string, string> | undefined,
-  report: (error: unknown) => void,
+  onError: ((error: unknown) => void) | undefined,
 ): void {
   const urls = new Set<string>();
   for (const node of profile.nodes) if (node.callFrame.url !== '') urls.add(node.callFrame.url);
@@ -275,7 +275,11 @@ function attachDebugIds(
     const ids = resolve([...urls]);
     if (ids !== undefined) profile.debugIds = ids;
   } catch (error) {
-    report(error);
+    try {
+      onError?.(error); // every time, not through the one-shot latch: it must not hide a later "cannot profile" report (nor be hidden by one)
+    } catch {
+      // a throwing host sink must not cost the profile
+    }
   }
 }
 
@@ -583,7 +587,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
           const cutoff = perfNow() - windowMs;
           const profile = convertProfilerTraces(reportChunks(cutoff), cutoff, sampleIntervalMs);
           if (profile === undefined) return [];
-          attachDebugIds(profile, debugIdsFor, report);
+          attachDebugIds(profile, debugIdsFor, onError);
           const lost = dropped.filter((d) => d.end >= cutoff);
           profile.bugsee = {
             // Measured now, against the clock the samples are on (`performance.now()`): robust to the page's clock being adjusted

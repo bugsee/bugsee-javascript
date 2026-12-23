@@ -1143,6 +1143,33 @@ describe('profile.json header and debugIds', () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
+  it('a failing resolver is reported on its own: it neither uses up nor is hidden by the one-shot report', async () => {
+    const onError = vi.fn();
+    const sp = setup({
+      onError,
+      debugIds: () => {
+        throw new Error('registry');
+      },
+    });
+    await sp.snapshot(1);
+    await sp.snapshot(2);
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a throwing onError sink does not cost the profile when the resolver fails', async () => {
+    const data = await dataOf(
+      setup({
+        onError: () => {
+          throw new Error('sink');
+        },
+        debugIds: () => {
+          throw new Error('registry');
+        },
+      }),
+    );
+    expect(data.nodes.length).toBeGreaterThan(1);
+  });
+
   describe('against real registrations (the crash-frame stamp)', () => {
     const bundleStack = (file: string) => `Error\n    at <anonymous> (${file}:1:234)`;
     const withRegistry = async (registry: Record<string, string>, resources: string[]) => {
@@ -1172,7 +1199,7 @@ describe('profile.json header and debugIds', () => {
         'https://cdn.example/c.js?token=SECRET',
         'https://cdn.example/none.js',
       ];
-      // a stamped build registers the SANITIZED top frame (that is what a crash frame carries too)
+      // a stamped build registers the RAW top frame; the crash-frame parser (which keys the map) sanitizes it
       const registry = {
         [bundleStack('https://cdn.example/a.js?v=2')]: 'id-a',
         [bundleStack('https://cdn.example/b.js#frag')]: 'id-b',
@@ -1185,6 +1212,11 @@ describe('profile.json header and debugIds', () => {
       expect(keys.length).toBe(3);
       for (const key of keys) expect(urls.has(key)).toBe(true);
       expect(data.debugIds?.['https://cdn.example/a.js?v=2']).toBe('id-a');
+      expect(data.debugIds?.['https://cdn.example/b.js#frag']).toBe('id-b');
+      // the sensitive query value is redacted in the key exactly as in the frame url
+      const redacted = keys.find((k) => k.startsWith('https://cdn.example/c.js'));
+      expect(redacted).toBe('https://cdn.example/c.js?token=%3Credacted%3E');
+      expect(data.debugIds?.[redacted as string]).toBe('id-c');
       expect(Object.values(data.debugIds ?? {}).sort()).toEqual(['id-a', 'id-b', 'id-c']);
       expect(JSON.stringify(data)).not.toContain('SECRET');
     });

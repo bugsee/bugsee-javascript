@@ -64,6 +64,9 @@ const parseBundles = (collector: MockCollector): ParsedBundle[] =>
 // The id `app/scenario.ts` is stamped with (its `//# debugId=` tail and its registration): not imported, so this process stays unstamped.
 const E2E_SCENARIO_DEBUG_ID = '5f3c1c2e-7a4b-4c1e-9d2a-0b6e8f4a1c77';
 
+// Wall clock at load: every profile of this suite ends after it (the processes are spawned later).
+const SUITE_STARTED = Date.now();
+
 const targets = runtimeTargets();
 for (const t of targets) {
   if (t.bin === undefined) {
@@ -231,22 +234,23 @@ describe.each(
       // #621: the wall-clock anchor places the profile's last sample inside this run (node: the monotonic clock's zero is
       // boot; bun: the profile clock is already epoch, anchor ~0), and an untruncated profile carries the anchor only.
       const lastSampleMs = (profile.bugsee?.timeOriginEpochMs as number) + profile.endTime / 1000;
-      expect(Math.abs(lastSampleMs - Date.now())).toBeLessThan(10 * 60_000);
+      expect(lastSampleMs).toBeGreaterThan(SUITE_STARTED - 1000);
+      expect(lastSampleMs).toBeLessThan(Date.now() + 1000);
       expect(profile.bugsee?.truncated).toBeUndefined();
-      // Frame urls are scrubbed like crash-frame files: no `file://`, and nothing absolute from the app's own tree.
+      // Frame urls are scrubbed like crash-frame files: no `file://` scheme.
       const urls = new Set(profile.nodes.map((n) => n.callFrame.url));
       for (const url of urls) expect(url.startsWith('file://')).toBe(false);
-      // The stamped scenario module is joined by the EXACT url its frames carry, and only when the profile references it: which
-      // frames the report's segment holds depends on which report collected it first (see the hang test below), so both outcomes
+      // The stamped scenario module is joined by the EXACT url its frames carry, and only when the profile references it (which
+      // frames the report's segment holds depends on which report collected it first, see the hang test below): so both outcomes
       // are asserted, never one assumed.
-      const work = profile.nodes.find((n) =>
-        ['e2eStampedWork', 'e2eHangSpin'].includes(n.callFrame.functionName),
-      );
-      if (work === undefined) {
+      const scenarioUrls = [...urls].filter((u) => u.endsWith('scenario.ts'));
+      if (scenarioUrls.length === 0) {
         expect(profile.debugIds).toBeUndefined();
       } else {
-        expect(work.callFrame.url.endsWith('scenario.ts')).toBe(true);
-        expect(profile.debugIds).toEqual({ [work.callFrame.url]: E2E_SCENARIO_DEBUG_ID });
+        expect(Object.keys(profile.debugIds ?? {}).sort()).toEqual(scenarioUrls.sort());
+        for (const id of Object.values(profile.debugIds ?? {})) {
+          expect(id).toBe(E2E_SCENARIO_DEBUG_ID);
+        }
       }
       for (const key of Object.keys(profile.debugIds ?? {})) expect(urls.has(key)).toBe(true);
     });
