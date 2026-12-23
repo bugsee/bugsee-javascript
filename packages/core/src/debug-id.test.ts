@@ -423,6 +423,20 @@ describe('debugIdsForFiles (the profile.json join map)', () => {
     ).toBeUndefined();
   });
 
+  it('ignores a registration whose id is not a string (the global is page-writable)', () => {
+    const ids = debugIdsForFiles(['https://cdn/n.js', 'https://cdn/o.js', 'https://cdn/ok.js'], {
+      globalObject: {
+        _bugseeDebugIds: {
+          [bundleStack('https://cdn/n.js')]: 42,
+          [bundleStack('https://cdn/o.js')]: { x: 1 },
+          [bundleStack('https://cdn/ok.js')]: 'ok-id',
+        },
+      },
+      parseStack: parseV8Stack,
+    });
+    expect(ids).toEqual({ 'https://cdn/ok.js': 'ok-id' });
+  });
+
   it('keeps a file named __proto__ as an own key', () => {
     const ids = debugIdsForFiles(['__proto__'], {
       globalObject: { _bugseeDebugIds: { [bundleStack('__proto__')]: 'p-id' } },

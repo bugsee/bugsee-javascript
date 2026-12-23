@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { debugIdsForFiles, scrubFramePath } from '@bugsee/core';
-import { ObjectFromEntries } from '@bugsee/util';
+import { NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
 // The `profile.json` DOCUMENT on node/bun (spec: `sdk/reporting/bundle/profile.md`): the merged V8 `.cpuprofile` plus a
@@ -14,8 +14,8 @@ import type { CpuProfile } from './cpu-profiler';
 
 /** The top-level `bugsee` key of `profile.json`. */
 export interface ProfileHeader {
-  /** Epoch ms at which the profile's clock read 0, measured when the newest chunk was collected. */
-  timeOriginEpochMs: number;
+  /** Epoch ms at which the profile's clock read 0, measured when the newest chunk was collected (absent when it could not be). */
+  timeOriginEpochMs?: number;
   truncated?: true;
   /** The budget that tripped (the most recent drop's). */
   reason?: 'samples' | 'stacks';
@@ -29,6 +29,7 @@ export type ProfileDocument = CpuProfile & {
 };
 
 export interface ProfileDocumentOptions {
+  /** Epoch ms of the profile clock's zero; omitted from the header when not a finite number. */
   timeOriginEpochMs: number;
   /** Present when the memory backstop dropped chunks that were still in the window. */
   truncation?: {
@@ -110,7 +111,9 @@ export function buildProfileDocument(
     ...profile,
     nodes,
     bugsee: {
-      timeOriginEpochMs: options.timeOriginEpochMs,
+      ...(NumberIsFinite(options.timeOriginEpochMs)
+        ? { timeOriginEpochMs: options.timeOriginEpochMs }
+        : {}),
       ...(options.truncation !== undefined
         ? { truncated: true as const, ...options.truncation }
         : {}),

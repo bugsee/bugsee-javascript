@@ -190,7 +190,8 @@ export function debugIdsForFiles(
   const found = new Map<string, string>();
   for (const file of files) {
     const debugId = map.get(file);
-    if (debugId !== undefined) {
+    // the registration global is page-writable: only a string is an id
+    if (typeof debugId === 'string') {
       found.set(file, debugId);
     }
   }

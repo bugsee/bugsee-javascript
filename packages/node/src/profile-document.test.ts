@@ -73,6 +73,12 @@ describe('buildProfileDocument', () => {
     expect(doc.endTime).toBe(input.endTime);
   });
 
+  it('omits the anchor when it is not a finite number (a profiler with no usable endTime)', () => {
+    const doc = buildProfileDocument(profile([]), { timeOriginEpochMs: Number.NaN });
+    expect(doc.bugsee).toEqual({});
+    expect(JSON.stringify(doc.bugsee)).toBe('{}');
+  });
+
   it('drops positionTicks from every node, with or without a url, without touching the input', () => {
     const input: CpuProfile = {
       nodes: [

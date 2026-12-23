@@ -1251,6 +1251,17 @@ describe('profile.json header and debugIds', () => {
       expect(JSON.stringify(data)).not.toContain('secret');
     });
 
+    it('redacts a secret in the query of a file:// or webpack:// script (the scrubber alone would not)', async () => {
+      const data = await withRegistry({}, [
+        'file:///app/index.js?token=SECRET3',
+        'webpack://app/./src/a.js?sig=SECRET4',
+      ]);
+      const urls = data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '');
+      expect(urls).toHaveLength(2);
+      expect(JSON.stringify(data)).not.toContain('SECRET3');
+      expect(JSON.stringify(data)).not.toContain('SECRET4');
+    });
+
     it('has no debugIds without a stamped build', async () => {
       const data = await withRegistry({}, ['https://cdn.example/a.js']);
       expect('debugIds' in data).toBe(false);
