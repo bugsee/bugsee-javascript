@@ -938,6 +938,13 @@ describe('launch', () => {
       type: 'error',
     });
     expect(fp.exit).not.toHaveBeenCalled();
+    const put = transport.mock.calls.find(([u]) => u === 'https://s3.test/put');
+    const crash = JSON.parse(
+      strFromU8(
+        unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array)['crash.json'] as Uint8Array,
+      ),
+    ) as { handled: boolean };
+    expect(crash.handled).toBe(false); // flipped from the logged (handled) state
   });
 
   it('installs the crash handler but does not exit when exitOnUncaught is false', async () => {
