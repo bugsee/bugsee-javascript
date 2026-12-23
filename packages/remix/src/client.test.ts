@@ -45,6 +45,8 @@ describe('bugseeOnError (RR7 <HydratedRouter onError>)', () => {
     const err = new Error('render boom');
     bugseeOnError(err, { componentStack: '\n  at Widget\n  at App' });
     expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
       componentStack: '\n  at Widget\n  at App',
     });
   });
@@ -52,13 +54,19 @@ describe('bugseeOnError (RR7 <HydratedRouter onError>)', () => {
   it('reports without a component stack when errorInfo is absent', () => {
     const err = new Error('boom');
     bugseeOnError(err);
-    expect(reportReactError).toHaveBeenCalledWith(err, {});
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it('omits the component stack when errorInfo carries none', () => {
     const err = new Error('boom');
     bugseeOnError(err, {});
-    expect(reportReactError).toHaveBeenCalledWith(err, {});
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it("reads the component stack from React Router's `{ location, params, pattern, errorInfo }` info (RR7.x/8)", () => {
@@ -69,7 +77,11 @@ describe('bugseeOnError (RR7 <HydratedRouter onError>)', () => {
       pattern: '/x',
       errorInfo: { componentStack: '\n  at Route' },
     });
-    expect(reportReactError).toHaveBeenCalledWith(err, { componentStack: '\n  at Route' });
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+      componentStack: '\n  at Route',
+    });
   });
 
   it('prefers the nested `errorInfo` stack over a top-level one, and omits a null nested stack', () => {
@@ -78,9 +90,16 @@ describe('bugseeOnError (RR7 <HydratedRouter onError>)', () => {
       componentStack: '\n  at Top',
       errorInfo: { componentStack: '\n  at Nested' },
     });
-    expect(reportReactError).toHaveBeenLastCalledWith(err, { componentStack: '\n  at Nested' });
+    expect(reportReactError).toHaveBeenLastCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+      componentStack: '\n  at Nested',
+    });
     bugseeOnError(err, { pattern: '/x', errorInfo: { componentStack: null } });
-    expect(reportReactError).toHaveBeenLastCalledWith(err, {});
+    expect(reportReactError).toHaveBeenLastCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it('skips expected control flow: route error responses and thrown Responses', () => {
@@ -92,7 +111,10 @@ describe('bugseeOnError (RR7 <HydratedRouter onError>)', () => {
   it('omits the component stack when React passes null (componentStack is string | null)', () => {
     const err = new Error('boom');
     bugseeOnError(err, { componentStack: null });
-    expect(reportReactError).toHaveBeenCalledWith(err, {}); // null must NOT leak as a bogus stack
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    }); // null must NOT leak as a bogus stack
   });
 });
 
@@ -138,9 +160,15 @@ describe('captureRemixErrorBoundaryError (Remix v2 root ErrorBoundary)', () => {
   ])('with %s as the options: never throws, still reports the error with no options', (_n, make) => {
     const err = new Error('render crash');
     expect(() => captureRemixErrorBoundaryError(err, make() as never)).not.toThrow();
-    expect(reportReactError).toHaveBeenCalledWith(err, {});
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
     // no `getClient` key at all (an own `undefined` would be read downstream as "the caller said none")
-    expect(reportReactError.mock.calls[0]?.[1]).toStrictEqual({});
+    expect(reportReactError.mock.calls[0]?.[1]).toStrictEqual({
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it('reads getClient ONCE', () => {
@@ -153,7 +181,11 @@ describe('captureRemixErrorBoundaryError (Remix v2 root ErrorBoundary)', () => {
       },
     });
     expect(reads).toBe(1);
-    expect(reportReactError).toHaveBeenCalledWith(expect.any(Error), { getClient });
+    expect(reportReactError).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'react.error_boundary',
+      handled: true,
+      getClient,
+    });
   });
 
   it.each([
@@ -170,7 +202,10 @@ describe('captureRemixErrorBoundaryError (Remix v2 root ErrorBoundary)', () => {
   it('reports a real Error (a render crash) thrown to the boundary', () => {
     const err = new Error('render crash');
     captureRemixErrorBoundaryError(err);
-    expect(reportReactError).toHaveBeenCalledWith(err, {});
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it('SKIPS a route-error-response (404/redirect — expected control flow, not a crash)', () => {
@@ -181,13 +216,19 @@ describe('captureRemixErrorBoundaryError (Remix v2 root ErrorBoundary)', () => {
 
   it('reports a non-Error thrown value (still a crash, not a route-error-response)', () => {
     captureRemixErrorBoundaryError('a thrown string');
-    expect(reportReactError).toHaveBeenCalledWith('a thrown string', {});
+    expect(reportReactError).toHaveBeenCalledWith('a thrown string', {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it('reports an object lacking a numeric `status` (not the route-error-response shape)', () => {
     const err = { statusText: 'x', data: 'y' }; // missing `status` → a real thrown object, report it
     captureRemixErrorBoundaryError(err);
-    expect(reportReactError).toHaveBeenCalledWith(err, {});
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it('reports a thrown `null` without throwing (the `in` operator would blow up on null)', () => {
@@ -195,14 +236,21 @@ describe('captureRemixErrorBoundaryError (Remix v2 root ErrorBoundary)', () => {
     // `'status' in error` — otherwise the boundary helper throws a TypeError *inside React's error path*,
     // replacing the app's error with the SDK's.
     expect(() => captureRemixErrorBoundaryError(null)).not.toThrow();
-    expect(reportReactError).toHaveBeenCalledWith(null, {});
+    expect(reportReactError).toHaveBeenCalledWith(null, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+    });
   });
 
   it('forwards a custom getClient', () => {
     const err = new Error('x');
     const getClient = () => undefined;
     captureRemixErrorBoundaryError(err, { getClient });
-    expect(reportReactError).toHaveBeenCalledWith(err, { getClient });
+    expect(reportReactError).toHaveBeenCalledWith(err, {
+      mechanism: 'react.error_boundary',
+      handled: true,
+      getClient,
+    });
   });
 });
 

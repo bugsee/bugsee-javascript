@@ -53,7 +53,9 @@ export async function installBugseeClient(
     ...launchOptions
   } = readCallerOptions<InstallBugseeClientOptions>('installBugseeClient', givenOptions);
   const client = await launch(appToken as string, launchOptions);
-  installBugseeErrorHandler(nuxtApp.vueApp);
+  // Nuxt installs its OWN `errorHandler` before plugins run (flagged `__nuxt_default` only from Nuxt 4.4.3, so it cannot be told apart on older
+  // Nuxt, or once minified): that is the framework, not an app recovery path. Vue errors are therefore UNHANDLED here; the handler is still chained.
+  installBugseeErrorHandler(nuxtApp.vueApp, { handled: false });
   // The `route` / `view` traces: Nuxt runs vue-router, so its committed navigations (a failure-carrying `afterEach` is
   // skipped) report the matched route pattern and the page component name. No router (a test double): nothing to feed.
   if (typeof nuxtApp.$router?.afterEach === 'function') instrumentVueRouter(nuxtApp.$router);

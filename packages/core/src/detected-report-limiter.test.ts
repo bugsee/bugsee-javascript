@@ -1,4 +1,4 @@
-import type { Mechanism } from '@bugsee/protocol';
+import { FRAMEWORK_REPORT_MECHANISMS, type Mechanism } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import type { Clock } from './clock';
 import type { CrashJson, NativeCrashJson } from './crash';
@@ -293,7 +293,12 @@ describe('floodControlExemption', () => {
     });
 
   it('the DETECTED mechanisms are flood-controlled: window/process errors, rejections, HTTP errors', () => {
-    expect(FLOOD_CONTROLLED_MECHANISMS).toEqual(['uncaught', 'unhandledrejection', 'http-error']);
+    expect(FLOOD_CONTROLLED_MECHANISMS).toEqual([
+      'uncaught',
+      'unhandledrejection',
+      'http-error',
+      ...FRAMEWORK_REPORT_MECHANISMS,
+    ]);
     for (const m of FLOOD_CONTROLLED_MECHANISMS) {
       expect(floodControlExemption(detected(m))).toBeUndefined();
       expect(floodControlExemption(detected(m, 'error'))).toBeUndefined();

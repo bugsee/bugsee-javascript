@@ -19,7 +19,7 @@ import { observeZoneUnhandledRejections } from './zone-rejections';
 export type AngularErrorMechanism = AdapterMechanism;
 
 /** Options for the Angular error seam (client resolver + mechanism). */
-export type AngularErrorOptions = Omit<ReportErrorOptions, 'labels'>;
+export type AngularErrorOptions = Omit<ReportErrorOptions, 'labels' | 'handled'>;
 
 /** Unwrap Angular's error wrapper to the real thrown error: `error.ngOriginalError` when present, else the
  *  error itself (also for a non-object thrown value). NOTE: `ngOriginalError` is the wrapper field Angular
@@ -50,7 +50,14 @@ export function reportAngularError(error: unknown, givenOptions: AngularErrorOpt
   neverThrow(() => {
     target = originalError(error);
   }, options.onError);
-  reportError(target, { callSiteBoundary: reportAngularError, ...options });
+  // `ErrorHandler` is the framework's last stop: the application supplied no recovery path (a chained `delegate` only logs), so the error
+  // is UNHANDLED, exactly the classification the same fault gets from `window.onerror` when zone.js does not route it here.
+  reportError(target, {
+    mechanism: 'angular.error_handler',
+    callSiteBoundary: reportAngularError,
+    ...options,
+    handled: false,
+  });
 }
 
 export interface AngularErrorHandlerOptions extends AngularErrorOptions {

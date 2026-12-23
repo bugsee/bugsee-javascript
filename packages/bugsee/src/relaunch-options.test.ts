@@ -237,6 +237,7 @@ const RESET_OPTIONS: readonly string[] = [
   'reportLabelsRequired',
   'reportPrioritySelectorEnabled',
   'reportSummaryRequired',
+  'reportUnhandledRejectionsAsHandled',
   'reportTrigger',
   'screen',
   'shutdownTimeoutMs',

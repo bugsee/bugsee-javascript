@@ -349,7 +349,8 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     await reportNextError(err, { getClient: () => client });
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
-    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('react.error_boundary');
+    expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false); // an error page is the recovery UI: handled
   });
 
   // Round 18 (a surviving mutant: `error instanceof Error ? undefined : ...` passed, every call-site test reported a string). A stack-

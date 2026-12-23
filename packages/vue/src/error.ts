@@ -55,6 +55,7 @@ export function reportVueError(error: unknown, givenOptions: ReportVueErrorOptio
   if (name !== undefined) labels.push(`vue.component:${name}`);
   if (options.info !== undefined && options.info !== '') labels.push(`vue.info:${options.info}`);
   reportError(error, {
+    mechanism: 'vue.error_handler',
     callSiteBoundary: reportVueError,
     ...options,
     ...(labels.length > 0 ? { labels } : {}),
@@ -84,6 +85,15 @@ export function installBugseeErrorHandler(
   // Vue's error pipeline and skipped the app's own handler.
   const options = readCallerOptions<VueErrorOptions>('installBugseeErrorHandler', givenOptions);
   const previous = app.config.errorHandler;
+  // Nuxt installs its OWN default handler before plugins run and flags it `__nuxt_default`: that is the framework, not an app recovery path.
+  // The marker read is contained: a handler that cannot be probed (a Proxy with a throwing `get`) is the app's.
+  const appOwnsHandler =
+    typeof previous === 'function' &&
+    (neverThrow(
+      () => (previous as { __nuxt_default?: unknown }).__nuxt_default !== true,
+      options.onError,
+    ) ??
+      true);
   app.config.errorHandler = function bugseeVueErrorHandler(err, instance, info) {
     // Contained: the component-name lookup and label building run here too, and a throw from any
     // of it would skip the app's own handler below — turning a recoverable error into an unrecoverable one
@@ -91,6 +101,8 @@ export function installBugseeErrorHandler(
     neverThrow(
       () =>
         reportVueError(err, {
+          // Handled when the app had its OWN errorHandler (the recovery path we chain); Vue's default (a console.error) is none.
+          handled: appOwnsHandler,
           ...options,
           info,
           instance,

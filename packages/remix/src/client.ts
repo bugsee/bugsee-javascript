@@ -60,7 +60,12 @@ export function bugseeOnError(error: unknown, info?: RouterOnErrorInfo): void {
   // under `errorInfo`. A bare React `ErrorInfo` (older RR7 / direct use) is still accepted. React's
   // `componentStack` is `string | null` — narrow to a real stack before forwarding.
   const componentStack = info?.errorInfo?.componentStack ?? info?.componentStack;
-  reportReactError(error, typeof componentStack === 'string' ? { componentStack } : {});
+  // The route's ErrorBoundary renders the recovery UI: handled, labelled like a React boundary.
+  reportReactError(error, {
+    mechanism: 'react.error_boundary',
+    handled: true,
+    ...(typeof componentStack === 'string' ? { componentStack } : {}),
+  });
 }
 
 /** A Remix/RR `useRouteError()` route-error-response (thrown `Response`/`data()` → `{ status, statusText,
@@ -96,7 +101,11 @@ export function captureRemixErrorBoundaryError(
     givenOptions,
     ['getClient'],
   );
-  reportReactError(error, getClient !== undefined ? { getClient } : {});
+  reportReactError(error, {
+    mechanism: 'react.error_boundary',
+    handled: true,
+    ...(getClient !== undefined ? { getClient } : {}),
+  });
 }
 
 // API parity with the umbrella entries: the same VALUE surface, thin re-exports of the same functions.

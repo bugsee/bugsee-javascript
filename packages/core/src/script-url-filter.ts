@@ -1,3 +1,4 @@
+import { FRAMEWORK_REPORT_MECHANISMS } from '@bugsee/protocol';
 import { ArrayIsArray } from '@bugsee/util';
 import { isEngineFile, isExtensionFile, isOwnExtensionFile } from './crash';
 import { type IgnoreErrorRule, MAX_MATCH_LENGTH } from './report-ignore';
@@ -14,7 +15,11 @@ import { sharedRegistry } from './shared-registry';
 // not match keeps the report, and so does a report with no judgeable frame at all (fail open: it is sent).
 
 /** Mechanisms of a DETECTED error that carry a script stack (`http-error` carries none, an application's `logException` is its own data). */
-const DETECTED_STACK_MECHANISMS: readonly unknown[] = ['uncaught', 'unhandledrejection'];
+const DETECTED_STACK_MECHANISMS: readonly unknown[] = [
+  'uncaught',
+  'unhandledrejection',
+  ...FRAMEWORK_REPORT_MECHANISMS,
+];
 
 const URL_FILTERED = sharedRegistry('urlFiltered', () => new WeakSet<object>());
 /**

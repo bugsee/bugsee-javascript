@@ -17,8 +17,10 @@ const lastShown = (error: unknown) => {
 
 function fakeClient() {
   const logException = vi.fn(
-    (_error: unknown, _options?: { mechanism?: string }): Promise<{ ok: true }> =>
-      Promise.resolve({ ok: true }),
+    (
+      _error: unknown,
+      _options?: { mechanism?: string; unhandled?: boolean },
+    ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   return { client: { logException } as unknown as Bugsee, logException };
 }
@@ -84,6 +86,45 @@ describe('BugseeErrorBoundary', () => {
     boundary.componentDidCatch(err, errorInfo(null));
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('programmatic');
     expect(lastShown(err).reason).not.toContain('React component stack'); // null component stack → nothing linked
+  });
+
+  describe('classification (Sentry rule: handled iff the app supplied a recovery path)', () => {
+    const report = (props: Partial<BugseeErrorBoundaryProps>) => {
+      const { client, logException } = fakeClient();
+      makeBoundary({ getClient: () => client, ...props }).componentDidCatch(
+        new Error('render boom'),
+        errorInfo(null),
+      );
+      return logException.mock.calls[0]?.[1];
+    };
+
+    it('a boundary that renders a fallback is HANDLED, with the react.error_boundary mechanism', () => {
+      const options = report({ fallback: 'FALLBACK' });
+      expect(options?.mechanism).toBe('react.error_boundary');
+      expect('unhandled' in (options ?? {})).toBe(false);
+    });
+
+    it('a function fallback is a fallback too', () => {
+      expect('unhandled' in (report({ fallback: () => 'x' }) ?? {})).toBe(false);
+    });
+
+    it('a boundary with NO fallback is UNHANDLED (the window-error classification)', () => {
+      const options = report({});
+      expect(options?.mechanism).toBe('react.error_boundary');
+      expect(options?.unhandled).toBe(true);
+    });
+
+    it('an explicit `handled` prop overrides either way', () => {
+      expect('unhandled' in (report({ handled: true }) ?? {})).toBe(false);
+      expect(report({ fallback: 'FALLBACK', handled: false })?.unhandled).toBe(true);
+    });
+
+    it('a fallback that renders nothing (null, false, true, empty string) is no recovery UI: UNHANDLED', () => {
+      for (const fallback of [null, false, true, ''] as const) {
+        expect(report({ fallback })?.unhandled).toBe(true);
+      }
+      expect('unhandled' in (report({ fallback: 0 }) ?? {})).toBe(false); // 0 renders a "0"
+    });
   });
 
   it('still runs the app’s own onError when the SDK reporting fails outright', () => {

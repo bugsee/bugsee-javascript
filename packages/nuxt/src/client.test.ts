@@ -39,6 +39,11 @@ describe('installBugseeClient', () => {
     expect(installBugseeErrorHandler.mock.calls[0]?.[0]).toBe(nuxtApp.vueApp);
   });
 
+  it('files Vue errors as UNHANDLED: Nuxt`s own default errorHandler (unmarked before Nuxt 4.4.3) is not an app recovery path', async () => {
+    await installBugseeClient(fakeNuxt(), { appToken: 'tok' });
+    expect(installBugseeErrorHandler.mock.calls[0]?.[1]).toEqual({ handled: false });
+  });
+
   it('accepts a test launch seam and forwards only launch options', async () => {
     const client = { id: 'c' };
     const testLaunch = vi.fn(() => client as never);

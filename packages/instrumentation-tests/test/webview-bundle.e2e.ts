@@ -184,7 +184,11 @@ const GZIP_BUDGET = 98 * KB;
 // of the streaming assembler with its failure-proof `yieldOf`). The browser scheduler itself is in @bugsee/browser, not the WebView.
 // Raw raised again to 283 KiB (289,792 B) for the same #625 growth (see the gzip entry above); 288,306 B measured, 1,486 B headroom
 // (gzip: 1,180 B under 98 KiB).
-const RAW_BUDGET = 283 * KB;
+// Raised again, on purpose, to 285 KiB raw (291,840 B), gzip unchanged (98 KiB), under the owner's standing approval for this
+// series (2026-12-23, #629): the framework error-hook classification adds the `unhandled` report option, the rejection handled
+// rule and the eight framework mechanism names to the shared core / protocol the WebView bundles. 289,981 B raw / 99,847 B gzip
+// measured on the PR (the previous 283 KiB limit was 289,792 B); 1,859 B raw and 505 B gzip headroom.
+const RAW_BUDGET = 285 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));

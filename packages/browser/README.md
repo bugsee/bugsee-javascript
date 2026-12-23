@@ -82,6 +82,8 @@ The SDK protects the origin's storage quota by default whenever it persists to I
 
 The browser's benign `ResizeObserver loop completed with undelivered notifications` / `ResizeObserver loop limit exceeded` window notices (stackless, no thrown `Error`) are never reported as crashes; no option is needed.
 
+`reportUnhandledRejectionsAsHandled: true` reports an unhandled promise rejection as handled (`crash.json` `handled: true`) instead of unhandled; it is an error report either way, never a crash. It does not apply to the rejection that ends a Node process, to an Electron renderer's reports (the renderer's own setting wins), or to Angular rejections zone.js routes to its `ErrorHandler`.
+
 Errors raised ENTIRELY by browser-extension scripts (every frame, of the error and of each error in its `cause` chain, `chrome-extension://`, `moz-extension://`, `safari-web-extension://`) are dropped by default (`ignoreExtensionErrors: false` reports them); the drop is counted and reported through `onError` at the 1st, 10th, 100th... drop. `ignoreScriptUrls: ['cdn.chat.example', /widget\.js$/]` does the same for any script URL: it drops a DETECTED error (never `logException`) only when EVERY script frame (also of its `cause` chain) matches, so an application error passing through a widget or extension frame is still reported.
 
 Noisy errors (an opaque cross-origin `Script error.` from a chat widget) can also be dropped by message. Two ways, both applying to crash and handled-error reports (never to a user-initiated bug report) and both running before anything is persisted or uploaded, so a dropped report leaves no queued bundle, recovery marker or attachment:

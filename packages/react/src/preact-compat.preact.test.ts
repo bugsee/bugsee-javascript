@@ -48,6 +48,23 @@ describe('@bugsee/react under preact/compat 11', () => {
       'preact render boom',
     );
     expect(onError).toHaveBeenCalledTimes(1);
+    // Preact has no adapter of its own: it runs the React boundary, so it follows the React rule (a rendered fallback = handled).
+    const options = (logException.mock.calls[0] as unknown[])[1] as Record<string, unknown>;
+    expect(options.mechanism).toBe('react.error_boundary');
+    expect('unhandled' in options).toBe(false);
+  });
+
+  it('a boundary with no fallback is unhandled under Preact too', async () => {
+    const { client, logException } = fakeClient();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    createRoot(host).render(
+      createElement(BugseeErrorBoundary, { getClient: () => client }, createElement(Boom)),
+    );
+    await flush();
+    const options = (logException.mock.calls[0] as unknown[])[1] as Record<string, unknown>;
+    expect(options.mechanism).toBe('react.error_boundary');
+    expect(options.unhandled).toBe(true);
   });
 
   it('withBugseeErrorBoundary wraps a component the same way', async () => {

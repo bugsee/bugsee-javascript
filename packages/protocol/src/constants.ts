@@ -37,6 +37,21 @@ export const REPORTING_TRIGGER_TYPES = [
 ] as const;
 
 /**
+ * The `source.mechanism` of an error a FRAMEWORK hook intercepted (`<framework>.<hook>`), so the report says which seam saw it. Whether
+ * such a report is handled is a separate fact (`crash.json` `handled`): the app supplied a recovery path or it did not.
+ */
+export const FRAMEWORK_REPORT_MECHANISMS = [
+  'angular.error_handler',
+  'react.error_boundary',
+  'react.root_error',
+  'react.route_error',
+  'vue.error_handler',
+  'svelte.handle_error',
+  'solid.error_boundary',
+  'astro.hydration',
+] as const;
+
+/**
  * Every `source.mechanism` a report can carry (request.json) — the ONE list. `Mechanism` (wire.ts) is
  * derived from it and `upload-contract.test.ts` pins `upload-contract.schema.json#/definitions/mechanism`
  * to it, so a producer can only emit a value the upload contract declares.
@@ -50,6 +65,7 @@ export const REPORT_MECHANISMS = [
   'hang',
   'snapshot',
   'manual-dialog',
+  ...FRAMEWORK_REPORT_MECHANISMS,
 ] as const;
 
 /**

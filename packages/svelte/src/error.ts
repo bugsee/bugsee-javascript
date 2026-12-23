@@ -55,6 +55,7 @@ export function reportSvelteError(
   const options = readCallerOptions<ReportSvelteErrorOptions>('reportSvelteError', givenOptions);
   const labels = options.routeId !== undefined ? [`svelte.route:${options.routeId}`] : undefined;
   reportError(error, {
+    mechanism: 'svelte.handle_error',
     callSiteBoundary: reportSvelteError,
     ...options,
     ...(labels !== undefined ? { labels } : {}),
@@ -85,6 +86,8 @@ export function handleErrorWithBugsee(
     neverThrow(() => {
       if (isExpectedStatus(input)) return;
       reportSvelteError(input.error, {
+        // Handled when the app supplied its own `handleError` (its recovery path); without one the error page is SvelteKit's default.
+        handled: typeof appHandler === 'function',
         callSiteBoundary: bugseeHandleError, // the outermost SDK frame
         ...options,
         ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),

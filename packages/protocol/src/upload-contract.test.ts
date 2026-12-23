@@ -136,6 +136,14 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
         'hang',
         'snapshot',
         'manual-dialog',
+        'angular.error_handler',
+        'react.error_boundary',
+        'react.root_error',
+        'react.route_error',
+        'vue.error_handler',
+        'svelte.handle_error',
+        'solid.error_boundary',
+        'astro.hydration',
       ].sort(),
     );
   });

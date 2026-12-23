@@ -18,6 +18,7 @@ function fakeClient() {
       _error: unknown,
       _options?: {
         mechanism?: string;
+        unhandled?: boolean;
         labels?: string[];
         callSiteStack?: string;
         extraDescription?: string;
@@ -90,6 +91,43 @@ describe('reportError', () => {
     const opts = logException.mock.calls[0]?.[1];
     expect(opts?.mechanism).toBe('programmatic');
     expect(opts?.labels).toEqual(['a', 'b']);
+  });
+
+  it('is UNHANDLED by default: the internal `unhandled` flag is set (an error report with handled: false)', () => {
+    const { client, logException } = fakeClient();
+    reportError(new Error('x'), { getClient: () => client, mechanism: 'angular.error_handler' });
+    const opts = logException.mock.calls[0]?.[1];
+    expect(opts?.unhandled).toBe(true);
+    expect(opts?.mechanism).toBe('angular.error_handler');
+  });
+
+  it('`handled: true` reports a handled error: no `unhandled` flag, the mechanism kept, `uncaught` (flood-controlled) when none was given', () => {
+    const { client, logException } = fakeClient();
+    reportError(new Error('x'), {
+      getClient: () => client,
+      handled: true,
+      mechanism: 'react.error_boundary',
+    });
+    reportError(new Error('y'), { getClient: () => client, handled: true });
+    const [first, second] = logException.mock.calls.map((call) => call[1]);
+    expect(first?.mechanism).toBe('react.error_boundary');
+    expect('unhandled' in (first ?? {})).toBe(false);
+    expect(second?.mechanism).toBe('uncaught');
+    expect('unhandled' in (second ?? {})).toBe(false);
+  });
+
+  it('`handled: false` is unhandled explicitly', () => {
+    const { client, logException } = fakeClient();
+    reportError(new Error('x'), { getClient: () => client, handled: false });
+    expect(logException.mock.calls[0]?.[1]?.unhandled).toBe(true);
+  });
+
+  it('a rejection is never filed as an uncaught crash: the client decides its handled flag', () => {
+    const { client, logException } = fakeClient();
+    reportError(new Error('x'), { getClient: () => client, mechanism: 'unhandledrejection' });
+    const opts = logException.mock.calls[0]?.[1];
+    expect(opts?.mechanism).toBe('unhandledrejection');
+    expect('unhandled' in (opts ?? {})).toBe(false);
   });
 
   it('omits the labels key entirely when no labels are given', () => {
@@ -520,6 +558,7 @@ describe('pre-launch buffering (issue #253)', () => {
     expect(logException.mock.calls[0]?.[0]).toBe(err);
     expect(logException.mock.calls[0]?.[1]).toEqual({
       mechanism: 'uncaught',
+      unhandled: true,
       detected: true,
       labels: ['App'],
       callSiteStack: expect.any(String),

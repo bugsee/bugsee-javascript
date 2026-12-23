@@ -46,8 +46,18 @@ export interface AdapterClientOptions {
 }
 
 export interface ReportErrorOptions extends AdapterClientOptions {
-  /** Capture mechanism. Default `uncaught`. */
+  /**
+   * Capture mechanism (a framework hook label such as `angular.error_handler`, or `unhandledrejection`). Default `uncaught` (a detected, flood-controlled
+   * mechanism: a report with no label of its own must still be limited like a window error). Every adapter passes its own label.
+   */
   mechanism?: AdapterMechanism;
+  /**
+   * Whether the application supplied a recovery path for this error (an error boundary that renders a fallback, a chained app handler).
+   * Default `false`: the framework only logged it, so the report is an `error` with `crash.json` `handled: false` (what an unhandled
+   * rejection already is; the worker's signature input matches a window `error`'s). `true` files `handled: true`. Never a crash type.
+   * Ignored for the `unhandledrejection` mechanism, whose handled flag is the `reportUnhandledRejectionsAsHandled` launch option.
+   */
+  handled?: boolean;
   /** Searchable issue labels (e.g. a framework's component name / error-info). */
   labels?: string[];
   /**
@@ -80,6 +90,7 @@ const CLIENT_OPTION_KEYS = ['getClient', 'onError'] as const;
 const REPORT_OPTION_KEYS = [
   ...CLIENT_OPTION_KEYS,
   'mechanism',
+  'handled',
   'labels',
   'callSiteBoundary',
   'callSiteStack',
@@ -268,12 +279,16 @@ export function reportError(error: unknown, givenOptions: ReportErrorOptions = {
   // what locates it (never this SDK function); an Error with frames of its own never reads it.
   const callSiteStack =
     options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportError);
+  const handled = options.handled === true;
+  const mechanism = options.mechanism ?? 'uncaught';
   neverThrow(() => {
     runWithClient(options, (client) => {
       neverThrow(
         () =>
           asInternalClient(client).logException(error, {
-            mechanism: options.mechanism ?? 'uncaught',
+            mechanism,
+            // unhandled: an `error` report with handled: false (never the crash type); a rejection's flag is the client's option
+            ...(!handled && mechanism !== 'unhandledrejection' ? { unhandled: true } : {}),
             detected: true, // a framework hook's report: flood-controlled like a window error (the app's own logException is not)
             ...(options.labels !== undefined ? { labels: options.labels } : {}),
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),

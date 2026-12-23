@@ -92,7 +92,10 @@ export async function reportNextError(
   } catch {
     // a failed launch leaves no client; reporting below is then a no-op
   }
+  // `error.tsx` / `global-error.tsx` / `_error` render the app's recovery UI: handled (overridable), labelled like a React boundary.
   reportReactError(error, {
+    mechanism: 'react.error_boundary',
+    handled: true,
     ...options,
     ...(callSiteStack !== undefined ? { callSiteStack } : {}),
   });

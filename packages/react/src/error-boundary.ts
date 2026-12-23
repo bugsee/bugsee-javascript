@@ -23,9 +23,18 @@ export interface BugseeErrorBoundaryProps {
   getClient?: () => Bugsee | undefined;
   /** Called AFTER the error is reported (e.g. app-level logging / a toast). */
   onError?: (error: unknown, componentStack: string | undefined) => void;
-  /** Capture mechanism (default `uncaught`). */
+  /** Capture mechanism (default `react.error_boundary`). */
   mechanism?: ReactErrorMechanism;
+  /**
+   * Whether the application recovered from the error. Default: `true` when a `fallback` is given (the boundary renders a recovery UI; `null`, `false` and `''` render nothing, so they are not one),
+   * `false` without one (nothing was supplied: an `error` report with `handled: false`).
+   */
+  handled?: boolean;
 }
+
+/** A fallback that renders something: `undefined`, `null`, `false`, `true` and `''` render nothing, so they are no recovery UI. A function fallback counts as one (whatever it returns is not known until React calls it). */
+const isRenderedFallback = (fallback: BugseeErrorBoundaryProps['fallback']): boolean =>
+  fallback !== undefined && fallback !== null && typeof fallback !== 'boolean' && fallback !== '';
 
 interface BugseeErrorBoundaryState {
   hasError: boolean;
@@ -50,7 +59,8 @@ export class BugseeErrorBoundary extends Component<
       callSiteBoundary: this.componentDidCatch,
       ...(componentStack !== undefined ? { componentStack } : {}),
       ...(this.props.getClient !== undefined ? { getClient: this.props.getClient } : {}),
-      ...(this.props.mechanism !== undefined ? { mechanism: this.props.mechanism } : {}),
+      mechanism: this.props.mechanism ?? 'react.error_boundary',
+      handled: this.props.handled ?? isRenderedFallback(this.props.fallback),
     });
     this.props.onError?.(error, componentStack);
   }
