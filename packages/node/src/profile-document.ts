@@ -57,8 +57,8 @@ interface FrameNode {
  * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
  * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) a file under a drive-letter application root is
- * written as an ES module crash frame is (relative, forward slashes; the decoded backslash form only serves the join); any other
- * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
+ * written as an ES module crash frame is (relative, forward slashes; the decoded backslash form only serves the join); a file under a `\\server\share` root is written as its decoded relative form; any other
+ * path (outside the root) keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
  * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the decoded spelling then only serving the join (an ES module crash frame under a drive-letter root ships that same relative spelling since #657); a decoded spelling holding `?`, `#` or `%` on a POSIX host is never a join alternate (it would read as another module's key).
  */
 function formsOf(url: string, toPath: (url: string) => string): { shown: string; alts: string[] } {

@@ -231,7 +231,6 @@ export function sanitizeQueryTail(url: string): string {
  * (it is the debug-id join key). `undefined` when the url is not a drive-letter path under the root.
  */
 function windowsRootRelative(stripped: string, root: string): string | undefined {
-  if (!/^\/[A-Za-z]:\//.test(stripped)) return undefined;
   const cut = stripped.search(/[?#]/);
   const suffix = cut < 0 ? '' : stripped.slice(cut);
   let decoded: string;

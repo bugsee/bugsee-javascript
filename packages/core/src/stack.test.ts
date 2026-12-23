@@ -1687,6 +1687,12 @@ describe('Windows ES module frames (#657)', () => {
     });
   });
 
+  it('reads an encoded drive colon as the same file', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C%3A/Users/alice/app/a.mjs').file).toBe('./a.mjs');
+    });
+  });
+
   it('keeps a fragment on its own (no query) and encodes a # in the name', () => {
     withRoot('C:\\Users\\alice\\app', () => {
       expect(esm('file:///C:/Users/alice/app/src/a.mjs#frag').file).toBe('./src/a.mjs#frag');

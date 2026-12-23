@@ -390,6 +390,20 @@ describe('buildProfileDocument', () => {
       }
     });
 
+    it('a Windows file under the root with a ?query asks for both spellings, each with the query', () => {
+      setStackAppRoot('C:\\app');
+      const seen: string[][] = [];
+      buildProfileDocument(profile(['file:///C:/app/src/a.js?v=2']), {
+        timeOriginEpochMs: 0,
+        debugIds: (urls) => {
+          seen.push(urls);
+          return undefined;
+        },
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(seen[0]).toEqual(['./src/a.js?v=2', './src\\a.js?v=2']);
+    });
+
     it('a Windows file under the root joins a CommonJS registration and an ES module one', () => {
       setStackAppRoot('C:\\app');
       const seen: string[][] = [];
