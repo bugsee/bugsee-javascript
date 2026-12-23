@@ -1099,14 +1099,21 @@ describe('profile.json header and debugIds', () => {
     );
   });
 
-  it('defaults to Date.now() and performance.now()', async () => {
-    const before = Date.now();
-    const data = await dataOf(setup({ wallNow: undefined, perfNow: undefined }));
-    const after = Date.now();
-    const anchor = (data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs;
-    // anchor = wall - perf.now(): the wall time of performance.now() === 0, i.e. about performance.timeOrigin
-    expect(anchor).toBeGreaterThanOrEqual(Math.round(before - performance.now()) - 1);
-    expect(anchor).toBeLessThanOrEqual(Math.round(after - performance.now()) + 1);
+  it('defaults to Date.now() and performance.now(): the anchor is exactly their difference, rounded', async () => {
+    // Both clocks pinned to known values, so the assertion is exact and cannot flake on a ms boundary under load.
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const perf = vi.spyOn(performance, 'now').mockReturnValue(1234.6);
+    try {
+      const data = await dataOf(setup({ wallNow: undefined, perfNow: undefined }));
+      expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
+        1_700_000_000_000 - 1235, // round(...765.4) = ...765: a fraction below .5 rounds down, so a ceil would fail
+      );
+      expect(wall).toHaveBeenCalled();
+      expect(perf).toHaveBeenCalled();
+    } finally {
+      wall.mockRestore();
+      perf.mockRestore();
+    }
   });
 
   it('adds debugIds keyed by the exact callFrame.url, only for urls the profile references, once each', async () => {
