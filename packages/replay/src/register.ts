@@ -12,6 +12,8 @@ import {
 } from '@bugsee/core';
 import { record as rrwebRecord, type WorkerScriptURLPolicy } from '@bugsee/rrweb';
 import { encodeReplay } from './encoder';
+import type { GzipWorkerOptions } from './gzip-worker';
+import { createLazyGzipWorker } from './gzip-worker-lazy';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
 import { probeRecorderPatches } from './patch-probe';
 import {
@@ -64,6 +66,13 @@ export interface RegisterReplayOptions extends ReplayMaskingOptions {
   onError?: (error: unknown) => void;
   /** The client's shared stream-encoder map: when given, the streaming `replay.bin` encoder is registered into it. */
   streamEncoders?: ReplayStreamEncoders;
+  /**
+   * OPT-IN (#482): gzip the replay on a dedicated worker at report time instead of on the main thread (Chromium compresses on the calling
+   * thread: about 59 ms per 8.5 MB event, of which the worker leaves about 6 ms there). Needs `streamEncoders`. The worker code is a lazy chunk;
+   * the worker lives from the provider's start to its stop. A page that refuses it (CSP `worker-src`, Trusted Types) or a worker that fails,
+   * crashes or times out costs nothing but one `onError` and the main-thread gzip, for that report too.
+   */
+  compressionWorker?: Pick<GzipWorkerOptions, 'workerUrl' | 'trustedTypesPolicy' | 'timeoutMs'>;
   /** The client's blackout gate (`client.getService(BlackoutToken)`): the recorder pauses/resumes with it. */
   blackout?: BlackoutGate;
   /** Called once the recorder's opening FullSnapshot is in the store, or once none will be (see `ReplayCaptureProviderOptions`). */
@@ -122,12 +131,35 @@ export function registerReplay(
     // rrweb's patches on methods the application calls are on its stack: registered as the SDK's own once recording runs.
     probePatches: (done) => probeRecorderPatches(undefined, undefined, done),
   });
+  // The optional report-time gzip worker lives exactly as long as the provider runs (stop() terminates it; a restart builds it again).
+  const gzipWorker =
+    options.compressionWorker !== undefined && options.streamEncoders !== undefined
+      ? createLazyGzipWorker({
+          ...options.compressionWorker,
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        })
+      : undefined;
+  if (gzipWorker !== undefined) {
+    const start = provider.start.bind(provider);
+    const stop = provider.stop.bind(provider);
+    provider.start = (container): void => {
+      start(container);
+      gzipWorker.start();
+    };
+    provider.stop = (): void => {
+      try {
+        stop();
+      } finally {
+        gzipWorker.stop();
+      }
+    };
+  }
   client.addCaptureProvider(provider);
   // Register the encoder into the SHARED map the client reads at assembly time — so the next report's
   // `replay` entries serialize to the gzipped `replay.bin`.
   fileEncoders.replay = encodeReplay;
   if (options.streamEncoders !== undefined) {
-    options.streamEncoders.replay = createReplayStreamEncoder();
+    options.streamEncoders.replay = createReplayStreamEncoder(gzipWorker);
   }
   return provider;
 }

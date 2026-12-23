@@ -6780,6 +6780,73 @@ describe('launch — session replay (lazy)', () => {
     expect(opts.canvas).toBeUndefined();
   });
 
+  describe('replay.compressionWorker (#482, opt-in)', () => {
+    const forwarded = async (
+      replay: Record<string, unknown>,
+      extra: Record<string, unknown> = {},
+    ) => {
+      await launchTracked('tok', domReplayOptions({ replay, ...extra }));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      return registerReplay.mock.calls[0]?.[2] as Record<string, unknown>;
+    };
+
+    it('is OFF by default', async () => {
+      expect((await forwarded({})).compressionWorker).toBeUndefined();
+    });
+
+    it('is OFF for false', async () => {
+      expect((await forwarded({ compressionWorker: false })).compressionWorker).toBeUndefined();
+    });
+
+    it('true turns it on with no options, and it is not leaked into the masking options', async () => {
+      const options = await forwarded({ compressionWorker: true });
+      expect(options.compressionWorker).toEqual({});
+    });
+
+    it('an options object is forwarded as given', async () => {
+      const policy = { createScriptURL: (u: string) => u };
+      const options = await forwarded({
+        compressionWorker: { workerUrl: '/w.js', timeoutMs: 50, trustedTypesPolicy: policy },
+      });
+      expect(options.compressionWorker).toEqual({
+        workerUrl: '/w.js',
+        timeoutMs: 50,
+        trustedTypesPolicy: policy,
+      });
+    });
+
+    it("reuses replay.canvas.trustedTypesPolicy as the worker's policy", async () => {
+      const canvasPolicy = { createScriptURL: (u: string) => u };
+      const options = await forwarded({
+        compressionWorker: true,
+        canvas: { trustedTypesPolicy: canvasPolicy },
+      });
+      expect(
+        (options.compressionWorker as { trustedTypesPolicy?: unknown }).trustedTypesPolicy,
+      ).toBe(canvasPolicy);
+    });
+
+    it("the worker's own policy wins over the canvas one", async () => {
+      const own = { createScriptURL: (u: string) => `own:${u}` };
+      const options = await forwarded({
+        compressionWorker: { trustedTypesPolicy: own },
+        canvas: { trustedTypesPolicy: { createScriptURL: (u: string) => u } },
+      });
+      expect(
+        (options.compressionWorker as { trustedTypesPolicy?: unknown }).trustedTypesPolicy,
+      ).toBe(own);
+    });
+
+    it.each([['yes'], [1], [null], [['a']]])('%j is OFF and reported', async (bad) => {
+      const onError = vi.fn();
+      const options = await forwarded({ compressionWorker: bad }, { onError });
+      expect(options.compressionWorker).toBeUndefined();
+      expect(onError.mock.calls.map((c) => String(c[0]))).toContain(
+        'Error: Bugsee: replay.compressionWorker must be a boolean or an options object; the gzip worker stays OFF',
+      );
+    });
+  });
+
   it('lazy-loads @bugsee/replay + registers it when replay is enabled, forwarding the options', async () => {
     await launchTracked(
       'tok',

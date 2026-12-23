@@ -13,7 +13,8 @@
     "test:electron-smoke": "tsx harness/electron-smoke.mts",
     "test:invariants": "tsx harness/invariants.mts",
     "bench:replay": "tsx bench/replay-capture/run.mts",
-    "bench:compress": "tsx bench/replay-capture/compress.mts"
+    "bench:compress": "tsx bench/replay-capture/compress.mts",
+    "bench:encode-worker": "tsx bench/encode-worker/run.mts"
   },
   "dependencies": {
     "@bugsee/angular": "workspace:*",

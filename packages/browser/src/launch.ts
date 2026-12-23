@@ -505,6 +505,26 @@ export interface ReplayLaunchOptions {
          */
         trustedTypesPolicy?: { createScriptURL(url: string): unknown } | ((url: string) => unknown);
       };
+  /**
+   * OPT-IN (default off, #482): gzip the replay on a dedicated worker when a report is built, instead of on the main thread (Chromium
+   * compresses on the calling thread: about 59 ms per 8.5 MB event, of which about 6 ms stay). The main thread still serializes the
+   * already-masked events and only posts the text. The worker code is a lazy chunk, loaded only when this is on.
+   *
+   * It never costs a report: where the page refuses the worker (a CSP `worker-src` without `blob:`, Trusted Types), or the worker fails,
+   * crashes, or does not answer within `timeoutMs` (default 10000), you get ONE `onError` and the report is gzipped on the main thread as
+   * without the option. `workerUrl` serves the same worker from a file you host, for a CSP that allows same-origin workers only.
+   *
+   * Trusted Types (`require-trusted-types-for 'script'`): the worker's URL goes through `trustedTypesPolicy`, else
+   * `replay.canvas.trustedTypesPolicy` (one application policy for both of the SDK's workers), else the SDK's private `bugsee-worker`
+   * policy (add that name to your `trusted-types` allowlist; no `default` policy is ever created), else as a plain string.
+   */
+  compressionWorker?:
+    | boolean
+    | {
+        workerUrl?: string;
+        timeoutMs?: number;
+        trustedTypesPolicy?: { createScriptURL(url: string): unknown } | ((url: string) => unknown);
+      };
 }
 
 export interface BugseeLaunchOptions {
@@ -2116,12 +2136,40 @@ async function buildLaunch(
         !ArrayIsArray(options.replay)
           ? options.replay
           : {};
-      const { canvas: canvasOption, ...replayMasking } = replayOptions;
+      const {
+        canvas: canvasOption,
+        compressionWorker: compressionWorkerOption,
+        ...replayMasking
+      } = replayOptions;
       // Canvas pixels are recorded UNMASKED, so only boolean `true` or a plain object enables the add-on; anything
       // else (`0`, `null`, `''`, `'false'`, an array) is OFF and reported.
       const canvasIsBag =
         typeof canvasOption === 'object' && canvasOption !== null && !ArrayIsArray(canvasOption);
       const canvasEnabled = canvasOption === true || canvasIsBag;
+      // The report-time gzip worker is opt-in: only boolean `true` or a plain object turns it on. One application policy serves both workers.
+      const compressionWorker =
+        compressionWorkerOption === true
+          ? {}
+          : typeof compressionWorkerOption === 'object' &&
+              compressionWorkerOption !== null &&
+              !ArrayIsArray(compressionWorkerOption)
+            ? compressionWorkerOption
+            : undefined;
+      if (
+        compressionWorkerOption !== undefined &&
+        compressionWorkerOption !== false &&
+        compressionWorker === undefined
+      ) {
+        reportGuarded(
+          options.onError,
+          new Error(
+            'Bugsee: replay.compressionWorker must be a boolean or an options object; the gzip worker stays OFF',
+          ),
+        );
+      }
+      const canvasPolicy = canvasIsBag
+        ? (canvasOption as { trustedTypesPolicy?: unknown }).trustedTypesPolicy
+        : undefined;
       if (canvasOption !== undefined && canvasOption !== false && !canvasEnabled) {
         reportGuarded(
           options.onError,
@@ -2200,6 +2248,21 @@ async function buildLaunch(
             // snapshot) at the end — and never started at all if a blackout began before this chunk loaded.
             blackout: client.getService(BlackoutToken),
             ...(canvas !== undefined ? { canvas } : {}),
+            ...(compressionWorker !== undefined
+              ? {
+                  compressionWorker: {
+                    ...compressionWorker,
+                    ...(compressionWorker.trustedTypesPolicy === undefined &&
+                    canvasPolicy !== undefined
+                      ? {
+                          trustedTypesPolicy: canvasPolicy as NonNullable<
+                            typeof compressionWorker.trustedTypesPolicy
+                          >,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
             // Give replay's masking resolver a sink: it drops an invalid caller selector rather than letting
             // it disable privacy page-wide, and that downgrade must not be silent.
             ...(options.onError !== undefined ? { onError: options.onError } : {}),

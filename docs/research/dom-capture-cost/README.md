@@ -315,6 +315,17 @@ Also, independent of workers:
   store `serialized` as is and frame it.
 - The zip's second deflate of an already-gzipped `replay.bin` can be `store`.
 
+### 6.1 Outcome of #482 (measured, 2026-12-23)
+
+`bench:encode-worker` (`packages/instrumentation-tests/bench/encode-worker`, one seeded 8.5 MB event, headless, median of runs).
+
+- **Capture path: no worker.** After the framed record (no envelope re-stringify), framing costs about 7.5 ms on Chromium and 2 ms on Firefox. The
+  worker saves only the UTF-8 encode, because `appendEntry` must return the exact UTF-8 length synchronously for the capture store's size cap and
+  the cheapest exact scan (an ASCII test of the string, 6.8 ms) costs as much as the encode (6.7 ms); counting `s.length` instead would undercount
+  non-ASCII text up to 3x. The commit lands 7-26 ms later (a wider durability window) and Firefox got slower (2 ms to 8 ms).
+- **Report path: worker.** The stream encoder's gzip is the main-thread cost worth moving (table in the PR / `bench:encode-worker`). What stays on the
+  main thread is the stringify of the parsed event.
+
 ## 7. Prior art (public source, pinned commits)
 
 | recorder | snapshot yields? | huge mutation batch | mask decision | worker |
