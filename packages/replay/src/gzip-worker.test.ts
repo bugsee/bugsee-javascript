@@ -649,6 +649,22 @@ describe('createGzipWorker across a stop and restart', () => {
   });
 });
 
+describe('createGzipWorker when the worker answers `done` without parts', () => {
+  it('is a failure of that job (told once), not a thrown error in the report', async () => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    const finishing = job?.finish();
+    made[0]?.onmessage?.({ data: { op: 'done', job: 0 } });
+    await expect(finishing).rejects.toThrow('no parts');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(worker.begin()).toBeUndefined();
+  });
+});
+
 describe('createGzipWorker when a replaced worker refuses a message', () => {
   it('a job of the old worker whose post throws neither kills nor reports the new worker', async () => {
     const onError = vi.fn();

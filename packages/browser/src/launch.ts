@@ -513,7 +513,7 @@ export interface ReplayLaunchOptions {
    * It never costs a report: where the page refuses the worker (a CSP `worker-src` without `blob:`, Trusted Types), or the worker fails,
    * crashes, or does not answer within `timeoutMs` (default 10000), you get ONE `onError` and the report is gzipped on the main thread as
    * without the option. `workerUrl` serves the worker from a file you host, for a CSP that allows same-origin workers only: write the string
-   * `GZIP_WORKER_SOURCE` (from `@bugsee/replay/gzip-worker-source`) to a `.js` file served from your origin and pass its URL.
+   * `GZIP_WORKER_SOURCE` (from `@bugsee/replay/gzip-worker-source`) to a `.js` file served from your origin and pass its URL (build it from the SAME `@bugsee/replay` version the SDK runs: pin it in your own dependencies).
    *
    * Trusted Types (`require-trusted-types-for 'script'`): the worker's URL goes through `trustedTypesPolicy`, else
    * `replay.canvas.trustedTypesPolicy` (one application policy for both of the SDK's workers), else the SDK's private `bugsee-worker`

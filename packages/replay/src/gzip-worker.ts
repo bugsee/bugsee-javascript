@@ -1,4 +1,4 @@
-import { MathMin, NumberIsFinite } from '@bugsee/util';
+import { ArrayIsArray, MathMin, NumberIsFinite } from '@bugsee/util';
 import { GZIP_WORKER_SOURCE } from './gzip-worker-source';
 import type { GzipJob, GzipWorker } from './gzip-worker-types';
 
@@ -224,12 +224,13 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
       } else {
         const answer = pending.get(m.job as number);
         pending.delete(m.job as number);
-        if (m.op === 'done') {
-          answer?.resolve(m.parts as Uint8Array[]);
+        if (m.op === 'done' && ArrayIsArray(m.parts)) {
+          answer?.resolve(m.parts);
         } else {
           // A job the worker failed: that report is gzipped on the main thread, and so is every later one (the worker is not trusted
           // again until the provider restarts), with ONE onError.
-          const error = new Error(m.error);
+          // (A `done` whose parts are not an array is a worker file from another version: the same failure.)
+          const error = new Error(m.op === 'done' ? 'the worker answered with no parts' : m.error);
           if (answer !== undefined) answer.reject(error);
           else early.set(m.job as number, error);
           die(
