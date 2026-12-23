@@ -1401,6 +1401,9 @@ importers:
       '@bugsee/core':
         specifier: workspace:*
         version: link:../core
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
       '@bugsee/web-adapter':
         specifier: workspace:*
         version: link:../web-adapter

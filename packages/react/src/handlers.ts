@@ -1,5 +1,6 @@
 import { captureCallSiteStack } from '@bugsee/core';
 import { readCallerOptions } from '@bugsee/web-adapter';
+import { registerCatch, settleCatch } from './caught-pairing';
 import { type ReportReactErrorOptions, reportReactError } from './report';
 
 // React-19 root-level error handlers. React 19's `createRoot`/`hydrateRoot`
@@ -7,12 +8,14 @@ import { type ReportReactErrorOptions, reportReactError } from './report';
 // catch (event handlers and effects still reach `onUncaughtError`; a boundary-caught error reaches
 // `onCaughtError`). Routing both to `reportReactError` captures EVERY React error with its component stack,
 // closing the gap the boundary alone leaves. Deduped by the core by INSTANCE, so it coexists with
-// `BugseeErrorBoundary` without double-reporting an Error; a thrown PRIMITIVE (a string) has no instance, so it can be reported by both. React-free (the user passes these to createRoot):
+// `BugseeErrorBoundary` without double-reporting an Error; a thrown PRIMITIVE (a string) has no instance, so `caught-pairing` pairs the boundary's catch with this hook's. React-free (the user passes these to createRoot):
 //   createRoot(el, createBugseeErrorHandlers()).render(<App/>);
 
 /** React's error-info side-channel (`{ componentStack }`) passed to the root error handlers. */
 export interface ReactErrorInfo {
   componentStack?: string | null | undefined;
+  /** React 19: the boundary instance that caught the error (`onCaughtError` only). */
+  errorBoundary?: unknown;
 }
 
 /** The root hooks' options: the reporting options, plus the application's OWN callbacks (chained AFTER the report). */
@@ -71,9 +74,11 @@ export function createBugseeErrorHandlers(
         if (typeof appCallback === 'function') appCallback(error, errorInfo);
       };
       if (boundaryCaught) {
+        // A Bugsee boundary that catches the same primitive in this commit claims the entry (its `componentDidCatch` runs after this hook).
+        const entry = registerCatch(error, errorInfo?.errorBoundary, reporting.getClient);
         void Promise.resolve().then(() => {
           try {
-            file();
+            if (!settleCatch(entry)) file(); // claimed: the boundary filed it, with its own classification
           } finally {
             try {
               chain();

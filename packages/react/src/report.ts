@@ -93,6 +93,15 @@ export function reportRouteError(error: unknown, givenOptions: ReportReactErrorO
 }
 
 export function reportReactError(error: unknown, givenOptions: ReportReactErrorOptions = {}): void {
+  reportReactErrorThen(error, givenOptions);
+}
+
+/** {@link reportReactError}, calling `onFiled` SYNCHRONOUSLY once the report is going to a client: delivered now, or held for a launch in flight (decided here, not at the held delivery, which lands after the root hook's deferral). Never when it goes nowhere at once: no client and no launch pending, or a throwing resolver. (A held report later dropped by the full pre-launch backlog has already called it; the hook's own report meets the same cap.) @internal */
+export function reportReactErrorThen(
+  error: unknown,
+  givenOptions: ReportReactErrorOptions,
+  onFiled?: () => void,
+): void {
   // Read ONCE, guarded (round 20): `options.onError` (the guard's own sink, below) was read RAW, so `null` or a revoked Proxy threw
   // straight into React's error path. Ignored now, and what cannot be read is told to the readable onError.
   const options = readCallerOptions<ReportReactErrorOptions>('reportReactError', givenOptions);
@@ -108,9 +117,9 @@ export function reportReactError(error: unknown, givenOptions: ReportReactErrorO
     // the window `error` event replayed at launch start, and the instance dedup keeps whichever is filed first.
     // It is ALSO passed with the report as its own: a report held across a launch in flight must show its component's stack,
     // not one attached to the same instance by another component meanwhile (the client takes the attached one either way).
-    const displayContext = hasClientOrPendingLaunch(options)
-      ? linkedContext(error, options.componentStack)
-      : undefined;
+    const reachable = hasClientOrPendingLaunch(options);
+    if (reachable) onFiled?.();
+    const displayContext = reachable ? linkedContext(error, options.componentStack) : undefined;
     // A value that cannot take the link (a thrown string or another non-Error, or an error whose shown `cause` chain is already full)
     // gets the component stack as description text instead, so the component that threw is still named. A frozen error takes it: the
     // link is kept beside the error, never written into it.
