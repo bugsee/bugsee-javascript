@@ -10,6 +10,11 @@ export interface CaptureEdgeErrorOptions {
   carrier?: object;
   /** Where an SDK-internal failure is reported. Never thrown into the caller. */
   onError?: (error: unknown) => void;
+  /**
+   * The app's own handler recovered from this error (it produced a response). Filed as HANDLED then; default `false`
+   * (unhandled: no recovery path the SDK can see). Never a crash either way (#684).
+   */
+  recovered?: boolean;
 }
 
 /**
@@ -28,6 +33,7 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
     'client',
     'carrier',
     'onError',
+    'recovered',
   ]);
   // A carrier that cannot be read from (a revoked Proxy) is contained like any other SDK-side failure here.
   const client = neverThrow(
@@ -45,7 +51,8 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
       asInternalClient(client).logException(error, {
         mechanism: 'uncaught',
         detected: true, // a framework error hook's report: flood-controlled like a detected error
-        unhandled: true, // the hook is no recovery path the SDK can see, and the isolate survives: `handled: false`, never a crash (#678)
+        // no recovery path the SDK can see, and the isolate survives: `handled: false`, never a crash (#678); `recovered` flips it (#684)
+        ...(options.recovered === true ? {} : { unhandled: true }),
         ...(callSiteStack !== undefined ? { callSiteStack } : {}),
       }),
     options.onError,

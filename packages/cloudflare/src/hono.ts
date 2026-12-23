@@ -14,7 +14,10 @@ export interface HonoErrorContextLike {
   newResponse(data: any, init: any): Response;
 }
 
-/** An app-owned `app.onError` handler, run AFTER the report; its response wins. */
+/**
+ * An app-owned `app.onError` handler: its response wins. It is a recovery path, so the report waits for its verdict:
+ * HANDLED if it returns a response, UNHANDLED if it throws/rejects (#684). A handler that never settles files nothing.
+ */
 export type HonoErrorHandler<C extends HonoErrorContextLike = HonoErrorContextLike> = (
   error: Error,
   c: C,
@@ -39,7 +42,7 @@ const isHttpException = (err: unknown): err is { getResponse(): Response } => {
 };
 
 /**
- * Build a Hono `app.onError` handler that reports the error to Bugsee, then responds.
+ * Build a Hono `app.onError` handler that reports the error to Bugsee and responds.
  *
  * ```ts
  * const app = new Hono();
@@ -64,20 +67,43 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
     'handler',
   ]);
   return (error, c) => {
-    // An HTTPException is deliberate control flow: not reported, but still routed to the app's handler.
-    // The report is sent BEFORE the handler runs. If the handler rethrows, `withBugsee` captures the same
-    // error object again; the client's instance dedup makes that second capture a no-op.
     const deliberate = isHttpException(error);
-    if (!deliberate) {
+    const file = (recovered: boolean): void => {
       captureEdgeError(error, {
         ...(options.client !== undefined ? { client: options.client } : {}),
         ...(options.carrier !== undefined ? { carrier: options.carrier } : {}),
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        recovered,
       });
-    }
+    };
     if (options.handler !== undefined) {
-      return options.handler(error, c);
+      // The app supplied a recovery path, so the report waits for its verdict (#684): handled if it returns a response,
+      // unhandled if it throws or rejects (the same error rethrown is then deduped by the client: still ONE report).
+      // An HTTPException is deliberate control flow: not reported, but still routed to the handler.
+      let result: Response | Promise<Response>;
+      try {
+        result = options.handler(error, c);
+      } catch (thrown) {
+        if (!deliberate) file(false);
+        throw thrown;
+      }
+      if (deliberate) return result;
+      if (typeof (result as Promise<Response> | null)?.then !== 'function') {
+        file(true);
+        return result;
+      }
+      return (result as Promise<Response>).then(
+        (res) => {
+          file(true);
+          return res;
+        },
+        (thrown: unknown) => {
+          file(false);
+          throw thrown;
+        },
+      );
     }
+    if (!deliberate) file(false); // no app recovery path: Hono's default 500 is not one
     if (deliberate) {
       // Same as Hono's default: keep the headers set on the context.
       const res = error.getResponse();
