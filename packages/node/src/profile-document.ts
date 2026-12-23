@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { debugIdsForFiles, scrubFramePath } from '@bugsee/core';
-import { MathMax, NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
+import { NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
 // The `profile.json` DOCUMENT on node/bun (spec: `sdk/reporting/bundle/profile.md`): the merged V8 `.cpuprofile` plus a
@@ -58,7 +58,7 @@ interface FrameNode {
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
  * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
  * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
- * is likewise kept when the decoded file NAME holds a `?`, `#` or `%` (the decoded spelling of two different files could collide).
+ * is likewise kept when the decoded path (below the application root) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide).
  */
 function formsOf(
   url: string,
@@ -78,12 +78,13 @@ function formsOf(
   // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
   // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
   // encoded spelling (an ES module crash frame's), which the cut handles.
-  // A decoded `?`, `#` or `%` in the FILE NAME (`a%3Fb.mjs`, a file literally named `a%3Fb.mjs`) would read as a url suffix or as
-  // another file's escape and collide with a different module's frame: keep the encoded spelling, which is injective.
-  if (
-    /[?#%]/.test(path.slice(MathMax(path.lastIndexOf('/'), path.lastIndexOf('\\')))) ||
-    (path.includes('\\') && !scrubbed.startsWith('./'))
-  ) {
+  // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
+  // suffix or as another file's escape and collide with a different module's frame: keep the encoded spelling, which is
+  // injective. For a file under the application root only the part below it counts (the root itself is the same for every frame).
+  const decoded = scrubbed.startsWith('./')
+    ? scrubbed.slice(0, scrubbed.length - suffix.length)
+    : path;
+  if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
   }
   return { shown: scrubbed, alt: encoded === scrubbed ? undefined : encoded };

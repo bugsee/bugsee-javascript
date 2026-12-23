@@ -388,6 +388,47 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc)).toEqual(['', './src\\a.js']);
     });
 
+    it("a ? or # in a directory (below the root) stays encoded, so it never collides with another module's query", () => {
+      setStackAppRoot('/srv/app');
+      const doc = buildProfileDocument(
+        profile([
+          'file:///srv/app/d%3F/b.mjs',
+          'file:///srv/app/d?/b.mjs',
+          'file:///srv/app/e%23/b.mjs',
+        ]),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file://', '').replace(/[?#].*/, '')),
+        },
+      );
+      expect(frameUrls(doc)).toEqual(['', './d%3F/b.mjs', './d?/b.mjs', './e%23/b.mjs']);
+    });
+
+    it('a backslash-path file whose NAME holds a # stays encoded', () => {
+      setStackAppRoot('C:\\proj');
+      const doc = buildProfileDocument(profile(['file:///C:/proj/src/a%23b.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(frameUrls(doc)).toEqual(['', '/C:/proj/src/a%23b.js']);
+    });
+
+    it('an ordinary ?query or #fragment on a module url is kept and does not force the encoded spelling', () => {
+      setStackAppRoot('/srv/app');
+      const doc = buildProfileDocument(
+        profile(['file:///srv/app/a%20b.mjs?v=2', 'file:///srv/app/b%20c.mjs#frag']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file://', '').replace(/[?#].*/, '')),
+        },
+      );
+      // decoded (the spaces), query and fragment kept
+      expect(frameUrls(doc)).toEqual(['', './a b.mjs?v=2', './b c.mjs#frag']);
+    });
+
     posixIt('asks the resolver for each distinct form once', () => {
       setStackAppRoot('/srv/my app');
       const seen: string[][] = [];
