@@ -6,7 +6,8 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from 'react';
-import { type ReactErrorMechanism, reportReactError } from './report';
+import { claimCatch } from './caught-pairing';
+import { type ReactErrorMechanism, reportReactErrorThen } from './report';
 
 // The @bugsee/react ERROR SEAM. `BugseeErrorBoundary` is a class component (only
 // class components can be React error boundaries): it catches a render error in its subtree, reports it
@@ -55,13 +56,18 @@ export class BugseeErrorBoundary extends Component<
   /** React's error side-channel: report it (with the component stack), then run the app's `onError`. */
   override componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
     const componentStack = errorInfo.componentStack ?? undefined;
-    reportReactError(error, {
-      callSiteBoundary: this.componentDidCatch,
-      ...(componentStack !== undefined ? { componentStack } : {}),
-      ...(this.props.getClient !== undefined ? { getClient: this.props.getClient } : {}),
-      mechanism: this.props.mechanism ?? 'react.error_boundary',
-      handled: this.props.handled ?? isRenderedFallback(this.props.fallback),
-    });
+    reportReactErrorThen(
+      error,
+      {
+        callSiteBoundary: this.componentDidCatch,
+        ...(componentStack !== undefined ? { componentStack } : {}),
+        ...(this.props.getClient !== undefined ? { getClient: this.props.getClient } : {}),
+        mechanism: this.props.mechanism ?? 'react.error_boundary',
+        handled: this.props.handled ?? isRenderedFallback(this.props.fallback),
+      },
+      // A primitive has no instance for the core to dedup on: once THIS report is dispatched, tell the root hook the catch is filed here.
+      () => claimCatch(error, componentStack),
+    );
     this.props.onError?.(error, componentStack);
   }
 

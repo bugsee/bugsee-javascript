@@ -5,6 +5,8 @@ import {
   createClient,
   parseV8Stack,
   type ReportingRequest,
+  setCarrierClient,
+  setCarrierPendingLaunch,
 } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { BugseeErrorBoundary } from './error-boundary';
@@ -102,6 +104,190 @@ describe('createBugseeErrorHandlers', () => {
     const sent = (report.mock.calls[0] as unknown as [ReportingRequest])[0];
     expect(sent.source).toEqual({ type: 'error', mechanism: 'react.error_boundary' });
     expect((sent.report.crash as CrashJson).handled).toBe(false);
+  });
+
+  describe('a thrown primitive caught by a BugseeErrorBoundary AND the root onCaughtError is filed once (#667)', () => {
+    const boundaryOf = (client: Bugsee, props: Record<string, unknown> = {}) =>
+      new BugseeErrorBoundary({ getClient: () => client, children: null, ...props } as never);
+    const sym = Symbol('boom');
+    const frozen = Object.freeze({ a: 1 });
+
+    it.each([
+      ['x'],
+      [''],
+      [null],
+      [undefined],
+      [42],
+      [0],
+      [Number.NaN],
+      [true],
+      [sym],
+      [10n],
+    ])('files primitive %s once, with the boundary`s classification', async (value) => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      const boundary = boundaryOf(client); // no fallback: unhandled, react.error_boundary
+      handlers.onCaughtError(value, errorInfo('\n    in Page')); // React 19 order: root hook first,
+      boundary.componentDidCatch(value as never, errorInfo('\n    in Page') as never); // then the boundary
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[1]).toMatchObject({
+        mechanism: 'react.error_boundary',
+        unhandled: true,
+      });
+    });
+
+    it('still chains the app onCaughtError once when the boundary claimed the report', async () => {
+      const { client } = fakeClient();
+      const onCaughtError = vi.fn();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client, onCaughtError });
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('\n    in A') as never);
+      await afterCaught();
+      expect(onCaughtError).toHaveBeenCalledTimes(1);
+    });
+
+    it('a null stack on the hook and an empty one on the boundary are the same catch', async () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo(null));
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('') as never);
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a boundary that is NOT ours leaves the hook`s report (handled, react.root_error) standing', async () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('react.root_error');
+    });
+
+    it('two separate throws of the same primitive (two commits) are filed twice', async () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('\n    in A') as never);
+      await afterCaught();
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('\n    in A') as never);
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(2);
+    });
+
+    it('a Bugsee-boundary catch and a foreign-boundary catch of the same value in one tick: one report each (one entry pairs with one catch)', async () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo('\n    in A')); // caught by a Bugsee boundary
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('\n    in A') as never);
+      handlers.onCaughtError('x', errorInfo('\n    in A')); // caught by a foreign boundary
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(2);
+      expect(logException.mock.calls.map((c) => c[1]?.mechanism).sort()).toEqual([
+        'react.error_boundary',
+        'react.root_error',
+      ]);
+    });
+
+    it('two Bugsee boundaries catching the same primitive in one tick claim one entry each: both file, the hook files nothing', async () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('\n    in A') as never);
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('\n    in A') as never);
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(2);
+      expect(logException.mock.calls.every((c) => c[1]?.mechanism === 'react.error_boundary')).toBe(
+        true,
+      );
+    });
+
+    it.each([
+      ['no client is launched', () => undefined],
+      [
+        'its client resolver throws',
+        () => {
+          throw new Error('resolver');
+        },
+      ],
+    ])('a boundary whose report goes nowhere (%s) does not silence the hook', async (_n, getClient) => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      boundaryOf(undefined as never, { getClient, onError: undefined }).componentDidCatch(
+        'x' as never,
+        errorInfo('\n    in A') as never,
+      );
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('react.root_error');
+    });
+
+    it('a boundary on a launch still in flight (default resolver) claims at the commit, not at the held delivery: filed once', async () => {
+      const { client, logException } = fakeClient();
+      let finish!: () => void;
+      setCarrierPendingLaunch(
+        new Promise<void>((resolve) => {
+          finish = () => {
+            setCarrierClient(client);
+            resolve();
+          };
+        }),
+      );
+      try {
+        const handlers = createBugseeErrorHandlers({});
+        handlers.onCaughtError('x', errorInfo('\n    in A'));
+        new BugseeErrorBoundary({ children: null } as never).componentDidCatch(
+          'x' as never,
+          errorInfo('\n    in A') as never,
+        );
+        await afterCaught();
+        finish();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(logException).toHaveBeenCalledTimes(1);
+        expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('react.error_boundary');
+      } finally {
+        setCarrierPendingLaunch(undefined);
+        setCarrierClient(undefined);
+      }
+    });
+
+    it('a different value or a different component stack is a different catch', async () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      boundaryOf(client).componentDidCatch('y' as never, errorInfo('\n    in A') as never);
+      handlers.onCaughtError('z', errorInfo('\n    in A'));
+      boundaryOf(client).componentDidCatch('z' as never, errorInfo('\n    in B') as never);
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(4);
+    });
+
+    it('a boundary with no root hook leaves no residue that swallows a later hook report', async () => {
+      const { client, logException } = fakeClient();
+      boundaryOf(client).componentDidCatch('x' as never, errorInfo('\n    in A') as never);
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onCaughtError('x', errorInfo('\n    in A'));
+      await afterCaught();
+      expect(logException).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['a function', () => {}],
+      ['a frozen object', frozen],
+    ])('%s is never paired: a boundary on ANOTHER client that files it does not silence the hook (the core`s instance dedup owns objects)', async (_n, value) => {
+      const hook = fakeClient();
+      const other = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => hook.client });
+      handlers.onCaughtError(value, errorInfo('\n    in A'));
+      boundaryOf(other.client).componentDidCatch(value as never, errorInfo('\n    in A') as never);
+      await afterCaught();
+      expect(other.logException).toHaveBeenCalledTimes(1); // the boundary did file (so it would have claimed a primitive)
+      expect(hook.logException).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('classification: unhandled unless the app passed its own callback', () => {
