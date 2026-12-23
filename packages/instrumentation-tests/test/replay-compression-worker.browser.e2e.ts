@@ -182,7 +182,25 @@ describe.each(ENGINES)('replay compression worker - real $name (#482)', (engine)
       ) {
         return 'unsupported';
       }
-      await page.waitForTimeout(1500); // the lazy replay import, the recorder start, the worker's start
+      await page.waitForTimeout(1500); // the lazy replay import and the recorder start
+      if (compressionWorker !== undefined) {
+        // The worker is used only once it answered `ready` (a report earlier than that is gzipped on the main thread, silently): wait for
+        // that, or for the page's refusal to be told, rather than for a fixed time.
+        await page.waitForFunction(
+          () => {
+            const w = window as unknown as {
+              __workers: { recv: string[] }[];
+              __sdkErrors: string[];
+            };
+            return (
+              w.__workers.some((worker) => worker.recv.includes('ready')) ||
+              w.__sdkErrors.some((error) => /gzip worker/i.test(error))
+            );
+          },
+          undefined,
+          { timeout: 20_000 },
+        );
+      }
       await page.evaluate(() => {
         const rows = document.getElementById('rows') as HTMLElement;
         for (let i = 0; i < 20; i++) {

@@ -78,7 +78,7 @@ describe('createReplayStreamEncoder with a gzip worker', () => {
     expect(jobs[0]?.finished).toBe(true);
   });
 
-  it('is byte-for-byte the same event array as the main-thread encoder writes', async () => {
+  it('carries the same events as the main-thread encoder writes', async () => {
     const viaWorker = decoded(await run(fakeWorker().worker));
     const main = decoded(await run(undefined));
     expect(viaWorker).toEqual(main);

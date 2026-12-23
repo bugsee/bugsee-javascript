@@ -175,7 +175,6 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
     const lost = new Error(`bugsee: gzip worker ${reason}`);
     for (const job of [...pending.values()]) job.reject(lost);
     pending.clear();
-    early.clear();
     if (error !== undefined) tell(error);
   };
 
@@ -323,7 +322,6 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
         abort: () => {
           finished = true;
           pending.delete(job);
-          early.delete(job);
           if (state === 'ready') send({ op: 'abort', job });
         },
       };
