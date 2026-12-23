@@ -59,9 +59,10 @@ export function reportAngularError(error: unknown, givenOptions: AngularErrorOpt
   // (zone-rejections.ts), so it takes the same path: mechanism `unhandledrejection`, `handled` from the
   // `reportUnhandledRejectionsAsHandled` launch option. zone.js's raw mode (`DISABLE_WRAPPING_UNCAUGHT_PROMISE_REJECTION`)
   // throws the bare reason, which cannot be told from a sync throw: it stays `angular.error_handler`.
-  let zoneRejection: { rejection: unknown } | undefined;
+  // The `rejection` read is part of the detection: a getter that throws leaves the sync classification below (the error is not lost).
+  let zoneRejection: { value: unknown } | undefined;
   neverThrow(() => {
-    if (isWrapper(error)) zoneRejection = error;
+    if (isWrapper(error)) zoneRejection = { value: error.rejection };
   }, options.onError);
   if (zoneRejection !== undefined) {
     const rejected = zoneRejection;
@@ -69,7 +70,10 @@ export function reportAngularError(error: unknown, givenOptions: AngularErrorOpt
       () =>
         // the boundary is moot (a rejection never has an application call site); a caller's `mechanism` is ignored here on purpose:
         // the wrapper IS an `unhandledrejection`
-        reportZoneRejection(rejected.rejection, options, reportAngularError),
+        reportZoneRejection(rejected.value, options, reportAngularError, {
+          extraDescription: options.extraDescription,
+          displayContext: options.displayContext,
+        }),
       options.onError,
     );
     return;

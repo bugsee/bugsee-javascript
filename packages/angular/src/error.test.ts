@@ -306,6 +306,52 @@ describe('reportAngularError: an in-NgZone unhandled rejection (zone.js wrapper)
     expect(onError).toHaveBeenCalled();
   });
 
+  it('a wrapper whose `rejection` getter throws is NOT lost: it falls back to the sync classification', () => {
+    const { client, logException } = fakeClient();
+    const onError = vi.fn();
+    const hostile = Object.assign(new Error('Uncaught (in promise): x'), {
+      promise: 1,
+      zone: 1,
+      task: 1,
+    });
+    Object.defineProperty(hostile, 'rejection', {
+      get() {
+        throw new Error('getter');
+      },
+    });
+    reportAngularError(hostile, { getClient: () => client, onError });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(hostile);
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('angular.error_handler');
+  });
+
+  it('keeps the caller`s displayContext and extraDescription on the rejection path', () => {
+    const { client, logException } = fakeClient();
+    const displayContext = new Error('context');
+    reportAngularError(zoneWrapper('plain string'), {
+      getClient: () => client,
+      extraDescription: 'while loading',
+      displayContext,
+    });
+    const options = logException.mock.calls[0]?.[1] as {
+      displayContext?: Error;
+      extraDescription?: string;
+    };
+    expect(options.displayContext).toBe(displayContext);
+    expect(options.extraDescription).toMatch(/^while loading\n/);
+    expect(options.extraDescription?.length).toBeGreaterThan('while loading\n'.length);
+  });
+
+  it('a located (Error) rejection keeps only the caller`s own description', () => {
+    const { client, logException } = fakeClient();
+    reportAngularError(zoneWrapper(new Error('r')), {
+      getClient: () => client,
+      extraDescription: 'while loading',
+    });
+    expect(logException.mock.calls[0]?.[1]).toMatchObject({ extraDescription: 'while loading' });
+  });
+
   it('through the handler: reported as a rejection and the delegate still runs', () => {
     const { client, logException } = fakeClient();
     const delegate = { handleError: vi.fn() };

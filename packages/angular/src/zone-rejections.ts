@@ -105,6 +105,8 @@ export function report(
   reason: unknown,
   options: ZoneRejectionOptions,
   boundary: (...args: never[]) => unknown,
+  /** The CALLER's own context (the `ErrorHandler` seam only): kept alongside the generated rejection description. */
+  caller: { extraDescription?: string | undefined; displayContext?: Error | undefined } = {},
 ): void {
   // The SAME description every other rejection path gives (core's `rejectionOf`): an ErrorEvent's thrown error keeps its stack, an Event
   // is "Event: error on <img>", a CustomEvent's inner reason is unwrapped. The label classifies what the rejection CARRIED.
@@ -119,10 +121,16 @@ export function report(
     // This hook never has an application call site (its stack is zone.js's drain loop), so NO reason is given one: an Error that
     // carries a stack uses its own, and a stackless one (stripped, or from a platform API) gets the marker-only report a primitive gets.
     callSiteStack: '',
+    ...(caller.displayContext !== undefined ? { displayContext: caller.displayContext } : {}),
     ...(located
-      ? {}
+      ? caller.extraDescription !== undefined
+        ? { extraDescription: caller.extraDescription }
+        : {}
       : {
-          extraDescription: unlocatedRejectionLine(target),
+          extraDescription:
+            caller.extraDescription !== undefined
+              ? `${caller.extraDescription}\n${unlocatedRejectionLine(target)}`
+              : unlocatedRejectionLine(target),
           ...(label !== undefined ? { labels: [label] } : {}),
         }),
   });
