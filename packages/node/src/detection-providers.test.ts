@@ -15,6 +15,7 @@ import {
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
   type ProcessEvents,
+  UPGRADE_ON_EXIT_WINDOW_MS,
 } from './detection-providers';
 
 // A fake process event emitter: records listeners by event and can fire them.
@@ -669,12 +670,45 @@ describe('createUncaughtExceptionProvider — upgrade on a non-zero exit', () =>
     expect(requests.map((r) => r.report.type)).toEqual(['crash']);
   });
 
-  it('stop() forgets the pending report', () => {
+  it('stop() forgets the pending report: a restarted provider upgrades nothing', () => {
     const { p, provider, requests } = surviving();
     p.emit('uncaughtException', new Error('boom'));
     provider.stop();
+    provider.start(dummyClient, (r) => requests.push(r));
     provider.upgradeOnExit(1);
     expect(requests).toHaveLength(1);
+  });
+
+  it('only an exit within the window counts: a later one is not this exception\u2019s death', () => {
+    let now = 1000;
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => now,
+    );
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('late'));
+    now += UPGRADE_ON_EXIT_WINDOW_MS + 1;
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('an exit exactly at the window edge still counts', () => {
+    let now = 1000;
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => now,
+    );
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('edge'));
+    now += UPGRADE_ON_EXIT_WINDOW_MS;
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(2);
   });
 
   it('a throwing sink never escapes the exit hook', () => {

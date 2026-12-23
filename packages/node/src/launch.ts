@@ -1545,6 +1545,9 @@ function buildLaunch(
     const bugseeIsSoleHandler = (event: string): boolean =>
       foreignListenersBeforeEmit(proc, event) === 0;
 
+    // Set just before the SDK's own `proc.exit(1)` (an uncaught crash, a rejection under `preserve`): that exit is not a host listener's
+    // doing, and its flush window may have timed out with an earlier surviving report still unread.
+    let sdkExiting = false;
     const onUncaughtException = markOwnHandler((error: unknown): void => {
       // Synchronously flush the batched capture writer FIRST, so the crash report (assembled from capture)
       // and the rolling buffer are durable before we exit — a catchable crash loses nothing.
@@ -1568,6 +1571,7 @@ function buildLaunch(
       // settles, or it would be lost (round 25, core's upload pipeline).
       if (exitsOnUncaught()) {
         void client.flush(shutdownTimeoutMs).finally(() => {
+          sdkExiting = true;
           proc.exit(1);
         });
       }
@@ -1614,6 +1618,7 @@ function buildLaunch(
         // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
         // kept — the exact inversion of the bug this mode prevents, with the previous workaround
         // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks (above, before flushing).
+        sdkExiting = true;
         proc.exit(1);
       });
     });
@@ -1624,9 +1629,11 @@ function buildLaunch(
 
     // A host `uncaughtException` listener that ends the process (`process.exit(1)`, or a non-zero `exitCode` the loop then drained) made the
     // detector file a SURVIVING error for a process that died: on a non-zero exit it is upgraded to the crash it was (core only does so
-    // while assembly has not read the report, and the SDK's own exits come after a flush that has read it). Registered BEFORE the buffer
-    // flush below, so the rewritten recovery marker is already durable when the exit hook flushes. Any other exit code (0) changes nothing.
-    const upgradeOnExit = (code: unknown): void => uncaughtDetection.upgradeOnExit(code);
+    // while assembly has not read the report, within a short window of the exception, and never for the SDK's own exit). Any other exit code (0) changes nothing. The
+    // marker rewrite is synchronous, so the order against the buffer flush below does not matter.
+    const upgradeOnExit = (code: unknown): void => {
+      if (!sdkExiting) uncaughtDetection.upgradeOnExit(code);
+    };
     if (detectCrash) {
       proc.on('exit', upgradeOnExit);
     }

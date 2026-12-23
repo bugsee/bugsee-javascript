@@ -1075,6 +1075,39 @@ describe('launch', () => {
       ]);
     });
 
+    it('the SDK’s own exit never upgrades, even for a report its timed-out flush left unread', async () => {
+      const fp: ReturnType<typeof fakeProcess> = fakeProcess((code) => fp.fire('exit', code));
+      fp.addHostListener('uncaughtException');
+      // Every upload hangs: the rejection's flush times out, and the survived exception queued behind it is still unread at the exit.
+      let release: () => void = () => {};
+      const gate = new Promise<HttpResponse>((resolve) => {
+        release = () => resolve({ status: 400, headers: {}, body: new Uint8Array() });
+      });
+      const hung = vi.fn<HttpTransport>(() => gate);
+      const client = launchTracked(
+        'tok',
+        baseOptions({
+          process: fp.proc,
+          transport: hung,
+          captureStore: memStore(),
+          shutdownTimeoutMs: 50,
+        }),
+      );
+      const seen: string[] = [];
+      client.setReportHandler({
+        before: (request) => {
+          seen.push(`${request.report.type}/${request.source.mechanism}`);
+          return request;
+        },
+      });
+      fp.fire('unhandledRejection', new Error('ends the process'));
+      fp.fire('uncaughtException', new Error('survived, queued behind it'));
+      await waitForExit(fp.exit);
+      expect(seen).toEqual(['error/unhandledrejection', 'error/uncaught']); // never asked again as a crash
+      release(); // let the uploads fail, so the harness's stop() drains
+      await client.stop(2000);
+    });
+
     it('stop() removes the exit hook', async () => {
       const { fp, client } = setup();
       expect(fp.count('exit')).toBeGreaterThan(0);

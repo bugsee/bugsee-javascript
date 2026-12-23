@@ -176,6 +176,9 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
   protected abstract onDetected(value: unknown, extra?: unknown): void;
 }
 
+/** How soon after an uncaught exception a non-zero exit still counts as its death (the default flush budget). */
+export const UPGRADE_ON_EXIT_WINDOW_MS = 3000;
+
 type UncaughtInit = Omit<ReportingRequestInit, 'source'> & { mechanism: 'uncaught' };
 
 /** The uncaught-exception detector, plus the hook launch calls from the process `exit` event. */
@@ -184,8 +187,8 @@ export type UncaughtExceptionDetection = DetectionProvider & {
    * The process is exiting with `code`. A non-zero code after an uncaught exception this detector filed as a SURVIVING error means the
    * host's own listener ended the process (`process.exit(1)`, or a non-zero `exitCode` the loop then drained): the report becomes the
    * crash it was. Only the LAST such report, once; core upgrades it if assembly has not read it yet, and leaves it alone otherwise.
-   * No time window: the "not read yet" test is the bound (a report is read within moments of being filed), and a wall-clock number
-   * would only add a second way to be wrong. Never throws.
+   * Two bounds: the report must still be unread (core), and the exit must come within {@link UPGRADE_ON_EXIT_WINDOW_MS} of the
+   * exception (assembly is serialized behind earlier uploads, so "unread" alone can stay true for seconds). Never throws.
    */
   upgradeOnExit(code: unknown): void;
 };
@@ -195,7 +198,25 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'uncaughtException' as const;
   // The last uncaught exception filed as a surviving error: what a non-zero exit may turn into a crash.
-  #pending: { readonly request: ReportingRequest; readonly init: UncaughtInit } | undefined;
+  #pending:
+    | { readonly request: ReportingRequest; readonly init: UncaughtInit; readonly at: number }
+    | undefined;
+  readonly #now: () => number;
+
+  constructor(
+    proc: ProcessEvents,
+    enrichFrames?: FrameEnricher,
+    isFatal?: FatalPredicate,
+    now: () => number = Date.now,
+  ) {
+    super(proc, enrichFrames, isFatal);
+    this.#now = now;
+  }
+
+  protected override onStop(): void {
+    super.onStop();
+    this.#pending = undefined;
+  }
 
   protected onDetected(thrown: unknown): void {
     const value = plainRejectionValue(thrown);
@@ -214,7 +235,7 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     };
     if (this.willExit() === false) {
       const request = this.createErrorReport(init);
-      this.#pending = { request, init };
+      this.#pending = { request, init, at: this.#now() };
       this.submit(request);
     } else {
       this.#pending = undefined; // this one ends the process itself: nothing left to upgrade
@@ -226,6 +247,9 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     const pending = this.#pending;
     if (pending === undefined || typeof code !== 'number' || code === 0) return;
     this.#pending = undefined;
+    // Bounded: a report still unread long after it was filed (a pipeline backed up behind a slow upload) says nothing about why the
+    // process dies now, and an exit that late is more likely someone else's.
+    if (this.#now() - pending.at > UPGRADE_ON_EXIT_WINDOW_MS) return;
     neverThrow(() =>
       this.handleReportingRequest(
         this.createCrashReport({ ...pending.init, upgradeOf: pending.request }),
@@ -283,8 +307,9 @@ export function createUncaughtExceptionProvider(
   proc: ProcessEvents = process,
   enrichFrames?: FrameEnricher,
   isFatal?: FatalPredicate,
+  now?: () => number,
 ): UncaughtExceptionDetection {
-  return new UncaughtExceptionProvider(proc, enrichFrames, isFatal);
+  return new UncaughtExceptionProvider(proc, enrichFrames, isFatal, now);
 }
 
 /** Detect `unhandledRejection` and report it as an error. */

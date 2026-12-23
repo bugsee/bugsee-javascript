@@ -3776,6 +3776,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           const taken = claim(thrown);
           const held = claimOf(thrown); // what this occurrence writes, it writes under ITS claim
           if (taken && upgradeToCrash(thrown, incoming)) {
+            // The report this occurrence stands for is the one already filed for the object (a logged-then-rethrown error): a later
+            // upgrade-only request of the detector reaches it, as it would a report this occurrence filed itself.
+            const standing = identifiable(thrown) ? takenReports.get(thrown) : undefined;
+            if (standing !== undefined && !(standing instanceof Veto))
+              filedFor.set(incoming, standing);
             return true;
           }
           const request = ownSubmission(incoming); // admitted below: what it writes is this submission's alone

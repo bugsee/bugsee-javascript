@@ -85,7 +85,19 @@ function built(before?: (request: ReportingRequest) => ReportingRequest | null) 
         ] as Uint8Array,
       ),
     ) as CrashJson;
-  return { client, survive, died, uploaded, crashJsonOf, put, markerTypes, markerHandled };
+  /** An error the application logged, then rethrown to the global handler: the detector's report meets the standing one. */
+  const logged = async (error: Error): Promise<ReportingRequest> => {
+    const result = client.logException(error);
+    const request = createReportingRequest({
+      source: { type: 'error', mechanism: 'uncaught' },
+      crash,
+      thrown: error,
+    });
+    expect(sink?.(request)).toBe(true);
+    void result;
+    return request;
+  };
+  return { client, logged, survive, died, uploaded, crashJsonOf, put, markerTypes, markerHandled };
 }
 
 describe('createClient — a surviving uncaught error upgraded when the process dies', () => {
@@ -124,6 +136,15 @@ describe('createClient — a surviving uncaught error upgraded when the process 
     expect(uploaded()).toEqual([
       expect.objectContaining({ type: 'crash', severity: Severity.Blocker }),
     ]);
+  });
+
+  it('a logged-then-rethrown error (the detector meets the standing report) is upgraded too, as one report', async () => {
+    const { client, logged, died, uploaded, crashJsonOf } = built();
+    const request = await logged(new Error('logged, then rethrown'));
+    died(request);
+    await client.flush();
+    expect(uploaded().map((r) => r.type)).toEqual(['crash']);
+    expect(crashJsonOf(0).handled).toBe(false);
   });
 
   it('a report that was never filed (unknown request) files nothing, and answers taken', async () => {
