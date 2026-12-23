@@ -1,3 +1,4 @@
+import { captureCallSiteStack } from '@bugsee/core';
 import { readCallerOptions } from '@bugsee/util';
 import { type Bugsee, type CaptureEdgeErrorOptions, captureEdgeError } from '@bugsee/vercel-edge';
 
@@ -66,7 +67,9 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
     'onError',
     'handler',
   ]);
-  return (error, c) => {
+  const onError = (error: Error, c: C): Response | Promise<Response> => {
+    // Captured NOW: a report filed after an async handler settles would see only microtask frames (#684).
+    const callSiteStack = captureCallSiteStack(onError);
     const deliberate = isHttpException(error);
     const file = (recovered: boolean): void => {
       captureEdgeError(error, {
@@ -74,6 +77,7 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
         ...(options.carrier !== undefined ? { carrier: options.carrier } : {}),
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
         recovered,
+        ...(callSiteStack !== undefined ? { callSiteStack } : {}),
       });
     };
     if (options.handler !== undefined) {
@@ -120,4 +124,5 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
     console.error(error); // Hono's default logs the error; keep it visible in `wrangler tail`
     return c.text('Internal Server Error', 500);
   };
+  return onError;
 }

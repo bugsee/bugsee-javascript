@@ -337,6 +337,20 @@ describe('honoOnError recovery classification (#684)', () => {
     expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
   });
 
+  it('keeps the hook call-site stack for a stack-less throw filed after an ASYNC handler settles', async () => {
+    const { client, logException } = fakeClient();
+    const handler = honoOnError({
+      client,
+      // settles from a timer: the continuation then has NO async frames of the hook on its stack
+      handler: (() => new Promise((r) => setTimeout(() => r(new Response('ok')), 0))) as never,
+    });
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const frameFromHonoHook = () => handler('plain string' as never, c as never);
+    await frameFromHonoHook();
+    const opts = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(opts.callSiteStack).toContain('frameFromHonoHook');
+  });
+
   it('files UNHANDLED when the handler returns an object whose then getter throws', () => {
     const hostile = Object.defineProperty({}, 'then', {
       get(): never {

@@ -15,6 +15,11 @@ export interface CaptureEdgeErrorOptions {
    * (unhandled: no recovery path the SDK can see). Never a crash either way (#684).
    */
   recovered?: boolean;
+  /**
+   * A call-site stack the caller captured SYNCHRONOUSLY at the framework hook (`captureCallSiteStack`), for a report filed later
+   * (after an async app handler settles, the live stack is only microtask frames). Default: captured here (#684).
+   */
+  callSiteStack?: string;
 }
 
 /**
@@ -34,6 +39,7 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
     'carrier',
     'onError',
     'recovered',
+    'callSiteStack',
   ]);
   // A carrier that cannot be read from (a revoked Proxy) is contained like any other SDK-side failure here.
   const client = neverThrow(
@@ -45,7 +51,10 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
   }
   // The application's call site (a framework error hook), for a value with no stack of its own: the SDK frames must not be what groups it.
   // For every value (round 17): an Error whose stack was stripped is located by it too.
-  const callSiteStack = captureCallSiteStack(captureEdgeError);
+  const callSiteStack =
+    typeof options.callSiteStack === 'string'
+      ? options.callSiteStack
+      : captureCallSiteStack(captureEdgeError);
   neverThrow(
     () =>
       asInternalClient(client).logException(error, {

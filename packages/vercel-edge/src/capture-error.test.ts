@@ -45,6 +45,17 @@ describe('captureEdgeError', () => {
     expect((logException.mock.calls as unknown[][])[1]?.[1]).toMatchObject({ unhandled: true });
   });
 
+  it('uses a caller-captured call-site stack verbatim instead of capturing its own (#684)', () => {
+    const logException = vi.fn(() => Promise.resolve({ ok: true }));
+    captureEdgeError('x', {
+      client: clientWith(logException),
+      callSiteStack: 'at hook (app.ts:1:1)',
+    });
+    expect((logException.mock.calls as unknown[][])[0]?.[1]).toMatchObject({
+      callSiteStack: 'at hook (app.ts:1:1)',
+    });
+  });
+
   it('falls back to the isolate singleton client (carrier) when none is given', () => {
     const logException = vi.fn(() => Promise.resolve({ ok: true }));
     const carrier = {};
