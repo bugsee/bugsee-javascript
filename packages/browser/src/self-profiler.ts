@@ -87,7 +87,7 @@ export interface ProfileHeader {
 }
 
 /** Resources the crash-frame scrubber does not sanitize itself (see `convertProfilerTraces`). */
-const SANITIZE_FIRST = /^(?:file:\/\/|webpack:\/\/)|^(?![^:]*:\/\/)/;
+const SANITIZE_FIRST = /^(?:file:\/\/|webpack:\/\/)|^(?!.*:\/\/)/;
 
 /** V8's own name for time with no JS on the stack (native work, or idle): a sample that carries no `stackId`. */
 const PROGRAM = '(program)';

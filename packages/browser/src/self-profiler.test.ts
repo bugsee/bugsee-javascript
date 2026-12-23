@@ -1257,9 +1257,20 @@ describe('profile.json header and debugIds', () => {
         'webpack://app/./src/a.js?sig=SECRET4',
       ]);
       const urls = data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '');
-      expect(urls).toHaveLength(2);
+      expect(urls).toEqual([
+        '/app/index.js?token=%3Credacted%3E',
+        'app/./src/a.js?sig=%3Credacted%3E',
+      ]);
       expect(JSON.stringify(data)).not.toContain('SECRET3');
       expect(JSON.stringify(data)).not.toContain('SECRET4');
+    });
+
+    it('a blob: script with a nested raw url is sanitized once, equal to its crash frame file', async () => {
+      const raw = 'blob:https://a.example/u?next=https://y.example/?token=S5';
+      const data = await withRegistry({ [bundleStack(raw)]: 'id-blob' }, [raw]);
+      expect(data.debugIds).toEqual({
+        'blob:https://a.example/u?next=https://y.example/?token=%3Credacted%3E': 'id-blob',
+      });
     });
 
     it('has no debugIds without a stamped build', async () => {
