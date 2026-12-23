@@ -54,6 +54,6 @@
     "access": "public"
   },
   "devDependencies": {
-    "fake-indexeddb": "^6.2.8"
+    "fake-indexeddb": "^6.2.9"
   }
 }
