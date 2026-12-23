@@ -40,7 +40,7 @@
     "node": ">=18"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "@hapi/hapi": "^21.4.14"
   },
   "publishConfig": {
