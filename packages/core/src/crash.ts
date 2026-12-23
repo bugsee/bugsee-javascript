@@ -277,11 +277,13 @@ export function isUserFrame(frame: StackFrame): boolean {
   if (PENDING_WRAPPER_PROBES.length > 0) resolveWrapperProbes(parseV8Stack);
   const file = frame.file;
   if (file === undefined) return true; // nothing to judge by; assume the application's
+  // A browser extension's script (content script, injected helper): another party's code running in the application's page.
+  if (isExtensionFile(file) && !isOwnExtensionFile(file)) return false;
   // `node:internal/...`, `node:events` — the runtime's own modules, never application code.
   if (file.startsWith('node:')) return false;
   // The engine's own native code: JavaScriptCore's `[native code]`, V8's `<anonymous>` WITHOUT a line (a builtin such as
   // `new Promise`). `<anonymous>` WITH a line is code the application made with `new Function` / `eval`, so it stays the user's.
-  if (file === NATIVE_CODE || (file === V8_ANONYMOUS && frame.line === undefined)) return false;
+  if (isEngineFile(file, frame.line)) return false;
   // Bun's (measured, 1.4.5): its JS builtins `forEach (native:1:11)` / `new Promise (native:1:11)`, its host functions
   // `parse (unknown)` (no line), and its JSON parser `<parse> (:0)` (no file at all). Exact names only: `/srv/native`, `unknown.js`
   // and `unknown:3:4` are an application's files.
@@ -296,6 +298,48 @@ export function isUserFrame(frame: StackFrame): boolean {
   // application's, where no path can tell them apart.
   if (SDK_FRAME_LOCATIONS.has(locationKey(file, frame.line, frame.column))) return false;
   return !SDK_PACKAGE_FILE.test(file);
+}
+
+/**
+ * Is this frame file a browser extension's script? The schemes extensions run under: `chrome-extension:` (Chromium, Edge, Brave, Opera),
+ * `moz-extension:` (Firefox), `safari-web-extension:` (Safari), and the legacy `safari-extension:` / `ms-browser-extension:`. (Safari hides an
+ * extension's URL from a page's stack as `webkit-masked-url://hidden/`; that is NOT counted here: it is not confirmed that only
+ * extension code is masked, and a wrong guess would silently drop a whole application's errors.)
+ */
+export function isExtensionFile(file: string): boolean {
+  return EXTENSION_SCHEME.test(file);
+}
+const EXTENSION_SCHEME = /^(?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\//i;
+
+// Anchored to the START of a URL (after the `(` / `@` / space of a frame line): `https://app/chrome-extension://x/a.js` is not one.
+const EXTENSION_ORIGIN =
+  /(?:^|[\s(@])((?:chrome|moz|safari-web|safari|ms-browser)-extension:\/\/[^/\s)@:]+)/i;
+/**
+ * The extension origin the SDK ITSELF runs under (`chrome-extension://<id>`), when the application is a browser extension (a content
+ * script, a popup, a service worker): read once from this module's own stack. `undefined` on a web page or a server.
+ */
+export const OWN_EXTENSION_ORIGIN: string | undefined = (() => {
+  try {
+    // The first FRAME line only (this module's own), past a V8 `Error` header: an extension that merely wraps the load further down the
+    // stack is not the SDK's own origin.
+    const frame = (new Error().stack ?? '').split('\n').find((line) => /^\s*at\s|@/.test(line));
+    return frame === undefined ? undefined : EXTENSION_ORIGIN.exec(frame)?.[1]?.toLowerCase();
+  } catch {
+    /* v8 ignore next -- defensive: reading a fresh Error's stack does not throw */
+    return undefined;
+  }
+})();
+
+/** Is this frame file under the extension the SDK itself is part of? Such an extension's own code is the application's. */
+export function isOwnExtensionFile(file: string): boolean {
+  return (
+    OWN_EXTENSION_ORIGIN !== undefined && file.toLowerCase().startsWith(`${OWN_EXTENSION_ORIGIN}/`)
+  );
+}
+
+/** Is this frame the engine's own code (no script behind it): JavaScriptCore's `[native code]`, a lineless V8 `<anonymous>`? */
+export function isEngineFile(file: string, line: number | undefined): boolean {
+  return file === NATIVE_CODE || (file === V8_ANONYMOUS && line === undefined);
 }
 
 const NATIVE_CODE = '[native code]';

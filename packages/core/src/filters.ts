@@ -47,7 +47,7 @@ export interface FilterableSpan {
 export type SpanFilter = (span: FilterableSpan) => FilterableSpan | null;
 
 /**
- * Report handler. Order at report entry: the `ignoreErrors` option, then `ignore`, then `before`; all of them run
+ * Report handler. Order at report entry: the `ignoreErrors` option, the URL filters (`ignoreScriptUrls`, `ignoreExtensionErrors`; detected errors only), then `ignore`, then `before`; all of them run
  * before the recovery marker, assembly and upload, so a dropped report leaves no queued bundle, marker or
  * attachment behind, and `after` is not called for it.
  */

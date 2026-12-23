@@ -8,6 +8,7 @@ import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS } from './dedup';
 import { exemptFromFloodControl } from './detected-report-limiter';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createMemoryCaptureStore } from './memory-capture-store';
+import { COMMON_OPTION_DEFINITIONS, resolveLaunchOptions } from './options';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
 import { createReportingRequest, type ReportingRequest, settleEmail } from './reporting';
 import type { Bundle, UploadPipeline } from './transport';
@@ -18,6 +19,11 @@ import type { TriggerPipeline } from './trigger-pipeline';
 // global `error` detector next; before, the detector reported it again as a crash, and the different report
 // type made it a second issue.
 
+/** Let the microtask queue drain (the drop notice is told a microtask after the drop). */
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+
 function setup(
   options: {
     captureRateLimit?: { limit: number; windowMs: number };
@@ -25,6 +31,7 @@ function setup(
     onError?: (error: unknown) => void;
     isEnabled?: (option: string) => boolean;
     limitDetectedReports?: boolean;
+    launchOptionsExtra?: Record<string, unknown>;
   } = {},
 ) {
   let now = 0;
@@ -37,27 +44,205 @@ function setup(
     },
     stop: () => {},
   };
+  const { launchOptionsExtra, ...clientOptions } = options;
   const client = createClient({
     triggerPipeline: { report } as TriggerPipeline,
     scheduler: { setInterval: () => 'h', clearInterval: () => {} },
     clock: { wallNow: () => now, monotonicNow: () => now },
-    ...options,
+    ...(launchOptionsExtra === undefined
+      ? {}
+      : {
+          launchOptions: resolveLaunchOptions(
+            launchOptionsExtra,
+            COMMON_OPTION_DEFINITIONS,
+            () => {},
+          ).options,
+        }),
+    ...clientOptions,
   });
   client.addDetectionProvider(provider);
   client.launch();
   expect(sink).toBeTypeOf('function'); // a never-wired sink would make every "not reported" below vacuous
-  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): unknown =>
-    sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
+  const detect = (
+    thrown: unknown,
+    type: 'crash' | 'error' = 'crash',
+    crash?: CrashJson,
+    mechanism: 'uncaught' | 'unhandledrejection' = 'uncaught',
+  ): unknown =>
+    sink?.(
+      createReportingRequest({
+        source: { type, mechanism },
+        thrown,
+        ...(crash === undefined ? {} : { crash }),
+      }),
+    );
   const types = (): string[] =>
     report.mock.calls.map((call) => (call[0] as ReportingRequest).source.type);
   const advance = (ms: number): void => {
     now += ms;
   };
   const last = (): ReportingRequest => report.mock.calls.at(-1)?.[0] as ReportingRequest;
-  return { client, report, detect, types, advance, last };
+  return {
+    client,
+    report,
+    detect,
+    types,
+    advance,
+    last,
+    sink: (request: ReportingRequest) => sink?.(request),
+  };
 }
 
 describe('createClient — one thrown object is one report across logException and detection', () => {
+  // The SDK's own URL filter (an extension-only stack) dropping a DETECTED report is not the application's veto: the application's
+  // `window.addEventListener('unhandledrejection', (e) => logException(e.reason))` of the same object is an explicit report, never dropped.
+  it('an extension-only detected report dropped by the URL filter does not silence an explicit logException of the same object', async () => {
+    const { client, detect, report } = setup();
+    const error = new Error('from an extension');
+    const crash: CrashJson = {
+      exception_type: 'error',
+      ndkCrash: false,
+      handled: false,
+      exception: {
+        name: 'Error',
+        frames: [
+          {
+            trace: 'at f (chrome-extension://abc/a.js:1:1)',
+            user: false,
+            data: { source: 'chrome-extension://abc/a.js', line: 1 },
+          },
+        ],
+      },
+    };
+    detect(error, 'error', crash, 'unhandledrejection');
+    expect(report).not.toHaveBeenCalled(); // the detected report was dropped
+    expect(await client.logException(error)).toEqual({ ok: true }); // the application's own report is still asked and sent
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  const extensionCrash = (source: string): CrashJson => ({
+    exception_type: 'error',
+    ndkCrash: false,
+    handled: false,
+    exception: {
+      name: 'Error',
+      frames: [
+        {
+          trace: `at f (${source})`,
+          user: !source.includes('extension'),
+          data: { source, line: 1 },
+        },
+      ],
+    },
+  });
+
+  it('an adapter-filed DETECTED logException (React boundary, zone rejection) the URL filter drops does not silence the explicit one', async () => {
+    const { client } = setup();
+    const error = new Error('from an extension');
+    Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+    const internal = asInternalClient(client);
+    expect(await internal.logException(error, { mechanism: 'uncaught', detected: true })).toEqual({
+      ok: false,
+    });
+    expect(await client.logException(error)).toEqual({ ok: true });
+  });
+
+  it('an ignoreScriptUrls drop forgets too: the explicit logException of the same object is sent', async () => {
+    const { client, detect, report } = setup({
+      launchOptionsExtra: { ignoreScriptUrls: ['cdn.widget'] },
+    });
+    const error = new Error('from a widget');
+    detect(error, 'error', extensionCrash('https://cdn.widget/a.js'), 'unhandledrejection');
+    expect(report).not.toHaveBeenCalled();
+    expect(await client.logException(error)).toEqual({ ok: true });
+  });
+
+  it('a URL-filter drop of a REPEAT detection erases nothing an earlier report left for the object', async () => {
+    const { client, detect, types } = setup({
+      launchOptionsExtra: { ignoreScriptUrls: ['cdn.widget'] },
+    });
+    const error = new Error('from a widget');
+    Object.assign(error, { stack: 'Error: x\n    at a (https://cdn.widget/a.js:1:2)' });
+    await client.logException(error); // an explicit report: sent (never URL-filtered)
+    detect(error, 'crash', extensionCrash('https://cdn.widget/a.js')); // the rethrow: its crash is URL-dropped
+    await client.logException(error); // still the same incident: the dedup entry of the sent report stands
+    expect(types()).toEqual(['error']);
+  });
+
+  it('one incident met by an adapter AND a global detector is counted once in the drop notice', async () => {
+    const onError = vi.fn();
+    const { client, detect } = setup({ onError });
+    for (let i = 0; i < 5; i++) {
+      const error = new Error(`ext ${i}`);
+      Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+      await asInternalClient(client).logException(error, { mechanism: 'uncaught', detected: true });
+      detect(error, 'crash', extensionCrash('chrome-extension://abc/a.js'));
+    }
+    await flushMicrotasks(); // the notice is told a microtask after the drop
+    const notices = onError.mock.calls.map((call) => String(call[0]));
+    expect(notices).toHaveLength(1); // the 1st incident: the 10th drop never came, 5 incidents
+    expect(notices[0]).toContain('Dropped 1 detected');
+  });
+
+  it('an adapter-filed detected report the URL filter drops does not erase the application veto of the object', async () => {
+    const { client, detect, report } = setup();
+    const error = new Error('from an extension');
+    Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+    client.setReportHandler({ before: () => null }); // the application vetoes the crash
+    detect(error, 'crash');
+    client.setReportHandler({});
+    expect(
+      await asInternalClient(client).logException(error, {
+        mechanism: 'unhandledrejection',
+        detected: true,
+      }),
+    ).toEqual({ ok: false }); // URL-dropped
+    detect(error, 'crash'); // the crash is still behind the application's veto
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('the drop notice may logException the object synchronously from onError: it is sent (the detector has let go of it)', async () => {
+    let client: ReturnType<typeof setup>['client'] | undefined;
+    const error = new Error('from an extension');
+    Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+    const sent: Promise<unknown>[] = [];
+    const ctx = setup({
+      onError: () => void sent.push(client?.logException(error) ?? Promise.resolve()),
+    });
+    client = ctx.client;
+    ctx.detect(error, 'crash', extensionCrash('chrome-extension://abc/a.js'), 'unhandledrejection');
+    expect(ctx.report).not.toHaveBeenCalled(); // dropped
+    await flushMicrotasks();
+    expect(sent).toHaveLength(1);
+    expect(await sent[0]).toEqual({ ok: true });
+    expect(ctx.types()).toEqual(['error']);
+  });
+
+  it('a reused request keeps no URL-drop decision of an earlier pass: the application veto of its second pass is recorded', async () => {
+    const { client, sink, report } = setup();
+    const error = new Error('reused');
+    const request = createReportingRequest({
+      source: { type: 'crash', mechanism: 'uncaught' },
+      thrown: error,
+      crash: extensionCrash('chrome-extension://abc/a.js'),
+    });
+    sink(request); // URL-dropped (extension-only)
+    (request.report.crash as CrashJson).exception.frames = extensionCrash(
+      'https://app.example/main.js',
+    ).exception.frames; // now the application's
+    client.setReportHandler({ before: () => null }); // the application vetoes it
+    sink(request);
+    client.setReportHandler({});
+    sink(
+      createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught' },
+        thrown: error,
+        crash: extensionCrash('https://app.example/main.js'),
+      }),
+    ); // a repeat detection of the object: behind the veto
+    expect(report).not.toHaveBeenCalled();
+  });
+
   // Round 16: a veto belongs to ITS occurrence. An earlier occurrence's veto of the object (an expired dedup window) used to be MERGED
   // into the new occurrence's, so the error the app logs for its vetoed crash was silenced without asking `before`.
   it('a veto from an EXPIRED window does not merge into a new occurrence: the error logged for its vetoed crash is asked and sent', async () => {
@@ -631,6 +816,21 @@ function built(
   };
   return { client, detect, enqueue, put, markerTypes, uploaded, crashJsonOf, advance };
 }
+
+describe('createClient — the URL filters and the crash upgrade of a logged report', () => {
+  it('the crash upgrade of a logged extension-only error is not URL-filtered: one report, the crash, and no drop notice', async () => {
+    const onError = vi.fn();
+    const { client, detect, uploaded } = built({ onError });
+    const error = new Error('escaped');
+    Object.assign(error, { stack: 'Error: x\n    at a (chrome-extension://abc/a.js:1:2)' });
+    const logged = client.logException(error); // the application's own report: explicit, never filtered; unread yet
+    detect(error); // the error escapes: its crash upgrades the unread report
+    await logged;
+    await client.flush();
+    expect(onError).not.toHaveBeenCalled(); // no "Dropped" notice
+    expect(uploaded().map((request) => request.type)).toEqual(['crash']);
+  });
+});
 
 // Round 17: what an occurrence leaves for the object (its report, its veto, or nothing) is keyed by ITS claim. A `before` that outlived
 // the dedup window and, meanwhile, saw the object taken again (a NEW claim, its own occurrence) used to write onto that newer claim.

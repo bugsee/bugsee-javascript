@@ -1,5 +1,5 @@
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applyExceptionOptions,
   attachDisplayOnlyContext,
@@ -13,10 +13,15 @@ import {
   displayOnlyContextOf,
   errorName,
   errorSummary,
+  isEngineFile,
+  isExtensionFile,
+  isOwnExtensionFile,
+  isUserFrame,
   markSdkFrames,
   markSdkPatch,
   markSdkWrapper,
   type NativeCrashJson,
+  OWN_EXTENSION_ORIGIN,
   probeKey,
   stableFrameFile,
   stackOf,
@@ -3315,5 +3320,120 @@ describe('stack headers and bounded cause text (round 2)', () => {
     (err as { cause?: unknown }).cause = { message: 'm'.repeat(5000) };
     const link = buildCrashJson(err, { parseStack: parseV8Stack })?.exception.cause;
     expect(link?.reason?.length).toBe(1024);
+  });
+});
+
+describe('browser-extension frames', () => {
+  it.each([
+    'chrome-extension://abcdef/executors/200.js',
+    'moz-extension://3f2a-uuid/content.js',
+    'safari-web-extension://UUID/inject.js',
+    'safari-extension://com.x/a.js',
+    'ms-browser-extension://id/a.js',
+    'CHROME-EXTENSION://ABC/a.js',
+  ])('%s is an extension file and NOT a user frame', (file) => {
+    expect(isExtensionFile(file)).toBe(true);
+    expect(isUserFrame({ file, line: 1 })).toBe(false);
+  });
+
+  it.each([
+    'https://app.example/chrome-extension://x.js',
+    '/srv/chrome-extension.js',
+    'chrome-extensions://a/b.js',
+    'xchrome-extension://a/b.js',
+    'extension://a/b.js',
+    'chrome-extension:foo.js',
+    'moz-extension:x',
+    'webkit-masked-url://hidden/', // Safari's mask: not confirmed to be extension-only, so not counted
+    'https://app.example/main.js',
+  ])('%s is not an extension file, and stays a user frame', (file) => {
+    expect(isExtensionFile(file)).toBe(false);
+    expect(isUserFrame({ file, line: 1 })).toBe(true);
+  });
+
+  it('a stack of extension frames marks every crash frame user:false; one app frame stays user:true', () => {
+    const err = new Error('x');
+    err.stack = [
+      'Error: x',
+      '    at a (chrome-extension://abc/executors/200.js:1:2)',
+      '    at b (https://app.example/main.js:3:4)',
+    ].join('\n');
+    const frames = buildCrashJson(err, { parseStack: parseV8Stack })?.exception.frames;
+    expect(frames?.map((f) => f.user)).toEqual([false, true]);
+  });
+
+  it('isEngineFile: [native code] and a lineless <anonymous> only', () => {
+    expect(isEngineFile('[native code]', undefined)).toBe(true);
+    expect(isEngineFile('<anonymous>', undefined)).toBe(true);
+    expect(isEngineFile('<anonymous>', 3)).toBe(false);
+    expect(isEngineFile('a.js', undefined)).toBe(false);
+  });
+});
+
+describe('an application that IS a browser extension (own origin)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  const loadAs = async (stack: string) => {
+    vi.resetModules();
+    const Real = Error;
+    class Fake extends Real {
+      constructor(message?: string) {
+        super(message);
+        this.stack = stack;
+      }
+    }
+    vi.stubGlobal('Error', Fake);
+    const mod = await import('./crash');
+    vi.unstubAllGlobals();
+    return mod;
+  };
+
+  it('only the module own (first) frame names the own origin, past an Error header', async () => {
+    const embedded = await loadAs(
+      'Error\n    at x (https://app.example/chrome-extension://abc/sdk.js:1:2)',
+    );
+    expect(embedded.OWN_EXTENSION_ORIGIN).toBeUndefined(); // an extension URL inside a path is not the script's scheme
+    const deeper = await loadAs(
+      'Error\n    at x (https://app.example/sdk.js:1:2)\n    at wrap (chrome-extension://other/w.js:1:1)',
+    );
+    expect(deeper.OWN_EXTENSION_ORIGIN).toBeUndefined();
+    const headed = await loadAs('Error: boom\n    at x (moz-extension://u/c.js:1:2)');
+    expect(headed.OWN_EXTENSION_ORIGIN).toBe('moz-extension://u');
+    const safari = await loadAs(
+      'global code@safari-web-extension://E2A0F1F1-AAAA-BBBB-CCCC-123456789ABC/c.js:1:2',
+    );
+    expect(safari.OWN_EXTENSION_ORIGIN).toBe(
+      'safari-web-extension://e2a0f1f1-aaaa-bbbb-cccc-123456789abc',
+    );
+    expect(
+      safari.isUserFrame({
+        file: 'safari-web-extension://E2A0F1F1-AAAA-BBBB-CCCC-123456789ABC/c.js',
+        line: 1,
+      }),
+    ).toBe(true);
+    const none = await loadAs('');
+    expect(none.OWN_EXTENSION_ORIGIN).toBeUndefined();
+  });
+
+  it('on a web page / server there is no own origin', () => {
+    expect(OWN_EXTENSION_ORIGIN).toBeUndefined();
+    expect(isOwnExtensionFile('chrome-extension://abc/a.js')).toBe(false);
+  });
+
+  it.each([
+    ['Chromium', 'Error\n    at x (chrome-extension://ownid/content.js:1:2)'],
+    ['Firefox', 'x@moz-extension://own-uuid/content.js:1:2'],
+  ])('%s: frames under the own extension stay user frames; another extension is still not', async (_n, stack) => {
+    const mod = await loadAs(stack);
+    const own = stack.includes('chrome') ? 'chrome-extension://ownid' : 'moz-extension://own-uuid';
+    expect(mod.OWN_EXTENSION_ORIGIN).toBe(own);
+    expect(mod.isOwnExtensionFile(`${own}/bundle.js`)).toBe(true);
+    expect(mod.isOwnExtensionFile(`${own.toUpperCase()}/bundle.js`)).toBe(true);
+    expect(mod.isOwnExtensionFile(`${own}evil/bundle.js`)).toBe(false);
+    expect(mod.isUserFrame({ file: `${own}/bundle.js`, line: 1 })).toBe(true);
+    expect(mod.isUserFrame({ file: 'chrome-extension://other/x.js', line: 1 })).toBe(false);
   });
 });

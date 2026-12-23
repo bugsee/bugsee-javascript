@@ -6,6 +6,7 @@ import {
   exemptFromFloodControl,
   FLOOD_CONTROLLED_MECHANISMS,
   type HarvestedDump,
+  markUrlFiltered,
   neutralizeRequest,
   type ReportingRequest,
   requestProblems,
@@ -177,6 +178,9 @@ export class RendererIncidentProvider extends DetectionProviderBase {
       // Likewise the attributes its handler REMOVED: main's global attributes of those names are not added back, the rest are.
       if (report.removedAttributes !== undefined)
         withholdAttributes(forwarded, report.removedAttributes);
+      // The renderer's own client already applied its `ignoreExtensionErrors` (a renderer launched with it off must not have its report
+      // dropped here by main's default); main's own `ignoreScriptUrls` rules still apply, like its `ignoreErrors`.
+      markUrlFiltered(forwarded);
       this.handleReportingRequest(carryFloodNote(forwarded, report.floodNoted ?? 0));
     } catch (error) {
       this.#onError(error);

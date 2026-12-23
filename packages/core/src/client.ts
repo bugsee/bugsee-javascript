@@ -88,6 +88,7 @@ import {
   describeThrown,
   errorSummary,
   type FrameEnricher,
+  isExtensionFile,
   stackOf,
   stackWithHeader,
   takeDisplayOnlyContext,
@@ -147,6 +148,8 @@ import {
   createOptionsContainer,
   DETECTED_REPORT_LIMIT_OPTION_KEY,
   IGNORE_ERRORS_OPTION_KEY,
+  IGNORE_EXTENSION_ERRORS_OPTION_KEY,
+  IGNORE_SCRIPT_URLS_OPTION_KEY,
 } from './options';
 import { createRateLimiter, type RateLimiterOptions } from './rate-limiter';
 import { createReportIgnorer, type IgnoreErrorRule, isFilterableReport } from './report-ignore';
@@ -179,6 +182,14 @@ import {
   type RequestContextSnapshot,
   readContextString,
 } from './request-context';
+import {
+  createScriptUrlIgnorer,
+  exemptFromUrlFilters,
+  isDetectedScriptReport,
+  isExtensionOnlyReport,
+  isUrlExempt,
+  isUrlFiltered,
+} from './script-url-filter';
 import type { ServiceRegistrar, ServiceResolver } from './services';
 import { messageKey, messageText } from './text-bound';
 import {
@@ -2072,7 +2083,56 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const ignoredByOption = createReportIgnorer(
     ArrayIsArray(configuredIgnores) ? (configuredIgnores as IgnoreErrorRule[]) : [],
   );
+  // `ignoreScriptUrls`: a DETECTED error whose every script frame matches. Decided with `ignoreErrors`, before `ignore` / `before`.
+  const configuredScriptUrls = launchOptions.get<unknown>(IGNORE_SCRIPT_URLS_OPTION_KEY, []);
+  const ignoredByScriptUrl = createScriptUrlIgnorer(
+    ArrayIsArray(configuredScriptUrls) ? (configuredScriptUrls as IgnoreErrorRule[]) : [],
+  );
+  // A DETECTED error made only of browser-extension frames is the extension's, not the application's (an unreadable stack from a content
+  // script lands on every page the user visits). Never for a page that IS an extension (its own code runs under that scheme), and never
+  // for an application's own `logException`. Counted; told through `onError` at the 1st, 10th, 100th... drop, never silently.
+  const isExtensionPage = (): boolean => {
+    const href = (globalThis as unknown as { location?: { href?: unknown } }).location?.href;
+    return typeof href === 'string' && isExtensionFile(href);
+  };
+  const dropsExtensionErrors =
+    launchOptions.get<boolean>(IGNORE_EXTENSION_ERRORS_OPTION_KEY, true) && !isExtensionPage();
+  // Requests the URL filters dropped: such a drop is the SDK's own call about an extension / widget script, never the application's
+  // veto, so it must not silence an explicit `logException` of the same thrown object (see the detection sink).
+  const droppedByUrlFilter = new WeakSet<object>();
+  const countedThrown = new WeakSet<object>();
+  /** The value an adapter's / the application's `logException` built a request from (the request does not carry it). */
+  const loggedThrown = new WeakMap<ReportingRequest, unknown>();
+  let extensionDrops = 0;
+  const droppedForExtension = (request: ReportingRequest): boolean => {
+    if (!dropsExtensionErrors || !isDetectedScriptReport(request)) return false;
+    if (!isExtensionOnlyReport(request)) return false;
+    // One INCIDENT is counted once: an adapter's report and a global detector can both meet the same thrown object.
+    const thrown = thrownValueOf(request) ?? loggedThrown.get(request);
+    if (identifiable(thrown)) {
+      if (countedThrown.has(thrown)) return true;
+      countedThrown.add(thrown);
+    }
+    extensionDrops += 1;
+    let tens = extensionDrops;
+    while (tens % 10 === 0) tens /= 10;
+    if (tens === 1) {
+      // Told AFTER the detector let go of the object (a microtask later): the host's `onError` may `logException` the very object
+      // synchronously, and while the drop is still being decided the object's claim stands and would refuse it.
+      const message = `Dropped ${extensionDrops} detected error(s) raised entirely by browser-extension scripts (ignoreExtensionErrors; set it to false to report them)`;
+      void Promise.resolve().then(() => onErrorSafe(new Error(message)));
+    }
+    return true;
+  };
+  const urlFilterDrops = (request: ReportingRequest): boolean => {
+    if (isUrlExempt(request)) return false;
+    const dropped =
+      ignoredByScriptUrl(request) || (!isUrlFiltered(request) && droppedForExtension(request));
+    if (dropped) droppedByUrlFilter.add(request);
+    return dropped;
+  };
   const shouldIgnoreReport = (request: ReportingRequest): boolean => {
+    droppedByUrlFilter.delete(request); // a decision of an earlier pass over a reused request is not this pass's
     // Every read of the (possibly hostile) request and every user callback is guarded: a filter that cannot
     // decide FAILS OPEN (the report is sent). `onErrorSafe`, not `onError`: a throwing host sink must not
     // turn a failed filter into a lost report.
@@ -2085,7 +2145,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       return false; // a request that cannot even be classified is not filtered at all
     }
     try {
-      if (ignoredByOption(request)) {
+      if (ignoredByOption(request) || urlFilterDrops(request)) {
         return true;
       }
     } catch (error) {
@@ -2654,7 +2714,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // logException is its data and needs none) and the email is not filled in
       // again (the error's `before` may have removed it). `before` fails open here as everywhere (round 13/14): what it breaks
       // is left out (neutralized), never restored from the pending error.
-      const accepted = applyReportBefore(candidate, undefined, false);
+      // The incident was judged when it was logged (an explicit `logException` is never URL-filtered): its crash is not judged again.
+      const accepted = applyReportBefore(exemptFromUrlFilters(candidate), undefined, false);
       if (accepted === null) {
         return true; // the app drops this crash: the error stays exactly as it was
       }
@@ -3307,7 +3368,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
       // skip this object, and the incident would have no report at all. Hence `onErrorSafe` throughout.
-      claim(error);
+      const claimedBefore = claim(error); // a claim already standing (a report, an application veto) is not this occurrence's to erase
       const held = claimOf(error); // what this occurrence writes, it writes under ITS claim
       const told = unreadableOptions(
         'logException',
@@ -3428,6 +3489,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         // A DETECTED error (a framework hook, a server adapter) is flood-controlled like a window `error`; the application's own call is
         // its data and is not (see `InternalLogExceptionOptions.detected`).
         const flood = exceptionOptions?.detected === true ? floodGate() : undefined;
+        loggedThrown.set(request, error); // the filters count one incident once (a global detector may meet the same object)
         const handled = applyReportBefore(request, flood?.admit);
         if (
           flood !== undefined &&
@@ -3449,7 +3511,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           return Promise.resolve({ ok: false });
         }
         if (handled === null) {
-          takeVeto(error, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
+          // The SDK's own URL filter dropped a DETECTED report an adapter filed (React boundary, zone rejection, edge capture): no veto
+          // of the application's stands behind the object, so its own `logException` of it is still asked and sent.
+          if (droppedByUrlFilter.has(request)) {
+            if (!claimedBefore) forget(error, held);
+          } else takeVeto(error, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
           return Promise.resolve({ ok: false }); // vetoed by the report handler
         }
         // A crash detector meeting this object may still upgrade the report in flight. `handled` is never a request submitted before
@@ -3681,7 +3747,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
               return false;
             }
             detectedLimiter.notSent(request);
-            takeVeto(thrown, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
+            if (droppedByUrlFilter.has(request)) {
+              // The SDK's URL filter dropped it, not the application: no veto stands behind the object, so the application's own
+              // `logException(event.reason)` of it is still asked and sent. A repeat detection is judged (and dropped) again.
+              // Only a claim THIS occurrence made: one already standing (a report sent, an application veto) is not this drop's to erase.
+              if (!taken) forget(thrown, held);
+            } else {
+              takeVeto(thrown, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
+            }
             return true;
           }
           try {

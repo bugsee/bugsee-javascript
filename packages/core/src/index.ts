@@ -340,6 +340,8 @@ export {
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
   FAIL_ON_BOOLEAN_OPTION,
   IGNORE_ERRORS_OPTION_KEY,
+  IGNORE_EXTENSION_ERRORS_OPTION_KEY,
+  IGNORE_SCRIPT_URLS_OPTION_KEY,
   type OptionDefinition,
   type ResolvedLaunchOptions,
   resolveFailClosedBoolean,
@@ -420,6 +422,7 @@ export {
 } from './request-context';
 export { createRingBuffer, type RingBuffer } from './ring-buffer';
 export { screenTrackerFor } from './screen-state';
+export { isUrlFiltered, markUrlFiltered } from './script-url-filter';
 export {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,

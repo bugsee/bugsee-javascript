@@ -459,7 +459,7 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     }
     const { summary } = described as NonNullable<typeof described>;
     // Nothing located it (a thrown string, a bare object, an Event): the code that rejected it cannot be named, so say what the page knows
-    // and label the structure of the reason (searchable, no built-in list of noisy sources: an `ignoreErrors` rule is the user's).
+    // and label the structure of the reason (searchable, no built-in list of noisy sources beyond the browser-extension rule in the client, `ignoreExtensionErrors`; the rest is the user's `ignoreErrors` / `ignoreScriptUrls`).
     // The hook may still have located a PRIMITIVE reason (its call-site frames are in crash.json): that is the description, not "cannot be named".
     const own = (described as NonNullable<typeof described>).description;
     const where = own ?? rejectedAtDescription(crash);

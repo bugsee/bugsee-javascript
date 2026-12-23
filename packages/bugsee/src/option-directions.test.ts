@@ -55,6 +55,7 @@ const DIRECTIONS: Record<string, Direction> = {
   detectGraphicsContextLoss: 'default', // default OFF (#582)
   detectCrashes: 'default', // default ON, a non-privacy safety net
   captureNetworkDefaultSanitizer: 'default', // default ON: the redaction stays on
+  ignoreExtensionErrors: 'default', // default ON (drops extension-only detected errors): an invalid scalar keeps the default; only boolean false reports them
   limitDetectedReports: 'default', // default ON (flood control, protective): an invalid scalar keeps it ON; only boolean false turns it off
   // browser
   captureInteractions: 'off',
