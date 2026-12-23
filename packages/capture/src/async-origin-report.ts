@@ -40,22 +40,42 @@ export function createAsyncOriginEnricher(
     // the top `user` frame it would decide the issue's grouping location, so it goes.
     const at = given.length > 0 ? wrapperSite() : undefined;
     const frames = at === undefined ? given : dropWrapper(given, at, isWrapper);
-    if (frames.length > 0) {
-      return frames;
-    }
+    const own = frames.length > 0;
     try {
       const origin = recorder.originOf(error);
-      const stack = origin?.holder.stack;
-      if (origin === undefined || typeof stack !== 'string') {
-        return given;
+      // Without frames at all, the call site stands in. A reason that was STACKLESS when it was rejected (`origin.stackless`) cannot have
+      // brought the frames that came with it: they are its caller's (a framework's handler, `logException`), so the call site of the
+      // rejection leads and they follow as context.
+      if (
+        origin !== undefined &&
+        (!own || (origin.stackless === true && !hasOwnStack(error, parseStack)))
+      ) {
+        const stack = origin.holder.stack;
+        if (typeof stack === 'string') {
+          const located = parseStack(stack)
+            .slice(origin.skip)
+            .map((frame) => ({ ...frame, origin: 'call' as const }));
+          return own ? [...located, ...frames] : located;
+        }
       }
-      return parseStack(stack)
-        .slice(origin.skip)
-        .map((frame) => ({ ...frame, origin: 'call' as const }));
     } catch {
-      return given;
+      // the recorder or the parser failed: the frames as they were
     }
+    return own ? frames : given;
   };
+}
+
+// Does the value carry a stack of its own? A primitive cannot; an Error does, and an Error found only through its `cause` must keep its own
+// top frames (a recorded origin belongs to the CAUSE).
+function hasOwnStack(value: unknown, parseStack: (stack: string) => StackFrame[]): boolean {
+  try {
+    if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false;
+    const stack = (value as { stack?: unknown }).stack;
+    // FRAMES, as the recorder decides it: a `stack` of bare text is no stack
+    return typeof stack === 'string' && parseStack(stack).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 // The frames without the ones at `at`; the SAME array when none matched (callers compare identity).

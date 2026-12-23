@@ -1458,3 +1458,54 @@ crash and relaunch). Two bounds, both SLIDING windows on `createRateLimiter`: pe
   through their own `Symbol.toStringTag` (now named by their class unless their own `name` qualifies as above);
   (n) (round 12) stackless rejections from one call site beyond the 200th in a minute: they were located by a marker frame instead of
   the call site, a second issue for the same bug. They now join the call site's issue.
+
+## 16. Rejection origins under zone.js (#634)
+
+The rejection-origin hook (`rejection-origin.ts`) wraps the global `Promise` in a Proxy, and stays out when the page's `Promise` is not the
+engine's. Under zone.js (Angular's default runtime, and what `@bugsee/angular` runs on) it therefore never located an app-raised
+`reject(null)` / `reject('x')`, and the report fell back to the marker frame. Wrapping `ZoneAwarePromise` instead is NOT possible:
+`Zone.assertZonePatched()`, which Angular's `NgZone` calls, throws when `global.Promise !== ZoneAwarePromise`.
+
+What zone.js already does, and the hook reads (`rejection-origin-zone.ts`, measured on zone.js 0.16.3; the same code exists back to 0.8):
+when a ZoneAwarePromise is rejected and nothing has handled it yet, `resolvePromise` builds `new Error('Uncaught (in promise): ...')` AT THE
+REJECTING CALL (its stack holds the call site) and `push`es it onto `Promise[Zone.__symbol__('uncaughtPromiseErrors')]`, which it drains when
+the microtask queue empties. The hook gives that array an own `push` (the prototype is untouched), reads the Error zone.js made, and calls the
+real `push`: no promise is touched, no reaction is attached, timing and zone.js's own reporting are unchanged, and `Promise` stays zone's.
+`Promise.reject`, an executor's `reject` and `withResolvers().reject` all go through that one place.
+
+- **zone.js's own frames** (`resolvePromise`, its resolver closures, `new ZoneAwarePromise`) would otherwise lead the stack and become the
+  issue's grouping location. At install the hook rejects throwaway promises (through an executor and through the static `reject`) from a
+  function of its own, learns zone.js's frame locations and resolver file from those stacks (see the "Chains" bullet), and drops them from
+  every real stack. If the probe cannot be read, the hook stays out. The V8 header (`Error: <message>`) is cut by its exact text, so a reason whose text looks like a frame cannot forge one.
+- **The stack is read once, at the call** (the hook's holder is lazy, the recorder reads it at once; then the Error is released: it also holds the promise, the zone and the task).
+- **Frames that reach the report with a stackless reason are its caller's.** In NgZone the rejection arrives at `ErrorHandler.handleError`,
+  whose call-site frames are zone.js's drain loop. The hook also patches the list's `shift`: an entry zone.js drains was unhandled for good
+  (a handled one is removed, never drained), and only then is the origin marked `stackless`, so a `logException(sameText)` for an unrelated
+  failure whose earlier same-text rejection was HANDLED keeps its own frames (see the limits below for the drained case, which is accepted). The enricher (`async-origin-report.ts`) now puts a recorded stackless origin
+  (`AsyncOrigin.stackless`, set by the zone variant only, and only for a value with no stack of its own: an Error reaching the report through a `cause` keeps its own top frames) FIRST and keeps the caller's frames behind it. A platform API's origin
+  keeps the old rule (an error's own frames win).
+- **Chains and `throw` in a `then`:** zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own
+  microtask drain, and a `throw` in a callback the same way. In Chromium and WebKit such a stack has no application frame once zone.js's
+  are cut: it is no call site, so nothing is recorded (a derived promise is lent its reason's origin). Firefox (and V8, for `await`ed native promises) append the stack of whatever
+  SCHEDULED the work after an ASYNC boundary (`promise callback*fn@url`, `FrameRequestCallback*fn@url`, `at async fn`; a function whose name itself looks like a label, e.g. `a b*c`, is an accepted limit): the stack is read only up to that boundary, because past it
+  the frames are those of a timer or of zone.js's own drain (and, with DevTools or Playwright attached, of the SDK's install probe), not of the
+  rejecting call. zone.js's frames are cut by LOCATION (`file:line:col`, learned by a probe of the executor and static paths: V8 names a
+  frame by how it was called, `reject`, `Object.reject`, `Def.r`, so whole lines do not match) and, as the leading run, by the FILE of its
+  resolver (and `node:` / native frames). With the SDK and zone.js in ONE file the hook stays out (it could not tell zone.js's drain frames from a call site, and a derived link would
+  replace the application's record); with zone.js and the application
+  in one file the leading cut takes the application's frames too: the first frame of ANOTHER file (the caller) becomes the call site, or, with none, nothing is recorded (the marker frame stands). Every stack is read at once so
+  the zone.js Error (it holds the promise, zone and task) is not retained by the ring or by a long-lived reason. The newest call site of a
+  repeated primitive wins, as on a wrapped Promise.
+- **Not located:** zone.js loaded AFTER the SDK (the Proxy is installed, then zone.js replaces `Promise` and the zone hook is never installed;
+  pre-existing). `stackless` is set only by this variant; the Proxy variant leaves a framework's or `logException`'s own frames leading.
+- **Limit:** only a rejection with no reaction attached at the moment of the call is recorded (that is what zone.js records). A promise that
+  already had a `.then` when it was rejected is not located; neither is a `throw` inside an `async` function that is a plain native one (no `reject` call exists). Angular's build down-levels async/await into a helper (esbuild `__async`, TypeScript `__awaiter`, Babel `asyncGeneratorStep`) that DOES call `reject(error)`: such a `throw` is recorded at the HELPER's frame (a minified one-letter name in production), not at the application function. That is accepted: it groups no worse than the marker frame that stood before (every unlocated value of one text is one issue), and a name list of helpers would cut application frames called `step` / `next` / `rejected` and fail on minified names.
+- **Other replaced Promises** (Bluebird, core-js, es6-promise) have neither a `Zone` global nor that array, so the hook stays out exactly as
+  before; zoneless Angular has the engine's Promise and takes the Proxy path.
+- **Evidence:** `zone-rejection.browser.e2e.ts` (real zone.js 0.16.3 in Chromium, Firefox and WebKit): executor, static, `withResolvers`,
+  `null`, an object reason and an NgZone-handled one are each located at the app function; `Zone.assertZonePatched()` passes after launch.
+- **Known limits of the zone variant (accepted):** (1) a derived link with no call site of its own confirms (drain) the origin recorded for
+  the same reason text, so an unrelated unhandled failure with the identical text within the 30 s ring can mark a HANDLED rejection's origin
+  as leading, and once a rejection was DRAINED (unhandled for good) its origin keeps leading the caller's own frames of an unrelated `logException(sameText)` for the rest of the 30 s ring (the ring is keyed by text); (2) an application function that synchronously runs a zone task can become the call site of a derived link (or of a `throw` inside a `.then` callback), e.g. a click listener dispatched synchronously with `el.click()`; (3) a reason whose own `toString` / `toJSON` / `stack` getter THROWS makes zone.js's message code throw the app's error instead, so the recorded stack starts at that method and keeps zone.js's resolver frames below it (rare; the unstringifiable reasons of the engine's own kind, a circular object or a BigInt, ARE cut); (5) zone.js and the APPLICATION in one bundle file with the SDK in ANOTHER: the learned `zoneFiles` then contain the app's file, so the leading-run cut also removes the app's frames, the call site comes out empty and the report falls back to the marker frame (safe, never wrong). Affected: zone.js imported from the app entry (`import 'zone.js'` in `main.ts`) while the SDK is split out (a vendor/shared chunk, a dynamic `import()`, a separate script tag). Not affected: zone.js in its own file (a `zone.js`/`zone.min.js` script, a separate polyfills bundle), and zone.js, app and SDK all in ONE file (the hook stays out by design, see above). Angular CLI's application builder (esbuild) emits zone.js in a separate `polyfills-*.js` and the app, with `@bugsee/angular`, in `main-*.js` / shared chunks, so the default Angular setup is NOT affected (from the builder's documented output layout; not re-verified in this repo, which has no Angular CLI build); (4) the install
+  probes make zone.js queue two extra (empty) drains (one per probe), so the first zone microtask after install may run ahead of native microtasks queued
+  earlier in the same tick (once, at install; `stop()` restores the list; nothing is attached to any promise afterwards).

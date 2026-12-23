@@ -30,6 +30,12 @@ export interface AsyncOrigin {
   target: unknown;
   /** Holds the call-site stack. `.stack` is formatted lazily by the engine, so reading it is paid only when a report needs it. */
   holder: { stack?: string };
+  /**
+   * Set by the zone.js rejection hook once zone.js DRAINED the rejection (it is unhandled for good): the reason had NO frames of its own,
+   * and what a framework hands the report with it is zone.js's drain loop (`ErrorHandler.handleError` runs from it), so this call site
+   * leads those frames.
+   */
+  stackless?: true;
   /** Leading stack frames that are the wrapper's own (1 when the engine could not omit it, else 0). */
   skip: number;
 }

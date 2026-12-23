@@ -5,7 +5,8 @@
 //
 // Two traps shape it: (1) attaching ANY reaction to the promise marks it handled and silences `unhandledrejection`, so nothing is
 // attached; (2) a Promise that someone else already replaced (zone.js, core-js, Bluebird) has a different prototype than the engine's
-// own, and stacking on top of it would break their scheduling, so the hook then stays out. A wrapper must never break the app's call:
+// own, and stacking on top of it would break their scheduling, so the hook then stays out (zone.js alone is read through its own
+// record of unhandled rejections instead: `rejection-origin-zone.ts`). A wrapper must never break the app's call:
 // every failure of our own degrades to the native behaviour.
 //
 // Runtime-portable: runtime globals are reached only through the injected `global`; no DOM or `node:*` types.
@@ -23,6 +24,7 @@ import {
   ReflectGetOwnPropertyDescriptor,
 } from '@bugsee/util';
 import type { AsyncOrigin, AsyncOriginRecorder } from './async-origin';
+import { hookZoneUncaughtRejections } from './rejection-origin-zone';
 
 type CaptureStackTrace = (target: object, constructorOpt: (...args: never[]) => unknown) => void;
 type Fn = (this: unknown, ...args: unknown[]) => unknown;
@@ -79,7 +81,10 @@ export function installRejectionOrigins(
     const intrinsic = (
       options.intrinsicPromisePrototype ?? (() => ObjectGetPrototypeOf((async () => undefined)()))
     )();
-    if (intrinsic === undefined || Native.prototype !== intrinsic) return undefined;
+    if (intrinsic === undefined) return undefined;
+    // A Promise someone else replaced (zone.js, Bluebird, core-js) is not wrapped: stacking on it would break its scheduling. zone.js's
+    // is the one exception, read through its own record of unhandled rejections instead of wrapped (`rejection-origin-zone.ts`).
+    const replaced = Native.prototype !== intrinsic;
 
     const hasFrames = options.hasFrames ?? DEFAULT_HAS_FRAMES;
     const capture: CaptureStackTrace | null =
@@ -157,6 +162,104 @@ export function installRejectionOrigins(
         return undefined;
       }
     };
+
+    const lookup = (reason: unknown): AsyncOrigin | undefined => {
+      if (isObject(reason)) return byReason.get(reason);
+      const hit = ring.get(keyOf(reason));
+      if (hit === undefined) return undefined;
+      if (now() - hit.at > ringTtl) {
+        ring.delete(keyOf(reason));
+        return undefined;
+      }
+      return hit.origin;
+    };
+
+    const build = (installed: readonly string[], restore: () => void): AsyncOriginRecorder => ({
+      originOf(reason) {
+        try {
+          let current: unknown = reason;
+          for (let depth = 0; depth <= CAUSE_DEPTH; depth++) {
+            const found = lookup(current);
+            if (found !== undefined || !isObject(current)) return found;
+            current = (current as { cause?: unknown }).cause;
+            // Only an OBJECT cause is followed: it is found by identity. A primitive (or absent) cause is looked up by its TEXT, which
+            // would hand any value whose cause is `'timeout'` / `0` / `undefined` the call site of an unrelated `reject('timeout')` /
+            // `reject(0)` / `reject(undefined)` (a primitive REASON is still found at depth 0, by its own key).
+            if (!isObject(current)) return undefined;
+          }
+        } catch {
+          // a hostile or revoked reason: no origin
+        }
+        return undefined;
+      },
+      originOfPromise(promise) {
+        return isObject(promise) ? byPromise.get(promise) : undefined;
+      },
+      adoptPromise(reason, promise) {
+        try {
+          if (!isObject(promise)) return;
+          const origin = byPromise.get(promise);
+          if (isObject(reason)) {
+            // an object reason keeps its first origin
+            if (origin !== undefined && lookup(reason) === undefined) remember(reason, origin);
+          } else if (origin !== undefined) {
+            remember(reason, origin); // text: the event's own promise is the truth, over whatever the same text recorded before
+          }
+          // else: the event's promise is not one we recorded (an async function's own promise, a `.then()` derivative): the text ring entry stays
+          // as the fallback. A native rejection with identical text could borrow it, which is far rarer than losing every wrapped rejection.
+        } catch {
+          // ignore
+        }
+      },
+      arm() {},
+      probeStack: undefined,
+      installed,
+      stop() {
+        active = false;
+        restore();
+      },
+    });
+
+    if (replaced) {
+      // zone.js: no wrapper; every unhandled `reject(x)` is read from zone.js's own record of it, at the moment it is made.
+      const hook = hookZoneUncaughtRejections({
+        global,
+        Native,
+        hasFrames,
+        onError,
+        // zone.js drains it: the rejection really is unhandled, so a framework that hands the reason (and ITS caller's frames) to the
+        // report is handing over an unhandled one, and this call site leads those frames. A rejection that was handled meanwhile is never
+        // drained, so a later `logException(sameText)` of an unrelated failure keeps its own frames.
+        onDrained: (reason, promise) => {
+          const origin = (isObject(promise) ? byPromise.get(promise) : undefined) ?? lookup(reason);
+          if (origin !== undefined) origin.stackless = true;
+        },
+        onUnhandled: (reason, promise, holder) => {
+          if (!recordable(reason)) return;
+          // zone.js records EVERY link of a `.then` chain that rejects unhandled, the derived ones from its own microtask drain, and a
+          // `throw` inside a `then` callback the same way: none has an application frame once zone.js's own are cut. Such a stack is no
+          // call site (it would lead with zone.js and set the issue's location): nothing is recorded, and a derived promise is lent the
+          // origin its reason already has. The stack is read NOW: the zone.js Error holds the promise, the zone and the task, and the
+          // records live as long as the reason (a sentinel object) or the ring.
+          const stack = holder.stack;
+          if (typeof stack !== 'string' || !hasFrames(stack)) {
+            const known = lookup(reason);
+            if (known !== undefined && isObject(promise)) byPromise.set(promise, known);
+            return;
+          }
+          const origin: AsyncOrigin = {
+            api: 'Promise',
+            target: undefined,
+            holder,
+            skip: 0,
+          };
+          remember(reason, origin);
+          if (isObject(promise)) byPromise.set(promise, origin);
+        },
+      });
+      if (hook === undefined) return undefined;
+      return build(ObjectFreeze(['Promise (zone.js)']), () => hook.stop());
+    }
 
     const nativeReject = Native.reject as Fn;
     const nativeWithResolvers = (Native as unknown as { withResolvers?: Fn }).withResolvers;
@@ -290,66 +393,16 @@ export function installRejectionOrigins(
     );
     markSdkWrapper((thrower) => ReflectApply(makeForwarder(thrower as unknown as Fn), Native, []));
 
-    const lookup = (reason: unknown): AsyncOrigin | undefined => {
-      if (isObject(reason)) return byReason.get(reason);
-      const hit = ring.get(keyOf(reason));
-      if (hit === undefined) return undefined;
-      if (now() - hit.at > ringTtl) {
-        ring.delete(keyOf(reason));
-        return undefined;
-      }
-      return hit.origin;
-    };
-
-    return {
-      originOf(reason) {
-        try {
-          let current: unknown = reason;
-          for (let depth = 0; depth <= CAUSE_DEPTH; depth++) {
-            const found = lookup(current);
-            if (found !== undefined || !isObject(current)) return found;
-            current = (current as { cause?: unknown }).cause;
-            // Only an OBJECT cause is followed: it is found by identity. A primitive (or absent) cause is looked up by its TEXT, which
-            // would hand any value whose cause is `'timeout'` / `0` / `undefined` the call site of an unrelated `reject('timeout')` /
-            // `reject(0)` / `reject(undefined)` (a primitive REASON is still found at depth 0, by its own key).
-            if (!isObject(current)) return undefined;
-          }
-        } catch {
-          // a hostile or revoked reason: no origin
-        }
-        return undefined;
-      },
-      originOfPromise(promise) {
-        return isObject(promise) ? byPromise.get(promise) : undefined;
-      },
-      adoptPromise(reason, promise) {
-        try {
-          if (!isObject(promise)) return;
-          const origin = byPromise.get(promise);
-          if (isObject(reason)) {
-            // an object reason keeps its first origin
-            if (origin !== undefined && lookup(reason) === undefined) remember(reason, origin);
-          } else if (origin !== undefined) {
-            remember(reason, origin); // text: the event's own promise is the truth, over whatever the same text recorded before
-          }
-          // else: the event's promise is not one we recorded (an async function's own promise, a `.then()` derivative): the text ring entry stays
-          // as the fallback. A native rejection with identical text could borrow it, which is far rarer than losing every wrapped rejection.
-        } catch {
-          // ignore
-        }
-      },
-      arm() {},
-      probeStack: undefined,
-      installed: ObjectFreeze([
+    return build(
+      ObjectFreeze([
         'Promise',
         'Promise.reject',
         ...(withResolvers !== undefined ? ['Promise.withResolvers'] : []),
       ]),
-      stop() {
-        active = false;
+      () => {
         if (global.Promise === proxy) global.Promise = Native;
       },
-    };
+    );
   } catch (error) {
     onError(error);
     return undefined;
