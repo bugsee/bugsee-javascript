@@ -274,7 +274,7 @@ function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number
  */
 function addDebugIds(
   profile: BrowserCpuProfile,
-  resolve: (urls: string[]) => Record<string, string> | undefined,
+  resolve: (urls: string[]) => Record<string, string | null> | undefined,
   onError: ((error: unknown) => void) | undefined,
 ): void {
   const urls = new Set<string>();
@@ -328,7 +328,7 @@ export interface SelfProfilerDeps {
    * The `debugIds` of the scripts a profile references (`urls` are its `callFrame.url`s, deduplicated, never empty):
    * `undefined` for none. Default: the crash-frame stamp's registrations and browser stack parser.
    */
-  debugIds?: (urls: string[]) => Record<string, string> | undefined;
+  debugIds?: (urls: string[]) => Record<string, string | null> | undefined;
 }
 
 export interface SelfProfiler {

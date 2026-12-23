@@ -510,6 +510,28 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ [frameUrls(doc)[1] as string]: 'esm-id' });
     });
 
+    posixIt(
+      'skips the join when ANY spelling of a file is conflicted (null), never reviving it through another spelling',
+      () => {
+        setStackAppRoot('/srv/my app');
+        const doc = buildProfileDocument(
+          profile(['file:///srv/my%20app/a.cjs', 'file:///srv/my%20app/b.cjs']),
+          {
+            timeOriginEpochMs: 0,
+            // the decoded spelling conflicted (null); the encoded one has an id (it would win through the fallback)
+            debugIds: () => ({ './a.cjs': null, '/srv/my%20app/a.cjs': 'C', './b.cjs': 'B' }),
+          },
+        );
+        expect(doc.debugIds).toEqual({ './b.cjs': 'B' });
+        // a conflict on ANOTHER spelling than the first one asked also cancels the join
+        const other = buildProfileDocument(profile(['file:///srv/my%20app/a.cjs']), {
+          timeOriginEpochMs: 0,
+          debugIds: () => ({ './a.cjs': 'X', '/srv/my%20app/a.cjs': null }),
+        });
+        expect('debugIds' in other).toBe(false);
+      },
+    );
+
     posixIt('asks the resolver for each distinct form once', () => {
       setStackAppRoot('/srv/my app');
       const seen: string[][] = [];

@@ -93,6 +93,21 @@ describe('buildDebugIdMap', () => {
     expect(map.get('https://cdn/a.js?token=%3Credacted%3E')).toBe('id-A');
   });
 
+  it('reports the omitted files through the optional conflicts set', () => {
+    const conflicts = new Set<string>();
+    buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+        [bundleStack('https://cdn/ok.js')]: 'id-ok',
+      },
+      parseV8Stack,
+      undefined,
+      conflicts,
+    );
+    expect([...conflicts]).toEqual(['https://cdn/a.js?token=%3Credacted%3E']);
+  });
+
   it('keeps a file that two registrations agree on', () => {
     const map = buildDebugIdMap(
       {
@@ -451,6 +466,29 @@ describe('debugIdsForFiles (the profile.json join map)', () => {
     [bundleStack('https://cdn/unused.js')]: 'unused-id',
   };
   const options = { globalObject: { _bugseeDebugIds: registry }, parseStack: parseV8Stack };
+
+  it('answers null for an asked file whose registrations conflict, so a caller can tell "conflicted" from "unregistered"', () => {
+    const globalObject = {
+      _bugseeDebugIds: {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+        [bundleStack('https://cdn/ok.js')]: 'id-ok',
+      },
+    };
+    const files = [
+      'https://cdn/a.js?token=%3Credacted%3E',
+      'https://cdn/ok.js',
+      'https://cdn/none.js',
+    ];
+    expect(debugIdsForFiles(files, { globalObject, parseStack: parseV8Stack })).toEqual({
+      'https://cdn/a.js?token=%3Credacted%3E': null,
+      'https://cdn/ok.js': 'id-ok',
+    });
+    // nothing but a conflict is still an answer (not `undefined`)
+    expect(
+      debugIdsForFiles([files[0] as string], { globalObject, parseStack: parseV8Stack }),
+    ).toEqual({ 'https://cdn/a.js?token=%3Credacted%3E': null });
+  });
 
   it('keys by the exact file string, only for files asked about, deduplicated', () => {
     const ids = debugIdsForFiles(

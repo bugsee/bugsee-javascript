@@ -1147,6 +1147,11 @@ describe('profile.json header and debugIds', () => {
       }),
     );
     expect(data.debugIds).toEqual({ 'https://app.example/main.js?token=%3Credacted%3E': 'ok' });
+    // a conflicted file (null) ships no id
+    const conflicted = await dataOf(
+      setup({ debugIds: () => ({ 'https://app.example/main.js?token=%3Credacted%3E': null }) }),
+    );
+    expect('debugIds' in conflicted).toBe(false);
     const bad = await dataOf(
       setup({
         debugIds: () => ({ 'https://app.example/main.js?token=%3Credacted%3E': 7 as never }),

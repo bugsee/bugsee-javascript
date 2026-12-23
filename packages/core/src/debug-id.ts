@@ -36,12 +36,13 @@ function accepts(
 
 /**
  * Build a `file → debugId` map from the registration map: parse each registered stack and key the debug-ID
- * by its TOP frame's file (the bundle that registered it). A file two registrations give different ids is left out.
+ * by its TOP frame's file (the bundle that registered it). A file two registrations give different ids is left out (and added to `conflicts` when one is passed).
  */
 export function buildDebugIdMap(
   debugIds: Record<string, string>,
   parseStack: (stack: string) => StackFrame[],
   accept?: (file: string, debugId: string) => boolean,
+  conflicts?: Set<string>,
 ): Map<string, string> {
   const map = new Map<string, string>();
   // Two registrations can scrub to ONE key (`a.js?token=A` and `a.js?token=B` both read `a.js?token=<redacted>`); with different ids
@@ -57,7 +58,10 @@ export function buildDebugIdMap(
       map.set(file, debugId);
     }
   }
-  for (const file of conflicting) map.delete(file);
+  for (const file of conflicting) {
+    map.delete(file);
+    conflicts?.add(file);
+  }
   return map;
 }
 
@@ -167,7 +171,7 @@ export interface DebugIdOptions {
 }
 
 /** The `file → debugId` map of the current registrations, vetted by the verifier when the runtime maps stacks. */
-function resolveDebugIdMap(options: DebugIdOptions): Map<string, string> {
+function resolveDebugIdMap(options: DebugIdOptions, conflicts?: Set<string>): Map<string, string> {
   const globalObject = options.globalObject ?? (globalThis as unknown);
   const debugIds = readDebugIds(globalObject);
   if (ObjectKeys(debugIds).length === 0) {
@@ -181,25 +185,27 @@ function resolveDebugIdMap(options: DebugIdOptions): Map<string, string> {
     verifier !== undefined && (options.runtimeMapsStacks ?? runtimeMapsStacks())
       ? verifier
       : undefined;
-  return buildDebugIdMap(debugIds, parseStack, verify);
+  return buildDebugIdMap(debugIds, parseStack, verify, conflicts);
 }
 
 /**
  * The `debugIds` map of a `profile.json`: `{ <file>: <debugId> }` for the files in `files` that a stamped bundle
  * registered, from the SAME registrations, parser and verifier as the crash-frame stamp (so both share one id space).
  * Each key is the caller's own string, matched by exact equality with the registration's scrubbed top-frame file, and
- * appears once. `undefined`, never `{}`, when no file has an id (no build injected any, or none of these files).
+ * appears once. A file whose registrations conflict (two ids) answers `null`. `undefined`, never `{}`, when no file has an id nor a conflict (no build injected any, or none of these files).
  */
 export function debugIdsForFiles(
   files: Iterable<string>,
   options: DebugIdOptions = {},
-): Record<string, string> | undefined {
-  const map = resolveDebugIdMap(options);
-  const found = new Map<string, string>();
+): Record<string, string | null> | undefined {
+  const conflicts = new Set<string>();
+  const map = resolveDebugIdMap(options, conflicts);
+  const found = new Map<string, string | null>();
   for (const file of files) {
-    const debugId = map.get(file);
+    // `null`: registered, but with ids that disagree. A caller joining through several spellings must not revive it through another.
+    const debugId = conflicts.has(file) ? null : map.get(file);
     // the registration global is page-writable: only a string is an id
-    if (typeof debugId === 'string') {
+    if (debugId === null || typeof debugId === 'string') {
       found.set(file, debugId);
     }
   }

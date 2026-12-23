@@ -40,7 +40,7 @@ export interface ProfileDocumentOptions {
     droppedSamples: number;
   };
   /** The `debugIds` of the (scrubbed) urls; default: the crash-frame stamp's registrations. */
-  debugIds?: (urls: string[]) => Record<string, string> | undefined;
+  debugIds?: (urls: string[]) => Record<string, string | null> | undefined;
   /** `file://` url to local path; default `node:url`'s `fileURLToPath` (injectable so the Windows spelling is testable anywhere). */
   fileUrlToPath?: (url: string) => string;
   /** Told when the resolver throws (the map is then left out; the profile is kept). */
@@ -140,14 +140,17 @@ export function buildProfileDocument(
     if (ids !== undefined) {
       // Keyed by the url each frame is WRITTEN with (exact equality is the contract), valued by whichever spelling was registered.
       const found = new Map<string, string>();
-      // String values only: a url named like an inherited member (`constructor`) has no id.
-      const own = (key: string | undefined): string | undefined => {
-        const id = key === undefined ? undefined : ids[key];
-        return typeof id === 'string' ? id : undefined;
+      // String values only: a url named like an inherited member (`constructor`) has no id. `null` is a CONFLICT (two registrations, two
+      // ids): the file has no join at all, so no other spelling of it may revive one.
+      const own = (key: string): string | null | undefined => {
+        const id = ids[key];
+        return id === null || typeof id === 'string' ? id : undefined;
       };
       for (const { shown, alts } of forms.values()) {
-        const id = [shown, ...alts].map(own).find((candidate) => candidate !== undefined);
-        if (id !== undefined) found.set(shown, id);
+        const answers = [shown, ...alts].map(own);
+        if (answers.includes(null)) continue;
+        const id = answers.find((candidate) => candidate !== undefined);
+        if (id !== undefined) found.set(shown, id as string);
       }
       if (found.size > 0) doc.debugIds = ObjectFromEntries(found);
     }
