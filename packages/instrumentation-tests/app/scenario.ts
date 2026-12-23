@@ -346,7 +346,7 @@ async function runDiskRecoveryScenario(launch: LaunchFn, collectorUrl: string): 
   }
   if (process.env.BUGSEE_E2E_PHASE === 'seed-retrying') {
     // Round 24 (item 7): the host handles an uncaught exception (`process.once`, added after launch), so the process lives on with
-    // nothing left to do; the SDK's crash report cannot reach the (unreachable) endpoint and retries. Uninstrumented the process exits
+    // nothing left to do; the SDK's report (an unhandled error: the process survives) cannot reach the (unreachable) endpoint and retries. Uninstrumented the process exits
     // at once; the retry back-offs held it ~70 s. It must now exit on its own, the report staged in the durable queue for the next launch.
     // Round 25 (item 1): …but only WITH a durable queue. `BUGSEE_E2E_STORE` = `memory` (capturedDataStore 'memory') or `norecover`
     // (on disk, recover:false) leaves the report only in memory: its retry back-off must keep the process alive until it is delivered,

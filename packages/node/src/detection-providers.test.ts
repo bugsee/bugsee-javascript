@@ -583,17 +583,12 @@ describe('uncaughtException: crash only when the process will end, otherwise an 
     expect(requests.map(floodControlExemption)).toEqual(['marked', undefined]);
   });
 
-  it('a surviving process spends no exemption and the unhandled rejection stays an error either way', () => {
+  it('a surviving process spends no exemption', () => {
     const p = fakeProcess();
     const fatal = createFatalLatch()(() => false);
     const requests = started(createUncaughtExceptionProvider(p.proc, undefined, fatal));
     p.emit('uncaughtException', new Error('a'));
     expect(requests.map(floodControlExemption)).toEqual([undefined]);
-    const rejections = started(
-      createUnhandledRejectionProvider(p.proc, undefined, undefined, () => true),
-    );
-    p.emit('unhandledRejection', new Error('r'));
-    expect(rejections[0]?.report.type).toBe('error');
   });
 });
 

@@ -919,6 +919,27 @@ describe('launch', () => {
     });
   });
 
+  it('a logged error rethrown to uncaughtException in a SURVIVING process is ONE report, filed as an error, not a crash', async () => {
+    const fp = fakeProcess();
+    fp.addHostListener('uncaughtException');
+    const transport = uploadTransport();
+    const client = launchTracked(
+      'tok',
+      baseOptions({ process: fp.proc, transport, captureStore: memStore() }),
+    );
+    const error = new Error('logged then rethrown, survived');
+    void client.logException(error);
+    fp.fire('uncaughtException', error); // the SAME object reaches the detector
+    await client.flush();
+    const issues = transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues'));
+    expect(issues).toHaveLength(1);
+    expect(JSON.parse((issues[0]?.[1] as HttpRequestOptions).body as string)).toMatchObject({
+      summary: 'logged then rethrown, survived',
+      type: 'error',
+    });
+    expect(fp.exit).not.toHaveBeenCalled();
+  });
+
   it('installs the crash handler but does not exit when exitOnUncaught is false', async () => {
     const fp = fakeProcess();
     const transport = uploadTransport();
