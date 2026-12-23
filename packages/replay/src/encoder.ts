@@ -12,5 +12,5 @@ import { gzipSync, strToU8 } from 'fflate';
  * `fileEncoders` entry: `(payloads: unknown[]) => Uint8Array`.
  */
 export function encodeReplay(payloads: unknown[]): Uint8Array {
-  return gzipSync(strToU8(JSON.stringify(payloads)));
+  return gzipSync(strToU8(JSON.stringify(payloads)), { mtime: 0 }); // MTIME 0: deterministic bytes, no wall-clock stamp (#652);
 }

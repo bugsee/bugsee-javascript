@@ -1,5 +1,5 @@
 import { gunzipSync, strFromU8 } from 'fflate';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeReplay } from './encoder';
 
 /** Decode a replay.bin back to the rrweb event array (what the dashboard player does). */
@@ -8,6 +8,20 @@ function decode(bytes: Uint8Array): unknown {
 }
 
 describe('encodeReplay', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('writes MTIME 0, so the bytes do not depend on the wall clock (#652)', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.999Z'));
+    const first = encodeReplay([{ type: 4 }]);
+    vi.setSystemTime(new Date('2026-01-01T00:00:01.001Z'));
+    const second = encodeReplay([{ type: 4 }]);
+    expect(Array.from(first.subarray(4, 8))).toEqual([0, 0, 0, 0]);
+    expect(second).toEqual(first);
+  });
+
   it('gzips the rrweb event stream (replay.bin) and round-trips back to the events', () => {
     const events = [
       { type: 2, data: { node: 'full-snapshot' }, timestamp: 1000 },
