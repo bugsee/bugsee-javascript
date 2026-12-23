@@ -57,16 +57,6 @@ describe('unhandled rejections: handled flag, never a crash', () => {
     expect(crashOf().handled).toBe(false);
   });
 
-  it('an `uncaught` flag cannot turn a rejection into a crash', async () => {
-    const { client, last, crashOf } = setup();
-    await asInternalClient(client).logException(new Error('r'), {
-      mechanism: 'unhandledrejection',
-      uncaught: true,
-    });
-    expect(last().source.type).toBe('error');
-    expect(crashOf().handled).toBe(false);
-  });
-
   it('reportUnhandledRejectionsAsHandled: a logException rejection is handled', async () => {
     const { client, last, crashOf } = setup({ reportUnhandledRejectionsAsHandled: true });
     await asInternalClient(client).logException(new Error('r'), {
@@ -74,16 +64,6 @@ describe('unhandled rejections: handled flag, never a crash', () => {
     });
     expect(last().source).toEqual({ type: 'error', mechanism: 'unhandledrejection' });
     expect(crashOf().handled).toBe(true);
-  });
-
-  it('the option does not touch an uncaught crash', async () => {
-    const { client, last, crashOf } = setup({ reportUnhandledRejectionsAsHandled: true });
-    await asInternalClient(client).logException(new Error('u'), {
-      mechanism: 'uncaught',
-      uncaught: true,
-    });
-    expect(last().source.type).toBe('crash');
-    expect(crashOf().handled).toBe(false);
   });
 
   it('the option touches ONLY rejections: a programmatic report stays handled and a framework `unhandled` report stays unhandled', async () => {
@@ -203,16 +183,6 @@ describe('framework-hook mechanisms are detected like a window error', () => {
     const { client, crashOf } = setup();
     await client.logException(new Error('app'), { unhandled: true } as never);
     expect(crashOf().handled).toBe(true);
-  });
-
-  it('with `uncaught` too the crash wins (a rethrown error)', async () => {
-    const { client, last, crashOf } = setup();
-    await asInternalClient(client).logException(new Error('f'), {
-      unhandled: true,
-      uncaught: true,
-    });
-    expect(last().source.type).toBe('crash');
-    expect(crashOf().handled).toBe(false);
   });
 
   it('a handled hook report is an error with handled true and the hook label', async () => {

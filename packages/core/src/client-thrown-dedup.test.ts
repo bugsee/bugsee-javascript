@@ -1,4 +1,4 @@
-import { BugseeOption, Severity } from '@bugsee/protocol';
+import { Severity } from '@bugsee/protocol';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { describe, expect, it, vi } from 'vitest';
 import { asInternalClient, createClient } from './client';
@@ -285,14 +285,6 @@ describe('createClient — one thrown object is one report across logException a
     expect(types()).toEqual([]);
   });
 
-  it('the detector skips an error logException already took (the withBugseeEvent rethrow)', async () => {
-    const { client, detect, types } = setup();
-    const error = new Error('sw fetch handler boom');
-    await asInternalClient(client).logException(error, { mechanism: 'uncaught', uncaught: true });
-    detect(error);
-    expect(types()).toEqual(['crash']);
-  });
-
   // Merged with the stackless follow-up's sink answer (`false` = DROPPED, may be reported again): a dedup hit is FINAL, whether it
   // upgraded the report, stood behind a veto or was a repeat; only a flood-control drop answers `false`.
   it('a dedup hit answers the detector `true` (accounted for), never `false` (dropped, report again)', async () => {
@@ -433,58 +425,6 @@ describe('createClient — one thrown object is one report across logException a
         expect(report).not.toHaveBeenCalled();
       },
     );
-  });
-
-  it('logException({ uncaught: true }) files the report a crash detector would: crash, unhandled, crash severity', async () => {
-    const { client, last } = setup();
-    await asInternalClient(client).logException(new Error('escapes to the host'), {
-      mechanism: 'uncaught',
-      uncaught: true,
-    });
-    expect(last().source).toEqual({ type: 'crash', mechanism: 'uncaught' });
-    expect(last().report.type).toBe('crash');
-    expect(last().report.severity).toBe('blocker');
-    expect((last().report.crash as CrashJson).handled).toBe(false);
-  });
-
-  it('logException({ uncaught: true }) honours detectCrashes: false — the handled error shape, not a crash', async () => {
-    const { client, last } = setup({ isEnabled: (option) => option !== BugseeOption.DetectCrash });
-    await asInternalClient(client).logException(new Error('crash detection off'), {
-      mechanism: 'uncaught',
-      uncaught: true,
-    });
-    expect(last().source).toEqual({ type: 'error', mechanism: 'uncaught' });
-    expect(last().report.type).toBe('error');
-    expect((last().report.crash as CrashJson).handled).toBe(true);
-  });
-
-  it('logException({ uncaught: true }) with an option gate that throws: reported as the handled error', async () => {
-    const onError = vi.fn();
-    const { client, last } = setup({
-      onError,
-      isEnabled: (option) => {
-        if (option === BugseeOption.DetectCrash) throw new Error('gate broke');
-        return true;
-      },
-    });
-    await asInternalClient(client).logException(new Error('gate'), { uncaught: true });
-    expect(last().report.type).toBe('error');
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'gate broke' }));
-  });
-
-  it('logException({ uncaught: true }) defaults the mechanism to uncaught', async () => {
-    const { client, last } = setup();
-    await asInternalClient(client).logException(new Error('x'), { uncaught: true });
-    expect(last().source).toEqual({ type: 'crash', mechanism: 'uncaught' });
-  });
-
-  it('an explicit severity survives uncaught: true', async () => {
-    const { client, last } = setup();
-    await asInternalClient(client).logException(new Error('x'), {
-      uncaught: true,
-      severity: 'low',
-    });
-    expect(last().report.severity).toBe('low');
   });
 
   it('logException skips an error the detector already reported', async () => {
@@ -666,15 +606,6 @@ describe('createClient — one thrown object is one report across logException a
     expect(await client.logException(error)).toEqual({ ok: true });
     expect(types()).toEqual(['error']);
     expect(await client.logException(error)).toEqual({ ok: false }); // now the error stands for it
-    // ...and logException({ uncaught: true }) of a vetoed crash is the same type: quiet
-    client.setReportHandler({ before: () => null });
-    const again = new Error('vetoed crash, logged as uncaught');
-    detect(again);
-    client.setReportHandler(null);
-    expect(await asInternalClient(client).logException(again, { uncaught: true })).toEqual({
-      ok: false,
-    });
-    expect(types()).toEqual(['error']);
   });
 
   it('a throwing onReportSite AND a throwing onError still cost nothing: logException reports, never throws', async () => {
@@ -1143,19 +1074,6 @@ describe('createClient — a crash detector upgrades the unread logException rep
     expect(put).toHaveBeenCalledTimes(1);
   });
 
-  it('an uncaught ERROR never changes a logged report that is a crash (the crash stays, one report)', async () => {
-    const { client, detect, uploaded, put } = built();
-    const error = new Error('logged as a crash');
-    const result = asInternalClient(client).logException(error, {
-      mechanism: 'uncaught',
-      uncaught: true,
-    });
-    detect(error, 'error');
-    await result;
-    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
-    expect(put).toHaveBeenCalledTimes(1);
-  });
-
   it('a report whose `crash` the application’s `before` removed has nothing to flip: still one report, no error', async () => {
     const onError = vi.fn();
     const { client, detect, uploaded } = built({
@@ -1258,16 +1176,6 @@ describe('createClient — a crash detector upgrades the unread logException rep
     expect(uploaded()).toEqual([
       expect.objectContaining({ type: 'crash', severity: Severity.Medium }),
     ]);
-  });
-
-  it('a report that already is a crash (uncaught: true) needs no upgrade and no second report', async () => {
-    const { client, detect, uploaded, markerTypes } = built();
-    const error = new Error('rethrown by a wrapper that said so');
-    const result = asInternalClient(client).logException(error, { uncaught: true });
-    detect(error);
-    await result;
-    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
-    expect(markerTypes).toEqual(['crash']);
   });
 
   it('TOO LATE (assembly already read the report): the crash is filed as well, never lost', async () => {
@@ -2016,19 +1924,6 @@ describe('createClient — round 15: the upgrade and the forgotten claim, throug
     ]);
   });
 
-  it("a vetoed logged CRASH (`uncaught`) silences that object's crash detection, not a rejection of it", async () => {
-    const { client, crashOf, sent } = realClient();
-    client.setReportHandler({
-      before: (request) => (request.report.type === 'crash' ? null : request),
-    });
-    const error = new Error('logged as uncaught, crash vetoed');
-    await asInternalClient(client).logException(error, { mechanism: 'uncaught', uncaught: true });
-    crashOf(error); // the vetoed type: stays quiet behind the veto
-    crashOf(error, 'error'); // another type: its own report
-    await client.flush();
-    expect(sent().map(([type]) => type)).toEqual(['error']);
-  });
-
   it("an email the error's `before` removed stays removed on the crash upgrade (no second fill)", async () => {
     const { client, crashOf, sent } = realClient();
     client.setUserIdentifier('alice@example.com');
@@ -2210,17 +2105,13 @@ describe('createClient — round 15: the upgrade and the forgotten claim, throug
       }
     });
 
-    it('held: only a logged OBJECT that could still be rethrown (not a logged crash, a primitive, or a detector report)', async () => {
+    it('held: only a logged OBJECT that could still be rethrown (not a primitive or a detector report)', async () => {
       const holds: string[] = [];
       const { client, crashOf, submit, sent } = realClient(undefined, {
         holdLoggedReport: () => {
           holds.push('hold');
           return new Promise<void>(() => {}); // never ends: what is held is never sent below
         },
-      });
-      await asInternalClient(client).logException(new Error('already the crash'), {
-        mechanism: 'uncaught',
-        uncaught: true,
       });
       await client.logException('a string');
       crashOf(new Error('detected'));
@@ -2232,11 +2123,11 @@ describe('createClient — round 15: the upgrade and the forgotten claim, throug
       );
       await drainMicrotasks();
       expect(holds).toEqual([]);
-      expect(sent()).toHaveLength(4);
+      expect(sent()).toHaveLength(3);
       void client.logException(new Error('held'));
       await drainMicrotasks();
       expect(holds).toEqual(['hold']);
-      expect(sent()).toHaveLength(4);
+      expect(sent()).toHaveLength(3);
     });
 
     it('two held reports, released together by one flush', async () => {
