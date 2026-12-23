@@ -189,8 +189,8 @@ const GZIP_BUDGET = 99 * KB; // raised from 98 KiB, see the #654 entry below
 // rule and the eight framework mechanism names to the shared core / protocol the WebView bundles. 289,981 B raw / 99,847 B gzip
 // measured on the PR (the previous 283 KiB limit was 289,792 B); 1,859 B raw and 505 B gzip headroom.
 // Raised again, on purpose, to 286 KiB raw (292,864 B) / 99 KiB gzip (101,376 B) under the owner's standing approval for the Web API
-// audit series (2026-12-23, #654): 290,416 B raw / 100,012 B gzip on main (after #663 / #661) to 292,234 B raw / 100,736 B gzip with the `data:`
-// frame redaction (+1,818 / +724; 630 B of headroom on raw, 640 B on gzip; 286 KiB is the smallest raw step that fits, and
+// audit series (2026-12-23, #654): 290,589 B raw / 100,082 B gzip on main (after #670) to 292,407 B raw / 100,798 B gzip with the `data:`
+// frame redaction (+1,818 / +716; 457 B of headroom on raw, 578 B on gzip; 286 KiB is the smallest raw step that fits, and
 // 98 KiB gzip (100,352 B) no longer fits): the eval-origin redaction pass, the multi-line (Bun) `data:` frame
 // handling, the `data:` file and `fn@data:` separator checks and the debug-id join skip in the shared crash-frame scrubber
 // (`core/stack.ts`, `core/debug-id.ts`) that the WebView bundles. No structural fix: it is the report-path frame scrubber, not
