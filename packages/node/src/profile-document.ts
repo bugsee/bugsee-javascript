@@ -1,0 +1,179 @@
+import { fileURLToPath } from 'node:url';
+import { debugIdsForFiles, sanitizeQueryTail, scrubFramePath } from '@bugsee/core';
+import { NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
+import type { CpuProfile } from './cpu-profiler';
+
+// The `profile.json` DOCUMENT on node/bun (spec: `sdk/reporting/bundle/profile.md`): the merged V8 `.cpuprofile` plus a
+// top-level `debugIds` map and a `bugsee` header (the wall-clock anchor, and the truncation marker when chunks were
+// dropped). DevTools and speedscope ignore the two extra keys.
+//
+// Frame urls are scrubbed by the SAME rules as a crash frame's `file` (`file://` stripped, a dependency cut at its first
+// `node_modules/`, an application path relative to the app root), so the profile carries the same data class as a crash
+// report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way) equal the urls the frames carry.
+// Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). One deliberate exception:
+// on a Windows host a file under the app root whose path holds `?`, `#` or `%` is written relative (`./src/C%23/util.js`), where an ES
+// module crash frame still ships the absolute `/C:/Users/…` (bugsee-javascript#657); the debug-id join covers both spellings.
+
+/** The top-level `bugsee` key of `profile.json`. */
+export interface ProfileHeader {
+  /** Epoch ms at which the profile's clock read 0, measured when the newest chunk was collected (absent when it could not be). */
+  timeOriginEpochMs?: number;
+  truncated?: true;
+  /** The budget that tripped (the most recent drop's). */
+  reason?: 'samples' | 'stacks';
+  droppedChunks?: number;
+  droppedSamples?: number;
+}
+
+export type ProfileDocument = CpuProfile & {
+  debugIds?: Record<string, string>;
+  bugsee: ProfileHeader;
+};
+
+export interface ProfileDocumentOptions {
+  /** Epoch ms of the profile clock's zero; omitted from the header when not a finite number. */
+  timeOriginEpochMs: number;
+  /** Present when the memory backstop dropped chunks that were still in the window. */
+  truncation?: {
+    reason: 'samples' | 'stacks';
+    droppedChunks: number;
+    droppedSamples: number;
+  };
+  /** The `debugIds` of the (scrubbed) urls; default: the crash-frame stamp's registrations. */
+  debugIds?: (urls: string[]) => Record<string, string | null> | undefined;
+  /** `file://` url to local path; default `node:url`'s `fileURLToPath` (injectable so the Windows spelling is testable anywhere). */
+  fileUrlToPath?: (url: string) => string;
+  /** Told when the resolver throws (the map is then left out; the profile is kept). */
+  onError?: (error: unknown) => void;
+}
+
+interface FrameNode {
+  callFrame?: { url?: unknown };
+}
+
+/**
+ * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (the `alts`).
+ * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
+ * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
+ * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
+ * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
+ * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
+ * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
+ * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
+ * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the encoded absolute and (on a backslash host only) the decoded spelling then only serving the join; a decoded spelling holding `?`, `#` or `%` on a POSIX host is never a join alternate (it would read as another module's key).
+ */
+function formsOf(url: string, toPath: (url: string) => string): { shown: string; alts: string[] } {
+  const encoded = scrubFramePath(url);
+  if (!url.startsWith('file://')) return { shown: encoded, alts: [] };
+  const cut = url.search(/[?#]/);
+  // The suffix is sanitized exactly as an ES module crash frame sanitizes it (its `?token=…` must not ship, and the written url is the join key).
+  const suffix = cut < 0 ? '' : sanitizeQueryTail(url.slice(cut));
+  let path: string;
+  try {
+    path = toPath(cut < 0 ? url : url.slice(0, cut));
+  } catch {
+    return { shown: encoded, alts: [] }; // not a local path (a remote host, a malformed escape)
+  }
+  // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
+  // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
+  const scrubbed = scrubFramePath(path) + suffix;
+  // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
+  // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
+  // encoded spelling (an ES module crash frame's), which the cut handles.
+  // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
+  // suffix or as another file's escape and collide with a different module's frame: keep an encoded spelling, which is
+  // injective (the absolute one, or on a backslash host under the root the relative one below). Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
+  const decoded = scrubbed.slice(0, scrubbed.length - suffix.length);
+  if (/[?#%]/.test(decoded) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
+    // On a backslash host a file under the application root keeps the root cut AND the injective spelling: its decoded relative
+    // path with each segment encoded (`./src/C%23/util.js`); the encoded absolute spelling an ES module crash frame carries there
+    // (`/C:/Users/…`, which names the volume and the user) is then only a join spelling, as is the decoded one.
+    const relative =
+      path.includes('\\') && scrubbed.startsWith('./')
+        ? `./${decoded.slice(2).split('\\').map(encodeURIComponent).join('/')}${suffix}`
+        : undefined;
+    const shown = relative ?? encoded;
+    // The decoded spelling is a join alternate only where it cannot read as another module's key: `a%3Fb.mjs` decodes to `a?b.mjs`,
+    // which is ALSO the written url of the distinct module `file:///srv/app/a?b.mjs` (file `a`, query `?b.mjs`), so it must not supply
+    // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). A Windows host is exempt: a
+    // Windows ES module registration is keyed by the absolute `/C:/…` spelling and never takes the root cut, so nothing collides.
+    const ambiguous = /[?#%]/.test(decoded) && !path.includes('\\');
+    return { shown, alts: [encoded, ...(ambiguous ? [] : [scrubbed])].filter((f) => f !== shown) };
+  }
+  return { shown: scrubbed, alts: encoded === scrubbed ? [] : [encoded] };
+}
+
+/** Build the document from a merged profile, WITHOUT touching it (a lone retained chunk comes back from the merge as is). */
+export function buildProfileDocument(
+  profile: CpuProfile,
+  options: ProfileDocumentOptions,
+): ProfileDocument {
+  const toPath = options.fileUrlToPath ?? fileURLToPath;
+  const forms = new Map<string, { shown: string; alts: string[] }>();
+  const asked = new Set<string>();
+  const nodes = profile.nodes.map((raw) => {
+    const node = raw as FrameNode;
+    // `positionTicks` (per-line ticks, which a lone retained chunk still carries) is not part of the document (the merge drops it
+    // from a rebuilt one): it would cost size for a viewer that reads only `hitCount`, and it names source lines.
+    const { positionTicks: _ticks, ...rest } = raw as FrameNode & { positionTicks?: unknown };
+    const url = node.callFrame?.url;
+    if (typeof url !== 'string') return rest;
+    let form = forms.get(url);
+    if (form === undefined) {
+      form = formsOf(url, toPath);
+      forms.set(url, form);
+    }
+    if (form.shown !== '') asked.add(form.shown);
+    for (const alt of form.alts) asked.add(alt);
+    return { ...rest, callFrame: { ...node.callFrame, url: form.shown } };
+  });
+  const doc: ProfileDocument = {
+    ...profile,
+    nodes,
+    bugsee: {
+      ...(NumberIsFinite(options.timeOriginEpochMs)
+        ? { timeOriginEpochMs: options.timeOriginEpochMs }
+        : {}),
+      ...(options.truncation !== undefined
+        ? { truncated: true as const, ...options.truncation }
+        : {}),
+    },
+  };
+  try {
+    const resolve = options.debugIds ?? ((files: string[]) => debugIdsForFiles(files));
+    const ids = resolve([...asked]);
+    if (ids !== undefined) {
+      // Keyed by the url each frame is WRITTEN with (exact equality is the contract), valued by whichever spelling was registered.
+      const found = new Map<string, string>();
+      // String values only: a url named like an inherited member (`constructor`) has no id. `null` is a CONFLICT (two registrations, two
+      // ids): the file has no join at all, so no other spelling of it may revive one.
+      const own = (key: string): string | null | undefined => {
+        const id = ids[key];
+        return id === null || typeof id === 'string' ? id : undefined;
+      };
+      // A written url several raw urls share is blocked as soon as ANY of them is conflicted (whatever the iteration order).
+      const blocked = new Set<string>();
+      const answered: Array<[string, string | undefined]> = [];
+      for (const { shown, alts } of forms.values()) {
+        const answers = [shown, ...alts].map(own);
+        if (answers.includes(null)) blocked.add(shown);
+        else
+          answered.push([
+            shown,
+            answers.find((candidate) => candidate !== undefined) as string | undefined,
+          ]);
+      }
+      for (const [shown, id] of answered) {
+        if (id !== undefined && !blocked.has(shown)) found.set(shown, id);
+      }
+      if (found.size > 0) doc.debugIds = ObjectFromEntries(found);
+    }
+  } catch (error) {
+    try {
+      options.onError?.(error);
+    } catch {
+      // a throwing host sink must not cost the profile
+    }
+  }
+  return doc;
+}

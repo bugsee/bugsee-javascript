@@ -1,6 +1,13 @@
-import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
+import {
+  type CaptureDataEntry,
+  CaptureDataEntryBase,
+  debugIdsForFiles,
+  type Scheduler,
+  scrubFramePath,
+} from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
-import { MathCeil, MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
+import { MathCeil, MathMax, MathRound, NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
+import { parseStack } from './stack';
 
 // Opt-in sampled CPU profiling in the browser, over the JS Self-Profiling API (`new Profiler({ sampleInterval,
 // maxBufferSize })`, Chromium 94+). It produces the SAME `profile` FileType node does: `profile.json`, a bare V8
@@ -52,22 +59,35 @@ export interface BrowserCpuProfile {
   endTime: number;
   samples: number[];
   timeDeltas: number[];
-  /** Present only when the memory backstop dropped chunks that were still inside the window (see `TruncationMarker`). */
-  bugsee?: TruncationMarker;
+  /**
+   * The source-map join: `{ <callFrame.url>: <debugId> }` for the scripts of a stamped build that the profile references
+   * (exact string keys, deduplicated). Absent when no script has an id.
+   */
+  debugIds?: Record<string, string>;
+  /** The header (see `ProfileHeader`): always present on what `snapshot` returns. */
+  bugsee?: ProfileHeader;
 }
 
 /**
- * The top-level `bugsee` key of a truncated `profile.json`. DevTools and speedscope ignore unknown keys, and neither
- * the upload contract nor the platform spec constrains the body of a `profile` file (only its FileType), so the
- * marker rides the profile itself.
+ * The top-level `bugsee` key of `profile.json` (spec: `sdk/reporting/bundle/profile.md`). DevTools and speedscope ignore
+ * unknown keys. It always carries the wall-clock anchor; the truncation fields ride it only when the memory backstop
+ * dropped chunks that were still inside the window.
  */
-export interface TruncationMarker {
-  truncated: true;
+export interface ProfileHeader {
+  /**
+   * Epoch milliseconds at which the profile's clock (`performance.now()`'s) read 0, measured when the profile is assembled: the wall time of a
+   * sample is `timeOriginEpochMs + (startTime + sum(timeDeltas)) / 1000`.
+   */
+  timeOriginEpochMs: number;
+  truncated?: true;
   /** The budget that tripped (the most recent drop's). */
-  reason: 'samples' | 'stacks';
-  droppedChunks: number;
-  droppedSamples: number;
+  reason?: 'samples' | 'stacks';
+  droppedChunks?: number;
+  droppedSamples?: number;
 }
+
+/** Resources the crash-frame scrubber does not sanitize itself (see `convertProfilerTraces`): every `data:` url and any scheme with no `://`. */
+const SANITIZE_FIRST = /^\s*data:|^(?!.*:\/\/)/i;
 
 /** V8's own name for time with no JS on the stack (native work, or idle): a sample that carries no `stackId`. */
 const PROGRAM = '(program)';
@@ -82,7 +102,7 @@ const GAP_INTERVALS = 5;
 /**
  * Convert sampled traces to ONE V8 cpuprofile. Each trace stack becomes one call-tree node (its `parentId` is the
  * caller), the traces' trees are kept side by side under a single root (their stack ids are per trace), and
- * `resources` (script URLs) go through the URL sanitizer. Samples earlier than `cutoffMs` are dropped, so the
+ * `resources` (script URLs) are scrubbed like a crash frame's `file` (URL sanitizer included). Samples earlier than `cutoffMs` are dropped, so the
  * result spans at most the rolling window. `undefined` when no sample remains.
  */
 export function convertProfilerTraces(
@@ -131,7 +151,14 @@ export function convertProfilerTraces(
 
   for (const trace of traces) {
     const before = points.length;
-    const urls = trace.resources.map((resource) => sanitizeUrl(resource));
+    // Whatever a crash frame of the same script carries as its `file` (and so what the debug-id registrations are keyed by); a
+    // `data:` script is redacted here and not in a crash frame (the safer side; it is never stamped).
+    const urls = trace.resources.map((resource) =>
+      // A URL goes through the crash-frame scrubber alone: it sanitizes it itself, once (a `file://`/`webpack://` query tail too;
+      // sanitizing first would encode a nested url twice and no longer equal a crash frame's `file`). The sanitizer runs FIRST only
+      // where the scrubber would not reach it: every `data:` url and any other scheme with no `://`.
+      scrubFramePath(SANITIZE_FIRST.test(resource) ? sanitizeUrl(resource) : resource),
+    );
     const ids: number[] = [];
     for (const stack of trace.stacks) {
       const frame = trace.frames[stack.frameId];
@@ -241,6 +268,37 @@ function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number
   for (const point of points) point.id = renumbered.get(point.id) as number;
 }
 
+/**
+ * Add the `debugIds` map of the scripts `profile` references. A resolver that throws costs the map (reported through `onError`),
+ * never the profile.
+ */
+function addDebugIds(
+  profile: BrowserCpuProfile,
+  resolve: (urls: string[]) => Record<string, string | null> | undefined,
+  onError: ((error: unknown) => void) | undefined,
+): void {
+  const urls = new Set<string>();
+  for (const node of profile.nodes) if (node.callFrame.url !== '') urls.add(node.callFrame.url);
+  if (urls.size === 0) return; // an idle page: nothing to join
+  try {
+    const ids = resolve([...urls]);
+    if (ids === undefined) return;
+    // Only urls this profile references, with string ids, and never an empty map (a custom resolver may answer for more).
+    const found = new Map<string, string>();
+    for (const url of urls) {
+      const id = ids[url];
+      if (typeof id === 'string') found.set(url, id);
+    }
+    if (found.size > 0) profile.debugIds = ObjectFromEntries(found);
+  } catch (error) {
+    try {
+      onError?.(error); // every time, not through the one-shot latch: it must not hide a later "cannot profile" report (nor be hidden by one)
+    } catch {
+      // a throwing host sink must not cost the profile
+    }
+  }
+}
+
 /** The page-visibility seam: the profiler pauses while the tab is hidden. */
 export interface PageVisibility {
   isHidden(): boolean;
@@ -264,6 +322,13 @@ export interface SelfProfilerDeps {
   perfNow?: () => number;
   /** Receives the one-time "cannot profile" report and any stop failure. */
   onError?: (error: unknown) => void;
+  /** Wall-clock epoch milliseconds (default `Date.now`); the anchor is this minus `perfNow()`. Injectable for tests. */
+  wallNow?: () => number;
+  /**
+   * The `debugIds` of the scripts a profile references (`urls` are its `callFrame.url`s, deduplicated, never empty):
+   * `undefined` for none. Default: the crash-frame stamp's registrations and browser stack parser.
+   */
+  debugIds?: (urls: string[]) => Record<string, string | null> | undefined;
 }
 
 export interface SelfProfiler {
@@ -339,6 +404,8 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
     MIN_SAMPLE_INTERVAL_MS,
   );
   const perfNow = deps.perfNow ?? ((): number => performance.now());
+  const wallNow = deps.wallNow ?? ((): number => Date.now());
+  const debugIdsFor = deps.debugIds ?? ((urls: string[]) => debugIdsForFiles(urls, { parseStack }));
   const chunkMs = positive(deps.chunkMs ?? CHUNK_MS, CHUNK_MS);
   // The buffer is sized from the CHUNK, never the window: it is bounded however long `maxRecordingTime` is.
   const maxBufferSize = MathCeil((chunkMs / sampleIntervalMs) * BUFFER_CHUNKS);
@@ -536,15 +603,21 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
           const cutoff = perfNow() - windowMs;
           const profile = convertProfilerTraces(reportChunks(cutoff), cutoff, sampleIntervalMs);
           if (profile === undefined) return [];
+          addDebugIds(profile, debugIdsFor, onError);
           const lost = dropped.filter((d) => d.end >= cutoff);
-          if (lost.length > 0) {
-            profile.bugsee = {
-              truncated: true,
-              reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
-              droppedChunks: lost.length,
-              droppedSamples: lost.reduce((sum, d) => sum + d.samples, 0),
-            };
-          }
+          profile.bugsee = {
+            // Measured now, against the clock the samples are on (`performance.now()`): places samples taken AFTER a page-clock
+            // adjustment or a suspend correctly, which `performance.timeOrigin + performance.now()` does not (earlier ones are off by the jump).
+            timeOriginEpochMs: MathRound(wallNow() - perfNow()),
+            ...(lost.length > 0
+              ? {
+                  truncated: true as const,
+                  reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
+                  droppedChunks: lost.length,
+                  droppedSamples: lost.reduce((sum, d) => sum + d.samples, 0),
+                }
+              : {}),
+          };
           return [new CaptureDataEntryBase('profile', now, profile)];
         } catch (error) {
           report(error); // a malformed trace costs the profile, never the report

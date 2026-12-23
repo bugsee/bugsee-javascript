@@ -8,6 +8,16 @@ import process from 'node:process';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
 import { fireBeforeCases } from './before-fail-open';
 
+// The id this file is stamped with (the `//# debugId=` comment at its end: a runtime that maps stacks, tsx's `--enable-source-maps`,
+// only joins a registration whose file still carries it).
+const E2E_SCENARIO_DEBUG_ID = '5f3c1c2e-7a4b-4c1e-9d2a-0b6e8f4a1c77';
+
+// What the build plugin's injected stub does for a stamped bundle: register this module's debug id under the stack whose TOP frame
+// is this very file. The report's crash frames, and (#621) the CPU profile's `debugIds`, join to a source map through it.
+const registry = globalThis as unknown as { _bugseeDebugIds?: Record<string, string> };
+registry._bugseeDebugIds = registry._bugseeDebugIds ?? {};
+registry._bugseeDebugIds[new Error().stack ?? ''] = E2E_SCENARIO_DEBUG_ID;
+
 export type LaunchFn = (token: string, options?: BugseeLaunchOptions) => Bugsee | Promise<Bugsee>;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,6 +37,20 @@ function e2eHangSpin(ms: number): void {
   if (acc < 0) {
     throw new Error('unreachable'); // keeps `acc` live (never thrown — acc is always >= 0)
   }
+}
+
+/**
+ * ~ms of named CPU work in the stamped scenario module, run before the programmatic report so the profile attached to it holds
+ * a sampled frame of THIS file (the e2e joins its `debugIds` entry to that frame's url). Without it the segment could hold only
+ * SDK frames.
+ */
+function e2eStampedWork(ms: number): number {
+  const end = Date.now() + ms;
+  let acc = 0;
+  while (Date.now() < end) {
+    acc += Math.sqrt(acc + 1);
+  }
+  return acc;
 }
 
 const noteOnError = (e: unknown): void => {
@@ -60,6 +84,8 @@ async function runMainScenario(launch: LaunchFn, collectorUrl: string): Promise<
   // A real outgoing request the network interceptor captures (not internal-tagged → recorded).
   const res = await fetch(`${collectorUrl}/echo?probe=instrumentation`);
   await res.text();
+
+  e2eStampedWork(60); // under the 100 ms hang threshold: not a hang itself
 
   // A logged exception → an error report bundle (drains the capture window: logs + network).
   await client.logException(new Error('e2e instrumented failure'));
@@ -1221,3 +1247,5 @@ async function runDoubleSignal(
   await sleep(5000);
   console.log('e2e once survived');
 }
+
+//# debugId=5f3c1c2e-7a4b-4c1e-9d2a-0b6e8f4a1c77

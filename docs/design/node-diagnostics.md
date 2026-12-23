@@ -72,8 +72,9 @@ domain**, so CPU profiling works on both runtimes while a live-inspector ANR sta
 - A profiler controller + at-report snapshot source: at report, `stop()` the current segment, hand it back
   as a `profile` snapshot, then `start()` the next. A rolling restart timer cuts the profile into chunks of at most 60 s, retained for the whole
   `maxRecordingTime` window under a memory backstop (retained samples and nodes; oldest chunk dropped first, never
-  the newest); a report merges them into one profile and marks a backstop-truncated one with a top-level `bugsee`
-  key (`truncated`, `reason`, `droppedChunks`, `droppedSamples` = all samples of the dropped chunks). The browser
+  the newest); a report merges them into one profile and writes a top-level `bugsee` header (`timeOriginEpochMs`, the wall-clock anchor of the profile clock, always unless it is unusable; a backstop-truncated profile adds
+  `truncated`, `reason`, `droppedChunks`, `droppedSamples` = all samples of the dropped chunks) and a top-level `debugIds` map
+  (`callFrame.url` -> debug id, omitted when empty; Node urls scrubbed like crash frames, `positionTicks` dropped; bugsee/specs `bundle/profile.md`). The browser
   self-profiler (#568) does the same and also pauses while the tab is hidden; a gap between two chunks of over max(100 ms, 5 sampling intervals) is closed with one `(program)` sample one sampling interval after the earlier chunk's last, so the last stack before the pause is not charged for it.
 - Gated by `profiling` (default off). Wired in `node/launch.ts`. Bun: the Profiler works (benchmarked).
 

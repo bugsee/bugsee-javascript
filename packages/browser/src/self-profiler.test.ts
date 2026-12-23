@@ -10,6 +10,7 @@ import {
   type ProfilerTrace,
   SELF_PROFILING_POLICY_HINT,
 } from './self-profiler';
+import { parseStack } from './stack';
 
 const trace = (over: Partial<ProfilerTrace> = {}): ProfilerTrace => ({
   resources: ['https://app.example/main.js?token=SECRET123'],
@@ -207,6 +208,9 @@ function fakeVisibility(hiddenAtStart = false) {
   };
 }
 
+const ORIGIN = 1_700_000_000_000;
+const ANCHOR = { timeOriginEpochMs: ORIGIN };
+
 describe('chunked retention', () => {
   const setup = (traces: ProfilerTrace[], over: Record<string, unknown> = {}) => {
     const { P, made } = fakeProfilers(traces);
@@ -218,6 +222,7 @@ describe('chunked retention', () => {
       windowMs: 3_600_000,
       sampleIntervalMs: 10,
       perfNow: () => now,
+      wallNow: () => ORIGIN + now, // the anchor (wall - perf) stays ORIGIN however the fake clock moves
       ...over,
     });
     return {
@@ -244,6 +249,7 @@ describe('chunked retention', () => {
             callFrame: { functionName: string };
           }[];
           bugsee?: unknown;
+          debugIds?: unknown;
         }
       | undefined;
 
@@ -280,7 +286,7 @@ describe('chunked retention', () => {
     // 6 real samples + the 2 (program) fillers that close the stacks before the two chunk gaps
     expect(p?.samples).toHaveLength(8);
     expect(p?.nodes.reduce((a, n) => a + n.hitCount, 0)).toBe(8);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('drops a chunk shorter than 5 s that a timer ended, but not one at exactly 5 s', async () => {
@@ -554,6 +560,7 @@ describe('chunked retention', () => {
     expect(real(p)).toHaveLength(MAX_RETAINED_SAMPLES / 2 + 1);
     expect(p?.startTime).toBe(2e11 * 1000);
     expect(p?.bugsee).toEqual({
+      ...ANCHOR,
       truncated: true,
       reason: 'samples',
       droppedChunks: 2,
@@ -577,7 +584,7 @@ describe('chunked retention', () => {
       trace({ samples: samplesAt(1e11, half, 10_000) }),
     );
     expect(real(bySamples)).toHaveLength(MAX_RETAINED_SAMPLES);
-    expect(bySamples?.bugsee).toBeUndefined();
+    expect(bySamples?.bugsee).toEqual(ANCHOR);
     const stacky = (from: number) =>
       trace({
         frames: [{ name: 'f' }],
@@ -586,7 +593,7 @@ describe('chunked retention', () => {
       });
     const byStacks = await run(stacky(0), stacky(1e11));
     expect(real(byStacks)).toHaveLength(4);
-    expect(byStacks?.bugsee).toBeUndefined();
+    expect(byStacks?.bugsee).toEqual(ANCHOR);
   });
 
   it('backstop on stacks: a few samples but many unique stacks still trips it', async () => {
@@ -620,7 +627,7 @@ describe('chunked retention', () => {
     setNow(1);
     const p = await profileOf(sp);
     expect(real(p)).toHaveLength(MAX_RETAINED_SAMPLES + 5);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('a chunk the backstop dropped that has since left the window is not a truncation', async () => {
@@ -641,7 +648,7 @@ describe('chunked retention', () => {
     await flush();
     setNow(5_000_000); // far later: chunk 1's end is outside the 1 000 s window
     const p = await profileOf(sp);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('a chunk a report ended stays even when it is not the newest and is under 5 s', async () => {
@@ -682,7 +689,7 @@ describe('chunked retention', () => {
     setNow(1_000_000 + MAX_RETAINED_SAMPLES / 2); // the window now starts exactly where chunk 1 ended: it still counts
     expect((await profileOf(sp))?.bugsee).toMatchObject({ droppedChunks: 1 });
     setNow(1_150_000); // chunk 1 ended ~75 k..: out of window; chunk 2 (ended 100 k + 75 k) is in
-    expect((await profileOf(sp))?.bugsee).toBeUndefined();
+    expect((await profileOf(sp))?.bugsee).toEqual(ANCHOR);
   });
 
   it('a report restarts the chunk timer: the sliver the old timer would have cut never exists', async () => {
@@ -894,7 +901,7 @@ describe('chunked retention', () => {
     setNow(60);
     const p = await profileOf(sp);
     expect(real(p)).toHaveLength(3);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('the marker reports the MOST RECENT drop reason when drops had different reasons', async () => {
@@ -1046,6 +1053,304 @@ function fakeProfilers(traces: ProfilerTrace[]) {
 const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 };
+
+describe('profile.json header and debugIds', () => {
+  const setup = (over: Record<string, unknown> = {}, traces: ProfilerTrace[] = [trace()]) => {
+    const { P } = fakeProfilers(traces);
+    const { scheduler } = fakeScheduler();
+    const sp = createSelfProfiler({
+      profilerCtor: P as never,
+      scheduler,
+      windowMs: 3_600_000,
+      sampleIntervalMs: 10,
+      perfNow: () => 50,
+      wallNow: () => ORIGIN + 50,
+      ...over,
+    });
+    sp.start();
+    return sp;
+  };
+  const dataOf = async (sp: ReturnType<typeof createSelfProfiler>) =>
+    (await sp.snapshot(1))[0]?.data as {
+      bugsee?: unknown;
+      debugIds?: Record<string, string>;
+      nodes: { callFrame: { url: string } }[];
+    };
+
+  it('carries the wall-clock anchor in the bugsee header of every profile', async () => {
+    const data = await dataOf(setup());
+    expect(data.bugsee).toEqual({ timeOriginEpochMs: ORIGIN });
+  });
+
+  it('rounds the anchor to whole milliseconds', async () => {
+    const data = await dataOf(setup({ wallNow: () => 1_700_000_000_050.6, perfNow: () => 50 }));
+    expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
+      1_700_000_000_001,
+    );
+  });
+
+  it('measures the anchor at assembly: wall clock minus performance.now(), so a clock jump before it shows', async () => {
+    let wall = 1_700_000_000_000;
+    const sp = setup({ wallNow: () => wall, perfNow: () => 500 });
+    wall += 3_600_000; // the machine slept for an hour: wall time moved on, the page clock did not
+    const data = await dataOf(sp);
+    expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
+      1_700_000_000_000 + 3_600_000 - 500,
+    );
+  });
+
+  it('defaults to Date.now() and performance.now()', async () => {
+    const before = Date.now();
+    const data = await dataOf(setup({ wallNow: undefined, perfNow: undefined }));
+    const after = Date.now();
+    const anchor = (data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs;
+    // anchor = wall - perf.now(): the wall time of performance.now() === 0, i.e. about performance.timeOrigin
+    expect(anchor).toBeGreaterThanOrEqual(Math.round(before - performance.now()) - 1);
+    expect(anchor).toBeLessThanOrEqual(Math.round(after - performance.now()) + 1);
+  });
+
+  it('adds debugIds keyed by the exact callFrame.url, only for urls the profile references, once each', async () => {
+    const seen: string[][] = [];
+    const sp = setup({
+      debugIds: (urls: string[]) => {
+        seen.push([...urls]);
+        return { 'https://app.example/main.js?token=%3Credacted%3E': 'id-1' };
+      },
+    });
+    const data = await dataOf(sp);
+    expect(data.debugIds).toEqual({ 'https://app.example/main.js?token=%3Credacted%3E': 'id-1' });
+    // the sanitized url of both stacks' frames, once, and never the empty url of (root) / (program)
+    expect(seen).toEqual([['https://app.example/main.js?token=%3Credacted%3E']]);
+    expect(data.nodes.map((n) => n.callFrame.url)).toContain(Object.keys(data.debugIds ?? {})[0]);
+  });
+
+  it('never calls the resolver for a profile that references no script (an idle page)', async () => {
+    const resolver = vi.fn(() => ({ 'x.js': 'id' }));
+    const idle = trace({
+      resources: [],
+      frames: [],
+      stacks: [],
+      samples: [{ timestamp: 10 }, { timestamp: 20 }],
+    });
+    const data = await dataOf(setup({ debugIds: resolver }, [idle]));
+    expect(resolver).not.toHaveBeenCalled();
+    expect('debugIds' in data).toBe(false);
+  });
+
+  it('keeps only referenced urls with string ids from a resolver that answers for more', async () => {
+    const data = await dataOf(
+      setup({
+        debugIds: () => ({
+          'https://app.example/main.js?token=%3Credacted%3E': 'ok',
+          'https://other.example/x.js': 'unreferenced',
+        }),
+      }),
+    );
+    expect(data.debugIds).toEqual({ 'https://app.example/main.js?token=%3Credacted%3E': 'ok' });
+    // a conflicted file (null) ships no id
+    const conflicted = await dataOf(
+      setup({ debugIds: () => ({ 'https://app.example/main.js?token=%3Credacted%3E': null }) }),
+    );
+    expect('debugIds' in conflicted).toBe(false);
+    const bad = await dataOf(
+      setup({
+        debugIds: () => ({ 'https://app.example/main.js?token=%3Credacted%3E': 7 as never }),
+      }),
+    );
+    expect('debugIds' in bad).toBe(false);
+  });
+
+  it('omits debugIds when the resolver finds none (never an empty object)', async () => {
+    const data = await dataOf(setup({ debugIds: () => undefined }));
+    expect('debugIds' in data).toBe(false);
+  });
+
+  it('a throwing resolver costs the map, never the profile', async () => {
+    const onError = vi.fn();
+    const data = await dataOf(
+      setup({
+        onError,
+        debugIds: () => {
+          throw new Error('registry');
+        },
+      }),
+    );
+    expect('debugIds' in data).toBe(false);
+    expect(data.nodes.length).toBeGreaterThan(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failing resolver is reported on its own: it neither uses up nor is hidden by the one-shot report', async () => {
+    const onError = vi.fn();
+    const sp = setup({
+      onError,
+      debugIds: () => {
+        throw new Error('registry');
+      },
+    });
+    await sp.snapshot(1);
+    await sp.snapshot(2);
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a throwing onError sink does not cost the profile when the resolver fails', async () => {
+    const data = await dataOf(
+      setup({
+        onError: () => {
+          throw new Error('sink');
+        },
+        debugIds: () => {
+          throw new Error('registry');
+        },
+      }),
+    );
+    expect(data.nodes.length).toBeGreaterThan(1);
+  });
+
+  describe('against real registrations (the crash-frame stamp)', () => {
+    const bundleStack = (file: string) => `Error\n    at <anonymous> (${file}:1:234)`;
+    const withRegistry = async (registry: Record<string, string>, resources: string[]) => {
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      g._bugseeDebugIds = registry;
+      try {
+        const sp = setup({}, [
+          trace({
+            resources,
+            frames: resources.map((_, i) => ({ name: `f${i}`, resourceId: i, line: 1, column: 1 })),
+            stacks: resources.map((_, i) => ({ frameId: i })),
+            samples: resources.map((_, i) => ({ timestamp: 10 * (i + 1), stackId: i })),
+          }),
+        ]);
+        return await dataOf(sp);
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    };
+
+    it('keys equal the profile callFrame.url set for a url with a query string and one with a fragment', async () => {
+      const resources = [
+        'https://cdn.example/a.js?v=2',
+        'https://cdn.example/b.js#frag',
+        'https://cdn.example/c.js?token=SECRET',
+        'https://cdn.example/none.js',
+        'https://cdn.example/d.js?next=https://y.example/?token=SECRET2',
+      ];
+      // a stamped build registers the RAW top frame; the crash-frame parser (which keys the map) sanitizes it
+      const registry = {
+        [bundleStack('https://cdn.example/a.js?v=2')]: 'id-a',
+        [bundleStack('https://cdn.example/b.js#frag')]: 'id-b',
+        [bundleStack('https://cdn.example/c.js?token=SECRET')]: 'id-c',
+        [bundleStack('https://cdn.example/d.js?next=https://y.example/?token=SECRET2')]: 'id-d',
+        [bundleStack('https://cdn.example/unreferenced.js')]: 'id-u',
+      };
+      const data = await withRegistry(registry, resources);
+      const urls = new Set(data.nodes.map((n) => n.callFrame.url));
+      const keys = Object.keys(data.debugIds ?? {});
+      expect(keys.length).toBe(4);
+      for (const key of keys) expect(urls.has(key)).toBe(true);
+      expect(data.debugIds?.['https://cdn.example/a.js?v=2']).toBe('id-a');
+      expect(data.debugIds?.['https://cdn.example/b.js#frag']).toBe('id-b');
+      // the sensitive query value is redacted in the key exactly as in the frame url
+      const redacted = keys.find((k) => k.startsWith('https://cdn.example/c.js'));
+      expect(redacted).toBe('https://cdn.example/c.js?token=%3Credacted%3E');
+      expect(data.debugIds?.[redacted as string]).toBe('id-c');
+      expect(Object.values(data.debugIds ?? {}).sort()).toEqual(['id-a', 'id-b', 'id-c', 'id-d']);
+      expect(JSON.stringify(data)).not.toContain('SECRET');
+      // a nested raw url with a sensitive key: sanitized ONCE, exactly as the crash frame's `file` (no double encoding)
+      expect(Object.keys(data.debugIds ?? {})).toContain(
+        'https://cdn.example/d.js?next=https://y.example/?token=%3Credacted%3E',
+      );
+    });
+
+    it('writes the same url a crash frame of that script carries (file://, webpack://), and redacts a data: url', async () => {
+      const resources = [
+        'file:///Users/alice/app/index.js',
+        'webpack://app/./src/a.js',
+        'data:text/javascript,secret()',
+      ];
+      const registry = {
+        [bundleStack('file:///Users/alice/app/index.js')]: 'id-file',
+        [bundleStack('webpack://app/./src/a.js')]: 'id-webpack',
+      };
+      const data = await withRegistry(registry, resources);
+      expect(data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '')).toEqual([
+        '/Users/alice/app/index.js',
+        'app/./src/a.js',
+        'data:%3Credacted%3E',
+      ]);
+      // each key is the crash-frame `file` of its registration; the data: script has none
+      expect(data.debugIds).toEqual({
+        '/Users/alice/app/index.js': 'id-file',
+        'app/./src/a.js': 'id-webpack',
+      });
+      expect(JSON.stringify(data)).not.toContain('secret');
+    });
+
+    it('redacts a secret in the query of a file:// or webpack:// script (the scrubber alone would not)', async () => {
+      const data = await withRegistry({}, [
+        'file:///app/index.js?token=SECRET3',
+        'webpack://app/./src/a.js?sig=SECRET4',
+      ]);
+      const urls = data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '');
+      expect(urls).toEqual([
+        '/app/index.js?token=%3Credacted%3E',
+        'app/./src/a.js?sig=%3Credacted%3E',
+      ]);
+      expect(JSON.stringify(data)).not.toContain('SECRET3');
+      expect(JSON.stringify(data)).not.toContain('SECRET4');
+    });
+
+    it('a blob: script with a nested raw url is sanitized once, equal to its crash frame file', async () => {
+      const raw = 'blob:https://a.example/u?next=https://y.example/?token=S5';
+      const data = await withRegistry({ [bundleStack(raw)]: 'id-blob' }, [raw]);
+      expect(data.debugIds).toEqual({
+        'blob:https://a.example/u?next=https://y.example/?token=%3Credacted%3E': 'id-blob',
+      });
+    });
+
+    it('redacts a data: script whose body contains a url (the scrubber alone would keep the script text)', async () => {
+      const data = await withRegistry({}, [
+        "data:text/javascript,globalThis.privateValue='PRIVATE';/*https://example.test*/",
+      ]);
+      expect(JSON.stringify(data)).not.toContain('PRIVATE');
+      expect(data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '')).toEqual([
+        'data:%3Credacted%3E',
+      ]);
+    });
+
+    it('a file:// or webpack:// script with a nested raw url in its query equals the crash-frame file of the same script (sanitized once)', async () => {
+      const files = [
+        'file:///app/n.js?next=https://y.example/?token=S6',
+        'webpack://app/./src/n.js?next=https://y.example/?token=S7',
+      ];
+      const crash = files.map(
+        (f) => parseStack(`Error\n    at <anonymous> (${f}:1:2)`)[0]?.file as string,
+      );
+      const data = await withRegistry(
+        Object.fromEntries(files.map((f, i) => [bundleStack(f), `id-${i}`])),
+        files,
+      );
+      expect(data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '')).toEqual(crash);
+      expect(data.debugIds).toEqual({ [crash[0] as string]: 'id-0', [crash[1] as string]: 'id-1' });
+      expect(JSON.stringify(data)).not.toContain('S6');
+    });
+
+    it('redacts a data: script whatever its case or leading whitespace', async () => {
+      const data = await withRegistry({}, [
+        "DATA:text/javascript,globalThis.p1='PRIVATE1';/*https://example.test*/",
+        " data:text/javascript,globalThis.p2='PRIVATE2';/*https://example.test*/",
+      ]);
+      expect(JSON.stringify(data)).not.toContain('PRIVATE');
+    });
+
+    it('has no debugIds without a stamped build', async () => {
+      const data = await withRegistry({}, ['https://cdn.example/a.js']);
+      expect('debugIds' in data).toBe(false);
+    });
+  });
+});
 
 describe('createSelfProfiler', () => {
   it('reports once and stays off where the Profiler API is missing', async () => {

@@ -213,6 +213,8 @@ export {
   applyDebugIds,
   attachDebugIds,
   buildDebugIdMap,
+  type DebugIdOptions,
+  debugIdsForFiles,
   type RegistrationVerifier,
   readDebugIds,
   runtimeMapsStacks,
@@ -439,6 +441,8 @@ export {
   parseLocation,
   parseV8Stack,
   type StackFrame,
+  sanitizeQueryTail,
+  scrubFramePath,
   setStackAppRoot,
 } from './stack';
 export {

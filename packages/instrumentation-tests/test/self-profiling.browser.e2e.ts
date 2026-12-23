@@ -44,6 +44,7 @@ window.spinForProfile = spinForProfile;
 // random path, so nearly every sample is a NEW call stack (the worst case for the retained size).
 ${HEAVY_SOURCE}
 </script>
+<script src="/stamped.js?v=2"></script>
 <script src="/scenario.js"></script></body></html>`;
 
 async function bundleScenario(): Promise<string> {
@@ -65,6 +66,15 @@ async function startPageServer(
   script: string,
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const server: Server = createServer((req, res) => {
+    if ((req.url ?? '/').startsWith('/stamped.js')) {
+      // What the build plugin's injected stub does: register this script's debug id under the stack whose TOP frame is the
+      // script itself, so a crash frame (and now a profile frame) of this script joins to its source map.
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      res.end(
+        `(window._bugseeDebugIds = window._bugseeDebugIds || {})[new Error().stack] = 'e2e-debug-id-1';\nfunction spinStamped(ms) { const end = performance.now() + ms; while (performance.now() < end) {} }\nwindow.spinStamped = spinStamped;`,
+      );
+      return;
+    }
     if ((req.url ?? '/').startsWith('/scenario.js')) {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       res.end(script);
@@ -98,6 +108,8 @@ interface CpuProfile {
   endTime: number;
   samples: number[];
   timeDeltas: number[];
+  debugIds?: Record<string, string>;
+  bugsee?: { timeOriginEpochMs: number };
 }
 
 describe('CPU profiling - real Chromium (#508)', () => {
@@ -177,6 +189,37 @@ describe('CPU profiling - real Chromium (#508)', () => {
     for (const file of Object.values(bundle.files)) {
       expect(new TextDecoder().decode(file as Uint8Array)).not.toContain('SECRET123');
     }
+  }, 120_000);
+
+  it('carries debugIds keyed by the exact callFrame.url of a stamped script, and a wall-clock anchor that places the samples (#621)', async () => {
+    const before = Date.now();
+    const { bundle, extra } = await run(
+      '/policy',
+      { profiling: true, profilingSamplingIntervalMicros: 10_000 },
+      async (page) => {
+        await page.evaluate(() =>
+          (window as never as { spinStamped(ms: number): void }).spinStamped(300),
+        );
+        return page.evaluate(() => performance.timeOrigin);
+      },
+    );
+    const after = Date.now();
+    const profile = readJson<CpuProfile>(bundle, 'profile.json');
+    const urls = new Set(profile.nodes.map((n) => n.callFrame.url));
+    const stamped = profile.nodes.find((n) => n.callFrame.functionName === 'spinStamped');
+    expect(stamped?.callFrame.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/stamped\.js\?v=2$/);
+    // only the stamped script has an entry, and its key is the profile's own url string
+    expect(profile.debugIds).toEqual({ [stamped?.callFrame.url as string]: 'e2e-debug-id-1' });
+    for (const key of Object.keys(profile.debugIds ?? {})) expect(urls.has(key)).toBe(true);
+    // the anchor is the wall time of the page clock's zero (about performance.timeOrigin), and the profile's last sample lands
+    // inside the test's wall-clock span
+    const anchor = profile.bugsee?.timeOriginEpochMs as number;
+    expect(Math.abs(anchor - (extra as number))).toBeLessThanOrEqual(50);
+    const lastSampleMs = anchor + profile.endTime / 1000;
+    expect(lastSampleMs).toBeGreaterThan(before);
+    expect(lastSampleMs).toBeLessThan(after + 1000);
+    // DevTools and speedscope read the standard keys only: the document is still a well-formed .cpuprofile
+    expect(profile.timeDeltas).toHaveLength(profile.samples.length);
   }, 120_000);
 
   it('reports once and attaches no profile without the document policy', async () => {
@@ -274,7 +317,7 @@ describe('CPU profiling - real Chromium (#508)', () => {
     console.log(
       `[#568 measurement] run=${HEAVY_MS / 1000}s samples=${profile.samples.length} nodes=${profile.nodes.length} profile.json=${(bytes / 1024).toFixed(0)}KB retainedHeap=${((heap.after - heap.before) / 1024).toFixed(0)}KB`,
     );
-    expect(profile.bugsee).toBeUndefined();
+    expect(profile.bugsee).toEqual({ timeOriginEpochMs: expect.any(Number) }); // an untruncated profile carries only the anchor
     // The profile really spans more than one chunk: losing the earlier chunks would fail this.
     expect((profile.endTime - profile.startTime) / 1e6).toBeGreaterThan(HEAVY_MS / 1000 - 20);
     expect(profile.samples.length).toBeGreaterThan(500);

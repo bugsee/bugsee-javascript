@@ -3,6 +3,7 @@ import {
   applyDebugIds,
   attachDebugIds,
   buildDebugIdMap,
+  debugIdsForFiles,
   readDebugIds,
   runtimeMapsStacks,
   setDebugIdRegistrationVerifier,
@@ -66,6 +67,69 @@ describe('buildDebugIdMap', () => {
     const map = buildDebugIdMap({ 'no frames here': 'x' }, parseV8Stack);
     expect(map.size).toBe(0);
   });
+
+  it('omits a file that two registrations give DIFFERENT ids (two urls that scrub to one key): a missing join beats a wrong one', () => {
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+        [bundleStack('https://cdn/ok.js')]: 'id-ok',
+      },
+      parseV8Stack,
+    );
+    expect(map.has('https://cdn/a.js?token=%3Credacted%3E')).toBe(false);
+    expect(map.get('https://cdn/ok.js')).toBe('id-ok');
+    expect(map.size).toBe(1);
+  });
+
+  it('a non-string value for a file is no id: it neither wins nor cancels a valid one', () => {
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 42 as unknown as string,
+      },
+      parseV8Stack,
+    );
+    expect(map.get('https://cdn/a.js?token=%3Credacted%3E')).toBe('id-A');
+  });
+
+  it('reports the omitted files through the optional conflicts set', () => {
+    const conflicts = new Set<string>();
+    buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+        [bundleStack('https://cdn/ok.js')]: 'id-ok',
+      },
+      parseV8Stack,
+      undefined,
+      conflicts,
+    );
+    expect([...conflicts]).toEqual(['https://cdn/a.js?token=%3Credacted%3E']);
+  });
+
+  it('keeps a file that two registrations agree on', () => {
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('https://cdn/a.js?token=A')]: 'same',
+        [bundleStack('https://cdn/a.js?token=B')]: 'same',
+      },
+      parseV8Stack,
+    );
+    expect(map.get('https://cdn/a.js?token=%3Credacted%3E')).toBe('same');
+  });
+
+  it('a conflict stays omitted whatever the registration order, and a rejected registration takes no part in it', () => {
+    const regs = {
+      [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+      [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+      [bundleStack('https://cdn/a.js?token=C')]: 'id-C',
+    };
+    expect(buildDebugIdMap(regs, parseV8Stack).size).toBe(0);
+    // the verifier rejects B and C: only A remains, so there is no conflict
+    const map = buildDebugIdMap(regs, parseV8Stack, (_f, id) => id === 'id-A');
+    expect(map.get('https://cdn/a.js?token=%3Credacted%3E')).toBe('id-A');
+  });
 });
 
 describe('attachDebugIds', () => {
@@ -94,6 +158,25 @@ describe('applyDebugIds', () => {
       parseStack: parseV8Stack,
     });
     expect(frames[0]?.debugId).toBe('app-id');
+  });
+
+  it('the crash-frame path never stamps an id for a file two registrations disagree on', () => {
+    const frames: StackFrame[] = [
+      { file: 'https://cdn/a.js?token=%3Credacted%3E', line: 1, column: 1 },
+      { file: 'https://cdn/ok.js', line: 1, column: 1 },
+    ];
+    applyDebugIds(frames, {
+      globalObject: {
+        _bugseeDebugIds: {
+          [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+          [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+          [bundleStack('https://cdn/ok.js')]: 'id-ok',
+        },
+      },
+      parseStack: parseV8Stack,
+    });
+    expect(frames[0]?.debugId).toBeUndefined();
+    expect(frames[1]?.debugId).toBe('id-ok');
   });
 
   it('is a no-op when there is no _bugseeDebugIds (no plugin ran)', () => {
@@ -370,6 +453,119 @@ describe('applyDebugIds under runtime source-map support (#185)', () => {
     } finally {
       setDebugIdRegistrationVerifier(undefined);
       g.process = real;
+      if (prev === undefined) delete g._bugseeDebugIds;
+      else g._bugseeDebugIds = prev;
+    }
+  });
+});
+
+describe('debugIdsForFiles (the profile.json join map)', () => {
+  const registry = {
+    [bundleStack('https://cdn/app.js?v=2')]: 'app-id',
+    [bundleStack('https://cdn/vendor.js')]: 'vendor-id',
+    [bundleStack('https://cdn/unused.js')]: 'unused-id',
+  };
+  const options = { globalObject: { _bugseeDebugIds: registry }, parseStack: parseV8Stack };
+
+  it('answers null for an asked file whose registrations conflict, so a caller can tell "conflicted" from "unregistered"', () => {
+    const globalObject = {
+      _bugseeDebugIds: {
+        [bundleStack('https://cdn/a.js?token=A')]: 'id-A',
+        [bundleStack('https://cdn/a.js?token=B')]: 'id-B',
+        [bundleStack('https://cdn/ok.js')]: 'id-ok',
+      },
+    };
+    const files = [
+      'https://cdn/a.js?token=%3Credacted%3E',
+      'https://cdn/ok.js',
+      'https://cdn/none.js',
+    ];
+    expect(debugIdsForFiles(files, { globalObject, parseStack: parseV8Stack })).toEqual({
+      'https://cdn/a.js?token=%3Credacted%3E': null,
+      'https://cdn/ok.js': 'id-ok',
+    });
+    // nothing but a conflict is still an answer (not `undefined`)
+    expect(
+      debugIdsForFiles([files[0] as string], { globalObject, parseStack: parseV8Stack }),
+    ).toEqual({ 'https://cdn/a.js?token=%3Credacted%3E': null });
+  });
+
+  it('keys by the exact file string, only for files asked about, deduplicated', () => {
+    const ids = debugIdsForFiles(
+      [
+        'https://cdn/app.js?v=2',
+        'https://cdn/vendor.js',
+        'https://cdn/app.js?v=2',
+        'https://cdn/other.js',
+      ],
+      options,
+    );
+    expect(ids).toEqual({
+      'https://cdn/app.js?v=2': 'app-id',
+      'https://cdn/vendor.js': 'vendor-id',
+    });
+  });
+
+  it('matches by exact string equality: a different query is a different file', () => {
+    expect(
+      debugIdsForFiles(['https://cdn/app.js?v=3', 'https://cdn/app.js'], options),
+    ).toBeUndefined();
+  });
+
+  it("keeps the caller's key as given (no case folding)", () => {
+    const ids = debugIdsForFiles(['https://CDN/App.js'], {
+      globalObject: { _bugseeDebugIds: { [bundleStack('https://CDN/App.js')]: 'case-id' } },
+      parseStack: parseV8Stack,
+    });
+    expect(ids).toEqual({ 'https://CDN/App.js': 'case-id' });
+  });
+
+  it('is undefined (never {}) when no file has an id, and when no build injected ids', () => {
+    expect(debugIdsForFiles(['https://cdn/other.js'], options)).toBeUndefined();
+    expect(debugIdsForFiles([], options)).toBeUndefined();
+    expect(
+      debugIdsForFiles(['x', 'https://cdn/app.js'], { globalObject: {}, parseStack: parseV8Stack }),
+    ).toBeUndefined();
+  });
+
+  it('ignores a registration whose id is not a string (the global is page-writable)', () => {
+    const ids = debugIdsForFiles(['https://cdn/n.js', 'https://cdn/o.js', 'https://cdn/ok.js'], {
+      globalObject: {
+        _bugseeDebugIds: {
+          [bundleStack('https://cdn/n.js')]: 42,
+          [bundleStack('https://cdn/o.js')]: { x: 1 },
+          [bundleStack('https://cdn/ok.js')]: 'ok-id',
+        },
+      },
+      parseStack: parseV8Stack,
+    });
+    expect(ids).toEqual({ 'https://cdn/ok.js': 'ok-id' });
+  });
+
+  it('keeps a file named __proto__ as an own key', () => {
+    const ids = debugIdsForFiles(['__proto__'], {
+      globalObject: { _bugseeDebugIds: { [bundleStack('__proto__')]: 'p-id' } },
+      parseStack: parseV8Stack,
+    });
+    expect(Object.keys(ids ?? {})).toEqual(['__proto__']);
+  });
+
+  it('applies the registration verifier exactly as the crash-frame stamp does', () => {
+    const verified = debugIdsForFiles(['https://cdn/app.js?v=2', 'https://cdn/vendor.js'], {
+      ...options,
+      runtimeMapsStacks: true,
+      verifyRegistration: (file) => file === 'https://cdn/vendor.js',
+    });
+    expect(verified).toEqual({ 'https://cdn/vendor.js': 'vendor-id' });
+  });
+
+  it('defaults to globalThis and parseV8Stack', () => {
+    const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+    const prev = g._bugseeDebugIds;
+    g._bugseeDebugIds = { [bundleStack('/abs/app.js')]: 'g-id' };
+    try {
+      expect(debugIdsForFiles(['/abs/app.js'])).toEqual({ '/abs/app.js': 'g-id' });
+    } finally {
       if (prev === undefined) delete g._bugseeDebugIds;
       else g._bugseeDebugIds = prev;
     }

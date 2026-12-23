@@ -1,4 +1,4 @@
-import type { Scheduler } from '@bugsee/core';
+import { type Scheduler, setStackAppRoot } from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
 import {
@@ -11,6 +11,10 @@ import {
 
 // Drain microtasks (the serialization chain settles across several `.then` hops + promise adoption).
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// The header every document carries (the clock anchor), when nothing was truncated.
+const UNTRUNCATED = { timeOriginEpochMs: expect.any(Number) };
+const documented = (profile: CpuProfile) => ({ ...profile, bugsee: UNTRUNCATED });
 
 const aProfile = (over: Partial<CpuProfile> = {}): CpuProfile => ({
   nodes: [{ id: 1 }],
@@ -231,7 +235,7 @@ describe('createProfilingController', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]?.type).toBe('profile');
     expect(entries[0]?.timestamp).toBe(1700);
-    expect(entries[0]?.data).toEqual(p.profile);
+    expect(entries[0]?.data).toEqual(documented(p.profile as CpuProfile));
     expect(p.calls.collect).toBe(1);
   });
 
@@ -373,7 +377,7 @@ describe('createProfilingController', () => {
       await c.hold(STALL);
       now.t = 10;
       const entries = await c.snapshot(1700);
-      expect(entries[0]?.data).toEqual(p.profile);
+      expect(entries[0]?.data).toEqual(documented(p.profile as CpuProfile));
       expect(entries[0]?.timestamp).toBe(1700);
       expect(p.calls.collect).toBe(1);
     });
@@ -410,7 +414,7 @@ describe('createProfilingController', () => {
       await flush();
       expect(p.calls.collect).toBe(1);
       const entries = await c.snapshot(5); // the hang report's profile.json is still the stall
-      expect(entries[0]?.data).toEqual(p.profile);
+      expect(entries[0]?.data).toEqual(documented(p.profile as CpuProfile));
       expect(p.calls.collect).toBe(1);
     });
 
@@ -738,7 +742,7 @@ describe('createProfilingController', () => {
       await flush();
       p.resolveNext(aProfile({ endTime: 7 }));
       expect((await held)?.profile).toEqual(aProfile({ endTime: 7 }));
-      expect((await snap)[0]?.data).toEqual(aProfile({ endTime: 7 }));
+      expect((await snap)[0]?.data).toEqual(documented(aProfile({ endTime: 7 })));
       expect(p.calls.collect).toBe(1);
     });
 
@@ -749,6 +753,157 @@ describe('createProfilingController', () => {
       await c.hold(STALL);
       expect(p.calls.collect).toBe(2);
     });
+  });
+});
+
+describe('profile.json document (anchor, urls, debugIds)', () => {
+  const frame = (id: number, url: string) => ({
+    id,
+    callFrame: { functionName: 'f', scriptId: '1', url, lineNumber: 1, columnNumber: 2 },
+    hitCount: 1,
+    children: [],
+  });
+  const one = (over: Partial<CpuProfile> = {}): CpuProfile => ({
+    nodes: [{ id: 1, children: [2] }, frame(2, 'file:///srv/app/dist/main.js')],
+    startTime: 90_000_000,
+    endTime: 90_002_000,
+    samples: [2],
+    timeDeltas: [0],
+    ...over,
+  });
+  const run = async (profile: CpuProfile, now: () => number, onError?: (e: unknown) => void) => {
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: {
+        running: true,
+        start: async () => {},
+        collect: async () => profile,
+        stop: async () => undefined,
+      },
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+      now,
+      ...(onError !== undefined ? { onError } : {}),
+    });
+    c.start();
+    return (await c.snapshot(1))[0]?.data as CpuProfile & {
+      bugsee: { timeOriginEpochMs: number };
+      debugIds?: Record<string, string>;
+    };
+  };
+
+  it('anchors the profile clock to the wall clock at the moment the newest chunk was collected', async () => {
+    const t = 1_700_000_000_000; // a constant clock keeps the collect time `at` exact
+    const data = await run(one(), () => t);
+    // zero of the profile clock = collect time - endTime (90_002_000 us = 90_002 ms)
+    expect(data.bugsee.timeOriginEpochMs).toBe(t - 90_002);
+  });
+
+  it('measures the anchor on the newest chunk, not at report time: a held segment reused later keeps its own', async () => {
+    let t = 1_700_000_000_000;
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: {
+        running: true,
+        start: async () => {},
+        collect: async () => one(),
+        stop: async () => undefined,
+      },
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000,
+      now: () => t,
+    });
+    c.start();
+    const t0 = t;
+    await c.hold(50); // collects (and holds) the segment at t0
+    t += 1_000; // inside the hold window: the report reuses that segment instead of collecting again
+    const data = (await c.snapshot(1))[0]?.data as { bugsee: { timeOriginEpochMs: number } };
+    // anchored where the segment was collected (t0), not at the report (t0 + 1 s)
+    expect(data.bugsee.timeOriginEpochMs).toBe(t0 - 90_002);
+  });
+
+  it('with several chunks the anchor comes from the NEWEST one', async () => {
+    let t = 1_700_000_000_000;
+    const chunks = [
+      one({ startTime: 5_000_000, endTime: 5_003_000 }),
+      one({ startTime: 61_000_000, endTime: 61_003_000 }),
+    ];
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: {
+        running: true,
+        start: async () => {},
+        collect: async () => chunks.shift(),
+        stop: async () => undefined,
+      },
+      scheduler: s.scheduler,
+      rollingIntervalMs: 3_600_000,
+      now: () => t,
+    });
+    c.start();
+    t += 60_000;
+    s.fire(); // chunk 1, collected at t1
+    await flush();
+    t += 60_000;
+    const t2 = t;
+    const data = (await c.snapshot(1))[0]?.data as {
+      bugsee: { timeOriginEpochMs: number };
+      samples: number[];
+    };
+    expect(data.samples).toHaveLength(2); // both chunks are in the document
+    expect(data.bugsee.timeOriginEpochMs).toBe(t2 - 61_003);
+  });
+
+  it('rounds the anchor to a whole millisecond', async () => {
+    const data = await run(one({ endTime: 90_002_600 }), () => 1_700_000_000_000);
+    expect(data.bugsee.timeOriginEpochMs).toBe(1_700_000_000_000 - 90_003);
+  });
+
+  it('scrubs the frame urls like crash frames (app root relative)', async () => {
+    setStackAppRoot('/srv/app');
+    try {
+      const data = await run(one(), () => 1_700_000_000_000);
+      expect((data.nodes[1] as ReturnType<typeof frame>).callFrame.url).toBe('./dist/main.js');
+    } finally {
+      setStackAppRoot(undefined);
+    }
+  });
+
+  it('adds the debugIds of the stamped scripts the profile references, and reports a failing registry', async () => {
+    setStackAppRoot('/srv/app');
+    const g = globalThis as { _bugseeDebugIds?: unknown };
+    const prev = g._bugseeDebugIds;
+    g._bugseeDebugIds = {
+      'Error\n    at <anonymous> (/srv/app/dist/main.js:1:2)': 'main-id',
+      'Error\n    at <anonymous> (/srv/app/dist/unused.js:1:2)': 'unused-id',
+    };
+    try {
+      const data = await run(one(), () => 1_700_000_000_000);
+      expect(data.debugIds).toEqual({ './dist/main.js': 'main-id' });
+      Object.defineProperty(g, '_bugseeDebugIds', {
+        configurable: true,
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      const errors: unknown[] = [];
+      const broken = await run(
+        one(),
+        () => 1_700_000_000_000,
+        (e) => errors.push(e),
+      );
+      expect('debugIds' in broken).toBe(false);
+      expect(broken.samples).toEqual([2]);
+      expect(errors).toHaveLength(1);
+    } finally {
+      Object.defineProperty(g, '_bugseeDebugIds', {
+        configurable: true,
+        writable: true,
+        value: prev,
+      });
+      if (prev === undefined) delete g._bugseeDebugIds;
+      setStackAppRoot(undefined);
+    }
   });
 });
 
@@ -808,7 +963,7 @@ describe('chunked retention', () => {
     expect(p?.samples).toHaveLength(6);
     expect(p?.startTime).toBe(0);
     expect(p?.endTime).toBe(20_001_000);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(UNTRUNCATED);
     expect((p?.nodes as unknown[]).length).toBe(1); // each chunk is a lone root: they share the merged one
   });
 
@@ -839,7 +994,7 @@ describe('chunked retention', () => {
     await tick(bySamples.s);
     const p = await snap(bySamples.c);
     expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(UNTRUNCATED);
     const byNodes = make(
       [chunk(0, 2, MAX_RETAINED_NODES / 2), chunk(1e6, 2, MAX_RETAINED_NODES / 2)],
       1e9,
@@ -847,7 +1002,7 @@ describe('chunked retention', () => {
     await tick(byNodes.s);
     const q = await snap(byNodes.c);
     expect(q?.samples).toHaveLength(4);
-    expect(q?.bugsee).toBeUndefined();
+    expect(q?.bugsee).toEqual(UNTRUNCATED);
   });
 
   it('stop() forgets the retained chunks and the recorded drops', async () => {
@@ -858,7 +1013,7 @@ describe('chunked retention', () => {
     c.stop();
     const p = await snap(c);
     expect(p?.samples).toHaveLength(2); // only the report's own segment
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(UNTRUNCATED);
   });
 
   it('an expired chunk leaves the retained history, so a lone fresh chunk is returned as it is', async () => {
@@ -866,7 +1021,9 @@ describe('chunked retention', () => {
     const { c, s } = make([chunk(0, 2), fresh], 60_000);
     await tick(s); // retains the first chunk
     const data = (await c.snapshot(1))[0]?.data; // collects the second; the first ended > 60 s before it
-    expect(data).toBe(fresh);
+    expect(data).toEqual(documented(fresh));
+    expect(data).not.toBe(fresh); // the retained chunk itself is never mutated into the document
+    expect(fresh).not.toHaveProperty('bugsee');
   });
 
   it('drops the OLDEST chunk when retained samples pass the backstop, never the newest, and marks it', async () => {
@@ -878,6 +1035,7 @@ describe('chunked retention', () => {
     expect(p?.samples).toHaveLength(half); // only the newest survives
     expect(p?.startTime).toBe(2e9);
     expect(p?.bugsee).toEqual({
+      ...UNTRUNCATED,
       truncated: true,
       reason: 'samples',
       droppedChunks: 2,
@@ -945,17 +1103,25 @@ describe('chunked retention', () => {
     const { c } = make([chunk(0, MAX_RETAINED_SAMPLES + 3)], 1e9);
     const p = await snap(c);
     expect(p?.samples).toHaveLength(MAX_RETAINED_SAMPLES + 3);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(UNTRUNCATED);
   });
 
   it('a drop that has left the window is not reported as truncation', async () => {
     const half = MAX_RETAINED_SAMPLES / 2 + 1;
     // window 10 s: the drop happens at the 2nd collect, a far later chunk then makes the dropped one irrelevant
-    const { c, s } = make([chunk(0, half), chunk(1000, half), chunk(1e12, 1)], 10_000);
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: sequence([chunk(0, half), chunk(1000, half), chunk(1e12, 3)]),
+      scheduler: s.scheduler,
+      rollingIntervalMs: 10_000,
+      now: () => 30_000, // a still clock: the report is taken the instant the newest chunk ends
+    });
+    c.start();
     await tick(s);
     await tick(s);
     const p = await snap(c);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.samples).toHaveLength(3); // a real profile (not an empty answer), with the stale drop unreported
+    expect(p?.bugsee).toEqual(UNTRUNCATED);
   });
 
   it('retains a chunk once: a held segment reused by a later report is not merged twice', async () => {
@@ -1012,7 +1178,7 @@ describe('chunked retention', () => {
   it('counts a segment without a samples array as empty for the backstop', async () => {
     const { c, s } = make([{ ...chunk(0, 1), samples: undefined }, chunk(1e6, 2)], 1e9);
     await tick(s);
-    expect((await snap(c))?.bugsee).toBeUndefined();
+    expect((await snap(c))?.bugsee).toEqual(UNTRUNCATED);
   });
 
   it('a failed collect at report time still reports the history already retained', async () => {
@@ -1223,7 +1389,7 @@ describe('chunked retention', () => {
     t = 135_000; // chunk 2 (20 s) is now 115 s old: kept; the drop (10 s) 125 s old: no longer reported
     const later = (await c.snapshot(2))[0]?.data as CpuProfile & { bugsee?: unknown };
     expect(later.samples).toHaveLength(half + 2);
-    expect(later.bugsee).toBeUndefined();
+    expect(later.bugsee).toEqual(UNTRUNCATED);
   });
 
   it('a held segment the backstop evicted does not replace the retained newest chunk', async () => {
@@ -1278,7 +1444,7 @@ describe('chunked retention', () => {
     // the report reuses the held A, yet carries the retained newest chunk B (not A), and A counts as dropped
     expect(third.samples).toHaveLength(3);
     expect(third.startTime).toBe(1e6);
-    expect(third.bugsee).toBeUndefined(); // A ended before the window as of the report (1.3 s), though not as of chunk B's end
+    expect(third.bugsee).toEqual(UNTRUNCATED); // A ended before the window as of the report (1.3 s), though not as of chunk B's end
   });
 
   it('ticks at the given chunk length when shorter than the window', () => {
