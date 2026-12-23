@@ -1656,6 +1656,17 @@ describe('Windows ES module frames (#657)', () => {
     }
   });
 
+  it('compares the whole root case-insensitively (a typed-lowercase cwd against the canonical url) and keeps the frame spelling', () => {
+    withRoot('c:\\users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/Src/A.mjs').file).toBe('./Src/A.mjs');
+    });
+    withRoot('C:\\Users\\Alice\\App', () => {
+      expect(esm('file:///c:/users/alice/app/src/a.mjs').file).toBe('./src/a.mjs');
+      // a sibling that differs by more than case is still another directory
+      expect(esm('file:///C:/users/alice/apps/a.mjs').file).toBe('/C:/users/alice/apps/a.mjs');
+    });
+  });
+
   it('reads an encoded root (a space in a directory name) as the path it is', () => {
     withRoot('C:\\Users\\alice smith\\my app', () => {
       expect(esm('file:///C:/Users/alice%20smith/my%20app/src/a.mjs').file).toBe('./src/a.mjs');

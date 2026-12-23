@@ -225,8 +225,7 @@ export function sanitizeQueryTail(url: string): string {
 
 /**
  * A Windows ES module frame, `file:///C:/Users/alice/app/src/a.mjs` stripped to `/C:/Users/alice/app/src/a.mjs`, against the
- * stored root (`C:\\Users\\alice\\app\\`, its own separators): the path is read as the file it names (decoded, a drive letter
- * compared without case, either separator in the root) and, under the root, written `./src/a.mjs`, so neither the volume nor the
+ * stored root (`C:\\Users\\alice\\app\\`, its own separators): the path is read as the file it names (decoded, compared with the root without case, either separator in the root) and, under the root, written `./src/a.mjs`, so neither the volume nor the
  * user name ships (#657). A `?`, `#` or `%` in the decoded remainder keeps each segment encoded, so the spelling stays injective
  * (it is the debug-id join key). `undefined` when the url is not a drive-letter path under the root.
  */
@@ -240,8 +239,9 @@ function windowsRootRelative(stripped: string, root: string): string | undefined
     return undefined; // a malformed escape names no file
   }
   const base = root.replace(/\\/g, '/');
-  if (decoded.slice(0, 1).toLowerCase() !== base.slice(0, 1).toLowerCase()) return undefined;
-  if (!decoded.slice(1).startsWith(base.slice(1))) return undefined;
+  // Windows paths are case-insensitive: a cwd typed in lower case reaches the process as `c:\\users\\…` while a module url is canonical.
+  // ASCII folding keeps lengths, so the remainder is sliced from the frame's own spelling.
+  if (!decoded.toLowerCase().startsWith(base.toLowerCase())) return undefined;
   const rest = decoded.slice(base.length);
   const written = /[?#%]/.test(rest) ? rest.split('/').map(encodeURIComponent).join('/') : rest;
   return `./${written}${suffix}`;
