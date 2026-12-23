@@ -230,7 +230,10 @@ describe('hookZoneUncaughtRejections', () => {
 
   it('learns EVERY zone-side file: the zone-error plugin`s own frame sits above zone.js`s', () => {
     const fake = fakeZone('__zone_symbol__', (stack) =>
-      stack.replace('\n', '\n    at new ZoneAwareError (https://z.test/zone-error.js:1:1)\n'),
+      stack.replace(
+        /^([^\n]*)\n/,
+        '$1\n    at new ZoneAwareError (https://z.test/zone-error.js:1:1)\n',
+      ),
     );
     const { result, seen } = hook(fake);
     expect(result).toBeDefined();
