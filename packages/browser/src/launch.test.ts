@@ -6837,6 +6837,18 @@ describe('launch — session replay (lazy)', () => {
       ).toBe(own);
     });
 
+    it('a throwing canvas.trustedTypesPolicy getter is reported, and does not reject launch()', async () => {
+      const onError = vi.fn();
+      const canvas = {
+        get trustedTypesPolicy(): never {
+          throw new Error('getter blew up');
+        },
+      };
+      const options = await forwarded({ compressionWorker: true, canvas }, { onError });
+      expect(options.compressionWorker).toEqual({});
+      expect(onError.mock.calls.map((c) => String(c[0]))).toContain('Error: getter blew up');
+    });
+
     it.each([['yes'], [1], [null], [['a']]])('%j is OFF and reported', async (bad) => {
       const onError = vi.fn();
       const options = await forwarded({ compressionWorker: bad }, { onError });

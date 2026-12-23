@@ -104,6 +104,23 @@ describe('registerReplay compressionWorker (#482)', () => {
     expect(handle.stop).toHaveBeenCalledTimes(2);
   });
 
+  it('does not start the worker when the provider was stopped from inside its own start()', () => {
+    gzipLazy.created.length = 0;
+    const client = fakeClient();
+    let provider: CaptureProvider | undefined;
+    const record = vi.fn(() => {
+      provider?.stop(); // e.g. from onOpening, before record() returns
+      return vi.fn();
+    });
+    mustRegister(client, {}, { record, streamEncoders: {}, compressionWorker: {} });
+    provider = client.providers[0] as CaptureProvider;
+    const handle = gzipLazy.created[0] as never as Record<string, ReturnType<typeof vi.fn>>;
+    provider.init(fakeInit());
+    provider.start({ get: <T>(_k: string, f: T): T => f, has: () => false });
+    expect(handle.start).not.toHaveBeenCalled();
+    expect(handle.stop).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the worker on stop even for a provider that was never started', () => {
     const { client, handle } = setup({ compressionWorker: {} });
     const provider = client.providers[0] as CaptureProvider;

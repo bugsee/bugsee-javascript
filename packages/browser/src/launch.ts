@@ -2172,9 +2172,15 @@ async function buildLaunch(
           ),
         );
       }
-      const canvasPolicy = canvasIsBag
-        ? (canvasOption as { trustedTypesPolicy?: unknown }).trustedTypesPolicy
-        : undefined;
+      // A throwing getter on the application's canvas bag is its own problem: told, and the worker just has no inherited policy.
+      let canvasPolicy: unknown;
+      if (canvasIsBag) {
+        try {
+          canvasPolicy = (canvasOption as { trustedTypesPolicy?: unknown }).trustedTypesPolicy;
+        } catch (error) {
+          reportGuarded(options.onError, error);
+        }
+      }
       if (canvasOption !== undefined && canvasOption !== false && !canvasEnabled) {
         reportGuarded(
           options.onError,

@@ -8,10 +8,12 @@ import type { GzipJob, GzipWorker } from './gzip-worker-types';
 // report: `begin()` then answers `undefined` (gzip on the main thread, as without the option), a job in flight REJECTS `finish()` (the
 // report is gzipped on the main thread from the kept text), and `onError` is told ONCE. A `stop()` does the same, silently.
 
-// What a `done` answer must carry: at least one chunk (a gzip stream is never empty), each a byte array (checked by shape: a worker's
-// arrays can come from another realm, so `instanceof` would refuse them).
+// What a `done` answer must carry: byte arrays (checked by shape: a worker's arrays can come from another realm, so `instanceof` would
+// refuse them), at least one of them non-empty (a gzip stream is never empty; empty chunks beside real ones add nothing and are fine).
 const wellFormedParts = (parts: unknown): parts is Uint8Array[] =>
-  ArrayIsArray(parts) && parts.length > 0 && parts.every((part) => ArrayBufferIsView(part));
+  ArrayIsArray(parts) &&
+  parts.every((part) => ArrayBufferIsView(part)) &&
+  parts.some((part) => part.byteLength > 0);
 
 /** The Trusted Types policy name the SDK's own gzip worker uses (add it to a `trusted-types` allowlist, or pass a `trustedTypesPolicy`). */
 export const GZIP_WORKER_POLICY_NAME = 'bugsee-worker';

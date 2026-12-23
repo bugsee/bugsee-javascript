@@ -142,11 +142,15 @@ export function registerReplay(
   if (gzipWorker !== undefined) {
     const start = provider.start.bind(provider);
     const stop = provider.stop.bind(provider);
+    // A stop that lands INSIDE start() (the recorder allows it from its opening hook) must not be followed by a worker start.
+    let stops = 0;
     provider.start = (container): void => {
+      const before = stops;
       start(container);
-      gzipWorker.start();
+      if (stops === before) gzipWorker.start();
     };
     provider.stop = (): void => {
+      stops += 1;
       try {
         stop();
       } finally {
