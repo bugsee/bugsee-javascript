@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { debugIdsForFiles, scrubFramePath } from '@bugsee/core';
-import { NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
+import { MathMax, NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
 // The `profile.json` DOCUMENT on node/bun (spec: `sdk/reporting/bundle/profile.md`): the merged V8 `.cpuprofile` plus a
@@ -80,7 +80,10 @@ function formsOf(
   // encoded spelling (an ES module crash frame's), which the cut handles.
   // A decoded `?`, `#` or `%` in the FILE NAME (`a%3Fb.mjs`, a file literally named `a%3Fb.mjs`) would read as a url suffix or as
   // another file's escape and collide with a different module's frame: keep the encoded spelling, which is injective.
-  if (/[?#%]/.test(path) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
+  if (
+    /[?#%]/.test(path.slice(MathMax(path.lastIndexOf('/'), path.lastIndexOf('\\')))) ||
+    (path.includes('\\') && !scrubbed.startsWith('./'))
+  ) {
     return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
   }
   return { shown: scrubbed, alt: encoded === scrubbed ? undefined : encoded };

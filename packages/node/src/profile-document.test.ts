@@ -338,7 +338,6 @@ describe('buildProfileDocument', () => {
 
     it('keeps the encoded spelling when decoding would put a ? or # into the file name, so it never collides with a url suffix', () => {
       setStackAppRoot('/srv/app');
-      const seen: string[][] = [];
       const doc = buildProfileDocument(
         profile([
           'file:///srv/app/a%3Fb.mjs',
@@ -348,10 +347,7 @@ describe('buildProfileDocument', () => {
         ]),
         {
           timeOriginEpochMs: 0,
-          debugIds: (urls) => {
-            seen.push(urls);
-            return { './a?b.mjs': 'id-query', './a%3Fb.mjs': 'id-name' };
-          },
+          debugIds: () => ({ './a?b.mjs': 'id-query', './a%3Fb.mjs': 'id-name' }),
           fileUrlToPath: (u) => decodeURIComponent(u.replace('file://', '').replace(/[?#].*/, '')),
         },
       );
@@ -370,6 +366,26 @@ describe('buildProfileDocument', () => {
         './a?b.mjs': 'id-query',
         './a%253Fb.mjs': 'id-name',
       });
+    });
+
+    it('a ?, # or % in a DIRECTORY of the path does not stop the file being written relative to the application root', () => {
+      setStackAppRoot('/srv/C#/100%/app');
+      const doc = buildProfileDocument(profile(['file:///srv/C%23/100%25/app/src/a.cjs']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file://', '')),
+      });
+      expect(frameUrls(doc)).toEqual(['', './src/a.cjs']);
+    });
+
+    it('on a backslash-path host a # in a directory does not stop the file being written relative either', () => {
+      setStackAppRoot('C:\\C#\\proj');
+      const doc = buildProfileDocument(profile(['file:///C:/C%23/proj/src/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(frameUrls(doc)).toEqual(['', './src\\a.js']);
     });
 
     posixIt('asks the resolver for each distinct form once', () => {
