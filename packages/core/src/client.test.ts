@@ -5951,23 +5951,30 @@ describe('createClient — URL-based report filtering (extension frames + ignore
     return { client, fire, onError, ...upload, ...markers };
   };
 
+  const told = (): Promise<void> => flushMicrotasks();
+
   it('drops a detected error whose every frame is an extension: no marker, no upload, told ONCE (then at the 10th, 100th)', async () => {
     const { fire, enqueue, put, onError } = make();
     fire(detected([EXT, 'moz-extension://u/a.js']));
+    await told(); // the notice is told a microtask after the drop (the detector has let go of the object)
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ message: expect.stringContaining('Dropped 1 detected') }),
     );
     for (let i = 0; i < 8; i++) fire(detected([EXT]));
+    await told();
     expect(onError).toHaveBeenCalledTimes(1); // 2..9: counted, not repeated
     fire(detected([EXT]));
+    await told();
     expect(onError).toHaveBeenCalledTimes(2);
     expect(onError.mock.calls[1]?.[0]).toEqual(
       expect.objectContaining({ message: expect.stringContaining('Dropped 10 detected') }),
     );
     for (let i = 0; i < 10; i++) fire(detected([EXT])); // 11..20: 20 is not a power of ten
+    await told();
     expect(onError).toHaveBeenCalledTimes(2);
     for (let i = 0; i < 80; i++) fire(detected([EXT])); // 21..100
+    await told();
     expect(onError).toHaveBeenCalledTimes(3);
     expect(onError.mock.calls[2]?.[0]).toEqual(
       expect.objectContaining({ message: expect.stringContaining('Dropped 100 detected') }),
@@ -6032,6 +6039,7 @@ describe('createClient — URL-based report filtering (extension frames + ignore
       const { fire, enqueue, onError } = make();
       fire(detected([EXT]));
       expect(enqueue).not.toHaveBeenCalled();
+      await told();
       expect(onError).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();

@@ -69,8 +69,8 @@ function collectUrls(frames: unknown, urls: string[]): boolean {
     const source = frame?.data?.source;
     if (typeof source !== 'string') continue;
     // The SDK's own frames (its rejection-origin hook's `instrumented` / `Object.construct`, in the application's bundle) and the
-    // runtime's are `user: false` and say nothing about whose error this is. An extension's frames are `user: false` too: they count.
-    if (frame.user === false && !isExtensionFile(source)) continue;
+    // runtime's are `user: false` and say nothing about whose error this is. A FOREIGN extension's frames are `user: false` too: they count (the own extension's SDK frames are the SDK's, skipped).
+    if (frame.user === false && !(isExtensionFile(source) && !isOwnExtensionFile(source))) continue;
     if (
       isEngineFile(source, frame.data?.line as number | undefined) ||
       COMBINATOR_LOCATION.test(source)

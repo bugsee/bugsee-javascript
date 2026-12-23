@@ -2117,11 +2117,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     let tens = extensionDrops;
     while (tens % 10 === 0) tens /= 10;
     if (tens === 1) {
-      onErrorSafe(
-        new Error(
-          `Dropped ${extensionDrops} detected error(s) raised entirely by browser-extension scripts (ignoreExtensionErrors; set it to false to report them)`,
-        ),
-      );
+      // Told AFTER the detector let go of the object (a microtask later): the host's `onError` may `logException` the very object
+      // synchronously, and while the drop is still being decided the object's claim stands and would refuse it.
+      const message = `Dropped ${extensionDrops} detected error(s) raised entirely by browser-extension scripts (ignoreExtensionErrors; set it to false to report them)`;
+      void Promise.resolve().then(() => onErrorSafe(new Error(message)));
     }
     return true;
   };
@@ -2133,6 +2132,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     return dropped;
   };
   const shouldIgnoreReport = (request: ReportingRequest): boolean => {
+    droppedByUrlFilter.delete(request); // a decision of an earlier pass over a reused request is not this pass's
     // Every read of the (possibly hostile) request and every user callback is guarded: a filter that cannot
     // decide FAILS OPEN (the report is sent). `onErrorSafe`, not `onError`: a throwing host sink must not
     // turn a failed filter into a lost report.

@@ -235,6 +235,14 @@ describe('markUrlFiltered', () => {
     expect(mod.isExtensionOnlyReport(request([own]))).toBe(false);
     expect(mod.isExtensionOnlyReport(request([own, EXT]))).toBe(false);
     expect(mod.isExtensionOnlyReport(request([EXT]))).toBe(true);
+    // the own extension's SDK frames (user: false) are the SDK's: skipped, not counted as an application script
+    const ownSdk: CrashFrame = { ...frame(own), user: false };
+    const foreign: CrashFrame = { ...frame(EXT), user: false };
+    expect(mod.isExtensionOnlyReport(request([foreign, ownSdk, foreign]))).toBe(true);
+    expect(mod.isExtensionOnlyReport(request([ownSdk]))).toBe(false); // nothing to judge
+    expect(
+      mod.createScriptUrlIgnorer(['chrome-extension://ownid'])(request([frame(own), ownSdk])),
+    ).toBe(true);
     vi.resetModules();
   });
 
