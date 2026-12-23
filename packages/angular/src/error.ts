@@ -5,7 +5,11 @@ import {
   readCallerOptions,
   reportError,
 } from '@bugsee/web-adapter';
-import { observeZoneUnhandledRejections } from './zone-rejections';
+import {
+  isWrapper,
+  observeZoneUnhandledRejections,
+  report as reportZoneRejection,
+} from './zone-rejections';
 
 // The @bugsee/angular ERROR SEAM (the thin-adapter pattern for Angular). Angular
 // reports uncaught errors through its injectable `ErrorHandler` (`handleError(error)`); the app replaces it
@@ -50,6 +54,28 @@ export function reportAngularError(error: unknown, givenOptions: AngularErrorOpt
   neverThrow(() => {
     target = originalError(error);
   }, options.onError);
+  // An unhandled promise rejection INSIDE NgZone: zone.js throws its wrapper (`Error('Uncaught (in promise): …')` carrying
+  // `rejection`/`promise`/`zone`/`task`) into the zone, so it lands here. It is the same fault a rejection outside the zone is
+  // (zone-rejections.ts), so it takes the same path: mechanism `unhandledrejection`, `handled` from the
+  // `reportUnhandledRejectionsAsHandled` launch option. zone.js's raw mode (`DISABLE_WRAPPING_UNCAUGHT_PROMISE_REJECTION`)
+  // throws the bare reason, which cannot be told from a sync throw: it stays `angular.error_handler`.
+  let zoneRejection: { rejection: unknown } | undefined;
+  neverThrow(() => {
+    if (isWrapper(error)) zoneRejection = error;
+  }, options.onError);
+  if (zoneRejection !== undefined) {
+    const rejected = zoneRejection;
+    neverThrow(
+      () =>
+        reportZoneRejection(
+          rejected.rejection,
+          options,
+          options.callSiteBoundary ?? reportAngularError,
+        ),
+      options.onError,
+    );
+    return;
+  }
   // `ErrorHandler` is the framework's last stop: the application supplied no recovery path (a chained `delegate` only logs), so the error
   // is UNHANDLED, exactly the classification the same fault gets from `window.onerror` when zone.js does not route it here.
   reportError(target, {

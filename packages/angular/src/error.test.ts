@@ -229,3 +229,70 @@ describe('zone.js rejections (outside the Angular zone)', () => {
     expect(onError).toHaveBeenCalled();
   });
 });
+
+// zone.js 0.15/0.16 wrapping mode: an unhandled rejection INSIDE NgZone is thrown into the zone as this Error, so Angular hands it to
+// `ErrorHandler`. It is a rejection (same path as one outside the zone), not a sync error.
+const zoneWrapper = (rejection: unknown): Error =>
+  Object.assign(new Error('Uncaught (in promise): boom'), {
+    rejection,
+    promise: Promise.resolve(),
+    zone: {},
+    task: {},
+  });
+
+describe('reportAngularError: an in-NgZone unhandled rejection (zone.js wrapper)', () => {
+  it('is reported as the `unhandledrejection` mechanism with the REJECTION value, not the wrapper', () => {
+    const { client, logException } = fakeClient();
+    const reason = new Error('rejected in zone');
+    reportAngularError(zoneWrapper(reason), { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(reason);
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('unhandledrejection');
+    // handled-ness is the client's `reportUnhandledRejectionsAsHandled` option: the adapter sets no flag
+    expect(logException.mock.calls[0]?.[1]?.unhandled).toBeUndefined();
+  });
+
+  it('a primitive reason takes the unlocated-rejection path', () => {
+    const { client, logException } = fakeClient();
+    reportAngularError(zoneWrapper('a string'), { getClient: () => client });
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('unhandledrejection');
+    expect(logException.mock.calls[0]?.[0]).toBe('a string');
+  });
+
+  it('a sync error with only some of the wrapper fields stays `angular.error_handler`, unhandled', () => {
+    const { client, logException } = fakeClient();
+    const partial = Object.assign(new Error('x'), { rejection: 1, promise: 2 });
+    reportAngularError(partial, { getClient: () => client });
+    expect(logException.mock.calls[0]?.[1]).toMatchObject({
+      mechanism: 'angular.error_handler',
+      unhandled: true,
+    });
+  });
+
+  it('a hostile wrapper probe never throws and falls back to the sync classification', () => {
+    const { client, logException } = fakeClient();
+    const onError = vi.fn();
+    const hostile = new Proxy(new Error('h'), {
+      has() {
+        throw new Error('trap');
+      },
+    });
+    expect(() => reportAngularError(hostile, { getClient: () => client, onError })).not.toThrow();
+    expect(onError).toHaveBeenCalled();
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('angular.error_handler');
+  });
+
+  it('through the handler: reported as a rejection and the delegate still runs', () => {
+    const { client, logException } = fakeClient();
+    const delegate = { handleError: vi.fn() };
+    const handler = createAngularErrorHandler({
+      getClient: () => client,
+      delegate,
+      observeZoneRejections: false,
+    });
+    const wrapper = zoneWrapper(new Error('r'));
+    handler.handleError(wrapper);
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('unhandledrejection');
+    expect(delegate.handleError).toHaveBeenCalledWith(wrapper);
+  });
+});
