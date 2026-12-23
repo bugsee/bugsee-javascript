@@ -128,9 +128,10 @@ const marker = (id: string) =>
 
 /** What a core `recoverReports` does for a sibling that delivered: retire its markers and sweep its chunks. */
 const drain = async ({ markers: store, captureView }: DeadSiblingRecovery) => {
+  // `remove` is fire-and-forget (it returns void), and no wall-clock wait is needed for its IndexedDB delete: the journal's tombstone hides
+  // the id at once, and the cleanup's later read is ordered after the delete's transaction by IndexedDB itself.
   for (const entry of store.list()) store.remove(String(entry.request.id));
   await captureView.deletePrefix('');
-  await new Promise((resolve) => setTimeout(resolve, 20)); // the retire's IndexedDB delete commits
 };
 
 interface World {
@@ -159,9 +160,63 @@ const seedLegacy = async (w: World, id = 'olddead') => {
   await chunks(w.legacy).put(`${id}/m/9/0`, new Uint8Array([1]));
 };
 
-/** `idb`, except that the MARKER database reports its open `ms` late (past the journal's deadline: a silent database). */
-const slowMarkers = (idb: IDBFactory, ms: number): IDBFactory =>
-  new Proxy(idb, {
+const nextMacrotask = (run: () => void): void =>
+  (globalThis as unknown as { setImmediate: (r: () => void) => void }).setImmediate(run);
+
+/** Let `n` macrotask turns run: everything already settled (promise chains, fake-indexeddb's `setImmediate` hops) gets to proceed. */
+const turns = async (n: number) => {
+  for (let i = 0; i < n; i++) await new Promise<void>((resolve) => nextMacrotask(() => resolve()));
+};
+
+/**
+ * The journal's deadline, driven by the TEST instead of the wall clock. A real `setTimeout(…, 5..30 ms)` raced real
+ * fake-indexeddb work (several `setImmediate` hops) and, on a loaded machine, spuriously won it (#656). Here a deadline passes only
+ * when the test says so, so a fast database can never be cut short and a silent one is cut exactly when the test intends.
+ */
+const settleThenFire = async (timers: { fire: () => void }) => {
+  await turns(10); // the other (healthy) loads sharing the timers finish and clear theirs first
+  timers.fire();
+};
+const manualTimers = () => {
+  const armed = new Set<{ run: () => void }>();
+  let passed = 0;
+  return {
+    /** How many deadlines have passed so far. */
+    get passed() {
+      return passed;
+    },
+    options: {
+      setTimer: (run: () => void) => {
+        const handle = { run };
+        armed.add(handle);
+        return handle;
+      },
+      clearTimer: (handle: unknown) => {
+        armed.delete(handle as { run: () => void });
+      },
+    },
+    /** Every deadline armed right now passes. */
+    fire: () => {
+      for (const handle of [...armed]) {
+        armed.delete(handle);
+        passed += 1;
+        handle.run();
+      }
+    },
+  };
+};
+
+/**
+ * `idb`, except that the MARKER database reports its open LATE: the journal's deadline (fired by `timers`) passes first, the consequences
+ * of it settle (`turns`), and only then is the answer delivered (a silent database). `beforeAnswer` runs between the two.
+ */
+const slowMarkers = (
+  idb: IDBFactory,
+  timers: ReturnType<typeof manualTimers>,
+  beforeAnswer?: () => void,
+): IDBFactory => {
+  let answered = false; // only the FIRST open of the marker database is silent; later opens behave
+  return new Proxy(idb, {
     get(target, key) {
       if (key !== 'open') {
         const member = Reflect.get(target, key, target);
@@ -173,19 +228,31 @@ const slowMarkers = (idb: IDBFactory, ms: number): IDBFactory =>
           name,
           ...rest,
         );
-        if (name !== markerDatabaseName(TOK)) return request;
+        if (name !== markerDatabaseName(TOK) || answered) return request;
+        answered = true;
         return new Proxy(request, {
           set(req, prop, value) {
             if ((prop === 'onsuccess' || prop === 'onerror') && typeof value === 'function')
-              return Reflect.set(req, prop, (e: unknown) =>
-                setTimeout(() => value.call(req, e), ms),
-              );
+              return Reflect.set(req, prop, (e: unknown) => {
+                // The healthy BUCKET database's own load shares these timers and is in flight too: let it finish (it clears its deadline),
+                // so that the deadline which passes is the silent database's alone.
+                void turns(10)
+                  .then(() => {
+                    timers.fire();
+                    return turns(10);
+                  })
+                  .then(() => {
+                    beforeAnswer?.();
+                    value.call(req, e);
+                  });
+              });
             return Reflect.set(req, prop, value);
           },
         });
       };
     },
   }) as IDBFactory;
+};
 const earnedClock = (w: World) =>
   w.journal.map.set(`bugsee-legacy-cleanup:${hashToken(TOK)}`, String(w.clock.now - MIN_AGE));
 
@@ -409,8 +476,12 @@ describe('legacy database cleanup - guards', () => {
     it('a listing of the default databases that never answers deletes nothing and reports nothing', async () => {
       const w = world();
       await bundles(w.legacy).put('olddead/b1', serializeBundle(aBundle('x')));
-      w.legacy.databases = () => new Promise(() => {});
-      const { outcome } = await launch(w, { journal: { loadTimeoutMs: 20 } });
+      const timers = manualTimers();
+      w.legacy.databases = () => {
+        void settleThenFire(timers); // the listing is silent: its deadline passes now
+        return new Promise(() => {});
+      };
+      const { outcome } = await launch(w, { journal: timers.options });
       expect(outcome).toBeUndefined();
       expect(await bundles(w.legacy).loadAll()).toHaveLength(1);
     });
@@ -418,13 +489,20 @@ describe('legacy database cleanup - guards', () => {
     it('a marker database that NEVER answers holds the cleanup back for good: nothing is deleted or reported', async () => {
       const w = world();
       await seedLegacy(w);
+      const timers = manualTimers();
       const hung = new Proxy(w.legacy, {
         get(target, key) {
           if (key !== 'open') return Reflect.get(target, key, target);
-          return (name: string, ...rest: unknown[]) =>
-            name === markerDatabaseName(TOK)
-              ? ({} as IDBOpenDBRequest)
-              : (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(target, name, ...rest);
+          return (name: string, ...rest: unknown[]) => {
+            if (name !== markerDatabaseName(TOK))
+              return (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
+                target,
+                name,
+                ...rest,
+              );
+            void settleThenFire(timers); // silent: the journal's deadline passes now
+            return {} as IDBOpenDBRequest;
+          };
         },
       }) as IDBFactory;
       vi.stubGlobal('indexedDB', hung);
@@ -435,7 +513,7 @@ describe('legacy database cleanup - guards', () => {
         storageBuckets: { open: () => Promise.resolve({ indexedDB: w.bucket }) },
         locks: w.locks.manager,
         journalStorage: w.journal.storage,
-        journal: { loadTimeoutMs: 20 },
+        journal: timers.options,
         deleteDrainedLegacyDatabases: { minAgeMs: 0 },
         now: () => w.clock.now,
       });
@@ -445,7 +523,7 @@ describe('legacy database cleanup - guards', () => {
       });
       const settled = await Promise.race([
         coex.legacyCleanup().then(() => 'settled'),
-        new Promise((resolve) => setTimeout(() => resolve('still waiting'), 300)),
+        turns(50).then(() => 'still waiting'), // a database that never answers never settles it, however many turns pass
       ]);
       expect(settled).toBe('still waiting');
       expect(CLOCK_KEY(w)).toBeUndefined();
@@ -528,31 +606,13 @@ describe('legacy database cleanup - guards', () => {
     it('a marker database that answers only after the journal deadline: the late pass settles it before any delete', async () => {
       const w = world();
       await seedLegacy(w);
-      const silent = new Proxy(w.legacy, {
-        get(target, key) {
-          if (key !== 'open') return Reflect.get(target, key, target);
-          return (name: string, ...rest: unknown[]) => {
-            const request = (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
-              target,
-              name,
-              ...rest,
-            );
-            return name === markerDatabaseName(TOK)
-              ? new Proxy(request, {
-                  set(req, prop, value) {
-                    if ((prop === 'onsuccess' || prop === 'onerror') && typeof value === 'function')
-                      return Reflect.set(req, prop, (e: unknown) =>
-                        setTimeout(() => value.call(req, e), 120),
-                      );
-                    return Reflect.set(req, prop, value);
-                  },
-                })
-              : request;
-          };
-        },
-      }) as IDBFactory;
+      const timers = manualTimers();
+      const silent = slowMarkers(w.legacy, timers);
       vi.stubGlobal('indexedDB', silent);
-      const first = await launch(w, { journal: { loadTimeoutMs: 30 } });
+      const errors: unknown[] = [];
+      const first = await launch(w, { journal: timers.options, onError: (e) => errors.push(e) });
+      expect(timers.passed).toBeGreaterThan(0); // deadlines were driven
+      expect(errors.map(String).join()).toContain('did not answer within');
       // The first pass was partial (and owed a late one); the late pass read it in full and delivered, which is also what restarts the clock.
       expect(first.outcome).toBe('too-young');
       w.clock.now += 30 * DAY;
@@ -567,33 +627,13 @@ describe('legacy database cleanup - guards', () => {
       await seedLegacy(w);
       w.locks.hold('newlive', 'new');
       await bundles(w.legacy).put('newlive/b9', serializeBundle(aBundle('in flight')));
-      const slow = new Proxy(w.legacy, {
-        get(target, key) {
-          if (key !== 'open') return Reflect.get(target, key, target);
-          return (name: string, ...rest: unknown[]) => {
-            const request = (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
-              target,
-              name,
-              ...rest,
-            );
-            if (name !== markerDatabaseName(TOK)) return request;
-            return new Proxy(request, {
-              set(req, prop, value) {
-                if ((prop === 'onsuccess' || prop === 'onerror') && typeof value === 'function')
-                  return Reflect.set(req, prop, (e: unknown) =>
-                    setTimeout(() => {
-                      w.locks.kill('newlive'); // gone just before the late answer, so before the late pass probes it
-                      value.call(req, e);
-                    }, 150),
-                  );
-                return Reflect.set(req, prop, value);
-              },
-            });
-          };
-        },
-      }) as IDBFactory;
+      const timers = manualTimers();
+      const killed = vi.fn(() => w.locks.kill('newlive')); // gone just before the late answer, so before the late pass probes it
+      const slow = slowMarkers(w.legacy, timers, killed);
       vi.stubGlobal('indexedDB', slow);
-      const { outcome } = await launch(w, { journal: { loadTimeoutMs: 30 } });
+      const { outcome } = await launch(w, { journal: timers.options });
+      expect(timers.passed).toBeGreaterThan(0);
+      expect(killed).toHaveBeenCalledTimes(1); // the sibling died between the two passes: only the first saw it
       expect(outcome).toBe('live-sibling');
     });
 
@@ -603,8 +643,15 @@ describe('legacy database cleanup - guards', () => {
       await store.put('hidden/mk1', marker('mk1')); // the only trace of the sibling: a marker the first, partial load cannot see
       store.close?.();
       earnedClock(w);
-      vi.stubGlobal('indexedDB', slowMarkers(w.legacy, 80));
-      const { outcome } = await launch(w, { journal: { loadTimeoutMs: 30 } });
+      const timers = manualTimers();
+      vi.stubGlobal('indexedDB', slowMarkers(w.legacy, timers));
+      const errors: unknown[] = [];
+      const { outcome } = await launch(w, {
+        journal: timers.options,
+        onError: (e) => errors.push(e),
+      });
+      expect(timers.passed).toBeGreaterThan(0);
+      expect(errors.map(String).join()).toContain('did not answer within'); // the marker journal itself timed out
       expect(outcome).toBe('too-young');
       expect(w.journal.map.get(CLOCK_KEY(w) as string)).toBe(String(w.clock.now));
     });
@@ -617,8 +664,15 @@ describe('legacy database cleanup - guards', () => {
       await empty.remove('x/y');
       empty.close?.();
       earnedClock(w);
-      vi.stubGlobal('indexedDB', slowMarkers(w.legacy, 80));
-      const { outcome } = await launch(w, { journal: { loadTimeoutMs: 30 } });
+      const timers = manualTimers();
+      vi.stubGlobal('indexedDB', slowMarkers(w.legacy, timers));
+      const errors: unknown[] = [];
+      const { outcome } = await launch(w, {
+        journal: timers.options,
+        onError: (e) => errors.push(e),
+      });
+      expect(timers.passed).toBeGreaterThan(0);
+      expect(errors.map(String).join()).toContain('did not answer within'); // the marker journal itself timed out
       expect(outcome).toBe('too-young');
       expect(w.journal.map.get(CLOCK_KEY(w) as string)).toBe(String(w.clock.now));
     });
@@ -626,29 +680,8 @@ describe('legacy database cleanup - guards', () => {
     it('an error in the FIRST pass is not forgotten by a clean late pass', async () => {
       const w = world();
       await seedLegacy(w);
-      const slow = new Proxy(w.legacy, {
-        get(target, key) {
-          if (key !== 'open') return Reflect.get(target, key, target);
-          return (name: string, ...rest: unknown[]) => {
-            const request = (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
-              target,
-              name,
-              ...rest,
-            );
-            if (name !== markerDatabaseName(TOK)) return request;
-            return new Proxy(request, {
-              set(req, prop, value) {
-                if ((prop === 'onsuccess' || prop === 'onerror') && typeof value === 'function')
-                  return Reflect.set(req, prop, (e: unknown) =>
-                    setTimeout(() => value.call(req, e), 150),
-                  );
-                return Reflect.set(req, prop, value);
-              },
-            });
-          };
-        },
-      }) as IDBFactory;
-      vi.stubGlobal('indexedDB', slow);
+      const timers = manualTimers();
+      vi.stubGlobal('indexedDB', slowMarkers(w.legacy, timers));
       let calls = 0;
       const failsOnce = async (r: DeadSiblingRecovery) => {
         if (++calls === 1) throw new Error('first pass failed');
@@ -656,9 +689,10 @@ describe('legacy database cleanup - guards', () => {
       };
       const { outcome } = await launch(
         w,
-        { journal: { loadTimeoutMs: 30 }, onError: () => {} },
+        { journal: timers.options, onError: () => {} },
         failsOnce,
       );
+      expect(timers.passed).toBeGreaterThan(0);
       expect(outcome).toBe('incomplete-pass');
     });
 
@@ -836,8 +870,12 @@ describe('legacy database cleanup - guards', () => {
       };
       expect((await launch(w)).outcome).toBe('failed');
       await aged();
-      w.legacy.deleteDatabase = () => ({}) as IDBOpenDBRequest; // never answers
-      expect((await launch(w, { journal: { loadTimeoutMs: 5 } })).outcome).toBe('blocked');
+      const timers = manualTimers();
+      w.legacy.deleteDatabase = () => {
+        nextMacrotask(timers.fire); // never answers: the deadline passes now
+        return {} as IDBOpenDBRequest;
+      };
+      expect((await launch(w, { journal: timers.options })).outcome).toBe('blocked');
       await aged();
       w.legacy.deleteDatabase = () => {
         throw new Error('SecurityError');
