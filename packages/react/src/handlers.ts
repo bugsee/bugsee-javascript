@@ -62,9 +62,23 @@ export function createBugseeErrorHandlers(
           ...reporting,
           ...(componentStack !== undefined ? { componentStack } : {}),
         });
-      if (boundaryCaught) void Promise.resolve().then(file);
-      else file();
-      if (typeof appCallback === 'function') appCallback(error, errorInfo);
+      // The app's callback runs AFTER the report in both hooks (for `onCaughtError`, inside the deferral): an app that logs the error itself
+      // from its callback must not claim the instance first and lose this report's label.
+      const chain = (): void => {
+        if (typeof appCallback === 'function') appCallback(error, errorInfo);
+      };
+      if (boundaryCaught) {
+        void Promise.resolve().then(() => {
+          try {
+            file();
+          } finally {
+            chain();
+          }
+        });
+      } else {
+        file();
+        chain();
+      }
     };
     return handle;
   };

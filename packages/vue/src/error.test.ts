@@ -71,6 +71,22 @@ describe('reportVueError', () => {
       expect(logException.mock.calls[0]?.[1]?.unhandled).toBe(true);
     });
 
+    it('a handler whose properties cannot be read (throwing get trap) is the app`s: HANDLED, and install does not throw', () => {
+      const { client, logException } = fakeClient();
+      const hostile = new Proxy(() => {}, {
+        get() {
+          throw new Error('trap');
+        },
+      });
+      const app: VueAppLike = { config: { errorHandler: hostile as never } };
+      const onError = vi.fn();
+      expect(() =>
+        installBugseeErrorHandler(app, { getClient: () => client, onError }),
+      ).not.toThrow();
+      callHandler(app, new Error('x'), null, 'setup function');
+      expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+    });
+
     it('a chained app errorHandler: HANDLED, and still called', () => {
       const { client, logException } = fakeClient();
       const previous = vi.fn();

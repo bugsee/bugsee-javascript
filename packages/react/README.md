@@ -59,7 +59,7 @@ import { createBugseeErrorHandlers } from "@bugsee/react";
 createRoot(document.getElementById("root")!, createBugseeErrorHandlers()).render(<App />);
 ```
 
-`onUncaughtError` reports UNHANDLED (mechanism `react.root_error`) unless you pass your own callback, which then counts as the recovery path: `createBugseeErrorHandlers({ onUncaughtError, onCaughtError })` chains yours AFTER the report (spreading your own callback over the returned object would replace the SDK handler). `onCaughtError` fires for an error a boundary caught, so it reports handled; it files one microtask after React calls it, so a `BugseeErrorBoundary` in the same tree files its own report first and keeps its own classification.
+`onUncaughtError` reports UNHANDLED (mechanism `react.root_error`) unless you pass your own callback, which then counts as the recovery path: `createBugseeErrorHandlers({ onUncaughtError, onCaughtError })` chains yours AFTER the report (for `onCaughtError`, after its deferred report) (spreading your own callback over the returned object would replace the SDK handler). `onCaughtError` fires for an error a boundary caught, so it reports handled; it files one microtask after React calls it, so a `BugseeErrorBoundary` in the same tree files its own report first and keeps its own classification.
 
 ### Route naming (react-router)
 

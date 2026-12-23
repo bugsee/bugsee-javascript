@@ -52,6 +52,35 @@ describe('createBugseeErrorHandlers', () => {
     expect(logException).toHaveBeenCalledTimes(1);
   });
 
+  it('the deferred onCaughtError report carries the call site captured at call time (a stackless value is located by the application, not by the microtask)', async () => {
+    const { client, logException } = fakeClient();
+    const handlers = createBugseeErrorHandlers({ getClient: () => client });
+    handlers.onCaughtError('a thrown string', errorInfo(null));
+    await afterCaught();
+    const stack = (logException.mock.calls[0]?.[1] as { callSiteStack?: string }).callSiteStack;
+    expect(typeof stack).toBe('string');
+    expect(stack).toContain('handlers.test'); // this test (the caller) is on it
+  });
+
+  it('a throwing app onCaughtError still lets the report go first', async () => {
+    const { client, logException } = fakeClient();
+    const handlers = createBugseeErrorHandlers({
+      getClient: () => client,
+      onCaughtError: () => {
+        throw new Error('app broke');
+      },
+    });
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown): void => void unhandled.push(reason);
+    process.once('unhandledRejection', listener);
+    handlers.onCaughtError(new Error('b'), errorInfo(null));
+    await afterCaught();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    process.off('unhandledRejection', listener);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect((unhandled[0] as Error)?.message).toBe('app broke'); // the app's own error is not swallowed
+  });
+
   it('with a BugseeErrorBoundary that has NO fallback, the boundary`s own unhandled classification stands (the hook`s deferred report is a dedup no-op)', async () => {
     const report = vi.fn(async () => ({ ok: true }) as const);
     const client = createClient({
@@ -109,13 +138,23 @@ describe('createBugseeErrorHandlers', () => {
       expect('unhandled' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false); // caught by a boundary: handled
     });
 
-    it('an app onCaughtError is chained (synchronously) and the report follows', async () => {
+    it('an app onCaughtError is chained AFTER the report (so its own logException cannot claim the error first)', async () => {
       const { client, logException } = fakeClient();
-      const onCaughtError = vi.fn();
+      const order: string[] = [];
+      logException.mockImplementation(() => {
+        order.push('report');
+        return Promise.resolve({ ok: true });
+      });
+      const onCaughtError = vi.fn(() => {
+        order.push('app');
+      });
       const handlers = createBugseeErrorHandlers({ getClient: () => client, onCaughtError });
-      handlers.onCaughtError(new Error('b'), errorInfo(null));
-      expect(onCaughtError).toHaveBeenCalledTimes(1);
+      const err = new Error('b');
+      const info = errorInfo(null);
+      handlers.onCaughtError(err, info);
       await afterCaught();
+      expect(order).toEqual(['report', 'app']);
+      expect(onCaughtError).toHaveBeenCalledWith(err, info);
       expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
     });
 

@@ -86,9 +86,14 @@ export function installBugseeErrorHandler(
   const options = readCallerOptions<VueErrorOptions>('installBugseeErrorHandler', givenOptions);
   const previous = app.config.errorHandler;
   // Nuxt installs its OWN default handler before plugins run and flags it `__nuxt_default`: that is the framework, not an app recovery path.
+  // The marker read is contained: a handler that cannot be probed (a Proxy with a throwing `get`) is the app's.
   const appOwnsHandler =
     typeof previous === 'function' &&
-    (previous as { __nuxt_default?: unknown }).__nuxt_default !== true;
+    (neverThrow(
+      () => (previous as { __nuxt_default?: unknown }).__nuxt_default !== true,
+      options.onError,
+    ) ??
+      true);
   app.config.errorHandler = function bugseeVueErrorHandler(err, instance, info) {
     // Contained: the component-name lookup and label building run here too, and a throw from any
     // of it would skip the app's own handler below — turning a recoverable error into an unrecoverable one
