@@ -127,7 +127,7 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
       ['zr-stackless', 'unhandledrejection'],
       ['zr-errorevent', 'unhandledrejection'],
       ['zr-native-event', 'unhandledrejection'],
-      ['zr-in-zone', 'uncaught'], // through the ErrorHandler (the adapter's mechanism)
+      ['zr-in-zone', 'angular.error_handler'], // through the ErrorHandler (the adapter's mechanism)
     ])('%s: exactly ONE report (%s)', (summary, mechanism) => {
       const reports = requestsOf(bundles, summary);
       expect(reports.map((r) => r.source?.mechanism)).toEqual([mechanism]);
