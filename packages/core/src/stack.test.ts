@@ -1234,7 +1234,7 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       }
     });
 
-    it('a real top-level Bun throw (the function frame, then the anonymous module frame) loses only the second, redundant data: frame, not the frames after', () => {
+    it('a real top-level Bun throw (the function frame, then the anonymous module frame) is cut to the function frame (the module frame is the last line in real Bun output)', () => {
       const stack = [
         'Error: boom',
         '    at f (data:text/javascript,function f(){ throw new Error("boom"); }',
@@ -1247,11 +1247,12 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
         '// end:3:1',
         '    at /app/t.mjs:10:40',
       ].join('\n');
-      expect(parseV8Stack(stack)).toEqual([
-        { function: 'f', file: R },
-        { file: '/app/t.mjs', line: 10, column: 40 },
-      ]);
+      expect(parseV8Stack(stack)).toEqual([{ function: 'f', file: R }]);
       expect(scrubStackText(stack)).not.toContain('SECRET');
+      // the real shape: the module frame is the last line
+      expect(parseV8Stack(stack.split('\n').slice(0, -1).join('\n'))).toEqual([
+        { function: 'f', file: R },
+      ]);
     });
 
     it('a data: frame followed by a cause chain cuts the chain (fail closed), and a complete one-line data: frame followed by a message line is read as open', () => {
@@ -1321,6 +1322,32 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       ].join('\n');
       expect(scrubStackText(stack)).toBe(`    at f (${R})`);
       expect(parseV8Stack(stack)).toEqual([{ function: 'f', file: R }]);
+    });
+
+    it('a named frame closes only on a line ending `:L:C)`; a clock-shaped last line is no closer either', () => {
+      const body = [
+        'Error: boom',
+        '    at f (data:text/javascript,export function f(){ const a = `x`;',
+        'throw new Error("boom") }',
+        'const b = `SECRET x:1:2',
+        '   at SECRET:3:4`;:2:11)',
+        '    at /app/t.mjs:18:106',
+      ].join('\n');
+      expect(scrubStackText(body)).toBe(`Error: boom\n    at f (${R})`);
+      expect(parseV8Stack(body)).toEqual([{ function: 'f', file: R }]);
+      const clock = [
+        'Error: boom',
+        '    at f (data:text/javascript,a',
+        'built 12:30:45',
+        '    at main (/x.js:1:2)',
+      ].join('\n');
+      expect(scrubStackText(clock)).toBe(`Error: boom\n    at f (${R})`);
+      const anonClock = [
+        '    at data:text/javascript,a',
+        'built 12:30:45',
+        '    at main (/x.js:1:2)',
+      ].join('\n');
+      expect(scrubStackText(anonClock)).toBe(`    at ${R}`);
     });
 
     it('a stack whose last line before the frames is no closer is cut to its end', () => {

@@ -430,11 +430,11 @@ const BLANK_LINE = /^\s*$/;
  * Residual, accepted: a source whose last lines START with `at ` (the closing line is then inside the run) and that holds a closer-shaped line right
  * before them, or whose FIRST line ends in a position and whose second starts with `at `.
  * @returns `bodyFollows(i)`: a non-frame line comes right after the frame line `i` (a trailing blank one is none), so a position ending line `i`
- * is body text, not the frame's; `spanEnd(open)`: the index of the last line of the span of the open frame at `open`.
+ * is body text, not the frame's; `spanEnd(open, named)`: the index of the last line of the span of the open frame at `open`.
  */
 function dataSpans(lines: readonly string[]): {
   bodyFollows: (index: number) => boolean;
-  spanEnd: (open: number) => number;
+  spanEnd: (open: number, named: boolean) => number;
 } {
   let end = lines.length;
   while (end > 0 && BLANK_LINE.test(lines[end - 1] as string)) end--;
@@ -442,10 +442,12 @@ function dataSpans(lines: readonly string[]): {
   while (tail > 0 && AT_LINE.test(lines[tail - 1] as string)) tail--;
   return {
     bodyFollows: (index) => index + 1 < end && !AT_LINE.test(lines[index + 1] as string),
-    spanEnd: (open) => {
+    spanEnd: (open, named) => {
       const last = (tail > open + 1 ? tail : open + 1) - 1;
-      // the line before the run closes the span when it ends in a position (a named frame's `)` is optional here: the line may be an anonymous frame's, the next data: frame of a module)
-      return endsAnonymousFrame(lines[last] as string) && !AT_LINE.test(lines[last] as string)
+      // the line before the run closes the span when it ends in a position (a named frame's closing line ends in `)` too; an anonymous one's may not)
+      return (named ? NAMED_LOCATION_CLOSE : ANON_LOCATION_END).test(lines[last] as string) &&
+        !CLOCK_TAIL.test(lines[last] as string) &&
+        !AT_LINE.test(lines[last] as string)
         ? last
         : lines.length - 1;
     },
@@ -514,7 +516,7 @@ export function parseV8Stack(stack: string): StackFrame[] {
     const openFn = openDataSiteFunction(site, bodyFollows);
     // The body of a `data:` frame spread over several lines (Bun) is not a frame, whatever it looks like.
     if (openFn !== undefined) {
-      i = spans.spanEnd(i);
+      i = spans.spanEnd(i, openFn !== '');
     }
   }
   return frames;
@@ -577,7 +579,7 @@ export function scrubStackText(text: string): string {
     const openFn =
       v8 === null ? undefined : openDataSiteFunction(v8[2] as string, spans.bodyFollows(index));
     if (v8 !== null && openFn !== undefined) {
-      const end = spans.spanEnd(index);
+      const end = spans.spanEnd(index, openFn !== '');
       out.push(
         `${v8[1]}${openFn === '' ? '' : `${openFn} (`}${REDACTED_DATA}${openFn === '' ? '' : ')'}`,
       );
