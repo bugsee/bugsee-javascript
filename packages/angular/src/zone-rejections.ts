@@ -165,6 +165,17 @@ function onWindowRejection(event: { reason?: unknown }): void {
 const onPageHide = (): void => {
   for (const entry of [...pending]) settle(entry, true);
 };
+/** The SDK flushes once when the page is HIDDEN (and again on unload only if it was shown in between): a held report must be in flight by then. */
+const onVisibility = (): void => {
+  if (
+    (globalThis as { document?: { visibilityState?: unknown } }).document?.visibilityState ===
+    'hidden'
+  )
+    onPageHide();
+};
+type DocumentTarget = Pick<WindowTarget, 'addEventListener' | 'removeEventListener'>;
+const documentOf = (): DocumentTarget | undefined =>
+  (globalThis as unknown as { document?: DocumentTarget }).document;
 
 function settle(entry: Pending, send: boolean): void {
   // Every path settles an entry once (its timer is cleared here, and it leaves the list), so it is always present.
@@ -174,13 +185,15 @@ function settle(entry: Pending, send: boolean): void {
     const g = globalThis as unknown as WindowTarget;
     g.removeEventListener?.call(g, 'unhandledrejection', onWindowRejection as never);
     g.removeEventListener?.call(g, 'pagehide', onPageHide, true);
+    const doc = documentOf();
+    doc?.removeEventListener?.call(doc, 'visibilitychange', onVisibility, true);
   }
   if (send) entry.send();
 }
 
 /**
  * Run `send` unless the window reports the SAME reason itself (core then files it, so sending would double it), after at most
- * `WINDOW_GRACE_MS` (Firefox never delivers it) or at once when the page is unloading (a pending report must not be lost with it).
+ * `WINDOW_GRACE_MS` (Firefox never delivers it) or at once when the page is hidden or unloading (a pending report must not be lost with it).
  * Without a window to listen on, send now. Known limit: with `detectCrashes: false` nothing files the window's event, so the report
  * this cancels is not filed at all (on Chromium and WebKit); and on Firefox a NATIVE rejection of an equal reason within the wait cancels
  * the held one (core files only the native one).
@@ -197,6 +210,8 @@ function sendUnlessWindowHears(reason: unknown, send: () => void): void {
     // CAPTURE: at the window itself capture listeners run first, so this runs BEFORE the SDK's own unload flush (registered at launch, in
     // the bubble phase) and the report we send is in flight when it flushes.
     g.addEventListener('pagehide', onPageHide, true);
+    const doc = documentOf();
+    doc?.addEventListener?.call(doc, 'visibilitychange', onVisibility, true);
   }
   pending.push(entry);
   entry.timer = setTimeout(() => settle(entry, true), WINDOW_GRACE_MS);

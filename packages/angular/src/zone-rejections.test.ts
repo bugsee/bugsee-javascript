@@ -123,6 +123,23 @@ describe('observeZoneUnhandledRejections', () => {
     const count = (type: string) => listeners.get(type)?.size ?? 0;
     const adds: string[] = [];
     let pageHideCapture = false;
+    const docListeners = new Set<() => void>();
+    const docCapture: unknown[] = [];
+    const doc = {
+      visibilityState: 'visible',
+      addEventListener: (type: string, l: () => void, capture?: boolean) => {
+        if (type !== 'visibilitychange') return;
+        docCapture.push(capture);
+        docListeners.add(l);
+      },
+      removeEventListener: (type: string, l: () => void, capture?: boolean) => {
+        if (type === 'visibilitychange' && capture === true) docListeners.delete(l);
+      },
+    };
+    const fireVisibility = (state: string) => {
+      doc.visibilityState = state;
+      for (const l of [...docListeners]) l();
+    };
     const installWindow = () => {
       const g = globalThis as Record<string, unknown>;
       adds.length = 0;
@@ -135,12 +152,17 @@ describe('observeZoneUnhandledRejections', () => {
         if (type === 'pagehide' && capture !== true) return; // a capture listener is removed with capture: true only
         listeners.get(type)?.delete(l);
       };
+      doc.visibilityState = 'visible';
+      docListeners.clear();
+      docCapture.length = 0;
+      g.document = doc;
       vi.useFakeTimers();
       restore.push(() => {
         vi.useRealTimers();
         listeners.clear();
         delete g.addEventListener;
         delete g.removeEventListener;
+        delete g.document;
       });
     };
     const setup = () => {
@@ -236,7 +258,7 @@ describe('observeZoneUnhandledRejections', () => {
       expect(count('unhandledrejection') + count('pagehide')).toBe(0);
     });
 
-    it('a failing delayed report is contained (onError), never thrown out of the timer', () => {
+    it('a hostile reason cannot make the delayed report throw out of the timer', () => {
       const onError = vi.fn();
       installWindow();
       const zone: FakeZone = {};
@@ -277,6 +299,25 @@ describe('observeZoneUnhandledRejections', () => {
       fireWindow('pagehide');
       expect(logException.mock.calls.map((c) => c[0])).toEqual(['a', 'b', 'c']);
       expect(count('unhandledrejection') + count('pagehide')).toBe(0);
+    });
+
+    it('every held rejection is sent when the page is HIDDEN (the SDK flushes then, once), not when it is shown again', () => {
+      const { zone, logException } = setup();
+      for (const r of ['x', 'y']) slotOf(zone).call(undefined, wrapped(r));
+      expect(docCapture).toEqual([true]); // one capture listener, so it runs before the SDK's own
+      fireVisibility('visible');
+      expect(logException).not.toHaveBeenCalled();
+      fireVisibility('hidden');
+      expect(logException.mock.calls.map((c) => c[0])).toEqual(['x', 'y']);
+      expect(docListeners.size).toBe(0); // released with the last one
+    });
+
+    it('without a document (a window only) the hold still works and nothing throws', () => {
+      const { zone, logException } = setup();
+      delete (globalThis as Record<string, unknown>).document;
+      slotOf(zone).call(undefined, wrapped('no document'));
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(1);
     });
 
     it('+0 and -0 are one reason', () => {
