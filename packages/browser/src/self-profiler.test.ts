@@ -1265,7 +1265,7 @@ describe('profile.json header and debugIds', () => {
         'data:text/javascript,secret()',
       ];
       const registry = {
-        [bundleStack('/Users/alice/app/index.js')]: 'id-file',
+        [bundleStack('file:///Users/alice/app/index.js')]: 'id-file',
         [bundleStack('webpack://app/./src/a.js')]: 'id-webpack',
       };
       const data = await withRegistry(registry, resources);

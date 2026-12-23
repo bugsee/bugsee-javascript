@@ -606,8 +606,8 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
           addDebugIds(profile, debugIdsFor, onError);
           const lost = dropped.filter((d) => d.end >= cutoff);
           profile.bugsee = {
-            // Measured now, against the clock the samples are on (`performance.now()`): robust to the page's clock being adjusted
-            // or the machine sleeping, which `performance.timeOrigin + performance.now()` is not.
+            // Measured now, against the clock the samples are on (`performance.now()`): places samples taken AFTER a page-clock
+            // adjustment or a suspend correctly, which `performance.timeOrigin + performance.now()` does not (earlier ones are off by the jump).
             timeOriginEpochMs: MathRound(wallNow() - perfNow()),
             ...(lost.length > 0
               ? {
