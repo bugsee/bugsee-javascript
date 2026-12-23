@@ -195,7 +195,12 @@ const GZIP_BUDGET = 99 * KB; // raised from 98 KiB, see the #654 entry below
 // handling, the `data:` file and `fn@data:` separator checks and the debug-id join skip in the shared crash-frame scrubber
 // (`core/stack.ts`, `core/debug-id.ts`) that the WebView bundles. No structural fix: it is the report-path frame scrubber, not
 // browser-only code.
-const RAW_BUDGET = 286 * KB;
+// Raised again, on purpose, to 287 KiB raw (293,888 B) / gzip unchanged (99 KiB, 101,376 B) under the owner's standing approval for the
+// Web API audit series (2026-12-21, #681): the fail-closed `data:` span end (`dataSpans`, the body-follows / any-mime open rule) in the
+// shared crash-frame scrubber (`core/stack.ts`) that the WebView bundles takes the shipped artifact to 293,154 B raw / 101,116 B gzip
+// (the previous 286 KiB raw limit was 292,864 B; main was under it); 734 B of raw headroom, 260 B on gzip. No structural fix: it is
+// the report-path frame scrubber, not browser-only code.
+const RAW_BUDGET = 287 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
