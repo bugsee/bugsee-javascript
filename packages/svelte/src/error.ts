@@ -87,7 +87,7 @@ export function handleErrorWithBugsee(
       if (isExpectedStatus(input)) return;
       reportSvelteError(input.error, {
         // Handled when the app supplied its own `handleError` (its recovery path); without one the error page is SvelteKit's default.
-        handled: appHandler !== undefined,
+        handled: typeof appHandler === 'function',
         callSiteBoundary: bugseeHandleError, // the outermost SDK frame
         ...options,
         ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),

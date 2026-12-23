@@ -42,14 +42,17 @@ describe('createBugseeErrorHandlers', () => {
   });
 
   describe('classification: unhandled unless the app passed its own callback', () => {
-    it('no app callback: both hooks are UNHANDLED with the react.root_error mechanism', () => {
+    it('no app callback: onUncaughtError is UNHANDLED; onCaughtError (a boundary caught it) is HANDLED; both react.root_error', () => {
       const { client, logException } = fakeClient();
       const handlers = createBugseeErrorHandlers({ getClient: () => client });
       handlers.onUncaughtError(new Error('a'), errorInfo(null));
       handlers.onCaughtError(new Error('b'), errorInfo(null));
-      for (const call of logException.mock.calls) {
-        expect(call[1]).toMatchObject({ mechanism: 'react.root_error', unhandled: true });
-      }
+      expect(logException.mock.calls[0]?.[1]).toMatchObject({
+        mechanism: 'react.root_error',
+        unhandled: true,
+      });
+      expect(logException.mock.calls[1]?.[1]?.mechanism).toBe('react.root_error');
+      expect('unhandled' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false);
     });
 
     it('an app onUncaughtError makes THAT hook handled, runs after the report, and gets React`s arguments', () => {
@@ -70,10 +73,10 @@ describe('createBugseeErrorHandlers', () => {
       expect(order).toEqual(['report', 'app', 'report']);
       expect(onUncaughtError).toHaveBeenCalledWith(err, info);
       expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
-      expect(logException.mock.calls[1]?.[1]?.unhandled).toBe(true);
+      expect('unhandled' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false); // caught by a boundary: handled
     });
 
-    it('an app onCaughtError makes the caught hook handled', () => {
+    it('an app onCaughtError is chained after the report', () => {
       const { client, logException } = fakeClient();
       const onCaughtError = vi.fn();
       const handlers = createBugseeErrorHandlers({ getClient: () => client, onCaughtError });

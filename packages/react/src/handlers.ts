@@ -18,7 +18,7 @@ export interface ReactErrorInfo {
 export type BugseeRootErrorHandlerOptions = Omit<ReportReactErrorOptions, 'componentStack'> & {
   /** The app's own `onUncaughtError`. Supplying it is the recovery path: that hook then reports HANDLED. */
   onUncaughtError?: (error: unknown, errorInfo: ReactErrorInfo) => void;
-  /** The app's own `onCaughtError`. Supplying it is the recovery path: that hook then reports HANDLED. */
+  /** The app's own `onCaughtError`, chained after the report. (That hook is always handled: a boundary caught the error.) */
   onCaughtError?: (error: unknown, errorInfo: ReactErrorInfo) => void;
 };
 
@@ -39,15 +39,18 @@ export function createBugseeErrorHandlers(
     givenOptions,
   );
   const { onUncaughtError, onCaughtError, ...reporting } = options;
-  // Unhandled unless the application passed its OWN callback for that hook (its recovery path): then handled. `handled` overrides both.
+  // Unhandled unless a recovery path exists: the application's OWN callback for that hook, or (`onCaughtError`) the boundary that caught the
+  // error. React 19 calls `onCaughtError` BEFORE that boundary's `componentDidCatch`, and the core dedups the boundary's own report by instance,
+  // so this hook's flag is the one that stands: a boundary that caught it IS a recovery path. `handled` overrides.
   const hook = (
     appCallback: BugseeRootErrorHandlerOptions['onUncaughtError'],
+    boundaryCaught: boolean,
   ): ((error: unknown, errorInfo: ReactErrorInfo) => void) => {
     const handle = (error: unknown, errorInfo: ReactErrorInfo): void => {
       const componentStack = errorInfo?.componentStack ?? undefined;
       reportReactError(error, {
         mechanism: 'react.root_error',
-        handled: typeof appCallback === 'function',
+        handled: boundaryCaught || typeof appCallback === 'function',
         callSiteBoundary: handle, // the outermost SDK frame: what is above it is React, then the application
         ...reporting,
         ...(componentStack !== undefined ? { componentStack } : {}),
@@ -56,5 +59,8 @@ export function createBugseeErrorHandlers(
     };
     return handle;
   };
-  return { onUncaughtError: hook(onUncaughtError), onCaughtError: hook(onCaughtError) };
+  return {
+    onUncaughtError: hook(onUncaughtError, false),
+    onCaughtError: hook(onCaughtError, true),
+  };
 }

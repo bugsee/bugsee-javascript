@@ -76,13 +76,25 @@ describe('unhandled rejections: handled flag, never a crash', () => {
     expect(crashOf().handled).toBe(true);
   });
 
-  it('the option does not touch any other mechanism: a programmatic report is handled either way, an uncaught one is not', async () => {
+  it('the option does not touch an uncaught crash', async () => {
     const { client, last, crashOf } = setup({ reportUnhandledRejectionsAsHandled: true });
     await asInternalClient(client).logException(new Error('u'), {
       mechanism: 'uncaught',
       uncaught: true,
     });
     expect(last().source.type).toBe('crash');
+    expect(crashOf().handled).toBe(false);
+  });
+
+  it('the option touches ONLY rejections: a programmatic report stays handled and a framework `unhandled` report stays unhandled', async () => {
+    const { client, last, crashOf } = setup({ reportUnhandledRejectionsAsHandled: true });
+    await asInternalClient(client).logException(new Error('p'), { mechanism: 'programmatic' });
+    expect(crashOf().handled).toBe(true);
+    await asInternalClient(client).logException(new Error('u'), {
+      mechanism: 'vue.error_handler',
+      unhandled: true,
+    });
+    expect(last().source.type).toBe('error');
     expect(crashOf().handled).toBe(false);
   });
 

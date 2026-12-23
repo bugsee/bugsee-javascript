@@ -27,7 +27,7 @@ export interface BugseeErrorBoundaryProps {
   mechanism?: ReactErrorMechanism;
   /**
    * Whether the application recovered from the error. Default: `true` when a `fallback` is given (the boundary renders a recovery UI; `null` renders nothing, so it is not one),
-   * `false` without one (nothing was supplied: the error is classified like a window `error`, an unhandled crash).
+   * `false` without one (nothing was supplied: an `error` report with `handled: false`).
    */
   handled?: boolean;
 }
