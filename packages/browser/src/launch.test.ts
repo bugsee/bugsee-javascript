@@ -1459,7 +1459,9 @@ describe('launch', () => {
       const categories = crumbs?.map((e) => (e.data as { category: string }).category);
       expect(categories).toContain('webrtc.ice_error');
       expect(categories).toContain('webrtc.connection');
-      expect(JSON.stringify(crumbs)).not.toMatch(/192\.168|203\.0\.113|5000/);
+      // Match the port as a whole number (`\b`): the crumb's wall-clock `timestamp` is digits too and can
+      // contain "5000" (#676).
+      expect(JSON.stringify(crumbs)).not.toMatch(/192\.168|203\.0\.113|\b5000\b/);
       const traces = (await drain(store, 'traces.system'))?.map(
         (e) => e.data as { name: string; value: unknown },
       );
