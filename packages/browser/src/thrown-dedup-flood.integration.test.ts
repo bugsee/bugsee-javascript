@@ -349,7 +349,7 @@ describe('the recovery marker of a report made unhandled', () => {
 describe('the dedup records the request in flight', () => {
   it('a `before` returning a fixed request: the second error goes on as a copy, and its rethrow flips THAT copy unhandled', async () => {
     let fixed: ReportingRequest | undefined;
-    const { client, w, requests } = setup({
+    const { client, w, requests, bundles } = setup({
       before: (request) => {
         fixed ??= request;
         return fixed;
@@ -363,5 +363,11 @@ describe('the dedup records the request in flight', () => {
     await result;
     await client.flush();
     expect(requests().map((r) => r.type)).toEqual(['error', 'error']); // not a third report beside an unflipped copy
+    // The first submission stays handled; only the copy that ships second is flipped.
+    expect(
+      bundles().map(
+        (files) => (JSON.parse(files['crash.json'] as string) as { handled: boolean }).handled,
+      ),
+    ).toEqual([true, false]);
   });
 });
