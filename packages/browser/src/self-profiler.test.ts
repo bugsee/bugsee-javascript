@@ -1198,18 +1198,20 @@ describe('profile.json header and debugIds', () => {
         'https://cdn.example/b.js#frag',
         'https://cdn.example/c.js?token=SECRET',
         'https://cdn.example/none.js',
+        'https://cdn.example/d.js?next=https://y.example/?token=SECRET2',
       ];
       // a stamped build registers the RAW top frame; the crash-frame parser (which keys the map) sanitizes it
       const registry = {
         [bundleStack('https://cdn.example/a.js?v=2')]: 'id-a',
         [bundleStack('https://cdn.example/b.js#frag')]: 'id-b',
         [bundleStack('https://cdn.example/c.js?token=SECRET')]: 'id-c',
+        [bundleStack('https://cdn.example/d.js?next=https://y.example/?token=SECRET2')]: 'id-d',
         [bundleStack('https://cdn.example/unreferenced.js')]: 'id-u',
       };
       const data = await withRegistry(registry, resources);
       const urls = new Set(data.nodes.map((n) => n.callFrame.url));
       const keys = Object.keys(data.debugIds ?? {});
-      expect(keys.length).toBe(3);
+      expect(keys.length).toBe(4);
       for (const key of keys) expect(urls.has(key)).toBe(true);
       expect(data.debugIds?.['https://cdn.example/a.js?v=2']).toBe('id-a');
       expect(data.debugIds?.['https://cdn.example/b.js#frag']).toBe('id-b');
@@ -1217,8 +1219,12 @@ describe('profile.json header and debugIds', () => {
       const redacted = keys.find((k) => k.startsWith('https://cdn.example/c.js'));
       expect(redacted).toBe('https://cdn.example/c.js?token=%3Credacted%3E');
       expect(data.debugIds?.[redacted as string]).toBe('id-c');
-      expect(Object.values(data.debugIds ?? {}).sort()).toEqual(['id-a', 'id-b', 'id-c']);
+      expect(Object.values(data.debugIds ?? {}).sort()).toEqual(['id-a', 'id-b', 'id-c', 'id-d']);
       expect(JSON.stringify(data)).not.toContain('SECRET');
+      // a nested raw url with a sensitive key: sanitized ONCE, exactly as the crash frame's `file` (no double encoding)
+      expect(Object.keys(data.debugIds ?? {})).toContain(
+        'https://cdn.example/d.js?next=https://y.example/?token=%3Credacted%3E',
+      );
     });
 
     it('writes the same url a crash frame of that script carries (file://, webpack://), and redacts a data: url', async () => {

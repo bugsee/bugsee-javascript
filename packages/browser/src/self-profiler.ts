@@ -148,10 +148,13 @@ export function convertProfilerTraces(
 
   for (const trace of traces) {
     const before = points.length;
-    // The URL sanitizer first (credentials, sensitive query values, `data:` payloads), then the crash-frame scrubber: whatever a
-    // crash frame of the same script carries as its `file` (and so what the debug-id registrations are keyed by) for every `http(s)`
-    // script; a `data:` script is redacted here and not in a crash frame (the safer side; it is never stamped).
-    const urls = trace.resources.map((resource) => scrubFramePath(sanitizeUrl(resource)));
+    // Whatever a crash frame of the same script carries as its `file` (and so what the debug-id registrations are keyed by); a
+    // `data:` script is redacted here and not in a crash frame (the safer side; it is never stamped).
+    const urls = trace.resources.map((resource) =>
+      // A URL goes through the crash-frame scrubber alone (it runs the URL sanitizer itself, once: sanitizing first would encode a nested
+      // url twice and no longer equal a crash frame's `file`); only a scheme with no `://` (`data:`) needs the sanitizer first.
+      scrubFramePath(resource.includes('://') ? resource : sanitizeUrl(resource)),
+    );
     const ids: number[] = [];
     for (const stack of trace.stacks) {
       const frame = trace.frames[stack.frameId];
