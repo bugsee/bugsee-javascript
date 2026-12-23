@@ -208,7 +208,12 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
     worker = built;
     built.onmessage = (event) => {
       if (worker !== built) return; // a worker that was replaced (stop, then start) has no say
-      const m = event.data as { op: string; job?: number; parts?: Uint8Array[]; error?: string };
+      const m = (event.data ?? {}) as {
+        op?: string;
+        job?: number;
+        parts?: Uint8Array[];
+        error?: string;
+      };
       if (m.op === 'ready') {
         if (state === 'starting') {
           state = 'ready';

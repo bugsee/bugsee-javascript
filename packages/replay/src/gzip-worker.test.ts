@@ -649,6 +649,22 @@ describe('createGzipWorker across a stop and restart', () => {
   });
 });
 
+describe('createGzipWorker when a message carries no data', () => {
+  it.each([null, undefined])('data %s is a failed worker (told once), not a throw on the page', async (data) => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    const finishing = job?.finish();
+    expect(() => made[0]?.onmessage?.({ data })).not.toThrow();
+    await expect(finishing).rejects.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(worker.begin()).toBeUndefined();
+  });
+});
+
 describe('createGzipWorker when the worker answers `done` without parts', () => {
   it('is a failure of that job (told once), not a thrown error in the report', async () => {
     const onError = vi.fn();
