@@ -1781,3 +1781,130 @@ describe('Windows ES module frames (#657)', () => {
     });
   });
 });
+
+describe('POSIX and UNC ES module frames (#660)', () => {
+  const withRoot = (root: string, run: () => void) => {
+    setStackAppRoot(root);
+    try {
+      run();
+    } finally {
+      setStackAppRoot(undefined);
+    }
+  };
+  const esm = (url: string) => parseV8Stack(`Error\n    at f (${url}:3:4)`)[0] as StackFrame;
+
+  it('reads a POSIX root with a space as the path it is', () => {
+    withRoot('/Users/John Smith/app', () => {
+      const frame = esm('file:///Users/John%20Smith/app/a.mjs');
+      expect(frame.file).toBe('./a.mjs');
+      expect(frame.line).toBe(3);
+    });
+  });
+
+  it('reads a non-ASCII POSIX root', () => {
+    withRoot('/Users/Jos\u00e9/app/', () => {
+      expect(esm('file:///Users/Jos%C3%A9/app/src/a.mjs').file).toBe('./src/a.mjs');
+    });
+  });
+
+  it('writes a decoded remainder, and keeps segments encoded when it holds ?, # or %', () => {
+    withRoot('/Users/John Smith/app', () => {
+      expect(esm('file:///Users/John%20Smith/app/my%20dir/a.mjs').file).toBe('./my dir/a.mjs');
+      expect(esm('file:///Users/John%20Smith/app/C%23/a%3Fb.mjs').file).toBe('./C%23/a%3Fb.mjs');
+      expect(esm('file:///Users/John%20Smith/app/a%2520b.mjs').file).toBe('./a%2520b.mjs');
+    });
+  });
+
+  it('keeps a backslash in a segment encoded, so an ES module never shares a key with a CommonJS file (x\\y.js?q)', () => {
+    withRoot('/srv/app', () => {
+      expect(esm('file:///srv/app/x%5Cy.js').file).toBe('./x%5Cy.js');
+      // the ES module `x\y.js` + query `?q` and the CommonJS file literally named `x\y.js?q` are two different files
+      const module = esm('file:///srv/app/x%5Cy.js?q').file;
+      const commonJs = parseV8Stack('Error\n    at f (/srv/app/x\\y.js?q:3:4)')[0]?.file;
+      expect(module).toBe('./x%5Cy.js?q');
+      expect(commonJs).not.toBe(module);
+    });
+  });
+
+  it('never throws on a lone surrogate in a remainder that needs re-encoding', () => {
+    withRoot('/srv/app', () => {
+      expect(() => esm('file:///srv/app/a\uD800%23.mjs')).not.toThrow();
+      expect(esm('file:///srv/app/a\uD800%23.mjs').file).toBe('./a\uD800%23.mjs');
+    });
+  });
+
+  it('reads a backslash in a POSIX folder name as the one name it is, not as a separator', () => {
+    withRoot('/srv/a\\b', () => {
+      expect(esm('file:///srv/a%5Cb/x.mjs').file).toBe('./x.mjs');
+      expect(esm('file:///srv/a/b/x.mjs').file).toBe('/srv/a/b/x.mjs');
+    });
+  });
+
+  it('is case-sensitive on POSIX', () => {
+    withRoot('/Users/John Smith/app', () => {
+      expect(esm('file:///users/john%20smith/app/a.mjs').file).toBe(
+        '/users/john%20smith/app/a.mjs',
+      );
+    });
+  });
+
+  it('does not match a sibling that shares a prefix, or a path outside the root', () => {
+    withRoot('/Users/John Smith/app', () => {
+      expect(esm('file:///Users/John%20Smith/apples/a.mjs').file).toBe(
+        '/Users/John%20Smith/apples/a.mjs',
+      );
+      expect(esm('file:///Users/John%20Smith/other/a.mjs').file).toBe(
+        '/Users/John%20Smith/other/a.mjs',
+      );
+    });
+  });
+
+  it('leaves a malformed escape alone rather than throwing', () => {
+    withRoot('/Users/John Smith/app', () => {
+      // nothing is decoded, and the encoded root cannot match by its literal prefix: the frame is left as it is
+      expect(esm('file:///Users/John%20Smith/app/a%E0%A4%A.mjs').file).toBe(
+        '/Users/John%20Smith/app/a%E0%A4%A.mjs',
+      );
+    });
+    // a POSIX root still cuts by its literal prefix, as before #660 (no user name leaks); a path outside it is left as it is
+    withRoot('/srv/app', () => {
+      expect(esm('file:///srv/app/a%E0%A4%A.mjs').file).toBe('./a%E0%A4%A.mjs');
+      expect(esm('file:///srv/other/a%E0%A4%A.mjs').file).toBe('/srv/other/a%E0%A4%A.mjs');
+    });
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/a%E0%A4%A.mjs').file).toBe(
+        '/C:/Users/alice/app/a%E0%A4%A.mjs',
+      );
+    });
+  });
+
+  it('keeps the sanitized query and fragment', () => {
+    withRoot('/Users/John Smith/app', () => {
+      const file = esm('file:///Users/John%20Smith/app/a.mjs?token=SECRET&v=2#frag').file as string;
+      expect(file).toBe('./a.mjs?token=%3Credacted%3E&v=2#frag');
+    });
+  });
+
+  it('matches a UNC root against the host form, case-insensitively', () => {
+    for (const root of ['\\\\server\\share\\app', '\\\\SERVER\\Share\\App\\']) {
+      withRoot(root, () => {
+        expect(esm('file://server/share/app/src/a.mjs').file).toBe('./src/a.mjs');
+        expect(esm('file://server/share/app/my%20dir/a.mjs').file).toBe('./my dir/a.mjs');
+      });
+    }
+  });
+
+  it('matches a UNC root against the four-slash form', () => {
+    withRoot('\\\\server\\share\\app', () => {
+      expect(esm('file:////server/share/app/a.mjs').file).toBe('./a.mjs');
+    });
+  });
+
+  it('does not match a UNC sibling, another share or a drive path', () => {
+    withRoot('\\\\server\\share\\app', () => {
+      expect(esm('file://server/share/apples/a.mjs').file).toBe('server/share/apples/a.mjs');
+      expect(esm('file://server/other/app/a.mjs').file).toBe('server/other/app/a.mjs');
+      expect(esm('file:///C:/server/share/app/a.mjs').file).toBe('/C:/server/share/app/a.mjs');
+    });
+  });
+});

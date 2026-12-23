@@ -631,9 +631,10 @@ Core stays runtime-portable: no `node:fs`, the verifier is injected (`setDebugId
 `verifyRegistration` option). With no verifier (browsers, Electron renderers: Chromium does not map `Error.stack`
 even where `process.sourceMapsEnabled` reads true) every registration is kept, i.e. the previous behaviour.
 The verifier reads the path the way core scrubs it, which is not always a plain path: ESM frames arrive
-percent-encoded (core strips `file://` without URL-decoding): `/…/my%20app/dist/app.mjs` outside the app root,
-`./dist/my%20chunk.mjs` UNDER it (the common case: `launch()` sets the app root to the cwd), possibly with an import
-`?v=1`/`#hash`, and on Windows as `/C:/…`. It tries the literal path first, then the decoded form with the query
+percent-encoded (core strips `file://` without URL-decoding outside the app root): `/…/my%20app/dist/app.mjs` outside it, and on
+Windows as `/C:/…`; UNDER it (the common case: `launch()` sets the app root to the cwd) the path is decoded,
+`./dist/my chunk.mjs` (also on Windows and UNC, #657/#660), and a segment holding `?`, `#`, `%` or `\` keeps the whole
+remainder encoded, possibly with an import `?v=1`/`#hash`. It tries the literal path first, then the decoded form with the query
 stripped, then the stripped literal. Answers are cached per (file, id), bounded to 4096 registrations (reports cost no
 file I/O after the first for any realistic build; a build with more stamped chunks than that re-reads). Old Node
 (18.0-18.18, 20.0-20.6) has no `process.sourceMapsEnabled`, so the probe falls back to `--enable-source-maps` in

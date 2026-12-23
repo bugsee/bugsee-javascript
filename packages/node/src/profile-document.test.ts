@@ -430,17 +430,35 @@ describe('buildProfileDocument', () => {
       },
     );
 
-    posixIt('prefers the decoded registration when both forms are registered', () => {
-      setStackAppRoot('/srv/my app');
-      const doc = withRegistry(
-        {
-          [stack('/srv/my app/dist/c.js')]: 'decoded',
-          [stack('file:///srv/my%20app/dist/c.js')]: 'encoded',
-        },
-        ['file:///srv/my%20app/dist/c.js'],
-      );
-      expect(doc.debugIds).toEqual({ './dist/c.js': 'decoded' });
-    });
+    posixIt(
+      'a file outside the root prefers the decoded registration when both forms are registered',
+      () => {
+        setStackAppRoot('/srv/app');
+        const doc = withRegistry(
+          {
+            [stack('/srv/my dir/dist/c.js')]: 'decoded',
+            [stack('file:///srv/my%20dir/dist/c.js')]: 'encoded',
+          },
+          ['file:///srv/my%20dir/dist/c.js'],
+        );
+        expect(doc.debugIds).toEqual({ '/srv/my dir/dist/c.js': 'decoded' });
+      },
+    );
+
+    posixIt(
+      'under a root with a space, a CommonJS and an ES module registration of one file are one key: a conflict, no join (#660)',
+      () => {
+        setStackAppRoot('/srv/my app');
+        const doc = withRegistry(
+          {
+            [stack('/srv/my app/dist/c.js')]: 'decoded',
+            [stack('file:///srv/my%20app/dist/c.js')]: 'encoded',
+          },
+          ['file:///srv/my%20app/dist/c.js'],
+        );
+        expect(doc.debugIds).toBeUndefined();
+      },
+    );
 
     posixIt('keeps the scrubbed encoded form when the URL cannot be turned into a path', () => {
       const doc = buildProfileDocument(profile(['file://remote-host/share/x.js']), {
@@ -478,6 +496,18 @@ describe('buildProfileDocument', () => {
     // A Windows host: `fileURLToPath` answers with backslashes, which the scrubber's `/node_modules/` cut and its app-root match
     // (`/`-spelled) cannot see, so the frame keeps the ENCODED url's scrubbed spelling (the one an ES module crash frame has) and
     // the decoded path only serves the join (a CommonJS registration is `C:\...`).
+    it('a Windows dependency whose decoded path holds a # is shown as its ES module crash frame is (cut at node_modules, encoded)', () => {
+      setStackAppRoot('C:\\proj');
+      const url = 'file:///C:/proj/node_modules/p%23/a.js';
+      const crash = parseV8Stack(`Error\n    at f (${url}:1:2)`)[0]?.file;
+      const doc = buildProfileDocument(profile([url]), {
+        timeOriginEpochMs: 0,
+        fileUrlToPath: () => 'C:\\proj\\node_modules\\p#\\a.js',
+      });
+      expect(crash).toBe('node_modules/p%23/a.js');
+      expect(frameUrls(doc)).toEqual(['', crash]);
+    });
+
     it('on a backslash-path host keeps the encoded spelling for the frame and joins a decoded registration', () => {
       const doc = (() => {
         const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
@@ -510,6 +540,28 @@ describe('buildProfileDocument', () => {
       );
       // under the root: relative with forward slashes, as an ES module crash frame; elsewhere: the encoded absolute one
       expect(frameUrls(doc)).toEqual(['', './src/a.js', '/D:/other/b.js']);
+    });
+
+    it.each([
+      ['/Users/John Smith/app', 'file:///Users/John%20Smith/app/dist/main.mjs', 'John'],
+      ['/Users/Jos\u00e9/app', 'file:///Users/Jos%C3%A9/app/dist/main.mjs', 'Jos'],
+      ['\\\\corp-srv\\share\\app', 'file://corp-srv/share/app/dist/main.mjs', 'corp-srv'],
+    ])('a POSIX/UNC ES module file under %s: crash file, registration key and profile url are one string (#660)', (root, url, leak) => {
+      setStackAppRoot(root);
+      const crash = parseV8Stack(`Error\n    at f (${url}:9:9)`)[0]?.file;
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      g._bugseeDebugIds = { [`Error\n    at <anonymous> (${url}:1:234)`]: 'esm-x' };
+      try {
+        const doc = buildProfileDocument(profile([url]), { timeOriginEpochMs: 0 });
+        expect(crash).toBe('./dist/main.mjs');
+        expect(frameUrls(doc)).toEqual(['', crash]);
+        expect(doc.debugIds).toEqual({ [crash as string]: 'esm-x' });
+        expect(JSON.stringify(doc)).not.toContain(leak);
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
     });
 
     it('a Windows ES module file: the crash frame file, the registration key and the profile url are one string (#657)', () => {
@@ -617,18 +669,21 @@ describe('buildProfileDocument', () => {
         debugIds: () => ({ './src\\a.js': 'unc-id' }),
         fileUrlToPath: () => '\\\\server\\share\\app\\src\\a.js',
       });
-      expect(frameUrls(doc)).toEqual(['', './src\\a.js']);
-      expect(doc.debugIds).toEqual({ './src\\a.js': 'unc-id' });
+      // an ES module crash frame under a UNC root is written relative with forward slashes (#660), as under a drive-letter root (#657);
+      // the decoded backslash spelling a CommonJS frame has only serves the join
+      expect(frameUrls(doc)).toEqual(['', './src/a.js']);
+      expect(doc.debugIds).toEqual({ './src/a.js': 'unc-id' });
     });
 
-    it('under a UNC root a CommonJS file in a directory holding a # still joins its registration', () => {
+    it('under a UNC root a CommonJS file in a directory holding a # does not join (its decoded key could be another module key)', () => {
       setStackAppRoot('\\\\server\\share\\app');
       const doc = buildProfileDocument(profile(['file://server/share/app/x%23y/z.js']), {
         timeOriginEpochMs: 0,
         debugIds: () => ({ './x#y\\z.js': 'unc-hash' }),
         fileUrlToPath: () => '\\\\server\\share\\app\\x#y\\z.js',
       });
-      expect(Object.values(doc.debugIds ?? {})).toEqual(['unc-hash']);
+      // `./x#y\z.js` could be the key of the ES module `x` + fragment `#y\z.js`: no join beats a wrong one (as under a drive-letter root)
+      expect(Object.values(doc.debugIds ?? {})).toEqual([]);
     });
 
     it('a POSIX file with a backslash and a ? in its name is not offered as the key of an ES module with a query', () => {
@@ -864,20 +919,24 @@ describe('buildProfileDocument', () => {
     posixIt(
       'skips the join when ANY spelling of a file is conflicted (null), never reviving it through another spelling',
       () => {
-        setStackAppRoot('/srv/my app');
+        setStackAppRoot('/srv/app');
         const doc = buildProfileDocument(
-          profile(['file:///srv/my%20app/a.cjs', 'file:///srv/my%20app/b.cjs']),
+          profile(['file:///srv/my%20dir/a.cjs', 'file:///srv/my%20dir/b.cjs']),
           {
             timeOriginEpochMs: 0,
             // the decoded spelling conflicted (null); the encoded one has an id (it would win through the fallback)
-            debugIds: () => ({ './a.cjs': null, '/srv/my%20app/a.cjs': 'C', './b.cjs': 'B' }),
+            debugIds: () => ({
+              '/srv/my dir/a.cjs': null,
+              '/srv/my%20dir/a.cjs': 'C',
+              '/srv/my dir/b.cjs': 'B',
+            }),
           },
         );
-        expect(doc.debugIds).toEqual({ './b.cjs': 'B' });
+        expect(doc.debugIds).toEqual({ '/srv/my dir/b.cjs': 'B' });
         // a conflict on ANOTHER spelling than the first one asked also cancels the join
-        const other = buildProfileDocument(profile(['file:///srv/my%20app/a.cjs']), {
+        const other = buildProfileDocument(profile(['file:///srv/my%20dir/a.cjs']), {
           timeOriginEpochMs: 0,
-          debugIds: () => ({ './a.cjs': 'X', '/srv/my%20app/a.cjs': null }),
+          debugIds: () => ({ '/srv/my dir/a.cjs': 'X', '/srv/my%20dir/a.cjs': null }),
         });
         expect('debugIds' in other).toBe(false);
       },
@@ -900,15 +959,28 @@ describe('buildProfileDocument', () => {
       'two raw urls sharing one written url: a conflict on either blocks the shared key, in any order',
       () => {
         setStackAppRoot('/srv/app');
-        // `/srv/app/a b.cjs` decoded from an encoded and from a raw-space spelling: both are written `./a b.cjs`
-        const urls = ['file:///srv/app/a%20b.cjs', 'file:///srv/app/a b.cjs'];
+        // `/srv/o/a b.cjs` decoded from an encoded and from a raw-space spelling: both are written `/srv/o/a b.cjs`
+        const urls = ['file:///srv/o/a%20b.cjs', 'file:///srv/o/a b.cjs'];
         for (const order of [urls, [...urls].reverse()]) {
           const doc = buildProfileDocument(profile(order), {
             timeOriginEpochMs: 0,
-            debugIds: () => ({ './a%20b.cjs': null, './a b.cjs': 'ID' }),
+            debugIds: () => ({ '/srv/o/a%20b.cjs': null, '/srv/o/a b.cjs': 'ID' }),
           });
           expect('debugIds' in doc).toBe(false);
         }
+      },
+    );
+
+    posixIt(
+      'a CommonJS file named x\\y.js?q does not take the id of the ES module x\\y.js + ?q (#660)',
+      () => {
+        setStackAppRoot('/srv/app');
+        const esmKey = parseV8Stack('Error\n    at f (file:///srv/app/x%5Cy.js?q:1:2)')[0]?.file;
+        const doc = buildProfileDocument(profile(['file:///srv/app/x%5Cy.js%3Fq']), {
+          timeOriginEpochMs: 0,
+          debugIds: () => ({ [esmKey as string]: 'esm-id' }),
+        });
+        expect('debugIds' in doc).toBe(false);
       },
     );
 
@@ -919,6 +991,8 @@ describe('buildProfileDocument', () => {
         profile([
           'file:///srv/my%20app/dist/a.cjs',
           'file:///srv/my%20app/dist/a.cjs',
+          'file:///srv/o%20x/b.cjs',
+          'file:///srv/o%20x/b.cjs',
           '/plain.js',
         ]),
         {
@@ -929,7 +1003,7 @@ describe('buildProfileDocument', () => {
           },
         },
       );
-      expect(seen).toEqual([['./dist/a.cjs', '/srv/my%20app/dist/a.cjs', '/plain.js']]);
+      expect(seen).toEqual([['./dist/a.cjs', '/srv/o x/b.cjs', '/srv/o%20x/b.cjs', '/plain.js']]);
     });
   });
 
