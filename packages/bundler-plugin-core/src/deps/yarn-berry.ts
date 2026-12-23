@@ -102,35 +102,103 @@ export interface YarnCatalogs {
   named: Record<string, Record<string, string>>;
 }
 
-function stringMap(value: unknown): Record<string, string> {
+type Env = Readonly<Record<string, string | undefined>>;
+
+/**
+ * Yarn's rc-value interpolation, restricted to the forms every Yarn release agrees on: `${VAR}`, `${VAR:-fallback}`
+ * (fallback when unset OR empty) and `${VAR-fallback}` (when unset), with a name that starts with a letter and a
+ * fallback holding no `$` or `}`. Anything else (escapes, nested substitutions, `${VAR:}`, odd names, an unset
+ * variable with no fallback, which Yarn rejects) is a value we cannot know: it is dropped (`undefined`), not guessed.
+ * `env === null`: the environment is not reliably known, so any value that needs it is dropped.
+ */
+function interpolate(value: string, env: Env | null): string | undefined {
+  if (!value.includes('${')) {
+    return value; // nothing to interpolate: kept as written, backslashes included
+  }
+  if (env === null || value.includes('\\')) {
+    return undefined;
+  }
+  let unknown = false;
+  const out = value.replace(
+    /\$\{([A-Za-z][A-Za-z0-9_]*)(?:(:)?-([^}$]*))?\}/g,
+    (_match, name: string, colon: string | undefined, fallback: string | undefined) => {
+      const set = Object.hasOwn(env ?? {}, name) ? env?.[name] : undefined; // never a prototype name (`constructor`)
+      if (set !== undefined && !(colon !== undefined && set === '')) {
+        return set;
+      }
+      if (fallback === undefined) {
+        unknown = true;
+        return '';
+      }
+      return fallback;
+    },
+  );
+  return unknown || out.includes('${') ? undefined : out;
+}
+
+function stringMap(value: unknown, env: Env | null): Record<string, string> {
   const out: Record<string, string> = {};
   if (isRec(value)) {
     for (const [key, entry] of Object.entries(value)) {
-      if (typeof entry === 'string') {
-        out[key] = entry;
+      const expanded = typeof entry === 'string' ? interpolate(entry, env) : undefined;
+      if (expanded !== undefined) {
+        out[key] = expanded;
       }
     }
   }
   return out;
 }
 
-/** Read the `catalog` / `catalogs` of a project's `.yarnrc.yml`; anything unreadable is an empty catalog. */
-export function parseYarnCatalogs(yarnrc: string): YarnCatalogs {
-  let doc: unknown;
+/**
+ * A `.yarnrc.yml` as Yarn reads it: the FAILSAFE schema (`ms: 2` is the range "2", not a number) and `json: true`
+ * (the last of a duplicate key wins, none is an error). `undefined` when it is not YAML; an empty file is `{}`.
+ */
+function readRc(yarnrc: string): Rec | undefined {
   try {
-    // Yarn reads .yarnrc.yml with the FAILSAFE schema: `ms: 2` is the range "2", not a number
-    doc = parse(yarnrc, { schema: 'failsafe', logLevel: 'error' });
+    const doc: unknown = parse(yarnrc, {
+      schema: 'failsafe',
+      logLevel: 'error',
+      uniqueKeys: false,
+    });
+    return isRec(doc) ? doc : {};
   } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Does this rc file set `injectEnvironmentFiles`? Decided on the PARSED keys (a YAML escape such as
+ * `"\u0069njectEnvironmentFiles"` is that key too). A file that is not YAML cannot be ruled out: `true`.
+ */
+export function yarnrcInjectsFiles(yarnrc: string): boolean {
+  const rc = readRc(yarnrc);
+  return rc === undefined || Object.hasOwn(rc, 'injectEnvironmentFiles');
+}
+
+/** Does any PARSED catalog value contain a `${` (an environment reference, escaped or not in the file)? */
+export function catalogNeedsEnvironment(yarnrc: string): boolean {
+  const rc = readRc(yarnrc) ?? {};
+  const tables = [rc.catalog, ...(isRec(rc.catalogs) ? Object.values(rc.catalogs) : [])];
+  return tables.some(
+    (table) =>
+      isRec(table) && Object.values(table).some((v) => typeof v === 'string' && v.includes('${')),
+  );
+}
+
+/** Read the `catalog` / `catalogs` of a project's `.yarnrc.yml`; anything unreadable is an empty catalog. */
+export function parseYarnCatalogs(yarnrc: string, env: Env | null = {}): YarnCatalogs {
+  const doc = readRc(yarnrc);
+  if (doc === undefined) {
     return { default: {}, named: {} };
   }
-  const rc = isRec(doc) ? doc : {};
+  const rc = doc;
   const named: Record<string, Record<string, string>> = {};
   if (isRec(rc.catalogs)) {
     for (const [name, entries] of Object.entries(rc.catalogs)) {
-      named[name] = stringMap(entries);
+      named[name] = stringMap(entries, env);
     }
   }
-  return { default: stringMap(rc.catalog), named };
+  return { default: stringMap(rc.catalog, env), named };
 }
 
 export function parseYarnBerryLockfile(

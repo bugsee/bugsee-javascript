@@ -24,6 +24,9 @@ import { posixDir, shareableUrl } from './spec';
 
 type Rec = Record<string, unknown>;
 
+/** pnpm's `(patch_hash=…)` group: written before the peer groups of a patched package. */
+const PATCH_HASH = /^patch_hash=[0-9a-z]+$/i;
+
 function isRec(value: unknown): value is Rec {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -199,8 +202,11 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     }
     // The metadata key has no peer / patch suffix.
     const { name, ref } = canon(rawKey);
+    // a peer that resolved to a non-registry source (`(fp@file:fp)`, a tarball or git peer) is no peer group by the
+    // URL-safe rule above, yet the metadata key never has it either
     const meta =
       packages[`${name ?? ''}@${isSource(ref) ? withoutPeers(ref) : stripSuffix(ref)}`] ??
+      (isSource(ref) ? packages[`${name ?? ''}@${withoutGroups(ref)}`] : undefined) ??
       packages[rawKey];
     return isRec(meta) ? meta : {};
   };
@@ -218,7 +224,9 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     }
     return /^(?:@[^/@()\s]+\/)?[^/@()\s]+@[^/@:()\s]+$/.test(flat);
   };
-  const withoutPeers = (ref: string): string => {
+  // `groups` decides which trailing groups to strip: peer groups (and pnpm's `(patch_hash=…)`) for the source itself,
+  // every trailing `(name@source)` group for a metadata lookup, which is only compared and never emitted.
+  const stripTrailing = (ref: string, accepts: (inner: string) => boolean): string => {
     let end = ref.length;
     while (ref[end - 1] === ')') {
       let depth = 0;
@@ -230,13 +238,19 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
           break;
         }
       }
-      if (open < 0 || !isPeerGroup(ref.slice(open + 1, end - 1))) {
+      if (open < 0 || !accepts(ref.slice(open + 1, end - 1))) {
         break;
       }
       end = open;
     }
     return ref.slice(0, end);
   };
+  // pnpm writes the patch hash BEFORE the peer groups: `src@git+file:///x#<sha>(patch_hash=…)(peer@1)`
+  const withoutPeers = (ref: string): string =>
+    stripTrailing(ref, (inner) => isPeerGroup(inner) || PATCH_HASH.test(inner));
+  // only groups that read `name@source` (a peer): a literal `(v2)` of a URL stays
+  const withoutGroups = (ref: string): string =>
+    stripTrailing(ref, (inner) => inner.includes('@') || PATCH_HASH.test(inner));
 
   const buildPackage = (rawKey: string, nameHint?: string): LockNode => {
     const cached = nodes.get(rawKey);

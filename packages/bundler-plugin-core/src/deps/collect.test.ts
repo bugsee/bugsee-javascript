@@ -429,6 +429,67 @@ describe('collectDependencies', () => {
     expect(entries.filter((e) => e.name === 'shared')).toHaveLength(1);
   });
 
+  it('two git sources of one name and version whose URLs are both omitted stay two entries (#432 items 15/19)', () => {
+    // protocol-relative and an `@` in the path: the spec omits both URLs, so neither is a pinned repository
+    const git = (url: string) => ({ name: 'shared', version: '1.0.0', kind: 'git' as const, url });
+    const l = lock(
+      {
+        top: {
+          name: 'top',
+          version: '1',
+          edges: [
+            ['prod', 'a'],
+            ['prod', 'b'],
+            ['prod', 'c'],
+          ],
+        },
+        a: git('//h/one.git'),
+        b: git('git+https://h/two.git/p@q'),
+        c: git('//u:SECRET@h/one.git'), // the same source as a, only a credential differs
+      },
+      (name) => ({ top: 'top' })[name],
+    );
+    const { entries } = collectDependencies(l, '', { dependencies: { top: '1' } }, RUNTIME);
+    const shared = entries.filter((e) => e.name === 'shared');
+    // a and c are the same source (merge); b differs
+    expect(shared).toHaveLength(2);
+    expect(shared.every((e) => e.url === undefined)).toBe(true);
+    expect(JSON.stringify(entries)).not.toMatch(/h\/one|h\/two/);
+  });
+
+  it('omitted git URLs that differ only in a query token are ONE entry; a ref fragment stays identity (#432 review)', () => {
+    // the `@` after the first `/` makes the URL ambiguous, so redactUrl omits it; the token is not an identity
+    const git = (url: string) => ({ name: 'shared', version: '1.0.0', kind: 'git' as const, url });
+    const l = lock(
+      {
+        top: {
+          name: 'top',
+          version: '1',
+          edges: [
+            ['prod', 'a'],
+            ['prod', 'b'],
+            ['prod', 'c'],
+            ['prod', 'd'],
+            ['prod', 'e'],
+            ['prod', 'f'],
+          ],
+        },
+        d: git('git+https://h/o/r@scope.git#v1'),
+        e: git('git+https://h/o/r@scope.git#v2'),
+        f: git('git+https://h/o/r@scope.git?y=2#v1'), // d again, with a query token
+        a: git('git+https://h/o/r@scope.git?token=one#abc1234'),
+        b: git('git+https://h/o/r@scope.git?token=two#abc1234'),
+        c: git('git+https://h/o/other@scope.git?token=one#abc1234'),
+      },
+      (name) => ({ top: 'top' })[name],
+    );
+    const { entries } = collectDependencies(l, '', { dependencies: { top: '1' } }, RUNTIME);
+    // a and b are one repository (only the query token differs); c is another (different path); d and e name
+    // different refs (`#v1`, `#v2`) of the first one, which is identity, not a token
+    expect(entries.filter((e) => e.name === 'shared')).toHaveLength(4);
+    expect(JSON.stringify(entries)).not.toMatch(/token|one|two/);
+  });
+
   it('file sources that differ by a resource-selecting query stay apart, but not by credentials alone', () => {
     const file = (url: string) => ({ name: 'tool', version: '1.0.0', kind: 'file' as const, url });
     const l = lock(

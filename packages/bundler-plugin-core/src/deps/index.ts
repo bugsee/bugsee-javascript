@@ -6,7 +6,8 @@
 // throws. A missing, stale or unreadable lockfile is a skipped sidecar with a reason, not a failed build.
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { parseBunLockfile } from './bun-lock';
 import { collectDependencies, type DependencyScope } from './collect';
@@ -16,7 +17,12 @@ import { parseNpmLockfile } from './npm-lock';
 import { buildDependenciesPayload, type DependenciesPayload } from './payload';
 import { parsePnpmLockfile } from './pnpm-lock';
 import { posixDir } from './spec';
-import { parseYarnBerryLockfile, parseYarnCatalogs } from './yarn-berry';
+import {
+  catalogNeedsEnvironment,
+  parseYarnBerryLockfile,
+  parseYarnCatalogs,
+  yarnrcInjectsFiles,
+} from './yarn-berry';
 import { parseYarnClassicLockfile } from './yarn-classic';
 
 export type { DependencyScope } from './collect';
@@ -68,6 +74,50 @@ async function defaultRunBun(cwd: string): Promise<string> {
     maxBuffer: 64 * 1024 * 1024,
   });
   return stdout;
+}
+
+/**
+ * The environment Yarn interpolates `.yarnrc.yml` values against: `process.env`, overridden by the files of
+ * `injectEnvironmentFiles` (default `.env.yarn`, any dotenv syntax, settable from any rc file of the directory chain, the home folder, or the
+ * environment; the default file is relative to where Yarn ran, so any ancestor's counts). Those files are not parsed here: when one may be in play there is no reliable environment (`null`), so a
+ * value that refers to a variable is dropped (precision) instead of taking a possibly different `process.env` value.
+ */
+async function yarnRcEnv(dir: string): Promise<Record<string, string | undefined> | null> {
+  // Yarn merges the rc files of EVERY ancestor directory and of the home folder, matches `yarn_*` variables
+  // case-insensitively, and can read the rc files under another name (`YARN_RC_FILENAME`)
+  if (
+    Object.keys(process.env).some((key) =>
+      /^yarn_(?:inject_environment_files|rc_filename)$/i.test(key),
+    )
+  ) {
+    return null;
+  }
+  const dirs: string[] = [];
+  try {
+    dirs.push(homedir());
+  } catch {
+    return null; // no home folder to look in (an arbitrary uid in a container): its rc file cannot be ruled out
+  }
+  for (let at = dir; ; at = dirname(at)) {
+    dirs.push(at);
+    if (dirname(at) === at) {
+      break;
+    }
+  }
+  for (const where of dirs) {
+    const found = await Promise.all(
+      ['.env.yarn', '.yarnrc.yml'].map((name) =>
+        readFile(join(where, name), 'utf8').then(
+          (text) => (name === '.env.yarn' ? 'present' : text),
+          () => '',
+        ),
+      ),
+    );
+    if (found[0] === 'present' || yarnrcInjectsFiles(found[1] as string)) {
+      return null;
+    }
+  }
+  return { ...process.env };
 }
 
 /** Collect the build's npm dependency list. Never throws: every problem comes back as `reason`. */
@@ -137,18 +187,25 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
         case 'bun':
           parsed = parseBunLockfile(text);
           break;
-        case 'yarn':
+        case 'yarn': {
+          const yarnrc = /^__metadata:/m.test(text)
+            ? await readFile(join(lock.dir, '.yarnrc.yml'), 'utf8').catch(() => '')
+            : '';
           parsed = /^__metadata:/m.test(text)
             ? parseYarnBerryLockfile(
                 text,
                 await workspaces(),
+                // the environment is only looked at when a parsed catalog value refers to it; otherwise it is `null`, never an
+                // empty one that would let a fallback win
                 parseYarnCatalogs(
-                  await readFile(join(lock.dir, '.yarnrc.yml'), 'utf8').catch(() => ''),
+                  yarnrc,
+                  catalogNeedsEnvironment(yarnrc) ? await yarnRcEnv(lock.dir) : null,
                 ),
                 rootManifest.resolutions,
               )
             : parseYarnClassicLockfile(text, await workspaces());
           break;
+        }
       }
     }
   } catch (error) {

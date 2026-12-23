@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { LockfileError, type WorkspacePackage } from './model';
-import { parseYarnBerryLockfile, parseYarnCatalogs } from './yarn-berry';
+import {
+  catalogNeedsEnvironment,
+  parseYarnBerryLockfile,
+  parseYarnCatalogs,
+  yarnrcInjectsFiles,
+} from './yarn-berry';
 
 const META = '__metadata:\n  version: 8\n  cacheKey: 10c0\n';
 
@@ -559,6 +564,41 @@ describe('parseYarnBerryLockfile', () => {
       expect(parseYarnCatalogs('- not\n- a mapping\n')).toEqual({ default: {}, named: {} });
     });
 
+    it('a duplicate key does not empty the catalog: the last one wins, as Yarn reads it (#432 item 12)', () => {
+      expect(parseYarnCatalogs('catalog:\n  debug: 2.6.9\n  ms: 2.1.2\n  debug: 4.3.4\n')).toEqual({
+        default: { debug: '4.3.4', ms: '2.1.2' },
+        named: {},
+      });
+    });
+
+    it('expands the three Yarn interpolation forms in a range; an unset one with no default is dropped (#432 item 10)', () => {
+      // _X, 1A and A.B are SET: only the name rule (a leading letter, word characters) can drop them
+      const env = { V: '4.3.4', EMPTY: '', _X: 'x', '1A': 'x', 'A.B': 'x' };
+      expect(
+        parseYarnCatalogs(
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+          'catalog:\n  a: ${V}\n  b: ^${V}\n  c: ${NOPE:-1.0.0}\n  d: ${EMPTY:-2.0.0}\n  e: ${EMPTY-3.0.0}\n  f: ${NOPE}\n  g: ${NOPE-}\n  h: plain\n  i: \\${V}\n  j: ${A.B}\n  k: ${V:}\n  o: ${EMPTY:}\n  p: ${_X}\n  r: ${1A}\n  q: ${V-${NOPE}}\n  l: ${NOPE:-${V}}\n  m: ${constructor}\n  n: ${V}\\}\n  s: file:..\\pkg\n',
+          env,
+        ).default,
+      ).toEqual({
+        a: '4.3.4',
+        b: '^4.3.4',
+        c: '1.0.0',
+        d: '2.0.0',
+        e: '',
+        g: '',
+        h: 'plain',
+        s: 'file:..\\pkg', // no interpolation: a backslash is just text
+      });
+    });
+
+    it('without a reliable environment (null) only values that need none are kept', () => {
+      expect(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+        parseYarnCatalogs('catalog:\n  a: ${V}\n  b: 1.0.0\n  c: ${V:-2.0.0}\n', null).default,
+      ).toEqual({ b: '1.0.0' });
+    });
+
     it('a file that is not YAML is an empty catalog, never an error', () => {
       expect(parseYarnCatalogs('a: [unclosed')).toEqual({ default: {}, named: {} });
     });
@@ -847,5 +887,84 @@ ${holder('1')}${holder('2')}${shared(owner('1'), '1.0.0')}${shared(owner('2'), '
       return parsed.nodes.get(e?.target as string)?.version;
     };
     expect([edge('a%E0'), edge('b%E0')]).toEqual(['1.0.0', '2.0.0']);
+  });
+});
+
+// #432 items 5-7 (hand-written lockfiles in the shape Berry 4 writes: a resolution rewrites the descriptor key, an
+// alias is keyed by its DESCRIPTOR name and located by the real package)
+describe('parseYarnBerryLockfile resolutions that are aliases, coexist with aliases, or are portal:/link:/workspace:', () => {
+  const entry = (key: string, resolution: string, version: string, deps = '') =>
+    `"${key}":\n  version: ${version}\n  resolution: "${resolution}"\n${deps}  languageName: node\n  linkType: hard\n\n`;
+  const app = (deps: string) =>
+    `"app@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "app@workspace:."\n  dependencies:\n${deps}  languageName: unknown\n  linkType: soft\n\n`;
+  const dep = (name: string, range: string) => `    ${name}: "${range}"\n`;
+  const edgesOf = (parsed: ReturnType<typeof parseYarnBerryLockfile>, key: string) =>
+    (parsed.nodes.get(key)?.edges ?? []).map((e) => {
+      const n = parsed.nodes.get(e.target);
+      return `${n?.name}@${n?.version ?? ''}`;
+    });
+
+  it('item 5: `debug/ms` -> an alias target links debug to the alias target, not to the one real ms', () => {
+    const text = `${META}\n${app(dep('debug', 'npm:4.3.4'))}${entry('debug@npm:4.3.4', 'debug@npm:4.3.4', '4.3.4', `  dependencies:\n${dep('ms', 'npm:2.1.2')}`)}${entry('ms@npm:2.1.2', 'ms@npm:2.1.2', '2.1.2')}${entry('ms@npm:humanize-ms@1.2.1', 'humanize-ms@npm:1.2.1', '1.2.1')}`;
+    const parsed = parseYarnBerryLockfile(text, [], undefined, {
+      'debug/ms': 'npm:humanize-ms@1.2.1',
+    });
+    expect(edgesOf(parsed, 'debug@npm:4.3.4')).toEqual(['humanize-ms@1.2.1']);
+  });
+
+  it('item 6: a global resolution of a package that is also locked through an alias keeps its edge', () => {
+    const text = `${META}\n${app(dep('wrap', 'npm:1.0.0'))}${entry('wrap@npm:1.0.0', 'wrap@npm:1.0.0', '1.0.0', `  dependencies:\n${dep('strip-ansi', 'npm:^6.0.0')}${dep('strip-ansi-cjs', 'npm:strip-ansi@^6.0.1')}`)}${entry('strip-ansi@npm:7.1.0', 'strip-ansi@npm:7.1.0', '7.1.0')}${entry('strip-ansi-cjs@npm:strip-ansi@^6.0.1', 'strip-ansi@npm:6.0.1', '6.0.1')}`;
+    const parsed = parseYarnBerryLockfile(text, [], undefined, { 'strip-ansi': '7.1.0' });
+    expect(edgesOf(parsed, 'wrap@npm:1.0.0').sort()).toEqual([
+      'strip-ansi@6.0.1',
+      'strip-ansi@7.1.0',
+    ]);
+  });
+
+  it.each([
+    'portal:../some-lib',
+    'link:../some-lib',
+    'workspace:packages/some-lib',
+  ])('item 7: a resolution to %s keeps the edge', (target) => {
+    const text = `${META}\n${app(dep('host', 'npm:1.0.0'))}${entry('host@npm:1.0.0', 'host@npm:1.0.0', '1.0.0', `  dependencies:\n${dep('some-lib', 'npm:^1.0.0')}`)}${entry(`some-lib@${target}::locator=app%40workspace%3A.`, `some-lib@${target}::locator=app%40workspace%3A.`, '0.0.0')}${entry('some-lib@npm:2.0.0', 'some-lib@npm:2.0.0', '2.0.0')}`;
+    const parsed = parseYarnBerryLockfile(text, [], undefined, { 'some-lib': target });
+    expect(edgesOf(parsed, 'host@npm:1.0.0')).toEqual(['some-lib@']);
+  });
+});
+
+describe('reading .yarnrc.yml as YAML (#432 review)', () => {
+  it('yarnrcInjectsFiles looks at the parsed keys, escaped or not, and cannot rule out a file that is not YAML', () => {
+    expect(yarnrcInjectsFiles('injectEnvironmentFiles: [.env.custom]\n')).toBe(true);
+    expect(yarnrcInjectsFiles('"\\u0069njectEnvironmentFiles": []\n')).toBe(true);
+    expect(yarnrcInjectsFiles('a: [unclosed\n')).toBe(true);
+    expect(yarnrcInjectsFiles('nodeLinker: pnp\n')).toBe(false);
+    expect(yarnrcInjectsFiles('')).toBe(false);
+    // the name in a VALUE or a comment is not the setting
+    expect(yarnrcInjectsFiles('note: injectEnvironmentFiles\n# injectEnvironmentFiles: x\n')).toBe(
+      false,
+    );
+    // a nested key of that name is not the top-level setting
+    expect(yarnrcInjectsFiles('catalog:\n  injectEnvironmentFiles: 1\n')).toBe(false);
+    expect(yarnrcInjectsFiles('- a list\n')).toBe(false);
+  });
+
+  it('catalogNeedsEnvironment is true only when a parsed catalog value refers to the environment', () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+    expect(catalogNeedsEnvironment('catalog:\n  a: ${V}\n')).toBe(true);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+    expect(catalogNeedsEnvironment('catalogs:\n  r:\n    a: ^${V}\n')).toBe(true);
+    expect(catalogNeedsEnvironment('catalog:\n  a: "\\u0024{V:-1}"\n')).toBe(true);
+    expect(catalogNeedsEnvironment('catalog:\n  a: 1.0.0\ncatalogs:\n  r:\n    b: 2.0.0\n')).toBe(
+      false,
+    );
+    // a reference outside the catalogs, or one that is not a string, is no catalog value
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Yarn rc interpolation, not a template
+    expect(catalogNeedsEnvironment('npmRegistryServer: ${V}\ncatalog:\n  a: [1]\n  b: 1\n')).toBe(
+      false,
+    );
+    // a sequence is not a string value, even when it holds one that refers to the environment
+    expect(catalogNeedsEnvironment('catalog:\n  a: ["${"]\n')).toBe(false);
+    expect(catalogNeedsEnvironment('a: [unclosed\n')).toBe(false);
+    expect(catalogNeedsEnvironment('catalogs: nope\ncatalog: nope\n')).toBe(false);
   });
 });

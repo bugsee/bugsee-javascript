@@ -157,7 +157,15 @@ export function collectDependencies(
     node.url === undefined
       ? ''
       : node.kind === 'git'
-        ? `${redactUrl(node.url) ?? ''}#${gitCommit(node.url) ?? ''}`
+        ? // a URL the spec omits is no repository to compare by: keep the original text (compared, never emitted) so two
+          // different omitted sources do not merge into one; userinfo and query are tokens, not
+          // identity; a fragment (`#v1`, a ref) is identity, and a pinned commit is appended below.
+          `${
+            redactUrl(node.url) ??
+            `omitted:${node.url
+              .replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#\\]*@/i, '$1')
+              .replace(/\?[^#]*/, '')}`
+          }#${gitCommit(node.url) ?? ''}`
         : node.url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
   const groupKey = (node: LockNode): string =>
     node.kind === 'workspace' || node.kind === 'link'
