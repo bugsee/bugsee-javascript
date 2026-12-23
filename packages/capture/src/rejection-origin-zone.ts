@@ -78,6 +78,14 @@ const plain = (line: string): string => line.replace(/\s\[[^\]]*\]$/, '');
 
 const fileOf = (line: string): string => locationOf(line).replace(/:\d+:\d+$/, '');
 
+/**
+ * Firefox/Safari mark the boundary by a LABEL before the function (`promise callback*fn@url`, `setTimeout handler*fn@url`,
+ * `EventListener.handleEvent*fn@url`, `async*fn@url`), V8 by `at async fn (url)`. A function NAMED `a*b` or `async` is no boundary: the label
+ * has a space (or is one of the two names above), and V8's `at async (url)` has its `(` right after the word.
+ */
+const ASYNC_BOUNDARY =
+  /^(?:(?:[^@*]* [^@*]*|async|EventListener\.handleEvent)\*[^@*]*@|\s*at\s+async\s(?!\())/;
+
 const isObjectLike = <T>(v: T | undefined): v is NonNullable<T> =>
   (typeof v === 'object' && v !== null) || typeof v === 'function';
 
@@ -127,9 +135,7 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
     const all = withoutHeader(error, stack).split('\n').map(plain);
     // The sync part only: an ASYNC boundary (Firefox `promise callback*fn@url`, V8 `at async fn`) starts the stack of whatever SCHEDULED
     // the work (a timer, zone.js's own drain), which is not the rejecting call and would replace the right call site
-    const boundary = all.findIndex(
-      (line) => /^[^@]*\*[^@]*@/.test(line) || /^\s*at\s+async\s/.test(line),
-    );
+    const boundary = all.findIndex((line) => ASYNC_BOUNDARY.test(line));
     const lines = boundary < 0 ? all : all.slice(0, boundary);
     let at = 0;
     while (at < lines.length && !hasFrames(lines[at] as string)) at++; // whatever is left of the header

@@ -294,6 +294,41 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
+  it.each([
+    [
+      'a V8 function NAMED async',
+      '    at async (https://app.test/app.js:2:2)\n    at caller (https://app.test/app.js:3:3)',
+      'caller',
+    ],
+    [
+      'a Firefox function name with a star',
+      'a*b/<@https://app.test/app.js:2:2\ncaller@https://app.test/app.js:3:3',
+      'caller',
+    ],
+    [
+      'a star in the URL',
+      'fn@https://app.test/a*b.js:2:2\ncaller@https://app.test/app.js:3:3',
+      'caller',
+    ],
+    [
+      'a Firefox `async*` label',
+      'fn@https://app.test/app.js:2:2\nasync*outer@https://app.test/app.js:4:4',
+      null,
+    ],
+    [
+      'a Firefox `EventListener.handleEvent*` label',
+      'fn@https://app.test/app.js:2:2\nEventListener.handleEvent*x@https://app.test/app.js:5:5',
+      null,
+    ],
+  ])('%s is not an async boundary (or is one, for the labels)', (_name, stack, kept) => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    fake.list.push({ rejection: 'b', promise: {}, name: 'Error', message: 'x', stack });
+    if (kept === 'caller') expect(seen[0]?.stack).toMatch(/caller/);
+    else expect(seen[0]?.stack).toBe('fn@https://app.test/app.js:2:2');
+    result?.stop();
+  });
+
   it('with only async-boundary frames after the zone.js ones there is no call site at all', () => {
     const fake = fakeZone();
     const { result, seen } = hook(fake);
