@@ -68,7 +68,7 @@ export interface RegisterReplayOptions extends ReplayMaskingOptions {
   streamEncoders?: ReplayStreamEncoders;
   /**
    * OPT-IN (#482): gzip the replay on a dedicated worker at report time instead of on the main thread (Chromium compresses on the calling
-   * thread: about 59 ms per 8.5 MB event, of which the worker leaves about 6 ms there). Needs `streamEncoders`. The worker code is a lazy chunk;
+   * thread: about 60-70 ms per 8.5 MB event, of which the worker leaves about 10 ms there). Needs `streamEncoders`. The worker code is a lazy chunk;
    * the worker lives from the provider's start to its stop. A page that refuses it (CSP `worker-src`, Trusted Types) or a worker that fails,
    * crashes or times out costs nothing but one `onError` and the main-thread gzip, for that report too.
    */

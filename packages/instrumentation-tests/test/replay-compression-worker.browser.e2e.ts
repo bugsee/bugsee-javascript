@@ -10,6 +10,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { assertBundleIntegrity, parseBundles, startMockCollector } from '@bugsee/e2e-kit';
+import { GZIP_WORKER_SOURCE } from '@bugsee/replay/gzip-worker-source';
 import { build } from 'esbuild';
 import { gunzipSync, strFromU8 } from 'fflate';
 import { type Browser, chromium, firefox, webkit } from 'playwright';
@@ -47,6 +48,11 @@ async function startPageServer(
   csp: string | undefined,
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const server: Server = createServer((req, res) => {
+    if ((req.url ?? '/').startsWith('/gzip-worker.js')) {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      res.end(GZIP_WORKER_SOURCE);
+      return;
+    }
     if ((req.url ?? '/').startsWith('/scenario.js')) {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       res.end(script);
@@ -72,8 +78,8 @@ async function startPageServer(
 interface Outcome {
   /** The replay events of the uploaded bundle. */
   replayTypes: number[];
-  /** Rows of text the page added AFTER the first snapshot, found in the replay (the stream really carried the later events). */
-  sawRows: boolean;
+  /** `<p>` nodes in the replay: the page has one at the first snapshot and adds 20 afterwards, so fewer than 21 means later events were lost. */
+  paragraphs: number;
   sdkErrors: string[];
   pageErrors: string[];
   violations: string[];
@@ -207,7 +213,7 @@ describe.each(ENGINES)('replay compression worker - real $name (#482)', (engine)
       const events = JSON.parse(text) as { type: number }[];
       return {
         replayTypes: events.map((e) => e.type),
-        sawRows: text.includes('"tagName":"p"'),
+        paragraphs: text.split('"tagName":"p"').length - 1,
         sdkErrors: (await read<string[]>('__sdkErrors')) ?? [],
         pageErrors,
         violations: (await read<string[]>('__violations')) ?? [],
@@ -224,12 +230,13 @@ describe.each(ENGINES)('replay compression worker - real $name (#482)', (engine)
   const expectValidReplay = (out: Outcome) => {
     expect(out.replayTypes).toContain(2); // the FullSnapshot
     expect(out.replayTypes.length).toBeGreaterThan(2);
+    expect(out.paragraphs).toBeGreaterThanOrEqual(21); // the incremental events survive the worker / the fallback
     expect(out.pageErrors).toEqual([]);
   };
-  const expectWorkerUsed = (out: Outcome) => {
+  const expectWorkerUsed = (out: Outcome, url = 'blob:') => {
     expectValidReplay(out);
     expect(out.workers).toHaveLength(1);
-    expect(out.workers[0]?.url).toBe('blob:');
+    expect(out.workers[0]?.url).toBe(url);
     expect(out.workers[0]?.sent).toEqual(expect.arrayContaining(['init', 'begin', 'push', 'end']));
     expect(out.workers[0]?.recv).toEqual(['ready', 'done']);
     expect(gzipErrors(out)).toEqual([]);
@@ -257,6 +264,17 @@ describe.each(ENGINES)('replay compression worker - real $name (#482)', (engine)
     const out = (await run("worker-src 'none'", true)) as Outcome;
     expectFellBack(out, /gzip worker/i);
     expect(out.violations.length).toBeGreaterThanOrEqual(1);
+  }, 120_000);
+
+  it("CSP worker-src 'self' (no blob:): the self-hosted workerUrl serves the worker", async () => {
+    const out = (await run("worker-src 'self'", { workerUrl: '/gzip-worker.js' })) as Outcome;
+    expectWorkerUsed(out, '/gzip');
+    expect(out.violations).toEqual([]);
+  }, 120_000);
+
+  it("CSP worker-src 'self' without workerUrl: the blob: worker is refused, ONE onError, the report uploads", async () => {
+    const out = (await run("worker-src 'self'", true)) as Outcome;
+    expectFellBack(out, /gzip worker/i);
   }, 120_000);
 
   it('a worker that crashes while the report is built: the report still uploads, gzipped on the main thread', async () => {

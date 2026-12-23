@@ -6798,7 +6798,7 @@ describe('launch — session replay (lazy)', () => {
       expect((await forwarded({ compressionWorker: false })).compressionWorker).toBeUndefined();
     });
 
-    it('true turns it on with no options, and it is not leaked into the masking options', async () => {
+    it('true turns it on with no options', async () => {
       const options = await forwarded({ compressionWorker: true });
       expect(options.compressionWorker).toEqual({});
     });

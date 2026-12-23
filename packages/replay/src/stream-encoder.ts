@@ -123,7 +123,7 @@ function createCodec(out: Uint8Array[]): Codec {
 }
 
 // The OPTIONAL gzip worker (#482): the report-time UTF-8 encode + gzip off the main thread (the platform's CompressionStream compresses on
-// the calling thread in Chromium: 59 ms per 8.5 MB event there, 6 ms of it left on the main thread with the worker). The main thread
+// the calling thread in Chromium: 60-70 ms per 8.5 MB event there, about 10 ms of it left on the main thread with the worker). The main thread
 // still serializes (masking is already done) and only POSTS the string. THE REPORT IS NEVER LOST TO THE WORKER: the batches posted are
 // kept until the worker answered, and a worker that failed, crashed or timed out has them gzipped on the main thread instead, by the codec
 // above. The cost is that memory: the uncompressed window of this report, bounded by the capture store's `maxDataSize`.

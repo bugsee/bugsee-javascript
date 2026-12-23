@@ -1,3 +1,4 @@
+import { MathMin, NumberIsFinite } from '@bugsee/util';
 import { GZIP_WORKER_SOURCE } from './gzip-worker-source';
 import type { GzipJob, GzipWorker } from './gzip-worker-types';
 
@@ -16,7 +17,7 @@ export type ScriptUrlPolicy =
   | ((url: string) => unknown);
 
 export interface GzipWorkerOptions {
-  /** A self-hosted copy of the worker (the same source) instead of a `blob:` one, for a CSP that allows a same-origin worker only. */
+  /** A self-hosted copy of the worker (`GZIP_WORKER_SOURCE`, from `@bugsee/replay/gzip-worker-source`, written to a file) instead of a `blob:` one, for a CSP that allows a same-origin worker only. */
   workerUrl?: string;
   /** Trusted Types: the application's own policy, tried first; else the SDK's named `bugsee-worker`; else the plain string. */
   trustedTypesPolicy?: ScriptUrlPolicy;
@@ -123,14 +124,25 @@ interface Pending {
   reject(error: unknown): void;
 }
 
+const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWorker {
   const host: GzipWorkerHost = options.host ?? (globalThis as unknown as GzipWorkerHost);
-  const timeoutMs = options.timeoutMs ?? 10_000;
+  // `setTimeout` fires at once for a delay it cannot hold (NaN, <= 0, above 2^31 - 1): such a value is not a deadline, the default applies.
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    NumberIsFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? MathMin(options.timeoutMs, MAX_TIMER_MS)
+      : DEFAULT_TIMEOUT_MS;
   let state: 'idle' | 'starting' | 'ready' | 'dead' = 'idle';
   let blobUrl: string | undefined;
   let worker: WorkerLike | undefined;
   let nextJob = 0;
   const pending = new Map<number, Pending>();
+  // A job the worker failed BEFORE its report asked for the answer (`begin` threw there): kept so that `finish` rejects at once, not after a timeout.
+  const early = new Map<number, Error>();
 
   const tell = (error: unknown): void => {
     try {
@@ -163,6 +175,7 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
     const lost = new Error(`bugsee: gzip worker ${reason}`);
     for (const job of [...pending.values()]) job.reject(lost);
     pending.clear();
+    early.clear();
     if (error !== undefined) tell(error);
   };
 
@@ -195,6 +208,7 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
     }
     worker = built;
     built.onmessage = (event) => {
+      if (worker !== built) return; // a worker that was replaced (stop, then start) has no say
       const m = event.data as { op: string; job?: number; parts?: Uint8Array[]; error?: string };
       if (m.op === 'ready') {
         if (state === 'starting') {
@@ -210,7 +224,10 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
         );
       } else {
         const job = pending.get(m.job as number);
-        if (job === undefined) return;
+        if (job === undefined) {
+          if (m.op === 'fail') early.set(m.job as number, new Error(m.error));
+          return;
+        }
         pending.delete(m.job as number);
         if (m.op === 'done') job.resolve(m.parts as Uint8Array[]);
         else job.reject(new Error(m.error));
@@ -218,6 +235,7 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
     };
     // A worker that never starts (a CSP `worker-src` that blocks the blob, a network error for `workerUrl`) fires `error`, not a throw.
     built.onerror = () =>
+      worker === built &&
       die(
         'failed',
         new Error(
@@ -225,6 +243,7 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
         ),
       );
     built.onmessageerror = () =>
+      worker === built &&
       die(
         'sent an unreadable message',
         new Error('bugsee: the gzip worker sent an unreadable message'),
@@ -267,7 +286,14 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
         finish: () =>
           new Promise<Uint8Array[]>((resolve, reject) => {
             if (failed !== undefined) return reject(failed);
-            if (state !== 'ready') return reject(new Error('bugsee: gzip worker is gone'));
+            const lost = early.get(job);
+            if (lost !== undefined) {
+              early.delete(job);
+              return reject(lost);
+            }
+            // Only the worker this job began on can answer it: a report that spans a stop and a restart is not sent to the new one.
+            if (state !== 'ready' || worker !== current)
+              return reject(new Error('bugsee: gzip worker is gone'));
             finished = true;
             const timer = host.setTimeout?.(() => {
               pending.delete(job);
@@ -297,6 +323,7 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
         abort: () => {
           finished = true;
           pending.delete(job);
+          early.delete(job);
           if (state === 'ready') send({ op: 'abort', job });
         },
       };

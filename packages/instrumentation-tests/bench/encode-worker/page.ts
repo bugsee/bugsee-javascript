@@ -88,9 +88,16 @@ async function reportSample(
 
 async function report(mode: 'main' | 'worker', runs: number, mb: number): Promise<Sample[]> {
   const event = bigEvent(mb * 1024 * 1024);
-  const worker = mode === 'worker' ? createGzipWorker() : undefined;
+  const errors: unknown[] = [];
+  const worker =
+    mode === 'worker' ? createGzipWorker({ onError: (e) => errors.push(e) }) : undefined;
   worker?.start();
   await sleep(300); // the worker's start-up is not a report's cost: it runs from launch
+  if (worker !== undefined && worker.begin() === undefined) {
+    throw new Error(
+      `the gzip worker did not start, the numbers would be the main thread's: ${errors.map(String)}`,
+    );
+  }
   const encoder = createReplayStreamEncoder(worker);
   const out: Sample[] = [];
   for (let i = 0; i < runs + 1; i++) {

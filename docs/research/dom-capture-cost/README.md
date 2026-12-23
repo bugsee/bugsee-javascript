@@ -317,7 +317,7 @@ Also, independent of workers:
 
 ### 6.1 Outcome of #482 (measured, 2026-12-23)
 
-`bench:encode-worker` (`packages/instrumentation-tests/bench/encode-worker`, one seeded 8.5 MB event, headless, median of runs).
+`bench:encode-worker` (`packages/instrumentation-tests/bench/encode-worker`, one seeded 8.5 MB event, headless, median of runs; `--parts` prints the capture-path pieces: the stringify, the ASCII scan, the UTF-8 encode, the post). The capture-path comparison itself (IndexedDB commit with and without a prototype worker, recorded in the comment on #482) came from a prototype that is not kept in the tree.
 
 - **Capture path: no worker.** After the framed record (no envelope re-stringify), framing costs about 7.5 ms on Chromium and 2 ms on Firefox. The
   worker saves only the UTF-8 encode, because `appendEntry` must return the exact UTF-8 length synchronously for the capture store's size cap and

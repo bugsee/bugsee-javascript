@@ -576,6 +576,177 @@ describe('createGzipWorker', () => {
   });
 });
 
+describe('createGzipWorker across a stop and restart', () => {
+  // A terminated worker neither answers nor throws on postMessage: it is dropped, as in a browser.
+  const dropAfterTerminate = (w: FakeWorker): void => {
+    const post = w.postMessage.bind(w);
+    w.postMessage = (message) => {
+      if (!w.terminated) post(message);
+    };
+  };
+
+  it('a report that spans a stop and a restart fails at once (it never reaches the new worker) and leaves the new worker alone', async () => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError, timeoutMs: 40 });
+    worker.start();
+    dropAfterTerminate(made[0] as FakeWorker);
+    await ready();
+    const job = worker.begin();
+    job?.push('x');
+    worker.stop();
+    worker.start();
+    dropAfterTerminate(made[1] as FakeWorker);
+    await ready();
+    const t0 = Date.now();
+    await expect(job?.finish()).rejects.toThrow();
+    expect(Date.now() - t0).toBeLessThan(30); // not the 40 ms timeout
+    expect(onError).not.toHaveBeenCalled();
+    expect(made[1]?.terminated).toBe(false);
+    const next = worker.begin();
+    next?.push('y');
+    expect(await next?.finish()).toBeDefined(); // the new worker still serves reports
+  });
+
+  it('push and abort of a job from the old worker never reach the new one', async () => {
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    worker.stop();
+    worker.start();
+    await ready();
+    job?.push('late');
+    job?.abort();
+    expect(made[1]?.posted.map((m) => (m as { op: string }).op)).toEqual(['init']);
+  });
+
+  it('events of a worker that was replaced are ignored', async () => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError });
+    worker.start();
+    const first = made[0] as FakeWorker;
+    worker.stop();
+    worker.start();
+    first.onerror?.({});
+    first.onmessageerror?.({});
+    first.onmessage?.({ data: { op: 'unsupported' } });
+    await ready();
+    expect(onError).not.toHaveBeenCalled();
+    expect(worker.begin()).toBeDefined();
+  });
+});
+
+describe('createGzipWorker when the worker fails a job early', () => {
+  it('a failure told before finish() is kept: finish rejects at once with it, no timeout, the worker stays', async () => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError, timeoutMs: 40 });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    made[0]?.onmessage?.({ data: { op: 'fail', job: 0, error: 'cannot begin' } });
+    const t0 = Date.now();
+    await expect(job?.finish()).rejects.toThrow('cannot begin');
+    expect(Date.now() - t0).toBeLessThan(30);
+    expect(onError).not.toHaveBeenCalled();
+    expect(worker.begin()).toBeDefined();
+  });
+
+  it('an early failure of an aborted job is forgotten', async () => {
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    made[0]?.onmessage?.({ data: { op: 'fail', job: 0, error: 'cannot begin' } });
+    job?.abort();
+    const again = worker.begin();
+    expect(again).toBeDefined();
+    again?.push('x');
+    expect(await again?.finish()).toBeDefined();
+  });
+
+  it('a stop forgets the early failures', async () => {
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h });
+    worker.start();
+    await ready();
+    worker.begin();
+    made[0]?.onmessage?.({ data: { op: 'fail', job: 0, error: 'cannot begin' } });
+    worker.stop();
+    worker.start();
+    await ready();
+    const job = worker.begin(); // job ids keep counting: the new job is not job 0
+    job?.push('x');
+    expect(await job?.finish()).toBeDefined();
+  });
+});
+
+describe('createGzipWorker timeoutMs', () => {
+  it.each([
+    [Number.POSITIVE_INFINITY],
+    [0],
+    [-5],
+    [Number.NaN],
+    ['soon'],
+  ])('%j is not a usable deadline: the default of 10 s applies (a report is not failed at once)', async (timeoutMs) => {
+    vi.useFakeTimers();
+    try {
+      const { h, made } = host({ setTimeout: (cb, ms) => setTimeout(cb, ms) });
+      const worker = createGzipWorker({ host: h, timeoutMs: timeoutMs as number });
+      worker.start();
+      await vi.advanceTimersByTimeAsync(20);
+      const job = worker.begin();
+      (made[0] as FakeWorker).postMessage = () => {};
+      const settled = vi.fn();
+      job?.finish().catch(settled);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(settled).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a value above the largest timer delay is held at it (setTimeout would fire at once above 2^31 - 1)', async () => {
+    const waits: number[] = [];
+    const { h } = host({
+      setTimeout: (cb, ms) => {
+        waits.push(ms);
+        return setTimeout(cb, 60_000); // never fires: the answer clears it
+      },
+    });
+    const worker = createGzipWorker({ host: h, timeoutMs: 2 ** 40 });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    job?.push('x');
+    await job?.finish();
+    expect(waits).toEqual([2 ** 31 - 1]);
+  });
+
+  it('a positive finite value is used as given', async () => {
+    const waits: number[] = [];
+    const { h } = host({
+      setTimeout: (cb, ms) => {
+        waits.push(ms);
+        return setTimeout(cb, ms);
+      },
+    });
+    const worker = createGzipWorker({ host: h, timeoutMs: 1234 });
+    worker.start();
+    await ready();
+    const job = worker.begin();
+    job?.push('x');
+    await job?.finish();
+    expect(waits).toEqual([1234]);
+  });
+});
+
 describe('createGzipWorker defaults', () => {
   it("uses the page's own Worker, Blob and URL when no host is given", async () => {
     const { h, made } = host();

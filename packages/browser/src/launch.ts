@@ -507,12 +507,13 @@ export interface ReplayLaunchOptions {
       };
   /**
    * OPT-IN (default off, #482): gzip the replay on a dedicated worker when a report is built, instead of on the main thread (Chromium
-   * compresses on the calling thread: about 59 ms per 8.5 MB event, of which about 6 ms stay). The main thread still serializes the
-   * already-masked events and only posts the text. The worker code is a lazy chunk, loaded only when this is on.
+   * compresses on the calling thread: about 60-70 ms per 8.5 MB event, of which about 10 ms stay). The main thread still serializes the
+   * already-masked events and only posts the text. The worker code is a lazy chunk (in the ESM build), loaded only when this is on.
    *
    * It never costs a report: where the page refuses the worker (a CSP `worker-src` without `blob:`, Trusted Types), or the worker fails,
    * crashes, or does not answer within `timeoutMs` (default 10000), you get ONE `onError` and the report is gzipped on the main thread as
-   * without the option. `workerUrl` serves the same worker from a file you host, for a CSP that allows same-origin workers only.
+   * without the option. `workerUrl` serves the worker from a file you host, for a CSP that allows same-origin workers only: write the string
+   * `GZIP_WORKER_SOURCE` (from `@bugsee/replay/gzip-worker-source`) to a `.js` file served from your origin and pass its URL.
    *
    * Trusted Types (`require-trusted-types-for 'script'`): the worker's URL goes through `trustedTypesPolicy`, else
    * `replay.canvas.trustedTypesPolicy` (one application policy for both of the SDK's workers), else the SDK's private `bugsee-worker`
