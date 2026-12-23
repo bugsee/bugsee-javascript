@@ -1,3 +1,4 @@
+import { captureCallSiteStack } from '@bugsee/core';
 import { readCallerOptions } from '@bugsee/web-adapter';
 import { type ReportReactErrorOptions, reportReactError } from './report';
 
@@ -40,21 +41,29 @@ export function createBugseeErrorHandlers(
   );
   const { onUncaughtError, onCaughtError, ...reporting } = options;
   // Unhandled unless a recovery path exists: the application's OWN callback for that hook, or (`onCaughtError`) the boundary that caught the
-  // error. React 19 calls `onCaughtError` BEFORE that boundary's `componentDidCatch`, and the core dedups the boundary's own report by instance,
-  // so this hook's flag is the one that stands: a boundary that caught it IS a recovery path. `handled` overrides.
+  // error. React 19 calls `onCaughtError` BEFORE that boundary's `componentDidCatch` (same synchronous commit), and the core dedups by instance:
+  // were this hook to report at once it would pre-empt a `BugseeErrorBoundary`'s own classification (its fallback rule, `handled`, `mechanism`).
+  // So `onCaughtError` reports one microtask later: a Bugsee boundary's report (filed synchronously) stands, and the hook's is the report for a
+  // boundary that is not ours (a recovery path by definition: handled). `handled` overrides.
   const hook = (
     appCallback: BugseeRootErrorHandlerOptions['onUncaughtError'],
     boundaryCaught: boolean,
   ): ((error: unknown, errorInfo: ReactErrorInfo) => void) => {
     const handle = (error: unknown, errorInfo: ReactErrorInfo): void => {
       const componentStack = errorInfo?.componentStack ?? undefined;
-      reportReactError(error, {
-        mechanism: 'react.root_error',
-        handled: boundaryCaught || typeof appCallback === 'function',
-        callSiteBoundary: handle, // the outermost SDK frame: what is above it is React, then the application
-        ...reporting,
-        ...(componentStack !== undefined ? { componentStack } : {}),
-      });
+      // Captured NOW: after the deferral only SDK and scheduler frames remain, which would be the location of a value with no stack of its own.
+      const callSiteStack = boundaryCaught ? captureCallSiteStack(handle) : undefined;
+      const file = (): void =>
+        reportReactError(error, {
+          mechanism: 'react.root_error',
+          handled: boundaryCaught || typeof appCallback === 'function',
+          callSiteBoundary: handle, // the outermost SDK frame: what is above it is React, then the application
+          ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+          ...reporting,
+          ...(componentStack !== undefined ? { componentStack } : {}),
+        });
+      if (boundaryCaught) void Promise.resolve().then(file);
+      else file();
       if (typeof appCallback === 'function') appCallback(error, errorInfo);
     };
     return handle;

@@ -126,7 +126,7 @@ describe('the root handlers and the render span with a hostile argument (round 2
     expect(() => handlers?.onUncaughtError(new Error('x'), { componentStack: '' })).not.toThrow();
   });
 
-  it('createBugseeErrorHandlers with a throwing getter: still reports through the resolver it CAN read, told ONCE at creation', () => {
+  it('createBugseeErrorHandlers with a throwing getter: still reports through the resolver it CAN read, told ONCE at creation', async () => {
     const onError = vi.fn();
     const logException = vi.fn((_e: unknown) => Promise.resolve({ ok: true }));
     const handlers = createBugseeErrorHandlers(
@@ -135,14 +135,15 @@ describe('the root handlers and the render span with a hostile argument (round 2
     const err = new Error('caught');
     handlers.onCaughtError(err, { componentStack: '' });
     handlers.onUncaughtError(new Error('uncaught'), { componentStack: '' });
+    await Promise.resolve();
     expect(logException).toHaveBeenCalledTimes(2);
-    expect(logException.mock.calls[0]?.[0]).toBe(err);
+    expect(logException.mock.calls.map((call) => call[0])).toContain(err); // the caught one is filed a microtask after the uncaught one
     expect(messages(onError)).toEqual([
       'createBugseeErrorHandlers: ignoring options that cannot be read: `extra`',
     ]);
   });
 
-  it('createBugseeErrorHandlers reads its options ONCE, at creation (not again per error)', () => {
+  it('createBugseeErrorHandlers reads its options ONCE, at creation (not again per error)', async () => {
     let reads = 0;
     const logException = vi.fn((_e: unknown) => Promise.resolve({ ok: true }));
     const options = {
@@ -154,6 +155,7 @@ describe('the root handlers and the render span with a hostile argument (round 2
     const handlers = createBugseeErrorHandlers(options);
     handlers.onCaughtError(new Error('a'), { componentStack: '' });
     handlers.onCaughtError(new Error('b'), { componentStack: '' });
+    await Promise.resolve();
     expect(reads).toBe(1);
     expect(logException).toHaveBeenCalledTimes(2);
   });

@@ -1,6 +1,13 @@
 import type { Bugsee } from '@bugsee/browser';
-import { buildCrashJson, parseV8Stack } from '@bugsee/core';
+import {
+  buildCrashJson,
+  type CrashJson,
+  createClient,
+  parseV8Stack,
+  type ReportingRequest,
+} from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
+import { BugseeErrorBoundary } from './error-boundary';
 import { createBugseeErrorHandlers } from './handlers';
 
 /** The last link a report shows for `error` (the display-only component-stack link, when one was attached). */
@@ -21,6 +28,8 @@ function fakeClient() {
 }
 
 const errorInfo = (componentStack: string | null) => ({ componentStack });
+/** `onCaughtError` reports one microtask later (after a Bugsee boundary's own, synchronous report). */
+const afterCaught = (): Promise<void> => Promise.resolve().then(() => {});
 
 describe('createBugseeErrorHandlers', () => {
   it('returns onUncaughtError / onCaughtError that report the error with the component stack linked', () => {
@@ -34,19 +43,42 @@ describe('createBugseeErrorHandlers', () => {
     expect(last.display_only).toBe(true);
   });
 
-  it('onCaughtError reports too (a boundary that does not itself report)', () => {
+  it('onCaughtError reports too (a boundary that does not itself report), one microtask later, not synchronously', async () => {
     const { client, logException } = fakeClient();
     const handlers = createBugseeErrorHandlers({ getClient: () => client });
     handlers.onCaughtError(new Error('caught'), errorInfo(null));
+    expect(logException).not.toHaveBeenCalled(); // a Bugsee boundary's componentDidCatch (same commit) files first
+    await afterCaught();
     expect(logException).toHaveBeenCalledTimes(1);
   });
 
+  it('with a BugseeErrorBoundary that has NO fallback, the boundary`s own unhandled classification stands (the hook`s deferred report is a dedup no-op)', async () => {
+    const report = vi.fn(async () => ({ ok: true }) as const);
+    const client = createClient({
+      triggerPipeline: { report } as never,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+    });
+    client.launch();
+    const handlers = createBugseeErrorHandlers({ getClient: () => client as never });
+    const boundary = new BugseeErrorBoundary({ getClient: () => client as never, children: null });
+    const error = new Error('render boom');
+    handlers.onCaughtError(error, errorInfo(null)); // React 19 order: the root hook first,
+    boundary.componentDidCatch(error, errorInfo(null) as never); // then the boundary
+    await afterCaught();
+    await afterCaught();
+    expect(report).toHaveBeenCalledTimes(1);
+    const sent = (report.mock.calls[0] as unknown as [ReportingRequest])[0];
+    expect(sent.source).toEqual({ type: 'error', mechanism: 'react.error_boundary' });
+    expect((sent.report.crash as CrashJson).handled).toBe(false);
+  });
+
   describe('classification: unhandled unless the app passed its own callback', () => {
-    it('no app callback: onUncaughtError is UNHANDLED; onCaughtError (a boundary caught it) is HANDLED; both react.root_error', () => {
+    it('no app callback: onUncaughtError is UNHANDLED; onCaughtError (a boundary caught it) is HANDLED; both react.root_error', async () => {
       const { client, logException } = fakeClient();
       const handlers = createBugseeErrorHandlers({ getClient: () => client });
       handlers.onUncaughtError(new Error('a'), errorInfo(null));
       handlers.onCaughtError(new Error('b'), errorInfo(null));
+      await afterCaught();
       expect(logException.mock.calls[0]?.[1]).toMatchObject({
         mechanism: 'react.root_error',
         unhandled: true,
@@ -55,7 +87,7 @@ describe('createBugseeErrorHandlers', () => {
       expect('unhandled' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false);
     });
 
-    it('an app onUncaughtError makes THAT hook handled, runs after the report, and gets React`s arguments', () => {
+    it('an app onUncaughtError makes THAT hook handled, runs after the report, and gets React`s arguments', async () => {
       const { client, logException } = fakeClient();
       const order: string[] = [];
       logException.mockImplementation(() => {
@@ -70,18 +102,20 @@ describe('createBugseeErrorHandlers', () => {
       const info = errorInfo('\n    in X');
       handlers.onUncaughtError(err, info);
       handlers.onCaughtError(new Error('b'), errorInfo(null)); // no app callback for THIS hook
+      await afterCaught();
       expect(order).toEqual(['report', 'app', 'report']);
       expect(onUncaughtError).toHaveBeenCalledWith(err, info);
       expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
       expect('unhandled' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false); // caught by a boundary: handled
     });
 
-    it('an app onCaughtError is chained after the report', () => {
+    it('an app onCaughtError is chained (synchronously) and the report follows', async () => {
       const { client, logException } = fakeClient();
       const onCaughtError = vi.fn();
       const handlers = createBugseeErrorHandlers({ getClient: () => client, onCaughtError });
       handlers.onCaughtError(new Error('b'), errorInfo(null));
       expect(onCaughtError).toHaveBeenCalledTimes(1);
+      await afterCaught();
       expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
     });
 
