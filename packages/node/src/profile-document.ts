@@ -71,7 +71,7 @@ function readsAsModuleKey(decoded: string): boolean {
 /**
  * The url a frame is written with (`shown`) and, for a `file://` url, the other spelling a registration may be keyed by (the `alts`).
  * V8's profile spells every script as a URL (`file:///srv/my%20app/a.cjs`), but a CommonJS stack frame, and so its crash-frame
- * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL (outside the application root; under it, it is decoded as the CommonJS one is unless a segment holds `?`, `#`, `%` or `\`, which stays encoded, #660).
+ * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL (outside the application root; under it, it is decoded as the CommonJS one is unless the remainder holds `?`, `#`, `%` or `\`, which keeps every segment encoded, #660).
  * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
  * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
  * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) a file under a drive-letter application root is
@@ -107,7 +107,7 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
   // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
   const scrubbed = scrubFramePath(path) + suffix;
-  // A backslash path that did not take the route above (a dependency, or outside the root) keeps the encoded spelling (an ES module crash frame's).
+  // A backslash path that did not take the route above (outside the root; on Windows also a dependency, which the scrubber cuts only at a forward-slash `/node_modules/`) is shown decoded unless a `?`, `#` or `%` forces the encoded spelling below.
   // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
   // suffix or as another file's escape and collide with a different module's frame: keep an encoded spelling, which is
   // injective (the absolute one outside the root; under it, the relative one with each segment encoded). Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
