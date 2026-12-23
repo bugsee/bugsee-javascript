@@ -529,6 +529,74 @@ describe('a failed module load', () => {
   });
 });
 
+describe('uncaughtException: crash only when the process will end, otherwise an unhandled error', () => {
+  const emitWith = (isFatal?: () => boolean) => {
+    const p = fakeProcess();
+    const requests = started(createUncaughtExceptionProvider(p.proc, undefined, isFatal));
+    p.emit('uncaughtException', new Error('boom'));
+    return requests[0] as ReportingRequest;
+  };
+
+  it('the process will exit: a crash (type crash, mechanism uncaught, handled false)', () => {
+    const req = emitWith(() => true);
+    expect(req.source).toEqual({ type: 'crash', mechanism: 'uncaught' });
+    expect(req.report.type).toBe('crash');
+  });
+
+  it('the process survives: an error (type error, mechanism uncaught), crash.json handled false, summary and frames kept', () => {
+    const req = emitWith(() => false);
+    expect(req.source).toEqual({ type: 'error', mechanism: 'uncaught' });
+    expect(req.report.type).toBe('error');
+    expect(req.report.summary).toBe('boom');
+    const crash = req.report.crash as CrashJson | undefined;
+    expect(crash?.handled).toBe(false);
+    expect(crash?.exception.name).toBe('Error');
+  });
+
+  it('no predicate, or one that throws: unknown, so the legacy crash', () => {
+    expect(emitWith().report.type).toBe('crash');
+    expect(
+      emitWith(() => {
+        throw new Error('predicate');
+      }).report.type,
+    ).toBe('crash');
+  });
+
+  it('is asked per report, before it is built', () => {
+    const p = fakeProcess();
+    let exits = true;
+    const requests = started(createUncaughtExceptionProvider(p.proc, undefined, () => exits));
+    p.emit('uncaughtException', new Error('a'));
+    exits = false;
+    p.emit('uncaughtException', new Error('b'));
+    expect(requests.map((r) => r.report.type)).toEqual(['crash', 'error']);
+  });
+
+  it('classifies by the unlatched answer: the 2nd exception in the flush window of a dying process is still a crash (though limited)', () => {
+    const p = fakeProcess();
+    const fatal = createFatalLatch()(() => true);
+    const requests = started(createUncaughtExceptionProvider(p.proc, undefined, fatal));
+    p.emit('uncaughtException', new Error('a'));
+    fatal.spend?.(); // the first report was SENT: the latch is spent
+    p.emit('uncaughtException', new Error('b'));
+    expect(requests.map((r) => r.report.type)).toEqual(['crash', 'crash']);
+    expect(requests.map(floodControlExemption)).toEqual(['marked', undefined]);
+  });
+
+  it('a surviving process spends no exemption and the unhandled rejection stays an error either way', () => {
+    const p = fakeProcess();
+    const fatal = createFatalLatch()(() => false);
+    const requests = started(createUncaughtExceptionProvider(p.proc, undefined, fatal));
+    p.emit('uncaughtException', new Error('a'));
+    expect(requests.map(floodControlExemption)).toEqual([undefined]);
+    const rejections = started(
+      createUnhandledRejectionProvider(p.proc, undefined, undefined, () => true),
+    );
+    p.emit('unhandledRejection', new Error('r'));
+    expect(rejections[0]?.report.type).toBe('error');
+  });
+});
+
 describe('a report that ends the process is exempt from flood control', () => {
   type Create = (proc: ProcessEvents, isFatal?: () => boolean) => DetectionProvider;
   const cases: Array<readonly [string, Create]> = [

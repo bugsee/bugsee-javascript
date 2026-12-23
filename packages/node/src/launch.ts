@@ -183,7 +183,7 @@ import { buildTracePropagationDecorator } from './trace-propagation';
 //   node EnvironmentEnvelope ───────────────────────────────────────────┤→ createClient
 //   capture store (in-memory, or file-backed when dataDir is set) ───────┘
 //   providers: console→log · network (fetch/xhr/ws/sse/wt + node:http) · system traces · system events
-//   detection: uncaughtException (crash) · unhandledRejection (error)
+//   detection: uncaughtException (crash if the process ends, else error) · unhandledRejection (error)
 //   crash policy: on uncaughtException, flush the just-submitted crash report then exit (opt-in).
 // Each option toggle gates its provider via the coordinator; the returned client IS the public
 // surface (event/trace/log/addBreadcrumb/logException/setUserIdentifier/stop/flush).
@@ -1301,7 +1301,7 @@ function buildLaunch(
     }
     client.addCaptureProvider(createSystemEventsProvider(eventsSource));
 
-    // Detection providers: uncaughtException → crash, unhandledRejection → error, event-loop hang → error
+    // Detection providers: uncaughtException → crash (error when the process survives), unhandledRejection → error, event-loop hang → error
     // (Android BugseeDetectionHang). Each is gated by its controllingOption (the coordinator skips it when
     // disabled), so they are added unconditionally.
     // The enricher is passed HERE too, not only to the client: this path builds its own crash.json

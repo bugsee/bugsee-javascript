@@ -208,17 +208,29 @@ describe('captureLogs gates automatic capture, not explicit client.log()', () =>
 
 describe('reportDefault{Crash,Error}Priority', () => {
   it('gives a detected crash the configured severity (low = 1), and blocker (5) by default', async () => {
-    const low = start({ reportDefaultCrashPriority: 'low' });
+    const low = start({ exitOnUncaught: true, reportDefaultCrashPriority: 'low' }); // the process will end: a crash
     low.proc.fire('uncaughtException', new Error('boom'));
     await vi.waitFor(() => expect(uploads(low.transport)).toHaveLength(1));
     expect(requestOf(uploads(low.transport)[0] as Files).severity).toBe(1);
   });
 
   it('keeps blocker for a crash by default', async () => {
-    const dflt = start();
+    const dflt = start({ exitOnUncaught: true });
     dflt.proc.fire('uncaughtException', new Error('boom'));
     await vi.waitFor(() => expect(uploads(dflt.transport)).toHaveLength(1));
     expect(requestOf(uploads(dflt.transport)[0] as Files).severity).toBe(5);
+  });
+
+  it('an uncaught exception the process survives takes the ERROR default, not the crash one', async () => {
+    const survives = start({
+      reportDefaultCrashPriority: 'low',
+      reportDefaultErrorPriority: 'critical',
+    });
+    survives.proc.fire('uncaughtException', new Error('boom'));
+    await vi.waitFor(() => expect(uploads(survives.transport)).toHaveLength(1));
+    const request = requestOf(uploads(survives.transport)[0] as Files);
+    expect(request.source).toMatchObject({ type: 'error', mechanism: 'uncaught' });
+    expect(request.severity).toBe(4);
   });
 
   it('gives logException the configured error severity; an explicit severity still wins', async () => {

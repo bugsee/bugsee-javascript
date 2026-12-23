@@ -26,8 +26,8 @@ import { markOwnHandler } from './process-policy';
 
 // Node crash/error detection providers (the globalErrorInterceptor equivalent on Node).
 // Each subscribes to a process event and submits a ReportingRequest via DetectionProviderBase:
-// uncaughtException → crash (mechanism 'uncaught'), unhandledRejection → error (mechanism
-// 'unhandledrejection'). They DETECT + submit only; the flush-then-exit policy (uncaught: flush
+// uncaughtException → crash (mechanism 'uncaught') when the process will END (see willExit), else an unhandled error (same mechanism);
+// unhandledRejection → error (mechanism 'unhandledrejection'). They DETECT + submit only; the flush-then-exit policy (uncaught: flush
 // then process.exit(1) when sole handler; rejection: warn, stay alive — the Sentry/Bugsnag standard)
 // is installed by launch(), where flush + options are available. The process emitter is injectable
 // for tests. Uses the listening `uncaughtException` event (not the observe-only monitor) so launch
@@ -84,7 +84,14 @@ function crashOf(value: unknown, enrichFrames?: FrameEnricher): CrashJson | unde
  * Asked per report: will THIS event end the process? (The policy launch installs: the host's handlers, the exit options, Node's flags.)
  * `spend`, when present, is called once a report marked fatal is SENT (see {@link createFatalLatch}).
  */
-export type FatalPredicate = (() => boolean) & { spend?: () => void };
+export type FatalPredicate = (() => boolean) & {
+  spend?: () => void;
+  /**
+   * The same question WITHOUT the once-per-process latch: "will this event end the process?". The latch answers false for the 2nd..nth
+   * exception thrown inside the flush window, but the process still dies, so the crash/error classification asks this one.
+   */
+  exits?: () => boolean;
+};
 
 /**
  * A once-per-process latch over {@link FatalPredicate}s: only the first process-ending report SENT is exempt. The process exits only
@@ -99,7 +106,7 @@ export function createFatalLatch(): (isFatal: () => boolean) => FatalPredicate {
   const spend = (): void => {
     spent = true;
   };
-  return (isFatal) => ObjectAssign(() => !spent && isFatal(), { spend });
+  return (isFatal) => ObjectAssign(() => !spent && isFatal(), { spend, exits: isFatal });
 }
 
 abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
@@ -119,6 +126,20 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
     this.#proc = proc;
     this.enrichFrames = enrichFrames;
     this.#isFatal = isFatal;
+  }
+
+  /**
+   * Will this event end the process? Asked BEFORE the report is built, because the answer decides its type. `undefined` (no predicate
+   * wired, or one that throws) means "unknown": the caller keeps the legacy answer.
+   */
+  protected willExit(): boolean | undefined {
+    const ask = this.#isFatal?.exits ?? this.#isFatal;
+    if (ask === undefined) return undefined;
+    try {
+      return ask() === true;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -159,14 +180,19 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     const value = plainRejectionValue(thrown);
     const { summary, description } = describeError(value);
     const crash = crashOf(value, this.enrichFrames);
+    // "Crash" means the process died. When a host `uncaughtException` listener exists, or `exitOnUncaught: false`, the process
+    // survives and this is an UNHANDLED ERROR (type `error`, `handled: false`, mechanism `uncaught`), as for a browser `onerror`.
+    // Decided here, before the report is built. Unknown (no predicate) keeps the crash. Known edge: a host listener that itself
+    // calls `process.exit()` kills the process after we classified it as surviving; that report is an error, not a crash.
+    const init = {
+      mechanism: 'uncaught' as const,
+      summary,
+      ...(description !== undefined ? { description } : {}),
+      ...(crash !== undefined ? { crash } : {}),
+      thrown, // the object itself: one already reported with logException is not reported again
+    };
     this.submit(
-      this.createCrashReport({
-        mechanism: 'uncaught',
-        summary,
-        ...(description !== undefined ? { description } : {}),
-        ...(crash !== undefined ? { crash } : {}),
-        thrown, // the object itself: one already reported with logException is not reported again
-      }),
+      this.willExit() === false ? this.createErrorReport(init) : this.createCrashReport(init),
     );
   }
 }
@@ -215,7 +241,7 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
   }
 }
 
-/** Detect `uncaughtException` and report it as a crash. */
+/** Detect `uncaughtException`: a crash when the process will end, otherwise an unhandled error. */
 export function createUncaughtExceptionProvider(
   proc: ProcessEvents = process,
   enrichFrames?: FrameEnricher,

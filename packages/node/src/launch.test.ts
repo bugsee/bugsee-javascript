@@ -937,6 +937,48 @@ describe('launch', () => {
     expect(fp.exit).not.toHaveBeenCalled();
   });
 
+  // "Crash" means the process died (#679): the type of an uncaught exception is decided from whether the process will exit.
+  describe('an uncaught exception is a crash only when the process will end', () => {
+    const filed = async (
+      extra: Partial<BugseeLaunchOptions>,
+      hostListener: boolean,
+    ): Promise<Record<string, unknown>> => {
+      const fp = fakeProcess();
+      if (hostListener) fp.addHostListener('uncaughtException');
+      const transport = uploadTransport();
+      const client = launchTracked(
+        'tok',
+        baseOptions({ process: fp.proc, transport, captureStore: memStore(), ...extra }),
+      );
+      fp.fire('uncaughtException', new Error('classify me'));
+      await client.flush();
+      const issues = transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues'));
+      expect(issues).toHaveLength(1);
+      return JSON.parse((issues[0]?.[1] as HttpRequestOptions).body as string);
+    };
+
+    it('default options, no host listener: the SDK ends the process, so a crash', async () => {
+      expect(await filed({}, false)).toMatchObject({
+        type: 'crash',
+        source: { type: 'crash', mechanism: 'uncaught' },
+      });
+    });
+
+    it('a host uncaughtException listener: the process survives, so an unhandled error', async () => {
+      expect(await filed({}, true)).toMatchObject({
+        type: 'error',
+        source: { type: 'error', mechanism: 'uncaught' },
+      });
+    });
+
+    it('exitOnUncaught:false: the process survives, so an unhandled error', async () => {
+      expect(await filed({ exitOnUncaught: false }, false)).toMatchObject({
+        type: 'error',
+        source: { type: 'error', mechanism: 'uncaught' },
+      });
+    });
+  });
+
   // The SDK must not change how the host process lives and dies.
   it('reproduces Node’s crash for an unhandled rejection: prints and exits 1', async () => {
     // Registering ANY unhandledRejection listener disables Node's default (throw, exit 1) — so a passive
@@ -1256,6 +1298,30 @@ describe('launch', () => {
       p.ee.emit(signal, signal);
       expect(p.kill).not.toHaveBeenCalled();
       expect(p.ee.listenerCount(signal)).toBe(0);
+    });
+
+    // #679: the report type follows the same recorded answer. A `once` listener added BEFORE launch has removed itself by the time
+    // the provider runs, yet the process survived that exception: an unhandled error; the next one, nobody handling it, is the crash.
+    it('the type follows the recorded host listeners: a host once handler => error, the next unhandled exception => crash', async () => {
+      const p = emitterProcess();
+      p.ee.once('uncaughtException', () => {});
+      const transport = uploadTransport();
+      const client = launch(
+        'tok',
+        baseOptions({ process: p.proc, transport, captureStore: memStore() }),
+      );
+      p.ee.emit('uncaughtException', new Error('handled by the host'));
+      await client.flush();
+      p.ee.emit('uncaughtException', new Error('nobody handles this one'));
+      await waitForExit(p.exit);
+      const filed = transport.mock.calls
+        .filter(([url]) => String(url).endsWith('/v2/issues'))
+        .map(([, options]) => JSON.parse((options as HttpRequestOptions).body as string));
+      expect(filed.map((r) => [r.summary, r.type])).toEqual([
+        ['handled by the host', 'error'],
+        ['nobody handles this one', 'crash'],
+      ]);
+      await client.stop();
     });
 
     // Round 24 (6a): each emit is recorded anew. The host's once handler handles the first exception; the second has no handler.

@@ -186,6 +186,8 @@ describe.each(
     seedDelivered: number;
     recover?: ProcessResult;
     delivered: number;
+    /** `type` + `source.mechanism` of the delivered report(s) of the seed's own exception. */
+    filed: string[];
   };
   const outcomes = {} as Record<Name, Outcome>;
   const cleanups: Array<() => Promise<void>> = [];
@@ -226,6 +228,12 @@ describe.each(
           seedDelivered,
           ...(recover !== undefined ? { recover } : {}),
           delivered: ours(),
+          filed: parseBundles(collector)
+            .filter((b) => JSON.stringify(b.request).includes('e2e retrying report'))
+            .map((b) => {
+              const r = b.request as { type?: string; source?: { mechanism?: string } };
+              return `${r.type}/${r.source?.mechanism}`;
+            }),
         };
       }),
     );
@@ -242,6 +250,15 @@ describe.each(
     expect(exitedAfter(seed)).toBeLessThan(5_000); // a back-off is ~10 s, three of them ~70 s
     expect(seedHits).toBe(1); // it really tried (the 503), and left before the retry
     expect(seedDelivered).toBe(0);
+  });
+
+  // #679: "crash" means the process died. Here the host handled the exception (or exitOnUncaught:false), so the process survived.
+  it.each([
+    'memory',
+    'norecover',
+    'exitOnUncaughtFalse',
+  ] as const)('%s: the process survived the uncaught exception, so it is filed as an unhandled error, not a crash', (name) => {
+    expect(outcomes[name].filed).toEqual(['error/uncaught']);
   });
 
   it('disk: the next launch delivers the report, once', () => {
