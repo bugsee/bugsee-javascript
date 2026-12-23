@@ -17,7 +17,12 @@ import { parseNpmLockfile } from './npm-lock';
 import { buildDependenciesPayload, type DependenciesPayload } from './payload';
 import { parsePnpmLockfile } from './pnpm-lock';
 import { posixDir } from './spec';
-import { parseYarnBerryLockfile, parseYarnCatalogs } from './yarn-berry';
+import {
+  catalogNeedsEnvironment,
+  parseYarnBerryLockfile,
+  parseYarnCatalogs,
+  yarnrcInjectsFiles,
+} from './yarn-berry';
 import { parseYarnClassicLockfile } from './yarn-classic';
 
 export type { DependencyScope } from './collect';
@@ -108,7 +113,7 @@ async function yarnRcEnv(dir: string): Promise<Record<string, string | undefined
         ),
       ),
     );
-    if (found[0] === 'present' || /injectEnvironmentFiles/i.test(found[1] as string)) {
+    if (found[0] === 'present' || yarnrcInjectsFiles(found[1] as string)) {
       return null;
     }
   }
@@ -190,7 +195,12 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
             ? parseYarnBerryLockfile(
                 text,
                 await workspaces(),
-                parseYarnCatalogs(yarnrc, yarnrc.includes('${') ? await yarnRcEnv(lock.dir) : {}),
+                // the environment is only looked at when a parsed catalog value refers to it; otherwise it is `null`, never an
+                // empty one that would let a fallback win
+                parseYarnCatalogs(
+                  yarnrc,
+                  catalogNeedsEnvironment(yarnrc) ? await yarnRcEnv(lock.dir) : null,
+                ),
                 rootManifest.resolutions,
               )
             : parseYarnClassicLockfile(text, await workspaces());

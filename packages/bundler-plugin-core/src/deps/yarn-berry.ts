@@ -149,17 +149,49 @@ function stringMap(value: unknown, env: Env | null): Record<string, string> {
   return out;
 }
 
+/**
+ * A `.yarnrc.yml` as Yarn reads it: the FAILSAFE schema (`ms: 2` is the range "2", not a number) and `json: true`
+ * (the last of a duplicate key wins, none is an error). `undefined` when it is not YAML; an empty file is `{}`.
+ */
+function readRc(yarnrc: string): Rec | undefined {
+  try {
+    const doc: unknown = parse(yarnrc, {
+      schema: 'failsafe',
+      logLevel: 'error',
+      uniqueKeys: false,
+    });
+    return isRec(doc) ? doc : {};
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Does this rc file set `injectEnvironmentFiles`? Decided on the PARSED keys (a YAML escape such as
+ * `"\u0069njectEnvironmentFiles"` is that key too). A file that is not YAML cannot be ruled out: `true`.
+ */
+export function yarnrcInjectsFiles(yarnrc: string): boolean {
+  const rc = readRc(yarnrc);
+  return rc === undefined || Object.hasOwn(rc, 'injectEnvironmentFiles');
+}
+
+/** Does any PARSED catalog value contain a `${` (an environment reference, escaped or not in the file)? */
+export function catalogNeedsEnvironment(yarnrc: string): boolean {
+  const rc = readRc(yarnrc) ?? {};
+  const tables = [rc.catalog, ...(isRec(rc.catalogs) ? Object.values(rc.catalogs) : [])];
+  return tables.some(
+    (table) =>
+      isRec(table) && Object.values(table).some((v) => typeof v === 'string' && v.includes('${')),
+  );
+}
+
 /** Read the `catalog` / `catalogs` of a project's `.yarnrc.yml`; anything unreadable is an empty catalog. */
 export function parseYarnCatalogs(yarnrc: string, env: Env | null = {}): YarnCatalogs {
-  let doc: unknown;
-  try {
-    // Yarn reads .yarnrc.yml with the FAILSAFE schema: `ms: 2` is the range "2", not a number
-    // and with `json: true` (the last of a duplicate key wins, none is an error)
-    doc = parse(yarnrc, { schema: 'failsafe', logLevel: 'error', uniqueKeys: false });
-  } catch {
+  const doc = readRc(yarnrc);
+  if (doc === undefined) {
     return { default: {}, named: {} };
   }
-  const rc = isRec(doc) ? doc : {};
+  const rc = doc;
   const named: Record<string, Record<string, string>> = {};
   if (isRec(rc.catalogs)) {
     for (const [name, entries] of Object.entries(rc.catalogs)) {

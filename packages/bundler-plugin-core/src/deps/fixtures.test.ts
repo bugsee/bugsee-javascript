@@ -668,4 +668,76 @@ describe('the summary and sidecar envelope (Android DependencyPayloadSerializer)
       rmSync(home, { recursive: true, force: true });
     }
   });
+  describe('the rc files are read as YAML, not as text (#432 review)', () => {
+    const catalogRc = (debug: string, extra = '') =>
+      `nodeLinker: node-modules\n${extra}catalog:\n  debug: ${debug}\ncatalogs:\n  r:\n    react: 18.2.0\n`;
+    const directDebug = async (
+      write: (project: string, parent: string) => void,
+      env: Record<string, string> = {},
+    ) => {
+      const parent = mkdtempSync(join(tmpdir(), 'bugsee-yarn-yaml-'));
+      const home = isolateYarnEnvironment();
+      const dir = join(parent, 'project');
+      try {
+        cpSync(join(ROOT, 'yarn4-catalog'), dir, { recursive: true });
+        write(dir, parent);
+        for (const [key, value] of Object.entries(env)) {
+          vi.stubEnv(key, value);
+        }
+        const result = await collectBuildDependencies({
+          from: join(dir, 'apps/a'),
+          scope: 'runtime',
+          maxCount: 5000,
+          env: {},
+        });
+        if (!result.collected) {
+          throw new Error(result.reason);
+        }
+        return result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct)
+          ?.version;
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(parent, { recursive: true, force: true });
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+
+    it('an injectEnvironmentFiles key written with a YAML escape still makes the environment unknown', async () => {
+      const version = await directDebug(
+        (dir) =>
+          writeFileSync(
+            join(dir, '.yarnrc.yml'),
+            // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+            catalogRc('${BUGSEE_TEST_DEBUG}', '"\\u0069njectEnvironmentFiles": [.env.custom]\n'),
+          ),
+        { BUGSEE_TEST_DEBUG: '4.3.4' },
+      );
+      expect(version).not.toBe('4.3.4');
+    });
+
+    it('an ancestor rc that is not valid YAML leaves the environment unknown', async () => {
+      const version = await directDebug(
+        (dir, parent) => {
+          writeFileSync(
+            join(dir, '.yarnrc.yml'),
+            // biome-ignore lint/suspicious/noTemplateCurlyInString: a Yarn rc interpolation, not a template
+            catalogRc('${BUGSEE_TEST_DEBUG}'),
+          );
+          writeFileSync(join(parent, '.yarnrc.yml'), 'a: [unclosed\n');
+        },
+        { BUGSEE_TEST_DEBUG: '4.3.4' },
+      );
+      expect(version).not.toBe('4.3.4');
+    });
+
+    it('an interpolation written with a YAML escape is still checked against the environment, never an empty one', async () => {
+      // the raw text has no `${`; the parsed value is `${BUGSEE_TEST_DEBUG:-4.3.4}`
+      const version = await directDebug(
+        (dir) =>
+          writeFileSync(join(dir, '.yarnrc.yml'), catalogRc('"\\u0024{BUGSEE_TEST_DEBUG:-4.3.4}"')),
+        { BUGSEE_TEST_DEBUG: '2.6.9' },
+      );
+      expect(version).toBe('2.6.9');
+    });
+  });
 });

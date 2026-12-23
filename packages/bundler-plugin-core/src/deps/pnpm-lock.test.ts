@@ -155,6 +155,48 @@ snapshots:
       });
     });
 
+    it('a patched source package with a file:/tarball peer keeps its version and a clean url (patch hash first, then the peer)', () => {
+      const sha = 'c'.repeat(40);
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      gp: { specifier: 'git+https://h/gp.git#${sha}', version: 'git+https://h/gp.git#${sha}(patch_hash=abc123xyz)(fp@file:fp)' }
+packages:
+  gp@git+https://h/gp.git#${sha}:
+    resolution: { type: git, repo: 'https://h/gp.git', commit: '${sha}' }
+    version: 1.2.3
+snapshots:
+  gp@git+https://h/gp.git#${sha}(patch_hash=abc123xyz)(fp@file:fp): {}
+`);
+      expect(parsed.nodes.get(parsed.resolveDirect('', 'gp', '') as string)).toMatchObject({
+        version: '1.2.3',
+        kind: 'git',
+        url: `https://h/gp.git#${sha}`,
+      });
+    });
+
+    it("a literal parenthesis in a source URL is not stripped by the metadata fallback, so another key's version is not borrowed (#432 review)", () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      pp2: { specifier: 'http://h/archive.tgz', version: 'http://h/archive.tgz(v2)(fp@file:fp)' }
+packages:
+  pp2@http://h/archive.tgz:
+    resolution: { tarball: 'http://h/archive.tgz' }
+    version: 9.9.9
+snapshots:
+  pp2@http://h/archive.tgz(v2)(fp@file:fp): {}
+`);
+      const node = parsed.nodes.get(parsed.resolveDirect('', 'pp2', '') as string);
+      expect(node?.name).toBe('pp2');
+      // the shorter URL's entry is a different package: its version is not this one's
+      expect(node).not.toHaveProperty('version');
+    });
+
     it('a trailing group without a name@version (or an unbalanced one) is not a peer suffix', () => {
       const parsed = parsePnpmLockfile(`
 lockfileVersion: '9.0'
