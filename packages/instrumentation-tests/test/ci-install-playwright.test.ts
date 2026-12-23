@@ -266,7 +266,8 @@ echo second-attempt-ok`);
     // correct run takes >= ~13 s (and ~7 + 6 + 1 poll + 1 grace = ~15 s unloaded).
     // The bug this guards (a stall counted from the START / no reset on progress) is only declared at the first probe that sees
     // NO growth, i.e. just after the last write (~8 s) + 1 s grace = ~9-10 s. The two differ by ~STALL_TIMEOUT-1 s, so the
-    // window is 6 s (not 3) to leave a ~3 s margin on each side of the 11 s bound, independent of poll/scheduling jitter.
+    // window is 6 s (not 3): the correct run is always >13 s (every term is a guaranteed minimum, so load only adds time and
+    // cannot fail the bound), the buggy run is ~9-10 s unloaded (load can only push it up, never make a correct run fail).
     const r = watch('for i in 1 2 3 4 5 6 7 8; do echo x >> "$PROGRESS"; sleep 1; done; sleep 60', {
       MAX_ATTEMPTS: '1',
       STALL_TIMEOUT: '6',
@@ -274,7 +275,7 @@ echo second-attempt-ok`);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('no install progress for 6s');
     expect(r.seconds).toBeGreaterThan(11);
-    expect(r.seconds).toBeLessThan(30); // generous for a loaded runner; a watchdog that never kills hits the 45 s spawn timeout
+    expect(r.seconds).toBeLessThan(30); // generous for a loaded runner; a watchdog that never kills runs past the 30 s test timeout / 45 s spawn timeout
   });
 
   it('kills the whole process group of a stalled attempt, not just the wrapper', () => {
