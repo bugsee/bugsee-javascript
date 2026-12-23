@@ -377,11 +377,10 @@ const LOCATION = /^([\s\S]+):(\d+):(\d+)$/;
 // the lines up to the one that closes it are body (#654).
 // Shaped as a data url (`data:<mime>[;params],`, whitespace allowed AROUND the mime as Bun does, the token and the runs of whitespace are disjoint, so the scan stays linear; one inside it is caught by BODY_DATA_* below): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
 const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]*\s{0,16}[;,])/i;
-// With a body line right after, ANY `data:` location is open, whatever its mime looks like (Bun accepts whitespace and newlines inside it): fail closed.
-const BODY_DATA_SITE =
-  /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:\)+(?:\s*$|, )|:\d+:\d+\)?\s*$))/i;
-const BODY_DATA_FILE =
-  /^\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:\)+(?:\s*$|, )|:\d+:\d+\)?\s*$|\s*$))/i;
+// With a body line right after, ANY `data:` location is open, whatever its mime looks like (Bun accepts whitespace and newlines inside it) and whether or not
+// it starts with the redacted marker (a url may start with it, and a scrubbed frame followed by a message line cannot be told from a body): fail closed.
+const BODY_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:/i;
+const BODY_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:/i;
 const PATH_PREFIX = /[\\/]/;
 const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]*\s{0,16}[;,])/i;
 // What ends an ANONYMOUS data: frame (`:line:col`, the `)` optional: a `)` is the next ordinary frame's, not a closer of its own), unless the tail is a clock /

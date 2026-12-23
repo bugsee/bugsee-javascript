@@ -763,7 +763,8 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
     expect(scrubStackText(once)).toBe(once);
     const anon =
       'Error: outer\n    at data:%3Credacted%3E\nCaused by: Error: inner\n    at failInner (/app/h.ts:1:48)';
-    expect(scrubStackText(anon)).toBe(anon);
+    // fail closed (#681): a message line after a redacted frame cannot be told from a body, so the chain after it is cut
+    expect(scrubStackText(anon)).toBe('Error: outer\n    at data:%3Credacted%3E');
     expect(scrubStackText('    at async data:%3Credacted%3E\n    at g (/b.js:3:4)')).toBe(
       '    at async data:%3Credacted%3E\n    at g (/b.js:3:4)',
     );
@@ -1458,23 +1459,31 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       const path = ['    at /home/u/app (data:x/y.js:1:2', 'Caused by: Error: i'].join('\n');
       expect(scrubStackText(path)).toBe(`    at ${R}`);
       expect(parseV8Stack(path)).toEqual([{ file: R }]);
-      // the complete redacted marker (with its position or wrapper) is no open span
-      for (const done of [
-        `    at f (${R}:1:2)`,
-        `    at f (${R})`,
-        `    at ${R}`,
-        `    at ${R}:1:2`,
-        `    at eval (eval at f (${R}), <anonymous>:3:4)`,
-        `    at eval (eval at g (eval at f (${R})), <anonymous>:3:4)`,
-        `    at f (${R}:1:2)\r`,
+      // a url that merely STARTS with the redacted marker is a real data url (Bun accepts `)`, `:` and whitespace in the mime): its body is cut, whatever follows the marker
+      for (const tail of [
+        '), function f(){ throw 1 } // SECRET_A',
+        '))',
+        ')',
+        ':1:2)',
+        ':1:2',
+        ' ',
+        '',
       ]) {
-        expect(scrubStackText(`${done}\nCaused by: x`)).toBe(`${done}\nCaused by: x`);
+        const spoof = `    at f (data:%3Credacted%3E${tail}\n,SECRET_B\nSECRET_C\n:1:26)\n    at g (/a.js:1:2)`;
+        expect(scrubStackText(spoof)).not.toContain('SECRET');
+        expect(JSON.stringify(parseV8Stack(spoof))).not.toContain('SECRET');
+        const anonSpoof = `    at data:%3Credacted%3E${tail}\n,SECRET_B\nSECRET_C\n:1:26\n    at g (/a.js:1:2)`;
+        expect(scrubStackText(anonSpoof)).not.toContain('SECRET');
+        expect(JSON.stringify(parseV8Stack(anonSpoof))).not.toContain('SECRET');
       }
     });
 
-    it('an already redacted named frame followed by a message line opens no span (idempotent)', () => {
+    it('a redacted frame followed by a message line is read as open (fail closed): the chain after it is cut, a redacted frame followed by frames is stable', () => {
       const once = `Error: o\n    at f (${R})\nCaused by: Error: i\n    at g (/a.js:1:2)`;
-      expect(scrubStackText(once)).toBe(once);
+      expect(scrubStackText(once)).toBe(`Error: o\n    at f (${R})`);
+      const stable = `Error: o\n    at f (${R})\n    at data:%3Credacted%3E\n    at g (/a.js:1:2)`;
+      expect(scrubStackText(stable)).toBe(stable);
+      expect(scrubStackText(scrubStackText(stable))).toBe(stable);
     });
 
     it('an unindented `at ` line is message text: it is no frame, ends no trailing run and is no body-follows exception', () => {
