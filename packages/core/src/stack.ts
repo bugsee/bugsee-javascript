@@ -248,6 +248,7 @@ function windowsRootRelative(stripped: string, root: string): string | undefined
   return `./${written}${suffix}`;
 }
 
+/**
  * Scrub ONE frame location (no `:line:col`) by the rules every crash frame goes through: a URL through the URL sanitizer,
  * `file://` stripped, a dependency cut at its first `node_modules/`, an application path relative to the app root.
  * Exported for `profile.json`, whose `callFrame.url` must be the same data class (and the same join key) as a crash frame's `file`.

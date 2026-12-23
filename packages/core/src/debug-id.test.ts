@@ -568,6 +568,9 @@ describe('debugIdsForFiles (the profile.json join map)', () => {
     } finally {
       if (prev === undefined) delete g._bugseeDebugIds;
       else g._bugseeDebugIds = prev;
+    }
+  });
+});
 
 describe('Windows ES module registrations (#657)', () => {
   it('the crash file, the buildDebugIdMap key and a profile-style url are one string', () => {

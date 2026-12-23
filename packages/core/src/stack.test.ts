@@ -1624,6 +1624,8 @@ describe('scrubFramePath (shared with profile.json frame urls)', () => {
     } finally {
       setStackAppRoot(undefined);
     }
+  });
+});
 
 describe('Windows ES module frames (#657)', () => {
   const withRoot = (root: string, run: () => void) => {

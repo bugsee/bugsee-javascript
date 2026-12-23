@@ -10,9 +10,8 @@ import type { CpuProfile } from './cpu-profiler';
 // Frame urls are scrubbed by the SAME rules as a crash frame's `file` (`file://` stripped, a dependency cut at its first
 // `node_modules/`, an application path relative to the app root), so the profile carries the same data class as a crash
 // report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way) equal the urls the frames carry.
-// Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). One deliberate exception:
-// on a Windows host a file under the app root whose path holds `?`, `#` or `%` is written relative (`./src/C%23/util.js`), where an ES
-// module crash frame still ships the absolute `/C:/Users/…` (bugsee-javascript#657); the debug-id join covers both spellings.
+// Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). On a Windows host a file under the
+// app root is written relative with forward slashes, exactly as an ES module crash frame is (bugsee-javascript#657); the join covers both spellings.
 
 /** The top-level `bugsee` key of `profile.json`. */
 export interface ProfileHeader {
@@ -73,6 +72,13 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
     path = toPath(cut < 0 ? url : url.slice(0, cut));
   } catch {
     return { shown: encoded, alts: [] }; // not a local path (a remote host, a malformed escape)
+  }
+  // A backslash host (Windows) with the file under the application root: an ES module crash frame of this very url is written relative too
+  // (`./src/a.js`, forward slashes, no volume or user name; #657), so that is what the frame shows. The decoded backslash spelling is what
+  // a CommonJS frame (and its registration) has and only serves the join.
+  if (path.includes('\\') && encoded.startsWith('./')) {
+    const decodedSpelling = scrubFramePath(path) + suffix;
+    return { shown: encoded, alts: decodedSpelling === encoded ? [] : [decodedSpelling] };
   }
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
   // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).

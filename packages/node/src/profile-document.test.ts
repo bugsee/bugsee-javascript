@@ -312,7 +312,7 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ 'node_modules/pkg/a.js': 'win-id' });
     });
 
-    it('on a backslash-path host a file under the application root is written relative, as its CommonJS crash frame is', () => {
+    it('on a backslash-path host a file under the application root is written relative, as its ES module crash frame is (#657)', () => {
       setStackAppRoot('C:\\proj');
       const doc = buildProfileDocument(
         profile(['file:///C:/proj/src/a.js', 'file:///D:/other/b.js']),
@@ -322,8 +322,30 @@ describe('buildProfileDocument', () => {
           fileUrlToPath: (u) => u.replace('file:///', '').replace(/\//g, '\\'),
         },
       );
-      // under the root: the decoded spelling (what the scrubber can relativize); elsewhere: the encoded one, as an ES module frame
-      expect(frameUrls(doc)).toEqual(['', './src\\a.js', '/D:/other/b.js']);
+      // under the root: relative with forward slashes, as an ES module crash frame; elsewhere: the encoded absolute one
+      expect(frameUrls(doc)).toEqual(['', './src/a.js', '/D:/other/b.js']);
+    });
+
+    it('a Windows ES module file: the crash frame file, the registration key and the profile url are one string (#657)', () => {
+      setStackAppRoot('C:\\Users\\alice\\app');
+      const url = 'file:///C:/Users/alice/app/dist/main.mjs';
+      const crash = parseV8Stack(`Error\n    at f (${url}:9:9)`)[0]?.file;
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      g._bugseeDebugIds = { [`Error\n    at <anonymous> (${url}:1:234)`]: 'esm-win' };
+      try {
+        const doc = buildProfileDocument(profile([url]), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(crash).toBe('./dist/main.mjs');
+        expect(frameUrls(doc)).toEqual(['', crash]);
+        expect(doc.debugIds).toEqual({ [crash as string]: 'esm-win' });
+        expect(JSON.stringify(doc)).not.toContain('alice');
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
     });
 
     it('the backslash test looks at the path only, not at a backslash in the query', () => {
@@ -385,7 +407,7 @@ describe('buildProfileDocument', () => {
         debugIds: () => undefined,
         fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
       });
-      expect(frameUrls(doc)).toEqual(['', './src\\a.js']);
+      expect(frameUrls(doc)).toEqual(['', './src/a.js']);
     });
 
     it("a ? or # in a directory (below the root) stays encoded, so it never collides with another module's query", () => {
@@ -415,10 +437,10 @@ describe('buildProfileDocument', () => {
         ]),
         {
           timeOriginEpochMs: 0,
-          // an ES module registration is keyed by the ABSOLUTE encoded crash-frame spelling
+          // an ES module registration is keyed by its crash-frame spelling, which is relative to the root (#657)
           debugIds: (urls) => {
             seen.push(urls);
-            return { '/C:/Users/alice/app/src/C%23/util%20x.js': 'esm-id' };
+            return { './src/C%23/util%20x.js': 'esm-id' };
           },
           fileUrlToPath: (u) =>
             decodeURIComponent(u.replace('file:///', '').replace(/[?#].*/, '')).replace(
@@ -429,9 +451,9 @@ describe('buildProfileDocument', () => {
       );
       expect(frameUrls(doc)).toEqual(['', './src/a%23b.js?v=2', './src/C%23/util%20x.js']);
       expect(JSON.stringify(doc)).not.toContain('alice');
-      // joined through the absolute spelling a Windows ES module crash frame carries
+      // joined through the relative spelling a Windows ES module crash frame carries
       expect(doc.debugIds).toEqual({ './src/C%23/util%20x.js': 'esm-id' });
-      expect(seen[0]).toContain('/C:/Users/alice/app/src/C%23/util%20x.js');
+      expect(seen[0]).toContain('./src/C%23/util%20x.js');
       // a CommonJS registration (the decoded, backslash spelling) joins the same frame
       const cjs = buildProfileDocument(
         profile(['file:///C:/Users/alice/app/src/C%23/util%20x.js']),
