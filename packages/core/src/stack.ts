@@ -377,6 +377,9 @@ const LOCATION = /^([\s\S]+):(\d+):(\d+)$/;
 // the lines up to the one that closes it are body (#654).
 // Shaped as a data url (`data:<mime>[;params],`): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
 const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s*[^\s,;]*\s*[;,])/i;
+// With a body line right after, ANY `data:` location is open, whatever its mime looks like (Bun accepts whitespace and newlines inside it): fail closed.
+const BODY_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E)/i;
+const BODY_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E)/i;
 const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s*[^\s,;]*\s*[;,])/i;
 // What ends an ANONYMOUS data: frame (`:line:col`, the `)` optional: a `)` is the next ordinary frame's, not a closer of its own), unless the tail is a clock /
 // ISO time (`// built 12:30:45`, `T16:13:13`): the end of a source line, not a position. A body ending in a digit whose position reads like a clock
@@ -408,9 +411,9 @@ function openDataSiteFunction(site: string, bodyFollows = false): string | undef
   // an anonymous async frame is `async <location>`: `async ` is V8's marker, not part of the file
   const bare = site.startsWith('async ') ? site.substring('async '.length) : site;
   // The site IS a data url (an anonymous frame; its source may hold ` (data:x,` itself): closed by `:line:col`, the `)` optional.
-  if (OPEN_DATA_FILE.exec(bare) !== null)
+  if ((bodyFollows ? BODY_DATA_FILE : OPEN_DATA_FILE).exec(bare) !== null)
     return !bodyFollows && endsAnonymousFrame(site) ? undefined : '';
-  const open = OPEN_DATA_SITE.exec(site);
+  const open = (bodyFollows ? BODY_DATA_SITE : OPEN_DATA_SITE).exec(site);
   // A NAMED frame is closed by its `:line:col)`; one clipped mid-body (a description cut at its length cap) that happens to end in `:N:N` is not (#654).
   return open !== null && (bodyFollows || !NAMED_LOCATION_CLOSE.test(site))
     ? (open[1] as string)

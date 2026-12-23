@@ -1372,6 +1372,53 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       }
     });
 
+    it('with a body line right after, any data: location is open: a mime holding a newline or inner whitespace (Bun accepts them) cannot hide the body', () => {
+      for (const head of [
+        'data:text/javascript\n,',
+        'data:\ntext/javascript,',
+        'data:text/ javascript,',
+        'data:a b c d,',
+        'data:text/javascript;charset = utf-8,',
+      ]) {
+        const named = `Error: n\n    at f (${head}export function f(){\n// SECRET_D\nthrow new Error("n")}:3:11)\n    at /app/o.mjs:4:42`;
+        expect(scrubStackText(named)).toBe(`Error: n\n    at f (${R})\n    at /app/o.mjs:4:42`);
+        expect(parseV8Stack(named)).toEqual([
+          { function: 'f', file: R },
+          { file: '/app/o.mjs', line: 4, column: 42 },
+        ]);
+      }
+      // the anonymous frame, with a mime that only the whitespace allowance reads as a data url
+      const anon =
+        '    at data:text/javascript ,const SECRET_T = 1;\nthrow new Error("top")\n:2:11';
+      expect(scrubStackText(anon)).toBe(`    at ${R}`);
+      expect(
+        scrubStackText('    at data: text/javascript,SECRET\nx:1:2\n    at m (/a.js:1:2)'),
+      ).toBe(`    at ${R}\n    at m (/a.js:1:2)`);
+      expect(scrubStackText('    at data:a b,SECRET\nx:1:2\n    at m (/a.js:1:2)')).toBe(
+        `    at ${R}\n    at m (/a.js:1:2)`,
+      );
+    });
+
+    it('an anonymous data url with leading whitespace before its mime, no body line after, is open too', () => {
+      expect(scrubStackText('    at data: text/javascript,SECRET\n    at m (/a.js:1:2)')).toBe(
+        `    at ${R}`,
+      );
+    });
+
+    it('an already redacted named frame followed by a message line opens no span (idempotent)', () => {
+      const once = `Error: o\n    at f (${R})\nCaused by: Error: i\n    at g (/a.js:1:2)`;
+      expect(scrubStackText(once)).toBe(once);
+    });
+
+    it('an unindented `at ` line is message text: it is no frame, ends no trailing run and is no body-follows exception', () => {
+      expect(scrubStackText('    at f (data:text/javascript,SECRET\nfoo:1:2)\nat SECRET2')).toBe(
+        `    at f (${R})`,
+      );
+      expect(
+        scrubStackText('    at f (data:text/javascript,x:1:2)\nat SECRET\n    at main (/a.js:1:2)'),
+      ).toBe(`    at f (${R})`);
+    });
+
     it('a debugId suffix that makes the whole line look closed does not close an open frame', () => {
       const stack = '    at f (data:text/javascript,SECRET1 debugId=a:1:2)\n    at SECRET2 (y:1:2)';
       expect(scrubStackText(stack)).toBe(`    at f (${R})`);
