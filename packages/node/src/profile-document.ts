@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { debugIdsForFiles, sanitizeQueryTail, scrubFramePath } from '@bugsee/core';
+import { debugIdsForFiles, isDataFrameFile, sanitizeQueryTail, scrubFramePath } from '@bugsee/core';
 import { NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
@@ -217,6 +217,8 @@ export function buildProfileDocument(
         if (
           fileUrl === null ||
           !fileUrl.startsWith('file://') ||
+          // A data: script (Bun spells the eval inside one `file:///data:…`) has no file: its body must not be read as a path (#654).
+          isDataFrameFile(shown) ||
           found.has(shown) ||
           blocked.has(shown)
         )

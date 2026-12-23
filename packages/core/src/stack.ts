@@ -274,12 +274,55 @@ function fileUrlRootRelative(stripped: string, root: string): string | undefined
   }
 }
 
+// A `data:` url IS its payload (an inline script body: secrets, PII, kilobytes), never a location. A frame whose file is one, top-level or
+// the origin inside an eval wrapper, carries the sanitizer's `data:%3Credacted%3E` (the identity the profile paths write too, so every
+// `data:` script of a report is one grouping identity and none takes part in the debug-id join). The origin's body can hold anything
+// (`)`, `, `, `:1:2`), so the wrapper is read GREEDILY to its last end: over-redacting a hostile line is safe, a short read leaks the tail.
+// Bun spells the eval of a `data:` module `file:///data:text/javascript,<body>` (V8 spells it `data:…`); a node `file://` url decodes to `/data:…`.
+const DATA_URL_FILE = /^\s*(?:file:\/\/)?\/*data:/i;
+const EVAL_DATA_ORIGIN_START = /\(\s*(?:file:\/\/)?\/*data:/i;
+const REDACTED_DATA = sanitizeUrl('data:');
+const REDACTED_DATA_ORIGIN = `(${REDACTED_DATA}`;
+
+/** Is this (already scrubbed) frame file a redacted `data:` script: the file itself or the origin of an eval inside one? */
+export function isDataFrameFile(file: string): boolean {
+  return DATA_URL_FILE.exec(file) !== null || file.includes(REDACTED_DATA_ORIGIN);
+}
+
+/**
+ * Redact the `data:` origin of an eval wrapper. A body can hold anything (`)`, `, `, `:1:2`), so the origin is read to the LAST wrapper end
+ * of the text (a `)` run followed by `, ` or the end): over-redacting a hostile line is safe, a short read leaks the tail. A clipped line
+ * has no end to find (the real one is past the cut), and an origin with none is open: both are cut at their `(`. One linear pass, no regex
+ * backtracking (a hostile line is capped at 4096 characters but is parsed for every frame of every stack).
+ */
+function redactEvalDataOrigins(text: string, clipped: boolean): string {
+  const start = text.search(EVAL_DATA_ORIGIN_START);
+  if (start < 0) return text;
+  let lastRun = -1;
+  if (!clipped) {
+    let close = text.indexOf(')', start);
+    while (close >= 0) {
+      let end = close + 1;
+      while (text.charAt(end) === ')') end += 1;
+      if (
+        end === text.length ||
+        (text.charAt(end) === ',' && ' \t\r\n'.includes(text.charAt(end + 1) || 'x'))
+      )
+        lastRun = close;
+      close = text.indexOf(')', end);
+    }
+  }
+  const head = `${text.substring(0, start)}${REDACTED_DATA_ORIGIN}`;
+  return lastRun < 0 ? head : head + text.substring(lastRun);
+}
+
 /**
  * Scrub ONE frame location (no `:line:col`) by the rules every crash frame goes through: a URL through the URL sanitizer,
  * `file://` stripped, a dependency cut at its first `node_modules/`, an application path relative to the app root.
  * Exported for `profile.json`, whose `callFrame.url` must be the same data class (and the same join key) as a crash frame's `file`.
  */
 export function scrubFramePath(path: string): string {
+  if (DATA_URL_FILE.exec(path) !== null) return REDACTED_DATA;
   // Round 15: the origin of an eval frame is a frame location of its own, scrubbed the same way (relative to the app root, a dependency
   // from node_modules): left absolute, the crash trace, data.source and the description changed with the install directory.
   if (path.startsWith('eval at ')) {
@@ -289,7 +332,10 @@ export function scrubFramePath(path: string): string {
     // cuts off is dropped, never shipped unscrubbed.
     const clipped = path.length > EVAL_WRAPPER_MAX;
     // The open origin is dropped BEFORE the passes, which treat the end of the text as a wrapper end: here it is a cut, not one.
-    const head = clipped ? dropOpenLocalOrigin(path.slice(0, EVAL_WRAPPER_MAX)) : path;
+    const head = redactEvalDataOrigins(
+      clipped ? dropOpenLocalOrigin(path.slice(0, EVAL_WRAPPER_MAX)) : path,
+      clipped,
+    );
     const rewritten = head
       .replace(EVAL_LOCAL_ORIGIN, scrubOrigin)
       .replace(EVAL_LOCAL_ORIGIN_OPEN, scrubOrigin);
@@ -324,7 +370,58 @@ export function scrubFramePath(path: string): string {
   return scrubbed.startsWith(appRoot) ? `./${scrubbed.slice(appRoot.length)}` : scrubbed;
 }
 
-const LOCATION = /^(.+):(\d+):(\d+)$/;
+const LOCATION = /^([\s\S]+):(\d+):(\d+)$/;
+
+// Bun keeps a raw newline inside a `data:` url, so a frame of a `data:` module is spread over several lines: `at fn (data:<body line 1>`, the rest of the body, and
+// the last one ending in `:line:col)`. The first line is OPEN: it is shaped like a data url and has no position (its own `)` may be source code, `foo()`, not a closer);
+// the lines up to the one that closes it are body (#654).
+// Shaped as a data url (`data:<mime>[;params],`): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
+const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=[^\s,;]*[;,])/i;
+const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=[^\s,;]*[;,])/i;
+// What ends an ANONYMOUS data: frame (`:line:col`, the `)` optional: a `)` is the next ordinary frame's, not a closer of its own), unless the tail is a clock /
+// ISO time (`// built 12:30:45`, `T16:13:13`): the end of a source line, not a position. A body ending in a digit whose position reads like a clock
+// (a two-digit line and a two-digit column) is then read as open, the safe side: frames up to the next one with a position are spent as body. A NAMED frame is closed only by NAMED_LOCATION_CLOSE.
+const ANON_LOCATION_END = /:\d+:\d+\)?\s*$/;
+const CLOCK_TAIL = /\d{1,2}:\d{2}:\d{2}\s*$/;
+
+/** Whether a line ends an anonymous data: frame. */
+function endsAnonymousFrame(line: string): boolean {
+  return ANON_LOCATION_END.test(line) && !CLOCK_TAIL.test(line);
+}
+const EMBEDDED_FRAME_LINE = /^\s+at /;
+const NAMED_LOCATION_CLOSE = /:\d+:\d+\)\s*$/;
+
+// A function name may hold ` (` (`handler (v2)` as a computed method name) but a location that starts a `data:` url / an eval wrapper is the one
+// that carries the body to redact, so the LEFTMOST such paren is the location's, wherever the name's own parens sit (#654).
+const LOCATION_OPEN = / \((?=\s*(?:(?:file:\/\/)?\/*data:|eval at ))/i;
+
+/** Index of the ` (` that opens a frame site's location (the first one, unless a `data:` / eval location opens later), or -1. */
+function locationOpen(site: string): number {
+  const at = site.search(LOCATION_OPEN);
+  return at !== -1 ? at : site.indexOf(' (');
+}
+
+/** What closes the open data: frame `openDataSiteFunction` answered `fn` for (`undefined`: it is not open): an anonymous one `:line:col`, a named one `:line:col)`. */
+function closerOf(fn: string | undefined): ((line: string) => boolean) | undefined {
+  return fn === undefined ? undefined : fn === '' ? endsAnonymousFrame : endsNamedFrame;
+}
+
+/** Whether a line ends a named data: frame. */
+function endsNamedFrame(line: string): boolean {
+  // Bun's closing line is the last SOURCE line with `:line:col)` glued on; an embedded frame line (`    at fn (file:L:C)`, a logged stack in the source) is body.
+  return NAMED_LOCATION_CLOSE.test(line) && !EMBEDDED_FRAME_LINE.test(line);
+}
+
+/** The `fn` (or `''` for none) of a frame site that opens a `data:` location it does not close on its line, else `undefined`. */
+function openDataSiteFunction(site: string): string | undefined {
+  // an anonymous async frame is `async <location>`: `async ` is V8's marker, not part of the file
+  const bare = site.startsWith('async ') ? site.substring('async '.length) : site;
+  // The site IS a data url (an anonymous frame; its source may hold ` (data:x,` itself): closed by `:line:col`, the `)` optional.
+  if (OPEN_DATA_FILE.exec(bare) !== null) return endsAnonymousFrame(site) ? undefined : '';
+  const open = OPEN_DATA_SITE.exec(site);
+  // A NAMED frame is closed by its `:line:col)`; one clipped mid-body (a description cut at its length cap) that happens to end in `:N:N` is not (#654).
+  return open !== null && !NAMED_LOCATION_CLOSE.test(site) ? (open[1] as string) : undefined;
+}
 
 /**
  * Parse a `file:line:column` location (or a bare file) into a path-scrubbed {@link StackFrame}
@@ -345,12 +442,16 @@ export function parseLocation(location: string): StackFrame {
 }
 
 function parseFrame(site: string): StackFrame {
+  const openFn = openDataSiteFunction(site);
+  if (openFn !== undefined) {
+    return openFn === '' ? { file: REDACTED_DATA } : { file: REDACTED_DATA, function: openFn };
+  }
   // `site` is either "funcName (location)" or a bare "location". The FIRST " (" separates the
-  // function from the location — a function name never contains " (", but a file path can (e.g. a
-  // directory named "app (prod)"), so indexOf (not lastIndexOf) is correct.
+  // function from the location (a file path can hold one, e.g. a directory named "app (prod)", so not the last), except that a
+  // `data:` / eval location opening LATER wins: a computed method name may hold " (" itself (see locationOpen).
   let location = site;
   let fn: string | undefined;
-  const open = site.indexOf(' (');
+  const open = locationOpen(site);
   if (open !== -1 && site.endsWith(')')) {
     fn = site.slice(0, open);
     location = site.slice(open + 2, -1);
@@ -369,13 +470,21 @@ function parseFrame(site: string): StackFrame {
 /** Parse a V8/Node `Error.stack` string into structured, path-scrubbed frames. */
 export function parseV8Stack(stack: string): StackFrame[] {
   const frames: StackFrame[] = [];
+  let closer: ((line: string) => boolean) | undefined; // the end of the open data: frame whose body lines are being dropped
   for (const raw of stack.split('\n')) {
+    // The body of a `data:` frame spread over several lines (Bun) is not a frame, whatever it looks like.
+    if (closer !== undefined) {
+      if (closer(raw)) closer = undefined;
+      continue;
+    }
     // A real frame line is INDENTED (`    at fn (loc)`); an unindented line that starts with "at " is message text (a multi-line
     // message such as "at least one source is required"), not a frame.
     if (!/^\s+at /.test(raw)) {
       continue;
     }
-    frames.push(parseFrame(raw.trim().slice('at '.length)));
+    const site = raw.trim().slice('at '.length);
+    frames.push(parseFrame(site));
+    closer = closerOf(openDataSiteFunction(site));
   }
   return frames;
 }
@@ -387,10 +496,23 @@ function scrubLocation(location: string): string {
 }
 
 // A V8 frame line: `    at fn (location)`, `    at location`, `    at async location`.
-const V8_FRAME_LINE = /^(\s+at (?:async )?)(.*)$/;
+// `[\s\S]*`, not `.`: a frame line of Bun's raw-newline `data:` url may hold a `\r` or U+2028, which `.` does not match (the line would then go through unscrubbed).
+const V8_FRAME_LINE = /^(\s+at (?:async )?)([\s\S]*)$/;
 // A SpiderMonkey / JavaScriptCore frame line: `fn@location` (the function may contain spaces: `global code@...`), the location starting
 // with a scheme or a `/`. The FIRST `@` followed by one: a URL's own `user:pw@host` comes after it.
 const AT_FRAME_LINE = /^(\S[^@]*?|)@((?:[A-Za-z][A-Za-z0-9+.-]*:|\/).*)$/;
+// The separator of an `fn@location` frame whose location is a `data:` script (#654) is the first `@` that is followed by one. Not simply the
+// first `@`: a Firefox / WebKit function name can hold one (`o["user@host"]`, a method named `"mail@x"`), and a body holding `@word:` (an
+// email, `git@github.com:`) fools AT_FRAME_LINE above, which then keeps the body's start as the function name (the leading `\S` may even take
+// the frame's own `@`). A name that itself holds `@data:` only over-redacts. A message line holding `@data:` is cut there too (the safe side).
+const DATA_AT_SEPARATOR = /@(?=\s*(?:file:\/\/)?\/*data:)/i;
+
+/** Index of the `@` that separates a SpiderMonkey / JavaScriptCore frame's function from its `data:` location, else -1. */
+export function dataFrameSeparator(line: string): number {
+  const at = line.search(DATA_AT_SEPARATOR);
+  // A URL between the first `@` and it (`f@https://user:pw@data:8443/x.js:1:2`, a query ending in `@data`) means the `@` is part of ITS location: the first `@` stays the separator (a `://` inside the function name, before the first `@`, does not count).
+  return at >= 0 && line.slice(line.indexOf('@'), at).includes('://') ? -1 : at;
+}
 
 /**
  * A raw stack text (an error's `stack`, a description built from it) with every FRAME line scrubbed exactly as the crash frames are
@@ -401,21 +523,41 @@ const AT_FRAME_LINE = /^(\S[^@]*?|)@((?:[A-Za-z][A-Za-z0-9+.-]*:|\/).*)$/;
  * @internal
  */
 export function scrubStackText(text: string): string {
-  return text
-    .split('\n')
-    .map((line, index) => {
-      // Node's decorated header (round 15): the stack of an error thrown in code compiled from a named file (vm with a `filename`, a
-      // module's SyntaxError) starts with `<file>:<line>`, then the source line and a caret. A location, scrubbed as a frame's is.
-      const header = index === 0 ? NODE_DECORATED_HEADER.exec(line) : null;
-      if (header !== null) return `${scrubFramePath(header[1] as string)}:${header[2]}`;
-      // formatStack's ` debugId=<id>` suffix is set aside first (round 15): left on, the line no longer ends in `)`, so the whole site
-      // went through the URL sanitizer, whose redaction of a sensitive LAST query parameter swallowed the `:line:col)` after it.
-      const suffix = DEBUG_ID_SUFFIX.exec(line);
-      const body = suffix === null ? line : line.slice(0, suffix.index);
-      const scrubbed = scrubFrameLine(body);
-      return scrubbed === undefined ? line : `${scrubbed}${suffix?.[0] ?? ''}`;
-    })
-    .join('\n');
+  const out: string[] = [];
+  let closer: ((line: string) => boolean) | undefined;
+  for (const [index, line] of text.split('\n').entries()) {
+    // The body of a `data:` frame spread over several lines (Bun, see parseFrame) is dropped up to the line that closes it.
+    if (closer !== undefined) {
+      if (closer(line)) closer = undefined;
+      continue;
+    }
+    // Node's decorated header (round 15): the stack of an error thrown in code compiled from a named file (vm with a `filename`, a
+    // module's SyntaxError) starts with `<file>:<line>`, then the source line and a caret. A location, scrubbed as a frame's is.
+    const header = index === 0 ? NODE_DECORATED_HEADER.exec(line) : null;
+    if (header !== null) {
+      out.push(`${scrubFramePath(header[1] as string)}:${header[2]}`);
+      continue;
+    }
+    // formatStack's ` debugId=<id>` suffix is set aside first (round 15): left on, the line no longer ends in `)`, so the whole site
+    // went through the URL sanitizer, whose redaction of a sensitive LAST query parameter swallowed the `:line:col)` after it.
+    // A CRLF stack (a Windows / Bun source): the `\r` is set aside too, else it ends the site and the line is scrubbed as a whole, losing its `)`.
+    const cr = line.endsWith('\r') ? '\r' : '';
+    const suffix = DEBUG_ID_SUFFIX.exec(cr === '' ? line : line.substring(0, line.length - 1));
+    const body =
+      suffix === null ? line.substring(0, line.length - cr.length) : line.slice(0, suffix.index);
+    const v8 = V8_FRAME_LINE.exec(body);
+    const openFn = v8 === null ? undefined : openDataSiteFunction(v8[2] as string);
+    if (v8 !== null && openFn !== undefined) {
+      closer = closerOf(openFn);
+      out.push(
+        `${v8[1]}${openFn === '' ? '' : `${openFn} (`}${REDACTED_DATA}${openFn === '' ? '' : ')'}`,
+      );
+      continue;
+    }
+    const scrubbed = scrubFrameLine(body);
+    out.push(scrubbed === undefined ? line : `${scrubbed}${suffix?.[0] ?? ''}${cr}`);
+  }
+  return out.join('\n');
 }
 
 // Node's decorated header: a LOCAL file (a `file://` URL, an absolute POSIX or Windows path) and a line, alone on the line.
@@ -429,11 +571,13 @@ function scrubFrameLine(line: string): string | undefined {
   const v8 = V8_FRAME_LINE.exec(line);
   if (v8 !== null) {
     const site = v8[2] as string;
-    const open = site.indexOf(' (');
+    const open = locationOpen(site);
     return open !== -1 && site.endsWith(')')
       ? `${v8[1]}${site.slice(0, open)} (${scrubLocation(site.slice(open + 2, -1))})`
       : `${v8[1]}${scrubLocation(site)}`;
   }
+  const dataAt = dataFrameSeparator(line);
+  if (dataAt >= 0) return `${line.slice(0, dataAt)}@${scrubLocation(line.slice(dataAt + 1))}`;
   const at = AT_FRAME_LINE.exec(line);
   return at !== null ? `${at[1]}@${scrubLocation(at[2] as string)}` : undefined;
 }

@@ -73,6 +73,39 @@ describe('buildProfileDocument', () => {
     expect(doc.endTime).toBe(input.endTime);
   });
 
+  it('redacts a data: module url exactly as its crash frame does (#654)', () => {
+    const bodies = [
+      'data:text/javascript,globalThis.s="SECRET"',
+      'data:text/javascript;base64,U0VDUkVU',
+      'DATA:text/javascript,SECRET()',
+      'file:///data:text/javascript,const%20s=%22SECRET%22;%20eval(...)?token=SECRET#SECRET2', // Bun's spelling of an eval inside a data: module
+    ];
+    const doc = buildProfileDocument(profile(bodies), { timeOriginEpochMs: 0 });
+    bodies.forEach((body, i) => {
+      const crashFile = parseV8Stack(`Error\n    at f (${body}:1:2)`)[0]?.file;
+      expect(frameUrls(doc)[i + 1]).toBe(crashFile);
+      expect(crashFile).toBe('data:%3Credacted%3E');
+    });
+    expect(JSON.stringify(doc)).not.toContain('SECRET');
+  });
+
+  it('writes no debugIds entry for a data: script, even one that registered (the real crash-frame stamp)', () => {
+    const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+    const prev = g._bugseeDebugIds;
+    g._bugseeDebugIds = {
+      'Error\n    at <anonymous> (data:text/javascript,one():1:2)': 'id-one',
+    };
+    try {
+      const doc = buildProfileDocument(profile(['data:text/javascript,one()']), {
+        timeOriginEpochMs: 0,
+      });
+      expect(frameUrls(doc)[1]).toBe('data:%3Credacted%3E');
+      expect('debugIds' in doc).toBe(false);
+    } finally {
+      g._bugseeDebugIds = prev;
+    }
+  });
+
   it('omits the anchor when it is not a finite number (a profiler with no usable endTime)', () => {
     const doc = buildProfileDocument(profile([]), { timeOriginEpochMs: Number.NaN });
     expect(doc.bugsee).toEqual({});
@@ -147,6 +180,24 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ './dist/a.js': 'registered', './dist/b.js': 'stamped-b' });
       const urls = new Set(frameUrls(doc));
       for (const key of Object.keys(doc.debugIds ?? {})) expect(urls.has(key)).toBe(true);
+    });
+
+    it("is never asked for a data: script (Bun's file:///data: spelling), whose body would be read as a path (#654)", () => {
+      const asked: string[] = [];
+      const doc = buildProfileDocument(
+        profile(['file:///data:text/javascript,const%20s=1;eval(x)', 'file:///srv/x.js']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          stampedDebugId: (url) => {
+            asked.push(url);
+            return 'STAMP';
+          },
+        },
+      );
+      expect(asked).toEqual(['file:///srv/x.js']);
+      expect(doc.debugIds).toEqual({ '/srv/x.js': 'STAMP' });
+      expect(JSON.stringify(doc.debugIds)).not.toContain('data:');
     });
 
     it('is asked once per distinct script, and never for a non-file url', () => {

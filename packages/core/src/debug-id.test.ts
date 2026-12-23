@@ -63,6 +63,26 @@ describe('buildDebugIdMap', () => {
     expect([...map.keys()].join('\n')).not.toContain('abc');
   });
 
+  it('never keys a data: script: every one is redacted to one file, so no id may join on it (#654)', () => {
+    const accept = vi.fn(() => true);
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('data:text/javascript,one()')]: 'd1',
+        [bundleStack('data:text/javascript,two()')]: 'd2',
+        [`Error\n    at eval (eval at f (data:text/javascript,three():1:2), <anonymous>:3:4)`]:
+          'd3',
+        [bundleStack('https://cdn/app.js')]: 'app',
+      },
+      parseV8Stack,
+      accept,
+    );
+    expect([...map.entries()]).toEqual([['https://cdn/app.js', 'app']]);
+    expect(accept).toHaveBeenCalledTimes(1);
+    const [frame] = parseV8Stack('    at f (data:text/javascript,two():1:1)');
+    attachDebugIds([frame as StackFrame], map);
+    expect(frame?.debugId).toBeUndefined();
+  });
+
   it('skips a stack with no parseable frame', () => {
     const map = buildDebugIdMap({ 'no frames here': 'x' }, parseV8Stack);
     expect(map.size).toBe(0);

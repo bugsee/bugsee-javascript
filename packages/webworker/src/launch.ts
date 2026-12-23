@@ -184,7 +184,7 @@ export interface BugseeWorkerLaunchOptions {
    * third-party scripts whose errors are not the application's (a chat widget, an ad tag). It needs ALL frames to match, not the top
    * one: an application error that merely passes through a matched script (its callback, a patched `fetch`) is still reported. Frames
    * with no script (`[native code]`) are skipped; a report with no frame to judge is sent. An invalid value ignores nothing and is
-   * reported through `onError`. A RegExp is never run on a URL longer than 1000 characters (it does not match, so the report is sent). Default none.
+   * reported through `onError`. A RegExp is never run on a URL longer than 1000 characters (it does not match, so the report is sent). A `data:` script is matched by its redacted name `data:%3Credacted%3E` (a frame never carries its inline body), so a rule that depends on the body never matches; a rule matching the name (the text `data:`) does. Default none.
    */
   ignoreScriptUrls?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**

@@ -168,7 +168,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 98 * KB;
+const GZIP_BUDGET = 99 * KB; // raised from 98 KiB, see the #654 entry below
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -188,7 +188,14 @@ const GZIP_BUDGET = 98 * KB;
 // series (2026-12-23, #629): the framework error-hook classification adds the `unhandled` report option, the rejection handled
 // rule and the eight framework mechanism names to the shared core / protocol the WebView bundles. 289,981 B raw / 99,847 B gzip
 // measured on the PR (the previous 283 KiB limit was 289,792 B); 1,859 B raw and 505 B gzip headroom.
-const RAW_BUDGET = 285 * KB;
+// Raised again, on purpose, to 286 KiB raw (292,864 B) / 99 KiB gzip (101,376 B) under the owner's standing approval for the Web API
+// audit series (2026-12-23, #654): 290,589 B raw / 100,082 B gzip on main (after #670) to 292,407 B raw / 100,798 B gzip with the `data:`
+// frame redaction (+1,818 / +716; 457 B of headroom on raw, 578 B on gzip; 286 KiB is the smallest raw step that fits, and
+// 98 KiB gzip (100,352 B) no longer fits): the eval-origin redaction pass, the multi-line (Bun) `data:` frame
+// handling, the `data:` file and `fn@data:` separator checks and the debug-id join skip in the shared crash-frame scrubber
+// (`core/stack.ts`, `core/debug-id.ts`) that the WebView bundles. No structural fix: it is the report-path frame scrubber, not
+// browser-only code.
+const RAW_BUDGET = 286 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));

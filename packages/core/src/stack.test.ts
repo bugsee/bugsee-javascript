@@ -5,6 +5,7 @@ import {
   captureCallSiteStack,
   formatStack,
   frameUrlCacheSize,
+  isDataFrameFile,
   parseLocation,
   parseV8Stack,
   type StackFrame,
@@ -708,6 +709,632 @@ describe('parseLocation — a secret in the query of a stripped-scheme frame fil
       'eval at f (webpack://app/x.js?token=abc:1:2), <anonymous>:3:4',
     ).file;
     expect(file).toBe(`eval at f (webpack://app/x.js?token=${REDACTED}:1:2), <anonymous>`);
+  });
+});
+
+describe('a data: frame spread over several lines (Bun keeps a raw newline in the url, #654)', () => {
+  const R = 'data:%3Credacted%3E';
+  const stack = [
+    'Error: boom',
+    '    at boom (data:text/javascript,const token = "SECRET";',
+    '    at SECRET2',
+    "export function boom(){ throw new Error('boom') }:2:35)",
+    '    at main (/app/index.js:10:5)',
+  ].join('\n');
+
+  it('parseV8Stack: one redacted frame for the data: module, none made of its body, the next frame intact', () => {
+    expect(parseV8Stack(stack)).toEqual([
+      { function: 'boom', file: R },
+      { function: 'main', file: '/app/index.js', line: 10, column: 5 },
+    ]);
+  });
+
+  it('scrubStackText: the body lines are dropped, the redacted frame and the next one kept', () => {
+    expect(scrubStackText(stack)).toBe(
+      ['Error: boom', `    at boom (${R})`, '    at main (/app/index.js:10:5)'].join('\n'),
+    );
+  });
+
+  it('an anonymous top-level frame, and an open frame that never closes (all that follows is cut)', () => {
+    const anon = [
+      'Error: x',
+      '    at data:text/javascript,const t="SECRET";',
+      'export {}:2:35',
+      '    at a (/b.js:1:2)',
+    ].join('\n');
+    expect(parseV8Stack(anon)).toEqual([
+      { file: R },
+      { function: 'a', file: '/b.js', line: 1, column: 2 },
+    ]);
+    expect(scrubStackText(anon)).toBe(
+      ['Error: x', `    at ${R}`, '    at a (/b.js:1:2)'].join('\n'),
+    );
+    const open = [
+      'Error: x',
+      '    at f (data:text/javascript,SECRET',
+      'more SECRET',
+      '    at a (/b.js:1:2)',
+    ].join('\n');
+    expect(scrubStackText(open)).toBe(['Error: x', `    at f (${R})`].join('\n'));
+  });
+
+  it('a redacted frame scrubbed again, and a message line that only starts with `data:`, open no body', () => {
+    const once = scrubStackText(stack);
+    expect(scrubStackText(once)).toBe(once);
+    const anon =
+      'Error: outer\n    at data:%3Credacted%3E\nCaused by: Error: inner\n    at failInner (/app/h.ts:1:48)';
+    expect(scrubStackText(anon)).toBe(anon);
+    expect(scrubStackText('    at async data:%3Credacted%3E\n    at g (/b.js:3:4)')).toBe(
+      '    at async data:%3Credacted%3E\n    at g (/b.js:3:4)',
+    );
+    const message =
+      'Error: schema check failed:\n    at data: field "id" is required\n    at handler (/app/msg.ts:3:51)';
+    expect(parseV8Stack(message).map((frame) => frame.function ?? frame.file)).toEqual([
+      R,
+      'handler',
+    ]);
+    expect(scrubStackText(message)).toContain('at handler (/app/msg.ts:3:51)');
+    const paren = 'Error: x\n    at f (data: field is required\n    at handler (/app/msg.ts:3:51)';
+    expect(scrubStackText(paren)).toContain('at handler (/app/msg.ts:3:51)');
+    expect(parseV8Stack(paren).map((frame) => frame.function)).toEqual([undefined, 'handler']);
+  });
+
+  it('a positioned one-line data: frame does not open a multi-line body', () => {
+    const lines =
+      '    at f (data:text/javascript,SECRET:1:2)\n    at data:text/javascript,SECRET:1:2\n    at g (/b.js:3:4)';
+    expect(scrubStackText(lines)).toBe(
+      `    at f (${R}:1:2)\n    at ${R}:1:2\n    at g (/b.js:3:4)`.replace(
+        `(${R}:1:2)`,
+        `(${R}:1:2)`,
+      ),
+    );
+    expect(parseV8Stack(lines).map((frame) => frame.function ?? frame.file)).toEqual(['f', R, 'g']);
+  });
+
+  it('a Bun frame whose first body line ends in `)` (`foo()`, an IIFE) is still open: the rest of the body is dropped', () => {
+    const iife = [
+      'Error: y',
+      '    at run (data:text/javascript,export const p = (async () => { await 0; return run(); })()',
+      'async function run(){ await 1; throw new Error("y") }',
+      '    at fake (SECRET_K.js)',
+      '// SECRET_I:2:42)',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(iife)).toBe(
+      ['Error: y', `    at run (${R})`, '    at main (/app/index.js:10:5)'].join('\n'),
+    );
+    expect(parseV8Stack(iife)).toEqual([
+      { function: 'run', file: R },
+      { function: 'main', file: '/app/index.js', line: 10, column: 5 },
+    ]);
+    const anon = [
+      '    at data:text/javascript,init(1)',
+      'const SECRET_A = x:2:20',
+      '    at g (/b.js:1:2)',
+    ].join('\n');
+    expect(scrubStackText(anon)).toBe(`    at ${R}\n    at g (/b.js:1:2)`);
+  });
+
+  it('a CRLF body, and a line separator in a one-line body, are redacted too', () => {
+    const crlf = [
+      'Error: S8',
+      "    at run (data:text/javascript,export function run(){ const SECRET='k';\r",
+      " throw new Error('S8')\r",
+      '}:2:12)',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(crlf)).toBe(
+      ['Error: S8', `    at run (${R})`, '    at main (/app/index.js:10:5)'].join('\n'),
+    );
+    expect(parseV8Stack(crlf)).toEqual([
+      { function: 'run', file: R },
+      { function: 'main', file: '/app/index.js', line: 10, column: 5 },
+    ]);
+    const separator =
+      "    at run (data:text/javascript,const SECRET='k';\u2028 throw new Error('ls') }:2:12)";
+    expect(scrubStackText(separator)).toBe(`    at run (${R}:2:12)`);
+    expect(parseV8Stack(separator)).toEqual([{ function: 'run', file: R, line: 2, column: 12 }]);
+  });
+
+  it('opens on a data url with media-type parameters, a nested `(data:` in the body, extra space, and the file:// and / spellings of an anonymous frame', () => {
+    const body = (first: string): string => `${first}\nSECRET:2:3)\n    at g (/b.js:1:2)`;
+    const gMain = '    at g (/b.js:1:2)';
+    expect(scrubStackText(body('    at run (data:text/javascript;charset=utf-8,const a=1'))).toBe(
+      `    at run (${R})\n${gMain}`,
+    );
+    expect(parseV8Stack(body('    at foo (data:text/javascript,bar (data:a,b'))[0]).toEqual({
+      function: 'foo',
+      file: R,
+    });
+    expect(scrubStackText(body('    at foo (data:text/javascript,bar (data:a,b'))).toBe(
+      `    at foo (${R})\n${gMain}`,
+    );
+    expect(scrubStackText(body('    at f (  data:text/javascript,a'))).toBe(
+      `    at f (${R})\n${gMain}`,
+    );
+    expect(scrubStackText(body('    at f (file:///data:text/javascript,abc'))).toBe(
+      `    at f (${R})\n${gMain}`,
+    );
+    expect(scrubStackText(body('    at f (DATA:TEXT/JAVASCRIPT,abc'))).toBe(
+      `    at f (${R})\n${gMain}`,
+    );
+    expect(
+      parseV8Stack(body('    at f (DATA:TEXT/JAVASCRIPT,abc')).map((frame) => frame.function),
+    ).toEqual(['f', 'g']);
+    const anon = (first: string): string => `${first}\nSECRET:2:3\n    at g (/b.js:1:2)`;
+    expect(scrubStackText(anon('    at file:///data:text/javascript,go()'))).toBe(
+      `    at ${R}\n${gMain}`,
+    );
+    expect(scrubStackText(anon('    at /data:text/javascript,go()'))).toBe(`    at ${R}\n${gMain}`);
+  });
+
+  it('a message line `at data: …, x` opens no body; a body line ending in `:5)` does not close one, `)\r` does', () => {
+    const message = 'Error: x\n    at data: field is required, x\n    at handler (/app/a.js:1:2)';
+    expect(scrubStackText(message)).toContain('at handler (/app/a.js:1:2)');
+    expect(parseV8Stack(message).map((frame) => frame.function)).toEqual([undefined, 'handler']);
+    const paren = 'Error: x\n    at f (data: field is required, x\n    at handler (/app/a.js:1:2)';
+    expect(scrubStackText(paren)).toContain('at handler (/app/a.js:1:2)');
+    expect(parseV8Stack(paren)).toHaveLength(2);
+    const lines = [
+      '    at f (data:text/javascript,a',
+      'x:5)',
+      'SECRET',
+      'Z:2:3)\r',
+      '    at g (/b.js:1:2)',
+    ].join('\n');
+    expect(scrubStackText(lines)).toBe(`    at f (${R})\n    at g (/b.js:1:2)`);
+  });
+
+  it('a function name holding ` (` does not hide a one-line data: location from either reader', () => {
+    const SECRET = 'SECRET_BODY';
+    for (const [line, fn] of [
+      [
+        `    at handler (v2) (data:text/javascript,const x='${SECRET}';throw 1:1:58)`,
+        'handler (v2)',
+      ],
+      [`    at async m (x) (data:text/javascript,${SECRET}:1:2)`, 'async m (x)'],
+      [`    at handler (v2) (DATA:text/javascript,${SECRET}:1:2)`, 'handler (v2)'],
+      [`    at m (x) (file:///data:text/javascript,${SECRET}:1:2)`, 'm (x)'],
+      [
+        `    at m (x) (eval at <anonymous> (data:text/javascript,${SECRET}), <anonymous>:1:2)`,
+        'm (x)',
+      ],
+    ] as const) {
+      expect(scrubStackText(line)).not.toContain(SECRET);
+      const [frame] = parseV8Stack(line);
+      expect(JSON.stringify(frame)).not.toContain(SECRET);
+      expect(isDataFrameFile(frame?.file ?? '') || (frame?.file ?? '').includes(R)).toBe(true);
+      expect(frame?.function).toBe(fn);
+    }
+    const plain = '    at handler (v2) (/app/a.js:1:2)';
+    expect(parseV8Stack(plain)[0]).toEqual({
+      function: 'handler',
+      file: 'v2) (/app/a.js',
+      line: 1,
+      column: 2,
+    });
+  });
+
+  it('a named data: frame clipped mid-body right after `:N:N` (a description cut at its length cap) is still redacted', () => {
+    const clipped = 'Error: x\n    at fn (data:text/javascript,SECRET a?1:2:3';
+    expect(scrubStackText(clipped)).toBe(`Error: x\n    at fn (${R})`);
+    expect(parseV8Stack(clipped)).toEqual([{ function: 'fn', file: R }]);
+  });
+
+  it('an anonymous one-line data: frame whose source holds ` (data:x,` stays one closed frame', () => {
+    const lines = [
+      '    at data:text/javascript,const s = "x (data:text/plain,1)"; throw new Error("q"):1:42',
+      '    at async data:text/javascript,const s = "x (data:text/plain;a)"; y:1:9',
+      '    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)',
+    ].join('\n');
+    expect(scrubStackText(lines)).toBe(
+      `    at ${R}:1:42\n    at async ${R}:1:9\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)`,
+    );
+    expect(parseV8Stack(lines)).toEqual([
+      { file: R, line: 1, column: 42 },
+      { file: R, line: 1, column: 9 },
+      {
+        function: 'ModuleJob.run',
+        file: 'node:internal/modules/esm/module_job',
+        line: 569,
+        column: 25,
+      },
+    ]);
+  });
+
+  it('a body line ending in a clock or ISO time does not close an open frame (only the frame position does)', () => {
+    const named = [
+      'Error: boom',
+      '    at boom (data:text/javascript,',
+      '// built 12:30:45',
+      "const apiKey = 'SECRET_KEY_XYZ';",
+      '// 2026-12-23T16:13:13',
+      'const t = a?b:1:2',
+      '12:30:45',
+      '// spaced 12:30:45 \r',
+      '    at fake (SECRET_FAKE.js)',
+      'export function boom(){ throw new Error("boom") }:2:35)',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(named)).toBe(
+      ['Error: boom', `    at boom (${R})`, '    at main (/app/index.js:10:5)'].join('\n'),
+    );
+    expect(parseV8Stack(named)).toEqual([
+      { function: 'boom', file: R },
+      { function: 'main', file: '/app/index.js', line: 10, column: 5 },
+    ]);
+    // an anonymous frame: its opener and its body lines are judged by the same rule (a clock-shaped tail is a time, not a position)
+    const anon = [
+      '    at data:text/javascript,// built 12:30:45',
+      "const apiKey = 'SECRET_KEY_XYZ';",
+      '// updated 09:15:00',
+      '12:30:45',
+      '// spaced 12:30:45 \r',
+      'export default x:2:20',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(anon)).toBe(`    at ${R}\n    at main (/app/index.js:10:5)`);
+    expect(parseV8Stack(anon)).toEqual([
+      { file: R },
+      { function: 'main', file: '/app/index.js', line: 10, column: 5 },
+    ]);
+    // a one-line anonymous frame whose source ends in a digit and whose position reads like a clock (`1:12:45`) is open: frames up to the next one with a position (the `)` one here) are spent as body
+    const digit = [
+      '    at data:text/javascript,throw 1:12:45',
+      '    at run (node:x:5:6)',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(digit)).toBe(`    at ${R}\n    at main (/app/index.js:10:5)`);
+    expect(parseV8Stack(digit).map((frame) => frame.function)).toEqual([undefined, 'main']);
+    // a one-digit column or line is no clock: both frames stay
+    const narrow = ['    at data:text/javascript,throw 1:12:5', '    at g (/b.js:1:2)'].join('\n');
+    expect(parseV8Stack(narrow).map((frame) => frame.column)).toEqual([5, 2]);
+    expect(parseV8Stack('    at data:text/javascript,throw x:12:45')[0]).toEqual({
+      file: R,
+      line: 12,
+      column: 45,
+    });
+    // a clock in the MIDDLE of a closing line does not make it a time; an anonymous body line `a ?1:2` does not close
+    const mid = [
+      "    at data:text/javascript,const S='sec';",
+      'const cond = a ?1:2',
+      '// built 12:30:45; y:3:5',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(mid)).toBe(`    at ${R}\n    at main (/app/index.js:10:5)`);
+    expect(parseV8Stack(mid).map((frame) => frame.function)).toEqual([undefined, 'main']);
+    // a one-line anonymous frame whose source ends in a letter or a bracket keeps its position
+    expect(parseV8Stack('    at data:text/javascript,throw x:1:8')[0]).toEqual({
+      file: R,
+      line: 1,
+      column: 8,
+    });
+  });
+
+  it('a one-line anonymous frame whose source ends in an encoded space or a base64 digit keeps its position and the frames after it', () => {
+    const lines = [
+      '    at data:text/javascript,export%20function%20f()%2F%2Fx%20:1:44',
+      '    at Array.map (<anonymous>)',
+      '    at f (data:text/javascript,export%2F%2Fx%20:1:26)',
+      '    at data:text/javascript;base64,WzFdLm1hcCgp9:1:5',
+      '    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)',
+    ].join('\n');
+    expect(scrubStackText(lines)).toBe(
+      [
+        `    at ${R}:1:44`,
+        '    at Array.map (<anonymous>)',
+        `    at f (${R}:1:26)`,
+        `    at ${R}:1:5`,
+        '    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)',
+      ].join('\n'),
+    );
+    expect(parseV8Stack(lines).map((frame) => [frame.function, frame.file, frame.column])).toEqual([
+      [undefined, R, 44],
+      ['Array.map', '<anonymous>', undefined],
+      ['f', R, 26],
+      [undefined, R, 5],
+      ['ModuleJob.run', 'node:internal/modules/esm/module_job', 25],
+    ]);
+  });
+
+  it('an anonymous multi-line frame closes on a bare `:L:C` line (a source ending in a newline) or one with trailing whitespace', () => {
+    const bare = [
+      "    at data:text/javascript,const S='sec';",
+      'null.x;',
+      ':2:1',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(bare)).toBe(`    at ${R}\n    at main (/app/index.js:10:5)`);
+    expect(parseV8Stack(bare).map((frame) => frame.function)).toEqual([undefined, 'main']);
+    const spaced = [
+      "    at data:text/javascript,const S='sec';",
+      'x:2:1 \r',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(spaced)).toBe(`    at ${R}\n    at main (/app/index.js:10:5)`);
+  });
+
+  it('an embedded frame line (`    at fn (file:L:C)`) inside a named data: body does not close it', () => {
+    const lines = [
+      'Error: y',
+      '    at run (data:text/javascript,export const p = (async () => { await 0; return run(); })()',
+      'async function run(){ await 1; throw new Error("y") }',
+      '    at fake (SECRET_K.js:1:2)',
+      "const MORE_SECRET = 'x';",
+      'export default 1}:2:42)',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(scrubStackText(lines)).toBe(
+      ['Error: y', `    at run (${R})`, '    at main (/app/index.js:10:5)'].join('\n'),
+    );
+    expect(parseV8Stack(lines).map((frame) => frame.function)).toEqual(['run', 'main']);
+  });
+
+  it('an embedded frame line with a tab or two-space indent is body too, and a real closing line holding " at " mid-line still closes', () => {
+    for (const indent of ['\t', '  ']) {
+      const lines = [
+        '    at run (data:text/javascript,a',
+        `${indent}at fake (SECRET_K.js:1:2)`,
+        'SECRET_M',
+        'z}:2:4)',
+        '    at main (/app/i.js:1:5)',
+      ].join('\n');
+      expect(scrubStackText(lines)).toBe(`    at run (${R})\n    at main (/app/i.js:1:5)`);
+    }
+    const closing = [
+      '    at run (data:text/javascript,a',
+      'b}  // retry at most once:3:4)',
+      '    at main (/app/i.js:1:5)',
+    ].join('\n');
+    expect(scrubStackText(closing)).toBe(`    at run (${R})\n    at main (/app/i.js:1:5)`);
+    expect(parseV8Stack(closing).map((frame) => frame.function)).toEqual(['run', 'main']);
+  });
+
+  it('a CRLF frame line keeps its function and position when scrubbed, and its line ending', () => {
+    expect(
+      scrubStackText(
+        '    at f (/home/u/app/node_modules/x/a.js:1:2)\r\n    at g (http://h/a.js?v=1&token=abc:3:4) debugId=ab\r',
+      ),
+    ).toBe(
+      '    at f (node_modules/x/a.js:1:2)\r\n    at g (http://h/a.js?v=1&token=%3Credacted%3E:3:4) debugId=ab\r',
+    );
+  });
+
+  it('a body with a clock time mid-line or a line ending in `N:N` without a leading colon does not close the frame', () => {
+    const lines = [
+      '    at f (data:text/javascript,const when = "12:30:45 utc";',
+      'const cond = a ?1:2',
+      "const SECRET = 'hunter2'; x",
+      'tail:3:4)',
+      '    at g (/b.js:1:2)',
+    ].join('\n');
+    expect(scrubStackText(lines)).toBe(`    at f (${R})\n    at g (/b.js:1:2)`);
+    expect(parseV8Stack(lines).map((frame) => frame.function)).toEqual(['f', 'g']);
+  });
+
+  it('an anonymous async data: frame opens a multi-line body in both readers', () => {
+    const lines = [
+      '    at async data:text/javascript,go()',
+      '    at fake (SECRET_F.js)',
+      'x:1:2',
+      '    at g (/b.js:3:4)',
+    ].join('\n');
+    expect(parseV8Stack(lines)).toEqual([
+      { file: R },
+      { function: 'g', file: '/b.js', line: 3, column: 4 },
+    ]);
+    expect(scrubStackText(lines)).toBe(`    at async ${R}\n    at g (/b.js:3:4)`);
+  });
+
+  it('a one-line data: frame and ordinary frames are untouched by the multi-line handling', () => {
+    expect(
+      scrubStackText('Error: x\n    at f (data:text/javascript,a:1:2)\n    at g (/b.js:3:4)'),
+    ).toBe(`Error: x\n    at f (${R})\n    at g (/b.js:3:4)`.replace(`(${R})`, `(${R}:1:2)`));
+  });
+});
+
+describe('scrubStackText — a data: frame in the fn@location dialect (#654)', () => {
+  const R = 'data:%3Credacted%3E';
+
+  it.each([
+    ['@data:text/javascript,var k="a";mail@example.com:1:2', `@${R}:1:2`],
+    ['@data:text/javascript,const u="git@github.com:org/repo";throw 1:1:1', `@${R}:1:1`],
+    ['eval@data:text/javascript,x@y.z:1:2', `eval@${R}:1:2`],
+    ['global code@data:text/javascript,SECRET@a:b:3:4', `global code@${R}:3:4`],
+    ['@DATA:text/javascript,a@b:c:1:2', `@${R}:1:2`],
+    ['mail@x@data:text/javascript,class C{"mail@x"(){}};var SECRET=1:1:41', `mail@x@${R}:1:41`],
+    ['a@b@file:///data:text/javascript,SECRET@y.z:3:4', `a@b@${R}:3:4`],
+    ['f@file:///data:text/javascript,a@b:c:1:2', `f@${R}:1:2`],
+    ['@file:///data:text/javascript,a@b:c:1:2', `@${R}:1:2`],
+    ['@data:text/javascript,SECRET:1:2', `@${R}:1:2`],
+    ['f@ data:text/javascript,SECRET:1:2', `f@${R}:1:2`],
+  ])('redacts %s whole', (line, expected) => {
+    const out = scrubStackText(line);
+    expect(out).toBe(expected);
+    expect(out).not.toContain('SECRET');
+    expect(out).not.toContain('github');
+  });
+
+  it('keeps the first @ as the separator when a URL precedes a later @data (credentials, a query)', () => {
+    expect(scrubStackText('f@https://alice:SECRETPW@data:8443/app.js:1:2')).not.toContain(
+      'SECRETPW',
+    );
+    expect(
+      scrubStackText('f@https://cdn.test/x.js?token=SECRETTOK&from=me@data:1:2'),
+    ).not.toContain('SECRETTOK');
+    expect(parseLocation('https://alice:SECRETPW@data:8443/app.js:1:2').file).toBe(
+      'https://alice:%3Credacted%3E@data:8443/app.js',
+    );
+  });
+
+  it('a `://` inside the function name does not stop the data: separator', () => {
+    expect(scrubStackText('o["https://u@h"]@data:text/javascript,SECRET:1:2')).toBe(
+      `o["https://u@h"]@${R}:1:2`,
+    );
+  });
+
+  it('leaves other @ frames as they were', () => {
+    expect(scrubStackText('f@https://cdn.example.com/app.js:1:2')).toBe(
+      'f@https://cdn.example.com/app.js:1:2',
+    );
+    expect(scrubStackText('@/app/x.js:1:2')).toBe('@/app/x.js:1:2');
+    expect(scrubStackText('hello@databank:1')).toBe('hello@databank:1');
+  });
+});
+
+describe('parseLocation — a data: script is a payload, not a location (#654)', () => {
+  const R = 'data:%3Credacted%3E';
+
+  it.each([
+    ['data:text/javascript,secret()', R],
+    ['data:text/javascript;base64,U0VDUkVU', R],
+    ['DATA:text/javascript,secret()', R],
+    ['data:text/javascript,fetch("https://a.test/?token=SECRET")', R],
+    ['data:text/javascript,x:1:2', R],
+  ])('redacts the top-level file %s', (file, expected) => {
+    expect(parseLocation(`${file}:3:7`)).toEqual({ file: expected, line: 3, column: 7 });
+    expect(parseLocation(file).file).toBe(expected);
+  });
+
+  it.each([
+    ['eval at f (data:text/javascript,a(b),c:1:2), <anonymous>', `eval at f (${R}), <anonymous>`],
+    ['eval at f (data:text/javascript,SECRET), <anonymous>', `eval at f (${R}), <anonymous>`],
+    [
+      'eval at f (data:text/javascript,x://SECRET:1:2), <anonymous>',
+      `eval at f (${R}), <anonymous>`,
+    ],
+    ['eval at f (data:text/javascript,SECRET:1:2)', `eval at f (${R})`],
+    ['eval at f (  data:text/javascript,SECRET:1:2), <anonymous>', `eval at f (${R}), <anonymous>`],
+  ])('redacts the origin of %s', (file, expected) => {
+    const frame = parseLocation(`${file}:3:4`);
+    expect(frame.file).toBe(expected);
+    expect(frame.file).not.toContain('SECRET');
+    expect(frame.line).toBe(3);
+  });
+
+  it('keeps the whole tail out when a body holds a wrapper end (`), `)', () => {
+    const file = parseLocation(
+      'eval at f (data:text/javascript,a), SECRET(b:1:2), <anonymous>:3:4',
+    ).file;
+    expect(file).not.toContain('SECRET');
+    expect(file).toContain(R);
+  });
+
+  it('a clipped line cuts the data: origin even when its body holds a wrapper end (`), `)', () => {
+    const file = parseLocation(
+      `eval at f (data:text/javascript,a), bSECRET${'x'.repeat(5000)}:1:2), <anonymous>:3:4`,
+    ).file;
+    expect(file).toBe(`eval at f (${R}…`);
+  });
+
+  it("redacts Bun's spelling of a data: module frame, file:///data:… (the body is URL-encoded in it)", () => {
+    const file = 'file:///data:text/javascript,const%20s=%22SECRET%22;%20eval(...)';
+    expect(parseLocation(`${file}:1:16`)).toEqual({ file: R, line: 1, column: 16 });
+    expect(parseV8Stack(`Error\n    at <anonymous> (${file}:1:16)`)[0]?.file).toBe(R);
+    expect(isDataFrameFile('/data:text/javascript,SECRET')).toBe(true);
+    expect(parseLocation('file:///app/database.js:1:2').file).toBe('/app/database.js');
+  });
+
+  it('a line ending in `),` or holding `),` + a tab: only `, ` + whitespace is a wrapper end', () => {
+    expect(parseLocation('eval at f (data:text/javascript,a),').file).toBe(`eval at f (${R}`);
+    expect(parseLocation('eval at f (data:text/javascript,a:1:2),\t<anonymous>').file).toBe(
+      `eval at f (${R}),\t<anonymous>`,
+    );
+  });
+
+  it('an eval origin spelled file:///data:… is redacted whole, even with a `)` in the body', () => {
+    expect(
+      parseLocation(
+        'eval at <anonymous> (file:///data:text/javascript,x=%22),%20SECRET%22;eval(1):1:3), <anonymous>:1:3',
+      ).file,
+    ).toBe(`eval at <anonymous> (${R}), <anonymous>`);
+  });
+
+  it('an unclosed data: origin after a closed wrapper is cut at ITS parenthesis, the earlier text kept', () => {
+    expect(
+      parseLocation(
+        'eval at g (eval at h (/a.js:1:2), <anonymous>:1:1) (data:text/javascript,SECRET',
+      ).file,
+    ).toBe(`eval at g (eval at h (/a.js:1:2), <anonymous>:1:1) (${R}`);
+  });
+
+  it('`)x` is not a wrapper end, `//data:` is a data: file, and `\r` / `\n` after the comma end a wrapper', () => {
+    expect(parseLocation('eval at f (data:text/javascript,a)x SECRET').file).toBe(
+      `eval at f (${R}`,
+    );
+    expect(isDataFrameFile('//data:text/javascript,SECRET')).toBe(true);
+    expect(parseLocation('eval at f (data:text/javascript,a:1:2),\r<anonymous>').file).toBe(
+      `eval at f (${R}),\r<anonymous>`,
+    );
+    expect(parseLocation('eval at f (data:text/javascript,a:1:2),\n<anonymous>').file).toBe(
+      `eval at f (${R}),\n<anonymous>`,
+    );
+  });
+
+  it('an unclosed origin whose body holds `),x` (no wrapper end) is cut at its parenthesis', () => {
+    expect(parseLocation('eval at f (data:text/javascript,a),SECRET').file).toBe(`eval at f (${R}`);
+  });
+
+  it('is case-insensitive in an eval origin and tolerates leading whitespace on a top-level file', () => {
+    expect(parseLocation('eval at f (DATA:text/javascript,SECRET:1:2), <anonymous>:3:4').file).toBe(
+      `eval at f (${R}), <anonymous>`,
+    );
+    expect(parseLocation('  data:text/javascript,SECRET:3:4').file).toBe(R);
+  });
+
+  it('a nested eval keeps the outer closers, as V8 prints it (`))` run), and leaks nothing', () => {
+    expect(
+      parseLocation(
+        'eval at <anonymous> (eval at f (data:text/javascript,const S="SECRET";:1:22)), <anonymous>:1:7',
+      ).file,
+    ).toBe(`eval at <anonymous> (eval at f (${R})), <anonymous>`);
+    expect(
+      parseLocation(
+        'eval at g (eval at f (data:text/javascript,SECRET:1:2), <anonymous>:3:4), <anonymous>:5:6',
+      ).file,
+    ).toBe(`eval at g (eval at f (${R}), <anonymous>`); // flattened to the last wrapper end: the outer position is lost, nothing leaks
+  });
+
+  it('an unclosed origin followed by text that is not a wrapper end is cut at its parenthesis', () => {
+    expect(parseLocation('eval at f (data:text/javascript,a) SECRET').file).toBe(`eval at f (${R}`);
+  });
+
+  it('a hostile line of many data: starts and closers costs milliseconds, not a second', () => {
+    const line = `eval at f ${'(data:'.repeat(300)}${')'.repeat(2000)}x`;
+    const started = Date.now();
+    parseLocation(`${line}:1:2`);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('isDataFrameFile is true for a data: file and an eval origin inside one, and for nothing else', () => {
+    expect(isDataFrameFile(R)).toBe(true);
+    expect(isDataFrameFile(`eval at f (${R}), <anonymous>`)).toBe(true);
+    expect(isDataFrameFile('/app/data.js')).toBe(false);
+    expect(isDataFrameFile('eval at f (/app/x.js:1:2), <anonymous>')).toBe(false);
+  });
+
+  it('cuts a clipped, unclosed data: origin at its parenthesis', () => {
+    const file = parseLocation(`eval at f (data:text/javascript,SECRET${'x'.repeat(5000)}`).file;
+    expect(file).toBe(`eval at f (${R}…`);
+  });
+
+  it('leaves a non-data eval origin and a bare word starting with "data" alone', () => {
+    expect(parseLocation('eval at f (/app/x.js:1:2), <anonymous>:3:4').file).toBe(
+      'eval at f (/app/x.js:1:2), <anonymous>',
+    );
+    expect(parseLocation('/app/data:x.js:1:2').file).toBe('/app/data:x.js');
+    expect(parseLocation('database.js:1:2').file).toBe('database.js');
+  });
+
+  it('every data: script is ONE grouping identity, whatever its body', () => {
+    expect(parseLocation('data:text/javascript,a:1:1').file).toBe(
+      parseLocation('data:text/javascript,b:1:1').file,
+    );
+  });
+
+  it('a V8 stack line with a data: frame ships no body', () => {
+    const frames = parseV8Stack('    at f (data:text/javascript,SECRET:3:7)');
+    expect(frames).toEqual([{ function: 'f', file: R, line: 3, column: 7 }]);
   });
 });
 

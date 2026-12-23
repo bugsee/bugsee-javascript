@@ -5,7 +5,7 @@
 // reaches the global only via an injectable seam, never imports node/DOM.
 import { ArrayIsArray, ObjectEntries, ObjectFromEntries, ObjectKeys } from '@bugsee/util';
 import { sharedRegistry } from './shared-registry';
-import { parseV8Stack, type StackFrame } from './stack';
+import { isDataFrameFile, parseV8Stack, type StackFrame } from './stack';
 
 /** Shape of the injected registration global. */
 interface DebugIdGlobal {
@@ -52,7 +52,12 @@ export function buildDebugIdMap(
     const file = parseStack(stack)[0]?.file;
     // the registration global is page-writable: a non-string value is no id and must not cancel a valid one
     if (typeof debugId !== 'string') continue;
-    if (file !== undefined && (accept === undefined || accepts(accept, file, debugId))) {
+    // A `data:` script has no stable identity: every one is redacted to the same file, so joining on it would stamp one script's id onto another's frames.
+    if (
+      file !== undefined &&
+      !isDataFrameFile(file) &&
+      (accept === undefined || accepts(accept, file, debugId))
+    ) {
       const known = map.get(file);
       if (known !== undefined && known !== debugId) conflicting.add(file);
       map.set(file, debugId);

@@ -219,6 +219,70 @@ describe('hangCrashFromProfile', () => {
     expect(frames[0]?.data?.source).toBe('/srv/my dir/a.js');
   });
 
+  it('does not decode a file:///data: url (as Bun spells an eval inside a data: module; an encoded newline in the body must not split the frame, nor ship it)', () => {
+    const nodes: N[] = [
+      { id: 1, fn: '(root)', children: [2] },
+      {
+        id: 2,
+        fn: 'spin',
+        url: 'file:///data:text/javascript,const%20s=%22SECRET%22;%0Aeval(x)%0A%20%20%20%20at%20SECRET2',
+        line: 0,
+        col: 0,
+      },
+    ];
+    const frames = hangCrashFromProfile(profile(nodes, [2]), opts)?.exception.frames ?? [];
+    expect(frames).toHaveLength(1);
+    expect(JSON.stringify(frames)).not.toContain('SECRET');
+    expect(frames[0]?.data?.source).toBe('data:%3Credacted%3E');
+  });
+
+  it("keeps Bun's data: module url (raw newlines in its body) on ONE frame line, redacted", () => {
+    const nodes: N[] = [
+      { id: 1, fn: '(root)', children: [2] },
+      {
+        id: 2,
+        fn: 'spin',
+        url: 'data:text/javascript,const t="SECRET";\r\nexport function spin(){}\n    at SECRET2',
+        line: 0,
+        col: 0,
+      },
+    ];
+    const frames = hangCrashFromProfile(profile(nodes, [2]), opts)?.exception.frames ?? [];
+    expect(frames).toHaveLength(1);
+    expect(JSON.stringify(frames)).not.toContain('SECRET');
+    expect(frames[0]?.data?.source).toBe('data:%3Credacted%3E');
+  });
+
+  it('a file:///data: url whose DECODED body would look like further frames ships none of them', () => {
+    const nodes: N[] = [
+      { id: 1, fn: '(root)', children: [2] },
+      {
+        id: 2,
+        fn: 'spin',
+        url: 'file:///data:text/javascript,a%0Ab:1:2%0A%20%20%20%20at%20SECRET%20(x.js:1:2)',
+        line: 0,
+        col: 0,
+      },
+    ];
+    const frames = hangCrashFromProfile(profile(nodes, [2]), opts)?.exception.frames ?? [];
+    expect(frames).toHaveLength(1);
+    expect(JSON.stringify(frames)).not.toContain('SECRET');
+  });
+
+  it('decodes nothing of a file://// or upper-case FILE:///DATA: spelling either', () => {
+    for (const url of [
+      'file:////data:text/javascript,a%0ASECRET',
+      'FILE:///DATA:text/javascript,a%0ASECRET',
+    ]) {
+      const nodes: N[] = [
+        { id: 1, fn: '(root)', children: [2] },
+        { id: 2, fn: 'spin', url, line: 0, col: 0 },
+      ];
+      const frames = hangCrashFromProfile(profile(nodes, [2]), opts)?.exception.frames ?? [];
+      expect(JSON.stringify(frames)).not.toContain('SECRET');
+    }
+  });
+
   it('keeps a malformed file URL rather than losing the frame', () => {
     const nodes: N[] = [
       { id: 1, fn: '(root)', children: [2] },

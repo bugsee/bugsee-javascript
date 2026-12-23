@@ -51,13 +51,17 @@ const isNode = (value: unknown): value is ProfileNode => {
   );
 };
 
+const DATA_MODULE_URL = /^file:\/\/+data:/i;
+
 /**
  * The profiler reports every script as a percent-encoded `file://` URL, CommonJS included, where an
  * `Error.stack` carries the raw filesystem path. Decode it so the frame matches the path an uncaught crash
  * reports (and so the app-root scrub, which matches raw paths, can make it relative).
  */
 function filePath(url: string): string {
-  if (!url.startsWith('file://')) {
+  // Bun spells the eval of a `data:` module `file:///data:<body>`: left encoded, so an encoded newline in the body cannot split the synthetic `at` line (the
+  // crash-frame scrubber redacts it like any `data:` frame, #654). A `data:` url with RAW newlines (Bun's profiler) is read by the V8 stack parser as an open frame.
+  if (!url.startsWith('file://') || DATA_MODULE_URL.test(url)) {
     return url;
   }
   try {
