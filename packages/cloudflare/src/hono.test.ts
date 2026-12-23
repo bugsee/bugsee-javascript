@@ -68,7 +68,7 @@ describe('honoOnError', () => {
     expect(logException).not.toHaveBeenCalled();
   });
 
-  it('reports then delegates to the app handler, whose response wins', async () => {
+  it('delegates to the app handler, whose response wins, and reports', async () => {
     const { client, logException } = fakeClient();
     const app = new Hono();
     app.get('/boom', () => {
@@ -336,6 +336,22 @@ describe('honoOnError recovery classification (#684)', () => {
     expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
   });
 
+  it('files UNHANDLED when the handler returns an object whose then getter throws', () => {
+    const hostile = Object.defineProperty({}, 'then', {
+      get(): never {
+        throw new Error('getter');
+      },
+    });
+    const { client, logException } = fakeClient();
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const out = honoOnError({ client, handler: (() => hostile) as never })(
+      new Error('orig'),
+      c as never,
+    );
+    expect(out).toBe(hostile);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
   it('files UNHANDLED immediately when there is no app handler', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { client, logException } = fakeClient();
@@ -362,7 +378,7 @@ describe('honoOnError recovery classification (#684)', () => {
     ).not.toHaveBeenCalled();
   });
 
-  it('end to end through withBugsee: a handler that rethrows the SAME error yields one report, unhandled', async () => {
+  it('end to end through withBugsee: a handler that rethrows the SAME error is only ever filed unhandled', async () => {
     const { client, logException } = fakeClient();
     vi.spyOn(cfLaunch, 'launch').mockReturnValue(client);
     const app = new Hono();
@@ -384,7 +400,7 @@ describe('honoOnError recovery classification (#684)', () => {
     expect(
       logException.mock.calls.every((c) => (c[1] as { unhandled?: boolean }).unhandled === true),
     ).toBe(true);
-    expect(logException.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(logException.mock.calls.length).toBeGreaterThanOrEqual(1); // fakeClient has no core dedup; the real client drops the 2nd call (client.ts instance dedup)
   });
 });
 

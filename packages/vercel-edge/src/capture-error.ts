@@ -19,7 +19,7 @@ export interface CaptureEdgeErrorOptions {
 
 /**
  * Report an error a framework's error hook caught and turned into a response, from inside the active invocation context.
- * It is filed as an UNHANDLED error (`handled: false`, never a crash): the SDK sees no app recovery path, and the isolate survives (#678).
+ * It is filed as an UNHANDLED error by default (`handled: false`, never a crash; HANDLED when `recovered` is set): the SDK sees no app recovery path, and the isolate survives (#678).
  *
  * `withBugsee` / `runInEdgeContext` only see errors that PROPAGATE out of the handler. A framework that
  * catches the throw and turns it into a response (Hono's `compose`, for one) hides it from them; the

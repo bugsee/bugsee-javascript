@@ -4,7 +4,7 @@ import { type Bugsee, type CaptureEdgeErrorOptions, captureEdgeError } from '@bu
 // Hono integration for Workers. `withBugsee` only observes errors that PROPAGATE out of the handler; Hono's
 // `compose` catches a route's throw and answers through `app.onError` (default: a plain 500), so the throw
 // never reaches the wrapper and nothing is reported. `honoOnError` is the `app.onError` handler that reports
-// first, then answers as Hono would have. Structural types only: `hono` is not a dependency.
+// and answers as Hono would have. Structural types only: `hono` is not a dependency.
 
 /** The slice of Hono's context the handler touches (structural: a real `Context` is assignable). */
 export interface HonoErrorContextLike {
@@ -88,7 +88,15 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
         throw thrown;
       }
       if (deliberate) return result;
-      if (typeof (result as Promise<Response> | null)?.then !== 'function') {
+      let thenable = false;
+      try {
+        thenable = typeof (result as Promise<Response> | null)?.then === 'function';
+      } catch {
+        // A hostile `then` getter on the handler's return value: cannot be awaited, so no recovery is proven.
+        file(false);
+        return result;
+      }
+      if (!thenable) {
         file(true);
         return result;
       }
