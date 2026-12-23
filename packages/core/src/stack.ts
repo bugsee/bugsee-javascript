@@ -378,8 +378,10 @@ const LOCATION = /^([\s\S]+):(\d+):(\d+)$/;
 // Shaped as a data url (`data:<mime>[;params],`, whitespace allowed AROUND the mime as Bun does, the token and the runs of whitespace are disjoint, so the scan stays linear; one inside it is caught by BODY_DATA_* below): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
 const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]*\s{0,16}[;,])/i;
 // With a body line right after, ANY `data:` location is open, whatever its mime looks like (Bun accepts whitespace and newlines inside it): fail closed.
-const BODY_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:[:)\s]|$))/i;
-const BODY_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:[:)\s]|$))/i;
+const BODY_DATA_SITE =
+  /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:\)+(?:\s*$|, )|:\d+:\d+\)?\s*$))/i;
+const BODY_DATA_FILE =
+  /^\s*(?:file:\/\/)?\/*data:(?!%3Credacted%3E(?:\)+(?:\s*$|, )|:\d+:\d+\)?\s*$|\s*$))/i;
 const PATH_PREFIX = /[\\/]/;
 const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s{0,16}[^\s,;]*\s{0,16}[;,])/i;
 // What ends an ANONYMOUS data: frame (`:line:col`, the `)` optional: a `)` is the next ordinary frame's, not a closer of its own), unless the tail is a clock /
@@ -431,7 +433,7 @@ const BLANK_LINE = /^\s*$/;
  * instead. Real frames follow the closing line as a run of INDENTED `at` lines to the end of the stack (trailing blank lines aside), so the span ends at the last
  * line before that run, and only when that line is shaped like a closer. Anything else (no closer, an unclosed span) is cut to the end of the
  * stack: frames may be lost (the stack's later frames when a frame holds no closer; a second `data:` frame, a `Caused by:` chain), body text never ships.
- * Residual, accepted: a source whose last lines START with `at ` (the closing line is then inside the run) and that holds a closer-shaped line right
+ * Residual, accepted: a mime of several whitespace-separated tokens (`data:a b ,`) followed by a line starting with `at ` (the shape test needs the first token and the separator adjacent);  a source whose last lines START with `at ` (the closing line is then inside the run) and that holds a closer-shaped line right
  * before them, or whose FIRST line ends in a position and whose second starts with `at `.
  * @returns `bodyFollows(i)`: a non-frame line comes right after the frame line `i` (a trailing blank one is none), so a position ending line `i`
  * is body text, not the frame's; `spanEnd(open, named)`: the index of the last line of the span of the open frame at `open`.
