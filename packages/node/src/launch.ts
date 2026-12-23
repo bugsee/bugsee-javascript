@@ -183,7 +183,7 @@ import { buildTracePropagationDecorator } from './trace-propagation';
 //   node EnvironmentEnvelope ───────────────────────────────────────────┤→ createClient
 //   capture store (in-memory, or file-backed when dataDir is set) ───────┘
 //   providers: console→log · network (fetch/xhr/ws/sse/wt + node:http) · system traces · system events
-//   detection: uncaughtException (crash) · unhandledRejection (error)
+//   detection: uncaughtException (crash if the process ends, else error) · unhandledRejection (error)
 //   crash policy: on uncaughtException, flush the just-submitted crash report then exit (opt-in).
 // Each option toggle gates its provider via the coordinator; the returned client IS the public
 // surface (event/trace/log/addBreadcrumb/logException/setUserIdentifier/stop/flush).
@@ -492,6 +492,12 @@ export interface BugseeLaunchOptions {
   shutdownTimeoutMs?: number;
   /**
    * Call process.exit(1) after flushing an uncaught EXCEPTION. Default true.
+   *
+   * It also decides the report's type: an exception that ends the process (this option on, no host listener) is a `crash`; one the
+   * process survives (this option off, or a host listener) is an unhandled `error` (mechanism `uncaught`).
+   * Known edge: a host `uncaughtException` listener counts as "the process survives", so a log-and-exit listener
+   * (`e => { log(e); process.exit(1) }`, a graceful-shutdown handler) still ends the process but its report is an `error` (ERROR
+   * severity default, not the crash one). Such apps can tell these reports apart by `source.mechanism === 'uncaught'`.
    *
    * Governs the `uncaughtException` path only. The unhandled-REJECTION path is governed by
    * {@link NodeLaunchOptions.unhandledRejections}: set it to `'warn'` to keep the process alive there.
@@ -1301,7 +1307,7 @@ function buildLaunch(
     }
     client.addCaptureProvider(createSystemEventsProvider(eventsSource));
 
-    // Detection providers: uncaughtException → crash, unhandledRejection → error, event-loop hang → error
+    // Detection providers: uncaughtException → crash (error when the process survives), unhandledRejection → error, event-loop hang → error
     // (Android BugseeDetectionHang). Each is gated by its controllingOption (the coordinator skips it when
     // disabled), so they are added unconditionally.
     // The enricher is passed HERE too, not only to the client: this path builds its own crash.json
