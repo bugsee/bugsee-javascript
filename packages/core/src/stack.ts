@@ -240,13 +240,15 @@ const foldAscii = (text: string): string => text.replace(/[A-Z]/g, (c) => c.toLo
 function fileUrlRootRelative(stripped: string, root: string): string | undefined {
   const cut = stripped.search(/[?#]/);
   const suffix = cut < 0 ? '' : stripped.slice(cut);
+  // A malformed escape (or a lone surrogate, which `encodeURIComponent` refuses) names no file, so nothing is decoded: a root still
+  // cuts by its literal prefix (as before #660; only a POSIX root can match the url's own spelling), anything else is left as it is.
+  const literal = (): string | undefined =>
+    stripped.startsWith(root) ? `./${stripped.slice(root.length)}` : undefined;
   let decoded: string;
   try {
     decoded = decodeURIComponent(cut < 0 ? stripped : stripped.slice(0, cut));
   } catch {
-    // A malformed escape names no file, so nothing is decoded: a root still cuts by its literal prefix (as before #660; only a
-    // POSIX root can match the url's own spelling), anything else is left as it is.
-    return stripped.startsWith(root) ? `./${stripped.slice(root.length)}` : undefined;
+    return literal();
   }
   // A POSIX root keeps its backslashes (a folder `a\b` is one name, which a url spells `a%5Cb`); a Windows root's are separators.
   const base = root.startsWith('/') ? root : root.replace(/\\/g, '/');
@@ -264,8 +266,12 @@ function fileUrlRootRelative(stripped: string, root: string): string | undefined
   const head = candidate.slice(0, base.length);
   if (foldCase ? foldAscii(head) !== foldAscii(base) : head !== base) return undefined;
   const rest = candidate.slice(base.length);
-  const written = /[?#%\\]/.test(rest) ? rest.split('/').map(encodeURIComponent).join('/') : rest;
-  return `./${written}${suffix}`;
+  try {
+    const written = /[?#%\\]/.test(rest) ? rest.split('/').map(encodeURIComponent).join('/') : rest;
+    return `./${written}${suffix}`;
+  } catch {
+    return literal();
+  }
 }
 
 /**

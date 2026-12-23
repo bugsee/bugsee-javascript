@@ -1826,6 +1826,13 @@ describe('POSIX and UNC ES module frames (#660)', () => {
     });
   });
 
+  it('never throws on a lone surrogate in a remainder that needs re-encoding', () => {
+    withRoot('/srv/app', () => {
+      expect(() => esm('file:///srv/app/a\uD800%23.mjs')).not.toThrow();
+      expect(esm('file:///srv/app/a\uD800%23.mjs').file).toBe('./a\uD800%23.mjs');
+    });
+  });
+
   it('reads a backslash in a POSIX folder name as the one name it is, not as a separator', () => {
     withRoot('/srv/a\\b', () => {
       expect(esm('file:///srv/a%5Cb/x.mjs').file).toBe('./x.mjs');
