@@ -1,14 +1,16 @@
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
-import { ArrayIsArray, MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
-import { type MergedCpuProfile, mergeCpuProfiles } from './cpu-profile-merge';
+import { ArrayIsArray, MathMax, MathMin, MathRound, NumberIsFinite } from '@bugsee/util';
+import { mergeCpuProfiles } from './cpu-profile-merge';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
+import { buildProfileDocument } from './profile-document';
 
 // The rolling CPU-profiling controller (node diagnostics). It runs the V8 sampling profiler continuously and
 // exposes a pull-at-report SNAPSHOT source that attaches the profile to the incident bundle as `profile.json`.
 // A rolling-restart timer cuts the profile into CHUNKS of at most 60 s; the chunks are retained for the whole
 // recording window (`rollingIntervalMs`), bounded by a memory backstop (oldest chunk dropped first, the newest
 // never), and a report merges them into ONE profile that ENDS at the report, so the just-occurred incident's
-// frames are in it. A truncated profile carries a top-level `bugsee` marker.
+// frames are in it. The document is a `.cpuprofile` plus a `debugIds` map and a `bugsee` header (clock anchor, and the
+// truncation marker on a truncated profile): see `profile-document.ts`.
 //
 // Both the rolling timer and the report snapshot call profiler.collect() (which stop+restarts the
 // session), so they MUST be serialized — two concurrent Profiler.stop calls would corrupt the inspector
@@ -265,7 +267,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       // wall-clock time since it was collected, or samples older than the window ride along.
       const idleUs = MathMax(0, now() - newest.at) * 1000;
       const cutoff = cutoffUs(newest) + idleUs;
-      const merged: MergedCpuProfile | undefined = mergeCpuProfiles(
+      const merged: CpuProfile | undefined = mergeCpuProfiles(
         parts.map((c) => c.profile),
         cutoff,
       );
@@ -273,19 +275,22 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       // Pruned against the same cutoff as the samples (the newest chunk's window, advanced by the idle time); the chunks after a failed collect were cut by
       // wall-clock age instead, and so are the drops.
       const lost = dropped.filter((d) => d.endUs >= cutoff);
-      // A COPY carries the marker: a lone chunk comes back from the merge as the retained object itself.
-      const out: MergedCpuProfile =
-        lost.length === 0
-          ? merged
+      // A COPY carries the header: a lone chunk comes back from the merge as the retained object itself. The clock anchor
+      // is measured on the newest chunk, which ends the profile: the wall-clock time it was collected (`at`) is the
+      // profile clock's `endTime`, so the profile clock's zero is `endTime` earlier (the collect's own latency is the error).
+      const out = buildProfileDocument(merged, {
+        timeOriginEpochMs: MathRound(newest.at - newest.profile.endTime / 1000),
+        ...(lost.length === 0
+          ? {}
           : {
-              ...merged,
-              bugsee: {
-                truncated: true,
+              truncation: {
                 reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
                 droppedChunks: lost.length,
                 droppedSamples: lost.reduce((n, d) => n + d.samples, 0),
               },
-            };
+            }),
+        ...(deps.onError !== undefined ? { onError: deps.onError } : {}),
+      });
       return [new CaptureDataEntryBase('profile', reportAt, out)];
     },
 

@@ -3,7 +3,7 @@
 // bundle's own file, so we can build a `file → debugId` map and stamp `debugId` onto captured stack frames
 // (so a report carries the join key that ties each frame to its uploaded source-map). Runtime-portable:
 // reaches the global only via an injectable seam, never imports node/DOM.
-import { ArrayIsArray, ObjectEntries, ObjectKeys } from '@bugsee/util';
+import { ArrayIsArray, ObjectEntries, ObjectFromEntries, ObjectKeys } from '@bugsee/util';
 import { sharedRegistry } from './shared-registry';
 import { parseV8Stack, type StackFrame } from './stack';
 
@@ -146,19 +146,24 @@ export function setDebugIdRegistrationVerifier(verifier: RegistrationVerifier | 
  * disk (the plugin deletes maps after upload by default) or was enabled before the bundle loaded; in those cases
  * the registration is intact and the plain join is correct. Without a verifier every registration is kept.
  */
-export function applyDebugIds(
-  frames: StackFrame[],
-  options: {
-    globalObject?: unknown;
-    parseStack?: (stack: string) => StackFrame[];
-    runtimeMapsStacks?: boolean;
-    verifyRegistration?: RegistrationVerifier;
-  } = {},
-): void {
+export function applyDebugIds(frames: StackFrame[], options: DebugIdOptions = {}): void {
+  attachDebugIds(frames, resolveDebugIdMap(options));
+}
+
+/** Where the registrations come from and how they are parsed and vetted (see {@link applyDebugIds}). */
+export interface DebugIdOptions {
+  globalObject?: unknown;
+  parseStack?: (stack: string) => StackFrame[];
+  runtimeMapsStacks?: boolean;
+  verifyRegistration?: RegistrationVerifier;
+}
+
+/** The `file → debugId` map of the current registrations, vetted by the verifier when the runtime maps stacks. */
+function resolveDebugIdMap(options: DebugIdOptions): Map<string, string> {
   const globalObject = options.globalObject ?? (globalThis as unknown);
   const debugIds = readDebugIds(globalObject);
   if (ObjectKeys(debugIds).length === 0) {
-    return;
+    return new Map();
   }
   const parseStack = options.parseStack ?? parseV8Stack;
   const verifier = options.verifyRegistration ?? INSTALLED.verifier;
@@ -168,5 +173,26 @@ export function applyDebugIds(
     verifier !== undefined && (options.runtimeMapsStacks ?? runtimeMapsStacks())
       ? verifier
       : undefined;
-  attachDebugIds(frames, buildDebugIdMap(debugIds, parseStack, verify));
+  return buildDebugIdMap(debugIds, parseStack, verify);
+}
+
+/**
+ * The `debugIds` map of a `profile.json`: `{ <file>: <debugId> }` for the files in `files` that a stamped bundle
+ * registered, from the SAME registrations, parser and verifier as the crash-frame stamp (so both share one id space).
+ * Each key is the caller's own string, matched by exact equality with the registration's scrubbed top-frame file, and
+ * appears once. `undefined`, never `{}`, when no file has an id (no build injected any, or none of these files).
+ */
+export function debugIdsForFiles(
+  files: Iterable<string>,
+  options: DebugIdOptions = {},
+): Record<string, string> | undefined {
+  const map = resolveDebugIdMap(options);
+  const found = new Map<string, string>();
+  for (const file of files) {
+    const debugId = map.get(file);
+    if (debugId !== undefined) {
+      found.set(file, debugId);
+    }
+  }
+  return found.size === 0 ? undefined : ObjectFromEntries(found);
 }

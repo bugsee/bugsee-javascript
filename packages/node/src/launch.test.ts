@@ -3165,7 +3165,10 @@ describe('launch — capture recovery', () => {
     const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
     expect('profile.json' in files).toBe(true);
     // profile.json is the single bare .cpuprofile object (the assembler's profile special-case).
-    expect(JSON.parse(strFromU8(files['profile.json'] as Uint8Array))).toEqual(cpuProfile);
+    expect(JSON.parse(strFromU8(files['profile.json'] as Uint8Array))).toEqual({
+      ...cpuProfile,
+      bugsee: { timeOriginEpochMs: expect.any(Number) }, // the wall-clock anchor (#621)
+    });
   });
 
   it('a cpuProfiler override returning a sample-less profile: one onError, no profile.json', async () => {
@@ -3303,7 +3306,14 @@ describe('launch — capture recovery', () => {
     expect(crash.exception.frames[0].data).toMatchObject({ member: 'crunch', line: 10, column: 3 });
     expect(JSON.parse(strFromU8(files['request.json'] as Uint8Array)).signatures).toBeUndefined();
     // The hang's own profile is still in the bundle (the report reused the held segment, not an empty one).
-    expect(JSON.parse(strFromU8(files['profile.json'] as Uint8Array))).toEqual(cpuProfile);
+    expect(JSON.parse(strFromU8(files['profile.json'] as Uint8Array))).toEqual({
+      ...cpuProfile,
+      // the frame url is scrubbed like a crash frame's file (`file://` stripped): the same data class (#621)
+      nodes: cpuProfile.nodes.map((n, i) =>
+        i === 1 ? { ...n, callFrame: { ...n.callFrame, url: '/srv/app.js' } } : n,
+      ),
+      bugsee: { timeOriginEpochMs: expect.any(Number) }, // the wall-clock anchor (#621)
+    });
     expect(cpuProfiler.collect).toHaveBeenCalledTimes(1);
     // The rest of a burst reuses the held segment (the stall length reaches the controller, so it is reusable).
     onHang?.('medium', 1, began); // the same episode: the same start

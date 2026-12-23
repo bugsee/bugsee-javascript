@@ -14,17 +14,6 @@ interface NodeLike {
   [key: string]: unknown;
 }
 
-/** The top-level `bugsee` key of a truncated `profile.json` (same shape as the browser's). */
-export interface TruncationMarker {
-  truncated: true;
-  /** The budget that tripped (the most recent drop's). */
-  reason: 'samples' | 'stacks';
-  droppedChunks: number;
-  droppedSamples: number;
-}
-
-export type MergedCpuProfile = CpuProfile & { bugsee?: TruncationMarker };
-
 /** Absolute (microsecond) time of every sample of one segment. */
 function sampleTimes(profile: CpuProfile): number[] {
   let t = profile.startTime;

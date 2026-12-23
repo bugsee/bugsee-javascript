@@ -223,7 +223,12 @@ function sanitizeQueryTail(url: string): string {
   return file.slice(0, cut) + tail + (match === null ? '' : (match[2] as string));
 }
 
-function scrubFramePath(path: string): string {
+/**
+ * Scrub ONE frame location (no `:line:col`) by the rules every crash frame goes through: a URL through the URL sanitizer,
+ * `file://` stripped, a dependency cut at its first `node_modules/`, an application path relative to the app root.
+ * Exported for `profile.json`, whose `callFrame.url` must be the same data class (and the same join key) as a crash frame's `file`.
+ */
+export function scrubFramePath(path: string): string {
   // Round 15: the origin of an eval frame is a frame location of its own, scrubbed the same way (relative to the app root, a dependency
   // from node_modules): left absolute, the crash trace, data.source and the description changed with the install directory.
   if (path.startsWith('eval at ')) {

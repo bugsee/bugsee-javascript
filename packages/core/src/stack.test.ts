@@ -8,6 +8,7 @@ import {
   parseLocation,
   parseV8Stack,
   type StackFrame,
+  scrubFramePath,
   scrubStackText,
   setStackAppRoot,
 } from './stack';
@@ -1604,5 +1605,24 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
         column: 28,
       });
     });
+  });
+});
+
+describe('scrubFramePath (shared with profile.json frame urls)', () => {
+  it('applies the crash-frame rules to one location', () => {
+    setStackAppRoot('/Users/alice/app');
+    try {
+      expect(scrubFramePath('file:///Users/alice/app/src/main.mjs')).toBe('./src/main.mjs');
+      expect(scrubFramePath('/Users/alice/app/node_modules/x/y.js')).toBe('node_modules/x/y.js');
+      expect(scrubFramePath('/opt/other/z.js')).toBe('/opt/other/z.js');
+      expect(scrubFramePath('node:internal/timers')).toBe('node:internal/timers');
+      expect(scrubFramePath('')).toBe('');
+      expect(scrubFramePath('https://u:pw@cdn.example/app.js?v=2')).not.toContain('pw');
+      expect(scrubFramePath('https://u:pw@cdn.example/app.js?v=2')).toBe(
+        parseLocation('https://u:pw@cdn.example/app.js?v=2').file,
+      );
+    } finally {
+      setStackAppRoot(undefined);
+    }
   });
 });

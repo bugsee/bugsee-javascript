@@ -8,6 +8,16 @@ import process from 'node:process';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
 import { fireBeforeCases } from './before-fail-open';
 
+// The id this file is stamped with (the `//# debugId=` comment at its end: a runtime that maps stacks, tsx's `--enable-source-maps`,
+// only joins a registration whose file still carries it).
+const E2E_SCENARIO_DEBUG_ID = '5f3c1c2e-7a4b-4c1e-9d2a-0b6e8f4a1c77';
+
+// What the build plugin's injected stub does for a stamped bundle: register this module's debug id under the stack whose TOP frame
+// is this very file. The report's crash frames, and (#621) the CPU profile's `debugIds`, join to a source map through it.
+const registry = globalThis as unknown as { _bugseeDebugIds?: Record<string, string> };
+registry._bugseeDebugIds = registry._bugseeDebugIds ?? {};
+registry._bugseeDebugIds[new Error().stack ?? ''] = E2E_SCENARIO_DEBUG_ID;
+
 export type LaunchFn = (token: string, options?: BugseeLaunchOptions) => Bugsee | Promise<Bugsee>;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1221,3 +1231,5 @@ async function runDoubleSignal(
   await sleep(5000);
   console.log('e2e once survived');
 }
+
+//# debugId=5f3c1c2e-7a4b-4c1e-9d2a-0b6e8f4a1c77

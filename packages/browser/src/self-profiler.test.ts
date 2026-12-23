@@ -207,6 +207,9 @@ function fakeVisibility(hiddenAtStart = false) {
   };
 }
 
+const ORIGIN = 1_700_000_000_000;
+const ANCHOR = { timeOriginEpochMs: ORIGIN };
+
 describe('chunked retention', () => {
   const setup = (traces: ProfilerTrace[], over: Record<string, unknown> = {}) => {
     const { P, made } = fakeProfilers(traces);
@@ -218,6 +221,7 @@ describe('chunked retention', () => {
       windowMs: 3_600_000,
       sampleIntervalMs: 10,
       perfNow: () => now,
+      timeOriginMs: () => ORIGIN,
       ...over,
     });
     return {
@@ -244,6 +248,7 @@ describe('chunked retention', () => {
             callFrame: { functionName: string };
           }[];
           bugsee?: unknown;
+          debugIds?: unknown;
         }
       | undefined;
 
@@ -280,7 +285,7 @@ describe('chunked retention', () => {
     // 6 real samples + the 2 (program) fillers that close the stacks before the two chunk gaps
     expect(p?.samples).toHaveLength(8);
     expect(p?.nodes.reduce((a, n) => a + n.hitCount, 0)).toBe(8);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('drops a chunk shorter than 5 s that a timer ended, but not one at exactly 5 s', async () => {
@@ -554,6 +559,7 @@ describe('chunked retention', () => {
     expect(real(p)).toHaveLength(MAX_RETAINED_SAMPLES / 2 + 1);
     expect(p?.startTime).toBe(2e11 * 1000);
     expect(p?.bugsee).toEqual({
+      ...ANCHOR,
       truncated: true,
       reason: 'samples',
       droppedChunks: 2,
@@ -577,7 +583,7 @@ describe('chunked retention', () => {
       trace({ samples: samplesAt(1e11, half, 10_000) }),
     );
     expect(real(bySamples)).toHaveLength(MAX_RETAINED_SAMPLES);
-    expect(bySamples?.bugsee).toBeUndefined();
+    expect(bySamples?.bugsee).toEqual(ANCHOR);
     const stacky = (from: number) =>
       trace({
         frames: [{ name: 'f' }],
@@ -586,7 +592,7 @@ describe('chunked retention', () => {
       });
     const byStacks = await run(stacky(0), stacky(1e11));
     expect(real(byStacks)).toHaveLength(4);
-    expect(byStacks?.bugsee).toBeUndefined();
+    expect(byStacks?.bugsee).toEqual(ANCHOR);
   });
 
   it('backstop on stacks: a few samples but many unique stacks still trips it', async () => {
@@ -620,7 +626,7 @@ describe('chunked retention', () => {
     setNow(1);
     const p = await profileOf(sp);
     expect(real(p)).toHaveLength(MAX_RETAINED_SAMPLES + 5);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('a chunk the backstop dropped that has since left the window is not a truncation', async () => {
@@ -641,7 +647,7 @@ describe('chunked retention', () => {
     await flush();
     setNow(5_000_000); // far later: chunk 1's end is outside the 1 000 s window
     const p = await profileOf(sp);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('a chunk a report ended stays even when it is not the newest and is under 5 s', async () => {
@@ -682,7 +688,7 @@ describe('chunked retention', () => {
     setNow(1_000_000 + MAX_RETAINED_SAMPLES / 2); // the window now starts exactly where chunk 1 ended: it still counts
     expect((await profileOf(sp))?.bugsee).toMatchObject({ droppedChunks: 1 });
     setNow(1_150_000); // chunk 1 ended ~75 k..: out of window; chunk 2 (ended 100 k + 75 k) is in
-    expect((await profileOf(sp))?.bugsee).toBeUndefined();
+    expect((await profileOf(sp))?.bugsee).toEqual(ANCHOR);
   });
 
   it('a report restarts the chunk timer: the sliver the old timer would have cut never exists', async () => {
@@ -894,7 +900,7 @@ describe('chunked retention', () => {
     setNow(60);
     const p = await profileOf(sp);
     expect(real(p)).toHaveLength(3);
-    expect(p?.bugsee).toBeUndefined();
+    expect(p?.bugsee).toEqual(ANCHOR);
   });
 
   it('the marker reports the MOST RECENT drop reason when drops had different reasons', async () => {
@@ -1046,6 +1052,150 @@ function fakeProfilers(traces: ProfilerTrace[]) {
 const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 };
+
+describe('profile.json header and debugIds', () => {
+  const setup = (over: Record<string, unknown> = {}, traces: ProfilerTrace[] = [trace()]) => {
+    const { P } = fakeProfilers(traces);
+    const { scheduler } = fakeScheduler();
+    const sp = createSelfProfiler({
+      profilerCtor: P as never,
+      scheduler,
+      windowMs: 3_600_000,
+      sampleIntervalMs: 10,
+      perfNow: () => 50,
+      timeOriginMs: () => ORIGIN,
+      ...over,
+    });
+    sp.start();
+    return sp;
+  };
+  const dataOf = async (sp: ReturnType<typeof createSelfProfiler>) =>
+    (await sp.snapshot(1))[0]?.data as {
+      bugsee?: unknown;
+      debugIds?: Record<string, string>;
+      nodes: { callFrame: { url: string } }[];
+    };
+
+  it('carries the wall-clock anchor in the bugsee header of every profile', async () => {
+    const data = await dataOf(setup());
+    expect(data.bugsee).toEqual({ timeOriginEpochMs: ORIGIN });
+  });
+
+  it('rounds the anchor to whole milliseconds', async () => {
+    const data = await dataOf(setup({ timeOriginMs: () => 1_700_000_000_000.6 }));
+    expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
+      1_700_000_000_001,
+    );
+  });
+
+  it('defaults the anchor to performance.timeOrigin', async () => {
+    const data = await dataOf(setup({ timeOriginMs: undefined }));
+    expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
+      Math.round(performance.timeOrigin),
+    );
+  });
+
+  it('falls back to wall clock minus performance.now() where timeOrigin is unavailable', async () => {
+    vi.stubGlobal('performance', { now: () => 0 });
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_123);
+    try {
+      const data = await dataOf(setup({ timeOriginMs: undefined, perfNow: () => 1000 }));
+      expect((data.bugsee as { timeOriginEpochMs: number }).timeOriginEpochMs).toBe(
+        1_699_999_999_123,
+      );
+    } finally {
+      wall.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('adds debugIds keyed by the exact callFrame.url, only for urls the profile references, once each', async () => {
+    const seen: string[][] = [];
+    const sp = setup({
+      debugIds: (urls: string[]) => {
+        seen.push([...urls]);
+        return { 'https://app.example/main.js?token=%3Credacted%3E': 'id-1' };
+      },
+    });
+    const data = await dataOf(sp);
+    expect(data.debugIds).toEqual({ 'https://app.example/main.js?token=%3Credacted%3E': 'id-1' });
+    // the sanitized url of both stacks' frames, once, and never the empty url of (root) / (program)
+    expect(seen).toEqual([['https://app.example/main.js?token=%3Credacted%3E']]);
+    expect(data.nodes.map((n) => n.callFrame.url)).toContain(Object.keys(data.debugIds ?? {})[0]);
+  });
+
+  it('omits debugIds when the resolver finds none (never an empty object)', async () => {
+    const data = await dataOf(setup({ debugIds: () => undefined }));
+    expect('debugIds' in data).toBe(false);
+  });
+
+  it('a throwing resolver costs the map, never the profile', async () => {
+    const onError = vi.fn();
+    const data = await dataOf(
+      setup({
+        onError,
+        debugIds: () => {
+          throw new Error('registry');
+        },
+      }),
+    );
+    expect('debugIds' in data).toBe(false);
+    expect(data.nodes.length).toBeGreaterThan(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  describe('against real registrations (the crash-frame stamp)', () => {
+    const bundleStack = (file: string) => `Error\n    at <anonymous> (${file}:1:234)`;
+    const withRegistry = async (registry: Record<string, string>, resources: string[]) => {
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      g._bugseeDebugIds = registry;
+      try {
+        const sp = setup({}, [
+          trace({
+            resources,
+            frames: resources.map((_, i) => ({ name: `f${i}`, resourceId: i, line: 1, column: 1 })),
+            stacks: resources.map((_, i) => ({ frameId: i })),
+            samples: resources.map((_, i) => ({ timestamp: 10 * (i + 1), stackId: i })),
+          }),
+        ]);
+        return await dataOf(sp);
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    };
+
+    it('keys equal the profile callFrame.url set for a url with a query string and one with a fragment', async () => {
+      const resources = [
+        'https://cdn.example/a.js?v=2',
+        'https://cdn.example/b.js#frag',
+        'https://cdn.example/c.js?token=SECRET',
+        'https://cdn.example/none.js',
+      ];
+      // a stamped build registers the SANITIZED top frame (that is what a crash frame carries too)
+      const registry = {
+        [bundleStack('https://cdn.example/a.js?v=2')]: 'id-a',
+        [bundleStack('https://cdn.example/b.js#frag')]: 'id-b',
+        [bundleStack('https://cdn.example/c.js?token=SECRET')]: 'id-c',
+        [bundleStack('https://cdn.example/unreferenced.js')]: 'id-u',
+      };
+      const data = await withRegistry(registry, resources);
+      const urls = new Set(data.nodes.map((n) => n.callFrame.url));
+      const keys = Object.keys(data.debugIds ?? {});
+      expect(keys.length).toBe(3);
+      for (const key of keys) expect(urls.has(key)).toBe(true);
+      expect(data.debugIds?.['https://cdn.example/a.js?v=2']).toBe('id-a');
+      expect(Object.values(data.debugIds ?? {}).sort()).toEqual(['id-a', 'id-b', 'id-c']);
+      expect(JSON.stringify(data)).not.toContain('SECRET');
+    });
+
+    it('has no debugIds without a stamped build', async () => {
+      const data = await withRegistry({}, ['https://cdn.example/a.js']);
+      expect('debugIds' in data).toBe(false);
+    });
+  });
+});
 
 describe('createSelfProfiler', () => {
   it('reports once and stays off where the Profiler API is missing', async () => {

@@ -1,6 +1,12 @@
-import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
+import {
+  type CaptureDataEntry,
+  CaptureDataEntryBase,
+  debugIdsForFiles,
+  type Scheduler,
+} from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
 import { MathCeil, MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
+import { parseStack } from './stack';
 
 // Opt-in sampled CPU profiling in the browser, over the JS Self-Profiling API (`new Profiler({ sampleInterval,
 // maxBufferSize })`, Chromium 94+). It produces the SAME `profile` FileType node does: `profile.json`, a bare V8
@@ -52,21 +58,31 @@ export interface BrowserCpuProfile {
   endTime: number;
   samples: number[];
   timeDeltas: number[];
-  /** Present only when the memory backstop dropped chunks that were still inside the window (see `TruncationMarker`). */
-  bugsee?: TruncationMarker;
+  /**
+   * The source-map join: `{ <callFrame.url>: <debugId> }` for the scripts of a stamped build that the profile references
+   * (exact string keys, deduplicated). Absent when no script has an id.
+   */
+  debugIds?: Record<string, string>;
+  /** The header (see `ProfileHeader`): always present on what `snapshot` returns. */
+  bugsee?: ProfileHeader;
 }
 
 /**
- * The top-level `bugsee` key of a truncated `profile.json`. DevTools and speedscope ignore unknown keys, and neither
- * the upload contract nor the platform spec constrains the body of a `profile` file (only its FileType), so the
- * marker rides the profile itself.
+ * The top-level `bugsee` key of `profile.json` (spec: `sdk/reporting/bundle/profile.md`). DevTools and speedscope ignore
+ * unknown keys. It always carries the wall-clock anchor; the truncation fields ride it only when the memory backstop
+ * dropped chunks that were still inside the window.
  */
-export interface TruncationMarker {
-  truncated: true;
+export interface ProfileHeader {
+  /**
+   * Epoch milliseconds at which the profile's monotonic clock read 0 (`performance.timeOrigin`): the wall time of a
+   * sample is `timeOriginEpochMs + (startTime + sum(timeDeltas)) / 1000`.
+   */
+  timeOriginEpochMs: number;
+  truncated?: true;
   /** The budget that tripped (the most recent drop's). */
-  reason: 'samples' | 'stacks';
-  droppedChunks: number;
-  droppedSamples: number;
+  reason?: 'samples' | 'stacks';
+  droppedChunks?: number;
+  droppedSamples?: number;
 }
 
 /** V8's own name for time with no JS on the stack (native work, or idle): a sample that carries no `stackId`. */
@@ -241,6 +257,25 @@ function pruneUnsampledNodes(nodes: CpuProfileNode[], points: Array<{ id: number
   for (const point of points) point.id = renumbered.get(point.id) as number;
 }
 
+/**
+ * Add the `debugIds` map of the scripts `profile` references. A resolver that throws costs the map (reported once through
+ * `onError`), never the profile.
+ */
+function attachDebugIds(
+  profile: BrowserCpuProfile,
+  resolve: (urls: string[]) => Record<string, string> | undefined,
+  report: (error: unknown) => void,
+): void {
+  const urls = new Set<string>();
+  for (const node of profile.nodes) if (node.callFrame.url !== '') urls.add(node.callFrame.url);
+  try {
+    const ids = resolve([...urls]);
+    if (ids !== undefined) profile.debugIds = ids;
+  } catch (error) {
+    report(error);
+  }
+}
+
 /** The page-visibility seam: the profiler pauses while the tab is hidden. */
 export interface PageVisibility {
   isHidden(): boolean;
@@ -264,6 +299,13 @@ export interface SelfProfilerDeps {
   perfNow?: () => number;
   /** Receives the one-time "cannot profile" report and any stop failure. */
   onError?: (error: unknown) => void;
+  /** Epoch milliseconds of `performance.timeOrigin`, the profile clock's zero (the wall-clock anchor); injectable for tests. */
+  timeOriginMs?: () => number;
+  /**
+   * The `debugIds` of the scripts a profile references (`urls` are its `callFrame.url`s, deduplicated, never empty):
+   * `undefined` for none. Default: the crash-frame stamp's registrations and browser stack parser.
+   */
+  debugIds?: (urls: string[]) => Record<string, string> | undefined;
 }
 
 export interface SelfProfiler {
@@ -339,6 +381,15 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
     MIN_SAMPLE_INTERVAL_MS,
   );
   const perfNow = deps.perfNow ?? ((): number => performance.now());
+  const timeOriginMs =
+    deps.timeOriginMs ??
+    ((): number => {
+      const origin = (globalThis as unknown as { performance?: { timeOrigin?: number } })
+        .performance?.timeOrigin;
+      // A host with no `timeOrigin` still has a wall clock and `performance.now()`: their difference is the same instant.
+      return NumberIsFinite(origin) ? (origin as number) : Date.now() - perfNow();
+    });
+  const debugIdsFor = deps.debugIds ?? ((urls: string[]) => debugIdsForFiles(urls, { parseStack }));
   const chunkMs = positive(deps.chunkMs ?? CHUNK_MS, CHUNK_MS);
   // The buffer is sized from the CHUNK, never the window: it is bounded however long `maxRecordingTime` is.
   const maxBufferSize = MathCeil((chunkMs / sampleIntervalMs) * BUFFER_CHUNKS);
@@ -536,15 +587,19 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
           const cutoff = perfNow() - windowMs;
           const profile = convertProfilerTraces(reportChunks(cutoff), cutoff, sampleIntervalMs);
           if (profile === undefined) return [];
+          attachDebugIds(profile, debugIdsFor, report);
           const lost = dropped.filter((d) => d.end >= cutoff);
-          if (lost.length > 0) {
-            profile.bugsee = {
-              truncated: true,
-              reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
-              droppedChunks: lost.length,
-              droppedSamples: lost.reduce((sum, d) => sum + d.samples, 0),
-            };
-          }
+          profile.bugsee = {
+            timeOriginEpochMs: MathRound(timeOriginMs()),
+            ...(lost.length > 0
+              ? {
+                  truncated: true as const,
+                  reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
+                  droppedChunks: lost.length,
+                  droppedSamples: lost.reduce((sum, d) => sum + d.samples, 0),
+                }
+              : {}),
+          };
           return [new CaptureDataEntryBase('profile', now, profile)];
         } catch (error) {
           report(error); // a malformed trace costs the profile, never the report

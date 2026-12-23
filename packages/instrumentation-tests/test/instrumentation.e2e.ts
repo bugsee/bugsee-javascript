@@ -61,6 +61,9 @@ const parseJson = <T>(bytes: Uint8Array | undefined): T =>
 const parseBundles = (collector: MockCollector): ParsedBundle[] =>
   sharedParseBundles(collector) as ParsedBundle[];
 
+// The id `app/scenario.ts` is stamped with (its `//# debugId=` tail and its registration): not imported, so this process stays unstamped.
+const E2E_SCENARIO_DEBUG_ID = '5f3c1c2e-7a4b-4c1e-9d2a-0b6e8f4a1c77';
+
 const targets = runtimeTargets();
 for (const t of targets) {
   if (t.bin === undefined) {
@@ -214,12 +217,32 @@ describe.each(
 
       // A real V8 CPU profile is attached (profiling: true).
       expect(bundle.files['profile.json'], 'no profile.json attached').toBeDefined();
-      const profile = parseJson<{ nodes: unknown[]; startTime: number }>(
-        bundle.files['profile.json'],
-      );
+      const profile = parseJson<{
+        nodes: { callFrame: { functionName: string; url: string } }[];
+        startTime: number;
+        endTime: number;
+        debugIds?: Record<string, string>;
+        bugsee?: { timeOriginEpochMs: number; truncated?: true };
+      }>(bundle.files['profile.json']);
       expect(Array.isArray(profile.nodes)).toBe(true);
       expect(profile.nodes.length).toBeGreaterThan(0);
       expect(typeof profile.startTime).toBe('number');
+
+      // #621: the wall-clock anchor places the profile's last sample inside this run (node: the monotonic clock's zero is
+      // boot; bun: the profile clock is already epoch, anchor ~0), and an untruncated profile carries the anchor only.
+      const lastSampleMs = (profile.bugsee?.timeOriginEpochMs as number) + profile.endTime / 1000;
+      expect(Math.abs(lastSampleMs - Date.now())).toBeLessThan(10 * 60_000);
+      expect(profile.bugsee?.truncated).toBeUndefined();
+      // Frame urls are scrubbed like crash-frame files: no `file://`, and nothing absolute from the app's own tree.
+      const urls = new Set(profile.nodes.map((n) => n.callFrame.url));
+      for (const url of urls) expect(url.startsWith('file://')).toBe(false);
+      // The stamped scenario module is joined by the EXACT url its frames carry, and only referenced scripts get an entry.
+      const spin = profile.nodes.find((n) => n.callFrame.functionName === 'e2eHangSpin');
+      const scenarioUrl = [...urls].find((u) => u.endsWith('scenario.ts'));
+      expect(scenarioUrl, `no scenario.ts frame url in ${[...urls].join(', ')}`).toBeDefined();
+      expect(profile.debugIds).toEqual({ [scenarioUrl as string]: E2E_SCENARIO_DEBUG_ID });
+      expect(spin === undefined || urls.has(spin.callFrame.url)).toBe(true);
+      for (const key of Object.keys(profile.debugIds ?? {})) expect(urls.has(key)).toBe(true);
     });
 
     it('the crash.json is self-describing — source_sdk routes it without the environment', () => {
