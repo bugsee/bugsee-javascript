@@ -1687,6 +1687,13 @@ describe('Windows ES module frames (#657)', () => {
     });
   });
 
+  it('keeps a fragment on its own (no query) and encodes a # in the name', () => {
+    withRoot('C:\\Users\\alice\\app', () => {
+      expect(esm('file:///C:/Users/alice/app/src/a.mjs#frag').file).toBe('./src/a.mjs#frag');
+      expect(esm('file:///C:/Users/alice/app/src/a%23b.mjs').file).toBe('./src/a%23b.mjs');
+    });
+  });
+
   it('cuts a dependency at node_modules as before', () => {
     withRoot('C:\\Users\\alice\\app', () => {
       expect(esm('file:///C:/Users/alice/app/node_modules/x/y.mjs').file).toBe(
@@ -1700,6 +1707,10 @@ describe('Windows ES module frames (#657)', () => {
       expect(esm('file:///C:/Users/alice/other/a.mjs').file).toBe('/C:/Users/alice/other/a.mjs');
       expect(esm('file:///D:/app/a.mjs').file).toBe('/D:/app/a.mjs');
       expect(esm('file:///srv/app/a.mjs').file).toBe('/srv/app/a.mjs');
+      // the same path on ANOTHER volume is another file
+      expect(esm('file:///D:/Users/alice/app/src/a.mjs').file).toBe(
+        '/D:/Users/alice/app/src/a.mjs',
+      );
     });
     expect(esm('file:///C:/Users/alice/app/a.mjs').file).toBe('/C:/Users/alice/app/a.mjs');
   });

@@ -369,6 +369,27 @@ describe('buildProfileDocument', () => {
       }
     });
 
+    it('a root-level Windows file whose name holds a % does not take the id registered for the ES module a#b.mjs', () => {
+      setStackAppRoot('C:\\app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // a CommonJS file literally named `a%23b.mjs`: decoded path `C:\app\a%23b.mjs`, spelled `./a%23b.mjs` (the ES module `a#b.mjs`'s key)
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///C:/app/a%23b.mjs:1:2)': 'esm-hash',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///C:/app/a%2523b.mjs']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(frameUrls(doc)).toEqual(['', './a%2523b.mjs']);
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
     it('a Windows file under the root joins a CommonJS registration and an ES module one', () => {
       setStackAppRoot('C:\\app');
       const seen: string[][] = [];

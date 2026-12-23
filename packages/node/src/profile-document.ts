@@ -11,7 +11,7 @@ import type { CpuProfile } from './cpu-profiler';
 // `node_modules/`, an application path relative to the app root), so the profile carries the same data class as a crash
 // report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way) equal the urls the frames carry.
 // Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). On a Windows host a file under the
-// app root is written relative with forward slashes, exactly as an ES module crash frame is (bugsee-javascript#657); the join covers both spellings.
+// app root (outside `node_modules/`) is written relative with forward slashes, as an ES module crash frame is (bugsee-javascript#657); a dependency under the root is written `./node_modules\\…` here where its crash frame is cut to `node_modules/…`, and the join covers both spellings.
 
 /** The top-level `bugsee` key of `profile.json`. */
 export interface ProfileHeader {
@@ -56,8 +56,8 @@ interface FrameNode {
  * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
  * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
  * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
- * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
- * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
+ * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) a file under a drive-letter application root is
+ * written as an ES module crash frame is (relative, forward slashes; the decoded backslash form only serves the join); any other
  * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join. The encoded spelling
  * is likewise kept when the decoded path (as written, below the application root or `node_modules/`) holds a `?`, `#` or `%` (the decoded spelling of two different files could collide); on a backslash host such a file UNDER the root is written as its decoded relative path with each segment encoded (`./src/C%23/util.js`, no volume or user name), the decoded spelling then only serving the join (an ES module crash frame under a drive-letter root ships that same relative spelling since #657); a decoded spelling holding `?`, `#` or `%` on a POSIX host is never a join alternate (it would read as another module's key).
  */
@@ -90,9 +90,8 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   // The path alone is scrubbed and the suffix appended after: a `?next=https://…` in the suffix would otherwise read as a url and
   // skip the application-root cut (an ES module crash frame of the same url takes the same route, the scheme being stripped before the url test; a suffix that itself holds `/node_modules/` is the one case where a crash frame cuts differently, the join still works through the alternate spelling).
   const scrubbed = scrubFramePath(path) + suffix;
-  // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
-  // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
-  // encoded spelling (an ES module crash frame's), which the cut handles.
+  // A backslash path that did not take the drive-letter route above (a `\\server\share` root, or outside the root): the decoded form is
+  // written only when it came out relative to the root; any other path keeps the encoded spelling (an ES module crash frame's).
   // A decoded `?`, `#` or `%` in the path (`a%3Fb.mjs`, a directory `d%3F/`, a file literally named `a%3Fb.mjs`) would read as a url
   // suffix or as another file's escape and collide with a different module's frame: keep an encoded spelling, which is
   // injective (the absolute one, or on a backslash host under the root the relative one below). Only what the scrubber WRITES counts: everything before the first `node_modules/` (or the application root) is cut off, so it cannot make two frames collide.
