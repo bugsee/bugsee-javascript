@@ -1350,6 +1350,33 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       expect(scrubStackText(anonClock)).toBe(`    at ${R}`);
     });
 
+    it('a data url with whitespace around its mime type (Bun accepts it) opens a span like any other', () => {
+      for (const head of [
+        'data:text/javascript ,',
+        'data: text/javascript,',
+        'data:text/javascript\t,',
+      ]) {
+        const stack = [
+          'Error: x',
+          `    at f (${head}export function f(){`,
+          '// SECRET1 pw=hunter2',
+          'throw new Error("x")',
+          '}:3:11)',
+          '    at /app/odd.mjs:4:42',
+        ].join('\n');
+        expect(scrubStackText(stack)).toBe(`Error: x\n    at f (${R})\n    at /app/odd.mjs:4:42`);
+        expect(parseV8Stack(stack)).toEqual([
+          { function: 'f', file: R },
+          { file: '/app/odd.mjs', line: 4, column: 42 },
+        ]);
+      }
+    });
+
+    it('a debugId suffix that makes the whole line look closed does not close an open frame', () => {
+      const stack = '    at f (data:text/javascript,SECRET1 debugId=a:1:2)\n    at SECRET2 (y:1:2)';
+      expect(scrubStackText(stack)).toBe(`    at f (${R})`);
+    });
+
     it('a stack whose last line before the frames is no closer is cut to its end', () => {
       const stack = [
         'Error: boom',

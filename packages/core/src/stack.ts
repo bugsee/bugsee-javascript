@@ -376,8 +376,8 @@ const LOCATION = /^([\s\S]+):(\d+):(\d+)$/;
 // the last one ending in `:line:col)`. The first line is OPEN: it is shaped like a data url and has no position (its own `)` may be source code, `foo()`, not a closer);
 // the lines up to the one that closes it are body (#654).
 // Shaped as a data url (`data:<mime>[;params],`): a message line such as `    at data: field is required` is not one, and neither is the redacted name itself.
-const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=[^\s,;]*[;,])/i;
-const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=[^\s,;]*[;,])/i;
+const OPEN_DATA_SITE = /^(.*?) \(\s*(?:file:\/\/)?\/*data:(?=\s*[^\s,;]*\s*[;,])/i;
+const OPEN_DATA_FILE = /^\s*(?:file:\/\/)?\/*data:(?=\s*[^\s,;]*\s*[;,])/i;
 // What ends an ANONYMOUS data: frame (`:line:col`, the `)` optional: a `)` is the next ordinary frame's, not a closer of its own), unless the tail is a clock /
 // ISO time (`// built 12:30:45`, `T16:13:13`): the end of a source line, not a position. A body ending in a digit whose position reads like a clock
 // (a two-digit line and a two-digit column) is then read as open, the safe side: frames up to the next one with a position are spent as body. A NAMED frame is closed only by NAMED_LOCATION_CLOSE.
