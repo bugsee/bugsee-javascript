@@ -496,6 +496,18 @@ describe('buildProfileDocument', () => {
     // A Windows host: `fileURLToPath` answers with backslashes, which the scrubber's `/node_modules/` cut and its app-root match
     // (`/`-spelled) cannot see, so the frame keeps the ENCODED url's scrubbed spelling (the one an ES module crash frame has) and
     // the decoded path only serves the join (a CommonJS registration is `C:\...`).
+    it('a Windows dependency whose decoded path holds a # is shown as its ES module crash frame is (cut at node_modules, encoded)', () => {
+      setStackAppRoot('C:\\proj');
+      const url = 'file:///C:/proj/node_modules/p%23/a.js';
+      const crash = parseV8Stack(`Error\n    at f (${url}:1:2)`)[0]?.file;
+      const doc = buildProfileDocument(profile([url]), {
+        timeOriginEpochMs: 0,
+        fileUrlToPath: () => 'C:\\proj\\node_modules\\p#\\a.js',
+      });
+      expect(crash).toBe('node_modules/p%23/a.js');
+      expect(frameUrls(doc)).toEqual(['', crash]);
+    });
+
     it('on a backslash-path host keeps the encoded spelling for the frame and joins a decoded registration', () => {
       const doc = (() => {
         const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
