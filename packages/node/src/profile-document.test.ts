@@ -306,6 +306,30 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ 'node_modules/pkg/a.js': 'win-id' });
     });
 
+    it('on a backslash-path host a file under the application root is written relative, as its CommonJS crash frame is', () => {
+      setStackAppRoot('C:\\proj');
+      const doc = buildProfileDocument(
+        profile(['file:///C:/proj/src/a.js', 'file:///D:/other/b.js']),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: () => undefined,
+          fileUrlToPath: (u) => u.replace('file:///', '').replace(/\//g, '\\'),
+        },
+      );
+      // under the root: the decoded spelling (what the scrubber can relativize); elsewhere: the encoded one, as an ES module frame
+      expect(frameUrls(doc)).toEqual(['', './src\\a.js', '/D:/other/b.js']);
+    });
+
+    it('the backslash test looks at the path only, not at a backslash in the query', () => {
+      setStackAppRoot('/srv/app');
+      const doc = buildProfileDocument(profile(['file:///srv/app/a.mjs?p=a\\b']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => undefined,
+        fileUrlToPath: (u) => u.replace('file://', ''),
+      });
+      expect(frameUrls(doc)).toEqual(['', './a.mjs?p=a\\b']);
+    });
+
     posixIt('asks the resolver for each distinct form once', () => {
       setStackAppRoot('/srv/my app');
       const seen: string[][] = [];

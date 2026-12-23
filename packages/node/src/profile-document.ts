@@ -54,9 +54,9 @@ interface FrameNode {
  * `file` and its debug-id registration, is the decoded path (`/srv/my app/a.cjs`), while an ES module's stays the encoded URL.
  * The frame is written with the DECODED form (what the application root is compared against, so a path under it ships relative
  * however it is spelled) and a registration under either spelling joins it. A module URL's `?query` and `#fragment` are kept
- * (they tell two instances of one file apart). On a host whose paths use backslashes the scrubber's `/node_modules/` cut and
- * app-root match cannot see the decoded form, so there the frame keeps the encoded spelling (an ES module crash frame's) and the
- * decoded form only serves the join.
+ * (they tell two instances of one file apart). On a host whose paths use backslashes (Windows) the decoded form is written only
+ * when it came out relative to the application root (the scrubber's `node_modules/` cut cannot see a backslash path); any other
+ * path keeps the encoded spelling (an ES module crash frame's), and the decoded form then only serves the join.
  */
 function formsOf(
   url: string,
@@ -65,15 +65,20 @@ function formsOf(
   const encoded = scrubFramePath(url);
   if (!url.startsWith('file://')) return { shown: encoded, alt: undefined };
   const cut = url.search(/[?#]/);
-  let decoded: string;
+  const suffix = cut < 0 ? '' : url.slice(cut);
+  let path: string;
   try {
-    decoded = toPath(cut < 0 ? url : url.slice(0, cut)) + (cut < 0 ? '' : url.slice(cut));
+    path = toPath(cut < 0 ? url : url.slice(0, cut));
   } catch {
     return { shown: encoded, alt: undefined }; // not a local path (a remote host, a malformed escape)
   }
-  const scrubbed = scrubFramePath(decoded);
-  if (decoded.includes('\\'))
-    return { shown: encoded, alt: scrubbed === encoded ? undefined : scrubbed };
+  const scrubbed = scrubFramePath(path + suffix);
+  // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
+  // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
+  // encoded spelling (an ES module crash frame's), which the cut handles.
+  if (path.includes('\\') && !scrubbed.startsWith('./')) {
+    return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
+  }
   return { shown: scrubbed, alt: encoded === scrubbed ? undefined : encoded };
 }
 
