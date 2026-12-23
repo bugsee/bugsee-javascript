@@ -1,6 +1,6 @@
 // REAL-BROWSER e2e (headless Chromium, Firefox, WebKit), round 16 R1: an error in the same task as `location.reload()`. Its report
 // marker was written through IndexedDB only, and the transaction never committed before the page left: on Chromium the incident was
-// lost, 8 of 8 (an uncaught crash, a logged error). The marker is now journaled synchronously (browser-utils `marker-journal.ts`), so
+// lost, 8 of 8 (an uncaught, unhandled error, a logged error). The marker is now journaled synchronously (browser-utils `marker-journal.ts`), so
 // the next load recovers it. WebKit can upload it TWICE: the live upload reaches the collector after the page left, so its retire never
 // runs and the next load recovers it again (an open item: only an idempotent upload closes it). Asserted here: never lost, never more
 // than two.
@@ -22,7 +22,7 @@ const ENGINES = [
 
 describe.each(ENGINES)('an error in the task that reloads the page - real $name', (engine) => {
   it.each([
-    ['crash', 'crash', false],
+    ['crash', 'error', false],
     ['log', 'error', true],
   ] as const)(
     '?mode=%s: the incident reaches the collector',

@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import type { WindowEvents } from '@bugsee/browser';
 import type { HttpRequestOptions, HttpTransport, Scheduler } from '@bugsee/core';
+import { strFromU8, unzipSync } from '@bugsee/util';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withBugseeEvent } from './event';
@@ -44,6 +45,16 @@ function fakeScope() {
   };
   return { scope, emit: (type: string, event: unknown) => listeners.get(type)?.(event as Event) };
 }
+
+/** The `crash.json` `handled` flag of every uploaded bundle. */
+const handledFlags = (transport: ReturnType<typeof uploadTransport>): boolean[] =>
+  transport.mock.calls
+    .filter(([url]) => url === 'https://s3.test/put')
+    .map(([, options]) => {
+      const files = unzipSync((options as HttpRequestOptions).body as Uint8Array);
+      return (JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as { handled: boolean })
+        .handled;
+    });
 
 const issues = (transport: ReturnType<typeof uploadTransport>) =>
   transport.mock.calls
@@ -92,11 +103,12 @@ describe('withBugseeEvent + the worker global error detector', () => {
     await settle();
     await client.flush();
     expect(issues(transport).map((issue) => [issue.summary, issue.source])).toEqual([
-      ['sw fetch handler boom', { type: 'crash', mechanism: 'uncaught' }],
+      ['sw fetch handler boom', { type: 'error', mechanism: 'uncaught' }],
     ]);
+    expect(handledFlags(transport)).toEqual([false]); // the wrapper's report, unhandled; the detector adds none
   });
 
-  it('with detectCrashes: false the wrapper files the handled error it always did, never a crash', async () => {
+  it('with detectCrashes: false the wrapper still files the unhandled error (the worker survives: it was never a crash)', async () => {
     const { client, transport, s, event, settle } = setup({ detectCrashes: false });
     const boom = new Error('crash detection is off');
     expect(() =>
@@ -110,6 +122,7 @@ describe('withBugseeEvent + the worker global error detector', () => {
     expect(issues(transport).map((issue) => [issue.summary, issue.source])).toEqual([
       ['crash detection is off', { type: 'error', mechanism: 'uncaught' }],
     ]);
+    expect(handledFlags(transport)).toEqual([false]); // not recovered from: unhandled, though the detector is off
   });
 
   it('a different error the detector meets afterwards is still its own report', async () => {

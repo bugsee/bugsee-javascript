@@ -1,6 +1,6 @@
 // A REAL React 18 tree reporting an error instance the application REUSES (a module-level `offline`), the way apps do. The component
 // stack `BugseeErrorBoundary` attaches is for ITS report: the same instance reported again (by a second boundary, then thrown uncaught,
-// then rejected) must never show it. Run by `test/react-reused-error.browser.e2e.ts`.
+// then rejected) is ONE report (a dedup hit), and since #659 the uncaught throw is an unhandled error, not a crash. Run by `test/react-reused-error.browser.e2e.ts`.
 
 import { launch } from '@bugsee/browser';
 import { BugseeErrorBoundary } from '@bugsee/react';
@@ -56,9 +56,9 @@ async function main(): Promise<void> {
   await pause(400);
   mountBoundary(CartB); // the same instance again: deduped by the client, and its stack must not linger on the instance
   await pause(400);
-  // The boundary's report is SENT before the instance escapes (round 15): a crash of an object whose logged report has not been read yet
-  // upgrades that report instead (one report), so without this the count depended on how far assembly had got under load (a loaded
-  // WebKit run upgraded a rethrow 1.5 s later into ONE crash). Settled, the crash is the second report on every run.
+  // The boundary's report is SENT before the instance escapes (round 15): an uncaught error of an object whose logged report has not
+  // been read yet flips that report to unhandled (still one report), so without this the report's `handled` flag depended on how far
+  // assembly had got under load. Settled, the report is `handled: true` as logged, on every run.
   await client.flush();
   setTimeout(() => {
     throw offline; // window `error`

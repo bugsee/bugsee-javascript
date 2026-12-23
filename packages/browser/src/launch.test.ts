@@ -4304,7 +4304,7 @@ describe('launch', () => {
       await new Promise((r) => setTimeout(r, 20));
       const net = ((await drain(store, 'network')) ?? []).map((e) => e.data as { status?: number });
       expect(net.map((e) => e.status)).toEqual([undefined, 503]);
-      // (The fake window has no capture/bubble split, so the window crash detector also sees this event as a bare
+      // (The fake window has no capture/bubble split, so the window error detector also sees this event as a bare
       // `Error`; a real browser never bubbles it. What must be absent is an http-error report.)
       expect(issueSummary(transport) ?? '').not.toMatch(/503|HTTP|cdn\.test/);
     });
@@ -4398,11 +4398,11 @@ describe('launch', () => {
     }
   });
 
-  // An application REUSES error instances (a module-level `offline`). The component stack a boundary attached was for ITS report: the
-  // same instance thrown later (window `error`, unhandled rejection) is an unrelated report and must not show that component.
-  // With PR #324 the rejection of the same instance is a dedup hit (one propagation): the boundary report and the window crash (filed
-  // beside it: the boundary report was already read, so it cannot be upgraded) are the two reports.
-  it('a reused error reported by a boundary, then thrown uncaught and rejected: only the boundary report shows the component stack', async () => {
+  // An application REUSES error instances (a module-level `offline`). The component stack a boundary attached belongs to ITS report. The
+  // same instance thrown again inside the dedup window is the same incident (no second report to leak onto; the display-only context's
+  // one-report scope itself is pinned in core). With PR #324 the rejection of the same instance is a dedup hit (one propagation), and since #659 so is the window `error` (an
+  // unhandled error, no longer a crash filed beside it): the boundary's report is the ONE report.
+  it('a reused error reported by a boundary, then thrown uncaught and rejected: ONE report, with the component stack', async () => {
     const w = fakeWindow();
     const transport = uploadTransport();
     const client = await launchTracked(
@@ -4430,15 +4430,13 @@ describe('launch', () => {
       }),
     );
     await client.logException(reused);
+    // A page-alive uncaught error is an unhandled ERROR (#659), so it is the same incident as the logged one (deduped), not a crash
+    // filed beside it: a single report, and no later report of the same instance (the rejection) either.
     w.emit('error', { message: 'offline', filename: '', lineno: 0, colno: 0, error: reused });
-    await vi.waitFor(() => expect(crashes()).toHaveLength(2));
     w.emit('unhandledrejection', { reason: reused });
     await client.flush();
-    expect(crashes()).toHaveLength(2); // the rejection is the same instance: no third report
-    expect(crashes().map((crash) => crash.includes('React component stack'))).toEqual([
-      true,
-      false,
-    ]);
+    expect(crashes()).toHaveLength(1);
+    expect(crashes()[0]).toContain('React component stack');
   });
 
   it('passes onError to the client (a throwing log filter routes its error to onError)', async () => {

@@ -1,11 +1,11 @@
 // The application's `catch (e) { logException(e); throw e }` and its relatives, in a REAL page (round 15, finding 5). Each case reports
-// ONE thrown object twice (logException, then the window `error` detector); it must be ONE report, the crash, on every engine. WebKit
-// runs the queued microtasks before it fires the window `error` event, so without the browser's one-task hold the logged report was
-// already being assembled and the crash was filed beside it. Run by `test/catch-log-rethrow.browser.e2e.ts`.
+// ONE thrown object twice (logException, then the window `error` detector); it must be ONE report, an unhandled error (#659), on every engine.
+// WebKit runs the queued microtasks before it fires the window `error` event, so without the browser's one-task hold the logged report was
+// already being assembled and the window error was filed beside it. Run by `test/catch-log-rethrow.browser.e2e.ts`.
 //
 // `?case=main` runs the plain cases (and, on a page that loaded zone.js first, the zone ones); `?case=eval` logs errors thrown by code
 // run through `eval` / `new Function` (their frames name the origin script, whose URL carries a token on that page). `?case=veto` runs
-// the type-gated vetoes (finding 2): only an explicit null from `before` vetoes THAT report.
+// the vetoes: only an explicit null from `before` vetoes, and it stands for the object.
 
 import { launch } from '@bugsee/browser';
 import { createElement } from 'react';
@@ -148,16 +148,21 @@ async function zoneCases(c: Client): Promise<void> {
 }
 
 async function vetoCases(c: Client): Promise<void> {
-  // `before` drops the ERROR report of `clr-veto-error` and the CRASH report of `clr-veto-crash` (by summary: one handler for both).
+  // `before` drops the LOGGED report of `clr-veto-error` and the DETECTED uncaught report of `clr-veto-uncaught` (by summary: one handler
+  // for both). A page-alive uncaught error is an unhandled ERROR (#659), the same type as a logged one, so the veto of either stands for
+  // the object: the later report of the same object (the rethrow, the rejection) stays quiet behind it. `clr-veto-control` is not
+  // vetoed: the one report that proves the page ran and reported.
   c.setReportHandler({
     before: (request) => {
       const summary = String(request.report.summary ?? '');
-      if (summary.includes('clr-veto-error') && request.report.type === 'error') return null;
-      if (summary.includes('clr-veto-crash') && request.report.type === 'crash') return null;
+      if (summary.includes('clr-veto-error') && request.source.mechanism === 'programmatic')
+        return null;
+      if (summary.includes('clr-veto-uncaught') && request.source.mechanism === 'uncaught')
+        return null;
       return request;
     },
   });
-  // The logged error is vetoed; its rethrow reaches window.onerror: the crash is filed (it used to stay quiet behind the error's veto).
+  // The logged error is vetoed; its rethrow reaches window.onerror and stays quiet behind that veto.
   setTimeout(() => {
     const error = new Error('clr-veto-error');
     try {
@@ -168,13 +173,15 @@ async function vetoCases(c: Client): Promise<void> {
     }
   });
   await pause(300);
-  // The mirror: the crash is vetoed; a later rejection of the same object is filed as the error.
-  const error = new Error('clr-veto-crash');
+  // The mirror: the uncaught error is vetoed; a later rejection of the same object stays quiet too.
+  const error = new Error('clr-veto-uncaught');
   setTimeout(() => {
     throw error;
   });
   await pause(300);
   void Promise.reject(error);
+  await pause(300);
+  void c.logException(new Error('clr-veto-control'));
   await pause(300);
 }
 

@@ -42,9 +42,10 @@ describe('withBugseeEvent', () => {
     expect(logException).toHaveBeenCalledWith(boom, {
       mechanism: 'uncaught',
       detected: true,
-      uncaught: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
-    }); // rethrown: a crash
+    }); // rethrown: unhandled, and never a crash (the worker survives the throw, #659)
+    expect(logException.mock.calls[0]?.[1]).not.toHaveProperty('uncaught');
     await settle();
     expect(flush).toHaveBeenCalledTimes(1);
   });

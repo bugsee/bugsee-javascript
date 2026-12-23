@@ -965,7 +965,7 @@ describe('launch (webworker)', () => {
     expect(message).toContain('at <anonymous> (https://app.test/y.js:9:1)');
   });
 
-  it('detects a global error on the worker scope → uploads a crash report', async () => {
+  it('detects a global error on the worker scope → uploads an UNHANDLED ERROR report (the worker survives: never a crash)', async () => {
     const transport = uploadTransport();
     const s = fakeScope();
     const client = track('tok', baseOptions({ transport, globalScope: s.scope }));
@@ -973,9 +973,18 @@ describe('launch (webworker)', () => {
     s.emit('error', { error: new Error('worker uncaught') });
     await client.flush();
     expect(JSON.stringify(issueJson(transport))).toContain('worker uncaught');
+    expect(issueJson(transport)).toMatchObject({
+      type: 'error',
+      source: { type: 'error', mechanism: 'uncaught' },
+    });
+    await vi.waitFor(() => expect(findPut(transport)).toBeDefined());
+    const files = unzipSync((findPut(transport)?.[1] as HttpRequestOptions).body as Uint8Array);
+    expect(
+      (JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as { handled: boolean }).handled,
+    ).toBe(false);
   });
 
-  it('catch + logException + rethrow in one task is ONE crash report: the detected crash upgrades the held logged report (#336)', async () => {
+  it('catch + logException + rethrow in one task is ONE report: the uncaught error is the same incident, now unhandled (#336, #659)', async () => {
     const transport = uploadTransport();
     const s = fakeScope();
     const client = track('tok', baseOptions({ transport, globalScope: s.scope }));
@@ -988,7 +997,12 @@ describe('launch (webworker)', () => {
     const issues = transport.mock.calls.filter(([url]) => String(url).includes('/v2/issues'));
     expect(issues).toHaveLength(1);
     expect(JSONStringify(issueJson(transport))).toContain('rethrown-worker');
-    expect((issueJson(transport) as { type?: string }).type).toBe('crash');
+    expect((issueJson(transport) as { type?: string }).type).toBe('error');
+    await vi.waitFor(() => expect(findPut(transport)).toBeDefined());
+    const files = unzipSync((findPut(transport)?.[1] as HttpRequestOptions).body as Uint8Array);
+    expect(
+      (JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as { handled: boolean }).handled,
+    ).toBe(false);
   });
 
   it('detects an unhandledrejection on the worker scope → uploads an error report', async () => {

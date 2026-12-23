@@ -73,19 +73,19 @@ describe.each(ENGINES)('withBugseeEvent in a Service Worker - real $name', (engi
     const uploaded = bundles.map((bundle) => bundle.request as RequestJson);
     const bySummary = uploaded.sort((a, b) => String(a.summary).localeCompare(String(b.summary)));
     expect(bySummary.map((request) => [request.summary, request.source])).toEqual([
-      [SW_BOOM_MESSAGE, { type: 'crash', mechanism: 'uncaught' }],
+      [SW_BOOM_MESSAGE, { type: 'error', mechanism: 'uncaught' }],
       // The control: the worker's global error detector IS live, so the single boom upload is the dedup at work.
-      [SW_UNWRAPPED_MESSAGE, { type: 'crash', mechanism: 'uncaught' }],
+      [SW_UNWRAPPED_MESSAGE, { type: 'error', mechanism: 'uncaught' }],
     ]);
     expect(collector.issues).toHaveLength(2);
   });
 
-  it('the one report keeps crash semantics: an unhandled crash at the crash severity', () => {
+  it('the one report is an unhandled ERROR, never a crash: the Service Worker survives the throw (#659)', () => {
     const boom = bundles.find(
       (bundle) => (bundle.request as RequestJson).summary === SW_BOOM_MESSAGE,
     );
     expect(boom).toBeDefined();
-    expect((boom?.request as { type?: string }).type).toBe('crash');
+    expect((boom?.request as { type?: string }).type).toBe('error');
     expect(readJson<{ handled?: boolean }>(boom as ParsedBundle, 'crash.json').handled).toBe(false);
   });
 });

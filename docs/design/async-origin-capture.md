@@ -987,8 +987,9 @@ crash and relaunch). Two bounds, both SLIDING windows on `createRateLimiter`: pe
   flood limiter's key reads the first 1,024 frames of a link. Tested through a real client with `before`, `after` and an async
   `before` (fan-out 2 and 3, 1M-deep chains, 1M lists, cycles, fresh-getter trees, proxies): each report is sent.
   (b) A `before` veto is TYPE-GATED (the owner rule: only an explicit null vetoes THAT report). The dedup remembers which types were
-  vetoed for a thrown object: a report of a vetoed type stays quiet behind it, one of another type (the crash a vetoed error turns
-  out to be, or the rejection or logged error of a vetoed crash) is filed through its own filters. An accepted report keeps the
+  vetoed for a thrown object: a report of a vetoed type stays quiet behind it, one of another type (on Node, the crash a vetoed error turns
+  out to be, or the rejection or logged error of a vetoed crash) is filed through its own filters. Since #659 a page's window `error` is an
+  `error` too (an unhandled one), so in a browser the logged error and the uncaught error of one object silence each other. An accepted report keeps the
   one-object-one-report dedup.
   (c) Electron: the renderer's pipeline marks a forwarded report's email as SETTLED on the wire (`es: 1`, core `settleEmail`), so
   main does not fill in its own user identifier where the renderer's `before` removed it. An envelope without the marker (an older
@@ -996,12 +997,12 @@ crash and relaunch). Two bounds, both SLIDING windows on `createRateLimiter`: pe
   (d) In browsers a `logException` report of an OBJECT, logged as handled, waits ONE task before assembly reads it (core
   `holdLoggedReport`, browser `nextTask`: a `MessageChannel` message, which a background tab does not throttle). WebKit runs the
   queued microtasks before it fires the window `error` event, so in `catch (e) { logException(e); throw e }` the logged report was
-  already in assembly and the crash was filed beside it (two issues: the worker signs `handled`). Now the crash of the same task
-  upgrades it. `flush()` and `stop()` end every hold at once, and every report logged before them that has not reached assembly
+  already in assembly and the crash was filed beside it (two issues: the worker signs `handled`). Now the same task's detection still
+  reaches it: a crash upgrades it (Node), and since #659 a page's window `error` flips it to `handled: false` (it stays an `error`). `flush()` and `stop()` end every hold at once, and every report logged before them that has not reached assembly
   (a page hide flushes, a relaunch stops); a hold that rejects or throws ends at once. Considered instead: upgrading an assembled,
   unsent bundle (rewriting it in the upload queue), rejected for its reach (the durable queue, the marker, the bundle bytes) against
   one task of latency. Real-engine e2e (`catch-log-rethrow.browser.e2e.ts`): setTimeout, rAF, a listener, the app's own `error`
-  listener, React 18 production without a boundary, zone.js propagate and catch-log-rethrow give ONE crash report on Chromium,
+  listener, React 18 production without a boundary, zone.js propagate and catch-log-rethrow give ONE report (an unhandled error, #659) on Chromium,
   Firefox and WebKit; without the hold 9 of its cases fail on WebKit (Chromium and Firefox pass either way). A logged report never
   rethrown is sent as the error, an awaited `logException` resolves promptly, and a page hide sends a report whose task never comes
   (`launch.test.ts`).
@@ -1065,7 +1066,7 @@ crash and relaunch). Two bounds, both SLIDING windows on `createRateLimiter`: pe
   frames), never from the original. Round 18 (owner decision): the minimal crash is `Error` with ONE constant marker frame
   (`at <unusable crash> (<unknown>)`, `data.member` `<unusable crash>`, a user frame; no file, line or content), so the worker signs
   it (with no frame it made no signature, and each was an issue of its own). Round 19 correction: such reports of an app group
-  into TWO issues, handled and not, because the worker hashes `handled` into the signature (`worker/crash/managed/common.py`,
+  into TWO issues, handled and not, because the worker hashes `handled` into the signature (until bugsee-background-worker#218 drops it for JavaScript) (`worker/crash/managed/common.py`,
   `crash/javascript.py`), not into one.
   (b) A stack-stripped Error reported through an adapter (express, fastify, koa, hono, the web adapter, webworker, vercel-edge) is
   located by the adapter's call site; the SDK's own frame never leads. The call site is parsed lazily, only when the Error has no

@@ -46,6 +46,21 @@ describe('RendererIncidentProvider — forwarded incidents', () => {
     expect(submitted[0]?.source).toEqual({ type: 'crash', mechanism: 'uncaught' });
   });
 
+  // #659: a renderer's JS error (window `error`, page alive) reaches main as an unhandled ERROR; only the renderer DYING is a crash
+  // (submitGone, below). Main must not promote what it forwards.
+  it('forwards a renderer JS error as the unhandled error it is: its type and mechanism are preserved, never promoted to a crash', () => {
+    const { provider, submitted } = started();
+    provider.submitForwarded(
+      decoded({
+        source: { type: 'error', mechanism: 'uncaught' },
+        report: { type: 'error', summary: 'renderer js error' },
+      }) as never,
+      7,
+    );
+    expect(submitted[0]?.source).toEqual({ type: 'error', mechanism: 'uncaught' });
+    expect(submitted[0]?.report.type).toBe('error');
+  });
+
   it('decodes base64 user attachments and drops a renderer-supplied report-level attachments field', () => {
     const { provider, submitted } = started();
     provider.submitForwarded(

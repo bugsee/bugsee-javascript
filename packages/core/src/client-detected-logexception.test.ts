@@ -53,14 +53,17 @@ function setup(
   client.addDetectionProvider(provider);
   client.launch();
   const internal = asInternalClient(client);
-  /** The window `error` of a thrown object. */
-  const windowError = (thrown: unknown, exempt = false): unknown => {
+  /** The `uncaughtException` of a thrown object on Node: a CRASH (a page's window `error` is `pageError`, an unhandled error). */
+  const uncaughtCrash = (thrown: unknown, exempt = false): unknown => {
     const request = createReportingRequest({
       source: { type: 'crash', mechanism: 'uncaught' },
       thrown,
     });
     return sink?.(exempt ? exemptFromFloodControl(request) : request);
   };
+  /** The window `error` of a thrown object in a PAGE (#659): an unhandled error, the same `error` type an adapter's report has. */
+  const pageError = (thrown: unknown): unknown =>
+    sink?.(createReportingRequest({ source: { type: 'error', mechanism: 'uncaught' }, thrown }));
   const sinkOf = (
     thrown: unknown,
     type: 'crash' | 'error',
@@ -82,7 +85,19 @@ function setup(
   const advance = (ms: number): void => {
     now += ms;
   };
-  return { client, internal, windowError, sinkOf, report, types, sent, errors, fault, advance };
+  return {
+    client,
+    internal,
+    uncaughtCrash,
+    pageError,
+    sinkOf,
+    report,
+    types,
+    sent,
+    errors,
+    fault,
+    advance,
+  };
 }
 
 /** A client with the REAL trigger pipeline (reports are unread until the turn ends, so a rethrow's window error may still upgrade). */
@@ -112,23 +127,23 @@ function setupReal() {
   });
   client.launch();
   const internal = asInternalClient(client);
-  const windowError = (thrown: unknown): unknown =>
+  const uncaughtCrash = (thrown: unknown): unknown =>
     sink?.(createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, thrown }));
   const uploaded = (): string[] =>
     enqueue.mock.calls.map(
       ([bundle]) => ((bundle as IdentifiedBundle).request as { type: string }).type,
     );
-  return { client, internal, windowError, uploaded, errors };
+  return { client, internal, uncaughtCrash, uploaded, errors };
 }
 
 describe('createClient: a detected logException is flood-controlled', () => {
   it('caps a catch-log-rethrow loop at the per-signature budget (the window error upgrades, never a second report)', async () => {
-    const { internal, windowError, uploaded, errors } = setupReal();
+    const { internal, uncaughtCrash, uploaded, errors } = setupReal();
     const results: Array<Promise<unknown>> = [];
     for (let i = 0; i < 6; i += 1) {
       const error = new Error('the same fault');
       results.push(internal.logException(error, DETECTED));
-      windowError(error); // the rethrow reaching the page, in the same turn
+      uncaughtCrash(error); // the rethrow reaching the page, in the same turn
     }
     await Promise.all(results);
     expect(uploaded()).toEqual(['crash', 'crash']); // 2 of 6: the upgraded reports; the rest dropped, not re-filed by the rethrow
@@ -137,11 +152,21 @@ describe('createClient: a detected logException is flood-controlled', () => {
   });
 
   it('a window error of a DROPPED detected report is final and quiet (one incident, one drop)', async () => {
-    const { internal, windowError, report, fault } = setup();
+    const { internal, uncaughtCrash, report, fault } = setup();
     for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
     const dropped = fault();
     expect(await internal.logException(dropped, DETECTED)).toEqual({ ok: false });
-    expect(windowError(dropped)).toBe(true);
+    expect(uncaughtCrash(dropped)).toBe(true);
+    expect(report).toHaveBeenCalledTimes(2);
+  });
+
+  // #659: in a page the window `error` is an `error` (not a crash), the same type and signature as the detected report that was dropped.
+  it('a page window error (an unhandled ERROR) of a DROPPED detected report is quiet too: one incident, one drop, not counted twice', async () => {
+    const { internal, pageError, report, fault } = setup();
+    for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
+    const dropped = fault();
+    expect(await internal.logException(dropped, DETECTED)).toEqual({ ok: false });
+    expect(pageError(dropped)).toBe(true); // final: not judged (and dropped, and counted) again
     expect(report).toHaveBeenCalledTimes(2);
   });
 
@@ -191,21 +216,21 @@ describe('createClient: a detected logException is flood-controlled', () => {
   });
 
   it('a dropped incident stays quiet for the window error, except the report flood control exempts (the fatal one)', async () => {
-    const { internal, windowError, report, types, fault } = setup();
+    const { internal, uncaughtCrash, report, types, fault } = setup();
     for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
     const quiet = fault();
     await internal.logException(quiet, DETECTED); // dropped
-    expect(windowError(quiet)).toBe(true); // quiet
+    expect(uncaughtCrash(quiet)).toBe(true); // quiet
     expect(report).toHaveBeenCalledTimes(2);
     const fatal = fault();
     await internal.logException(fatal, DETECTED); // dropped
-    windowError(fatal, true); // the first report that ends the process: exempt, so filed
+    uncaughtCrash(fatal, true); // the first report that ends the process: exempt, so filed
     expect(report).toHaveBeenCalledTimes(3);
     expect(types().at(-1)).toBe('crash');
   });
 
   it("the application's own veto of a crash stays quiet even for an exempt report (only a flood drop yields)", async () => {
-    const { client, windowError, report, fault } = setup();
+    const { client, uncaughtCrash, report, fault } = setup();
     let first = true;
     client.setReportHandler({
       before: (request) => {
@@ -215,24 +240,24 @@ describe('createClient: a detected logException is flood-controlled', () => {
       },
     });
     const error = fault();
-    windowError(error); // vetoed by before, once
-    expect(windowError(error, true)).toBe(true); // still quiet behind that veto
+    uncaughtCrash(error); // vetoed by before, once
+    expect(uncaughtCrash(error, true)).toBe(true); // still quiet behind that veto
     expect(report).not.toHaveBeenCalled();
   });
 
   it('a rejection of a dropped incident that is dropped too does not lift the veto: its crash stays quiet (review on #361)', async () => {
-    const { internal, windowError, sinkOf, report, fault } = setup();
+    const { internal, uncaughtCrash, sinkOf, report, fault } = setup();
     for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
     const dropped = fault();
     await internal.logException(dropped, DETECTED); // dropped: the object is vetoed for its crash
     const { crash } = (report.mock.calls[0]?.[0] as ReportingRequest).report;
     expect(sinkOf(dropped, 'error', crash)).toBe(false); // its rejection, of the same signature: flood control drops it as well
-    expect(windowError(dropped)).toBe(true); // the crash is still quiet
+    expect(uncaughtCrash(dropped)).toBe(true); // the crash is still quiet
     expect(report).toHaveBeenCalledTimes(2);
   });
 
   it("an application veto merged into a flood drop keeps the drop's exemption for the fatal report (review on #361)", async () => {
-    const { client, internal, windowError, report, fault } = setup();
+    const { client, internal, uncaughtCrash, report, fault } = setup();
     const CRASH = { ...DETECTED, uncaught: true } as const;
     for (let i = 0; i < 2; i += 1) await internal.logException(fault(), CRASH);
     const dropped = fault();
@@ -241,12 +266,12 @@ describe('createClient: a detected logException is flood-controlled', () => {
     await internal.logException(dropped, DETECTED); // an error report of it, vetoed by the application: merged into the flood veto
     expect(report).toHaveBeenCalledTimes(2);
     client.setReportHandler({});
-    windowError(dropped, true); // the first report that ends the process
+    uncaughtCrash(dropped, true); // the first report that ends the process
     expect(report).toHaveBeenCalledTimes(3); // still exempt, so filed
   });
 
   it("a flood drop merges into the application's earlier veto of the object, never replacing it (review on #361)", async () => {
-    const { client, internal, windowError, sinkOf, report, fault } = setup();
+    const { client, internal, uncaughtCrash, sinkOf, report, fault } = setup();
     const CRASH = { ...DETECTED, uncaught: true } as const;
     let veto = true;
     client.setReportHandler({ before: (request) => (veto ? null : request) });
@@ -258,18 +283,18 @@ describe('createClient: a detected logException is flood-controlled', () => {
     expect(report).toHaveBeenCalledTimes(2); // the object's crash report is the third: dropped
     const { crash } = (report.mock.calls[0]?.[0] as ReportingRequest).report;
     expect(sinkOf(error, 'error', crash)).toBe(true); // the application's veto of the error type survives
-    windowError(error, true); // the first report that ends the process
+    uncaughtCrash(error, true); // the first report that ends the process
     expect(report).toHaveBeenCalledTimes(3); // the drop's exemption of it is there: filed
   });
 
   it('a before that vetoes only the error type does not silence the crash of the same object', async () => {
-    const { client, internal, windowError, uploaded } = setupReal();
+    const { client, internal, uncaughtCrash, uploaded } = setupReal();
     client.setReportHandler({
       before: (request) => (request.report.type === 'error' ? null : request),
     });
     const error = new Error('the same fault');
     expect(await internal.logException(error, DETECTED)).toEqual({ ok: false }); // vetoed: no flood drop
-    windowError(error); // its rethrow is a crash: filed through its own filters
+    uncaughtCrash(error); // its rethrow is a crash: filed through its own filters
     await client.flush(1000);
     expect(uploaded()).toEqual(['crash']);
   });
@@ -363,10 +388,10 @@ describe('createClient: a detected logException is flood-controlled', () => {
   });
 
   it('a window error that meets an ADMITTED detected report upgrades it without a second charge', async () => {
-    const { internal, windowError, uploaded } = setupReal();
+    const { internal, uncaughtCrash, uploaded } = setupReal();
     const error = new Error('the same fault');
     const first = internal.logException(error, DETECTED);
-    expect(windowError(error)).toBe(true);
+    expect(uncaughtCrash(error)).toBe(true);
     await first;
     expect(uploaded()).toEqual(['crash']); // upgraded in place
     await internal.logException(new Error('the same fault'), DETECTED); // only ONE of the two slots was spent

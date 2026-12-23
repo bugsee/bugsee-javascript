@@ -208,7 +208,10 @@ export interface BugseeWebViewLaunchOptions {
    * aborted requests are not reported (mobile parity). Default false.
    */
   detectHttpErrors?: boolean;
-  /** Severity a crash report starts with. Default `blocker`. */
+  /**
+   * Severity a crash report starts with. Default `blocker`. A page-alive uncaught error here is an unhandled ERROR (#659), so it takes
+   * `reportDefaultErrorPriority`: no report this runtime files is a crash any more, and this option no longer changes anything here.
+   */
   reportDefaultCrashPriority?: SeverityLevel;
   /** Severity an error report starts with. Default `high`. */
   reportDefaultErrorPriority?: SeverityLevel;
@@ -217,7 +220,7 @@ export interface BugseeWebViewLaunchOptions {
   /** `notify()` batching window in ms (0 = send as soon as the tick ends). Default 0. */
   notifyFlushDelay?: number;
   /**
-   * Drop crash and handled-error reports whose message matches: a string matches as a SUBSTRING, a RegExp as a
+   * Drop crash and error reports (handled or not) whose message matches: a string matches as a SUBSTRING, a RegExp as a
    * search (anchor it, `/^Script error\.$/`, for an exact match). Matched against the report summary, the exception
    * reason and `Name: reason`. The report is built first and then dropped, so an opaque cross-origin "Script error."
    * can be filtered. A dropped report is neither uploaded nor queued nor recovered, and a user-initiated bug report
@@ -739,7 +742,7 @@ export function launchWithSeams(
     // shipping `frames: []` (the detection providers imported above already use it; this is the logException path).
     enrichFrames: createBrowserFrameEnricher(),
     // A logged report waits one task before it crosses (#336): the application's `catch (e) { logException(e); throw e }` is ONE report,
-    // the crash, on WebKit too (it fires the window `error` event after the queued microtasks). flush() / stop() end the wait.
+    // an unhandled error, on WebKit too (it fires the window `error` event after the queued microtasks). flush() / stop() end the wait.
     holdLoggedReport: nextTask,
     ...(options.lifecycleEventsListener !== undefined
       ? { lifecycleEventsListener: options.lifecycleEventsListener }
@@ -1056,7 +1059,7 @@ export function launchWithSeams(
     ),
   );
 
-  // Detection: window `error` → crash, `unhandledrejection` → error, on the WebView window. The report path
+  // Detection: window `error` → unhandled error, `unhandledrejection` → error, on the WebView window. The report path
   // (triggerPipeline above) ALWAYS streams the incident as a `crash` entry; whether it ALSO opens a native bug
   // is gated by `reportTrigger` (default off). Skipped if there is no window.
   if (win !== undefined) {

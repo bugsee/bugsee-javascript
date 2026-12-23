@@ -2,8 +2,9 @@
 // reuses error instances (a module-level `offline`), so the same instance reported later (a second boundary, a window `error`, an
 // unhandled rejection) must not show the first component's stack (docs/design/async-origin-capture.md §15, round 7).
 // Since main's PR #324 (one thrown object is one report), the same instance within one propagation is ONE incident: the second
-// boundary and the rejection are dedup hits, and the window `error` crash is filed beside the boundary's report (that report was
-// already read by assembly, so it cannot be upgraded; a crash is never lost to the dedup). Two reports, not three.
+// boundary, the window `error` and the rejection are all dedup hits: ONE report. (The window `error` is an unhandled ERROR since #659,
+// not a crash, so it is the same kind of report as the boundary's and is deduped like a rejection; the boundary's report was already
+// read by assembly, so it stays the handled report it was.)
 import { fileURLToPath } from 'node:url';
 import {
   type MockCollector,
@@ -56,7 +57,7 @@ describe.each(ENGINES)('a reused error through a React boundary - real $name', (
     try {
       sdkErrors = (
         await runPage(browser, pages.url, '/', collector.url, async () => {
-          await waitForUploads(collector, 2);
+          await waitForUploads(collector, 1);
           await new Promise((resolve) => setTimeout(resolve, 1000)); // room for a report that must not come
         })
       ).sdkErrors;
@@ -73,9 +74,9 @@ describe.each(ENGINES)('a reused error through a React boundary - real $name', (
     await browser?.close();
   });
 
-  it('files two reports without SDK errors: the boundary once, and the window error crash (the rejection is the same instance)', () => {
+  it('files ONE report without SDK errors: the boundary once (the second boundary, the window error and the rejection are the same instance)', () => {
     expect(sdkErrors).toEqual([]);
-    expect(crashes.map((crash) => crash.handled).sort()).toEqual([false, true]);
+    expect(crashes.map((crash) => crash.handled)).toEqual([true]);
   });
 
   it("the boundary's report shows CartA's component stack as its last, display-only link", () => {
@@ -86,12 +87,5 @@ describe.each(ENGINES)('a reused error through a React boundary - real $name', (
     expect(last?.reason).toContain('React component stack:');
     expect(last?.reason).toContain('CartA');
     expect(last?.reason).not.toContain('CartB');
-  });
-
-  it('the same instance thrown uncaught afterwards shows no component stack (neither CartA nor CartB)', () => {
-    expect(crashes.filter((c) => !c.handled)).toHaveLength(1);
-    for (const crash of crashes.filter((c) => !c.handled)) {
-      expect(chainOf(crash).map((link) => link.reason)).toEqual(['offline']);
-    }
   });
 });

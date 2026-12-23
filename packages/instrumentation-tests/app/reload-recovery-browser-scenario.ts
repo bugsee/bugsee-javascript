@@ -1,6 +1,6 @@
 // Browser scenario (round 16, R1): an error thrown in the SAME task as `location.reload()`. The page leaves a few milliseconds later,
 // before the IndexedDB transaction of the incident's report marker commits; the next load recovers the incident from the marker's
-// synchronous journal. `?mode=crash`: thrown only (an uncaught crash); `?mode=log`: logged with `logException` and not rethrown.
+// synchronous journal. `?mode=crash`: thrown only (an uncaught, unhandled error); `?mode=log`: logged with `logException` and not rethrown.
 import { launch } from '@bugsee/browser';
 
 const w = window as unknown as {

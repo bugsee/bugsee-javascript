@@ -211,7 +211,7 @@ import { webRtcSourceFor } from './webrtc-source';
 //   in-memory capture store (IndexedDB persistence lands in B5) ────┘
 //   providers: console→log · network (fetch/xhr/ws/sse/webtransport) · system traces (performance.memory)
 //              · system events (process_started + pagehide)
-//   detection: window error (crash) · unhandledrejection (error)
+//   detection: window error (unhandled error) · unhandledrejection (error)
 // Unlike node there is no process.exit window and no signal, so the last reliable moment is a page-hide:
 // `pagehide` / `visibilitychange`→hidden commit the capture store and drain the client. The
 // returned client IS the public surface.
@@ -789,7 +789,7 @@ export interface BugseeLaunchOptions {
    */
   notifyFlushDelay?: number;
   /**
-   * Drop crash and handled-error reports whose message matches: a string matches as a SUBSTRING, a RegExp as a
+   * Drop crash and error reports (handled or not) whose message matches: a string matches as a SUBSTRING, a RegExp as a
    * search (anchor it, `/^Script error\.$/`, for an exact match). Matched against the report summary, the exception
    * reason and `Name: reason`. The report is built first and then dropped, so an opaque cross-origin "Script error."
    * can be filtered. A dropped report is neither uploaded nor queued nor recovered, and a user-initiated bug report
@@ -1761,7 +1761,7 @@ async function buildLaunch(
       // logException (so every framework adapter) gets the same Target line the detection providers do.
       ...(originReporting !== undefined ? { describeTarget: originReporting.describeTarget } : {}),
       // A logged report waits one task before assembly (round 15): the application's `catch (e) { logException(e); throw e }` then
-      // gives ONE report, the crash, on every engine. WebKit fires the window `error` event after the queued microtasks, which used to
+      // gives ONE report, an unhandled error, on every engine. WebKit fires the window `error` event after the queued microtasks, which used to
       // read the logged report first: two reports. flush() / stop() end the wait, so a page hide (which flushes) loses nothing.
       holdLoggedReport: nextTask,
       ...(fileEncoders !== undefined ? { fileEncoders } : {}),
@@ -2367,7 +2367,7 @@ async function buildLaunch(
         });
     }
 
-    // Detection providers: window error → crash, unhandledrejection → error.
+    // Detection providers: window error → unhandled error, unhandledrejection → error.
     // The recorder lives and dies with the capture machinery: stop() AND the collector's KILL_SDK transition both halt the detection
     // providers, so one that releases the recorder covers both (the public stop() below stops it too; the recorder's stop is idempotent).
     if (asyncOrigins !== undefined) {
@@ -2385,7 +2385,7 @@ async function buildLaunch(
         resolved.options.get(BugseeOption.CaptureNetwork, true)
           ? respectingNetworkFilter(network.interceptor)
           : undefined,
-        // A Worker that runs Bugsee files its own crash; the page must not file the browser's echo of it too (#265).
+        // A Worker that runs Bugsee files its own error; the page must not file the browser's echo of it too (#265).
         observeWorkerSessions({
           // Parked across back/forward navigations so an open channel never blocks the bfcache.
           page: win as unknown as PageEvents,
@@ -2671,7 +2671,7 @@ async function buildLaunch(
     //   · the capture store commits whatever it still has queued for IndexedDB (the async write queue is
     //     what makes `add()` non-blocking, and it is exactly what a kill discards);
     //   · `client.flush()` drains a report still ASSEMBLING, which has not reached the durable queue yet —
-    //     the last crash before a tab is backgrounded is the one most likely to be lost.
+    //     the last error before a tab is backgrounded is the one most likely to be lost.
     //
     // Neither races the kill: what they buy is that the data is DURABLE, so the next page load recovers and
     // uploads it. A page-hide window is far too short to rely on the network.

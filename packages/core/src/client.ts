@@ -83,6 +83,7 @@ import {
 import {
   applyExceptionOptions,
   buildCrashJson,
+  type CrashJson,
   describeCauseValue,
   describeSuppressed,
   describeThrown,
@@ -410,15 +411,16 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
    */
   displayContext?: Error;
   /**
-   * The caller RETHROWS the error to the host, where nothing catches it (a Service Worker event handler): report
+   * The caller RETHROWS the error to the host, where nothing catches it and the PROCESS dies with it: report
    * it as the crash it is — trigger `crash`, `handled: false`, the crash severity default, mechanism `uncaught`
-   * unless given — exactly what the global detector would file, which then skips the same object. Never for the `unhandledrejection`
-   * mechanism (a rejection is not a crash). Ignored while
-   * crash detection is off (`detectCrashes: false`): the report keeps the handled error shape.
+   * unless given — exactly what a Node global detector would file (a page's is an unhandled error, #659), which then skips the same object. Never for the `unhandledrejection`
+   * mechanism (a rejection is not a crash). Ignored while crash detection is off (`detectCrashes: false`): the report keeps the
+   * handled error shape. A page- or worker-ALIVE rethrow (a Service Worker handler) is not process death: it passes `unhandled` (#659).
    */
   uncaught?: boolean;
   /**
-   * The error was not recovered from (a framework hook with no app recovery path) but is NOT a crash: the report stays an `error`, with
+   * The error was not recovered from (a framework hook with no app recovery path, or a Service Worker handler's rethrow, where the
+   * worker survives) but is NOT a crash: the report stays an `error`, with
    * `crash.json` `handled: false`. The non-crash twin of {@link uncaught}, as an unhandled promise rejection already is. Ignored when
    * `uncaught` makes the report a crash.
    */
@@ -1019,9 +1021,11 @@ export interface CreateClientOptions {
   onReportSite?: (error: unknown) => void;
   /**
    * HOLD a `logException` report of an object before assembly reads it, until the returned promise settles (the browser: until the
-   * next task). The application's `catch (e) { logException(e); throw e }` hands the same object to a crash detector in the same
-   * task, and the crash can only UPGRADE the logged report while assembly has not read it; WebKit runs the queued microtasks before it
-   * fires the window `error` event, so without a hold the report was read first and the incident filed twice (round 15).
+   * next task). The application's `catch (e) { logException(e); throw e }` hands the same object to a global detector in the same
+   * task, and the detector can only CHANGE the logged report (flip it to `handled: false`, #659; before #659 the window `error` was a
+   * crash that UPGRADED it) while assembly has not read it; WebKit runs the queued microtasks before it fires the window `error`
+   * event, so without a hold the report was read first and stayed as logged (before #659 the page's crash was filed beside it, round 15).
+   * Node passes no hold: its `uncaughtException` ends the process, and its crash upgrade (below) needs none.
    * Held only: a report of an OBJECT, logged as handled. `flush()` and `stop()` (so a page hide, which flushes, and a relaunch) end
    * every hold at once; a hold that rejects, throws or answers a non-promise ends at once too. Runtime-portable: core defines the seam.
    * @internal
@@ -1718,7 +1722,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // assembly has not started. The handler may still mutate the request (labels, attributes,
       // attachments) and the bundle below carries the result. Reaching here is what "created" means, so a
       // veto, a missing pipeline, a queue overflow and a failed capture drain never call it.
-      const held = holdOf(request); // a logged report: one turn for a crash of the same task to upgrade it (holdLoggedReport)
+      const held = holdOf(request); // a logged report: one turn for a detection of the same task to upgrade it (a crash) or flip it unhandled (holdLoggedReport)
       if (held !== undefined) await held;
       assemblyStarted.add(request); // from here the report is being read: too late to upgrade it
       const afterHandler = reportAfter.get(request) ?? reportHook('after');
@@ -2630,7 +2634,31 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       retire(error);
     }
   };
-  // A crash detector met an object logException already reported: the error was NOT handled after all, it
+  /**
+   * Flip a logged error report's `crash.json` to `handled: false` (it escaped: nobody recovered from it), and its recovery marker with it.
+   * Not once assembly has read it. The app's `before` is NOT asked again: it saw the report as logged (the flag is not a new report), and
+   * a veto of that report already stands for the object. Never throws: a report the app froze keeps `handled: true` and is told once.
+   */
+  const markUnhandled = (taken: ReportingRequest): void => {
+    // Read quietly: what the app's `before` left unreadable (a string crash, a null report, a throwing trap) is told by assembly, once.
+    let crash: CrashJson | undefined;
+    try {
+      const read = assemblyStarted.has(taken) ? undefined : taken.report.crash;
+      // none (`before` removed it), native, or already unhandled: nothing to flip. A `crash` that is `null` or hostile THROWS here: quiet.
+      if (read !== undefined && 'handled' in read && read.handled === true) crash = read;
+    } catch {
+      return;
+    }
+    if (crash === undefined) return;
+    const flipped = { ...crash, handled: false };
+    neverThrow(() => {
+      taken.report.crash = flipped;
+      rewriteMarker(taken);
+    }, onErrorSafe);
+  };
+  // Two detections change what a logged report was (#659): a CRASH detector (below: Node's uncaughtException), and a page-alive
+  // uncaught ERROR (the browser's window `error`), which only flips the logged report's `handled` flag (`markUnhandled`). The rest of
+  // this note is about the crash. A crash detector met an object logException already reported: the error was NOT handled after all, it
   // escaped to the top (the app's `catch { logException(e); throw e }`). While that report is still unread by
   // assembly, make it the crash it turned out to be — trigger and mechanism from the detector, `handled: false`,
   // and the crash severity when the error one was only the default — so the incident keeps its crash semantics
@@ -2660,10 +2688,22 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // A flood-control drop is quiet for the crash detector, EXCEPT the report flood control exempts (the first one that ends the
       // process): that one is the report the exemption exists to keep, and it is filed through its own filters (review on #361).
       if (taken.flood && floodControlExemption(detected) === 'marked') return false;
+      // A page-alive uncaught error (the browser's window `error`) is the same `error` type as the detected report flood control dropped, so
+      // it would be judged by the same signature and dropped, and counted, a second time: it is quiet behind the drop (one incident, one drop).
+      if (
+        taken.flood &&
+        detected.source.type === 'error' &&
+        detected.source.mechanism === 'uncaught'
+      )
+        return true;
       return taken.vetoes(detected.report.type);
     }
     if (detected.source.type !== 'crash') {
-      return true; // only a crash detector changes what the incident was
+      // Only a crash detector changes what the incident was, EXCEPT that a page-alive uncaught error (the browser's window `error`,
+      // an error report with the `uncaught` mechanism) reaching an object the application already logged says nobody recovered from
+      // it: the one report stays the error it is and becomes unhandled (#659).
+      if (detected.source.mechanism === 'uncaught') markUnhandled(taken);
+      return true;
     }
     const reverts: Array<() => void> = [];
     let deciding = false;
@@ -2967,7 +3007,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     };
     let sent: Promise<UploadResult> | undefined;
     if (injectedPipeline !== undefined) {
-      // A logged report is held for `holdLoggedReport` here too (#336), so the crash of the same task can still upgrade it.
+      // A logged report is held for `holdLoggedReport` here too (#336), so a detection of the same task can still upgrade it (a crash) or flip it unhandled (a page error).
       // Handed on SYNCHRONOUSLY when the hold ends or is released (a WebView's stop posts its `bye` right after releasing: nothing may
       // cross behind it, or into the next session of the same page).
       let resolveSent!: (result: UploadResult | Promise<UploadResult>) => void; // set by the executor below, synchronously
@@ -3343,8 +3383,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (stopped || killed) {
         return Promise.resolve({ ok: false });
       }
-      // Only while crash detection is on: `detectCrashes: false` is an opt-out of crash reports, so a wrapper's
-      // rethrow then stays the handled error it always was. A gate that cannot answer counts as off (as it does for
+      // Only while crash detection is on: `detectCrashes: false` is an opt-out of crash reports, so an `uncaught` (crash)
+      // rethrow then stays the handled error it always was (the page-alive `unhandled` one is not a crash, and is not gated). A gate that cannot answer counts as off (as it does for
       // the crash detectors, which it would not start).
       // An unhandled promise rejection is never a crash: its `handled` flag is the option's, its type stays `error`.
       const rejection = exceptionOptions?.mechanism === 'unhandledrejection';
@@ -3514,8 +3554,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           (flood.refused || (handled === null && flood.admission === false))
         ) {
           // Not sent, and counted (a drop, or a report the full queue refuses). The one thrown object is ONE incident: the crash detector
-          // that meets it next (the window `error` of a rethrow) must not file it as a second report, so it stays quiet behind the veto
-          // of a crash. Only that: the application's own logException of the object is its data and files it (review on #346), and a
+          // that meets it next (the window `error` of a rethrow: a crash on Node, an unhandled error in a page) must not file it as a
+          // second report, so it stays quiet behind the drop (see `upgradeToCrash`). Only that: the application's own logException of the object is its data and files it (review on #346), and a
           // rejection of it is a detected `error` of the same signature, which flood control drops again.
           if (flood.refused) detectedLimiter.refused(request);
           if (heldBy(error, held)) {
@@ -3539,7 +3579,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         // A crash detector meeting this object may still upgrade the report in flight. `handled` is never a request submitted before
         // (applyReportBefore hands a re-returned one on as its own copy, `ownSubmission`), so it IS the one in flight.
         takeReport(error, held, handled, derived);
-        if (!uncaught && identifiable(error)) heldReports.set(handled, releases); // a crash of the same task may still upgrade it
+        if (!uncaught && identifiable(error)) heldReports.set(handled, releases); // a detection of the same task may still upgrade it (a crash) or flip it unhandled (a page error)
         try {
           return submitReport(handled);
         } catch (failure) {

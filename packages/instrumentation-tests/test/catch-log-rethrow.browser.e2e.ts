@@ -135,10 +135,12 @@ describe.each(ENGINES)('logged AND escaping: one report - real $name', (engine) 
       );
     });
 
-    it.each(ESCAPING)('%s: ONE report, the crash (handled: false)', (summary) => {
+    it.each(
+      ESCAPING,
+    )('%s: ONE report, an unhandled error, never a crash (handled: false)', (summary) => {
       const reports = reportsOf(bundles, summary);
       expect(reports.map(({ request, crash }) => [request.type, crash.handled])).toEqual([
-        ['crash', false],
+        ['error', false],
       ]);
     });
 
@@ -185,46 +187,39 @@ describe.each(ENGINES)('logged AND escaping: one report - real $name', (engine) 
       expect(sdkErrors).toEqual([]);
     });
 
-    it.each([...ESCAPING, ...ZONE])('%s: ONE report, the crash (handled: false)', (summary) => {
+    it.each([
+      ...ESCAPING,
+      ...ZONE,
+    ])('%s: ONE report, an unhandled error, never a crash (handled: false)', (summary) => {
       const reports = reportsOf(bundles, summary);
       expect(reports.map(({ request, crash }) => [request.type, crash.handled])).toEqual([
-        ['crash', false],
+        ['error', false],
       ]);
     });
   });
 
-  describe('a `before` that drops ONE report type (only an explicit null vetoes THAT report)', () => {
+  describe('a `before` that vetoes a report (an uncaught page error is an unhandled ERROR: the same type as a logged one)', () => {
     let collector: MockCollector;
     let bundles: ParsedBundle[];
     let sdkErrors: string[];
     beforeAll(async () => {
-      ({ collector, bundles, sdkErrors } = await run(browser, '/?case=veto', 2, {}, false));
+      ({ collector, bundles, sdkErrors } = await run(browser, '/?case=veto', 1, {}, false));
     }, 120_000);
     afterAll(async () => {
       await collector?.close();
     });
 
-    it('no SDK errors, and exactly one report per case', () => {
+    it('no SDK errors, and only the unvetoed control is reported', () => {
       expect(sdkErrors).toEqual([]);
-      expect(bundles.map((b) => (b.request as Request).summary).sort()).toEqual([
-        'clr-veto-crash',
-        'clr-veto-error',
-      ]);
+      expect(bundles.map((b) => (b.request as Request).summary)).toEqual(['clr-veto-control']);
     });
 
-    it('the logged ERROR vetoed: its rethrow is filed as the crash', () => {
-      expect(
-        reportsOf(bundles, 'clr-veto-error').map(({ request, crash }) => [
-          request.type,
-          crash.handled,
-        ]),
-      ).toEqual([['crash', false]]);
+    it('the logged ERROR vetoed: its rethrow stays quiet behind the veto', () => {
+      expect(reportsOf(bundles, 'clr-veto-error')).toEqual([]);
     });
 
-    it('the CRASH vetoed: a later rejection of the same object is filed as the error', () => {
-      expect(reportsOf(bundles, 'clr-veto-crash').map(({ request }) => request.type)).toEqual([
-        'error',
-      ]);
+    it('the uncaught error vetoed: a later rejection of the same object stays quiet', () => {
+      expect(reportsOf(bundles, 'clr-veto-uncaught')).toEqual([]);
     });
   });
 
