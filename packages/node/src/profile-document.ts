@@ -94,8 +94,9 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
         : undefined;
     const shown = relative ?? encoded;
     // The decoded spelling is a join alternate only where it cannot read as another module's key: `a%3Fb.mjs` decodes to `a?b.mjs`,
-    // which is ALSO the written url of the distinct module `a.mjs?b.mjs`-style names, so it must not supply that module's id (a CommonJS
-    // file with such a name loses its join: a missing id beats a wrong one). A backslash path cannot collide with a url form.
+    // which is ALSO the written url of the distinct module `file:///srv/app/a?b.mjs` (file `a`, query `?b.mjs`), so it must not supply
+    // that module's id (a CommonJS file with such a name loses its join: a missing id beats a wrong one). A Windows host is exempt: a
+    // Windows ES module registration is keyed by the absolute `/C:/…` spelling and never takes the root cut, so nothing collides.
     const ambiguous = /[?#%]/.test(decoded) && !path.includes('\\');
     return { shown, alts: [encoded, ...(ambiguous ? [] : [scrubbed])].filter((f) => f !== shown) };
   }
