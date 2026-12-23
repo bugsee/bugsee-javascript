@@ -36,9 +36,46 @@ describe('readStampedDebugId', () => {
     expect(readStampedDebugId('//# debugId=not-a-uuid')).toBeUndefined();
     expect(readStampedDebugId('no stamp')).toBeUndefined();
   });
+
+  // #662: `bun build --sourcemap=external` writes the simple 32-hex UPPERCASE form (measured, bun 1.5.0:
+  // `//# debugId=E8A89B4E269EA42564756E2164756E21`); the pipeline's canonical id is the dashed lower-case one.
+  it("normalizes Bun's 32-hex stamp to the dashed lower-case form", () => {
+    const hex = 'E8A89B4E269EA42564756E2164756E21';
+    const dashed = 'e8a89b4e-269e-a425-6475-6e2164756e21';
+    expect(readStampedDebugId(`x\n//# debugId=${hex}\n`)).toBe(dashed);
+    expect(readStampedDebugId(`//# debugId=${hex}`)).toBe(dashed);
+    expect(readStampedDebugId(`//# debugId=${hex.toLowerCase()}\n//# sourceMappingURL=a.map`)).toBe(
+      dashed,
+    );
+    expect(readStampedDebugId(`//# debugId= ${hex}`)).toBe(dashed);
+    // the LAST stamp wins across forms
+    expect(readStampedDebugId(`//# debugId=${ID}\n//# debugId=${hex}`)).toBe(dashed);
+    expect(readStampedDebugId(`//# debugId=${hex}\n//# debugId=${ID}`)).toBe(LOWER);
+  });
+
+  it('refuses a hex run of any other length or with stray characters instead of truncating it', () => {
+    const hex = 'E8A89B4E269EA42564756E2164756E21';
+    expect(readStampedDebugId(`//# debugId=${hex}0`)).toBeUndefined();
+    expect(readStampedDebugId(`//# debugId=${hex.slice(1)}`)).toBeUndefined();
+    expect(readStampedDebugId(`//# debugId=${hex}-`)).toBeUndefined();
+    expect(readStampedDebugId(`//# debugId=${hex}A`)).toBeUndefined(); // a 33rd hex LETTER
+    expect(readStampedDebugId(`//# debugId=${hex}G`)).toBe('e8a89b4e-269e-a425-6475-6e2164756e21'); // non-hex ends the run
+    expect(readStampedDebugId(`//# debugId=${hex} trailing`)).toBe(
+      'e8a89b4e-269e-a425-6475-6e2164756e21',
+    );
+  });
 });
 
 describe('createStampedBundleVerifier', () => {
+  it('verifies a registration against a Bun 32-hex stamp (#662)', () => {
+    const verify = createStampedBundleVerifier({
+      appRoot: '/app',
+      readTail: () => 'x;\n//# debugId=E8A89B4E269EA42564756E2164756E21\n',
+    });
+    expect(verify('/app/a.js', 'e8a89b4e-269e-a425-6475-6e2164756e21')).toBe(true);
+    expect(verify('/app/a.js', 'e8a89b4e-269e-a425-6475-6e2164756e22')).toBe(false);
+  });
+
   let dir: string | undefined;
   afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -404,6 +441,18 @@ describe.skipIf(process.platform === 'win32')('createStampedDebugIdReader (#649)
     expect(read(pathToFileURL(join(root, 'app.js')).href)).toBe(LOWER);
     expect(read(pathToFileURL(join(root, 'plain.js')).href)).toBeUndefined();
     expect(read(pathToFileURL(join(root, 'missing.js')).href)).toBeUndefined();
+  });
+
+  it("reads a Bun-bundled script's 32-hex stamp as the dashed lower-case id (#662)", () => {
+    const root = fixture();
+    writeFileSync(
+      join(root, 'bun.js'),
+      'console.log(3);\n//# debugId=E8A89B4E269EA42564756E2164756E21\n',
+    );
+    utimesSync(join(root, 'bun.js'), new Date(0), new Date(0));
+    expect(createStampedDebugIdReader()(pathToFileURL(join(root, 'bun.js')).href)).toBe(
+      'e8a89b4e-269e-a425-6475-6e2164756e21',
+    );
   });
 
   it('opens only a regular file, and one not written after the process started', () => {

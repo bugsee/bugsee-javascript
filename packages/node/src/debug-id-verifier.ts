@@ -13,23 +13,33 @@ import { resolveFramePath } from './source-context';
 
 const MARKER = '//# debugId=';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Bun's bundler form: exactly 32 hex chars, not followed by more hex or a hyphen. */
+const SIMPLE_RE = /^[0-9a-f]{32}(?![0-9a-f-])/i;
 const TAIL_BYTES = 16 * 1024;
 /** A registration's file does not change during a process, so answers are cached (bounded; emptied when full). */
 const CACHE_MAX = 4096;
 const STAMP_MTIME_SLACK_MS = 1000;
 
-/** The LAST `//# debugId=` stamp in `content` when it is a UUID (inject's hyphenated form, a fixed 36-char window; the bundler plugin's `readDebugId` also accepts Bun's 32-hex form). */
+/**
+ * The LAST `//# debugId=` stamp in `content`, as the pipeline's canonical id (dashed, lower-case), or undefined.
+ * Two spellings are read: inject's hyphenated UUID (a fixed 36-char window, like the CLI) and Bun's bundler form, a
+ * bare 32-hex run in UPPER case (#662; same normalization as `normalizeDebugId` in the bundler plugin). The 32-hex
+ * run must be the whole hex/hyphen run, so a 33-hex or `hex-` run is refused rather than truncated.
+ */
 export function readStampedDebugId(content: string): string | undefined {
   const at = content.lastIndexOf(MARKER);
   if (at === -1) {
     return undefined;
   }
-  const token = content
-    .slice(at + MARKER.length)
-    .trimStart()
-    .slice(0, 36)
-    .toLowerCase();
-  return UUID_RE.test(token) ? token : undefined;
+  const rest = content.slice(at + MARKER.length).trimStart();
+  const dashed = rest.slice(0, 36).toLowerCase();
+  if (UUID_RE.test(dashed)) {
+    return dashed;
+  }
+  const simple = SIMPLE_RE.exec(rest)?.[0]?.toLowerCase();
+  return simple === undefined
+    ? undefined
+    : `${simple.slice(0, 8)}-${simple.slice(8, 12)}-${simple.slice(12, 16)}-${simple.slice(16, 20)}-${simple.slice(20)}`;
 }
 
 function readTail(path: string): string {
