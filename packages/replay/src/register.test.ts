@@ -46,6 +46,108 @@ const fakeInit = () =>
     captureAggregator: { addEntry: (_e: CaptureDataEntry) => {} },
   }) as unknown as CaptureProviderInit;
 
+const gzipLazy = vi.hoisted(() => ({
+  created: [] as Array<{
+    options: unknown;
+    start: () => void;
+    stop: () => void;
+    begin: () => unknown;
+  }>,
+}));
+vi.mock('./gzip-worker-lazy', () => ({
+  createLazyGzipWorker: (options: unknown) => {
+    const handle = {
+      options,
+      start: vi.fn(),
+      stop: vi.fn(),
+      begin: vi.fn(() => undefined),
+    };
+    gzipLazy.created.push(handle);
+    return handle;
+  },
+}));
+
+describe('registerReplay compressionWorker (#482)', () => {
+  const setup = (extra: Record<string, unknown>) => {
+    gzipLazy.created.length = 0;
+    const streamEncoders: ReplayStreamEncoders = {};
+    const client = fakeClient();
+    mustRegister(client, {}, { record: fakeRecord().record, streamEncoders, ...extra });
+    return {
+      client,
+      streamEncoders,
+      handle: gzipLazy.created[0] as never as Record<string, ReturnType<typeof vi.fn>> & {
+        options: Record<string, unknown>;
+      },
+    };
+  };
+
+  it('builds no worker unless asked, or without a stream encoder to feed', () => {
+    expect(setup({}).handle).toBeUndefined();
+    gzipLazy.created.length = 0;
+    mustRegister(fakeClient(), {}, { record: fakeRecord().record, compressionWorker: {} });
+    expect(gzipLazy.created).toHaveLength(0);
+  });
+
+  it('starts the worker with the provider and stops it with the provider, on every cycle', () => {
+    const { client, handle } = setup({ compressionWorker: {} });
+    const provider = client.providers[0] as CaptureProvider;
+    expect(handle.start).not.toHaveBeenCalled();
+    provider.init(fakeInit());
+    provider.start({ get: <T>(_k: string, f: T): T => f, has: () => false });
+    expect(handle.start).toHaveBeenCalledTimes(1);
+    provider.stop();
+    expect(handle.stop).toHaveBeenCalledTimes(1);
+    provider.start({ get: <T>(_k: string, f: T): T => f, has: () => false });
+    expect(handle.start).toHaveBeenCalledTimes(2);
+    provider.stop();
+    expect(handle.stop).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not start the worker when the provider was stopped from inside its own start()', () => {
+    gzipLazy.created.length = 0;
+    const client = fakeClient();
+    let provider: CaptureProvider | undefined;
+    const record = vi.fn(() => {
+      provider?.stop(); // e.g. from onOpening, before record() returns
+      return vi.fn();
+    });
+    mustRegister(client, {}, { record, streamEncoders: {}, compressionWorker: {} });
+    provider = client.providers[0] as CaptureProvider;
+    const handle = gzipLazy.created[0] as never as Record<string, ReturnType<typeof vi.fn>>;
+    provider.init(fakeInit());
+    provider.start({ get: <T>(_k: string, f: T): T => f, has: () => false });
+    expect(handle.start).not.toHaveBeenCalled();
+    expect(handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the worker on stop even for a provider that was never started', () => {
+    const { client, handle } = setup({ compressionWorker: {} });
+    const provider = client.providers[0] as CaptureProvider;
+    provider.stop();
+    expect(handle.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the worker its options and the error sink, and the stream encoder asks it for a job', () => {
+    const onError = vi.fn();
+    const policy = { createScriptURL: (u: string) => u };
+    const { streamEncoders, handle } = setup({
+      compressionWorker: { workerUrl: '/w.js', timeoutMs: 5, trustedTypesPolicy: policy },
+      onError,
+    });
+    expect(handle.options).toEqual({
+      workerUrl: '/w.js',
+      timeoutMs: 5,
+      trustedTypesPolicy: policy,
+      onError,
+    });
+    const session = streamEncoders.replay?.begin({ start: undefined, end: 10 });
+    void session?.write(new CaptureDataEntryBase('replay', 1, { type: 4, timestamp: 1, data: {} }));
+    void session?.write(new CaptureDataEntryBase('replay', 1, { type: 2, timestamp: 1, data: {} }));
+    expect(handle.begin).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('registerReplay', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

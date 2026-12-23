@@ -156,6 +156,17 @@ const CASES: Record<string, { host: string; member: string; run: Case }> = {
       call(f, new Uint8Array(1)),
     ],
   },
+  ArrayBufferIsView: {
+    host: 'ArrayBuffer',
+    member: 'isView',
+    run: (f) => [
+      call(f, new Uint8Array(1)),
+      call(f, new DataView(new ArrayBuffer(1))),
+      call(f, new ArrayBuffer(1)),
+      call(f, []),
+      call(f, 'abc'),
+    ],
+  },
   ArrayFrom: {
     host: 'Array',
     member: 'from',

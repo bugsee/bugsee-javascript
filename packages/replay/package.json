@@ -19,6 +19,10 @@
     "./stream-encoder": {
       "types": "./src/stream-encoder.ts",
       "import": "./src/stream-encoder.ts"
+    },
+    "./gzip-worker-source": {
+      "types": "./src/gzip-worker-source.ts",
+      "import": "./src/gzip-worker-source.ts"
     }
   },
   "files": [
@@ -64,6 +68,16 @@
         "require": {
           "types": "./dist/stream-encoder.d.cts",
           "default": "./dist/stream-encoder.cjs"
+        }
+      },
+      "./gzip-worker-source": {
+        "import": {
+          "types": "./dist/gzip-worker-source.d.ts",
+          "default": "./dist/gzip-worker-source.js"
+        },
+        "require": {
+          "types": "./dist/gzip-worker-source.d.cts",
+          "default": "./dist/gzip-worker-source.cjs"
         }
       }
     },

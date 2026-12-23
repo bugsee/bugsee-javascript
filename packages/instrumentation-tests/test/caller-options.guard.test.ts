@@ -312,6 +312,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/replay:canBuildCanvasWorker#policy',
     '@bugsee/replay:canBuildCanvasWorker#record',
     '@bugsee/replay:createReplayCaptureProvider#options',
+    '@bugsee/replay:createReplayStreamEncoder#worker', // an internal seam (the SDK's own lazy gzip worker handle), not a caller's options bag
     '@bugsee/replay:registerReplay#client',
     '@bugsee/replay:registerReplay#fileEncoders',
     '@bugsee/replay:resolveReplayMaskingOptions#context',

@@ -545,6 +545,11 @@ describe('every boolean launch option has an explicit, tested fail direction', {
       why: 'records unmasked pixels: only boolean true or a plain object enables it',
       check: ['browser', /canvasOption === true \|\| canvasIsBag/],
     },
+    'replay.compressionWorker': {
+      safe: 'off',
+      why: 'opt-in report-time gzip worker (#482): only boolean true or a plain object enables it; invalid is OFF + onError',
+      check: ['browser', /compressionWorkerOption === true/],
+    },
     'captureLocalVariables.includeCaught': {
       safe: 'off',
       why: 'pauses on every caught throw: only boolean true enables it',

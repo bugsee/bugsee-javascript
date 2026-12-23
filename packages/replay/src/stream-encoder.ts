@@ -18,6 +18,7 @@
 //    browser registers) can do it.
 import type { ExportPlan, FileStreamEncoder, StreamEncoderSession } from '@bugsee/core';
 import { Gzip, strToU8 } from 'fflate';
+import type { GzipJob, GzipWorker } from './gzip-worker-types';
 
 // The gzip codec. The PLATFORM's `CompressionStream` is preferred: it is native zlib, 2-3x faster than fflate (measured on an
 // M4 Pro, per big rrweb event: 55-101 ms of fflate vs 22-37 ms). It is NOT off-thread everywhere: Node runs it on the libuv
@@ -29,7 +30,8 @@ import { Gzip, strToU8 } from 'fflate';
 const ignore = (): undefined => undefined;
 
 interface Codec {
-  push(data: Uint8Array): Promise<void> | undefined;
+  /** Compress one batch of serialized text. A promise only for a codec that applies backpressure (the native one). */
+  push(text: string): Promise<void> | undefined;
   finish(): Promise<void> | undefined;
   /** Drop the stream without finishing it: release the native streams / the compressor. Never throws. */
   abort(): void;
@@ -79,7 +81,7 @@ function createNativeCodec(
     failure = { error };
   });
   return {
-    push: (data) => writer.write(data),
+    push: (text) => writer.write(strToU8(text)),
     abort: () => {
       // A locked, idle native stream is rooted by the browser until it is cancelled: release both sides. The pump's pending
       // read settles (done) and nothing is left parked.
@@ -108,8 +110,8 @@ function createCodec(out: Uint8Array[]): Codec {
     out.push(chunk);
   };
   return {
-    push: (data) => {
-      gzip.push(data);
+    push: (text) => {
+      gzip.push(strToU8(text));
       return undefined;
     },
     finish: () => {
@@ -118,6 +120,51 @@ function createCodec(out: Uint8Array[]): Codec {
     },
     abort: ignore, // the synchronous compressor holds nothing outside the session
   };
+}
+
+// The OPTIONAL gzip worker (#482): the report-time UTF-8 encode + gzip off the main thread (the platform's CompressionStream compresses on
+// the calling thread in Chromium: 60-70 ms per 8.5 MB event there, about 10 ms of it left on the main thread with the worker). The main thread
+// still serializes (masking is already done) and only POSTS the string. THE REPORT IS NEVER LOST TO THE WORKER: the batches posted are
+// kept until the worker answered, and a worker that failed, crashed or timed out has them gzipped on the main thread instead, by the codec
+// above. The cost is that memory: the uncompressed window of this report, bounded by the capture store's `maxDataSize`.
+const workerCodec = (job: GzipJob, out: Uint8Array[]): Codec => {
+  let kept: string[] = [];
+  return {
+    push: (text) => {
+      kept.push(text);
+      job.push(text);
+      return undefined;
+    },
+    abort: () => {
+      kept = [];
+      job.abort();
+    },
+    finish: () =>
+      job.finish().then(
+        (chunks) => {
+          kept = [];
+          out.push(...chunks);
+        },
+        async () => {
+          const texts = kept;
+          kept = [];
+          const fallback = createCodec(out);
+          try {
+            for (const text of texts) {
+              await fallback.push(text);
+            }
+            await fallback.finish();
+          } catch (error) {
+            fallback.abort();
+            throw error;
+          }
+        },
+      ),
+  };
+};
+function createWorkerCodec(worker: GzipWorker | undefined, out: Uint8Array[]): Codec | undefined {
+  const job = worker?.begin();
+  return job === undefined ? undefined : workerCodec(job, out);
 }
 
 // Serialized text is handed to the codec in batches of about this many characters. A native write is a promise round trip
@@ -140,7 +187,7 @@ function clamp(event: unknown, start: number | undefined): unknown {
     : event;
 }
 
-function beginSession(plan: ExportPlan): StreamEncoderSession {
+function beginSession(plan: ExportPlan, worker: GzipWorker | undefined): StreamEncoderSession {
   const out: Uint8Array[] = []; // shared with the codec: drained in place, never reassigned
   let codec: Codec | undefined;
   let buffered = ''; // serialized text not yet handed to the codec
@@ -172,7 +219,7 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
   // is updated synchronously, before the codec is awaited: the assembler never overlaps two calls. Returns a promise only
   // for the native codec.
   const emit = (...texts: string[]): Promise<void> | undefined => {
-    codec ??= createCodec(out);
+    codec ??= createWorkerCodec(worker, out) ?? createCodec(out);
     let joined = '';
     for (const item of texts) {
       joined += (count === 0 ? '[' : ',') + item;
@@ -182,9 +229,9 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
     if (buffered.length < BATCH_CHARS) {
       return undefined; // small records ride along with the next ones: one codec round trip per batch, not per record
     }
-    const data = strToU8(buffered);
+    const batch = buffered;
     buffered = '';
-    return codec.push(data);
+    return codec.push(batch);
   };
   const drain = (): Uint8Array[] => out.splice(0);
 
@@ -232,7 +279,7 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
       let pending: Promise<void> | undefined;
       const open = codec;
       if (open !== undefined) {
-        const tail = strToU8(`${buffered}]`);
+        const tail = `${buffered}]`;
         buffered = '';
         const last = open.push(tail);
         pending = last === undefined ? open.finish() : last.then(() => open.finish());
@@ -246,6 +293,6 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
  * The streaming replay encoder to register as the assembler's `streamEncoders.replay`. Its output is a gzip, so the zip
  * stores the member instead of deflating it again (`compressed`).
  */
-export function createReplayStreamEncoder(): FileStreamEncoder {
-  return { compressed: true, begin: beginSession };
+export function createReplayStreamEncoder(worker?: GzipWorker): FileStreamEncoder {
+  return { compressed: true, begin: (plan) => beginSession(plan, worker) };
 }

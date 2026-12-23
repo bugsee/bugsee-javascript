@@ -34,6 +34,7 @@ export const ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
 export const ObjectGetOwnPropertySymbols = Object.getOwnPropertySymbols;
 export const ArrayIsArray = Array.isArray;
 export const ArrayFrom = Array.from;
+export const ArrayBufferIsView = ArrayBuffer.isView;
 export const ArrayOf = Array.of;
 export const ReflectApply = Reflect.apply;
 export const ReflectConstruct = Reflect.construct;
