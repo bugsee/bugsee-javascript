@@ -24,7 +24,7 @@ jobs:
         run: |
           fail=0
           for i in $(seq 1 30); do
-            pnpm --filter @bugsee/instrumentation-tests exec vitest run --config vitest.unit.config.ts test/ci-install-playwright.test.ts > /tmp/o.txt 2>&1 || { fail=$((fail+1)); echo "FAIL run $i"; grep -E "AssertionError|expected|FAIL|Error" /tmp/o.txt | head -20; }
+            pnpm --filter @bugsee/instrumentation-tests exec vitest run --config vitest.unit.config.ts --coverage.enabled=false test/ci-install-playwright.test.ts > /tmp/o.txt 2>&1 || { fail=$((fail+1)); echo "FAIL run $i"; tail -40 /tmp/o.txt; }
           done
           echo "${{ matrix.mode }}: $fail failures / 30"
           [ "$fail" = 0 ]
