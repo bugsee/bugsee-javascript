@@ -388,7 +388,6 @@ const CLOCK_TAIL = /\d{1,2}:\d{2}:\d{2}\s*$/;
 function endsAnonymousFrame(line: string): boolean {
   return ANON_LOCATION_END.test(line) && !CLOCK_TAIL.test(line);
 }
-const EMBEDDED_FRAME_LINE = /^\s+at /;
 const NAMED_LOCATION_CLOSE = /:\d+:\d+\)\s*$/;
 
 // A function name may hold ` (` (`handler (v2)` as a computed method name) but a location that starts a `data:` url / an eval wrapper is the one
@@ -401,26 +400,56 @@ function locationOpen(site: string): number {
   return at !== -1 ? at : site.indexOf(' (');
 }
 
-/** What closes the open data: frame `openDataSiteFunction` answered `fn` for (`undefined`: it is not open): an anonymous one `:line:col`, a named one `:line:col)`. */
-function closerOf(fn: string | undefined): ((line: string) => boolean) | undefined {
-  return fn === undefined ? undefined : fn === '' ? endsAnonymousFrame : endsNamedFrame;
-}
-
-/** Whether a line ends a named data: frame. */
-function endsNamedFrame(line: string): boolean {
-  // Bun's closing line is the last SOURCE line with `:line:col)` glued on; an embedded frame line (`    at fn (file:L:C)`, a logged stack in the source) is body.
-  return NAMED_LOCATION_CLOSE.test(line) && !EMBEDDED_FRAME_LINE.test(line);
-}
-
-/** The `fn` (or `''` for none) of a frame site that opens a `data:` location it does not close on its line, else `undefined`. */
-function openDataSiteFunction(site: string): string | undefined {
+/**
+ * The `fn` (or `''` for none) of a frame site that opens a `data:` location it does not close on its line, else `undefined`.
+ * `bodyFollows`: a non-frame line comes next, so a position at the end of the line is body text, not the frame's (#681): the frame is open.
+ */
+function openDataSiteFunction(site: string, bodyFollows = false): string | undefined {
   // an anonymous async frame is `async <location>`: `async ` is V8's marker, not part of the file
   const bare = site.startsWith('async ') ? site.substring('async '.length) : site;
   // The site IS a data url (an anonymous frame; its source may hold ` (data:x,` itself): closed by `:line:col`, the `)` optional.
-  if (OPEN_DATA_FILE.exec(bare) !== null) return endsAnonymousFrame(site) ? undefined : '';
+  if (OPEN_DATA_FILE.exec(bare) !== null)
+    return !bodyFollows && endsAnonymousFrame(site) ? undefined : '';
   const open = OPEN_DATA_SITE.exec(site);
   // A NAMED frame is closed by its `:line:col)`; one clipped mid-body (a description cut at its length cap) that happens to end in `:N:N` is not (#654).
-  return open !== null && !NAMED_LOCATION_CLOSE.test(site) ? (open[1] as string) : undefined;
+  return open !== null && (bodyFollows || !NAMED_LOCATION_CLOSE.test(site))
+    ? (open[1] as string)
+    : undefined;
+}
+
+const AT_LINE = /^\s+at /;
+
+const BLANK_LINE = /^\s*$/;
+
+/**
+ * Where the body of an open Bun `data:` frame ends, fail-closed (#681). The body is arbitrary source text, so NO line of it can be
+ * trusted to look like anything (`x:1:2)`, `    at fn (f:1:2)`, a nested `data:`): the span is bounded by the stack's own structure
+ * instead. Real frames follow the closing line as a run of INDENTED `at` lines to the end of the stack (trailing blank lines aside), so the span ends at the last
+ * line before that run, and only when that line is shaped like a closer. Anything else (no closer, an unclosed span) is cut to the end of the
+ * stack: frames may be lost (the stack's later frames when a frame holds no closer; a second `data:` frame, a `Caused by:` chain), body text never ships.
+ * Residual, accepted: a source whose last lines START with `at ` (the closing line is then inside the run) and that holds a closer-shaped line right
+ * before them, or whose FIRST line ends in a position and whose second starts with `at `.
+ * @returns `bodyFollows(i)`: a non-frame line comes right after the frame line `i` (a trailing blank one is none), so a position ending line `i`
+ * is body text, not the frame's; `spanEnd(open)`: the index of the last line of the span of the open frame at `open`.
+ */
+function dataSpans(lines: readonly string[]): {
+  bodyFollows: (index: number) => boolean;
+  spanEnd: (open: number) => number;
+} {
+  let end = lines.length;
+  while (end > 0 && BLANK_LINE.test(lines[end - 1] as string)) end--;
+  let tail = end;
+  while (tail > 0 && AT_LINE.test(lines[tail - 1] as string)) tail--;
+  return {
+    bodyFollows: (index) => index + 1 < end && !AT_LINE.test(lines[index + 1] as string),
+    spanEnd: (open) => {
+      const last = (tail > open + 1 ? tail : open + 1) - 1;
+      // the line before the run closes the span when it ends in a position (a named frame's `)` is optional here: the line may be an anonymous frame's, the next data: frame of a module)
+      return endsAnonymousFrame(lines[last] as string) && !AT_LINE.test(lines[last] as string)
+        ? last
+        : lines.length - 1;
+    },
+  };
 }
 
 /**
@@ -441,8 +470,8 @@ export function parseLocation(location: string): StackFrame {
   return frame;
 }
 
-function parseFrame(site: string): StackFrame {
-  const openFn = openDataSiteFunction(site);
+function parseFrame(site: string, bodyFollows = false): StackFrame {
+  const openFn = openDataSiteFunction(site, bodyFollows);
   if (openFn !== undefined) {
     return openFn === '' ? { file: REDACTED_DATA } : { file: REDACTED_DATA, function: openFn };
   }
@@ -470,21 +499,23 @@ function parseFrame(site: string): StackFrame {
 /** Parse a V8/Node `Error.stack` string into structured, path-scrubbed frames. */
 export function parseV8Stack(stack: string): StackFrame[] {
   const frames: StackFrame[] = [];
-  let closer: ((line: string) => boolean) | undefined; // the end of the open data: frame whose body lines are being dropped
-  for (const raw of stack.split('\n')) {
-    // The body of a `data:` frame spread over several lines (Bun) is not a frame, whatever it looks like.
-    if (closer !== undefined) {
-      if (closer(raw)) closer = undefined;
-      continue;
-    }
+  const lines = stack.split('\n');
+  const spans = dataSpans(lines);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i] as string;
     // A real frame line is INDENTED (`    at fn (loc)`); an unindented line that starts with "at " is message text (a multi-line
     // message such as "at least one source is required"), not a frame.
-    if (!/^\s+at /.test(raw)) {
+    if (!AT_LINE.test(raw)) {
       continue;
     }
     const site = raw.trim().slice('at '.length);
-    frames.push(parseFrame(site));
-    closer = closerOf(openDataSiteFunction(site));
+    const bodyFollows = spans.bodyFollows(i);
+    frames.push(parseFrame(site, bodyFollows));
+    const openFn = openDataSiteFunction(site, bodyFollows);
+    // The body of a `data:` frame spread over several lines (Bun) is not a frame, whatever it looks like.
+    if (openFn !== undefined) {
+      i = spans.spanEnd(i);
+    }
   }
   return frames;
 }
@@ -524,13 +555,10 @@ export function dataFrameSeparator(line: string): number {
  */
 export function scrubStackText(text: string): string {
   const out: string[] = [];
-  let closer: ((line: string) => boolean) | undefined;
-  for (const [index, line] of text.split('\n').entries()) {
-    // The body of a `data:` frame spread over several lines (Bun, see parseFrame) is dropped up to the line that closes it.
-    if (closer !== undefined) {
-      if (closer(line)) closer = undefined;
-      continue;
-    }
+  const lines = text.split('\n');
+  const spans = dataSpans(lines);
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] as string;
     // Node's decorated header (round 15): the stack of an error thrown in code compiled from a named file (vm with a `filename`, a
     // module's SyntaxError) starts with `<file>:<line>`, then the source line and a caret. A location, scrubbed as a frame's is.
     const header = index === 0 ? NODE_DECORATED_HEADER.exec(line) : null;
@@ -546,12 +574,14 @@ export function scrubStackText(text: string): string {
     const body =
       suffix === null ? line.substring(0, line.length - cr.length) : line.slice(0, suffix.index);
     const v8 = V8_FRAME_LINE.exec(body);
-    const openFn = v8 === null ? undefined : openDataSiteFunction(v8[2] as string);
+    const openFn =
+      v8 === null ? undefined : openDataSiteFunction(v8[2] as string, spans.bodyFollows(index));
     if (v8 !== null && openFn !== undefined) {
-      closer = closerOf(openFn);
+      const end = spans.spanEnd(index);
       out.push(
         `${v8[1]}${openFn === '' ? '' : `${openFn} (`}${REDACTED_DATA}${openFn === '' ? '' : ')'}`,
       );
+      index = end;
       continue;
     }
     const scrubbed = scrubFrameLine(body);
