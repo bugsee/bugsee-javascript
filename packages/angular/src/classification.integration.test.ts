@@ -1,8 +1,10 @@
 import { createWindowErrorProvider } from '@bugsee/browser';
 import {
+  COMMON_OPTION_DEFINITIONS,
   type CrashJson,
   createClient,
   type ReportingRequest,
+  resolveLaunchOptions,
   type TriggerPipeline,
 } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
@@ -13,11 +15,12 @@ import { createAngularErrorHandler } from './error';
 
 const fault = (): Error => new Error('Socket server did not execute the callback'); // one line: both throws share their frames
 
-function harness() {
+function harness(options: Record<string, unknown> = {}) {
   const report = vi.fn<TriggerPipeline['report']>(async () => ({ ok: true }));
   const listeners = new Set<(event: Event) => void>();
   const client = createClient({
     triggerPipeline: { report } as TriggerPipeline,
+    launchOptions: resolveLaunchOptions(options, COMMON_OPTION_DEFINITIONS, () => {}).options,
     scheduler: { setInterval: () => 'h', clearInterval: () => {} },
   });
   client.addDetectionProvider(
@@ -76,5 +79,40 @@ describe('Angular ErrorHandler vs window.onerror: one fault, one classification'
     const request = h.sent()[0];
     expect(request?.source).toEqual({ type: 'error', mechanism: 'angular.error_handler' });
     expect((request?.report.crash as CrashJson).handled).toBe(false);
+  });
+});
+
+describe('an in-NgZone rejection (zone.js wrapper) honours reportUnhandledRejectionsAsHandled', () => {
+  const wrapper = (reason: unknown): Error =>
+    Object.assign(new Error('Uncaught (in promise): x'), {
+      rejection: reason,
+      promise: Promise.resolve(),
+      zone: {},
+      task: {},
+    });
+  const crashOf = (request: ReportingRequest | undefined) => request?.report.crash as CrashJson;
+
+  it('option off: unhandledrejection mechanism, handled: false, an error (not a crash)', () => {
+    const h = harness();
+    h.viaErrorHandler(wrapper(fault()));
+    const request = h.sent()[0];
+    expect(request?.source).toEqual({ type: 'error', mechanism: 'unhandledrejection' });
+    expect(crashOf(request).handled).toBe(false);
+  });
+
+  it('option on: handled: true', () => {
+    const h = harness({ reportUnhandledRejectionsAsHandled: true });
+    h.viaErrorHandler(wrapper(fault()));
+    const request = h.sent()[0];
+    expect(request?.source.mechanism).toBe('unhandledrejection');
+    expect(crashOf(request).handled).toBe(true);
+  });
+
+  it('an in-zone SYNC error is unaffected by the option: angular.error_handler, unhandled', () => {
+    const h = harness({ reportUnhandledRejectionsAsHandled: true });
+    h.viaErrorHandler(fault());
+    const request = h.sent()[0];
+    expect(request?.source.mechanism).toBe('angular.error_handler');
+    expect(crashOf(request).handled).toBe(false);
   });
 });

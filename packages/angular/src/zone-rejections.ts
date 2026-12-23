@@ -15,7 +15,8 @@ import {
 // zone.js replaces the global `Promise` with `ZoneAwarePromise`, so a rejection nobody handled never becomes
 // the browser's native `unhandledrejection` event. zone.js ends it itself (`api.microtaskDrainDone`):
 //   1. the rejection is thrown inside the zone it belongs to (`zone.runGuarded`). Inside NgZone that reaches
-//      Angular's `ErrorHandler` (so `BugseeErrorHandler` reports it); in the root zone or a zone forked
+//      Angular's `ErrorHandler`, where `reportAngularError` recognises the wrapper (`isWrapper`) and reports it through `report` below as a
+//      rejection (so `reportUnhandledRejectionsAsHandled` applies); in the root zone or a zone forked
 //      outside Angular nothing handles it and it is rethrown to zone.js;
 //   2. zone.js logs it (`console.error('Unhandled Promise rejection: …')`) and calls
 //      `Zone.__zone_symbol__unhandledPromiseRejectionHandler(e)`. Its own handler (browser patch
@@ -79,7 +80,7 @@ const stateOf = (zone: ZoneLike): State | undefined =>
   (zone as { [STATE]?: State | undefined })[STATE];
 
 /** zone.js's wrapping mode hands over `{ rejection, promise, zone, task }`; the raw mode hands over the rejection itself. */
-function isWrapper(value: unknown): value is { rejection: unknown; promise: unknown } {
+export function isWrapper(value: unknown): value is { rejection: unknown; promise: unknown } {
   return (
     value !== null &&
     typeof value === 'object' &&
@@ -100,10 +101,12 @@ function isServer(): boolean {
  * could give it are zone.js's own (the polyfill that called us): it is reported the way `@bugsee/browser` reports an unlocatable
  * rejection, with NO frames, the structural label and the "cannot be named" description line.
  */
-function report(
+export function report(
   reason: unknown,
   options: ZoneRejectionOptions,
   boundary: (...args: never[]) => unknown,
+  /** The CALLER's own context (the `ErrorHandler` seam only): kept alongside the generated rejection description. */
+  caller: { extraDescription?: string | undefined; displayContext?: Error | undefined } = {},
 ): void {
   // The SAME description every other rejection path gives (core's `rejectionOf`): an ErrorEvent's thrown error keeps its stack, an Event
   // is "Event: error on <img>", a CustomEvent's inner reason is unwrapped. The label classifies what the rejection CARRIED.
@@ -118,10 +121,16 @@ function report(
     // This hook never has an application call site (its stack is zone.js's drain loop), so NO reason is given one: an Error that
     // carries a stack uses its own, and a stackless one (stripped, or from a platform API) gets the marker-only report a primitive gets.
     callSiteStack: '',
+    ...(caller.displayContext !== undefined ? { displayContext: caller.displayContext } : {}),
     ...(located
-      ? {}
+      ? caller.extraDescription !== undefined
+        ? { extraDescription: caller.extraDescription }
+        : {}
       : {
-          extraDescription: unlocatedRejectionLine(target),
+          extraDescription:
+            caller.extraDescription !== undefined
+              ? `${caller.extraDescription}\n${unlocatedRejectionLine(target)}`
+              : unlocatedRejectionLine(target),
           ...(label !== undefined ? { labels: [label] } : {}),
         }),
   });
