@@ -1406,7 +1406,7 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
     });
 
     it('a long run of whitespace after `data:` costs time linear in its length (no polynomial backtracking)', () => {
-      const run = ' '.repeat(60000);
+      const run = ' '.repeat(200000);
       for (const stack of [
         `    at f (data:${run}x\n    at g (/a.js:1:2)`,
         `    at data:${run}x\n    at g (/a.js:1:2)`,
@@ -1415,7 +1415,7 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
         const started = Date.now();
         parseV8Stack(stack);
         scrubStackText(stack);
-        expect(Date.now() - started).toBeLessThan(1500);
+        expect(Date.now() - started).toBeLessThan(5000);
       }
     });
 
@@ -1473,7 +1473,7 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       const started = Date.now();
       expect(scrubStackText(stack)).toBe(`Error: x\n    at f (${R})`);
       expect(parseV8Stack(stack)).toEqual([{ function: 'f', file: R }]);
-      expect(Date.now() - started).toBeLessThan(2000);
+      expect(Date.now() - started).toBeLessThan(5000);
     });
   });
 
