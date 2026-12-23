@@ -124,7 +124,13 @@ export function hookZoneUncaughtRejections(options: ZoneHookOptions): ZoneHook |
   const callSite = (error: ZoneUncaught): string => {
     const stack = error.stack;
     if (typeof stack !== 'string') return '';
-    const lines = withoutHeader(error, stack).split('\n').map(plain);
+    const all = withoutHeader(error, stack).split('\n').map(plain);
+    // The sync part only: an ASYNC boundary (Firefox `promise callback*fn@url`, V8 `at async fn`) starts the stack of whatever SCHEDULED
+    // the work (a timer, zone.js's own drain), which is not the rejecting call and would replace the right call site
+    const boundary = all.findIndex(
+      (line) => /^[^@]*\*[^@]*@/.test(line) || /^\s*at\s+async\s/.test(line),
+    );
+    const lines = boundary < 0 ? all : all.slice(0, boundary);
     let at = 0;
     while (at < lines.length && !hasFrames(lines[at] as string)) at++; // whatever is left of the header
     // zone.js's frames anywhere (its constructor sits BETWEEN an executor and its caller), not only on top

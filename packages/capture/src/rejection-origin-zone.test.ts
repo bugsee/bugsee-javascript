@@ -269,6 +269,54 @@ describe('hookZoneUncaughtRejections', () => {
     result?.stop();
   });
 
+  it.each([
+    [
+      'Firefox',
+      `drain@${'FILE'}:5:1\nbThen@https://app.test/app.js:2:2\npromise callback*nativeSchedule@${'FILE'}:6:1\nrunApp@https://app.test/app.js:11:3`,
+    ],
+    [
+      'V8',
+      `Error: x\n    at app (https://app.test/app.js:2:2)\n    at async scheduler (https://app.test/app.js:11:3)`,
+    ],
+  ])('the stack ends at an async boundary: what scheduled the work is not the call (%s)', (engine, template) => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    fake.list.push({
+      rejection: 'async-boundary',
+      promise: {},
+      name: 'Error',
+      message: 'x',
+      stack: template.replaceAll('FILE', FIXTURE_FILE),
+    });
+    expect(seen[0]?.stack).toMatch(/^\s*(?:bThen@|at app )/);
+    expect(seen[0]?.stack).not.toMatch(/runApp|scheduler|nativeSchedule/);
+    expect(engine).toBeDefined();
+    result?.stop();
+  });
+
+  it('with only async-boundary frames after the zone.js ones there is no call site at all', () => {
+    const fake = fakeZone();
+    const { result, seen } = hook(fake);
+    fake.list.push({
+      rejection: 'only-async',
+      promise: {},
+      name: 'Error',
+      message: 'x',
+      stack: `drain@${FIXTURE_FILE}:5:1\npromise callback*nativeSchedule@${FIXTURE_FILE}:6:1\nrunApp@https://app.test/app.js:11:3`,
+    });
+    expect(seen[0]?.stack).toBe('');
+    result?.stop();
+  });
+
+  it('stays out when the current stack shares no frame with the probes, or cannot be read', () => {
+    const fake = fakeZone();
+    expect(
+      hook(fake, { currentStack: () => 'Error\n    at x (a.js:1:1)\n    at y (a.js:2:2)' }).result,
+    ).toBeUndefined();
+    expect(hook(fake, { currentStack: () => undefined }).result).toBeUndefined();
+    expect(Object.hasOwn(fake.list, 'push')).toBe(false);
+  });
+
   it('strips the zone-error plugin`s ` [zone]` suffix from the stack it hands over (no parser knows it)', () => {
     const fake = fakeZone();
     const { result, seen } = hook(fake);

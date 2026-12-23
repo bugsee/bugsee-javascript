@@ -57,9 +57,7 @@ export function fakeZone(
     }
   }
   // zone.js's `Zone` is a CLASS: a function with statics
-  // biome-ignore lint/suspicious/noEmptyBlockStatements: a stand-in for the class; it is only ever read for its statics
-  /* v8 ignore next -- the stand-in `Zone` constructor is never called, only its statics are read */
-  const Zone = Object.assign(function Zone() {}, {
+  const Zone = Object.assign(class Zone {}, {
     __symbol__: (name: string) => `${prefix}${name}`,
   });
   (ZoneAwarePromise as unknown as Record<string, unknown>)[
