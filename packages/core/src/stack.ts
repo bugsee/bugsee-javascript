@@ -205,6 +205,24 @@ function dropOpenLocalOrigin(text: string): string {
   return text;
 }
 
+// Firefox appends ` line N > eval` / ` line N > Function` to the file of an eval'd frame. It is not part of the URL: a whole-string
+// sanitize would read it as the tail of a query value and redact it, changing the frame's grouping identity.
+const EVAL_SUFFIX = /^([\s\S]*?)( line \d+ > [\s\S]*)$/;
+
+/**
+ * A `file://` / `webpack://` frame file with its query / fragment sanitized; the path (and Firefox's eval suffix) is left byte-for-byte.
+ * Not the whole-URL sanitizer: a webpack namespace `@scope/app` would read as userinfo, and a directory `auth=v2` as a pair.
+ */
+function sanitizeQueryTail(url: string): string {
+  const match = EVAL_SUFFIX.exec(url);
+  const file = match === null ? url : (match[1] as string);
+  const cut = file.search(/[?#]/);
+  if (cut < 0) return url;
+  // The tail goes through the URL sanitizer as an origin-form path (`/?token=…`), the same rules as every other frame URL.
+  const tail = sanitizeCached(`/${file.slice(cut)}`).slice(1);
+  return file.slice(0, cut) + tail + (match === null ? '' : (match[2] as string));
+}
+
 function scrubFramePath(path: string): string {
   // Round 15: the origin of an eval frame is a frame location of its own, scrubbed the same way (relative to the app root, a dependency
   // from node_modules): left absolute, the crash trace, data.source and the description changed with the install directory.
@@ -224,9 +242,13 @@ function scrubFramePath(path: string): string {
   }
   let scrubbed = path;
   if (scrubbed.startsWith('file://')) {
-    scrubbed = scrubbed.slice('file://'.length);
+    // Still a URL until the prefix goes: an ESM `file:///app/x.mjs?token=…` carries a query (and fragment) like any other script URL,
+    // and once stripped nothing would read it as one. Only the tail from the first `?` / `#` is sanitized: the PATH of a file is the
+    // join key and is not a URL (a directory `auth=v2` or `;a=b` must not be read as a pair), so a secret-free frame is unchanged.
+    scrubbed = sanitizeQueryTail(scrubbed).slice('file://'.length);
   } else if (scrubbed.startsWith('webpack://')) {
-    return scrubbed.replace(/^webpack:\/\/+/, '');
+    // The same for a bundler's virtual path (`webpack://app/./src/x.js?token=…`), sanitized BEFORE the prefix goes.
+    return sanitizeQueryTail(scrubbed).replace(/^webpack:\/\/+/, '');
   } else if (scrubbed.includes('://')) {
     // A URL, so a browser frame: its ORIGIN is the useful part and there is no filesystem to leak. A script URL can
     // still carry credentials (`https://user:pw@host/`) or a signed query (`app.js?token=…`), so it goes through the

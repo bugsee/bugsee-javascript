@@ -1961,6 +1961,22 @@ describe('toCrashFrame — a grouping-stable trace location', () => {
       parseStack: () => [{ file, line: 3, column: 5, function: 'f', debugId: 'd' }],
     }).exception.frames[0];
 
+  it('a secret in a webpack:// / file:// query ships in NEITHER data.source nor the trace, and the grouping trace is unchanged (#650)', () => {
+    const withSecret = buildCrashJson(
+      errorWith('Error', 'boom', 'Error: boom\n    at f (webpack://app/./src/x.js?token=abc:3:5)'),
+    ).exception.frames[0];
+    const plain = buildCrashJson(
+      errorWith('Error', 'boom', 'Error: boom\n    at f (webpack://app/./src/x.js:3:5)'),
+    ).exception.frames[0];
+    expect(JSON.stringify(withSecret)).not.toContain('abc');
+    expect(withSecret?.trace).toBe(plain?.trace);
+    const viaFile = buildCrashJson(
+      errorWith('Error', 'boom', 'Error: boom\n    at f (file:///app/x.mjs?token=abc:3:5)'),
+    ).exception.frames[0];
+    expect(JSON.stringify(viaFile)).not.toContain('abc');
+    expect(viaFile?.trace).toBe('at f (/app/x.mjs:3:5)');
+  });
+
   it('drops a URL query and fragment from the trace; data.source keeps the full file (debug-id join, display)', () => {
     const frame = crashFrame('https://shop.test/checkout?session=a1b2#/cart/42');
     expect(frame?.trace).toBe('at f (https://shop.test/checkout:3:5)');

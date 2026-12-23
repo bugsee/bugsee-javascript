@@ -633,6 +633,83 @@ describe('parseV8Stack', () => {
   });
 });
 
+describe('parseLocation — a secret in the query of a stripped-scheme frame file (#650)', () => {
+  const REDACTED = '%3Credacted%3E';
+
+  it.each([
+    ['file:///app/main.mjs?token=abc', `/app/main.mjs?token=${REDACTED}`],
+    ['file:///C:/app/main.mjs?token=abc', `/C:/app/main.mjs?token=${REDACTED}`],
+    ['file:///my dir/main.mjs?token=abc', `/my dir/main.mjs?token=${REDACTED}`],
+    ['file:///app/main.mjs#access_token=abc', `/app/main.mjs#access_token=${REDACTED}`],
+    ['webpack://app/./src/x.js?token=abc', `app/./src/x.js?token=${REDACTED}`],
+    ['webpack:///./src/x.js?token=abc', `./src/x.js?token=${REDACTED}`],
+    ['webpack:///./src/x.js?token=abc line 3 > eval', `./src/x.js?token=${REDACTED} line 3 > eval`],
+    ['webpack:///./my dir/x.js?token=abc', `./my dir/x.js?token=${REDACTED}`],
+    ['webpack://@bugsee/app/x.js?token=abc', `@bugsee/app/x.js?token=${REDACTED}`],
+    [
+      'file:///app/x.js?token=abc line 3 > eval line 1 > Function',
+      `/app/x.js?token=${REDACTED} line 3 > eval line 1 > Function`,
+    ],
+    ['file:///app/x.js?token=abc line 3 > eval', `/app/x.js?token=${REDACTED} line 3 > eval`],
+    [
+      'file:///my dir/x.js?token=abc line 3 > Function',
+      `/my dir/x.js?token=${REDACTED} line 3 > Function`,
+    ],
+    [
+      'webpack-internal:///./src/x.js?token=abc',
+      `webpack-internal:///./src/x.js?token=${REDACTED}`,
+    ],
+    ['app:///x.js?token=abc', `app:///x.js?token=${REDACTED}`],
+    ['ng:///AppComponent.js?token=abc', `ng:///AppComponent.js?token=${REDACTED}`],
+    ['blob:https://a.test/uuid?token=abc', `blob:https://a.test/uuid?token=${REDACTED}`],
+  ])('redacts the secret in %s', (location, file) => {
+    const frame = parseLocation(`${location}:3:7`);
+    expect(frame).toEqual({ file, line: 3, column: 7 });
+    expect(frame.file).not.toContain('abc');
+  });
+
+  it('keeps the position and the secret-free identity of a frame through a V8 stack line', () => {
+    expect(parseV8Stack('    at mod (webpack://app/./src/x.js?token=abc:3:7)')).toEqual([
+      { function: 'mod', file: `app/./src/x.js?token=${REDACTED}`, line: 3, column: 7 },
+    ]);
+    expect(parseV8Stack('    at async file:///app/x.mjs?token=abc:3:7')).toEqual([
+      { file: `/app/x.mjs?token=${REDACTED}`, line: 3, column: 7 },
+    ]);
+  });
+
+  it('leaves frames WITHOUT a secret exactly as they were (the debug-id join key does not move)', () => {
+    for (const [location, file] of [
+      ['file:///app/main.mjs', '/app/main.mjs'],
+      ['file:///app/main.mjs?v=2', '/app/main.mjs?v=2'],
+      ['file:///C:/app/x.js', '/C:/app/x.js'],
+      ['file:///a;k=v/x.js', '/a;k=v/x.js'],
+      ['file:///proj/(group)/x.js', '/proj/(group)/x.js'],
+      ['file:///home/u/auth=v2/x.mjs', '/home/u/auth=v2/x.mjs'],
+      ['file:///build;token=abc/x.mjs', '/build;token=abc/x.mjs'],
+      ['file:///Users/me/My.App#2/index.js', '/Users/me/My.App#2/index.js'],
+      ['file:///app/x.js line 3 > eval', '/app/x.js line 3 > eval'],
+      ['file:///app/x.js?v=2 line 3 > eval', '/app/x.js?v=2 line 3 > eval'],
+      ['webpack://app/./src/x.js', 'app/./src/x.js'],
+      ['webpack://@bugsee/app/./src/x.js', '@bugsee/app/./src/x.js'],
+      ['webpack:///./src/auth=v2/x.js', './src/auth=v2/x.js'],
+      ['webpack:///./my dir/x.js', './my dir/x.js'],
+      ['webpack:///./(group)/x.js', './(group)/x.js'],
+      ['webpack:///webpack/bootstrap', 'webpack/bootstrap'],
+      ['webpack:///./src/x.js?v=2', './src/x.js?v=2'],
+      ['webpack:///./src/x.js line 3 > eval', './src/x.js line 3 > eval'],
+    ] as const) {
+      expect(parseLocation(`${location}:3:7`).file, location).toBe(file);
+    }
+  });
+
+  it('a secret in a Node/Chrome eval origin of these schemes is redacted too', () => {
+    const file = parseLocation(
+      'eval at f (webpack://app/x.js?token=abc:1:2), <anonymous>:3:4',
+    ).file;
+    expect(file).toBe(`eval at f (webpack://app/x.js?token=${REDACTED}:1:2), <anonymous>`);
+  });
+});
+
 describe('parseLocation', () => {
   it('parses file:line:column and scrubs the path (file:// and webpack://)', () => {
     expect(parseLocation('file:///app/main.js:1:1')).toEqual({

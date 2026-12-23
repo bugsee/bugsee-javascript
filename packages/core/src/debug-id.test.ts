@@ -47,6 +47,21 @@ describe('buildDebugIdMap', () => {
     expect(map.get('https://cdn/vendor.js')).toBe('vendor-id');
   });
 
+  it('registers the SANITIZED file of a webpack:// / file:// bundle, the key a crash frame carries (#650)', () => {
+    const map = buildDebugIdMap(
+      {
+        [bundleStack('webpack://app/./src/x.js?token=abc')]: 'w-id',
+        [bundleStack('file:///app/x.mjs?token=abc')]: 'f-id',
+      },
+      parseV8Stack,
+    );
+    const [wFrame] = parseV8Stack('    at f (webpack://app/./src/x.js?token=abc:3:7)');
+    const [fFrame] = parseV8Stack('    at f (file:///app/x.mjs?token=abc:3:7)');
+    expect(map.get(wFrame?.file as string)).toBe('w-id');
+    expect(map.get(fFrame?.file as string)).toBe('f-id');
+    expect([...map.keys()].join('\n')).not.toContain('abc');
+  });
+
   it('skips a stack with no parseable frame', () => {
     const map = buildDebugIdMap({ 'no frames here': 'x' }, parseV8Stack);
     expect(map.size).toBe(0);
