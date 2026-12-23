@@ -368,11 +368,11 @@ describe('honoOnError recovery classification (#684)', () => {
   });
 
   it("files UNHANDLED when the returned thenable's then THROWS when called", () => {
-    const hostile = {
-      then(): never {
+    const hostile = Object.defineProperty({}, 'then', {
+      value: (): never => {
         throw new Error('then');
       },
-    };
+    });
     const { client, logException } = fakeClient();
     const c = { text: vi.fn(), newResponse: vi.fn() };
     const out = honoOnError({ client, handler: (() => hostile) as never })(
