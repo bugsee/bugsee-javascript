@@ -186,7 +186,9 @@ export function catalogNeedsEnvironment(yarnrc: string): boolean {
 }
 
 /** Read the `catalog` / `catalogs` of a project's `.yarnrc.yml`; anything unreadable is an empty catalog. */
-export function parseYarnCatalogs(yarnrc: string, env: Env | null = {}): YarnCatalogs {
+export function parseYarnCatalogs(yarnrc: string, env: Env | null): YarnCatalogs {
+  // `env` is required by type; an untyped caller that omits it still means "not checked", never an empty environment
+  const known = env ?? null;
   const doc = readRc(yarnrc);
   if (doc === undefined) {
     return { default: {}, named: {} };
@@ -195,10 +197,10 @@ export function parseYarnCatalogs(yarnrc: string, env: Env | null = {}): YarnCat
   const named: Record<string, Record<string, string>> = {};
   if (isRec(rc.catalogs)) {
     for (const [name, entries] of Object.entries(rc.catalogs)) {
-      named[name] = stringMap(entries, env);
+      named[name] = stringMap(entries, known);
     }
   }
-  return { default: stringMap(rc.catalog, env), named };
+  return { default: stringMap(rc.catalog, known), named };
 }
 
 export function parseYarnBerryLockfile(
