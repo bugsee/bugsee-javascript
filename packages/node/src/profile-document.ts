@@ -77,7 +77,9 @@ function formsOf(
   // A backslash path (Windows): the scrubber's `node_modules/` cut cannot see it, but its app-root match can (a root is stored
   // with its own separator), so the decoded form is written only when it came out relative to the root; any other path keeps the
   // encoded spelling (an ES module crash frame's), which the cut handles.
-  if (path.includes('\\') && !scrubbed.startsWith('./')) {
+  // A decoded `?` or `#` in the FILE NAME (`a%3Fb.mjs`) would read as a url suffix and collide with the module `a?b.mjs`: keep the
+  // encoded spelling, which stays unambiguous.
+  if (/[?#]/.test(path) || (path.includes('\\') && !scrubbed.startsWith('./'))) {
     return { shown: encoded, alt: encoded === scrubbed ? undefined : scrubbed };
   }
   return { shown: scrubbed, alt: encoded === scrubbed ? undefined : encoded };

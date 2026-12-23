@@ -1304,6 +1304,16 @@ describe('profile.json header and debugIds', () => {
       });
     });
 
+    it('redacts a data: script whose body contains a url (the scrubber alone would keep the script text)', async () => {
+      const data = await withRegistry({}, [
+        "data:text/javascript,globalThis.privateValue='PRIVATE';/*https://example.test*/",
+      ]);
+      expect(JSON.stringify(data)).not.toContain('PRIVATE');
+      expect(data.nodes.map((n) => n.callFrame.url).filter((u) => u !== '')).toEqual([
+        'data:%3Credacted%3E',
+      ]);
+    });
+
     it('has no debugIds without a stamped build', async () => {
       const data = await withRegistry({}, ['https://cdn.example/a.js']);
       expect('debugIds' in data).toBe(false);

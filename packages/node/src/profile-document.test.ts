@@ -336,6 +336,29 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc)).toEqual(['', './a.mjs?p=a\\b']);
     });
 
+    it('keeps the encoded spelling when decoding would put a ? or # into the file name, so it never collides with a url suffix', () => {
+      setStackAppRoot('/srv/app');
+      const seen: string[][] = [];
+      const doc = buildProfileDocument(
+        profile([
+          'file:///srv/app/a%3Fb.mjs',
+          'file:///srv/app/c%23d.mjs',
+          'file:///srv/app/a?b.mjs',
+        ]),
+        {
+          timeOriginEpochMs: 0,
+          debugIds: (urls) => {
+            seen.push(urls);
+            return { './a?b.mjs': 'id-query', './a%3Fb.mjs': 'id-name' };
+          },
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file://', '').replace(/[?#].*/, '')),
+        },
+      );
+      // the name-with-? module is NOT written as the query spelling of another module
+      expect(frameUrls(doc)).toEqual(['', './a%3Fb.mjs', './c%23d.mjs', './a?b.mjs']);
+      expect(doc.debugIds).toEqual({ './a%3Fb.mjs': 'id-name', './a?b.mjs': 'id-query' });
+    });
+
     posixIt('asks the resolver for each distinct form once', () => {
       setStackAppRoot('/srv/my app');
       const seen: string[][] = [];
