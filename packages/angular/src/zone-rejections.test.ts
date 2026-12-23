@@ -312,6 +312,14 @@ describe('observeZoneUnhandledRejections', () => {
       expect(docListeners.size).toBe(0); // released with the last one
     });
 
+    it('a rejection that arrives while the page is already hidden is sent at once, without listening', () => {
+      const { zone, logException } = setup();
+      doc.visibilityState = 'hidden';
+      slotOf(zone).call(undefined, wrapped('already hidden'));
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(adds).toEqual([]);
+    });
+
     it('without a document (a window only) the hold still works and nothing throws', () => {
       const { zone, logException } = setup();
       delete (globalThis as Record<string, unknown>).document;

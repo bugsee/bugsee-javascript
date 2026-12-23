@@ -165,13 +165,12 @@ function onWindowRejection(event: { reason?: unknown }): void {
 const onPageHide = (): void => {
   for (const entry of [...pending]) settle(entry, true);
 };
+const isHidden = (): boolean =>
+  (globalThis as { document?: { visibilityState?: unknown } }).document?.visibilityState ===
+  'hidden';
 /** The SDK flushes once when the page is HIDDEN (and again on unload only if it was shown in between): a held report must be in flight by then. */
 const onVisibility = (): void => {
-  if (
-    (globalThis as { document?: { visibilityState?: unknown } }).document?.visibilityState ===
-    'hidden'
-  )
-    onPageHide();
+  if (isHidden()) onPageHide();
 };
 type DocumentTarget = Pick<WindowTarget, 'addEventListener' | 'removeEventListener'>;
 const documentOf = (): DocumentTarget | undefined =>
@@ -200,7 +199,11 @@ function settle(entry: Pending, send: boolean): void {
  */
 function sendUnlessWindowHears(reason: unknown, send: () => void): void {
   const g = globalThis as unknown as WindowTarget;
-  if (typeof g.addEventListener !== 'function' || typeof g.removeEventListener !== 'function') {
+  if (
+    typeof g.addEventListener !== 'function' ||
+    typeof g.removeEventListener !== 'function' ||
+    isHidden() // no visibility event is coming to flush it, and a hidden page may be frozen before the timer fires
+  ) {
     send();
     return;
   }
