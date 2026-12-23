@@ -242,7 +242,7 @@ describe('scripts/ci-install-playwright.sh stall watchdog', () => {
     expect(r.stdout).toContain('finished');
     expect(r.stdout).not.toContain('no install progress');
     expect(r.stdout).not.toContain('failed (attempt');
-    expect(r.seconds).toBeGreaterThan(7);
+    expect(r.seconds).toBeGreaterThan(7); // a hard floor: 8 x `sleep 1` cannot finish sooner
   });
 
   it('kills a stalled attempt after STALL_TIMEOUT and retries it', () => {
@@ -254,18 +254,28 @@ echo second-attempt-ok`);
     expect(r.stdout).toContain('no install progress for 3s: killing the attempt');
     expect(r.stdout).toContain('failed (attempt 1)');
     expect(r.stdout).toContain('second-attempt-ok');
-    expect(r.seconds).toBeLessThan(15); // killed at ~3-5 s, not after the 60 s sleep
+    // killed at ~3-5 s (+1 s grace), not after the 60 s sleep; the bound is loose for a loaded runner
+    expect(r.seconds).toBeLessThan(30);
   });
 
   it('counts the stall from the LAST progress, not from the start', () => {
-    // progresses for 6 s (longer than the 3 s window), then stalls: killed ~3 s after the last progress
-    const r = watch('for i in 1 2 3 4 5 6; do echo x >> "$PROGRESS"; sleep 1; done; sleep 60', {
+    // Timeline (STALL_TIMEOUT=6, WATCH_POLL=1, KILL_GRACE=1). The attempt writes progress at t=0,1,...,7 s (the 8th `echo` is
+    // at ~7 s, NOT 8 s: the trailing `sleep 1` comes after it), then stalls. The watchdog compares integer `$SECONDS`, so the
+    // stall is declared once the floor difference reaches 6, i.e. >5 s of real time after the last probe that saw growth
+    // (a probe at or after t=7). TERM is therefore sent at >= ~12 s, and the 1 s KILL_GRACE sleep precedes the exit: the
+    // correct run takes >= ~13 s (and ~7 + 6 + 1 poll + 1 grace = ~15 s unloaded).
+    // The bug this guards (a stall counted from the START / no reset on progress) is only declared at the first probe that sees
+    // NO growth, i.e. just after the last write (~8 s) + 1 s grace = ~9-10 s. The two differ by ~STALL_TIMEOUT-1 s, so the
+    // window is 6 s (not 3): the correct run is always >13 s (every term is a guaranteed minimum, so load only adds time and
+    // cannot fail the bound), the buggy run is ~9-10 s unloaded (load can only push it up, never make a correct run fail).
+    const r = watch('for i in 1 2 3 4 5 6 7 8; do echo x >> "$PROGRESS"; sleep 1; done; sleep 60', {
       MAX_ATTEMPTS: '1',
+      STALL_TIMEOUT: '6',
     });
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain('no install progress');
-    expect(r.seconds).toBeGreaterThan(9); // 6 s of progress + the 3 s stall window: a stall counted from the start would kill at ~4 s
-    expect(r.seconds).toBeLessThan(15);
+    expect(r.stdout).toContain('no install progress for 6s');
+    expect(r.seconds).toBeGreaterThan(11);
+    expect(r.seconds).toBeLessThan(30); // generous for a loaded runner; a watchdog that never kills runs past the 30 s test timeout / 45 s spawn timeout
   });
 
   it('kills the whole process group of a stalled attempt, not just the wrapper', () => {
@@ -304,7 +314,7 @@ echo second-attempt-ok`);
     const r = watch('trap "" TERM; while true; do sleep 1; done', { MAX_ATTEMPTS: '1' });
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('no install progress');
-    expect(r.seconds).toBeLessThan(20); // without the KILL the loop above never ends and the spawn would time out
+    expect(r.seconds).toBeLessThan(30); // without the KILL the loop above never ends and the spawn would time out
   });
 
   it('returns the install failure status without waiting for a stall when the install exits non-zero', () => {
@@ -312,7 +322,7 @@ echo second-attempt-ok`);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('failed (attempt 2)');
     expect(r.stdout).not.toContain('no install progress');
-    expect(r.seconds).toBeLessThan(15);
+    expect(r.seconds).toBeLessThan(30); // two instant failures, BACKOFF=0: a stall wait (60 s) would blow this
   });
 
   // three "paths" like the real du output, one of which grows while the others stay put: progress on ANY line counts
@@ -345,6 +355,7 @@ echo second-attempt-ok`);
     expect(r.stdout).toContain('no install progress');
     expect(readFileSync(marker, 'utf8').trim()).toBe('cleaned-up'); // TERM reached the attempt (a KILL-only watchdog never runs the trap)
     expect(r.status).toBe(1); // a killed attempt is a failed attempt even if it exited 0 on TERM
+    // floor: >2 s of stall detection + the full 5 s grace sleep = >7 s, so > 5 holds regardless of jitter
     expect(r.seconds).toBeGreaterThan(5); // the grace period was waited out before the final KILL
   });
 
