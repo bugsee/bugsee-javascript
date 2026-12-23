@@ -1597,7 +1597,7 @@ Profiler all present).
   segment into the bundle at report time via the now-async `ReportSnapshotSource` seam; serialized collect()
   chain (a concurrent Profiler.stop would corrupt the session). `profile.json` also carries a `debugIds` map (`callFrame.url` -> debug
   id, same id space as crash frames) and a `bugsee.timeOriginEpochMs` wall-clock anchor (#621, spec `bundle/profile.md`); Node frame urls are
-  scrubbed like crash frames (except a Windows file under the app root with `?`/`#`/`%` in its path, written relative and encoded where an ES module crash frame ships the absolute path, #657) and `positionTicks` is dropped. The shared debug-id lookup (`buildDebugIdMap`) now OMITS a file that two registrations give different ids, for crash frames too (previously the last one won). **Gotcha:** a real inspector Profiler corrupts
+  scrubbed like crash frames (a Windows file under a drive-letter app root is written relative, `./src/a.js`, as an ES module crash frame now is, #657; the CommonJS crash frame stays `./src\a.js` and joins through an alternate spelling; a `\\server\share` root still gets `./src\a.js`, tracked in #660) and `positionTicks` is dropped. The shared debug-id lookup (`buildDebugIdMap`) now OMITS a file that two registrations give different ids, for crash frames too (previously the last one won). **Gotcha:** a real inspector Profiler corrupts
   vitest's v8 coverage → launch tests inject a fake via a `cpuProfiler` seam.
 - **ANR/hang (default ON):** worker + SharedArrayBuffer heartbeat (a blocked loop stops updating the buffer →
   the worker sees staleness); dumb worker posts raw stalls, escalation/dedup on the main thread (`evaluateHang`).

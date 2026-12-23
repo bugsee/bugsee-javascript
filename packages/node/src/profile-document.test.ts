@@ -312,7 +312,7 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ 'node_modules/pkg/a.js': 'win-id' });
     });
 
-    it('on a backslash-path host a file under the application root is written relative, as its CommonJS crash frame is', () => {
+    it('on a backslash-path host a file under the application root is written relative, as its ES module crash frame is (#657)', () => {
       setStackAppRoot('C:\\proj');
       const doc = buildProfileDocument(
         profile(['file:///C:/proj/src/a.js', 'file:///D:/other/b.js']),
@@ -322,8 +322,173 @@ describe('buildProfileDocument', () => {
           fileUrlToPath: (u) => u.replace('file:///', '').replace(/\//g, '\\'),
         },
       );
-      // under the root: the decoded spelling (what the scrubber can relativize); elsewhere: the encoded one, as an ES module frame
-      expect(frameUrls(doc)).toEqual(['', './src\\a.js', '/D:/other/b.js']);
+      // under the root: relative with forward slashes, as an ES module crash frame; elsewhere: the encoded absolute one
+      expect(frameUrls(doc)).toEqual(['', './src/a.js', '/D:/other/b.js']);
+    });
+
+    it('a Windows ES module file: the crash frame file, the registration key and the profile url are one string (#657)', () => {
+      setStackAppRoot('C:\\Users\\alice\\app');
+      const url = 'file:///C:/Users/alice/app/dist/main.mjs';
+      const crash = parseV8Stack(`Error\n    at f (${url}:9:9)`)[0]?.file;
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      g._bugseeDebugIds = { [`Error\n    at <anonymous> (${url}:1:234)`]: 'esm-win' };
+      try {
+        const doc = buildProfileDocument(profile([url]), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(crash).toBe('./dist/main.mjs');
+        expect(frameUrls(doc)).toEqual(['', crash]);
+        expect(doc.debugIds).toEqual({ [crash as string]: 'esm-win' });
+        expect(JSON.stringify(doc)).not.toContain('alice');
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
+    it('a Windows CommonJS file named a#b.mjs at the root does not take the id of the ES module a + fragment #b.mjs', () => {
+      setStackAppRoot('C:\\app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // registered by the ES module `file:///C:/app/a#b.mjs` (file `a`, fragment `#b.mjs`): its key is `./a#b.mjs`
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///C:/app/a#b.mjs:1:234)': 'esm-fragment',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///C:/app/a%23b.mjs']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(frameUrls(doc)).toEqual(['', './a%23b.mjs']);
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
+    it('a root-level Windows file whose name holds a % does not take the id registered for the ES module a#b.mjs', () => {
+      setStackAppRoot('C:\\app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // a CommonJS file literally named `a%23b.mjs`: decoded path `C:\app\a%23b.mjs`, spelled `./a%23b.mjs` (the ES module `a#b.mjs`'s key)
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///C:/app/a%23b.mjs:1:2)': 'esm-hash',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///C:/app/a%2523b.mjs']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(frameUrls(doc)).toEqual(['', './a%2523b.mjs']);
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
+    it('a Windows file under the root with a ?query asks for both spellings, each with the query', () => {
+      setStackAppRoot('C:\\app');
+      const seen: string[][] = [];
+      buildProfileDocument(profile(['file:///C:/app/src/a.js?v=2']), {
+        timeOriginEpochMs: 0,
+        debugIds: (urls) => {
+          seen.push(urls);
+          return undefined;
+        },
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(seen[0]).toEqual(['./src/a.js?v=2', './src\\a.js?v=2']);
+    });
+
+    it('a CommonJS path whose first # comes before its first backslash is not offered as the key of an ES module with a fragment', () => {
+      setStackAppRoot('C:\\app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // the ES module `x` + fragment `#y\z.mjs`: a backslash is legal in a url fragment, its key is `./x#y\z.mjs`
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///C:/app/x#y\\z.mjs:1:2)': 'esm-frag',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///C:/app/x%23y/z.mjs']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+        });
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
+    it('a file under a UNC root is written as its decoded relative path, and a CommonJS registration joins it', () => {
+      setStackAppRoot('\\\\server\\share\\app');
+      const doc = buildProfileDocument(profile(['file://server/share/app/src/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => ({ './src\\a.js': 'unc-id' }),
+        fileUrlToPath: () => '\\\\server\\share\\app\\src\\a.js',
+      });
+      expect(frameUrls(doc)).toEqual(['', './src\\a.js']);
+      expect(doc.debugIds).toEqual({ './src\\a.js': 'unc-id' });
+    });
+
+    it('under a UNC root a CommonJS file in a directory holding a # still joins its registration', () => {
+      setStackAppRoot('\\\\server\\share\\app');
+      const doc = buildProfileDocument(profile(['file://server/share/app/x%23y/z.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: () => ({ './x#y\\z.js': 'unc-hash' }),
+        fileUrlToPath: () => '\\\\server\\share\\app\\x#y\\z.js',
+      });
+      expect(Object.values(doc.debugIds ?? {})).toEqual(['unc-hash']);
+    });
+
+    it('a POSIX file with a backslash and a ? in its name is not offered as the key of an ES module with a query', () => {
+      setStackAppRoot('/srv/app');
+      const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
+      const prev = g._bugseeDebugIds;
+      // the ES module `a` + query `?b\\c.js` has the key `./a?b\\c.js`
+      g._bugseeDebugIds = {
+        'Error\n    at <anonymous> (file:///srv/app/a?b\\c.js:1:2)': 'esm-query',
+      };
+      try {
+        const doc = buildProfileDocument(profile(['file:///srv/app/a%3Fb%5Cc.js']), {
+          timeOriginEpochMs: 0,
+          fileUrlToPath: () => '/srv/app/a?b\\c.js',
+        });
+        expect(doc.debugIds).toBeUndefined();
+      } finally {
+        if (prev === undefined) delete g._bugseeDebugIds;
+        else g._bugseeDebugIds = prev;
+      }
+    });
+
+    it('a Windows file under the root joins a CommonJS registration and an ES module one', () => {
+      setStackAppRoot('C:\\app');
+      const seen: string[][] = [];
+      const doc = buildProfileDocument(profile(['file:///C:/app/src/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: (urls) => {
+          seen.push(urls);
+          return { './src\\a.js': 'cjs-id' };
+        },
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(doc.debugIds).toEqual({ './src/a.js': 'cjs-id' });
+      expect(seen[0]).toEqual(['./src/a.js', './src\\a.js']);
+      // a root-level file has one spelling: nothing is asked twice
+      const flat = buildProfileDocument(profile(['file:///C:/app/a.js']), {
+        timeOriginEpochMs: 0,
+        debugIds: (urls) => {
+          seen.push(urls);
+          return undefined;
+        },
+        fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
+      });
+      expect(flat.debugIds).toBeUndefined();
+      expect(seen[1]).toEqual(['./a.js']);
     });
 
     it('the backslash test looks at the path only, not at a backslash in the query', () => {
@@ -385,7 +550,7 @@ describe('buildProfileDocument', () => {
         debugIds: () => undefined,
         fileUrlToPath: (u) => decodeURIComponent(u.replace('file:///', '')).replace(/\//g, '\\'),
       });
-      expect(frameUrls(doc)).toEqual(['', './src\\a.js']);
+      expect(frameUrls(doc)).toEqual(['', './src/a.js']);
     });
 
     it("a ? or # in a directory (below the root) stays encoded, so it never collides with another module's query", () => {
@@ -415,10 +580,10 @@ describe('buildProfileDocument', () => {
         ]),
         {
           timeOriginEpochMs: 0,
-          // an ES module registration is keyed by the ABSOLUTE encoded crash-frame spelling
+          // an ES module registration is keyed by its crash-frame spelling, which is relative to the root (#657)
           debugIds: (urls) => {
             seen.push(urls);
-            return { '/C:/Users/alice/app/src/C%23/util%20x.js': 'esm-id' };
+            return { './src/C%23/util%20x.js': 'esm-id' };
           },
           fileUrlToPath: (u) =>
             decodeURIComponent(u.replace('file:///', '').replace(/[?#].*/, '')).replace(
@@ -429,9 +594,9 @@ describe('buildProfileDocument', () => {
       );
       expect(frameUrls(doc)).toEqual(['', './src/a%23b.js?v=2', './src/C%23/util%20x.js']);
       expect(JSON.stringify(doc)).not.toContain('alice');
-      // joined through the absolute spelling a Windows ES module crash frame carries
+      // joined through the relative spelling a Windows ES module crash frame carries
       expect(doc.debugIds).toEqual({ './src/C%23/util%20x.js': 'esm-id' });
-      expect(seen[0]).toContain('/C:/Users/alice/app/src/C%23/util%20x.js');
+      expect(seen[0]).toContain('./src/C%23/util%20x.js');
       // a CommonJS registration (the decoded, backslash spelling) joins the same frame
       const cjs = buildProfileDocument(
         profile(['file:///C:/Users/alice/app/src/C%23/util%20x.js']),

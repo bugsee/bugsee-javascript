@@ -8,7 +8,7 @@ import {
   runtimeMapsStacks,
   setDebugIdRegistrationVerifier,
 } from './debug-id';
-import { parseV8Stack, type StackFrame } from './stack';
+import { parseLocation, parseV8Stack, type StackFrame, setStackAppRoot } from './stack';
 
 // A V8 `Error().stack` whose TOP frame is the bundle's own file (what the injected stub captures).
 const bundleStack = (file: string) =>
@@ -568,6 +568,25 @@ describe('debugIdsForFiles (the profile.json join map)', () => {
     } finally {
       if (prev === undefined) delete g._bugseeDebugIds;
       else g._bugseeDebugIds = prev;
+    }
+  });
+});
+
+describe('Windows ES module registrations (#657)', () => {
+  it('the crash file, the buildDebugIdMap key and a profile-style url are one string', () => {
+    setStackAppRoot('C:\\Users\\alice\\app');
+    try {
+      const registered = bundleStack('file:///C:/Users/alice/app/dist/main.mjs');
+      const map = buildDebugIdMap({ [registered]: 'id-win' }, parseV8Stack);
+      const crash = parseV8Stack('Error\n    at f (file:///C:/Users/alice/app/dist/main.mjs:9:9)');
+      const frames = crash.map((f) => ({ ...f }));
+      attachDebugIds(frames, map);
+      expect(crash[0]?.file).toBe('./dist/main.mjs');
+      expect([...map.keys()]).toEqual(['./dist/main.mjs']);
+      expect(parseLocation('file:///C:/Users/alice/app/dist/main.mjs').file).toBe(crash[0]?.file);
+      expect(frames[0]?.debugId).toBe('id-win');
+    } finally {
+      setStackAppRoot(undefined);
     }
   });
 });
