@@ -12,8 +12,10 @@ const lastShown = (error: unknown) => {
 
 function fakeClient() {
   const logException = vi.fn(
-    (_error: unknown, _options?: { mechanism?: string }): Promise<{ ok: true }> =>
-      Promise.resolve({ ok: true }),
+    (
+      _error: unknown,
+      _options?: { mechanism?: string; unhandled?: boolean },
+    ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   return { client: { logException } as unknown as Bugsee, logException };
 }
@@ -37,6 +39,76 @@ describe('createBugseeErrorHandlers', () => {
     const handlers = createBugseeErrorHandlers({ getClient: () => client });
     handlers.onCaughtError(new Error('caught'), errorInfo(null));
     expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  describe('classification: unhandled unless the app passed its own callback', () => {
+    it('no app callback: both hooks are UNHANDLED with the react.root_error mechanism', () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client });
+      handlers.onUncaughtError(new Error('a'), errorInfo(null));
+      handlers.onCaughtError(new Error('b'), errorInfo(null));
+      for (const call of logException.mock.calls) {
+        expect(call[1]).toMatchObject({ mechanism: 'react.root_error', unhandled: true });
+      }
+    });
+
+    it('an app onUncaughtError makes THAT hook handled, runs after the report, and gets React`s arguments', () => {
+      const { client, logException } = fakeClient();
+      const order: string[] = [];
+      logException.mockImplementation(() => {
+        order.push('report');
+        return Promise.resolve({ ok: true });
+      });
+      const onUncaughtError = vi.fn(() => {
+        order.push('app');
+      });
+      const handlers = createBugseeErrorHandlers({ getClient: () => client, onUncaughtError });
+      const err = new Error('a');
+      const info = errorInfo('\n    in X');
+      handlers.onUncaughtError(err, info);
+      handlers.onCaughtError(new Error('b'), errorInfo(null)); // no app callback for THIS hook
+      expect(order).toEqual(['report', 'app', 'report']);
+      expect(onUncaughtError).toHaveBeenCalledWith(err, info);
+      expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+      expect(logException.mock.calls[1]?.[1]?.unhandled).toBe(true);
+    });
+
+    it('an app onCaughtError makes the caught hook handled', () => {
+      const { client, logException } = fakeClient();
+      const onCaughtError = vi.fn();
+      const handlers = createBugseeErrorHandlers({ getClient: () => client, onCaughtError });
+      handlers.onCaughtError(new Error('b'), errorInfo(null));
+      expect(onCaughtError).toHaveBeenCalledTimes(1);
+      expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+    });
+
+    it('an explicit `handled` overrides the callback rule', () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({
+        getClient: () => client,
+        onUncaughtError: () => {},
+        handled: false,
+      });
+      handlers.onUncaughtError(new Error('a'), errorInfo(null));
+      expect(logException.mock.calls[0]?.[1]?.unhandled).toBe(true);
+      const other = createBugseeErrorHandlers({ getClient: () => client, handled: true });
+      other.onUncaughtError(new Error('c'), errorInfo(null));
+      expect('unhandled' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false);
+    });
+
+    it('a throwing app callback does not lose the report (it ran first)', () => {
+      const { client, logException } = fakeClient();
+      const handlers = createBugseeErrorHandlers({
+        getClient: () => client,
+        onUncaughtError: () => {
+          throw new Error('app callback broke');
+        },
+      });
+      expect(() => handlers.onUncaughtError(new Error('a'), errorInfo(null))).toThrow(
+        'app callback broke',
+      );
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('threads the mechanism option through', () => {

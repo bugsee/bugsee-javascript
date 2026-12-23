@@ -14,6 +14,14 @@ export interface ReactErrorInfo {
   componentStack?: string | null | undefined;
 }
 
+/** The root hooks' options: the reporting options, plus the application's OWN callbacks (chained AFTER the report). */
+export type BugseeRootErrorHandlerOptions = Omit<ReportReactErrorOptions, 'componentStack'> & {
+  /** The app's own `onUncaughtError`. Supplying it is the recovery path: that hook then reports HANDLED. */
+  onUncaughtError?: (error: unknown, errorInfo: ReactErrorInfo) => void;
+  /** The app's own `onCaughtError`. Supplying it is the recovery path: that hook then reports HANDLED. */
+  onCaughtError?: (error: unknown, errorInfo: ReactErrorInfo) => void;
+};
+
 export interface ReactRootErrorHandlers {
   onUncaughtError: (error: unknown, errorInfo: ReactErrorInfo) => void;
   onCaughtError: (error: unknown, errorInfo: ReactErrorInfo) => void;
@@ -22,21 +30,31 @@ export interface ReactRootErrorHandlers {
 /** Build the React-19 root error handlers that report to the launched Bugsee client (component stack linked).
  *  Pass the result to `createRoot(container, …)` / `hydrateRoot`. */
 export function createBugseeErrorHandlers(
-  givenOptions: Omit<ReportReactErrorOptions, 'componentStack'> = {},
+  givenOptions: BugseeRootErrorHandlerOptions = {},
 ): ReactRootErrorHandlers {
   // Read ONCE, guarded, at creation (round 23): the handlers spread the argument RAW on every error, outside `reportReactError`'s guard,
   // so a revoked Proxy threw into React's root error handler.
-  const options = readCallerOptions<Omit<ReportReactErrorOptions, 'componentStack'>>(
+  const options = readCallerOptions<BugseeRootErrorHandlerOptions>(
     'createBugseeErrorHandlers',
     givenOptions,
   );
-  const handle = (error: unknown, errorInfo: ReactErrorInfo): void => {
-    const componentStack = errorInfo?.componentStack ?? undefined;
-    reportReactError(error, {
-      callSiteBoundary: handle, // the outermost SDK frame: what is above it is React, then the application
-      ...options,
-      ...(componentStack !== undefined ? { componentStack } : {}),
-    });
+  const { onUncaughtError, onCaughtError, ...reporting } = options;
+  // Unhandled unless the application passed its OWN callback for that hook (its recovery path): then handled. `handled` overrides both.
+  const hook = (
+    appCallback: BugseeRootErrorHandlerOptions['onUncaughtError'],
+  ): ((error: unknown, errorInfo: ReactErrorInfo) => void) => {
+    const handle = (error: unknown, errorInfo: ReactErrorInfo): void => {
+      const componentStack = errorInfo?.componentStack ?? undefined;
+      reportReactError(error, {
+        mechanism: 'react.root_error',
+        handled: typeof appCallback === 'function',
+        callSiteBoundary: handle, // the outermost SDK frame: what is above it is React, then the application
+        ...reporting,
+        ...(componentStack !== undefined ? { componentStack } : {}),
+      });
+      if (typeof appCallback === 'function') appCallback(error, errorInfo);
+    };
+    return handle;
   };
-  return { onUncaughtError: handle, onCaughtError: handle };
+  return { onUncaughtError: hook(onUncaughtError), onCaughtError: hook(onCaughtError) };
 }

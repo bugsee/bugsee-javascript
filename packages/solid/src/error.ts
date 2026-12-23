@@ -30,7 +30,13 @@ export type SolidErrorOptions = Omit<ReportErrorOptions, 'labels'>;
 export function reportSolidError(error: unknown, givenOptions: SolidErrorOptions = {}): void {
   // Read ONCE, guarded (round 20): spreading the argument RAW threw on a revoked Proxy, out of the boundary that should contain it.
   const options = readCallerOptions<SolidErrorOptions>('reportSolidError', givenOptions);
-  reportError(error, { callSiteBoundary: reportSolidError, ...options }); // Solid's seams give just the error (no component context)
+  // Handled by default: the handler is wired into an `<ErrorBoundary>` fallback / `catchError` / `onError`, which IS the app's recovery path.
+  reportError(error, {
+    mechanism: 'solid.error_boundary',
+    handled: true,
+    callSiteBoundary: reportSolidError,
+    ...options,
+  }); // Solid's seams give just the error (no component context)
 }
 
 /** Build an error handler `(error) => void` to wire into Solid's `onError` / `catchError` / an

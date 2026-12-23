@@ -62,8 +62,8 @@ const EXEMPT: Record<string, readonly string[]> = {
 // `mechanism: 'x'`, `mechanism?: "x"`, `mechanism === 'x'`, `mechanism !== \`x\``, and the JSON spelling `"mechanism":"x"`
 // (as a raw-text check embeds it, e.g. `text.includes('"mechanism":"x"')`).
 const PATTERNS = [
-  /\bmechanism\??\s*(?::|===|!==|==|!=)\s*(['"`])([A-Za-z][\w-]*)\1/g,
-  /"mechanism"\s*:\s*"([A-Za-z][\w-]*)"/g,
+  /\bmechanism\??\s*(?::|===|!==|==|!=)\s*(['"`])([A-Za-z][\w.-]*)\1/g,
+  /"mechanism"\s*:\s*"([A-Za-z][\w.-]*)"/g,
 ];
 
 /** The mechanism values written as literals in `text`. */

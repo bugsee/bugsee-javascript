@@ -11,6 +11,7 @@ import {
   IGNORE_EXTENSION_ERRORS_OPTION_KEY,
   IGNORE_SCRIPT_URLS_OPTION_KEY,
   type OptionDefinition,
+  REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY,
   resolveFailClosedBoolean,
   resolveFailOnBoolean,
   resolveLaunchOptions,
@@ -199,6 +200,7 @@ describe('COMMON_OPTION_DEFINITIONS', () => {
       [BugseeOption.ReportingDefaultBugPriority]: 'high',
       [DETECTED_REPORT_LIMIT_OPTION_KEY]: true,
       [IGNORE_EXTENSION_ERRORS_OPTION_KEY]: true,
+      [REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY]: false,
       [BugseeOption.NotifyFlushDelay]: 0,
     });
   });
@@ -361,7 +363,11 @@ describe('every boolean launch option: undefined / null / 0 / "" / "false" / "tr
     'limitDetectedReports', // flood control: protective, invalid keeps it ON
     'ignoreExtensionErrors', // invalid keeps the default (ON)
   ] as const;
-  const defaultOff = ['captureNetworkBodyWithoutType', 'detectHttpErrors'] as const;
+  const defaultOff = [
+    'captureNetworkBodyWithoutType',
+    'detectHttpErrors',
+    'reportUnhandledRejectionsAsHandled',
+  ] as const;
   const invalids: unknown[] = [null, 0, '', 'false', 'true', 1];
 
   const run = (name: string, value: unknown) => {
@@ -618,5 +624,8 @@ describe('option normalisers', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(IGNORE_SCRIPT_URLS_OPTION_KEY).toBe('com.bugsee.option.js.ignore-script-urls');
     expect(IGNORE_EXTENSION_ERRORS_OPTION_KEY).toBe('com.bugsee.option.js.ignore-extension-errors');
+    expect(REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY).toBe(
+      'com.bugsee.option.js.report-unhandled-rejections-as-handled',
+    );
   });
 });

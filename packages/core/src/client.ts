@@ -150,6 +150,7 @@ import {
   IGNORE_ERRORS_OPTION_KEY,
   IGNORE_EXTENSION_ERRORS_OPTION_KEY,
   IGNORE_SCRIPT_URLS_OPTION_KEY,
+  REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY,
 } from './options';
 import { createRateLimiter, type RateLimiterOptions } from './rate-limiter';
 import { createReportIgnorer, type IgnoreErrorRule, isFilterableReport } from './report-ignore';
@@ -415,6 +416,12 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
    * crash detection is off (`detectCrashes: false`): the report keeps the handled error shape.
    */
   uncaught?: boolean;
+  /**
+   * The error was not recovered from (a framework hook with no app recovery path) but is NOT a crash: the report stays an `error`, with
+   * `crash.json` `handled: false`. The non-crash twin of {@link uncaught}, as an unhandled promise rejection already is. Ignored when
+   * `uncaught` makes the report a crash.
+   */
+  unhandled?: boolean;
   /**
    * The SDK or an adapter DETECTED this error (a framework error hook, a server adapter's request error), as opposed to the
    * application asking for it: the report is flood-controlled like a window `error` / `unhandledrejection` (a per-signature budget and
@@ -898,6 +905,7 @@ const EXCEPTION_OPTION_KEYS = [
   'extraDescription',
   'displayContext',
   'uncaught',
+  'unhandled',
   'detected',
 ] as const;
 const UPLOAD_OPTION_KEYS = [
@@ -2097,6 +2105,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   };
   const dropsExtensionErrors =
     launchOptions.get<boolean>(IGNORE_EXTENSION_ERRORS_OPTION_KEY, true) && !isExtensionPage();
+  // `reportUnhandledRejectionsAsHandled`: an unhandled promise rejection is `handled: false` (still an error report, never a crash) unless set.
+  const rejectionsAsHandled = launchOptions.get<boolean>(
+    REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY,
+    false,
+  );
   // Requests the URL filters dropped: such a drop is the SDK's own call about an extension / widget script, never the application's
   // veto, so it must not silence an explicit `logException` of the same thrown object (see the detection sink).
   const droppedByUrlFilter = new WeakSet<object>();
@@ -3332,7 +3345,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // Only while crash detection is on: `detectCrashes: false` is an opt-out of crash reports, so a wrapper's
       // rethrow then stays the handled error it always was. A gate that cannot answer counts as off (as it does for
       // the crash detectors, which it would not start).
-      const uncaught = exceptionOptions?.uncaught === true && crashDetectionOn();
+      // An unhandled promise rejection is never a crash: its `handled` flag is the option's, its type stays `error`.
+      const rejection = exceptionOptions?.mechanism === 'unhandledrejection';
+      const uncaught = !rejection && exceptionOptions?.uncaught === true && crashDetectionOn();
       // Instance dedup: a re-capture of the same thrown object — by logException or by a detector (see the
       // detection sink in launch) — is a no-op. Unless all that stands for it is a VETO of another type (round 15: a vetoed crash
       // does not silence the error the app logs for it): only an explicit null from `before` vetoes THAT report.
@@ -3417,7 +3432,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         const syntheticFrames = isErrorLike(error) ? takeCallSite : takeCallSite();
         const crash = buildCrashJson(error, {
           parseStack: options.stackParser,
-          handled: !uncaught,
+          handled: rejection
+            ? rejectionsAsHandled
+            : !uncaught && exceptionOptions?.unhandled !== true,
           ...(options.enrichFrames !== undefined ? { enrichFrames: options.enrichFrames } : {}),
           ...(syntheticFrames !== undefined ? { syntheticFrames } : {}),
           ...(exceptionOptions?.callSiteStack !== undefined ? { markerLeads: true } : {}),
@@ -3731,6 +3748,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
             return true;
           }
           const request = ownSubmission(incoming); // admitted below: what it writes is this submission's alone
+          if (rejectionsAsHandled && request.source.mechanism === 'unhandledrejection') {
+            const { crash } = request.report;
+            if (crash !== undefined && !crash.ndkCrash) {
+              request.report.crash = { ...crash, handled: true };
+            }
+          }
           const derived = hasDefaultSeverity(request.report);
           const flood = floodGate();
           const handled = applyReportBefore(request, flood.admit);

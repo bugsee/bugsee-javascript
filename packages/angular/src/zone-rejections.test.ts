@@ -21,8 +21,10 @@ const slotOf = (zone: FakeZone): NonNullable<Slot> => zone[HANDLER] as NonNullab
 
 function fakeClient() {
   const logException = vi.fn(
-    (_error: unknown, _options?: { mechanism?: string }): Promise<{ ok: true }> =>
-      Promise.resolve({ ok: true }),
+    (
+      _error: unknown,
+      _options?: { mechanism?: string; unhandled?: boolean },
+    ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   return { client: { logException } as unknown as Bugsee, logException };
 }
@@ -51,6 +53,14 @@ describe('observeZoneUnhandledRejections', () => {
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(error);
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('unhandledrejection');
+  });
+
+  it('a zone rejection is not a crash: it carries no `unhandled` flag (the client files it unhandled, as an error)', () => {
+    const { client, logException } = fakeClient();
+    const zone: FakeZone = {};
+    restore.push(observe({ getClient: () => client, zone }));
+    slotOf(zone).call(undefined, new Error('outside the zone'));
+    expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
   });
 
   it('reports a raw PRIMITIVE rejection too', () => {

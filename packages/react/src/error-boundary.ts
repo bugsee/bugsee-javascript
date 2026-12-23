@@ -23,8 +23,13 @@ export interface BugseeErrorBoundaryProps {
   getClient?: () => Bugsee | undefined;
   /** Called AFTER the error is reported (e.g. app-level logging / a toast). */
   onError?: (error: unknown, componentStack: string | undefined) => void;
-  /** Capture mechanism (default `uncaught`). */
+  /** Capture mechanism (default `react.error_boundary`). */
   mechanism?: ReactErrorMechanism;
+  /**
+   * Whether the application recovered from the error. Default: `true` when a `fallback` is given (the boundary renders a recovery UI),
+   * `false` without one (nothing was supplied: the error is classified like a window `error`, an unhandled crash).
+   */
+  handled?: boolean;
 }
 
 interface BugseeErrorBoundaryState {
@@ -50,7 +55,8 @@ export class BugseeErrorBoundary extends Component<
       callSiteBoundary: this.componentDidCatch,
       ...(componentStack !== undefined ? { componentStack } : {}),
       ...(this.props.getClient !== undefined ? { getClient: this.props.getClient } : {}),
-      ...(this.props.mechanism !== undefined ? { mechanism: this.props.mechanism } : {}),
+      mechanism: this.props.mechanism ?? 'react.error_boundary',
+      handled: this.props.handled ?? this.props.fallback !== undefined,
     });
     this.props.onError?.(error, componentStack);
   }

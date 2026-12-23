@@ -345,6 +345,7 @@ export {
   IGNORE_EXTENSION_ERRORS_OPTION_KEY,
   IGNORE_SCRIPT_URLS_OPTION_KEY,
   type OptionDefinition,
+  REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY,
   type ResolvedLaunchOptions,
   resolveFailClosedBoolean,
   resolveFailOnBoolean,

@@ -7,7 +7,7 @@ function fakeClient() {
   const logException = vi.fn(
     (
       _error: unknown,
-      _options?: { mechanism?: string; labels?: string[] },
+      _options?: { mechanism?: string; labels?: string[]; unhandled?: boolean },
     ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   return { client: { logException } as unknown as Bugsee, logException };
@@ -18,12 +18,33 @@ afterEach(() => {
 });
 
 describe('reportSvelteError', () => {
-  it('reports the error with the default `uncaught` mechanism and the route id as a label', () => {
+  it('reports the error (unhandled, `svelte.handle_error`) with the route id as a label', () => {
     const { client, logException } = fakeClient();
     reportSvelteError(new Error('boom'), { routeId: '/users/[id]', getClient: () => client });
     const opts = logException.mock.calls[0]?.[1];
-    expect(opts?.mechanism).toBe('uncaught');
+    expect(opts?.mechanism).toBe('svelte.handle_error');
+    expect(opts?.unhandled).toBe(true);
     expect(opts?.labels).toEqual(['svelte.route:/users/[id]']);
+  });
+
+  describe('handleErrorWithBugsee classification: handled iff the app supplied its own handleError', () => {
+    it('no app handler: UNHANDLED', () => {
+      const { client, logException } = fakeClient();
+      handleErrorWithBugsee(undefined, { getClient: () => client })({ error: new Error('x') });
+      expect(logException.mock.calls[0]?.[1]).toMatchObject({
+        mechanism: 'svelte.handle_error',
+        unhandled: true,
+      });
+    });
+
+    it('an app handler: HANDLED', () => {
+      const { client, logException } = fakeClient();
+      handleErrorWithBugsee(() => ({ message: 'oops' }), { getClient: () => client })({
+        error: new Error('x'),
+      });
+      expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('svelte.handle_error');
+      expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+    });
   });
 
   it('omits labels entirely (no `labels` key) when there is no route id', () => {

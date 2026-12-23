@@ -1094,7 +1094,7 @@ describe('public exports read their object arguments only through readCallerOpti
     ],
     [
       'packages/react/src/handlers.ts',
-      "const options = readCallerOptions<Omit<ReportReactErrorOptions, 'componentStack'>>(",
+      'const options = readCallerOptions<BugseeRootErrorHandlerOptions>(',
       'const options',
       '@bugsee/react:createBugseeErrorHandlers#givenOptions',
     ],

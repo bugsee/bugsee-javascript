@@ -83,8 +83,10 @@ function linkedContext(error: unknown, componentStack: string | undefined): Erro
 export function reportRouteError(error: unknown, givenOptions: ReportReactErrorOptions = {}): void {
   // Read ONCE, guarded (round 20): spreading the argument RAW threw into React's error path on a revoked Proxy.
   const options = readCallerOptions<ReportReactErrorOptions>('reportRouteError', givenOptions);
+  // The route's error element IS the recovery UI the application rendered: handled (overridable), mechanism `react.route_error`.
   reportReactError(error, {
-    mechanism: 'uncaught',
+    mechanism: 'react.route_error',
+    handled: true,
     callSiteBoundary: reportRouteError,
     ...options,
   });

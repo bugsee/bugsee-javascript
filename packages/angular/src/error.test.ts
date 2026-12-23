@@ -6,8 +6,10 @@ import { BugseeErrorHandler, createAngularErrorHandler, reportAngularError } fro
 
 function fakeClient() {
   const logException = vi.fn(
-    (_error: unknown, _options?: { mechanism?: string }): Promise<{ ok: true }> =>
-      Promise.resolve({ ok: true }),
+    (
+      _error: unknown,
+      _options?: { mechanism?: string; unhandled?: boolean },
+    ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   return { client: { logException } as unknown as Bugsee, logException };
 }
@@ -17,13 +19,34 @@ afterEach(() => {
 });
 
 describe('reportAngularError', () => {
-  it('reports the error with the default `uncaught` mechanism', () => {
+  it('reports the error as UNHANDLED (the window-error classification) with the `angular.error_handler` mechanism', () => {
     const { client, logException } = fakeClient();
     const err = new Error('boom');
     reportAngularError(err, { getClient: () => client });
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
-    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('angular.error_handler');
+    expect(logException.mock.calls[0]?.[1]?.unhandled).toBe(true);
+  });
+
+  it('an ErrorHandler is ALWAYS unhandled: a `handled` option cannot make it handled', () => {
+    const { client, logException } = fakeClient();
+    reportAngularError(new Error('boom'), { getClient: () => client, handled: true } as never);
+    expect(logException.mock.calls[0]?.[1]?.unhandled).toBe(true);
+  });
+
+  it('a handler built with a delegate (the default ErrorHandler) is still unhandled', () => {
+    const { client, logException } = fakeClient();
+    const handler = createAngularErrorHandler({
+      getClient: () => client,
+      delegate: { handleError: () => {} },
+      observeZoneRejections: false,
+    });
+    handler.handleError(new Error('boom'));
+    expect(logException.mock.calls[0]?.[1]).toMatchObject({
+      mechanism: 'angular.error_handler',
+      unhandled: true,
+    });
   });
 
   it('unwraps Angular`s wrapper to report the ORIGINAL error (error.ngOriginalError)', () => {

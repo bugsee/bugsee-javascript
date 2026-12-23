@@ -13,8 +13,10 @@ import { linkComponentStack, reportReactError, reportRouteError } from './report
 // A fake client capturing logException calls (the only method the adapter touches).
 function fakeClient() {
   const logException = vi.fn(
-    (_error: unknown, _options?: { mechanism?: string }): Promise<{ ok: true }> =>
-      Promise.resolve({ ok: true }),
+    (
+      _error: unknown,
+      _options?: { mechanism?: string; unhandled?: boolean },
+    ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   const client = { logException } as unknown as Bugsee;
   return { client, logException };
@@ -369,7 +371,15 @@ describe('reportRouteError', () => {
     reportRouteError(error, { getClient: () => client }); // a re-render of the same error element
     expect(logException).toHaveBeenCalledTimes(2); // both forwarded; the CORE dedupes by instance
     expect(logException.mock.calls[0]?.[0]).toBe(error);
-    expect(logException.mock.calls[0]?.[1]).toMatchObject({ mechanism: 'uncaught' });
+    expect(logException.mock.calls[0]?.[1]).toMatchObject({ mechanism: 'react.route_error' });
+  });
+
+  it('a route error element renders a recovery UI: HANDLED (no uncaught flag), overridable with `handled: false`', () => {
+    const { client, logException } = fakeClient();
+    reportRouteError(new Error('a'), { getClient: () => client });
+    reportRouteError(new Error('b'), { getClient: () => client, handled: false });
+    expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+    expect(logException.mock.calls[1]?.[1]?.unhandled).toBe(true);
   });
 
   it('lets the caller override the mechanism', () => {

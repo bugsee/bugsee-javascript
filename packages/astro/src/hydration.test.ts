@@ -31,10 +31,12 @@ describe('listenForAstroHydrationErrors', () => {
     expect(logException).toHaveBeenCalledTimes(1);
     const [reported, options] = logException.mock.calls[0] as unknown as [
       unknown,
-      { labels?: string[] },
+      { labels?: string[]; mechanism?: string; unhandled?: boolean },
     ];
     expect(reported).toBe(error); // the SAME object: instance dedupe and the async-origin lookup both key on it
     expect(options.labels).toContain('astro.hydration');
+    expect(options.mechanism).toBe('astro.hydration');
+    expect(options.unhandled).toBe(true);
     expect(event.defaultPrevented).toBe(false); // Astro's own console.error still happens
   });
 

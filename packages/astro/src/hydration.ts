@@ -55,6 +55,7 @@ const report = (error: unknown, options: AstroHydrationOptions): void => {
   reportError(error, {
     getClient: () => clientOf(options), // the SAME lookup the listener used (a custom carrier is not the process-global one)
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    mechanism: 'astro.hydration', // unhandled: Astro only logs a hydration failure, the app supplied no recovery
     labels: ['astro.hydration'],
   });
 };

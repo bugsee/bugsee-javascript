@@ -55,6 +55,7 @@ export function reportVueError(error: unknown, givenOptions: ReportVueErrorOptio
   if (name !== undefined) labels.push(`vue.component:${name}`);
   if (options.info !== undefined && options.info !== '') labels.push(`vue.info:${options.info}`);
   reportError(error, {
+    mechanism: 'vue.error_handler',
     callSiteBoundary: reportVueError,
     ...options,
     ...(labels.length > 0 ? { labels } : {}),
@@ -91,6 +92,8 @@ export function installBugseeErrorHandler(
     neverThrow(
       () =>
         reportVueError(err, {
+          // Handled when the app had its OWN errorHandler (the recovery path we chain); Vue's default (a console.error) is none.
+          handled: typeof previous === 'function',
           ...options,
           info,
           instance,

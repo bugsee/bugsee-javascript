@@ -148,6 +148,13 @@ export const IGNORE_SCRIPT_URLS_OPTION_KEY = 'com.bugsee.option.js.ignore-script
 export const IGNORE_EXTENSION_ERRORS_OPTION_KEY = 'com.bugsee.option.js.ignore-extension-errors';
 
 /**
+ * Canonical identifier of the (JS-only, every runtime) `reportUnhandledRejectionsAsHandled` option: an unhandled promise rejection
+ * is reported with `handled: true` instead of `false` (it stays an error report, never a crash). Boolean, default `false`.
+ */
+export const REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY =
+  'com.bugsee.option.js.report-unhandled-rejections-as-handled';
+
+/**
  * Canonical identifier of the (JS-only, every runtime) `limitDetectedReports` option: flood control of detected reports
  * (`detected-report-limiter.ts`). Held in the resolved record as a boolean; the bag's fields are read by the client from the
  * host's raw value.
@@ -355,6 +362,13 @@ export const COMMON_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     friendly: 'ignoreExtensionErrors',
     key: IGNORE_EXTENSION_ERRORS_OPTION_KEY,
     default: true,
+    ...boolean,
+  },
+  // An unhandled rejection is `handled: false` (an error report, never a crash); this reports it as handled instead (Bugsnag precedent).
+  {
+    friendly: 'reportUnhandledRejectionsAsHandled',
+    key: REPORT_UNHANDLED_REJECTIONS_AS_HANDLED_OPTION_KEY,
+    default: false,
     ...boolean,
   },
   // Flood control of DETECTED reports (a per-signature budget + a long-window cap, both sliding windows). Default ON; only boolean `false`

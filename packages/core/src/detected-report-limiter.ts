@@ -1,4 +1,4 @@
-import type { Mechanism } from '@bugsee/protocol';
+import { FRAMEWORK_REPORT_MECHANISMS, type Mechanism } from '@bugsee/protocol';
 import {
   ArrayIsArray,
   JSONStringify,
@@ -58,6 +58,8 @@ export const FLOOD_CONTROLLED_MECHANISMS: readonly Mechanism[] = ObjectFreeze([
   'uncaught',
   'unhandledrejection',
   'http-error',
+  // a framework error hook's report (handled or not) is the same in-page incident a window `error` is
+  ...FRAMEWORK_REPORT_MECHANISMS,
 ]);
 
 /** The budgets of the `limitDetectedReports` launch option (flood control of detected reports); a field left out keeps its default. */

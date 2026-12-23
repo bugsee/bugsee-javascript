@@ -817,6 +817,11 @@ export interface BugseeLaunchOptions {
    */
   ignoreExtensionErrors?: boolean;
   /**
+   * Report an unhandled promise rejection as HANDLED (`crash.json` `handled: true`) instead of unhandled. A rejection is an `error` report
+   * either way (never a crash) with the `unhandledrejection` mechanism. For an app that treats a stray rejection as expected noise. Default `false`.
+   */
+  reportUnhandledRejectionsAsHandled?: boolean;
+  /**
    * Flood control of DETECTED errors: uncaught errors, unhandled rejections and detected HTTP errors. Never limited by
    * it: your own `logException` (under its own storm guard; the errors a framework adapter or a server adapter reports for you, an Angular/React/Vue error hook or a request error, are DETECTED reports and are limited), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
    * process (its exiting `uncaughtException` / `unhandledRejection`; later errors thrown while it flushes before exiting

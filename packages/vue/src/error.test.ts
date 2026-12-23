@@ -18,7 +18,7 @@ function fakeClient() {
   const logException = vi.fn(
     (
       _error: unknown,
-      _options?: { mechanism?: string; labels?: string[] },
+      _options?: { mechanism?: string; labels?: string[]; unhandled?: boolean },
     ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   return { client: { logException } as unknown as Bugsee, logException };
@@ -32,13 +32,45 @@ afterEach(() => {
 });
 
 describe('reportVueError', () => {
-  it('reports the error with the default `uncaught` mechanism and the Vue info as a label', () => {
+  it('reports the error with the `vue.error_handler` mechanism and the Vue info as a label', () => {
     const { client, logException } = fakeClient();
     reportVueError(new Error('boom'), { info: 'render function', getClient: () => client });
     expect(logException).toHaveBeenCalledTimes(1);
     const opts = logException.mock.calls[0]?.[1];
-    expect(opts?.mechanism).toBe('uncaught');
+    expect(opts?.mechanism).toBe('vue.error_handler');
+    expect(opts?.unhandled).toBe(true); // no app recovery path: unhandled by default
     expect(opts?.labels).toContain('vue.info:render function');
+  });
+
+  it('`handled: true` files a handled error', () => {
+    const { client, logException } = fakeClient();
+    reportVueError(new Error('x'), { getClient: () => client, handled: true });
+    expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+  });
+
+  describe('installBugseeErrorHandler classification: handled iff the app had its own errorHandler', () => {
+    it('no previous handler: UNHANDLED', () => {
+      const { client, logException } = fakeClient();
+      const app: VueAppLike = { config: {} };
+      installBugseeErrorHandler(app, { getClient: () => client });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      callHandler(app, new Error('x'), null, 'setup function');
+      expect(logException.mock.calls[0]?.[1]).toMatchObject({
+        mechanism: 'vue.error_handler',
+        unhandled: true,
+      });
+    });
+
+    it('a chained app errorHandler: HANDLED, and still called', () => {
+      const { client, logException } = fakeClient();
+      const previous = vi.fn();
+      const app: VueAppLike = { config: { errorHandler: previous } };
+      installBugseeErrorHandler(app, { getClient: () => client });
+      callHandler(app, new Error('x'), null, 'setup function');
+      expect(previous).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('vue.error_handler');
+      expect('unhandled' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+    });
   });
 
   it('labels the component name from the instance ($options.name)', () => {
