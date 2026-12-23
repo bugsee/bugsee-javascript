@@ -61,6 +61,16 @@ describe('reportVueError', () => {
       });
     });
 
+    it('Nuxt`s own default handler (flagged __nuxt_default) is not an app recovery path: UNHANDLED, still chained', () => {
+      const { client, logException } = fakeClient();
+      const nuxtDefault = Object.assign(vi.fn(), { __nuxt_default: true });
+      const app: VueAppLike = { config: { errorHandler: nuxtDefault } };
+      installBugseeErrorHandler(app, { getClient: () => client });
+      callHandler(app, new Error('x'), null, 'setup function');
+      expect(nuxtDefault).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[1]?.unhandled).toBe(true);
+    });
+
     it('a chained app errorHandler: HANDLED, and still called', () => {
       const { client, logException } = fakeClient();
       const previous = vi.fn();

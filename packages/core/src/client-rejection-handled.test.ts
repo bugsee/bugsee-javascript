@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { asInternalClient, createClient } from './client';
 import type { DetectionProvider } from './contracts';
 import type { CrashJson } from './crash';
-import { FLOOD_CONTROLLED_MECHANISMS } from './detected-report-limiter';
+import { exemptFromFloodControl, FLOOD_CONTROLLED_MECHANISMS } from './detected-report-limiter';
 import { COMMON_OPTION_DEFINITIONS, resolveLaunchOptions } from './options';
 import { createReportingRequest, type ReportingRequest } from './reporting';
-import { isDetectedScriptReport } from './script-url-filter';
+import { isDetectedScriptReport, markUrlFiltered } from './script-url-filter';
 import type { TriggerPipeline } from './trigger-pipeline';
 
 // Unhandled promise rejections are UNHANDLED (`crash.json` handled: false) but never a crash report type, and
@@ -109,6 +109,18 @@ describe('unhandled rejections: handled flag, never a crash', () => {
       }),
     );
     expect(last().report.crash).toBeUndefined();
+  });
+
+  it('the rejection that ENDS the process (marked fatal) keeps handled: false under the option', () => {
+    const { sink, crashOf } = setup({ reportUnhandledRejectionsAsHandled: true });
+    sink(exemptFromFloodControl(detectedRejection(false)));
+    expect(crashOf().handled).toBe(false);
+  });
+
+  it('a report a renderer already judged (forwarded, marked filtered) keeps the renderer`s flag under main`s option', () => {
+    const { sink, crashOf } = setup({ reportUnhandledRejectionsAsHandled: true });
+    sink(markUrlFiltered(detectedRejection(false)));
+    expect(crashOf().handled).toBe(false);
   });
 
   it('a native crash record under the option is left as it is', () => {

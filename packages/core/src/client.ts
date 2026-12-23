@@ -3748,7 +3748,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
             return true;
           }
           const request = ownSubmission(incoming); // admitted below: what it writes is this submission's alone
-          if (rejectionsAsHandled && request.source.mechanism === 'unhandledrejection') {
+          // Not the rejection that ENDS the process (marked fatal: Node keeps its crash semantics), and not one a renderer already
+          // judged under its own option (Electron: main's setting must not override the renderer's).
+          if (
+            rejectionsAsHandled &&
+            request.source.mechanism === 'unhandledrejection' &&
+            floodControlExemption(request) !== 'marked' &&
+            !isUrlFiltered(request)
+          ) {
             const { crash } = request.report;
             if (crash !== undefined && !crash.ndkCrash) {
               request.report.crash = { ...crash, handled: true };
