@@ -1,4 +1,4 @@
-import { ArrayIsArray, MathMin, NumberIsFinite } from '@bugsee/util';
+import { ArrayBufferIsView, ArrayIsArray, MathMin, NumberIsFinite } from '@bugsee/util';
 import { GZIP_WORKER_SOURCE } from './gzip-worker-source';
 import type { GzipJob, GzipWorker } from './gzip-worker-types';
 
@@ -7,6 +7,11 @@ import type { GzipJob, GzipWorker } from './gzip-worker-types';
 // the worker answered). A worker that cannot be built or started, that dies, fails or refuses a job, or answers late is never an error for a
 // report: `begin()` then answers `undefined` (gzip on the main thread, as without the option), a job in flight REJECTS `finish()` (the
 // report is gzipped on the main thread from the kept text), and `onError` is told ONCE. A `stop()` does the same, silently.
+
+// What a `done` answer must carry: at least one chunk (a gzip stream is never empty), each a byte array (checked by shape: a worker's
+// arrays can come from another realm, so `instanceof` would refuse them).
+const wellFormedParts = (parts: unknown): parts is Uint8Array[] =>
+  ArrayIsArray(parts) && parts.length > 0 && parts.every((part) => ArrayBufferIsView(part));
 
 /** The Trusted Types policy name the SDK's own gzip worker uses (add it to a `trusted-types` allowlist, or pass a `trustedTypesPolicy`). */
 export const GZIP_WORKER_POLICY_NAME = 'bugsee-worker';
@@ -229,19 +234,21 @@ export function createGzipWorker(options: GzipWorkerOptions = {}): ManagedGzipWo
       } else {
         const answer = pending.get(m.job as number);
         pending.delete(m.job as number);
-        if (m.op === 'done' && ArrayIsArray(m.parts)) {
+        if (m.op === 'done' && wellFormedParts(m.parts)) {
           answer?.resolve(m.parts);
         } else {
           // A job the worker failed: that report is gzipped on the main thread, and so is every later one (the worker is not trusted
           // again until the provider restarts), with ONE onError.
-          // (A `done` whose parts are not an array is a worker file from another version: the same failure.)
-          const error = new Error(m.op === 'done' ? 'the worker answered with no parts' : m.error);
+          // (A `done` whose parts are not a non-empty array of byte arrays is a worker file from another version: the same failure.)
+          const reason =
+            m.op === 'done' ? 'the worker answered with no usable parts' : String(m.error);
+          const error = new Error(reason);
           if (answer !== undefined) answer.reject(error);
           else early.set(m.job as number, error);
           die(
             'failed a report',
             new Error(
-              `bugsee: the gzip worker failed a report (${m.error}); reports gzip on the main thread`,
+              `bugsee: the gzip worker failed a report (${reason}); reports gzip on the main thread`,
             ),
           );
         }

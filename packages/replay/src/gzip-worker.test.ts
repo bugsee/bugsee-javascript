@@ -452,18 +452,23 @@ describe('createGzipWorker', () => {
     const f = done?.finish();
     done?.push('late');
     expect(made[0]?.posted.filter((m) => (m as { op: string }).op === 'push')).toHaveLength(0);
-    made[0]?.onmessage?.({ data: { op: 'done', job: 1, parts: [] } });
+    made[0]?.onmessage?.({ data: { op: 'done', job: 1, parts: [new Uint8Array(1)] } });
     await f;
     worker.stop();
     await expect(done?.finish()).rejects.toThrow('gone');
   });
 
   it('an answer for a job nobody waits for is ignored', async () => {
+    const onError = vi.fn();
     const { h, made } = host();
-    const worker = createGzipWorker({ host: h });
+    const worker = createGzipWorker({ host: h, onError });
     worker.start();
     await ready();
-    expect(() => made[0]?.onmessage?.({ data: { op: 'done', job: 42, parts: [] } })).not.toThrow();
+    expect(() =>
+      made[0]?.onmessage?.({ data: { op: 'done', job: 42, parts: [new Uint8Array(1)] } }),
+    ).not.toThrow();
+    expect(worker.begin()).toBeDefined(); // the worker was not taken for dead
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('stop terminates the worker and rejects what is in flight, silently; start builds a new one', async () => {
@@ -650,7 +655,10 @@ describe('createGzipWorker across a stop and restart', () => {
 });
 
 describe('createGzipWorker when a message carries no data', () => {
-  it.each([null, undefined])('data %s is a failed worker (told once), not a throw on the page', async (data) => {
+  it.each([
+    null,
+    undefined,
+  ])('data %s is a failed worker (told once), not a throw on the page', async (data) => {
     const onError = vi.fn();
     const { h, made } = host();
     const worker = createGzipWorker({ host: h, onError });
@@ -665,6 +673,28 @@ describe('createGzipWorker when a message carries no data', () => {
   });
 });
 
+describe('createGzipWorker when `done` carries unusable parts', () => {
+  it.each([
+    [[]],
+    [['not bytes']],
+    [[new Uint8Array(1), {}]],
+    ['x'],
+    [undefined],
+  ])('parts %j is a failed job, told once with a readable reason', async (parts) => {
+    const onError = vi.fn();
+    const { h, made } = host();
+    const worker = createGzipWorker({ host: h, onError });
+    worker.start();
+    await ready();
+    const finishing = worker.begin()?.finish();
+    made[0]?.onmessage?.({ data: { op: 'done', job: 0, parts } });
+    await expect(finishing).rejects.toThrow('no usable parts');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String(onError.mock.calls[0]?.[0])).toContain('no usable parts');
+    expect(String(onError.mock.calls[0]?.[0])).not.toContain('undefined');
+  });
+});
+
 describe('createGzipWorker when the worker answers `done` without parts', () => {
   it('is a failure of that job (told once), not a thrown error in the report', async () => {
     const onError = vi.fn();
@@ -675,7 +705,7 @@ describe('createGzipWorker when the worker answers `done` without parts', () => 
     const job = worker.begin();
     const finishing = job?.finish();
     made[0]?.onmessage?.({ data: { op: 'done', job: 0 } });
-    await expect(finishing).rejects.toThrow('no parts');
+    await expect(finishing).rejects.toThrow('no usable parts');
     expect(onError).toHaveBeenCalledTimes(1);
     expect(worker.begin()).toBeUndefined();
   });
