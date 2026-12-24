@@ -237,7 +237,7 @@ runServerRequest({ method: request.method, url: request.url, traceparent: reques
   filed after that callback settles: handled if it returned a real `Response` (sync or async), unhandled if
   it returned anything else, threw or rejected; exactly one report, in the original request context, with the
   call site captured at the failure. A parked report nobody claims (client disconnected first, `reload()`
-  swapped the callback) is filed unhandled after 5 s. (Historical: Bun 1.3.14 + Deno 2.8.3 round-trip check.) (The node:http path captures nothing — the framework swallows it.)
+  swapped the callback) is filed unhandled after 5 s. (The 5 s is a heuristic: a callback entered later than that, e.g. after a long event-loop stall, is misclassified as unhandled.) (Historical: Bun 1.3.14 + Deno 2.8.3 round-trip check.) (The node:http path captures nothing — the framework swallows it.)
 - **Injected** via `launchCore({ serverInstrumentations: [bunServeInstaller] })`; bun/deno installers stay
   on **plain-value types** (no `@bugsee/performance` types) so they need no new dep.
 

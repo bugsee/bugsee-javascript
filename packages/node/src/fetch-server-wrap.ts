@@ -167,6 +167,8 @@ const MAX_PARKED_PRIMITIVES = 64;
  * How long a parked report waits for the application's `error` callback. The runtime calls it right after the handler fails, so
  * this only expires when it never will: the client disconnected first, the app `reload()`ed in a callback we did not wrap, or the
  * server stopped. The report is then filed UNHANDLED (unless the process exits within the window: the timer is unref-ed).
+ * The figure is a HEURISTIC: a callback Bun enters later than this (an event loop blocked for longer, a suspended process) finds its
+ * report already filed unhandled, so a recovery that late is misclassified.
  */
 const PARKED_REPORT_TIMEOUT_MS = 5_000;
 
