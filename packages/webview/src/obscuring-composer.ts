@@ -152,6 +152,9 @@ export function createObscuringComposer(opts: {
 
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
   const emit = (): void => {
+    if (stopped) {
+      return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
+    }
     const composed = composeOrFailClosed();
     if (isTopFrame) {
       onCompose?.(
@@ -189,6 +192,9 @@ export function createObscuringComposer(opts: {
   };
 
   const onMessage = (event: unknown): void => {
+    if (stopped) {
+      return; // the listener could not be removed: a late bubble does no work
+    }
     const e = event as { data?: unknown; source?: unknown };
     const data = e.data as { [BUBBLE_KEY]?: unknown; areas?: unknown } | null | undefined;
     if (data == null || typeof data !== 'object') {
@@ -232,6 +238,9 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
+  // Set from the FIRST moment stop() runs. Cleanup below can throw on a hostile page (a patched `removeEventListener`), and a composer that
+  // is half-stopped must not publish rects into a parent's slot ahead of its replacement.
+  let stopped = false;
   const documentAbsolute = (composed: readonly SecureArea[]): SecureArea[] =>
     offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0));
 
@@ -291,8 +300,14 @@ export function createObscuringComposer(opts: {
       emit();
     },
     stop(): void {
-      source.stop();
-      detachMessage?.();
+      stopped = true;
+      source.stop(); // guards its own listener removal
+      // A page-patched `removeEventListener` can throw here: told through onError, not thrown past the caller.
+      try {
+        detachMessage?.();
+      } catch (error) {
+        onError?.(error);
+      }
       detachMessage = undefined;
       childAreas.clear();
     },

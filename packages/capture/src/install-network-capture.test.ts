@@ -462,6 +462,56 @@ describe('installNetworkCapture — sendBeacon', () => {
   });
 });
 
+describe('installNetworkCapture — the WebSocket leaf switch (captureWebSocket)', () => {
+  class FakeWebSocket {
+    constructor(readonly url: string) {}
+  }
+  const withFakeWebSocket = (run: () => void): void => {
+    const original = (globalThis as { WebSocket?: unknown }).WebSocket;
+    (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
+    try {
+      run();
+    } finally {
+      (globalThis as { WebSocket?: unknown }).WebSocket = original;
+    }
+  };
+
+  it('is on by default: the umbrella patches the WebSocket constructor while the provider runs', () => {
+    withFakeWebSocket(() => {
+      const { provider } = installNetworkCapture({ carrier: {} });
+      provider.init(buildInit(mkStore()));
+      provider.start(options);
+      expect((globalThis as { WebSocket?: unknown }).WebSocket).not.toBe(FakeWebSocket);
+      provider.stop();
+      expect((globalThis as { WebSocket?: unknown }).WebSocket).toBe(FakeWebSocket);
+    });
+  });
+
+  it('captureWebSocket:false leaves the WebSocket constructor alone and builds no websocket leaf; the other leaves stay', () => {
+    withFakeWebSocket(() => {
+      const carrier = {};
+      const { provider } = installNetworkCapture({ carrier, captureWebSocket: false });
+      provider.init(buildInit(mkStore()));
+      provider.start(options);
+      expect((globalThis as { WebSocket?: unknown }).WebSocket).toBe(FakeWebSocket);
+      provider.stop();
+      expect([...getCarrier(carrier).interceptors.keys()].sort()).toEqual([
+        'fetch',
+        'sendbeacon',
+        'sse',
+        'webtransport',
+        'xhr',
+      ]);
+    });
+  });
+
+  it('captureWebSocket:true is the default', () => {
+    const carrier = {};
+    installNetworkCapture({ carrier, captureWebSocket: true });
+    expect(getCarrier(carrier).interceptors.has('websocket')).toBe(true);
+  });
+});
+
 describe('installNetworkCapture — carrier (process-global leaf singletons)', () => {
   const LEAF_NAMES = ['fetch', 'sendbeacon', 'sse', 'websocket', 'webtransport', 'xhr'];
 

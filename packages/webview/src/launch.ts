@@ -64,6 +64,7 @@ import {
   neverThrow,
   type OptionDefinition,
   type ReportHandler,
+  resolveFailClosedBoolean,
   resolveLaunchOptions,
   type Scheduler,
   screenTrackerFor,
@@ -78,6 +79,7 @@ import {
   ObjectFreeze,
   ObjectKeys,
   randomId,
+  reportGuarded,
   withGuardedOnError,
 } from '@bugsee/util';
 import { mintControlToken } from './control-token';
@@ -180,14 +182,27 @@ export interface BugseeWebViewLaunchOptions {
 
   /** Capture console output as logs. Default true. */
   captureLogs?: boolean;
-  /** Capture network (fetch/xhr/ws/sse). Default true. */
+  /** Capture network (fetch/xhr/sendBeacon/websocket/sse/webtransport). Default true. */
   captureNetwork?: boolean;
+  /**
+   * Capture WebSocket connections: a leaf switch UNDER `captureNetwork` (it has no effect while `captureNetwork` is off). Default true;
+   * `false` turns it off (and so does any non-boolean value, reported through `onError`, like every capture switch: fail closed), and then the page's `WebSocket` constructor is never wrapped. A launch option of this SDK, not a
+   * native option key: hosts map their per-source setting onto it.
+   */
+  captureWebSocket?: boolean;
   /** Capture request/response bodies (bounded read). Default true. */
   captureNetworkBodies?: boolean;
   /** Max captured request/response body size in bytes. Default 20480. */
   maxNetworkBodySize?: number;
   /** Minimum level of a log record to capture: `error | warning | info | debug | verbose`, or the integer 1-5. Default `verbose`. */
   captureLogsLevel?: 'error' | 'warning' | 'info' | 'debug' | 'verbose' | 1 | 2 | 3 | 4 | 5;
+  /**
+   * Detect the page's own uncaught errors: the window `error` event and `unhandledrejection`. Default true. `false` stops both detectors, so
+   * no `crash` entry is streamed for such an error (and no report is opened for it). An invalid (non-boolean) value keeps detection ON and is reported. It does NOT suppress an explicit `logException()`: the
+   * application asked for that, and it still streams its `crash` entry. Hosts AND their global crash-detection option with the WebView's errors
+   * option into this one switch. The same key as the shared option table (`com.bugsee.option.detect.crash`).
+   */
+  detectCrashes?: boolean;
   /** Capture breadcrumbs (`addBreadcrumb`). Default true (mobile defaults to false). */
   captureBreadcrumbs?: boolean;
   /**
@@ -820,8 +835,11 @@ export function launchWithSeams(
   // HAS a window. `isTopFrame` is derived from `win`, so `!isTopFrame` already implies it is defined —
   // spelling it here keeps the composer's `window` unconditional instead of leaving an unreachable branch.
   if (win !== undefined && !isTopFrame) {
+    // The composer is built only when there is a DOM; both shapes release the shadow tracker's error sink on stop (#740): a stopped
+    // sub-frame client must stop receiving the tracker's reports, as the top frame's stop does.
+    let childComposer: ReturnType<typeof createObscuringComposer> | undefined;
     if (domDocument !== undefined) {
-      const childComposer = createObscuringComposer({
+      childComposer = createObscuringComposer({
         document: domDocument as unknown as ComposerDocument,
         window: win as unknown as ComposerWindow,
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
@@ -829,17 +847,20 @@ export function launchWithSeams(
       });
       // The composer is called directly here, so its failures would escape launch() — and `window.parent`
       // is [Replaceable], so one line of page script is enough to make it throw.
-      neverThrow(() => childComposer.start(), options.onError);
-      publicClient = {
-        ...client,
-        stop(timeout?: number): Promise<boolean> {
-          neverThrow(() => childComposer.stop(), options.onError);
-          return client.stop(timeout);
-        },
-      };
-    } else {
-      publicClient = client;
+      const started = childComposer;
+      neverThrow(() => started.start(), options.onError);
     }
+    publicClient = {
+      ...client,
+      stop(timeout?: number): Promise<boolean> {
+        const stopping = childComposer;
+        if (stopping !== undefined) {
+          neverThrow(() => stopping.stop(), options.onError);
+        }
+        clearShadowErrorSink(shadowSink);
+        return client.stop(timeout);
+      },
+    };
     launchedClients.set(carrierKey(carrier), publicClient);
     launchedClients.set(global as object, publicClient);
     setCarrierClient(carrierFacadeFor(publicClient), carrier);
@@ -858,7 +879,22 @@ export function launchWithSeams(
   client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
   const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
   const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
-  const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
+  // A capture leaf, on by default: like every capture switch an INVALID value (not a boolean) fails closed (OFF) and is reported.
+  const webSocketOn = resolveFailClosedBoolean(options.captureWebSocket, true);
+  if (!webSocketOn && options.captureWebSocket !== false) {
+    reportGuarded(
+      options.onError,
+      new Error(
+        `captureWebSocket must be a boolean (got ${typeof options.captureWebSocket}); using false`,
+      ),
+    );
+  }
+  const network = installNetworkCapture({
+    carrier,
+    captureBodies,
+    maxBodyBytes,
+    ...(webSocketOn ? {} : { captureWebSocket: false }),
+  });
   client.addCaptureProvider(network.provider);
   // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
   client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));

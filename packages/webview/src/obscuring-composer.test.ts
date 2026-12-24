@@ -605,6 +605,171 @@ describe('createObscuringComposer — lifecycle', () => {
   });
 });
 
+// #744: a stop() whose listener cleanup throws (a page-patched `removeEventListener`) must still end all publishing.
+describe('createObscuringComposer — stop() that fails to detach still stops publishing', () => {
+  const secureArea = { type: 'text', top: 1, left: 1, bottom: 2, right: 2 } as const;
+  const throwingWindow = () => {
+    const win = fakeWin();
+    const real = win.removeEventListener;
+    let broken = false;
+    win.removeEventListener = (t: string, l: (e: unknown) => void) => {
+      if (broken) throw new Error('page-patched removeEventListener');
+      real(t, l);
+    };
+    return { win, breakRemoval: () => (broken = true) };
+  };
+
+  it.each([
+    ['a bubble from a child frame (top)', true],
+    ['a bubble from a child frame (child)', false],
+  ])('%s is not published after stop() when the message listener cannot be removed', (_name, isTopFrame) => {
+    const childWin = {};
+    const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
+    const { win, breakRemoval } = throwingWindow();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame,
+      onCompose,
+      mutationObserver: undefined,
+    });
+    c.start();
+    const published = (): number =>
+      (isTopFrame ? onCompose.mock.calls.length : win.postMessage.mock.calls.length) +
+      win.parent.postMessage.mock.calls.length;
+    const before = published();
+    breakRemoval();
+    expect(() => c.stop()).not.toThrow(); // stop() itself must not leak the page's failure
+    win.fire('message', { data: BUBBLE([secureArea]), source: childWin });
+    expect(published()).toBe(before);
+  });
+
+  // Only the composer's own `message` listener removal fails here (the source's listeners detach fine), so what onError gets IS the composer's report.
+  const messageOnlyThrowingWindow = () => {
+    const win = fakeWin();
+    const real = win.removeEventListener;
+    let broken = false;
+    win.removeEventListener = (t: string, l: (e: unknown) => void) => {
+      if (broken && t === 'message') throw new Error('message listener is stuck');
+      real(t, l);
+    };
+    return { win, breakRemoval: () => (broken = true) };
+  };
+
+  it('reports the failed message-listener removal through onError, once, and stop() does not throw', () => {
+    const { win, breakRemoval } = messageOnlyThrowingWindow();
+    const onError = vi.fn();
+    const c = createObscuringComposer({
+      document: fakeDoc(),
+      window: win,
+      isTopFrame: true,
+      onCompose: vi.fn(),
+      onError,
+      mutationObserver: undefined,
+    });
+    c.start();
+    breakRemoval();
+    expect(() => c.stop()).not.toThrow();
+    expect(onError.mock.calls.map((x) => (x[0] as Error).message)).toEqual([
+      'message listener is stuck',
+    ]);
+  });
+
+  it('still detaches the source (its document listeners) when the message listener cannot be removed', () => {
+    const added: string[] = [];
+    const removed: string[] = [];
+    const doc = fakeDoc();
+    const addDoc = doc.addEventListener;
+    const removeDoc = doc.removeEventListener;
+    doc.addEventListener = (t: string, l: (e: unknown) => void) => {
+      added.push(t);
+      addDoc(t, l);
+    };
+    doc.removeEventListener = (t: string, l: (e: unknown) => void) => {
+      removed.push(t);
+      return removeDoc(t, l);
+    };
+    const { win, breakRemoval } = messageOnlyThrowingWindow();
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame: true,
+      onCompose: vi.fn(),
+      onError: vi.fn(),
+      mutationObserver: undefined,
+    });
+    c.start();
+    expect(added.length).toBeGreaterThan(0);
+    breakRemoval();
+    c.stop();
+    expect(removed.sort()).toEqual(expect.arrayContaining([...new Set(added)].sort()));
+  });
+
+  it('is stopped from the first moment: an onError that re-enters refresh() during stop() publishes nothing', () => {
+    const { win, breakRemoval } = messageOnlyThrowingWindow();
+    const onCompose = vi.fn();
+    let composer: ReturnType<typeof createObscuringComposer> | undefined;
+    const onError = vi.fn(() => composer?.refresh());
+    composer = createObscuringComposer({
+      document: fakeDoc({ [SECURE_INPUT]: [secureEl(10)] }),
+      window: win,
+      isTopFrame: true,
+      onCompose,
+      onError,
+      mutationObserver: undefined,
+    });
+    composer.start();
+    const before = onCompose.mock.calls.length;
+    breakRemoval();
+    composer.stop();
+    expect(onError).toHaveBeenCalled();
+    expect(onCompose).toHaveBeenCalledTimes(before);
+  });
+
+  it('a child bubble after a failed stop() does no work: no iframe lookup, nothing retained', () => {
+    const childWin = {};
+    const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
+    const query = vi.spyOn(doc, 'querySelectorAll');
+    const { win, breakRemoval } = messageOnlyThrowingWindow();
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame: true,
+      onCompose: vi.fn(),
+      onError: vi.fn(),
+      mutationObserver: undefined,
+    });
+    c.start();
+    breakRemoval();
+    c.stop();
+    query.mockClear();
+    win.fire('message', { data: BUBBLE([secureArea]), source: childWin });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('own-area changes and refresh() publish nothing after stop(), listeners attached or not', () => {
+    const doc = fakeDoc({ [SECURE_INPUT]: [secureEl(10)] });
+    const { win, breakRemoval } = throwingWindow();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame: true,
+      onCompose,
+      mutationObserver: undefined,
+    });
+    c.start();
+    const before = onCompose.mock.calls.length;
+    breakRemoval();
+    c.stop();
+    c.refresh();
+    doc.fire('focus');
+    win.fire('scroll');
+    expect(onCompose).toHaveBeenCalledTimes(before);
+  });
+});
+
 describe('createObscuringComposer — the secure-field focus flag', () => {
   const focusedEl = (top: number) => ({
     ...secureEl(top),

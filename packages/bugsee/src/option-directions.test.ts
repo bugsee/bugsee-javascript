@@ -120,6 +120,11 @@ const RAW_STRICT: Record<string, RawEntry> = {
     why: 'retired: masking is not switchable, so the option is a deprecated no-op (ignored, one onError report); no value can turn it off',
     check: ['webview', /captureObscuring !== undefined/],
   },
+  'webview:captureWebSocket': {
+    safe: 'off',
+    why: 'a capture leaf under captureNetwork, default ON: an absent value keeps it on; any value other than boolean true turns it OFF and is reported (resolveFailClosedBoolean); not an option-table key, so it is in no report',
+    check: ['webview', /resolveFailClosedBoolean\(\s*options\.captureWebSocket/],
+  },
   'node:traceResponse': {
     safe: 'n/a',
     why: 'default ON (#573): `false` disables the whole return-header block; an object configures it (per-switch reads classified in NESTED)',
