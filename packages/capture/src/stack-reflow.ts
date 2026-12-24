@@ -317,14 +317,28 @@ const TOKEN =
   /^([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)/gi;
 
 /**
- * A url tail from its first scheme character; the first url inside a path token and the last one (what comes before the scheme run: everything up to and
- * including its anchor, then its leading digits and `+.-`; the first may start the token, the last has a character before it).
+ * The first url inside a path token: what comes before its scheme run (everything up to and including its anchor, then its leading digits and `+.-`), the
+ * scheme run and the `://`; the first may start the token. The first thing that ends a url segment (one URL_STOP match: a url end, `?` / `#`, or the anchor of
+ * the next url), and the end of a url.
  */
-const URL_FROM = /[a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*/iy;
 const URL_FIRST = /^(|[\s\S]*?[^a-z\d+.-])([\d+.-]*)[a-z][a-z\d+.-]*:(?:\\?\/){2}/i;
-const URL_LAST = /^([\s\S]*[^a-z\d+.-])([\d+.-]*)[a-z][a-z\d+.-]*:(?:\\?\/){2}/i;
+const URL_STOP = /[\s"'`<>)\]}?#]|[^a-z\d+.@-][\d+.-]*[a-z][a-z\d+.-]*:(?:\\?\/){2}/gi;
+const URL_END = /[\s"'`<>)\]}]/g;
 /** A token that is not searched for a url: a `data:` one is redacted whole, and the frame rules keep a `file:` / `webpack:` userinfo (which the path form they were read as does not). */
 const NO_URL_INSIDE = /^(?:file|webpack|data):/i;
+
+/**
+ * Where the url segment that has read its `://` at `from` ends: at the end of the url, or at the anchor of the next url if that comes before a `?` / `#`
+ * (a url after one is a value of the query, read with it); an `@` is no anchor (what follows it is the host of the userinfo before it). Each segment is read once, so a text of many urls is read in one pass.
+ */
+const urlSegmentEnd = (text: string, from: number): number => {
+  URL_STOP.lastIndex = from;
+  const stop = URL_STOP.exec(text);
+  if (stop === null) return text.length;
+  if (stop[0] !== '?' && stop[0] !== '#') return stop.index;
+  URL_END.lastIndex = stop.index;
+  return URL_END.exec(text)?.index ?? text.length;
+};
 
 /** `whole` (a url or a path, `:line:col` at its end kept as written) scrubbed by the frame-path rules, as written when they leave it alone. */
 const scrubWhole = (whole: string): string => {
@@ -341,41 +355,48 @@ const scrubWhole = (whole: string): string => {
  * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to. A token the rules leave alone stays as written.
  *
  * A path token ends at a `,` or `;` where a url goes on, so a url that starts inside one (after any character that is not a scheme character, #747; the
- * one-letter scheme `x://` is a drive too) is cut out of it and read as the url: the path before it is scrubbed as a path, the url as a url (but a url in the
- * query or fragment of the path is a value of it: the two are one url then, if the rules read them so). The last such
- * url, or else the first (two candidates keep the work linear), and only when the url rules change it (userinfo, a sensitive query value): `C://Users/bob`
- * stays a drive path.
+ * one-letter scheme `x://` is a drive too) is cut out of it and read as the url, up to the next url (or its end): the path before it is scrubbed as a path,
+ * the url as a url, and only when the url rules change it (userinfo, a sensitive query value): `C://Users/bob` stays a drive path. Each segment is read
+ * once, so the work stays linear. A url in the query or fragment of the path before it is a value of it: when the rules read the two as one url (and change
+ * it), they are one.
  */
 export const scrubTokens = (text: string): string => {
   let out = '';
   let last = 0;
+  // a url segment that the rules left alone reaches to here: a url after a `?` inside it is a value of it, not read again
+  let readUntil = 0;
   TOKEN.lastIndex = 0;
   for (let m = TOKEN.exec(text); m !== null; m = TOKEN.exec(text)) {
     const [, leadAtStart, urlAtStart, delimiter, token, anchor, leadAfter, urlAfter] = m;
     let end = m.index + m[0].length;
     let piece: string | undefined;
-    if (token !== undefined && !NO_URL_INSIDE.test(token)) {
-      for (const found of [URL_LAST.exec(token), URL_FIRST.exec(token)]) {
-        if (found === null) continue;
-        const cut = (found[1] as string).length;
-        const from = cut + (found[2] as string).length;
-        URL_FROM.lastIndex = m.index + (delimiter as string).length + from;
-        const url = URL_FROM.exec(text) as RegExpExecArray;
-        const scrubbed = NO_URL_INSIDE.test(url[0]) ? url[0] : scrubWhole(url[0]);
-        if (scrubbed === url[0]) continue;
-        const prefix = token.slice(0, cut);
-        end = URL_FROM.lastIndex;
-        const range = text.slice(m.index + (delimiter as string).length, end);
-        // a url in the query or fragment of what comes before it is a value of it: when the rules read the two as one url (and change it), they are one
-        const one = /[?#]/.test(prefix) ? scrubWhole(range) : range;
-        piece =
-          delimiter +
-          (one !== range
-            ? one
-            : (prefix.length > 1 ? scrubWhole(prefix) : prefix) +
-              token.slice(cut, from) +
-              scrubbed);
-        break;
+    const found = token === undefined || NO_URL_INSIDE.test(token) ? null : URL_FIRST.exec(token);
+    if (found !== null) {
+      const start = m.index + (delimiter as string).length;
+      const cut = (found[1] as string).length;
+      const from = cut + (found[2] as string).length;
+      if (start + from >= readUntil) {
+        const segmentEnd = urlSegmentEnd(text, start + found[0].length);
+        const segment = text.slice(start + from, segmentEnd);
+        const scrubbed = NO_URL_INSIDE.test(segment) ? segment : scrubWhole(segment);
+        if (scrubbed !== segment) {
+          const prefix = (token as string).slice(0, cut);
+          const range = text.slice(start, segmentEnd);
+          // a url in the query or fragment of what comes before it is a value of it: when the rules read the two as one url (and change it), they are one
+          const one = /[?#]/.test(prefix) ? scrubWhole(range) : range;
+          piece =
+            delimiter +
+            (one !== range
+              ? one
+              : scrubWhole(prefix) + (token as string).slice(cut, from) + scrubbed);
+          end = segmentEnd;
+        } else if (segmentEnd < end) {
+          // the next url starts inside this token: read from there
+          piece = delimiter + scrubWhole(text.slice(start, segmentEnd));
+          end = segmentEnd;
+        } else {
+          readUntil = segmentEnd;
+        }
       }
     }
     if (piece === undefined) {

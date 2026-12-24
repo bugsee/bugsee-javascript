@@ -82,7 +82,10 @@ const SECRETS = ['pw7', 's3cr3t'];
 const leaks = (s: string): boolean => SECRETS.some((x) => s.includes(x));
 const leaked = (s: string): number => SECRETS.reduce((n, x) => n + s.split(x).length - 1, 0);
 
-/** The reference reads a url after a delimiter as a drive/path (#747) and may leak; the real one gives the same text, or one that leaks less (plain text that only looks like a secret stays). */
+/**
+ * The reference reads a url after a delimiter as a drive/path (#747) and may leak. The real one gives the same text, or else leaks less (what it redacts
+ * and keeps otherwise is pinned by the unit tests: a different text that redacts a different part is not a leak).
+ */
 const expectSameOrSafer = (text: string): void => {
   const out = scrubTokens(text);
   const ref = reference(text);

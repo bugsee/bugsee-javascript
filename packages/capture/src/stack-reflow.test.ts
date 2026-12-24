@@ -1113,6 +1113,37 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
     expect(out).toBe('}/?1x://u:%3Credacted%3E@h,x?token=%3Credacted%3E');
   });
 
+  it('a url after the comma of an earlier path-form url is read as its own', () => {
+    const out = scrubTokens('}x://h/a,y://u:pw7@h;b?token=s3cr3t');
+    expect(out).toBe('}x://h/a,y://u:%3Credacted%3E@h;b?token=%3Credacted%3E');
+  });
+
+  it('reads on after the end of a url that has a query, and past a url the rules leave alone', () => {
+    expect(scrubTokens('}x://u:pw7@h/a?token=s3cr3t) /Users/bob/p.js')).not.toContain('bob');
+    expect(scrubTokens('}x://h/a?q=1,/Users/bob/p.js')).not.toContain('bob');
+  });
+
+  it('keeps the userinfo of a url whose host is itself written like a url', () => {
+    expect(scrubTokens('}a://user:pw7@file://')).not.toContain('pw7');
+  });
+
+  it('scrubs the path before a url the rules leave alone when another url follows in the same token', () => {
+    expect(scrubTokens('}/Users/bob/a/b://k/c/d://e')).not.toContain('bob');
+  });
+
+  it('a hostile text of many comma / semicolon separated urls is read once (not quadratic)', () => {
+    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const t = (s: string) => {
+      const t0 = clock.now();
+      scrubTokens(s);
+      return clock.now() - t0;
+    };
+    // 420 KB of each shape: a few milliseconds when linear, many seconds when every url is read to the end of the text
+    for (const unit of [';C://h;', '/a/x://h/,', ',x://h', ';C://h?', ',x://h?a=1', ';C://u@h;']) {
+      expect(t(unit.repeat(Math.ceil(420000 / unit.length)))).toBeLessThan(2000);
+    }
+  });
+
   it('continues after the end of the url, not inside it', () => {
     expect(scrubTokens('}x://u:pw7@h/a,;/b?t=1 ok')).toBe('}x://u:%3Credacted%3E@h/a,;/b?t=1 ok');
   });
