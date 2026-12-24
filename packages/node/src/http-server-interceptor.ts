@@ -307,6 +307,11 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
 export interface ServerInstallable {
   install(): void;
   uninstall(): void;
+  /**
+   * Optional: file everything the instrumentation is still holding back (a report waiting on the app's recovery verdict), now.
+   * Launch calls it before `flush()` and on `stop()`, so a shutdown never loses a held report.
+   */
+  drain?(): void;
 }
 
 /** The node:http server interceptor — a {@link ServerInstallable} patching http(s).Server.prototype.emit. */

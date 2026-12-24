@@ -48,7 +48,7 @@ const isResponse = (value: unknown): boolean => {
  * unhandled if it returned anything else (Bun then sends its default 500), threw or rejected. The callback's own throw/rejection is passed on untouched, so Bun still
  * answers as it would; the parked report is filed exactly once either way. Matching is by thrown VALUE and best-effort: the same
  * object thrown by an unwrapped path (`routes`, a `reload`ed fetch) can claim another request's parked report (telemetry only).
- * TODO(#697): the settle-then-report block below duplicates `honoOnError` (#692); move both onto the shared `settleThenReport`
+ * TODO(#705): the settle-then-report block below duplicates `honoOnError` (#692); move both onto the shared `settleThenReport`
  * helper from `@bugsee/core` once it lands (with a recovery predicate: here only a real `Response` recovers).
  * An error nothing is parked for reaches the callback as is.
  */
@@ -122,6 +122,8 @@ export function createBunServeInterceptor(
   // One liveness cell PER INSTALL, flipped off on uninstall: a wrapper another library stacked on top of ours cannot be unwound, so it
   // keeps calling ours, which must then be a pure pass-through. Per install so a reinstall never revives the previous stale wrapper.
   let live = { on: false };
+  // The parked-report registry of every `Bun.serve` this install wrapped, so a flush/stop can file what is still held back (#698).
+  const registries = new Set<DeferredErrors>();
 
   // The patched serve calls the original from one place per branch: what Bun throws for the application (a port in use, options it
   // refuses) is raised there. Built by this one factory so a probe over a thrower registers both places as the SDK's own.
@@ -150,6 +152,9 @@ export function createBunServeInterceptor(
       if (rest !== undefined && typeof appFetch === 'function') {
         // An app `error` callback decides the outcome of a fetch error: its report waits for that verdict (#698).
         const deferred = typeof appError === 'function' ? createDeferredErrors() : undefined;
+        if (deferred !== undefined) {
+          registries.add(deferred);
+        }
         return orig.call(this, {
           ...rest,
           fetch: wrapFetchHandler(appFetch as FetchHandler, instrumentOptions, deferred),
@@ -160,6 +165,12 @@ export function createBunServeInterceptor(
       }
       return orig.call(this, serveOptions);
     };
+
+  const drain = (): void => {
+    for (const registry of registries) {
+      registry.drain();
+    }
+  };
 
   return {
     install() {
@@ -190,12 +201,15 @@ export function createBunServeInterceptor(
       markSdkWrapper((thrower) => errorProbe(thrower, false));
       markSdkWrapper((thrower) => errorProbe(thrower, true));
     },
+    drain,
     uninstall() {
       if (!installed || bun === undefined || original === undefined) {
         return;
       }
       installed = false;
       live.on = false;
+      drain(); // client stop(): a report still waiting for the app's verdict is filed (unhandled), never dropped
+      registries.clear();
       // Another library wrapped `Bun.serve` after us: restoring `original` would silently remove THEIR layer too. Leave the chain alone.
       if (bun.serve === patched) {
         bun.serve = original;

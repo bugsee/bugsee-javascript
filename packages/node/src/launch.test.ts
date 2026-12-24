@@ -4572,6 +4572,97 @@ describe('launch — incoming-server instrumentation wiring', () => {
     expect(order).toEqual(['install:http', 'install:native', 'uninstall:http', 'uninstall:native']);
   });
 
+  it('flush() drains every installable that can (parked reports are filed before the pipeline is flushed); a throwing drain goes to onError, never out of flush', async () => {
+    const order: string[] = [];
+    const drain = vi.fn(() => {
+      order.push('drain');
+    });
+    const native = { ...mk('native', order), drain };
+    const plain = mk('plain', order); // no drain: skipped
+    const bad = {
+      ...mk('bad', order),
+      drain: () => {
+        throw new Error('drain failed');
+      },
+    };
+    const onError = vi.fn();
+    const client = launch(
+      'tok',
+      opts({ serverInterceptor: plain, serverInstrumentations: [native, bad], onError }),
+    );
+    await client.flush();
+    expect(drain).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'drain failed' }));
+    await client.stop();
+  });
+
+  it('flush() drains BEFORE the pipeline flush, so a report filed by the drain is delivered by that very flush', async () => {
+    const issues: string[] = [];
+    const transport = vi.fn<HttpTransport>(async (url: string) => {
+      if (url.endsWith('/v2/sessions')) {
+        return { status: 200, headers: {}, body: jsonBody({ access_token: 'a' }) };
+      }
+      if (url.endsWith('/v2/issues')) {
+        issues.push(url);
+        return {
+          status: 200,
+          headers: {},
+          body: jsonBody({ endpoint: 'https://s3.test/put', issueId: 'i1', recordingId: 'r1' }),
+        };
+      }
+      return { status: 200, headers: {}, body: new Uint8Array() } satisfies HttpResponse;
+    });
+    let launched: ReturnType<typeof launch> | undefined;
+    const native = {
+      ...mk('native', []),
+      drain: () => {
+        void launched?.logException(new Error('parked report'));
+      },
+    };
+    launched = launch(
+      'tok',
+      opts({ serverInstrumentations: [native], transport, captureStore: memStore() }),
+    );
+    await launched.flush(30_000);
+    expect(issues).toHaveLength(1); // delivered by the flush that drained it, not by a later one
+    await launched.stop();
+  });
+
+  it('the crash flush (uncaughtException then exit) drains too: a parked report is in the flush that precedes the exit', async () => {
+    let exited!: () => void;
+    const exit = new Promise<void>((resolve) => {
+      exited = resolve;
+    });
+    const fp = fakeProcess(() => exited());
+    const drain = vi.fn();
+    launch(
+      'tok',
+      opts({
+        process: fp.proc,
+        captureStore: memStore(),
+        serverInstrumentations: [{ ...mk('native', []), drain }],
+      }),
+    );
+    fp.fire('uncaughtException', new Error('boom'));
+    await exit;
+    expect(drain).toHaveBeenCalled();
+  });
+
+  it('the preserved-rejection flush drains too', async () => {
+    const fp = fakeProcess(() => {});
+    const drain = vi.fn();
+    launch(
+      'tok',
+      opts({
+        process: fp.proc,
+        captureStore: memStore(),
+        serverInstrumentations: [{ ...mk('native', []), drain }],
+      }),
+    );
+    fp.fire('unhandledRejection', new Error('rejected'));
+    await vi.waitFor(() => expect(drain).toHaveBeenCalled());
+  });
+
   it('flag on with no serverInstrumentations: installs ONLY the node:http interceptor', async () => {
     const order: string[] = [];
     const httpIc = mk('http', order);

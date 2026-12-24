@@ -160,7 +160,7 @@ export type FetchHandler<A extends unknown[] = unknown[]> = (
 /** Files a deferred report once the application's recovery verdict is known; see {@link ServerRequestSpan.deferError}. */
 type Settle = (recovered: boolean) => boolean;
 
-/** The most thrown PRIMITIVES (`throw 'x'`) parked at once. Objects are held weakly and need no cap. */
+/** The most thrown PRIMITIVES (`throw 'x'`) parked at once. Objects need no cap: each is released within the fallback timeout. */
 const MAX_PARKED_PRIMITIVES = 64;
 
 /**
@@ -179,7 +179,7 @@ interface Parked {
 
 /**
  * Reports parked between a wrapped fetch handler (which sees the throw) and the application's own `error` callback (which decides
- * the outcome), matched by the thrown value: the runtime passes the SAME value on. Objects are held weakly; a primitive is keyed by
+ * the outcome), matched by the thrown value: the runtime passes the SAME value on. An object is keyed by identity, a primitive by
  * value, and bounded: past the cap the oldest is settled UNHANDLED rather than lost. A parked report the callback never claims
  * within {@link PARKED_REPORT_TIMEOUT_MS} is likewise settled UNHANDLED.
  */
@@ -188,6 +188,8 @@ export interface DeferredErrors {
   add(err: unknown, settle: Settle): void;
   /** Take the oldest settle parked for `err`, or `undefined` (the error did not come through a wrapped fetch handler). */
   take(err: unknown): Settle | undefined;
+  /** File EVERY parked report now, unhandled, claimed-but-unsettled ones included, and clear the timers (client `flush()`/`stop()`: nothing held may be lost). */
+  drain(): void;
 }
 
 /** @internal Used by `@bugsee/bun` (`Bun.serve({ error })`); may change. */
@@ -196,11 +198,17 @@ export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_M
   const primitives = new Map<unknown, Parked[]>();
   // Every parked primitive in arrival order, across keys: the cap evicts the globally oldest, not the oldest KEY.
   const primitiveOrder: Array<[unknown, Parked]> = [];
+  // Every parked entry with its key, for `drain` (a WeakMap cannot be iterated). Keyed by entry: O(1) removal.
+  const all = new Map<Parked, unknown>();
+  // Settles handed out by `take` whose callback has not finished: a shutdown while the app's async callback is still running must
+  // still file them (unhandled), or the report is lost.
+  const claimed = new Set<Settle>();
   const isObject = (v: unknown): v is object =>
     (typeof v === 'object' && v !== null) || typeof v === 'function';
   const queueOf = (err: unknown): Parked[] | undefined =>
     isObject(err) ? objects.get(err) : primitives.get(err);
   const drop = (err: unknown, entry: Parked): void => {
+    all.delete(entry);
     // Always present: every path that removes an entry (take, eviction, the timer) clears the others' claim on it first.
     const queue = queueOf(err) as Parked[];
     queue.splice(queue.indexOf(entry), 1);
@@ -233,6 +241,7 @@ export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_M
         fileUnhandled(entry);
       }, timeoutMs);
       (entry.timer as { unref?: () => void }).unref?.(); // never keep the process alive for a report
+      all.set(entry, err);
       const queue = queueOf(err);
       if (queue !== undefined) {
         queue.push(entry);
@@ -252,6 +261,21 @@ export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_M
         fileUnhandled(evicted);
       }
     },
+    drain() {
+      for (const [entry, err] of [...all]) {
+        clearTimeout(entry.timer);
+        drop(err, entry);
+        fileUnhandled(entry);
+      }
+      for (const settle of [...claimed]) {
+        claimed.delete(settle);
+        try {
+          settle(false); // the callback is still running; a recovery that finishes after the drain is lost to the shutdown anyway
+        } catch {
+          // reporting never throws into the request path
+        }
+      }
+    },
     take(err) {
       const entry = queueOf(err)?.[0];
       if (entry === undefined) {
@@ -259,7 +283,12 @@ export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_M
       }
       clearTimeout(entry.timer);
       drop(err, entry);
-      return entry.settle;
+      const claim: Settle = (recovered) => {
+        claimed.delete(claim);
+        return entry.settle(recovered);
+      };
+      claimed.add(claim);
+      return claim;
     },
   };
 }

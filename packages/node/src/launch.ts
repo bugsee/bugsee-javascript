@@ -1570,6 +1570,7 @@ function buildLaunch(
       // with no durable copy (an in-memory launch, recover:false, a failed staging write) its own upload holds the process until it
       // settles, or it would be lost (round 25, core's upload pipeline).
       if (exitsOnUncaught()) {
+        drainServerInstrumentation(); // a parked server report must be in the flush that precedes the exit
         void client.flush(shutdownTimeoutMs).finally(() => {
           proc.exit(1);
         });
@@ -1603,6 +1604,7 @@ function buildLaunch(
       } catch {
         // a flush failure must never replace the rejection's own handling
       }
+      drainServerInstrumentation();
       void client.flush(shutdownTimeoutMs).finally(() => {
         // `exitOnUncaught` is NOT consulted here: it is named for uncaught EXCEPTIONS, and `unhandledRejections`
         // is the authority for this path. Composing them looked reasonable — both read as "do not end my
@@ -1792,8 +1794,23 @@ function buildLaunch(
         }
         return drained;
       });
+    // Parked server reports (a Bun.serve report waiting for the app's own error callback) are filed unhandled before a flush: it must
+    // deliver them. `stop()` gets the same through each installable's `uninstall()`.
+    const drainServerInstrumentation = (): void => {
+      for (const installable of serverInstallables) {
+        try {
+          installable.drain?.();
+        } catch (error) {
+          options.onError?.(error);
+        }
+      }
+    };
     const publicClient: Bugsee = {
       ...client,
+      flush(timeout?: number): Promise<boolean> {
+        drainServerInstrumentation();
+        return client.flush(timeout);
+      },
       stop(timeout?: number): Promise<boolean> {
         // Settled: Stopped — unless a relaunch has already taken the process state over.
         const settle = (): void => {

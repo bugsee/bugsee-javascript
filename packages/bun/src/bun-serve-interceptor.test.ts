@@ -655,6 +655,41 @@ describe('createBunServeInterceptor: the app error callback (#698)', () => {
     expect(unhandledOf(logException)).toBe(true);
   });
 
+  it('drain() files every parked report UNHANDLED at once (client flush), and uninstall() drains too (client stop)', async () => {
+    const run = async (how: 'drain' | 'uninstall') => {
+      const store = createNodeRequestContextStore();
+      const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+      const { client } = fakeClient(store);
+      (client as unknown as { logException: typeof logException }).logException = logException;
+      const served: Served[] = [];
+      const host = { Bun: { serve: (o: Served) => pushServed(served, o) } };
+      const ic = createBunServeInterceptor({ target: host as never, getClient: () => client });
+      ic.install();
+      host.Bun.serve({
+        fetch: async () => {
+          throw new Error('parked');
+        },
+        error: () => new Response('would recover'), // never reached: the process is going down
+      } as never);
+      const [o] = served as [Served];
+      await Promise.resolve(o.fetch(makeReq('GET', '/x'))).catch(() => undefined);
+      expect(logException).not.toHaveBeenCalled(); // parked
+      if (how === 'drain') {
+        ic.drain?.();
+        expect(logException).toHaveBeenCalledTimes(1); // by the drain itself, before any uninstall
+        ic.uninstall();
+      } else {
+        ic.uninstall();
+      }
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(unhandledOf(logException)).toBe(true);
+      ic.drain?.(); // nothing left, and no second report
+      expect(logException).toHaveBeenCalledTimes(1);
+    };
+    await run('drain');
+    await run('uninstall');
+  });
+
   it('instruments options whose `fetch` (and `error`) live on the prototype: a class instance', async () => {
     const served: Array<Record<string, unknown>> = [];
     const host = { Bun: { serve: (o: Record<string, unknown>) => pushServed(served, o) } };

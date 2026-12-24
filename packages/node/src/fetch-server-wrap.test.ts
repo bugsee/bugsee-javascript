@@ -883,7 +883,8 @@ describe('createDeferredErrors (#698)', () => {
     const settle = vi.fn(() => true);
     d.add(err, settle);
     expect(d.take(new Error('x'))).toBeUndefined();
-    expect(d.take(err)).toBe(settle);
+    d.take(err)?.(true);
+    expect(settle).toHaveBeenCalledWith(true);
     expect(d.take(err)).toBeUndefined();
   });
 
@@ -894,8 +895,11 @@ describe('createDeferredErrors (#698)', () => {
     const b = vi.fn(() => true);
     d.add(err, a);
     d.add(err, b);
-    expect(d.take(err)).toBe(a);
-    expect(d.take(err)).toBe(b);
+    d.take(err)?.(true);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).not.toHaveBeenCalled();
+    d.take(err)?.(true);
+    expect(b).toHaveBeenCalledTimes(1);
     expect(d.take(err)).toBeUndefined();
   });
 
@@ -906,10 +910,14 @@ describe('createDeferredErrors (#698)', () => {
     d.add('boom', a);
     d.add('boom', b);
     d.add(null, a);
-    expect(d.take('boom')).toBe(a);
-    expect(d.take('boom')).toBe(b);
+    d.take('boom')?.(true);
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).not.toHaveBeenCalled();
+    d.take('boom')?.(true);
+    expect(b).toHaveBeenCalledTimes(1);
     expect(d.take('boom')).toBeUndefined();
-    expect(d.take(null)).toBe(a);
+    d.take(null)?.(true);
+    expect(a).toHaveBeenCalledTimes(2);
     expect(d.take(undefined)).toBeUndefined();
   });
 
@@ -957,6 +965,88 @@ describe('createDeferredErrors (#698)', () => {
   });
 });
 
+describe('createDeferredErrors.drain (#698)', () => {
+  it('settles EVERY parked report unhandled, clears their timers and empties the registry', () => {
+    vi.useFakeTimers();
+    try {
+      const d = createDeferredErrors(1000);
+      const err = new Error('x');
+      const a = vi.fn(() => true);
+      const b = vi.fn(() => true);
+      const c = vi.fn(() => true);
+      d.add(err, a);
+      d.add(err, b); // same object, queued
+      d.add('prim', c);
+      d.drain();
+      for (const f of [a, b, c]) {
+        expect(f).toHaveBeenCalledTimes(1);
+        expect(f).toHaveBeenCalledWith(false);
+      }
+      expect(d.take(err)).toBeUndefined();
+      expect(d.take('prim')).toBeUndefined();
+      vi.advanceTimersByTime(5000); // the timers are gone: no second settle
+      for (const f of [a, b, c]) expect(f).toHaveBeenCalledTimes(1);
+      d.drain(); // idempotent on an empty registry
+      expect(a).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a claimed report whose callback has not finished is filed by the drain; one that finished before is not filed again', () => {
+    const d = createDeferredErrors();
+    const pending = vi.fn(() => true);
+    const done = vi.fn(() => true);
+    const e1 = new Error('pending');
+    const e2 = new Error('done');
+    d.add(e1, pending);
+    d.add(e2, done);
+    d.take(e1); // the app's async callback is running
+    d.take(e2)?.(true); // this one finished (recovered)
+    d.drain();
+    expect(pending).toHaveBeenCalledTimes(1);
+    expect(pending).toHaveBeenCalledWith(false);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledWith(true);
+    d.drain(); // nothing left
+    expect(pending).toHaveBeenCalledTimes(1);
+  });
+
+  it('a claimed settle that throws during drain does not stop the rest', () => {
+    const d = createDeferredErrors();
+    const bad = new Error('bad');
+    d.add(bad, () => {
+      throw new Error('sink');
+    });
+    d.take(bad);
+    const next = vi.fn(() => true);
+    d.add('x', next);
+    expect(() => d.drain()).not.toThrow();
+    expect(next).toHaveBeenCalledWith(false);
+  });
+
+  it('a claimed report is filed by the drain, and a settle that throws does not stop the rest', () => {
+    const d = createDeferredErrors();
+    const claimed = vi.fn(() => true);
+    const next = vi.fn(() => true);
+    const e1 = new Error('1');
+    const e2 = new Error('2');
+    d.add(e1, claimed);
+    d.add(
+      e2,
+      vi.fn(() => {
+        throw new Error('sink');
+      }),
+    );
+    d.add('p', next);
+    const claim = d.take(e1);
+    expect(() => d.drain()).not.toThrow();
+    expect(claimed).toHaveBeenCalledWith(false); // claimed but its callback has not settled: filed by the drain
+    claim?.(true); // the late verdict is then a no-op for a settle that latches (here: the raw mock, called once more)
+    expect(next).toHaveBeenCalledWith(false);
+  });
+});
+
 describe('createDeferredErrors: a parked report nobody claims is never lost (#698)', () => {
   it('settles UNHANDLED after the timeout, and then no longer hands it out', () => {
     vi.useFakeTimers();
@@ -982,17 +1072,19 @@ describe('createDeferredErrors: a parked report nobody claims is never lost (#69
       const err = new Error('shared');
       const first = vi.fn(() => true);
       const second = vi.fn(() => true);
-      d.add(err, first);
-      expect(d.take(err)).toBe(first);
+      const claimedOne = vi.fn(() => true);
+      d.add(err, claimedOne);
+      d.take(err); // claimed: its callback is running
       vi.advanceTimersByTime(5000);
-      expect(first).not.toHaveBeenCalled();
+      expect(claimedOne).not.toHaveBeenCalled(); // the fallback timer is cancelled by the claim
       d.add('p', first);
       vi.advanceTimersByTime(500);
       d.add('p', second);
       vi.advanceTimersByTime(500); // the first expired, the second still waits
       expect(first).toHaveBeenCalledWith(false);
       expect(second).not.toHaveBeenCalled();
-      expect(d.take('p')).toBe(second);
+      d.take('p')?.(true);
+      expect(second).toHaveBeenCalledWith(true);
     } finally {
       vi.useRealTimers();
     }
