@@ -118,11 +118,14 @@ export function resolveClient(getClient?: () => Bugsee | undefined): Bugsee | un
 /**
  * Will the browser's window `unhandledrejection` path file a rejection for this client? It is registered only with `detectCrashes` on, and
  * it applies the same ignore / veto / flood policies a `logException` does, so when it is on, its decision (file or drop) IS the decision.
- * False with no client or options that cannot be read: the caller then reports for itself, never losing the rejection.
+ * False with an injected resolver that yields no client, or options that cannot be read: the caller then reports for itself. True while a
+ * launch is in flight on the default resolver (the early buffer replays the window event, and our own report is held for the launch too).
  */
 export function detectsWindowRejections(getClient?: () => Bugsee | undefined): boolean {
   const client = resolveClient(getClient);
-  if (client === undefined) return false;
+  // A launch in flight on the default resolver: the browser's early buffer is already recording, and replays the window event.
+  if (client === undefined)
+    return getClient === undefined && getCarrierPendingLaunch() !== undefined;
   try {
     return client.getLaunchOptions()[BugseeOption.DetectCrash] !== false;
   } catch {

@@ -1,4 +1,5 @@
 import type { Bugsee } from '@bugsee/browser';
+import { setCarrierPendingLaunch } from '@bugsee/core';
 import { ObjectAssign } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -265,6 +266,7 @@ describe('observeZoneUnhandledRejections', () => {
       installWindow();
       const zone: FakeZone = {};
       const { client } = fakeClient();
+      (client as unknown as { getLaunchOptions: () => object }).getLaunchOptions = () => ({});
       restore.push(observe({ zone, onError, getClient: () => client }));
       // an object that is fine while the observer decides to hold it back, and hostile by the time the report reads it
       let armed = false;
@@ -290,6 +292,7 @@ describe('observeZoneUnhandledRejections', () => {
         },
       );
       slotOf(zone).call(undefined, wrapped(hostile));
+      expect(adds).toEqual(['unhandledrejection', 'pagehide']); // it IS held: the timer path below is the one under test
       armed = true;
       expect(() => vi.advanceTimersByTime(WINDOW_GRACE_MS)).not.toThrow();
     });
@@ -353,6 +356,17 @@ describe('observeZoneUnhandledRejections', () => {
       restore.push(observe({ getClient: () => undefined, zone }));
       slotOf(zone).call(undefined, wrapped('no client'));
       expect(adds).toEqual([]);
+    });
+
+    it('while a launch is in flight (default resolver) it is held: the early buffer replays the window event', () => {
+      installWindow();
+      const zone: FakeZone = {};
+      const carrier = globalThis as unknown as object;
+      setCarrierPendingLaunch(new Promise<void>(() => {}), carrier);
+      restore.push(() => setCarrierPendingLaunch(undefined, carrier));
+      restore.push(observe({ zone }));
+      slotOf(zone).call(undefined, wrapped('during launch'));
+      expect(adds).toEqual(['unhandledrejection', 'pagehide']);
     });
 
     it('a wrapped Error is reported at once (core dedupes it by identity), without listening', () => {

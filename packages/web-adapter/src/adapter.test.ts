@@ -892,6 +892,18 @@ describe('detectsWindowRejections: will the window `unhandledrejection` path fil
     expect(detectsWindowRejections(() => ({}) as unknown as Bugsee)).toBe(false); // an older client without getLaunchOptions
   });
 
+  it('yes while a launch is in flight on the default resolver (its early buffer replays the window event), no for an injected resolver', () => {
+    const pending = new Promise<void>(() => {});
+    setCarrierPendingLaunch(pending, globalThis as unknown as object);
+    try {
+      expect(detectsWindowRejections()).toBe(true);
+      expect(detectsWindowRejections(() => undefined)).toBe(false);
+    } finally {
+      setCarrierPendingLaunch(undefined, globalThis as unknown as object);
+    }
+    expect(detectsWindowRejections()).toBe(false);
+  });
+
   it('uses the carrier client when no resolver is given', () => {
     (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__ = {
       [BUGSEE_SDK_VERSION]: { client: withOptions({ [KEY]: false }) },
