@@ -1,0 +1,395 @@
+import { SCRUB_INPUT_LIMIT, scrubStackTextBounded } from '@bugsee/core';
+import { describe, expect, it, vi } from 'vitest';
+import { scrubStackLikeText } from './stack-reflow';
+
+const R = 'data:%3Credacted%3E';
+const SECRET_URL = 'https://user:pw123@h.example/app.js?token=QSECRET';
+const f1 = `at boom (${SECRET_URL}:3:9)`;
+const f2 = 'at main (https://h.example/app.js:10:5)';
+const leaks = (out: string | undefined): void => {
+  expect(out).toBeDefined();
+  expect(out).not.toContain('pw123');
+  expect(out).not.toContain('QSECRET');
+};
+
+describe('scrubStackLikeText: prefixed lines', () => {
+  it('scrubs a frame behind a logger prefix and keeps the prefix', () => {
+    const out = scrubStackLikeText(`[ERROR] 12:00:01    ${f1}`);
+    leaks(out);
+    expect(out?.startsWith('[ERROR] 12:00:01    at boom (')).toBe(true);
+    expect(out).toContain('h.example');
+  });
+
+  it('a whole prefixed stack, line by line, matches the unprefixed scrub frame for frame', () => {
+    const lines = ['Error: boom', `    ${f1}`, `    ${f2}`];
+    const plain = scrubStackTextBounded(lines.join('\n')).split('\n');
+    const prefixed = scrubStackLikeText(
+      ['[app] Error: boom', `[app]     ${f1}`, `[app]     ${f2}`].join('\n'),
+    ) as string;
+    leaks(prefixed);
+    expect(prefixed.split('\n')).toEqual([
+      '[app] Error: boom',
+      `[app]     ${plain[1]?.trimStart()}`,
+      `[app]     ${plain[2]?.trimStart()}`,
+    ]);
+  });
+
+  it('a tab is an indent too, and CRLF line ends are kept', () => {
+    const out = scrubStackLikeText(`[app]\t${f1}\r\n[app]\t${f2}\r\n`);
+    leaks(out);
+    expect(out?.split('\r\n').length).toBe(3);
+    expect(out?.startsWith('[app]\tat boom (')).toBe(true);
+    expect(out?.endsWith('\r\n')).toBe(true);
+  });
+
+  it('a prefixed frame beside a clean one in the same text', () => {
+    const out = scrubStackLikeText(`Error: x\n    ${f2}\n[app]     ${f1}`);
+    leaks(out);
+    expect(out?.split('\n')[1]).toBe('    at main (https://h.example/app.js:10:5)');
+  });
+
+  it('a prefixed data: frame spanning lines is redacted whole (fail-closed)', () => {
+    const text = [
+      '[app] Error: boom',
+      '[app]     at boom (data:text/javascript,const token = "SECRET";',
+      "[app] export function boom(){ throw new Error('boom') }:2:35)",
+      `[app]     ${f2}`,
+    ].join('\n');
+    const out = scrubStackLikeText(text);
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET');
+    expect(out).toContain(R);
+    expect(out).toContain('https://h.example/app.js:10:5');
+  });
+
+  it('does not treat a single space before a lone frame as a prefix (prose)', () => {
+    expect(scrubStackLikeText(`stopped ${f2}`)).toBeUndefined();
+    expect(scrubStackLikeText(`[app] ${f1}`)).toBeUndefined();
+  });
+
+  it('an indent of exactly two blanks is an indent', () => {
+    const out = scrubStackLikeText(`[app]  ${f1}`);
+    leaks(out);
+  });
+
+  it('a line mixing a non-frame `at` head with the frame is left alone (documented limit)', () => {
+    expect(scrubStackLikeText(`[app]    at step 3 ${f1}`)).toBeUndefined();
+  });
+
+  it('needs the frame to be a frame (a time or a word after an indent is not)', () => {
+    expect(scrubStackLikeText('[app]    at 10:30:45')).toBeUndefined();
+    expect(scrubStackLikeText('[app]    at the end of the day')).toBeUndefined();
+    expect(scrubStackLikeText('[app]    at foo (12:34:56)')).toBeUndefined();
+  });
+
+  it('leaves text after the last frame on its line as a documented limit (not a frame, not rewritten)', () => {
+    expect(scrubStackLikeText(`[app]    ${f1} +3ms`)).toBeUndefined();
+  });
+});
+
+describe('scrubStackLikeText: unindented frames (a trimmed stack)', () => {
+  it('scrubs frames the logger trimmed, one per line or alone, and keeps them unindented', () => {
+    const out = scrubStackLikeText(`Error: boom\n${f1}\n${f2}`);
+    leaks(out);
+    expect(out?.split('\n')[1]?.startsWith('at boom (')).toBe(true);
+    expect(out?.split('\n')[2]).toBe(f2);
+    leaks(scrubStackLikeText(f1));
+    leaks(scrubStackLikeText(`${f1}\r\n`));
+  });
+
+  it('a frame-shaped sentence is still prose when it does not start the line', () => {
+    expect(scrubStackLikeText(`stopped ${f2}`)).toBeUndefined();
+  });
+});
+
+describe('scrubStackLikeText: flattened onto one line', () => {
+  it('scrubs two frames joined by a space, and writes them back with the same spacing', () => {
+    const out = scrubStackLikeText(`Error: boom ${f1} ${f2}`);
+    leaks(out);
+    expect(out?.startsWith('Error: boom at boom (')).toBe(true);
+    expect(out?.endsWith(' at main (https://h.example/app.js:10:5)')).toBe(true);
+    expect(out).not.toContain('\n');
+  });
+
+  it('keeps a different separator width and a leading frame', () => {
+    const out = scrubStackLikeText(`    ${f2}  ${f1}`);
+    leaks(out);
+    expect(out?.startsWith('    at main (')).toBe(true);
+    expect(out).toContain(' at boom (');
+    expect(out).toContain(')  at boom');
+  });
+
+  it('flattened bare-location frames', () => {
+    const out = scrubStackLikeText(
+      'x at https://h.example/a.js?token=QSECRET:1:2 at https://h.example/b.js:3:4',
+    );
+    expect(out).not.toContain('QSECRET');
+  });
+
+  it('bare-location frames ending in the digits 0 and 9 are frames', () => {
+    for (const col of ['0', '9']) {
+      const out = scrubStackLikeText(
+        `x at https://h.example/a.js?token=QSECRET:1:${col} at https://h.example/b.js:3:${col}`,
+      );
+      expect(out).not.toContain('QSECRET');
+    }
+  });
+
+  it('a lone frame inside a sentence is prose, and so is a sentence with several `at` words', () => {
+    expect(scrubStackLikeText(`we stopped ${f2} and left`)).toBeUndefined();
+    expect(scrubStackLikeText('look at that, at the end, at 10:30:45')).toBeUndefined();
+    expect(scrubStackLikeText('a cat at home, that format at noon')).toBeUndefined();
+  });
+
+  it('a non-frame head between frames still lands on its own line and comes back whole', () => {
+    const text = `Error: stopped at step 3 ${f1} ${f2}`;
+    const out = scrubStackLikeText(text);
+    leaks(out);
+    expect(out?.startsWith('Error: stopped at step 3 at boom (')).toBe(true);
+  });
+
+  it('data: frame flattened keeps its redaction and drops the body', () => {
+    const out = scrubStackLikeText(
+      `Error: x at boom (data:text/javascript,const token = "SECRET";export function boom(){}:2:35) ${f2}`,
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET');
+    expect(out).toContain(R);
+  });
+});
+
+describe('scrubStackLikeText: JSON-escaped line breaks', () => {
+  const stack = ['Error: boom', `    ${f1}`, `    ${f2}`].join('\n');
+  const escaped = JSON.stringify(stack).slice(1, -1);
+
+  it('scrubs a JSON-escaped V8 stack and keeps it escaped', () => {
+    const out = scrubStackLikeText(escaped);
+    leaks(out);
+    expect(out).not.toContain('\n');
+    expect(out?.startsWith('Error: boom\\n    at boom (')).toBe(true);
+    // the same text the unescaped stack scrubs to
+    expect(out).toBe(scrubStackTextBounded(stack).split('\n').join('\\n'));
+  });
+
+  it('scrubs the escaped stack inside a JSON.stringify of an object string', () => {
+    const out = scrubStackLikeText(JSON.stringify({ stack }));
+    leaks(out);
+    expect(out?.startsWith('{"stack":"Error: boom\\n    at boom (')).toBe(true);
+    expect(out?.endsWith(')"}')).toBe(true);
+  });
+
+  it('scrubs an escaped Firefox / Safari stack', () => {
+    const out = scrubStackLikeText(
+      `boom@${SECRET_URL}:3:9\\nglobal code@https://h.example/a.js:1:1`,
+    );
+    leaks(out);
+    expect(out).toContain('\\nglobal code@https://h.example/a.js:1:1');
+  });
+
+  it('an escaped message line before an escaped Firefox stack', () => {
+    const out = scrubStackLikeText(`Error: boom\\nboom@${SECRET_URL}:3:9`);
+    leaks(out);
+    expect(out?.startsWith('Error: boom\\nboom@')).toBe(true);
+  });
+
+  it('an escaped CRLF stack breaks the same way', () => {
+    const out = scrubStackLikeText(`Error: boom\\r\\n    ${f1}\\r\\n    ${f2}`);
+    leaks(out);
+    expect(out).toContain('\\n    at main');
+  });
+
+  it('keeps a literal `\\n` that is not a break (a path, an escaped backslash) as it was', () => {
+    const out = scrubStackLikeText(`C:\\new\\path\\nError: x\\n    ${f1}`);
+    leaks(out);
+    expect(out?.startsWith('C:\\new\\path\\nError: x\\n    at boom (')).toBe(true);
+  });
+
+  it('a double-escaped break (`\\\\n`) is not unescaped: its indented frame is read as a prefixed one', () => {
+    const out = scrubStackLikeText(`Error: x\\\\n    ${f1}`);
+    leaks(out);
+    expect(out?.startsWith('Error: x\\\\n    at boom (')).toBe(true);
+    // ... and without the indent it is a documented limit
+    expect(scrubStackLikeText(`Error: x\\\\nat boom (${SECRET_URL}:3:9)`)).toBeUndefined();
+  });
+
+  it('a text that also holds real line breaks is not unescaped (an indented frame is read as prefixed, the escapes stay)', () => {
+    const out = scrubStackLikeText(`Error: x\\n    ${f1}\nplain`);
+    leaks(out);
+    expect(out).toContain('Error: x\\n    at boom (');
+    expect(out?.endsWith('\nplain')).toBe(true);
+    expect(scrubStackLikeText(`Error: x\\nat ${f1.slice(3)}\nplain`)).toBeUndefined();
+  });
+
+  it("a break after a frame's `:line:col)` is a break (a trailing `Caused by:` line, no `at` or `@` after it)", () => {
+    const out = scrubStackLikeText(`Error: x\\n    ${f1}\\nCaused by: y\\n${f2}`);
+    leaks(out);
+    expect(out).toContain('\\nCaused by: y\\n');
+    leaks(scrubStackLikeText(`Error: x\\n    ${f1}\\nCaused by: y`));
+    leaks(scrubStackLikeText(`${f1}\\nCaused by: y`));
+  });
+
+  it('a `\\r\\n` break after a frame (no `at` or `@` after it) is a break; a message ending in `r` keeps its letters', () => {
+    const out = scrubStackLikeText(`Error: x\\r\\n    ${f1}\\r\\nCaused by: y`);
+    leaks(out);
+    expect(out).toContain('\\nCaused by: y');
+    const word = scrubStackLikeText(`Error: wrong user\\n    ${f1}`);
+    leaks(word);
+    expect(word?.startsWith('Error: wrong user\\n    at boom (')).toBe(true);
+  });
+
+  it('a break before an `at ` line that is not a full frame (no position) is still a break', () => {
+    const out = scrubStackLikeText(
+      `Error: x\\n    at https://user:pw123@h.example/a.js?token=QSECRET`,
+    );
+    leaks(out);
+  });
+
+  it('an escaped stack with flattened frames still scrubs', () => {
+    const out = scrubStackLikeText(`Error: x\\n    ${f2} ${f1}`);
+    leaks(out);
+  });
+
+  it('ordinary text with literal \\n (a JSON log line) is untouched', () => {
+    for (const text of [
+      '{"msg":"line one\\nline two","at":"home"}',
+      'first\\nsecond\\nthird',
+      'contact bob@example.com\\nthanks',
+      'ran in 12:30:45\\nand then at noon',
+      'paths C:\\new\\temp.txt',
+      '\\n',
+    ]) {
+      expect(scrubStackLikeText(text)).toBeUndefined();
+    }
+  });
+});
+
+describe('scrubStackLikeText: other layouts and ordinary text', () => {
+  it('one frame per line still scrubs (the unchanged layout)', () => {
+    const out = scrubStackLikeText(`Error: boom\n    ${f1}\n    ${f2}`);
+    leaks(out);
+    expect(out).toBe(scrubStackTextBounded(`Error: boom\n    ${f1}\n    ${f2}`));
+  });
+
+  it('a Firefox stack one frame per line still scrubs', () => {
+    leaks(scrubStackLikeText(`boom@${SECRET_URL}:3:9`));
+  });
+
+  it('is undefined for ordinary text, byte for byte the same decision as the line detector', () => {
+    for (const text of [
+      '',
+      'hello world',
+      'GET https://user:pw@h.example/a?token=abc 200 at 10:30:45',
+      'mail bob@example.com:80:90 now',
+      'ssh git@github.com:org/repo.git?token=abc',
+      'at foo (12:34:56)',
+      'look at the cat at home, that is what we saw at noon',
+      'Error: x\nat least one source is required',
+    ]) {
+      expect(scrubStackLikeText(text)).toBeUndefined();
+    }
+  });
+
+  it('never hands ordinary text to the scrubber', async () => {
+    vi.resetModules();
+    const scrub = vi.fn((t: string) => t);
+    vi.doMock('@bugsee/core', async (original) => ({
+      ...(await original<object>()),
+      scrubStackTextBounded: scrub,
+    }));
+    const mod = await import('./stack-reflow');
+    expect(mod.scrubStackLikeText('look at that, at the end, at 10:30:45')).toBeUndefined();
+    expect(mod.scrubStackLikeText('a\\nb\\nat noon')).toBeUndefined();
+    expect(scrub).not.toHaveBeenCalled();
+    mod.scrubStackLikeText(`Error: x ${f1} ${f2}`);
+    expect(scrub).toHaveBeenCalledTimes(1);
+    vi.doUnmock('@bugsee/core');
+    vi.resetModules();
+  });
+
+  it('handles the line the detector finds when a layout cut and a plain frame share a text', () => {
+    const out = scrubStackLikeText(
+      `Error: x ${f1} ${f2}\n    at z (https://h.example/z.js?token=QSECRET:1:2)`,
+    );
+    leaks(out);
+  });
+});
+
+describe('scrubStackLikeText: hostile input stays linear', () => {
+  const time = (text: string): number => {
+    const t0 = Date.now();
+    scrubStackLikeText(text);
+    return Date.now() - t0;
+  };
+
+  it('many heads, escapes, blanks, parens and lines', () => {
+    const t0 = Date.now();
+    const hostile = [
+      'at '.repeat(100000),
+      ' at '.repeat(100000),
+      `x ${'at (a/b:1:2) '.repeat(20000)}`,
+      '\\n'.repeat(100000),
+      '\\nat '.repeat(50000),
+      '@\\n'.repeat(50000),
+      `${'a\\n'.repeat(50000)}:1:2`,
+      '\n'.repeat(100000),
+      'at x\n'.repeat(50000),
+      `${' '.repeat(200000)}at x`,
+      `[p]    at ${'('.repeat(200000)}`,
+      `at f (${'data: '.repeat(50000)}`,
+      `${'    at f (/a.js:1:2)'.repeat(20000)}`,
+      'x\tat y '.repeat(50000),
+    ];
+    for (const text of hostile) scrubStackLikeText(text);
+    expect(Date.now() - t0).toBeLessThan(30000);
+  });
+
+  // The work, not the clock (a loaded machine makes timings meaningless): the characters the native searches walk, summed over every `indexOf` /
+  // `lastIndexOf` the scan makes. Linear means 4x the input walks about 4x as much; a quadratic scan would walk 16x.
+  const searchWork = (text: string): number => {
+    const proto = String.prototype as unknown as Record<string, (...args: never[]) => number>;
+    const indexOf = proto.indexOf as (...args: never[]) => number;
+    const lastIndexOf = proto.lastIndexOf as (...args: never[]) => number;
+    let walked = 0;
+    proto.indexOf = function (this: string, needle: string, from = 0) {
+      const at = (indexOf as unknown as (...a: unknown[]) => number).call(this, needle, from);
+      walked += (at < 0 ? this.length : at) - from;
+      return at;
+    } as never;
+    proto.lastIndexOf = function (this: string, needle: string, from = this.length) {
+      const at = (lastIndexOf as unknown as (...a: unknown[]) => number).call(this, needle, from);
+      walked += at < 0 ? from : from - at;
+      return at;
+    } as never;
+    try {
+      scrubStackLikeText(text);
+    } finally {
+      proto.indexOf = indexOf;
+      proto.lastIndexOf = lastIndexOf;
+    }
+    return walked;
+  };
+
+  it('4x the input walks about 4x as much (not quadratic)', () => {
+    const unit = '[p]    at f (/a.js:1:2) at g (/b.js:3:4) x\\n';
+    for (const make of [
+      (n: number) => 'at '.repeat(n),
+      (n: number) => ' at '.repeat(n),
+      (n: number) => '\\nat x '.repeat(n),
+      (n: number) => '\\r\\nat x (/a.js:1:2)'.repeat(n),
+      (n: number) => `Error: x ${' at f (/a.js:1:2)'.repeat(n)}`,
+      (n: number) => 'foo\n    at f (/a.js:1:2) extra\n'.repeat(n),
+      (n: number) => 'foo\nat x\n'.repeat(n),
+      (n: number) => 'x@y\\n'.repeat(n),
+      (n: number) => unit.repeat(n),
+      (n: number) => '\n'.repeat(n),
+    ]) {
+      const small = searchWork(make(2000));
+      const big = searchWork(make(8000));
+      expect(big / Math.max(small, 1)).toBeLessThan(6);
+    }
+  });
+
+  it('a text of the scrubber bound is read once', () => {
+    expect(time(`x ${'at f (/a.js:1:2) '.repeat(SCRUB_INPUT_LIMIT / 40)}`)).toBeLessThan(5000);
+  });
+});

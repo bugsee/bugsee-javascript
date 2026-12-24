@@ -274,7 +274,13 @@ export {
   serializeBundle,
 } from './durable-upload-pipeline';
 export { createEnvironment, type Environment } from './environment';
-export { isErrorLike, isGenuineError, readField, stringField } from './error-like';
+export {
+  aggregateMembersOf,
+  isErrorLike,
+  isGenuineError,
+  readField,
+  stringField,
+} from './error-like';
 export { BugseeError, type BugseeErrorOptions } from './errors';
 export { createEventEmitter, type EventEmitter, type Listener } from './event-emitter';
 export type { InputEvent, LogEvent, VideoAuxEvent } from './events';
