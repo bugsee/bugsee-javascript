@@ -1,5 +1,5 @@
-import { SCRUB_INPUT_LIMIT, scrubStackTextBounded } from '@bugsee/core';
-import { describe, expect, it, vi } from 'vitest';
+import { SCRUB_INPUT_LIMIT, scrubStackTextBounded, setStackAppRoot } from '@bugsee/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { scrubStackLikeText, scrubStackLikeTextOverBound } from './stack-reflow';
 
 const R = 'data:%3Credacted%3E';
@@ -637,13 +637,14 @@ describe('scrubStackLikeText: the end of an escaped string is found through esca
     );
   });
 
-  it('a string that never closes, or a URL behind its close, leaves all that follows to the last frame', () => {
+  it('a string that never closes fails closed; text after a closed literal is not part of the stack', () => {
     const frame = 'at f (https://h.example/a.js?token=SECRETN:1:2)';
+    expect(scrubStackLikeText(`"Error: x\\n    ${frame}`)).not.toContain('SECRETN');
     const out = scrubStackLikeText(
       `"Error: x\\n    ${frame}","u":"https://h.example/?token=SECRETO"`,
     );
     expect(out).not.toContain('SECRETN');
-    expect(out).not.toContain('SECRETO');
+    expect(out?.endsWith(',"u":"https://h.example/?token=SECRETO"')).toBe(true);
   });
 
   it('an unterminated or unquoted escaped stack is one string to its end (the last frame is scrubbed)', () => {
@@ -873,6 +874,10 @@ describe('scrubStackLikeText: other layouts and ordinary text', () => {
     expect(mod.scrubStackLikeText('a\\nb\\nat noon')).toBeUndefined();
     expect(scrub).toHaveBeenCalledTimes(1);
     scrub.mockClear();
+    // a decoded literal the layout reader does not know is still asked of the scrubber
+    expect(mod.scrubStackLikeText('{"m":"done\\nat noon 10:30:45"}')).toBeUndefined();
+    expect(scrub).toHaveBeenCalledTimes(1);
+    scrub.mockClear();
     mod.scrubStackLikeText(`Error: x ${f1} ${f2}`);
     expect(scrub).toHaveBeenCalledTimes(1);
     vi.doUnmock('@bugsee/core');
@@ -1054,5 +1059,122 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
 
   it('a text of the scrubber bound is read once', () => {
     expect(time(`x ${'at f (/a.js:1:2) '.repeat(SCRUB_INPUT_LIMIT / 40)}`)).toBeLessThan(5000);
+  });
+});
+
+describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-encoded (review round 2)', () => {
+  const J = JSON.stringify;
+  // util.inspect's single-quoted form of a string
+  const inspect = (s: string): string =>
+    `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\v/g, '\\v').split('\u0001').join('\\x01')}'`;
+  const ROOT = '/Users/alice/proj';
+  const st = `Error: boom\n    at f (${ROOT}/a.js:1:2)\n    at g (${ROOT}/b.js:3:4)`;
+  const scrubbedAs = (text: string, root = ROOT): string => {
+    setStackAppRoot(root);
+    return scrubStackLikeText(text) as string;
+  };
+  afterEach(() => setStackAppRoot(undefined));
+
+  it('relativizes every frame of a JSON string, the last one included, and re-encodes it', () => {
+    expect(scrubbedAs(J(st))).toBe(J('Error: boom\n    at f (./a.js:1:2)\n    at g (./b.js:3:4)'));
+  });
+
+  it('an apostrophe before the stack, in a key, or in a path no longer decides where the string ends', () => {
+    const msg = J(`Error: can't open\n    at f (${ROOT}/a.js:1:2)\n    at g (${ROOT}/b.js:3:4)`);
+    expect(scrubbedAs(msg)).toBe(
+      J("Error: can't open\n    at f (./a.js:1:2)\n    at g (./b.js:3:4)"),
+    );
+    expect(scrubbedAs(J(`Error: can't open\n    at f (${ROOT}/a.js:1:2)`))).toBe(
+      J("Error: can't open\n    at f (./a.js:1:2)"),
+    );
+    expect(scrubbedAs(J({ "it's": 1, stack: st }))).not.toContain(ROOT);
+    expect(
+      scrubbedAs(J(`Error: x\n    at f (${ROOT}/a.js:1:2)\n    at g (${ROOT}/it's/b.js:3:4)`)),
+    ).toBe(J("Error: x\n    at f (./a.js:1:2)\n    at g (./it's/b.js:3:4)"));
+  });
+
+  it('everything outside the literal stays byte-identical, a URL or data: after it included', () => {
+    for (const around of [
+      (s: string) => `{"stack":${s},"url":"https://example.com/?a=1","src":"data:text/plain,x"}`,
+      (s: string) => `[app] ERROR ${s} +3ms`,
+      (s: string) => `${s},5]`,
+    ]) {
+      const out = scrubbedAs(around(J(st)));
+      expect(out).toBe(around(J('Error: boom\n    at f (./a.js:1:2)\n    at g (./b.js:3:4)')));
+    }
+  });
+
+  it('a Windows stack (doubled backslashes) matches the app root', () => {
+    const win =
+      'Error: x\n    at f (C:\\Users\\alice\\proj\\a.js:1:2)\n    at g (C:\\Users\\alice\\proj\\b.js:3:4)';
+    expect(scrubbedAs(J(win), 'C:\\Users\\alice\\proj')).not.toContain('alice');
+    expect(scrubbedAs(inspect(win), 'C:\\Users\\alice\\proj')).not.toContain('alice');
+  });
+
+  it('decodes util.inspect single-quoted literals (\\\', \\x, \\v, a raw ") and keeps them single-quoted', () => {
+    const body = `Error: it's "q" \v\x01\n    at f (${ROOT}/a.js:1:2)`;
+    const out = scrubbedAs(inspect(body));
+    // re-encoded with the same quote; a control character comes back as its \\u escape
+    expect(out).toBe(inspect(body.replace(ROOT, '.')).replace('\\v\\x01', '\\u000b\\u0001'));
+  });
+
+  it('a flattened stack after the literal is scrubbed too', () => {
+    const out = scrubbedAs(`${J(st)} Error: y at h (${ROOT}/c.js:5:6) at k (${ROOT}/d.js:7:8)`);
+    expect(out).not.toContain(ROOT);
+  });
+
+  it('fails closed over the whole text when the literal cannot be decoded: paths are redacted, never raw', () => {
+    // an invalid escape (\q) inside a JSON string, an apostrophe-only string with no close, a close that is no position
+    for (const text of [
+      `"Error: x \\q\\n    at f (${ROOT}/a.js:1:2)\\n    at g (/Users/bob/x/b.js:3:4)","u":"https://e.com/"}`,
+      `can't Error: x\\n    at f (${ROOT}/a.js:1:2)\\n    at g (/home/bob/x/b.js:3:4)","n":"data:text/plain,SECRETD"`,
+      `'a\\n    at f (${ROOT}/a.js:1:2) b' at g (/Users/bob/x/b.js:3:4)`,
+    ]) {
+      const out = scrubStackLikeText(text) as string;
+      expect(out).not.toContain('bob');
+      expect(out).not.toContain(ROOT);
+      expect(out).not.toContain('SECRETD');
+    }
+  });
+
+  it('past the literal budget the rest is read for paths only (nothing leaks, the work stays linear)', () => {
+    const lit = (n: number) => J(`Error: x\n    at f (/home/bob/p${n}/a.js:1:2)`);
+    const many = Array.from({ length: 12 }, (_, n) => lit(n)).join(',');
+    const out = scrubStackLikeText(`[${many}]`) as string;
+    // the first literals are scrubbed as a plain stack is (an outside path stays), the ones past the budget by path
+    expect(out).toContain('/home/bob/p0/');
+    expect(out).toContain('/home/bob/p8/');
+    expect(out).toContain('~/p9/a.js');
+    expect(out).not.toContain('/home/bob/p11/');
+    expect(out).toContain('~/p11/a.js');
+    const make = (n: number) => `[${Array.from({ length: n }, (_, k) => lit(k)).join(',')}]`;
+    expect(searchWork(make(8000))).toBeLessThan(searchWork(make(2000)) * 6);
+    expect(searchWork(`${'"a\\n at f (/x.js:1:2)'.repeat(8000)}`)).toBeLessThan(
+      searchWork('"a\\n at f (/x.js:1:2)'.repeat(2000)) * 6,
+    );
+  });
+
+  it('fails closed over a Windows text with doubled backslashes, a drive path and a data: url', () => {
+    const out = scrubStackLikeText(
+      '"x \\q\\n    at f (C:\\\\Users\\\\bob\\\\a.js:1:2) (data:text/plain,SECRETD)"',
+    ) as string;
+    expect(out).not.toContain('bob');
+    expect(out).not.toContain('SECRETD');
+  });
+
+  it('the fail-closed pass applies the app root to a path outside any home', () => {
+    const out = scrubbedAs(
+      '"x \\q\\n    at f (/srv/app/a.js:1:2) /srv/app/lib/b.js:3:4"',
+      '/srv/app',
+    );
+    expect(out).toBe('"x \\q\\n    at f (./a.js:1:2) ./lib/b.js:3:4"');
+  });
+
+  it('of two candidate literals the one that closes later is the string', () => {
+    // were the shorter one the string, the whole text would fail closed and the path after the literal would be rewritten too
+    const after = `,"p":"${ROOT}/z"`;
+    expect(scrubbedAs(`${J(`it's\n    at f (${ROOT}/a.js?x='y:1:2)`)}${after}`)).toBe(
+      `${J("it's\n    at f (./a.js?x='y:1:2)")}${after}`,
+    );
   });
 });

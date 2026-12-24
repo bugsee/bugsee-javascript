@@ -168,7 +168,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #711 entry below
+const GZIP_BUDGET = 103 * KB; // raised from 101 KiB, see the #711 entry below
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -212,16 +212,16 @@ const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #711 entry below
 // would leave 61 B). The growth is the console capture's stack-shaped gate (`capture/stack-shaped.ts`: the anchor search and frame-line shape
 // rules, which keep ordinary log text away from the scrubber) and the nested scrub (`scrubNested`, the `mapValue` hook of `jsonSafeStringify`) in
 // the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
-// Raised again, on purpose, to 294 KiB raw (301,056 B) / 102 KiB gzip (104,448 B) under the owner's standing approval for the Web API audit
+// Raised again, on purpose, to 296 KiB raw (303,104 B) / 103 KiB gzip (105,472 B) under the owner's standing approval for the Web API audit
 // series (2026-12-24, #711): 296,398 B raw / 102,339 B gzip on main (after #709) plus #718's +374 / +152 gives 296,772 / 102,491, and this change measures
-// 301,055 B raw / 104,260 B gzip (+4,283 / +1,769 from it). The previous limits were 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; the raw
-// limit rises by exactly 4 KiB (293 KiB raw, 300,032 B, does not fit: 1,023 B short) and leaves 1 B of headroom, the gzip limit by 1 KiB (101 KiB would fail
-// by 836 B) and leaves 188 B. The growth is the console
-// capture's stack text in other layouts (`capture/stack-reflow.ts`: the escaped-break pass with its escaping-based string end, the flattened / prefixed /
-// trimmed line layout and its write-back, the over-bound cut) and the nested Error's cause chain, AggregateError members and extras (`nestedScrub`,
-// with its depth / count / cycle bounds) in the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by
+// 302,650 B raw / 104,980 B gzip (+5,878 / +2,489 from it; re-measure when #727 is rebased last: #732 / #733 raise the same figures). The previous limits were
+// 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; the raw limit rises by exactly 5 KiB (295 KiB raw, 302,080 B, does not fit: 570 B short)
+// and leaves 454 B of headroom, the gzip limit by 2 KiB (102 KiB, 104,448 B, would fail by 532 B) and leaves 492 B. The growth is the console
+// capture's stack text in other layouts (`capture/stack-reflow.ts`: the escaped literal decoded, scrubbed and re-encoded with its fail-closed path pass, the
+// flattened / prefixed / trimmed line layout and its write-back, the over-bound cut) and the nested Error's cause chain, AggregateError members and extras
+// (`nestedScrub`, with its depth / count / cycle bounds) in the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by
 // every runtime, not browser-only code.
-const RAW_BUDGET = 294 * KB;
+const RAW_BUDGET = 296 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));

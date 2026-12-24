@@ -1,5 +1,10 @@
-import { SCRUB_INPUT_LIMIT, scrubStackTextBounded } from '@bugsee/core';
-import { MathMax } from '@bugsee/util';
+import {
+  redactHomePath,
+  SCRUB_INPUT_LIMIT,
+  scrubFramePath,
+  scrubStackTextBounded,
+} from '@bugsee/core';
+import { JSONParse, JSONStringify, MathMax } from '@bugsee/util';
 import {
   endsInLineCol,
   isBlank,
@@ -20,12 +25,13 @@ import {
 //   unindented  a line that is one frame and starts at its first character (a trimmed stack): the scrubber reads frames by their indent
 //   prefixed    a line whose only frame is set off from the text before it by two or more blanks, or a tab: one space is prose (`stopped at f (/a.js:1:2)`)
 //   escaped     a text with no real line break whose literal `\n` breaks are the ones before an `at ` head, after a `:line:col`, or before an `fn@` frame line
-// The end of an escaped string is found through escaping (the first unescaped quote of the kind that opened it), never from what follows it; an end that stays
-// ambiguous (no opener, no close, a URL or data: opener behind it) fails closed: everything after the last break is scrubbed as part of the last frame.
+// An escaped stack is the string literal that holds it (`"` JSON, `'` util.inspect), found through escaping, never from what follows it: decoded (JSON.parse
+// un-doubles every backslash), scrubbed as the real stack it is, encoded with the same quote; the text around it stays as it was. A literal that cannot be told
+// exactly (no open string, no close, a close that is no position, an invalid escape) fails closed: the whole text is laid out as lines and every absolute path,
+// `data:` url and home directory in it is scrubbed.
 // Accepted limits (pinned by tests): text after the last frame on its line (`… +3ms`); a lone frame with a single space before it; a SpiderMonkey/JSC frame
 // that is flattened or prefixed (it is handled escaped); an escape in a text that also holds real line breaks; a `\\n` (escaped twice); the `\r` of an escaped `\r\n`;
-// a text holding TWO OR MORE escaped stack strings (`{"a":"…\n    at f (…)","b":"…"}`): only the last one's closing quote is set aside, so what follows the
-// first one's last frame (`","b":"Error`) is read as part of that frame (nothing leaks, but that text is rewritten by the URL sanitizer).
+// more than 8 escaped stack strings in one text (the rest is scrubbed for paths and data: urls only); a util.inspect object with real line breaks around its literals.
 //
 // A text just under the scrubber's bound can cross it once each frame has its indent and line break (4 characters a frame): it is then cut by the bounded scrubber,
 // and comes back as one frame per line without its prefixes (fail-closed: nothing is shipped uncut).
@@ -233,8 +239,6 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
   endsInLineCol(text, from, to) ||
   (text.charCodeAt(to - 1) === CLOSE_PAREN && endsInLineCol(text, from, to - 1));
 
-const AMBIGUOUS_TAIL = /:\/\/|data:/i;
-
 /** Whether the quote at `at` is escaped: preceded by an odd number of backslashes. */
 const isEscaped = (text: string, at: number): boolean => {
   let odd = false;
@@ -242,70 +246,81 @@ const isEscaped = (text: string, at: number): boolean => {
   return odd;
 };
 
-/**
- * The index of the quote that closes the string holding the escaped break at `brk` (`from` is where its last frame ends), else -1. The unescaped quotes of one kind alternate
- * open / close (`"` JSON, `'` `util.inspect`), so the break is inside a string of that kind when an odd number of them lie before it, and the string ends at the next one
- * at or after `from`. A message can hold the other kind (`it's`, `"hi"`), so each kind with an open string gives a candidate and the latest wins: a shorter tail is what ships
- * unscrubbed. No open string, no close (or one inside the last frame: not right after a position), or a URL / data: opener behind the close (the opener may be a message's own quote) is ambiguous and fails closed: -1, all that
- * follows is part of the last frame.
- */
-const stringEnd = (text: string, brk: number, from: number): number => {
-  let end = -1;
-  for (const kind of `"'`) {
-    const quotes: number[] = [];
-    for (let at = text.indexOf(kind); at >= 0; at = text.indexOf(kind, at + 1)) {
-      if (!isEscaped(text, at)) quotes.push(at);
-    }
-    if (quotes.filter((at) => at < brk).length % 2 < 1) continue;
-    const close = quotes.find((at) => at >= from) ?? -1;
-    // a close that does not follow a position is inside the last frame (an apostrophe in its path)
-    if (!endsInPosition(text, from, close)) return -1; // (-1: no close, never a position)
-    end = MathMax(end, close);
-  }
-  // (`end` -1 slices the last character: a URL / data: opener is never one)
-  return AMBIGUOUS_TAIL.test(text.slice(end)) ? -1 : end;
-};
-
-/** A text with its escaped breaks turned into real line breaks, and what followed the stack string it held (see {@link stringEnd}). */
-interface Unescaped {
-  readonly text: string;
-  readonly tail: string;
+/** A string literal in a text: the indexes of its quotes, and the quote. */
+interface Literal {
+  readonly open: number;
+  readonly close: number;
+  readonly quote: string;
 }
 
 /**
- * `text` with its literal `\n` line breaks turned into real ones, or `undefined` when it has none to turn. Only a text with no real line break is read this
- * way (a logged `JSON.stringify` string), and a `\n` is a break only where a frame is on one side of it: the next part starts with `at `, the one before ends
- * in `:line:col`, or the next is an `fn@url` frame line. A `\\n` (the backslash itself escaped) and a path like `C:\new` are therefore left as they are.
- * One pass over the escapes, each part read twice at most; the unescaped text is built from slices, once.
+ * The string literal that holds the escaped break at `brk`, or `undefined` when that is not certain. The unescaped quotes of one kind alternate open / close
+ * (`"` JSON, `'` `util.inspect`), so the break is inside a string of that kind when an odd number of them lie before it, and the string ends at the next one.
+ * A message can hold the other kind (`it's`, `"hi"`), so each kind with an open string is a candidate and the one that closes last wins. It must close
+ * right after a position: a quote inside the last frame (an apostrophe in its path) is none.
  */
-const unescapeBreaks = (text: string): Unescaped | undefined => {
-  let brk = text.indexOf('\\n');
-  if (brk < 0 || text.indexOf('\n') >= 0) return undefined;
-  const pieces: string[] = [];
-  let copied = 0;
-  const first = brk;
-  while (brk >= 0) {
-    const nextEscape = text.indexOf('\\n', brk + 2);
-    const partEnd = nextEscape < 0 ? text.length : nextEscape;
-    // `\r\n`: the `\r` escape belongs to the break
-    const cr = text.charCodeAt(brk - 1) === R && text.charCodeAt(brk - 2) === BACKSLASH;
-    const breakStart = cr ? brk - 2 : brk;
-    if (
-      text.charCodeAt(brk - 1) !== BACKSLASH &&
-      (startsWithAt(text, brk + 2, partEnd) ||
-        endsInPosition(text, 0, breakStart) ||
-        isFrameLine(text, brk + 2, partEnd))
-    ) {
-      pieces.push(text.slice(copied, breakStart), '\n');
-      copied = brk + 2;
+const literalAt = (text: string, brk: number): Literal | undefined => {
+  let found: Literal | undefined;
+  for (const quote of `"'`) {
+    const quotes: number[] = [];
+    for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) {
+      if (!isEscaped(text, at)) quotes.push(at);
     }
-    brk = nextEscape;
+    const before = quotes.filter((at) => at < brk).length;
+    const close = quotes[before] ?? -1;
+    if (before % 2 > 0 && close > (found?.close ?? -1))
+      found = { open: quotes[before - 1] as number, close, quote };
   }
-  if (pieces.length === 0) return undefined;
-  const quote = stringEnd(text, first, copied);
-  pieces.push(text.slice(copied, quote < 0 ? text.length : quote));
-  return { text: pieces.join(''), tail: quote < 0 ? '' : text.slice(quote) };
+  return found && endsInPosition(text, found.open + 1, found.close) ? found : undefined;
 };
+
+/** The text a literal's body stands for (`JSON.parse` un-doubles every backslash), or `undefined` for a body that is no valid literal. */
+const decode = (body: string, quote: string): string | undefined => {
+  try {
+    return JSONParse(
+      `"${
+        quote === '"'
+          ? body
+          : // an inspect literal as JSON: `\'` is `'`, `\xNN` and `\v` are `\u…`, a raw `"` is escaped
+            body.replace(/\\(x[\da-f]{2}|[\s\S])|"/gi, (m, e?: string) =>
+              e === undefined
+                ? '\\"'
+                : e === "'"
+                  ? e
+                  : e === 'v'
+                    ? '\\u000b'
+                    : e.length > 2
+                      ? `\\u00${e.slice(1)}`
+                      : m,
+            )
+      }"`,
+    );
+  } catch {
+    return undefined;
+  }
+};
+
+/** A decoded text as a literal of the same quote again. */
+const encode = (text: string, quote: string): string => {
+  const json = JSONStringify(text).slice(1, -1);
+  return quote === '"' ? json : json.replace(/\\"|'/g, (m) => (m === "'" ? "\\'" : '"'));
+};
+
+/** After a delimiter: a `data:` url, or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them) and the `:line:col` that may follow it. */
+const PATH_TOKEN =
+  /(^|[\s"'`(=,;[{])(?:(data:[^\s"'`)]*)|((?:[A-Za-z]:[\\/]+|\/)[^\s"'`,;()<>[\]{}|]*?)((?::\d+){0,2})(?=$|[\s"'`,;()<>[\]{}|]))/gi;
+
+/**
+ * `text` with every `data:` url and absolute path in it scrubbed by the frame-path rules (app root, dependency cut, the data redaction), and a home directory
+ * redacted: the fail-closed pass over a text whose layout is not known, where no frame can be relied on to end where the scrubber reads it to.
+ */
+const scrubPaths = (text: string): string =>
+  text.replace(
+    PATH_TOKEN,
+    (_all, before: string, data?: string, path = '', position = '') =>
+      before +
+      (data === undefined ? redactHomePath(scrubFramePath(path)) + position : scrubFramePath(data)),
+  );
 
 // --- entry ----------------------------------------------------------------------------------------------------------------------------------
 
@@ -318,15 +333,58 @@ const scrubLaidOut = (text: string): string | undefined => {
 };
 
 /**
+ * The index of the first literal `\n` of `text` that is a line break of a stack, or -1. Only a text with no real line break is read this way (a logged
+ * `JSON.stringify` string), and a `\n` is a break only where a frame is on one side of it: the next part starts with `at `, the one before ends in
+ * `:line:col`, or the next is an `fn@url` frame line. A `\\n` (the backslash itself escaped) and a path like `C:\new` are therefore left as they are.
+ * One pass over the escapes, each part read twice at most.
+ */
+const firstStackBreak = (text: string): number => {
+  if (text.indexOf('\n') >= 0) return -1;
+  for (let brk = text.indexOf('\\n'); brk >= 0; brk = text.indexOf('\\n', brk + 2)) {
+    const partEnd = text.indexOf('\\n', brk + 2);
+    const end = partEnd < 0 ? text.length : partEnd;
+    const cr = text.charCodeAt(brk - 1) === R && text.charCodeAt(brk - 2) === BACKSLASH;
+    if (
+      text.charCodeAt(brk - 1) !== BACKSLASH &&
+      (startsWithAt(text, brk + 2, end) ||
+        endsInPosition(text, 0, cr ? brk - 2 : brk) ||
+        isFrameLine(text, brk + 2, end))
+    )
+      return brk;
+  }
+  return -1;
+};
+
+/**
+ * An escaped stack is the string literal that holds it: decoded (so it is the real multi-line stack), scrubbed, encoded with the same quote, the text around
+ * it left as it was; what follows it is read the same way, up to `budget` more literals (each read scans the rest of the text) and then as paths only. A literal
+ * that cannot be told exactly fails closed: the whole text is laid out as lines and its every absolute path scrubbed.
+ */
+const scrubEscaped = (text: string, budget: number): string => {
+  const brk = firstStackBreak(text);
+  if (brk < 0) return scrubLaidOut(text) ?? text;
+  const literal = literalAt(text, brk);
+  const decoded = literal && decode(text.slice(literal.open + 1, literal.close), literal.quote);
+  if (literal && decoded !== undefined) {
+    const after = text.slice(literal.close + 1);
+    return (
+      text.slice(0, literal.open + 1) +
+      encode(scrubLaidOut(decoded) ?? scrubStackTextBounded(decoded), literal.quote) +
+      literal.quote +
+      (budget > 0 ? scrubEscaped(after, budget - 1) : scrubPaths(after))
+    );
+  }
+  const lines = text.replace(/\\n/g, '\n');
+  return scrubPaths(scrubLaidOut(lines) ?? scrubStackTextBounded(lines)).replace(/\n/g, '\\n');
+};
+
+/**
  * `text` scrubbed with the crash path's own bounded scrubber when it is stack text in ANY layout (one frame per line, prefixed lines, flattened onto one
  * line, JSON-escaped), written back in the layout it came in; `undefined` for any other text (which the caller leaves exactly as written).
  */
 export function scrubStackLikeText(text: string): string | undefined {
-  const unescaped = unescapeBreaks(text);
-  if (unescaped === undefined) return scrubLaidOut(text);
-  // Never back to the text as written once escaped breaks were taken for a stack: what the re-laid text is not recognised as goes through the scrubber all the same.
-  const scrubbed = scrubLaidOut(unescaped.text) ?? scrubStackTextBounded(unescaped.text);
-  const out = (scrubbed + unescaped.tail).replace(/\n/g, '\\n');
+  if (firstStackBreak(text) < 0) return scrubLaidOut(text);
+  const out = scrubEscaped(text, 8);
   // Text the scrubber left as it was is no stack: nothing to change.
   return out === text ? undefined : out;
 }
