@@ -2,7 +2,7 @@
   "name": "@bugsee/nuxt4-legacy-e2e",
   "version": "0.1.0",
   "private": true,
-  "description": "Real-Nuxt 4.5 e2e: the @bugsee/nuxt-e2e files against a Nuxt older than 4.6, which gets the legacy nitropack/runtime plugins. The nuxt < 4.6 pin is deliberate (Dependabot is told to hold it): do not bump it. Not in `pnpm test`.",
+  "description": "Real-Nuxt 4.5 e2e: the @bugsee/nuxt-e2e files against a Nuxt older than 4.6, which gets the legacy nitropack/runtime plugins. The nuxt < 4.6 pin is deliberate: this package is excluded from Dependabot version updates (see .github/dependabot.yml) and is bumped manually and intentionally only; never to Nuxt 4.6+. Dependabot security PRs for it (Nuxt >= 4.6 fixes) are triaged by hand (dismiss the alerts as a dev-only pin), not merged as-is. Not in `pnpm test`.",
   "license": "MIT",
   "type": "module",
   "scripts": {
