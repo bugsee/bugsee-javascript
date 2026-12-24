@@ -1590,7 +1590,8 @@ describe('launch', () => {
 
       // #738: a handled report yields to the loop between slices of its read (the default scheduler's setImmediate), but the report
       // of a rejection that is about to END the process is assembled without yielding: the flush that precedes the exit has a
-      // fixed deadline, and a busy loop would spend it on turns the dying process no longer owes anyone.
+      // fixed deadline, and a busy loop would spend it on turns the dying process no longer owes anyone. Core's bounded-flush urgency (#750)
+      // collapses the yields, since the exit paths flush with `shutdownTimeoutMs`.
       describe('pacing of a report assembled by the default scheduler (#738)', () => {
         const slowClock = (): Clock => {
           let now = 0;
