@@ -4827,7 +4827,7 @@ describe('runtime capture control (control.config.capture)', () => {
     expect(s.burst().log).toBe(0);
   });
 
-  it('a stopped client is not resurrected by a later control message: a source switched off, then stop, then on, stays released', async () => {
+  it('after stop() the control channel is inert: a source switched off, then stop, then on, stays released (the gate itself is pinned in capture-switches.test.ts)', async () => {
     const s = session();
     s.capture({ captureLogs: false });
     await s.client.stop();
@@ -4838,8 +4838,10 @@ describe('runtime capture control (control.config.capture)', () => {
   });
 
   it('off RELEASES what the source installed, on installs it again (not merely filtering)', () => {
+    const original = console.log;
     const s = session();
     const patched = console.log;
+    expect(patched).not.toBe(original);
     const listeners = s.win.count('error');
     expect(listeners).toBeGreaterThan(0);
     const timers = s.sched.live.size;
@@ -4847,6 +4849,7 @@ describe('runtime capture control (control.config.capture)', () => {
 
     s.capture({ captureLogs: false });
     const restored = console.log;
+    expect(restored).toBe(original); // the page's own console function is back
     expect(restored).not.toBe(patched);
     s.capture({ captureLogs: true });
     expect(console.log).not.toBe(restored); // patched again
