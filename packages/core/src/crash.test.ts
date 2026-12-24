@@ -3523,4 +3523,12 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
     expect(whole).toContain(R);
     expect(whole).not.toContain('text/javascript');
   });
+
+  it('a clip cut inside a frame URL password ships none of it (#688 round 2)', () => {
+    const path = `    at f (/home/u/node_modules/${'a'.repeat(8 * 1024)}/x.js:1:2)`;
+    const out = describeThrown(
+      `Error: x\n${path}\n    at g (https://user:SECRETPASSWORD@h.test/x.js:1:2)`,
+    );
+    expect(out).not.toContain('SECRET');
+  });
 });

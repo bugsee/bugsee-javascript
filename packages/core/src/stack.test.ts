@@ -3031,14 +3031,29 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
   });
 
   it("a caller's limit cuts the text read: nothing past it is kept", () => {
-    expect(scrubStackTextBounded(`Error: x\n${'a'.repeat(100)}`, 20)).toBe(
-      `Error: x\n${'a'.repeat(11)}`,
+    expect(scrubStackTextBounded(`Error: x\nline 2\n${'a'.repeat(100)}`, 20)).toBe(
+      'Error: x\nline 2\naaaa',
     );
   });
 
-  it('past the bound, the cut never splits a surrogate pair', () => {
-    const out = scrubStackTextBounded(`${'a'.repeat(SCRUB_INPUT_LIMIT - 1)}😀${'b'.repeat(10)}`);
-    expect(out).toBe('a'.repeat(SCRUB_INPUT_LIMIT - 1));
+  it('past the bound, the line the cut splits is dropped: a URL cut inside its user:password would not parse as one', () => {
+    const text = `Error: x\n    at a (/app/a.js:1:2)\n    at g (https://user:SECRETPASSWORD@h.test/x.js:1:2)`;
+    const cut = text.indexOf('SECRETPASSWORD') + 6;
+    const out = scrubStackTextBounded(text, cut);
+    expect(out).toBe('Error: x\n    at a (/app/a.js:1:2)');
+    expect(out).not.toContain('SECRET');
+    // the same line, whole, is scrubbed (its password redacted)
+    expect(scrubStackTextBounded(text, text.length)).not.toContain('SECRETPASSWORD');
+  });
+
+  it.each([
+    ['an upper-case DATA: opener', 'Error: x\n    at f (DATA:text/javascript,SECRET'],
+    [
+      'an anonymous fn@data: opener (the separator at index 0)',
+      'Error: x\n@data:text/javascript,SECRET',
+    ],
+  ])('past the bound, %s is found', (_name, head) => {
+    expect(scrubStackTextBounded(`${head}\n${'y'.repeat(SCRUB_INPUT_LIMIT)}`)).toBe('Error: x');
   });
 
   it.each([

@@ -6,7 +6,6 @@
 
 import { sanitizeUrl } from '@bugsee/protocol';
 import { sharedRegistry } from './shared-registry';
-import { cutAt } from './text-bound';
 
 /** Source lines around a frame: the line itself, plus a bounded window either side. */
 export interface FrameContext {
@@ -613,12 +612,16 @@ const DATA_FRAME_LINE = /^\s+at [^\n]*data:/i;
  * {@link scrubStackText} for a text of any size, scrubbed BEFORE it is cut to a length cap (#688): a cut taken first can land inside a multi-line
  * `data:` body whose closer lies past it, and the body lines left at the cut are then read as the stack's own trailing frames.
  * A text within `limit` (default {@link SCRUB_INPUT_LIMIT}) is scrubbed whole. A longer one is read only up to the bound, FAIL-CLOSED: its span structure
- * is unknowable past the cut, so everything from the first line that may open a `data:` span is dropped (frames are lost, body text never ships;
+ * is unknowable past the cut, so a frame line the cut splits and everything from the first line that may open a `data:` span is dropped (frames are lost, body text never ships;
  * the same rule as an unclosed span, #681).
  */
 export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): string {
   if (text.length <= limit) return scrubStackText(text);
-  const lines = cutAt(text, limit).split('\n');
+  const lines = text.slice(0, limit).split('\n');
+  // The line the cut splits is dropped when the scrubber would have scrubbed it whole (a frame: a URL cut inside its `user:password` no longer
+  // parses as one, so its prefix would ship); a message line is left alone by the scrubber, so cutting it costs nothing.
+  const split = lines[lines.length - 1] as string;
+  if (scrubFrameLine(split) !== undefined) lines.pop();
   const open = lines.findIndex(
     (line) => DATA_FRAME_LINE.test(line) || dataFrameSeparator(line) >= 0,
   );
