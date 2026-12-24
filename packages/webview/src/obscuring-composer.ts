@@ -201,6 +201,7 @@ export function createObscuringComposer(opts: {
       return; // SECURITY: only accept bubbles from a verified child iframe of THIS frame
     }
     childAreas.set(e.source, sanitize(data.areas)); // drop malformed/non-finite rects before composing
+    source.invalidate(); // this post is the new baseline for the change gate
     emit();
   };
 

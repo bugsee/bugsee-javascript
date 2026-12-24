@@ -700,3 +700,57 @@ describe('createObscuringComposer — the change gate sees sub-frame movement', 
     }
   });
 });
+
+describe('createObscuringComposer — a child bubble resets the change-gate baseline', () => {
+  it('after a bubble posts, the next freshness check posts again even if nothing moved since the last one', () => {
+    vi.useFakeTimers();
+    try {
+      const childWin = {};
+      const iframe = {
+        contentWindow: childWin,
+        getBoundingClientRect: () => ({ top: 50, left: 0, bottom: 150, right: 100 }),
+      };
+      const doc = fakeDoc({ iframe: [iframe] });
+      const win = fakeWin();
+      const onCompose = vi.fn();
+      let resize: () => void = () => undefined;
+      const c = createObscuringComposer({
+        document: doc,
+        window: win,
+        isTopFrame: true,
+        onCompose,
+        resizeObserver: class {
+          constructor(cb: () => void) {
+            resize = cb;
+          }
+          observe(): void {}
+          disconnect(): void {}
+        } as never,
+      });
+      c.start();
+      const bubble = () =>
+        win.fire('message', {
+          source: childWin,
+          data: BUBBLE([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]),
+        });
+      bubble();
+      resize();
+      vi.advanceTimersByTime(100); // the gate's baseline now includes the child
+      resize();
+      vi.advanceTimersByTime(100);
+      onCompose.mockClear();
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).not.toHaveBeenCalled(); // nothing moved: gated
+      bubble();
+      expect(onCompose).toHaveBeenCalledTimes(1); // the bubble's own post
+      onCompose.mockClear();
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).toHaveBeenCalledTimes(1); // the bubble made the old baseline stale
+      c.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

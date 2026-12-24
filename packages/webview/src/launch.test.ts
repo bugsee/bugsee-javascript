@@ -2814,6 +2814,30 @@ describe('launch (webview)', () => {
         expect(pageSeen.some((e) => (e as Error).message === 'hostile')).toBe(false);
       });
 
+      it('a stopped client releases the shadow tracker sink, and a later launch without onError does not inherit it', async () => {
+        const hostile = {
+          get shadowRoot(): never {
+            throw new Error('hostile-after-stop');
+          },
+        };
+        const first: unknown[] = [];
+        const a = setup({ onError: (e) => first.push(e) });
+        getShadowTracker().discover(hostile);
+        expect(first.some((e) => (e as Error).message === 'hostile-after-stop')).toBe(true);
+        first.length = 0;
+        await a.client.stop();
+        getShadowTracker().discover(hostile);
+        expect(first).toHaveLength(0); // released on stop
+        const b = setup({ onError: (e) => first.push(e) });
+        void b;
+        first.length = 0; // (the failure held while no sink was set is replayed to the new client: expected)
+        // a second accepted launch with NO onError replaces (clears) the previous client's sink
+        const c = setup();
+        void c;
+        getShadowTracker().discover(hostile);
+        expect(first.some((e) => (e as Error).message === 'hostile-after-stop')).toBe(false);
+      });
+
       it('a page that calls launch() again with captureObscuring:false changes nothing (the repeat is ignored)', () => {
         const { fake, carrier, dom } = setup();
         const second = launch('tok', {

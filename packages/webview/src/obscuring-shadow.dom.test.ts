@@ -548,18 +548,179 @@ describe('createObscuringSource: layout-only freshness', () => {
 
   it('a burst of resizes triggers ONE page scan, in the coalesced tick, not one per callback', () => {
     const discover = vi.fn(tracker.discover);
-    const src = make({ shadow: { ...tracker, discover } as never });
+    const doc = seam();
+    const src = make({ document: doc, shadow: { ...tracker, discover } as never });
     src.start();
     discover.mockClear();
+    const pageScans = () => discover.mock.calls.filter((c) => c[0] === doc).length;
     for (let i = 0; i < 40; i++) {
       FakeResize.instances[0]?.cb();
     }
-    expect(discover).not.toHaveBeenCalled(); // nothing synchronous in the observer callback
+    expect(pageScans()).toBe(0); // nothing synchronous in the observer callback
     vi.advanceTimersByTime(1000);
-    expect(discover).toHaveBeenCalledTimes(1);
+    expect(pageScans()).toBe(1);
     document.body.dispatchEvent(new Event('transitionrun', { bubbles: true })); // motion sampling never scans
     vi.advanceTimersByTime(1000);
-    expect(discover).toHaveBeenCalledTimes(1);
+    expect(pageScans()).toBe(1);
+    src.stop();
+  });
+
+  it('invalidate() drops the baseline: the next freshness check posts even an unchanged set', () => {
+    const src = make();
+    src.start();
+    FakeResize.instances[0]?.cb();
+    vi.advanceTimersByTime(100);
+    onChange.mockClear();
+    FakeResize.instances[0]?.cb();
+    vi.advanceTimersByTime(100);
+    expect(onChange).not.toHaveBeenCalled(); // unchanged
+    src.invalidate();
+    FakeResize.instances[0]?.cb();
+    vi.advanceTimersByTime(100);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    src.stop();
+  });
+
+  it('a scroll INSIDE a shadow tree (not composed, never reaches the window) recomputes, and stop() removes it', () => {
+    const root = host().attachShadow({ mode: 'closed' });
+    const src = make();
+    src.start();
+    onChange.mockClear();
+    root.dispatchEvent(new Event('scroll'));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    src.stop();
+    onChange.mockClear();
+    root.dispatchEvent(new Event('scroll'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('observes a root whose host is NOT in the page yet, so a change after the host arrives is seen', async () => {
+    vi.useRealTimers();
+    const h = document.createElement('div'); // detached when the source starts
+    const root = h.attachShadow({ mode: 'closed' });
+    const src = createObscuringSource({ document: seam(), window, onChange, shadow: tracker });
+    src.start();
+    document.body.appendChild(h);
+    await flush();
+    onChange.mockClear();
+    html(root, '<input type="password">');
+    await flush();
+    expect(onChange).toHaveBeenCalled();
+    src.stop();
+  });
+
+  it('the slow triggers also find an open root that appeared INSIDE a root already tracked', () => {
+    const root = host().attachShadow({ mode: 'closed' });
+    const src = make();
+    src.start();
+    const inner = root.appendChild(document.createElement('div'));
+    const nested = nativeAttach.call(inner, { mode: 'open' }); // no wrapper call
+    html(nested, '<input type="password">');
+    onChange.mockClear();
+    FakeResize.instances[0]?.cb();
+    vi.advanceTimersByTime(100); // synchronous: before any MutationObserver callback could have found it
+    expect(onChange.mock.calls.at(-1)?.[0]?.filter((a) => a.type === 'text')).toHaveLength(2);
+    src.stop();
+  });
+
+  it('one root that cannot be observed is reported and does not stop the others or the triggers', () => {
+    const onError = vi.fn();
+    const good = {
+      querySelectorAll: () => [],
+      addEventListener: vi.fn(),
+      removeEventListener: () => undefined,
+    };
+    const bad = { ...good, tag: 'bad' };
+    const observed: unknown[] = [];
+    const src = make({
+      onError,
+      shadow: {
+        roots: () => [],
+        all: () => [bad as never, good as never],
+        subscribe: () => () => undefined,
+        discover: () => undefined,
+        ensure: () => undefined,
+      },
+      mutationObserver: class {
+        observe(target: unknown): void {
+          if ((target as { tag?: string }).tag === 'bad') {
+            throw new Error('hostile');
+          }
+          observed.push(target);
+        }
+        disconnect(): void {}
+      } as never,
+    });
+    src.start();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(observed).toContain(good);
+    expect(FakeResize.instances).toHaveLength(1); // the later triggers still attached
+    src.stop();
+  });
+
+  it('a sink that throws on a plain recompute (scroll) is reported, not thrown into the page', () => {
+    const onError = vi.fn();
+    const src = make({
+      onChange: () => {
+        throw new Error('sink down');
+      },
+      onError,
+    });
+    src.start();
+    expect(() => window.dispatchEvent(new Event('scroll'))).not.toThrow();
+    expect(onError).toHaveBeenCalled();
+    src.stop();
+  });
+
+  it('a motion event on a listener stop() failed to remove is gated, and arms nothing that posts', () => {
+    const listeners: Array<(e: unknown) => void> = []; // the transitionrun listeners only
+    const stuck = {
+      querySelectorAll: () => [],
+      addEventListener: (t: string, l: (e: unknown) => void) => {
+        if (t === 'transitionrun') {
+          listeners.push(l);
+        }
+      },
+      removeEventListener: () => {
+        throw new Error('cannot remove');
+      },
+    };
+    const src = make({
+      onError: vi.fn(),
+      shadow: {
+        roots: () => [],
+        all: () => [stuck as never],
+        subscribe: () => () => undefined,
+        discover: () => undefined,
+        ensure: () => undefined,
+      },
+      mutationObserver: class {
+        observe(): void {}
+        disconnect(): void {}
+      } as never,
+    });
+    src.start();
+    src.stop();
+    onChange.mockClear();
+    for (const l of listeners) {
+      l({ type: 'transitionrun' });
+    }
+    vi.advanceTimersByTime(1000);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('a DOM mutation that moved nothing posts nothing (the mutation path is change-gated too)', async () => {
+    vi.useRealTimers();
+    const src = createObscuringSource({ document, window, onChange, shadow: tracker });
+    src.start();
+    await flush();
+    onChange.mockClear();
+    document.body.appendChild(document.createElement('span')); // a mutation: rects unchanged
+    await flush();
+    onChange.mockClear();
+    document.body.appendChild(document.createElement('span'));
+    await flush();
+    expect(onChange).not.toHaveBeenCalled();
     src.stop();
   });
 
@@ -821,6 +982,7 @@ describe('createObscuringSource: layout-only freshness', () => {
     };
     const fakeShadow = {
       roots: () => [bad as never],
+      all: () => [bad as never],
       subscribe: () => () => undefined,
       discover: () => undefined,
       ensure: () => undefined,

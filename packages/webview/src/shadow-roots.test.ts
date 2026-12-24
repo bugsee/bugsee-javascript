@@ -242,6 +242,26 @@ describe('attachShadow wrapper', () => {
       expect(onError).toHaveBeenCalledTimes(2);
     });
 
+    it('calls the getter on a throwaway receiver, never on the prototype itself', () => {
+      let receiver: unknown;
+      let receiverProto: unknown;
+      Object.defineProperty(proto, 'attachShadow', {
+        configurable: true,
+        get(this: unknown) {
+          if (receiver === undefined) {
+            receiver = this; // the first call is ours; vitest's own equality probing may call the getter later
+            receiverProto = Object.getPrototypeOf(this);
+          }
+          Object.defineProperty(this, 'attachShadow', { value: native, configurable: true }); // a lazy-binding polyfill
+          return native;
+        },
+      });
+      createShadowTracker({ proto, onError: vi.fn() }).roots();
+      expect(receiver === proto).toBe(false);
+      expect(receiverProto === proto).toBe(true); // a child of the prototype, so the page still sees its own `this` chain
+      expect(Object.getOwnPropertyDescriptor(proto, 'attachShadow')?.get).toBeTypeOf('function'); // still the accessor
+    });
+
     it('is NOT reported when the getter hands out our own wrapper (a page wrapped ours behind an accessor)', () => {
       const onError = vi.fn();
       const t = createShadowTracker({ proto, onError });
@@ -494,37 +514,97 @@ describe('the shared tracker error sink', () => {
 });
 
 describe('without WeakRef the strong list is bounded', () => {
-  it('forgets roots whose host left the document once the list is large, keeps connected ones', () => {
+  const noWeakRef = (run: () => void): void => {
     const Original = (globalThis as { WeakRef?: unknown }).WeakRef;
     (globalThis as { WeakRef?: unknown }).WeakRef = undefined;
     try {
-      const t = createShadowTracker({ proto });
-      const keeper = {
-        querySelectorAll: () => [],
-        host: { isConnected: true },
-      } as unknown as QueryRoot;
-      t.discover({ shadowRoot: keeper });
-      for (let i = 0; i < 2100; i++) {
-        t.discover({ shadowRoot: { querySelectorAll: () => [], host: { isConnected: false } } });
-      }
-      const gone = { isConnected: false };
-      const goneRoot = { querySelectorAll: () => [], host: gone } as unknown as QueryRoot;
-      t.discover({ shadowRoot: goneRoot });
-      for (let i = 0; i < 2100; i++) {
-        t.discover({ shadowRoot: { querySelectorAll: () => [], host: { isConnected: false } } });
-      }
-      gone.isConnected = true; // reattached after the prune
-      const reattached = {
-        querySelectorAll: () => [],
-        host: { isConnected: true },
-      } as unknown as QueryRoot;
-      t.discover({ shadowRoot: reattached });
-      expect(t.roots()).toEqual([keeper, reattached]); // pruned: not tracked until it is found again
-      t.discover({ shadowRoot: goneRoot }); // the next scan / attachShadow sighting re-registers it
-      expect(t.roots()).toEqual([keeper, reattached, goneRoot]);
+      run();
     } finally {
       (globalThis as { WeakRef?: unknown }).WeakRef = Original;
     }
+  };
+  const fakeRoot = (open: boolean, connected: boolean) => {
+    const host: { isConnected: boolean; shadowRoot: unknown } = {
+      isConnected: connected,
+      shadowRoot: null,
+    };
+    const root = { querySelectorAll: () => [], host } as unknown as QueryRoot;
+    if (open) {
+      host.shadowRoot = root;
+    }
+    return { root, host };
+  };
+
+  it('forgets disconnected OPEN roots (host.shadowRoot finds them again) and never a CLOSED one', () => {
+    noWeakRef(() => {
+      const t = createShadowTracker({ proto });
+      const closed = fakeRoot(false, false);
+      const open = fakeRoot(true, false);
+      t.discover({ shadowRoot: closed.root });
+      t.discover({ shadowRoot: open.root });
+      for (let i = 0; i < 2100; i++) {
+        t.discover({ shadowRoot: fakeRoot(true, false).root });
+      }
+      closed.host.isConnected = true;
+      open.host.isConnected = true;
+      const roots = t.roots();
+      expect(roots).toContain(closed.root); // unrecoverable once forgotten: kept
+      expect(roots).not.toContain(open.root); // forgotten ...
+      t.discover({ shadowRoot: open.root }); // ... and found again by the next scan
+      expect(t.roots()).toContain(open.root);
+    });
+  });
+
+  it('keeps connected roots through the prune', () => {
+    noWeakRef(() => {
+      const t = createShadowTracker({ proto });
+      const keeper = fakeRoot(true, true);
+      t.discover({ shadowRoot: keeper.root });
+      for (let i = 0; i < 2100; i++) {
+        t.discover({ shadowRoot: fakeRoot(true, false).root });
+      }
+      expect(t.roots()).toEqual([keeper.root]);
+    });
+  });
+});
+
+describe('dead refs are compacted without a source reading roots()', () => {
+  it('drops collected roots once the list reaches the compaction size', () => {
+    const Original = (globalThis as { WeakRef?: unknown }).WeakRef;
+    let alive = true;
+    (globalThis as { WeakRef?: unknown }).WeakRef = class {
+      constructor(private v: QueryRoot) {}
+      deref(): QueryRoot | undefined {
+        return alive ? this.v : undefined;
+      }
+    };
+    try {
+      const t = createShadowTracker({ proto });
+      for (let i = 0; i < 511; i++) {
+        t.discover({ shadowRoot: { querySelectorAll: () => [] } });
+      }
+      alive = false;
+      t.discover({ shadowRoot: { querySelectorAll: () => [] } }); // the 512th: compaction runs
+      alive = true;
+      expect(t.all()).toEqual([]); // the dead ones are gone for good, not merely hidden
+    } finally {
+      (globalThis as { WeakRef?: unknown }).WeakRef = Original;
+    }
+  });
+});
+
+describe('all()', () => {
+  it('lists connected and disconnected roots, roots() only the connected ones', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const h = document.body.appendChild(document.createElement('div'));
+    const connected = attach('closed', h);
+    const loose = (proto.attachShadow as (i: ShadowRootInit) => ShadowRoot).call(
+      document.createElement('div'),
+      { mode: 'closed' },
+    );
+    expect(t.all()).toEqual([connected, loose]);
+    expect(t.roots()).toEqual([connected]);
   });
 });
 

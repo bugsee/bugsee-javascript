@@ -1,4 +1,9 @@
-import { ObjectDefineProperty, ObjectGetOwnPropertyDescriptor, ReflectApply } from '@bugsee/util';
+import {
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  ReflectApply,
+} from '@bugsee/util';
 
 // Shadow-root tracking for the obscuring source.
 //
@@ -28,7 +33,7 @@ export interface QueryRoot {
   /** The focused element of THIS tree (document or shadow root). */
   readonly activeElement?: unknown;
   /** Present on a shadow root: the element it is attached to. */
-  readonly host?: { readonly isConnected?: boolean };
+  readonly host?: { readonly isConnected?: boolean; readonly shadowRoot?: unknown };
 }
 export interface RectElement {
   getBoundingClientRect(): { top: number; left: number; bottom: number; right: number };
@@ -37,6 +42,7 @@ export interface RectElement {
   readonly shadowRoot?: QueryRoot | null;
 }
 const STRONG_CAP = 2000;
+const COMPACT_EVERY = 512;
 const NONE = {};
 type RootListener = (root: QueryRoot) => void;
 interface Ref {
@@ -46,6 +52,8 @@ interface Ref {
 export interface ShadowTracker {
   /** The live, connected shadow roots known so far (never the document itself). */
   roots(): QueryRoot[];
+  /** Every live root known, connected or not: what a source must OBSERVE (a root whose host is not in the page yet is still watched). */
+  all(): QueryRoot[];
   /** Call `fn` synchronously for every root recorded from now on. Returns the unsubscribe. */
   subscribe(fn: RootListener): () => void;
   /** Record the OPEN roots at or under `node` (and, recursively, inside them). Never throws. */
@@ -83,15 +91,22 @@ export function createShadowTracker(opts: {
     const WeakRefCtor = (globalThis as { WeakRef?: new (v: QueryRoot) => Ref }).WeakRef;
     // Without WeakRef a strong reference is the only option; `roots()` still drops disconnected hosts' roots from the answer.
     refs.push(WeakRefCtor !== undefined ? new WeakRefCtor(root) : { deref: () => root });
+    if (refs.length % COMPACT_EVERY === 0) {
+      // Dead refs are otherwise dropped only when a source reads `roots()`; with none running the list would grow with every
+      // component a long session creates.
+      refs = refs.filter((r) => r.deref() !== undefined);
+    }
     if (WeakRefCtor === undefined && refs.length > STRONG_CAP) {
-      // No WeakRef: nothing else ever lets a discarded component's root go. Forget the ones whose host is out of the document.
+      // No WeakRef: nothing else lets a discarded component's root go. Forget the OPEN roots whose host is out of the
+      // document: `host.shadowRoot` finds them again. A CLOSED root cannot be found again, so it is never forgotten
+      // (on those engines a session that discards closed-root components keeps them; masking wins over memory).
       refs = refs.filter((r) => {
         const kept = r.deref();
-        const keep = kept?.host?.isConnected !== false;
-        if (!keep && kept !== undefined) {
-          known.delete(kept); // forgotten for good would mean a reattached host is never tracked again: let it re-register
+        const recoverable = kept?.host?.isConnected === false && kept.host.shadowRoot === kept;
+        if (recoverable && kept !== undefined) {
+          known.delete(kept);
         }
-        return keep;
+        return !recoverable;
       });
     }
     for (const fn of listeners) {
@@ -154,7 +169,8 @@ export function createShadowTracker(opts: {
           lastGetter = key;
           const handed = ((): unknown => {
             try {
-              return d.get?.call(proto);
+              // A throwaway receiver: a lazy-binding getter that defines its result on `this` must not do it to the prototype.
+              return d.get?.call(ObjectCreate(proto));
             } catch {
               return undefined;
             }
@@ -182,6 +198,17 @@ export function createShadowTracker(opts: {
   };
 
   return {
+    all(): QueryRoot[] {
+      ensure();
+      const out: QueryRoot[] = [];
+      for (const ref of refs) {
+        const root = ref.deref();
+        if (root !== undefined) {
+          out.push(root);
+        }
+      }
+      return out;
+    },
     roots(): QueryRoot[] {
       ensure();
       const live: Ref[] = [];
@@ -222,6 +249,13 @@ export function setShadowErrorSink(fn: ((error: unknown) => void) | undefined): 
     for (const error of early.splice(0)) {
       fn(error);
     }
+  }
+}
+
+/** Drop the sink if it is still `fn` (a stopped client must not keep receiving the tracker's reports). */
+export function clearShadowErrorSink(fn: (error: unknown) => void): void {
+  if (sink === fn) {
+    sink = undefined;
   }
 }
 

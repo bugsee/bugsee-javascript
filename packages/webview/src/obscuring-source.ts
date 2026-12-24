@@ -179,6 +179,8 @@ export interface ObscuringSource {
   start(): void;
   /** Stop tracking + detach all observers/listeners. */
   stop(): void;
+  /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). */
+  invalidate(): void;
 }
 
 /** Build the obscuring source over a document (+ optional window) — read-only, never mutates the app's DOM. */
@@ -267,7 +269,12 @@ export function createObscuringSource(opts: {
     (timer as { unref?: () => void }).unref?.();
   };
   /** Open roots that came with no mutation and no `attachShadow` call (a root made through a replaced `attachShadow`, on an element already in the page). O(page): run at most once per coalesced tick for resize / fonts, once per poll period, never for motion sampling. */
-  const rediscover = (): void => shadow.discover(document);
+  const rediscover = (): void => {
+    shadow.discover(document);
+    for (const root of shadow.all()) {
+      shadow.discover(root); // an open root can appear inside a root we already track
+    }
+  };
   let needScan = false;
   const pulse = (ms: number): void => {
     until = MathMax(until, Date.now() + ms);
@@ -319,6 +326,8 @@ export function createObscuringSource(opts: {
           passive: true,
         });
       }
+      // An element's `scroll` is not composed: a scroller inside a shadow tree never reaches the window listener.
+      target.addEventListener?.('scroll', recompute, { capture: true, passive: true });
     }
   };
   const unwatchMotion = (target: Listenable, withFocus = false): void => {
@@ -332,11 +341,15 @@ export function createObscuringSource(opts: {
           passive: true,
         });
       }
+      target.removeEventListener?.('scroll', recompute, { capture: true, passive: true });
     }
   };
 
   return {
     snapshot: areas,
+    invalidate(): void {
+      lastSig = undefined;
+    },
     start(): void {
       if (started) {
         return; // idempotent — a second start() must not double-attach observers/listeners (duplicate emits)
@@ -358,8 +371,7 @@ export function createObscuringSource(opts: {
       running = 0;
       lastSig = undefined;
       lastFocusEvent = undefined; // an Event keeps its target alive
-      for (const root of shadow.roots()) {
-        // Roots whose host is disconnected are not swept: their listener holds only this closure, and the handler is gated.
+      for (const root of shadow.all()) {
         try {
           unwatchMotion(root as Listenable, true);
         } catch (error) {
@@ -401,19 +413,28 @@ export function createObscuringSource(opts: {
             shadow.discover(node);
           }
         }
-        recompute();
+        refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
       });
       observer.observe(document.body ?? document, mutationOptions);
       detach.push(() => observer?.disconnect());
     }
     // Roots that exist before this source does: the open ones by a one-off scan, every one the wrapper recorded.
     shadow.discover(document);
-    for (const root of shadow.roots()) {
-      observeRoot(root);
+    // One root failing to set up (a hostile or revoked one) must not leave the others, or the triggers below, unattached.
+    const watch = (root: QueryRoot): void => {
+      try {
+        observeRoot(root);
+      } catch (error) {
+        onError?.(error);
+      }
+    };
+    // `all()`, not `roots()`: a root whose host is not in the page yet is observed too, so it is watched when the host arrives.
+    for (const root of shadow.all()) {
+      watch(root);
     }
     detach.push(
       shadow.subscribe((root) => {
-        observeRoot(root);
+        watch(root);
         pulse(0); // a new tree may already hold secure fields
       }),
     );

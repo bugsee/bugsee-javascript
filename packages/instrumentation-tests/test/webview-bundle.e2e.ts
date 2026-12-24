@@ -218,7 +218,12 @@ const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #729 entry below
 // `@bugsee/webview` itself: the `attachShadow` observer and shadow-root registry (`shadow-roots.ts`), the per-root mutation observation
 // and open-root discovery, the change-gated freshness sampler (ResizeObserver, `document.fonts`, CSS motion, the no-ResizeObserver
 // backstop) and the secure-field `focused` flag. No structural fix: it is the in-WebView mask source, which has no other home.
-const RAW_BUDGET = 294 * KB;
+// Raised again, on purpose, to 295 KiB raw (302,080 B), gzip unchanged (102 KiB, 104,448 B), under the owner's standing approval for the Web API
+// audit series (2026-12-24, #729 review round on the PR): 300,783 B raw / 104,063 B gzip to 301,251 B raw / 104,216 B gzip (+468 / +153; the
+// 294 KiB raw limit was 301,056 B; 829 B of raw headroom, 232 B on gzip). The growth is review-driven masking code in `@bugsee/webview`: observing
+// roots whose host is not in the page yet, scroll inside a shadow tree, the open-root rescan of tracked roots, the change gate on the mutation
+// path and the bubble baseline reset. No structural fix: it is the in-WebView mask source.
+const RAW_BUDGET = 295 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));

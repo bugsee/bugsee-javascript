@@ -93,7 +93,7 @@ import {
 } from './obscuring-composer';
 import { blackoutMessage, byeMessage, encode, helloMessage } from './protocol';
 import { createRedactionProvenance } from './redaction-provenance';
-import { getShadowTracker, setShadowErrorSink } from './shadow-roots';
+import { clearShadowErrorSink, getShadowTracker, setShadowErrorSink } from './shadow-roots';
 import { createWebViewReportPipeline } from './webview-report-pipeline';
 
 // @bugsee/webview launch — the WebView composition root. A WebView is a
@@ -583,9 +583,9 @@ export function launchWithSeams(
   }
 
   // Only the FIRST launch names the sink: a page's repeat launch() (returned above) must not redirect the tracker's reports.
-  if (options.onError !== undefined) {
-    setShadowErrorSink(options.onError);
-  }
+  // Every accepted launch names the sink (none clears the previous client's); stop() releases it.
+  const shadowSink = options.onError;
+  setShadowErrorSink(shadowSink);
   const resolved = resolveLaunchOptions(
     options as unknown as Record<string, unknown>,
     WEBVIEW_OPTION_DEFINITIONS,
@@ -1180,6 +1180,9 @@ export function launchWithSeams(
       torn = true;
       judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
       obscuring?.stop(); // detach the secure-area observers/listeners
+      if (shadowSink !== undefined) {
+        clearShadowErrorSink(shadowSink);
+      }
       // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
       // launch in the same task must not leak the old incident into the new session's stream. Releasing hands it on synchronously.
       releasing = true;
