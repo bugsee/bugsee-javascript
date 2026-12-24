@@ -261,6 +261,7 @@ export function createObscuringComposer(opts: {
       // happens, and the mask goes stale either way.
       try {
         ownAreas = source.snapshot();
+        source.invalidate(); // this post is the new baseline for the change gate
         emit();
       } catch (error) {
         onError?.(error);

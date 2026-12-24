@@ -594,6 +594,22 @@ describe('createObscuringSource: layout-only freshness', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('stop() also removes the listeners of a root whose host is out of the page (a real disconnected root)', () => {
+    const h = host();
+    const root = h.attachShadow({ mode: 'closed' });
+    const src = make();
+    src.start();
+    h.remove(); // disconnected: roots() omits it, all() keeps it
+    const removed: string[] = [];
+    const realRemove = root.removeEventListener.bind(root);
+    root.removeEventListener = ((type: string, l: never, o: never) => {
+      removed.push(type);
+      realRemove(type, l, o);
+    }) as never;
+    src.stop();
+    expect(removed).toEqual(expect.arrayContaining(['scroll', 'focus', 'blur']));
+  });
+
   it('observes a root whose host is NOT in the page yet, so a change after the host arrives is seen', async () => {
     vi.useRealTimers();
     const h = document.createElement('div'); // detached when the source starts
@@ -672,12 +688,12 @@ describe('createObscuringSource: layout-only freshness', () => {
     src.stop();
   });
 
-  it('a motion event on a listener stop() failed to remove is gated, and arms nothing that posts', () => {
-    const listeners: Array<(e: unknown) => void> = []; // the transitionrun listeners only
+  it('a motion / scroll event on a listener stop() failed to remove is gated, and arms nothing that posts', () => {
+    const listeners: Array<(e: unknown) => void> = []; // the transitionrun + scroll listeners only
     const stuck = {
       querySelectorAll: () => [],
       addEventListener: (t: string, l: (e: unknown) => void) => {
-        if (t === 'transitionrun') {
+        if (t === 'transitionrun' || t === 'scroll') {
           listeners.push(l);
         }
       },
@@ -703,7 +719,7 @@ describe('createObscuringSource: layout-only freshness', () => {
     src.stop();
     onChange.mockClear();
     for (const l of listeners) {
-      l({ type: 'transitionrun' });
+      l({ type: 'transitionrun' }); // (also called for the scroll listener: both are gated by started)
     }
     vi.advanceTimersByTime(1000);
     expect(onChange).not.toHaveBeenCalled();

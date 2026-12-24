@@ -555,6 +555,29 @@ describe('without WeakRef the strong list is bounded', () => {
     });
   });
 
+  it('a host whose shadowRoot getter throws during the prune is kept, reported, and does not abort the add', () => {
+    noWeakRef(() => {
+      const errors: unknown[] = [];
+      const t = createShadowTracker({ proto, onError: (e) => errors.push(e) });
+      const hostile = {
+        isConnected: false,
+        get shadowRoot(): never {
+          throw new Error('hostile-prune');
+        },
+      };
+      const hostileRoot = { querySelectorAll: () => [], host: hostile } as unknown as QueryRoot;
+      t.discover({ shadowRoot: hostileRoot });
+      const seen: unknown[] = [];
+      t.subscribe((r) => seen.push(r));
+      for (let i = 0; i < 2100; i++) {
+        t.discover({ shadowRoot: fakeRoot(true, false).root });
+      }
+      expect(errors.some((e) => (e as Error).message === 'hostile-prune')).toBe(true);
+      expect(t.all().includes(hostileRoot)).toBe(true);
+      expect(seen.length > 2000).toBe(true); // every add still notified its listeners
+    });
+  });
+
   it('keeps connected roots through the prune', () => {
     noWeakRef(() => {
       const t = createShadowTracker({ proto });

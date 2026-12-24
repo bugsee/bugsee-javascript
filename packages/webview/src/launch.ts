@@ -582,7 +582,7 @@ export function launchWithSeams(
       : inertClient(options.onError, carrier);
   }
 
-  // Only the FIRST launch names the sink: a page's repeat launch() (returned above) must not redirect the tracker's reports.
+  // A page's repeat launch() returned above, so it never redirects the tracker's reports.
   // Every accepted launch names the sink (none clears the previous client's); stop() releases it.
   const shadowSink = options.onError;
   setShadowErrorSink(shadowSink);

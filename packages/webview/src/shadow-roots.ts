@@ -102,7 +102,13 @@ export function createShadowTracker(opts: {
       // (on those engines a session that discards closed-root components keeps them; masking wins over memory).
       refs = refs.filter((r) => {
         const kept = r.deref();
-        const recoverable = kept?.host?.isConnected === false && kept.host.shadowRoot === kept;
+        // A hostile page getter must not abort the add (the root would stay unobserved): unreadable = keep it.
+        let recoverable = false;
+        try {
+          recoverable = kept?.host?.isConnected === false && kept.host.shadowRoot === kept;
+        } catch (error) {
+          onError?.(error);
+        }
         if (recoverable && kept !== undefined) {
           known.delete(kept);
         }
@@ -238,6 +244,9 @@ export function createShadowTracker(opts: {
 }
 
 let sink: ((error: unknown) => void) | undefined;
+// True between a stopped client's `clearShadowErrorSink` and the next `setShadowErrorSink`: failures then are dropped, not
+// buffered, so they are never replayed into an unrelated later session.
+let released = false;
 // The tracker is installed when the bundle is evaluated, before `launch()` can name a sink: failures in that window are
 // kept (a few) and replayed when the sink is first set.
 const early: unknown[] = [];
@@ -245,6 +254,7 @@ const early: unknown[] = [];
  *  subscriber). Set by `launch()`; before that the failures are held and replayed. */
 export function setShadowErrorSink(fn: ((error: unknown) => void) | undefined): void {
   sink = fn;
+  released = false;
   if (fn !== undefined) {
     for (const error of early.splice(0)) {
       fn(error);
@@ -256,6 +266,7 @@ export function setShadowErrorSink(fn: ((error: unknown) => void) | undefined): 
 export function clearShadowErrorSink(fn: (error: unknown) => void): void {
   if (sink === fn) {
     sink = undefined;
+    released = true;
   }
 }
 
@@ -267,7 +278,7 @@ export function getShadowTracker(): ShadowTracker {
       onError: (error) => {
         if (sink !== undefined) {
           sink(error);
-        } else if (early.length < 5) {
+        } else if (!released && early.length < 5) {
           early.push(error);
         }
       },

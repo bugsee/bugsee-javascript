@@ -313,6 +313,11 @@ export function createObscuringSource(opts: {
       recompute();
     }
   };
+  const onScroll = (): void => {
+    if (started) {
+      recompute();
+    }
+  };
   const watchMotion = (target: Listenable, withFocus = false): void => {
     // No detach closure per root: it would pin every root a long session ever created. `stop()` sweeps the live
     // ones, and `started` gates the handler for any that is left.
@@ -327,7 +332,7 @@ export function createObscuringSource(opts: {
         });
       }
       // An element's `scroll` is not composed: a scroller inside a shadow tree never reaches the window listener.
-      target.addEventListener?.('scroll', recompute, { capture: true, passive: true });
+      target.addEventListener?.('scroll', onScroll, { capture: true, passive: true });
     }
   };
   const unwatchMotion = (target: Listenable, withFocus = false): void => {
@@ -341,7 +346,7 @@ export function createObscuringSource(opts: {
           passive: true,
         });
       }
-      target.removeEventListener?.('scroll', recompute, { capture: true, passive: true });
+      target.removeEventListener?.('scroll', onScroll, { capture: true, passive: true });
     }
   };
 

@@ -2830,7 +2830,7 @@ describe('launch (webview)', () => {
         expect(first).toHaveLength(0); // released on stop
         const b = setup({ onError: (e) => first.push(e) });
         void b;
-        first.length = 0; // (the failure held while no sink was set is replayed to the new client: expected)
+        expect(first).toHaveLength(0); // the stopped session's failure is not replayed into the new one
         // a second accepted launch with NO onError replaces (clears) the previous client's sink
         const c = setup();
         void c;

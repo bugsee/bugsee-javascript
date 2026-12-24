@@ -551,6 +551,37 @@ describe('createObscuringComposer — lifecycle', () => {
     c.stop();
   });
 
+  it('a native snapshot push is the new baseline: layout reverting to the old set then a mutation still posts it', () => {
+    const sets: Record<string, unknown[]> = { [HIDE]: [secureEl(0)] };
+    const doc = fakeDoc(sets);
+    const cbs: Array<() => void> = [];
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: doc,
+      window: fakeWin(),
+      isTopFrame: true,
+      onCompose,
+      mutationObserver: class {
+        constructor(cb: () => void) {
+          cbs.push(cb);
+        }
+        observe(): void {}
+        disconnect(): void {}
+      } as never,
+    });
+    c.start();
+    cbs[0]?.(); // posts set X (the change gate's baseline)
+    sets[HIDE] = [secureEl(50)];
+    c.refresh(); // the native push posts set Z without the gate seeing it
+    sets[HIDE] = [secureEl(0)]; // layout reverts to X
+    onCompose.mockClear();
+    cbs[0]?.();
+    expect(onCompose).toHaveBeenLastCalledWith([
+      { type: 'hidden', top: 0, left: 1, bottom: 2, right: 3 },
+    ]);
+    c.stop();
+  });
+
   it('stop() detaches the message listener + the source (no emits after stop)', () => {
     const childWin = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
