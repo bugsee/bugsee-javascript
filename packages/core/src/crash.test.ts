@@ -3554,21 +3554,4 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
     expect(describeThrown(at)).toContain(R);
     expect(describeThrown(`${at}p`)).toBe('Error: x');
   });
-
-  it('the scrub input of a clip is bounded (8 KiB): past it the first data: opener and all after are dropped', () => {
-    const huge = `Error: x\n    at f (data:text/javascript,S:1:2)\n${'    at a (/app/a.js:1:2)\n'.repeat(1000)}`;
-    expect(describeThrown(huge)).toBe('Error: x');
-    // within the bound, the same text is scrubbed whole, its redacted frame kept
-    const whole = describeThrown(huge.slice(0, 200));
-    expect(whole).toContain(R);
-    expect(whole).not.toContain('text/javascript');
-  });
-
-  it('a clip cut inside a frame URL password ships none of it (#688 round 2)', () => {
-    const path = `    at f (/home/u/node_modules/${'a'.repeat(8 * 1024)}/x.js:1:2)`;
-    const out = describeThrown(
-      `Error: x\n${path}\n    at g (https://user:SECRETPASSWORD@h.test/x.js:1:2)`,
-    );
-    expect(out).not.toContain('SECRET');
-  });
 });

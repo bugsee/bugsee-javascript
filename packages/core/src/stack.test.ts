@@ -3069,13 +3069,30 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
     expect(withoutPartialRedaction(lead + tail)).toBe(expected);
   });
 
-  it.each([
-    ['at the start of the path', 'Error: x\n/Users/alice/proj/app.js:12', 12],
-    ['inside the path', 'Error: x\n/Users/alice/proj/app.js:12', 25],
-    ['right after the colon', 'Error: x\n/Users/alice/proj/app.js:12', 31],
-    ['a Windows path', 'Error: x\nC:\\Users\\alice\\app.js:12', 14],
-    ['a file:// url', 'Error: x\nfile:///Users/alice/app.js:12', 20],
-  ])('past the bound, a header path the cut splits (%s) is dropped', (_name, text, limit) => {
-    expect(scrubStackTextBounded(text, limit)).toBe('Error: x');
+  describe('a first line the cut splits that starts like a header path', () => {
+    afterEach(() => setStackAppRoot(undefined));
+
+    it.each([
+      ['inside the path', '/Users/alice/proj/app.js:12', 20, './ap'],
+      ['after the colon', '/Users/alice/proj/app.js:12', 25, './app.js:'],
+    ])('%s: scrubbed as a path, the app root gone', (_name, text, limit, expected) => {
+      setStackAppRoot('/Users/alice/proj');
+      expect(scrubStackTextBounded(`${text}\nmore`, limit)).toBe(expected);
+    });
+
+    it('a message that merely starts with a slash keeps its text', () => {
+      const text = `/v1/orders returned 500: ${'x'.repeat(100)}`;
+      expect(scrubStackTextBounded(text, 40)).toBe(text.slice(0, 40));
+    });
+
+    it('a later line starting with a slash is a message line: kept', () => {
+      const text = 'Error: x\n    at a (/app/a.js:1:2)\n/v1/orders failed qqqqqqqqqq';
+      expect(scrubStackTextBounded(text, 55)).toBe(text.slice(0, 55));
+    });
+  });
+
+  it('past the bound, the cut never leaves half a surrogate pair', () => {
+    const text = `Error: x\n${'a'.repeat(20)}😀${'b'.repeat(20)}`;
+    expect(scrubStackTextBounded(text, 9 + 21)).toBe(`Error: x\n${'a'.repeat(20)}`);
   });
 });
