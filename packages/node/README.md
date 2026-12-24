@@ -41,7 +41,7 @@ launch(appToken, { limitDetectedReports: false }); // detected reports are not l
 
 ## Custom CPU profiler (`cpuProfiler`)
 
-With `profiling: true` the SDK keeps rolling V8 CPU profiles and attaches them to a report as `profile.json`. `cpuProfiler` replaces the built-in `node:inspector` profiler (advanced use and tests). Its `collect()` must return a V8 `.cpuprofile` with timestamped samples: `samples` and `timeDeltas` arrays, a `timeDeltas` entry for every sample. Retained 60 s chunks are merged by sample time, so a profile without them cannot be placed in the window. Samples without a time delta are left out of `profile.json` (there is no `profile.json` when none has one) and the first profile that breaks this contract since launch is reported through `onError` (later ones are not). Before the chunked retention, every profile was forwarded as the profiler returned it.
+With `profiling: true` the SDK keeps rolling V8 CPU profiles and attaches them to a report as `profile.json`. `cpuProfiler` replaces the built-in `node:inspector` profiler (advanced use and tests). Its `collect()` must return a V8 `.cpuprofile` with timestamped samples: `samples` and `timeDeltas` arrays, a `timeDeltas` entry for every sample. Retained chunks (60 s; 15 s on Bun) are merged by sample time, so a profile without them cannot be placed in the window. Samples without a time delta are left out of `profile.json` (there is no `profile.json` when none has one) and the first profile that breaks this contract since launch is reported through `onError` (later ones are not). Before the chunked retention, every profile was forwarded as the profiler returned it.
 
 ## Links
 

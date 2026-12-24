@@ -33,7 +33,7 @@ const bugsee = launch('YOUR_APP_TOKEN', { appVersion: '1.0.0' });
 - `maxRecordingTime`: rolling recording window in seconds (default 60).
 - `dataDir`: where the on-disk capture buffer lives (default `<os tmpdir>/bugsee`).
 - `detectHangs`: event-loop hang detection.
-- `profiling`: attach a rolling CPU profile to reports (off by default).
+- `profiling`: attach a rolling CPU profile to reports (off by default). On Bun it samples every 10 ms (`profilingSamplingIntervalMicros` overrides) in 15 s chunks, because Bun's profiler stop blocks the event loop in proportion to the samples taken; a report still covers the whole `maxRecordingTime` window (within the retained-sample/node backstop).
 
 - `instrumentIncomingRequests`: automatic `Bun.serve` request instrumentation (on by default).
 
