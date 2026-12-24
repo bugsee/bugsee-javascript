@@ -35,6 +35,11 @@ export interface ReportServerErrorOptions {
    * {@link reportServerError}.
    */
   callSiteBoundary?: (...args: never[]) => unknown;
+  /**
+   * @internal A call-site stack the adapter captured earlier (see `captureCallSiteStack`), for a report filed AFTER an async app recovery
+   * path settles: by then the application's frames are gone from the live stack. Wins over `callSiteBoundary`.
+   */
+  callSiteStack?: string;
 }
 
 const MAX_ATTRIBUTION_PARAMS = 20;
@@ -86,7 +91,8 @@ export function reportServerError(error: unknown, options: ReportServerErrorOpti
     const client = (options.getClient ?? (() => getCarrierClient<BugseeClient>()))();
     if (client === undefined) return;
     // The call site, for every value (round 17): an Error whose stack was stripped is located by it too, never by this SDK function.
-    const callSiteStack = captureCallSiteStack(options.callSiteBoundary ?? reportServerError);
+    const callSiteStack =
+      options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportServerError);
     void asInternalClient(client).logException(error, {
       mechanism: options.mechanism ?? 'http-error',
       detected: true, // a request error the adapter caught: flood-controlled like an HTTP error (the app's own logException is not)

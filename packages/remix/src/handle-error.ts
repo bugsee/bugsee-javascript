@@ -65,6 +65,7 @@ export function createHandleError(givenOptions: CreateHandleErrorOptions = {}): 
           },
         },
         mechanism: 'http-error',
+        unhandled: true, // Remix/RR logs and renders its ErrorBoundary; the SDK sees no app recovery path here, so UNHANDLED, never a crash (#697).
       });
     } catch {
       // Never disrupt Remix's own error handling.

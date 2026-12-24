@@ -13,7 +13,12 @@
 // hook. (Server INIT — `@bugsee/node`/edge launch — lives behind the `@bugsee/sveltekit/server`|`/edge`
 // entries.)
 import { reportServerError } from '@bugsee/adapter-kit';
-import { type BugseeClient, readCallerOptions } from '@bugsee/core';
+import {
+  type BugseeClient,
+  captureCallSiteStack,
+  readCallerOptions,
+  settleThenReport,
+} from '@bugsee/core';
 
 /** The subset of SvelteKit's `HandleServerError` input we read (structural; no `@sveltejs/kit` import). */
 export interface SvelteKitServerErrorInput {
@@ -50,12 +55,15 @@ export interface CreateHandleServerErrorOptions {
   getClient?: () => BugseeClient | undefined;
 }
 
-/** Report a SvelteKit server error (skipping expected <500), with route/method/path attribution. Fully
- *  defensive — never throws. */
+/** Report a SvelteKit server error (skipping expected <500), with route/method/path attribution. UNHANDLED
+ *  (never a crash: the server survives) unless the app's own `handleError` `recovered` from it (#697); a
+ *  `callSiteStack` taken earlier is used for a report filed after that handler settled. Fully defensive — never throws. */
 function reportSvelteKitServerError(
   input: SvelteKitServerErrorInput,
   options: CreateHandleServerErrorOptions,
   boundary: (...args: never[]) => unknown,
+  recovered: boolean,
+  callSiteStack?: string,
 ): void {
   try {
     // A <500 status (e.g. 404 not-found, 400 validation) is expected, not a crash.
@@ -67,6 +75,8 @@ function reportSvelteKitServerError(
     reportServerError(input.error, {
       ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
       callSiteBoundary: boundary,
+      ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+      ...(recovered ? {} : { unhandled: true }),
       attribution: {
         name: 'sveltekit.server-error',
         params: {
@@ -93,13 +103,14 @@ export function createHandleServerError(
     givenOptions,
   );
   return function bugseeHandleServerError(input) {
-    reportSvelteKitServerError(input, options, bugseeHandleServerError);
+    // SvelteKit renders its default error page: no recovery path the SDK can see, so UNHANDLED (#697).
+    reportSvelteKitServerError(input, options, bugseeHandleServerError, false);
     return undefined;
   };
 }
 
-/** Build a SvelteKit `handleError` handler that reports the error, then DELEGATES to the app's own handler,
- *  forwarding its return (the `App.Error` shape SvelteKit renders). Wire it in `src/hooks.server.ts`:
+/** Build a SvelteKit `handleError` handler that DELEGATES to the app's own handler (forwarding its return, the
+ *  `App.Error` shape SvelteKit renders) and reports once it settles: handled if it returned, unhandled if it threw or rejected. Wire it in `src/hooks.server.ts`:
  *  `export const handleError = handleErrorWithBugsee(myHandler?)`. */
 export function handleErrorWithBugsee(
   appHandler?: SvelteKitHandleServerError,
@@ -111,8 +122,24 @@ export function handleErrorWithBugsee(
     givenOptions,
   );
   return function bugseeHandleErrorWithBugsee(input) {
-    reportSvelteKitServerError(input, options, bugseeHandleErrorWithBugsee);
-    return appHandler?.(input); // the app keeps its own handleError (and its App.Error return)
+    if (typeof appHandler !== 'function') {
+      reportSvelteKitServerError(input, options, bugseeHandleErrorWithBugsee, false); // SvelteKit's default error page is no recovery
+      return undefined;
+    }
+    // The app's `handleError` is its recovery path (it renders the `App.Error`): report AFTER it settles, handled if it returned,
+    // unhandled if it threw or rejected (#697). The stack is taken NOW: after an async handler only microtask frames remain.
+    const callSiteStack = captureCallSiteStack(bugseeHandleErrorWithBugsee);
+    return settleThenReport(
+      () => appHandler(input), // the app keeps its own handleError (and its App.Error return)
+      (recovered) =>
+        reportSvelteKitServerError(
+          input,
+          options,
+          bugseeHandleErrorWithBugsee,
+          recovered,
+          callSiteStack,
+        ),
+    );
   };
 }
 

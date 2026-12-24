@@ -157,6 +157,11 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
       .map((f) => strFromU8(f))
       .join('\n');
     expect(text).toContain('e2e sveltekit cf boom');
+    // #697: the worker app wires `handleErrorWithBugsee()` with no handler of its own, and the server survived: an unhandled error, never a crash.
+    const crash = JSON.parse(
+      strFromU8((errorBundle as (typeof bundles)[number]).files['crash.json'] as Uint8Array),
+    ) as { handled: boolean };
+    expect(crash.handled).toBe(false);
     // The real cloudflare:workers import worked, so the SDK's "no waitUntil" warning must not have fired.
     expect(workerLog).not.toContain('[bugsee] sveltekit/edge');
   });

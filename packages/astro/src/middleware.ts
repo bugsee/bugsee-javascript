@@ -101,6 +101,7 @@ function reportAstroError(
       },
     },
     mechanism: 'http-error',
+    unhandled: true, // the error is rethrown to Astro's own error page; no app recovery path is visible, so UNHANDLED, never a crash (#697).
   });
 }
 

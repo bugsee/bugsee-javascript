@@ -1,9 +1,11 @@
 import {
   type AdapterMechanism,
+  captureCallSiteStack,
   neverThrow,
   type ReportErrorOptions,
   readCallerOptions,
   reportError,
+  settleThenReport,
 } from '@bugsee/web-adapter';
 
 // The @bugsee/svelte ERROR SEAM (the thin seam pattern shared by the frontend adapters, here for SvelteKit). Wraps
@@ -83,16 +85,29 @@ export function handleErrorWithBugsee(
     // ENTIRELY rather than merely losing its label. `router.ts` has always read its navigation this way;
     // the error seam did not.
     const routeId = neverThrow(() => input.event?.route?.id, options.onError);
-    neverThrow(() => {
-      if (isExpectedStatus(input)) return;
-      reportSvelteError(input.error, {
-        // Handled when the app supplied its own `handleError` (its recovery path); without one the error page is SvelteKit's default.
-        handled: typeof appHandler === 'function',
-        callSiteBoundary: bugseeHandleError, // the outermost SDK frame
-        ...options,
-        ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
-      });
-    }, options.onError);
-    return appHandler?.(input); // the app keeps its own handleError (and its App.Error return)
+    const file = (recovered: boolean, callSiteStack?: string): void => {
+      neverThrow(() => {
+        if (isExpectedStatus(input)) return;
+        reportSvelteError(input.error, {
+          // Handled only when the app's own `handleError` recovered (returned); SvelteKit's default error page is no recovery (#697).
+          handled: recovered,
+          callSiteBoundary: bugseeHandleError, // the outermost SDK frame
+          ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+          ...options,
+          ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
+        });
+      }, options.onError);
+    };
+    if (typeof appHandler !== 'function') {
+      file(false);
+      return undefined;
+    }
+    // The app's handler is its recovery path: report AFTER it settles (handled if it returned, unhandled if it threw or rejected). The
+    // stack is taken NOW, since after an async handler only microtask frames remain.
+    const callSiteStack = captureCallSiteStack(bugseeHandleError);
+    return settleThenReport(
+      () => appHandler(input), // the app keeps its own handleError (and its App.Error return)
+      (recovered) => file(recovered, callSiteStack),
+    );
   };
 }

@@ -40,7 +40,7 @@ describe('createOnRequestError', () => {
 
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', unhandled: true }), // never handled (#697), never a crash type
     );
     expect(optionsOf(client).extraDescription).toBe(
       renderAttribution('next.request-error', {

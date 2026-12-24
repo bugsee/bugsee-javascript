@@ -1,0 +1,86 @@
+import { describe, expect, it, vi } from 'vitest';
+import { settleThenReport } from './settle-then-report';
+
+describe('settleThenReport', () => {
+  it('a sync return: files recovered=true AFTER the run, returns the value untouched', () => {
+    const order: string[] = [];
+    const file = vi.fn((r: boolean) => order.push(`file:${r}`));
+    const out = settleThenReport(() => {
+      order.push('run');
+      return { message: 'oops' };
+    }, file);
+    expect(out).toEqual({ message: 'oops' });
+    expect(order).toEqual(['run', 'file:true']);
+  });
+
+  it('a sync throw: files recovered=false and rethrows the SAME error', () => {
+    const boom = new Error('boom');
+    const file = vi.fn();
+    expect(() =>
+      settleThenReport(() => {
+        throw boom;
+      }, file),
+    ).toThrow(boom);
+    expect(file.mock.calls).toEqual([[false]]);
+  });
+
+  it('a resolving promise: files nothing until it settles, then recovered=true; value forwarded', async () => {
+    const file = vi.fn();
+    const out = settleThenReport(() => Promise.resolve(7), file) as Promise<number>;
+    expect(file).not.toHaveBeenCalled();
+    await expect(out).resolves.toBe(7);
+    expect(file.mock.calls).toEqual([[true]]);
+  });
+
+  it('a rejecting promise: files recovered=false and the rejection propagates unchanged', async () => {
+    const boom = new Error('later');
+    const file = vi.fn();
+    const out = settleThenReport(() => Promise.reject(boom), file) as Promise<unknown>;
+    await expect(out).rejects.toBe(boom);
+    expect(file.mock.calls).toEqual([[false]]);
+  });
+
+  it('a hostile `then` getter proves no recovery: files false, returns the result', () => {
+    const hostile = {
+      // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this case
+      get then(): never {
+        throw new Error('getter');
+      },
+    };
+    const file = vi.fn();
+    expect(settleThenReport(() => hostile, file)).toBe(hostile);
+    expect(file.mock.calls).toEqual([[false]]);
+  });
+
+  it('a throwing `then` proves no recovery: files false, returns the result', () => {
+    const thenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this case
+      then(): never {
+        throw new Error('then');
+      },
+    };
+    const file = vi.fn();
+    expect(settleThenReport(() => thenable, file)).toBe(thenable);
+    expect(file.mock.calls).toEqual([[false]]);
+  });
+
+  it('reads `then` exactly once', () => {
+    let reads = 0;
+    const thenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this case
+      get then() {
+        reads++;
+        return (ok: (v: number) => void) => ok(1);
+      },
+    };
+    settleThenReport(() => thenable, vi.fn());
+    expect(reads).toBe(1);
+  });
+
+  it('null and undefined results are a normal return (recovered)', () => {
+    const file = vi.fn();
+    expect(settleThenReport(() => undefined, file)).toBeUndefined();
+    expect(settleThenReport(() => null, file)).toBeNull();
+    expect(file.mock.calls).toEqual([[true], [true]]);
+  });
+});

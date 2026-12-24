@@ -97,7 +97,7 @@ describe('createBugseeMiddleware — error capture', () => {
     await expect(mw(ctx(), next)).rejects.toBe(err); // rethrown so Astro renders its error page
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', unhandled: true }), // never handled (#697), never a crash type
     );
     expect(descriptionOf(client)).toBe(
       renderAttribution(NAME, { method: 'POST', path: '/users/42' }), // NO ?token=secret

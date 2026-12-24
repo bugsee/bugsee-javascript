@@ -120,6 +120,11 @@ describe('@bugsee/astro — real Astro boot e2e', () => {
       .map((f) => strFromU8(f))
       .join('\n');
     expect(allText).toContain('e2e astro boom');
+    // #697: the Astro middleware rethrows to Astro's own error page: no app recovery path the SDK can see, and the server survived: an unhandled error, never a crash.
+    const crash = JSON.parse(
+      strFromU8((errorBundle as ParsedBundle).files['crash.json'] as Uint8Array),
+    ) as { handled: boolean };
+    expect(crash.handled).toBe(false);
     expect(collector.sessions.length).toBeGreaterThan(0);
     expect(collector.issues.length).toBeGreaterThan(0);
   });
