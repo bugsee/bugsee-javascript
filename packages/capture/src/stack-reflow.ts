@@ -246,7 +246,7 @@ const isEscaped = (text: string, at: number): boolean => {
  * The index of the quote that closes the string holding the escaped break at `brk` (`from` is where its last frame ends), else -1. The unescaped quotes of one kind alternate
  * open / close (`"` JSON, `'` `util.inspect`), so the break is inside a string of that kind when an odd number of them lie before it, and the string ends at the next one
  * at or after `from`. A message can hold the other kind (`it's`, `"hi"`), so each kind with an open string gives a candidate and the latest wins: a shorter tail is what ships
- * unscrubbed. No open string, no close, or a URL / data: opener behind the close (the opener may be a message's own quote) is ambiguous and fails closed: -1, all that
+ * unscrubbed. No open string, no close (or one inside the last frame: not right after a position), or a URL / data: opener behind the close (the opener may be a message's own quote) is ambiguous and fails closed: -1, all that
  * follows is part of the last frame.
  */
 const stringEnd = (text: string, brk: number, from: number): number => {
@@ -258,7 +258,8 @@ const stringEnd = (text: string, brk: number, from: number): number => {
     }
     if (quotes.filter((at) => at < brk).length % 2 < 1) continue;
     const close = quotes.find((at) => at >= from) ?? -1;
-    if (close < 0) return -1;
+    // a close that does not follow a position is inside the last frame (an apostrophe in its path)
+    if (!endsInPosition(text, from, close)) return -1; // (-1: no close, never a position)
     end = MathMax(end, close);
   }
   // (`end` -1 slices the last character: a URL / data: opener is never one)

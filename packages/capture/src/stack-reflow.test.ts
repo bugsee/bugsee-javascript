@@ -625,6 +625,18 @@ describe('scrubStackLikeText: the end of an escaped string is found through esca
     );
   });
 
+  it('an apostrophe in the message and in the last frame path does not end the string inside the frame', () => {
+    noLeak(
+      "[app] ERROR can't load: Error: boom\\n    at g (https://cdn.example.com/it's/a.js?token=SECRETV:1:2)",
+      'SECRETV',
+    );
+    noLeak("Error: can't\\nf@https://example.com/it's.js?token=SECRETV2:1:2", 'SECRETV2');
+    noLeak(
+      '`Error: it\'s "x"\\n    at g (https://example.com/it\'s/a.js?token=SECRETV3:1:2)`',
+      'SECRETV3',
+    );
+  });
+
   it('a string that never closes, or a URL behind its close, leaves all that follows to the last frame', () => {
     const frame = 'at f (https://h.example/a.js?token=SECRETN:1:2)';
     const out = scrubStackLikeText(
