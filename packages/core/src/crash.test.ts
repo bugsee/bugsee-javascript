@@ -3453,3 +3453,41 @@ describe('an application that IS a browser extension (own origin)', () => {
     expect(mod.isUserFrame({ file: 'chrome-extension://other/x.js', line: 1 })).toBe(false);
   });
 });
+
+describe('describeThrown / describeCauseValue scrub before they cut (#688)', () => {
+  const R = 'data:%3Credacted%3E';
+  // a thrown STRING that is a whole Bun stack: its `data:` body holds a line that looks like a trailing frame, right at the 256-character cut
+  const thrown = (() => {
+    const tail = ['y:1:2)', '    at LEAK_SECRET (s.js:3:4)'];
+    const head = ['Error: x', '    at f (data:text/javascript,const a="BODY_SECRET";'];
+    const fixed = [...head, '', ...tail].join('\n').length;
+    return [
+      ...head,
+      'p'.repeat(255 - fixed),
+      ...tail,
+      'more',
+      'z:5:6)',
+      '    at main (/app/i.js:1:2)',
+    ].join('\n');
+  })();
+
+  it('a thrown string cut inside a data: body keeps none of the body', () => {
+    expect(thrown.indexOf('LEAK_SECRET') + 'LEAK_SECRET (s.js:3:4)'.length).toBe(255);
+    const out = describeThrown(thrown);
+    expect(out).not.toContain('SECRET');
+    expect(out).toContain(`at f (${R})`);
+    expect(describeCauseValue(thrown)).toBe(out);
+  });
+
+  it('a cut never leaves half of the redaction marker', () => {
+    const marker = 'data:%3Credacted%3E';
+    for (let inside = 1; inside < marker.length; inside++) {
+      const lead = 'Error: x\n    at f (';
+      const out = describeThrown(
+        `${lead}${'p'.repeat(255 - lead.length - 11 - inside)}\n    at f (data:text/javascript,S:1:2)\n    at g (/a.js:1:2)`,
+      );
+      expect(out).not.toMatch(/data:(?!%3Credacted%3E)/);
+      expect(out.endsWith('…')).toBe(true);
+    }
+  });
+});

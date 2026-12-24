@@ -8,10 +8,13 @@ import {
   isDataFrameFile,
   parseLocation,
   parseV8Stack,
+  SCRUB_INPUT_LIMIT,
   type StackFrame,
   scrubFramePath,
   scrubStackText,
+  scrubStackTextBounded,
   setStackAppRoot,
+  withoutPartialRedaction,
 } from './stack';
 
 describe('parseV8Stack', () => {
@@ -2946,5 +2949,72 @@ describe('POSIX and UNC ES module frames (#660)', () => {
       expect(esm('file://server/other/app/a.mjs').file).toBe('server/other/app/a.mjs');
       expect(esm('file:///C:/server/share/app/a.mjs').file).toBe('/C:/server/share/app/a.mjs');
     });
+  });
+});
+
+describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
+  const R = 'data:%3Credacted%3E';
+
+  it('scrubs a text within the bound exactly as scrubStackText does', () => {
+    const text = [
+      'Error: x',
+      '    at f (data:text/javascript,SECRET',
+      'b',
+      'c:1:2)',
+      '    at m (/a.js:1:2)',
+    ].join('\n');
+    expect(scrubStackTextBounded(text)).toBe(scrubStackText(text));
+    expect(scrubStackTextBounded(text)).not.toContain('SECRET');
+  });
+
+  it('a text exactly at the bound is scrubbed whole, one past it is cut and fail-closed', () => {
+    const frame = '    at f (data:text/javascript,SECRET:1:2)';
+    const pad = (n: number) => 'p'.repeat(n);
+    const atBound = `Error: x\n${frame}\n${pad(SCRUB_INPUT_LIMIT - frame.length - 'Error: x\n'.length - 1)}`;
+    expect(atBound.length).toBe(SCRUB_INPUT_LIMIT);
+    expect(scrubStackTextBounded(atBound)).toBe(scrubStackText(atBound));
+    const past = `${atBound}\n    at tail (/late.js:1:2)`;
+    const out = scrubStackTextBounded(past);
+    // the first line that may open a data: span, and all after it, are gone: no frame of the past-the-bound text is trusted
+    expect(out).toBe('Error: x');
+  });
+
+  it('past the bound, a message line naming data: is no span opener, frames before the first data: frame are kept', () => {
+    const text = [
+      'TypeError: bad data: field',
+      '    at a (/app/a.js:1:2)',
+      `    at f (data:text/javascript,SECRET\n${'x'.repeat(SCRUB_INPUT_LIMIT)}`,
+    ].join('\n');
+    expect(scrubStackTextBounded(text)).toBe(
+      ['TypeError: bad data: field', '    at a (/app/a.js:1:2)'].join('\n'),
+    );
+  });
+
+  it('past the bound, an fn@location data: frame (Firefox / WebKit) opens too, and a text with none is just cut', () => {
+    const body = `${'y'.repeat(SCRUB_INPUT_LIMIT)}`;
+    expect(scrubStackTextBounded(`Error: x\nf@data:text/javascript,SECRET\n${body}`)).toBe(
+      'Error: x',
+    );
+    expect(scrubStackTextBounded(`Error: x\n${body}`)).toBe(
+      `Error: x\n${'y'.repeat(SCRUB_INPUT_LIMIT - 9)}`,
+    );
+  });
+
+  it('past the bound, the cut never splits a surrogate pair', () => {
+    const out = scrubStackTextBounded(`${'a'.repeat(SCRUB_INPUT_LIMIT - 1)}😀${'b'.repeat(10)}`);
+    expect(out).toBe('a'.repeat(SCRUB_INPUT_LIMIT - 1));
+  });
+
+  it.each([
+    ['a', 'data:', 'a'],
+    ['a', 'data:%3C', 'a'],
+    ['a', 'data:%3Credacted%3', 'a'],
+    ['a', `${R}`, `a${R}`],
+    ['a', 'data:%3Cx', 'a' + 'data:%3Cx'],
+    ['a', 'data', 'adata'],
+    ['', 'data:%3Credacted%3Edata:%3Cre', `${R}`],
+    ['x', '', 'x'],
+  ])('withoutPartialRedaction(%s + %s)', (lead, tail, expected) => {
+    expect(withoutPartialRedaction(lead + tail)).toBe(expected);
   });
 });

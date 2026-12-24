@@ -25,7 +25,13 @@ import {
   stringField,
 } from './error-like';
 import { sharedRegistry } from './shared-registry';
-import { type FrameContext, parseV8Stack, type StackFrame } from './stack';
+import {
+  type FrameContext,
+  parseV8Stack,
+  type StackFrame,
+  scrubStackTextBounded,
+  withoutPartialRedaction,
+} from './stack';
 import { cutAt } from './text-bound';
 
 export { cutAt };
@@ -1079,8 +1085,14 @@ const DESCRIBE_LIMIT = 256;
 /** One line, single spaces: the marker is a LOCATION (it becomes the title), and the raw text stays in `reason`. */
 const collapseSpace = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
-const clip = (text: string): string =>
-  text.length > DESCRIBE_LIMIT ? `${cutAt(text, DESCRIBE_LIMIT - 1)}…` : text;
+// Scrubbed BEFORE the cut (#688): a thrown string can be a whole stack with a multi-line `data:` body, and a cut taken first can leave
+// body lines the later description scrub reads as frames. The cut never ends in half a redaction marker.
+const clip = (text: string): string => {
+  const scrubbed = scrubStackTextBounded(text);
+  return scrubbed.length > DESCRIBE_LIMIT
+    ? `${withoutPartialRedaction(cutAt(scrubbed, DESCRIBE_LIMIT - 1))}…`
+    : scrubbed;
+};
 
 /**
  * A thrown value found BEHIND another error (a `cause`, a member of an AggregateError), for a report DESCRIPTION line: a primitive keeps

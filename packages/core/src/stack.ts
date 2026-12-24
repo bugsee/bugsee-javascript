@@ -6,6 +6,7 @@
 
 import { sanitizeUrl } from '@bugsee/protocol';
 import { sharedRegistry } from './shared-registry';
+import { cutAt } from './text-bound';
 
 /** Source lines around a frame: the line itself, plus a bounded window either side. */
 export interface FrameContext {
@@ -595,6 +596,41 @@ export function scrubStackText(text: string): string {
     out.push(scrubbed === undefined ? line : `${scrubbed}${suffix?.[0] ?? ''}${cr}`);
   }
   return out.join('\n');
+}
+
+/**
+ * The most text {@link scrubStackTextBounded} reads: 1 MiB, 16x the 64 KiB a description keeps. A scrub is linear, but a 50 MB description
+ * scrubbed whole was 36x slower than one cut first (round 21), so the input of a larger text is cut at this bound.
+ */
+export const SCRUB_INPUT_LIMIT = 1024 * 1024;
+
+// A line that may OPEN a `data:` span: a frame (`    at …`, or `fn@…`) naming a `data:` location. Deliberately loose: over-matching only drops more.
+const DATA_FRAME_LINE = /^\s+at .*data:|^[^\n]*@[^\n]*data:/i;
+
+/**
+ * {@link scrubStackText} for a text of any size, scrubbed BEFORE it is cut to a length cap (#688): a cut taken first can land inside a multi-line
+ * `data:` body whose closer lies past it, and the body lines left at the cut are then read as the stack's own trailing frames.
+ * A text within {@link SCRUB_INPUT_LIMIT} is scrubbed whole. A longer one is read only up to the bound, FAIL-CLOSED: its span structure
+ * is unknowable past the cut, so everything from the first line that may open a `data:` span is dropped (frames are lost, body text never ships;
+ * the same rule as an unclosed span, #681).
+ */
+export function scrubStackTextBounded(text: string): string {
+  if (text.length <= SCRUB_INPUT_LIMIT) return scrubStackText(text);
+  const lines = cutAt(text, SCRUB_INPUT_LIMIT).split('\n');
+  const open = lines.findIndex((line) => DATA_FRAME_LINE.test(line));
+  return scrubStackText((open < 0 ? lines : lines.slice(0, open)).join('\n'));
+}
+
+/**
+ * `kept`, a text just cut for a length cap, without a partial redaction marker at its end (#688): `data:%3Cred` is not the marker, and
+ * reads as an unredacted `data:` url. A trailing proper prefix of the marker (from its `data:`) is dropped.
+ */
+export function withoutPartialRedaction(kept: string): string {
+  const at = kept.lastIndexOf('data:');
+  const tail = at < 0 ? '' : kept.slice(at);
+  return at >= 0 && tail.length < REDACTED_DATA.length && REDACTED_DATA.startsWith(tail)
+    ? kept.slice(0, at)
+    : kept;
 }
 
 // Node's decorated header: a LOCAL file (a `file://` URL, an absolute POSIX or Windows path) and a line, alone on the line.
