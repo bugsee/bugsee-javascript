@@ -168,7 +168,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 99 * KB; // raised from 98 KiB, see the #654 entry below
+const GZIP_BUDGET = 100 * KB; // raised from 99 KiB, see the #688 entry below
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -200,7 +200,13 @@ const GZIP_BUDGET = 99 * KB; // raised from 98 KiB, see the #654 entry below
 // shared crash-frame scrubber (`core/stack.ts`) that the WebView bundles takes the shipped artifact to 293,154 B raw / 101,116 B gzip
 // (the previous 286 KiB raw limit was 292,864 B; main was under it); 734 B of raw headroom, 260 B on gzip. No structural fix: it is
 // the report-path frame scrubber, not browser-only code.
-const RAW_BUDGET = 287 * KB;
+// Raised again, on purpose, to 288 KiB raw (294,912 B) / 100 KiB gzip (102,400 B) under the owner's standing approval for the Web API
+// audit series (2026-12-21, #688): 293,288 B raw / 101,184 B gzip on main to 294,066 B raw / 101,498 B gzip (+778 / +314; the previous
+// 287 KiB raw limit was 293,888 B and 99 KiB gzip 101,376 B, both exceeded by the merge result); 846 B of headroom on raw, 902 B on
+// gzip. The growth is the scrub-before-cut fix in the shared report path the WebView bundles: `scrubStackTextBounded` (the fail-closed
+// input bound, opener / split-line rules), `withoutPartialRedaction`, and the scrub-first `clip` of thrown-value descriptions
+// (`core/stack.ts`, `core/crash.ts`). No structural fix: it is report-path scrubbing, not browser-only code.
+const RAW_BUDGET = 288 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
