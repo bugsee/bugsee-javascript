@@ -48,14 +48,20 @@ const isNode = (value: unknown): value is Node =>
 
 const LOOKBEHIND = /\(\?<[=!]/;
 
-/** Whether `pattern` holds a lookbehind (an escaped `\(` does not start one). */
+/** Whether `pattern` holds a lookbehind (an escaped `\(` or a `(` inside a character class does not start one). */
 function hasLookbehind(pattern: string): boolean {
+  let inClass = false;
   for (let i = 0; i < pattern.length; i++) {
-    if (pattern[i] === '\\') {
+    const char = pattern[i];
+    if (char === '\\') {
       i++;
-      continue;
+    } else if (inClass) {
+      inClass = char !== ']';
+    } else if (char === '[') {
+      inClass = true;
+    } else if (LOOKBEHIND.test(pattern.slice(i, i + 4))) {
+      return true;
     }
-    if (LOOKBEHIND.test(pattern.slice(i, i + 4))) return true;
   }
   return false;
 }
@@ -65,36 +71,72 @@ const NEEDS_CALL_OR_ABORT_SIGNAL = new Set(['any', 'timeout', 'at']);
 /** Names whose use is safe behind a probe of the same name (`c?.randomUUID ? c.randomUUID() : …`). */
 const PROBE_GUARDABLE = new Set(['randomUUID']);
 
-const memberName = (node: Node): string | undefined => {
-  const property = node.property as Node & { name?: string; value?: unknown };
-  if (node.computed === true)
-    return typeof property.value === 'string' ? property.value : undefined;
-  return property.name;
+const stringOf = (node: Node): string | undefined => {
+  if (node.type === 'Literal') return typeof node.value === 'string' ? node.value : undefined;
+  const quasis = node.quasis as Array<{ value: { cooked: string } }> | undefined;
+  return node.type === 'TemplateLiteral' && quasis?.length === 1
+    ? quasis[0]?.value.cooked
+    : undefined;
 };
 
-/** Whether `tree` reads a member called `name` (optional or not). */
-function mentionsMember(tree: unknown, name: string): boolean {
-  if (Array.isArray(tree)) return tree.some((child) => mentionsMember(child, name));
-  if (!isNode(tree)) return false;
-  if (tree.type === 'MemberExpression' && memberName(tree) === name) return true;
-  return Object.keys(tree).some((key) => mentionsMember(tree[key], name));
+/** The name a member read goes by: `a.b`, `a["b"]`, ``a[`b`]``; none for a computed variable or a private `#b`. */
+const memberName = (node: Node): string | undefined => {
+  const property = node.property as Node & { name?: string };
+  if (node.computed === true) return stringOf(property);
+  return property.type === 'Identifier' ? property.name : undefined;
+};
+
+/**
+ * The member reads of `name` that a test takes as "the method exists": the bare read, a chain, a `&&` of them, `typeof a.b ===
+ * "function"` / `!== "undefined"`. Anything else (a call, `!a.b`, `== null`, `in`) is not a positive probe, so it guards nothing.
+ */
+function probes(test: Node, name: string): Node[] {
+  if (test.type === 'MemberExpression') return memberName(test) === name ? [test] : [];
+  if (test.type === 'ChainExpression') return probes(test.expression as Node, name);
+  if (test.type === 'LogicalExpression' && test.operator === '&&') {
+    return [...probes(test.left as Node, name), ...probes(test.right as Node, name)];
+  }
+  if (test.type === 'BinaryExpression') {
+    const left = test.left as Node;
+    const right = stringOf(test.right as Node);
+    const positive =
+      ((test.operator === '===' || test.operator === '==') && right === 'function') ||
+      ((test.operator === '!==' || test.operator === '!=') && right === 'undefined');
+    if (positive && left.type === 'UnaryExpression' && left.operator === 'typeof') {
+      return probes(left.argument as Node, name);
+    }
+  }
+  return [];
 }
 
 /**
- * Whether the member read `name` at the end of `path` (the ancestors, outermost first, then the node) is a probe or sits behind one:
- * inside the test of an `if` / `?:` / the left of an `&&`, or in the branch such a test guards.
+ * Whether the member read `member` (the last of `path`, ancestors first) is a positive probe in the test of an `if` / `?:` / the left
+ * of an `&&`, or sits in the branch that probe guards, on the SAME object.
  */
-function behindProbe(path: Node[], name: string): boolean {
+function behindProbe(path: Node[], name: string, source: string): boolean {
+  const member = path[path.length - 1] as Node;
+  const objectText = (node: Node): string => {
+    const object = node.object as Node;
+    return source.slice(object.start, object.end);
+  };
   for (let i = 0; i < path.length - 1; i++) {
     const ancestor = path[i] as Node;
     const child = path[i + 1];
-    const conditional =
-      ancestor.type === 'IfStatement' || ancestor.type === 'ConditionalExpression';
-    const and = ancestor.type === 'LogicalExpression' && ancestor.operator === '&&';
-    if (conditional && (child === ancestor.test || child === ancestor.consequent)) {
-      if (child === ancestor.test || mentionsMember(ancestor.test, name)) return true;
+    let test: Node | undefined;
+    let guarded: unknown;
+    if (ancestor.type === 'IfStatement' || ancestor.type === 'ConditionalExpression') {
+      test = ancestor.test as Node;
+      guarded = ancestor.consequent;
+    } else if (ancestor.type === 'LogicalExpression' && ancestor.operator === '&&') {
+      test = ancestor.left as Node;
+      guarded = ancestor.right;
     }
-    if (and && (child === ancestor.left || mentionsMember(ancestor.left, name))) return true;
+    if (test === undefined) continue;
+    const found = probes(test, name);
+    if (found.includes(member)) return true; // the probe read itself
+    if (child === guarded && found.some((probe) => objectText(probe) === objectText(member))) {
+      return true;
+    }
   }
   return false;
 }
@@ -102,6 +144,7 @@ function behindProbe(path: Node[], name: string): boolean {
 /** Whether `node` (the last of `path`'s ancestors' child) is called: `a.at(0)`, `a.at.call(b, 0)`, `(0, a.at)(0)`. */
 function isCalled(path: Node[], node: Node): boolean {
   const parent = path[path.length - 1] as Node; // a member read always has an ancestor (the Program)
+  if (parent.type === 'ChainExpression') return isCalled(path.slice(0, -1), parent); // `(a?.at)(0)`
   if (parent.type === 'CallExpression') return parent.callee === node;
   if (parent.type === 'MemberExpression' && parent.object === node) {
     const via = memberName(parent);
@@ -155,16 +198,24 @@ export function scanFloor(source: string): FloorFinding[] {
         }
         break;
       }
+      case 'TemplateElement': {
+        const cooked = (node.value as { cooked: string | null }).cooked;
+        if (cooked !== null && hasLookbehind(cooked)) {
+          add('lookbehind', JSON.stringify(cooked).slice(0, 80), node);
+        }
+        break;
+      }
       case 'CallExpression':
       case 'NewExpression': {
         // `new RegExp(pattern, "v")`: esbuild keeps the `v` flag out of a literal for a floor target, but a constructor call is opaque to it.
         const callee = node.callee as Node & { name?: string };
-        const args = node.arguments as Node[];
-        const flags = args[1];
-        if (callee.type === 'Identifier' && callee.name === 'RegExp' && flags?.type === 'Literal') {
-          if (String(flags.value).includes('v'))
-            add('regex-flag', `RegExp flags "${String(flags.value)}"`, node);
-        }
+        const flags = (node.arguments as Node[])[1];
+        const isRegExp =
+          (callee.type === 'Identifier' && callee.name === 'RegExp') ||
+          (callee.type === 'MemberExpression' && memberName(callee) === 'RegExp');
+        const flagText = flags === undefined ? undefined : stringOf(flags);
+        if (isRegExp && flagText?.includes('v'))
+          add('regex-flag', `RegExp flags "${flagText}"`, node);
         break;
       }
       case 'StaticBlock':
@@ -184,7 +235,7 @@ export function scanFloor(source: string): FloorFinding[] {
           parent.left === node
         )
           break;
-        if (PROBE_GUARDABLE.has(name) && behindProbe(here, name)) break;
+        if (PROBE_GUARDABLE.has(name) && behindProbe(here, name, source)) break;
         builtin(name, node);
         break;
       }
@@ -203,13 +254,19 @@ export function scanFloor(source: string): FloorFinding[] {
         break;
       }
       case 'Identifier': {
-        const reference =
-          !(
-            parent?.type === 'MemberExpression' &&
-            parent.property === node &&
-            parent.computed !== true
-          ) && !(parent?.type === 'Property' && parent.key === node && parent.computed !== true);
-        if (node.name === 'structuredClone' && reference) builtin('structuredClone', node);
+        // A reference, not a declaration, a class member or a property name (`{ structuredClone }` in a pattern is read as a Property).
+        const grand = path[path.length - 2];
+        const isName =
+          ((parent?.type === 'MemberExpression' ||
+            parent?.type === 'MethodDefinition' ||
+            parent?.type === 'PropertyDefinition' ||
+            parent?.type === 'Property') &&
+            (parent.property === node || parent.key === node) &&
+            parent.computed !== true) ||
+          ((parent?.type === 'FunctionDeclaration' || parent?.type === 'ClassDeclaration') &&
+            parent.id === node) ||
+          (parent?.type === 'Property' && grand?.type === 'ObjectPattern' && parent.value === node);
+        if (node.name === 'structuredClone' && !isName) builtin('structuredClone', node);
         break;
       }
       default:

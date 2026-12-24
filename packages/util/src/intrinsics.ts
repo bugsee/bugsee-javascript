@@ -25,8 +25,8 @@ export const ObjectDefineProperty = Object.defineProperty;
 export const ObjectDefineProperties = Object.defineProperties;
 export const ObjectFromEntries = Object.fromEntries;
 // `Object.hasOwn` is Safari 15.4 / Chrome 93; the injectable WebView bundle runs from Safari 15.0 / Chrome 91 (its engine floor), where
-// the alias would be `undefined` and every call would throw. The fallback is the spec's own definition (ToObject, then the own-property
-// check), including its TypeError for null and undefined.
+// the alias would be `undefined` and every call would throw. The fallback is the spec's own definition (the own-property check through `hasOwnProperty`),
+// including its TypeError for null and undefined as the target.
 const nativeHasOwnProperty = Object.prototype.hasOwnProperty;
 export const ObjectHasOwn: (target: object, key: PropertyKey) => boolean =
   Object.hasOwn ??

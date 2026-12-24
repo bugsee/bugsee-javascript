@@ -32,6 +32,19 @@ describe('scanFloor: syntax the floor engines cannot parse', () => {
     expect(kinds('var s = "x(?<=y)";')).toEqual(['lookbehind']);
   });
 
+  it('reports a lookbehind in a template literal, with or without substitutions', () => {
+    expect(kinds('var r = new RegExp(`(?<=a)b`);')).toEqual(['lookbehind']);
+    expect(kinds('var r = new RegExp(`(?<=${x})b`);')).toEqual(['lookbehind']);
+    expect(kinds('var r = new RegExp(String.raw`(?<!a)b`);')).toEqual(['lookbehind']);
+    expect(scanFloor('var r = new RegExp(`(?<year>${x})b`);')).toEqual([]);
+  });
+
+  it('does not take a `(` inside a character class for a lookbehind, and does take one after it', () => {
+    expect(kinds('var r = /[(?<=]x/;')).toEqual([]);
+    expect(kinds('var r = /[a\\]](?<=b)x/;')).toEqual(['lookbehind']);
+    expect(kinds('var r = /[a](?<!b)x/;')).toEqual(['lookbehind']);
+  });
+
   it('does not take a named group for a lookbehind', () => {
     expect(kinds('var r = /(?<year>\\d+)/;')).toEqual([]);
     expect(kinds('var r = new RegExp("(?<year>\\\\d+)");')).toEqual([]);
@@ -41,6 +54,9 @@ describe('scanFloor: syntax the floor engines cannot parse', () => {
     expect(kinds('var r = /[a--b]/v;')).toEqual(['parse']);
     expect(kinds('var r = new RegExp("[a--b]", "v");')).toEqual(['regex-flag']);
     expect(kinds('var r = RegExp("a", "gv");')).toEqual(['regex-flag']);
+    expect(kinds('var r = new RegExp("a", `v`);')).toEqual(['regex-flag']);
+    expect(kinds('var r = new globalThis.RegExp("a", "v");')).toEqual(['regex-flag']);
+    expect(scanFloor('var r = new RegExp("a", flags); var q = new RegExp("a");')).toEqual([]);
     expect(kinds('class A { static { A.x = 1; } }')).toEqual(['static-block']);
   });
 
@@ -139,12 +155,62 @@ describe('scanFloor: builtins newer than the floor', () => {
     expect(kinds('if (c?.randomUUID) {} else { c.randomUUID(); }')).toEqual(['builtin']);
     expect(kinds('var id = c?.other ? c.randomUUID() : "x";')).toEqual(['builtin']);
     expect(kinds('var id = a && c.randomUUID();')).toEqual(['builtin']);
+    // the guard must point the right way, probe the SAME object, and not be the call itself
+    expect(kinds('if (crypto.randomUUID()) {}')).toEqual(['builtin']);
+    expect(kinds('var x = crypto.randomUUID() ? 1 : 2;')).toEqual(['builtin']);
+    expect(kinds('var x = crypto.randomUUID() && 1;')).toEqual(['builtin']);
+    expect(kinds('var x = !c.randomUUID && c.randomUUID();')).toEqual(['builtin', 'builtin']);
+    expect(kinds('if (!c?.randomUUID) { c.randomUUID(); }')).toEqual(['builtin', 'builtin']);
+    expect(kinds('var x = c.randomUUID == null ? c.randomUUID() : 0;')).toEqual([
+      'builtin',
+      'builtin',
+    ]);
+    expect(kinds('var x = typeof c.randomUUID === "undefined" ? c.randomUUID() : 0;')).toEqual([
+      'builtin',
+      'builtin',
+    ]);
+    expect(kinds('var x = typeof c.randomUUID === "function" ? 0 : 1;')).toEqual([]);
+    expect(kinds('var x = a.randomUUID ? b.randomUUID() : 0;')).toEqual(['builtin']);
+    expect(kinds('var x = "randomUUID" in c ? c.randomUUID() : 0;')).toEqual(['builtin']);
+    expect(kinds('if (c.randomUUID || x) { c.randomUUID(); }')).toEqual(['builtin', 'builtin']);
+    expect(kinds('if (void c.randomUUID === "function") { c.randomUUID(); }')).toEqual([
+      'builtin',
+      'builtin',
+    ]);
     // the probe may sit inside a call's arguments or behind a computed key
-    expect(scanFloor('var id = f(c?.randomUUID) && c.randomUUID();')).toEqual([]);
+    expect(kinds('var id = f(c?.randomUUID) && c.randomUUID();')).toEqual(['builtin', 'builtin']); // a call is not a probe
+    expect(scanFloor('var id = typeof c.randomUUID === "function" ? c.randomUUID() : 1;')).toEqual(
+      [],
+    );
+    expect(scanFloor('var id = typeof c.randomUUID !== "undefined" && c.randomUUID();')).toEqual(
+      [],
+    );
     expect(scanFloor('var id = c["randomUUID"] ? c.randomUUID() : 1;')).toEqual([]);
     expect(scanFloor('var n = a[0] ? b : c;')).toEqual([]);
     expect(kinds('var id = c?.randomUUID || c.randomUUID();')).toEqual(['builtin', 'builtin']); // `||` runs the right side when the probe FAILS
     expect(scanFloor('var { [findLast]: x } = a;')).toEqual([]); // a computed key is a variable, not the builtin
+  });
+
+  it('does not take a private name, a class member, a declaration or a destructured key for a builtin', () => {
+    expect(
+      scanFloor('class A { #at() {} #findLast = 1; m() { return this.#at() + this.#findLast; } }'),
+    ).toEqual([]);
+    expect(scanFloor('class A { structuredClone() {} structuredClone2 = 1; }')).toEqual([]);
+    expect(scanFloor('function structuredClone(x) {}')).toEqual([]);
+    expect(scanFloor('class structuredClone {}')).toEqual([]);
+    expect(kinds('function f(structuredClone) {}')).toEqual(['builtin']); // a parameter named so is reported: rename it
+    expect(kinds('var { structuredClone } = globalThis;')).toEqual(['builtin']); // read once
+  });
+
+  it('sees through a chain expression and a template key', () => {
+    expect(kinds('(a?.at)(0);')).toEqual(['builtin']);
+    expect(kinds('(0, a?.at)(0);')).toEqual(['builtin']);
+    expect(kinds('a?.at(0);')).toEqual(['builtin']);
+    expect(kinds('a[`at`](0);')).toEqual(['builtin']);
+    expect(kinds('a[`findLast`](f);')).toEqual(['builtin']);
+    expect(scanFloor('a[`${k}`](0);')).toEqual([]);
+    expect(scanFloor('a[`at${k}`](0);')).toEqual([]); // not a fixed name
+    expect(scanFloor('f`\\unicode`;')).toEqual([]); // a tagged template with an invalid escape has no cooked text
   });
 
   it('reports each occurrence with its position', () => {
