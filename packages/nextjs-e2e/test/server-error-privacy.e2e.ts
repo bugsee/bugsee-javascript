@@ -13,6 +13,7 @@ import {
   assertNoSecrets,
   type MockCollector,
   parseBundles,
+  readJson,
   startMockCollector,
 } from '@bugsee/e2e-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -155,6 +156,15 @@ export { onRequestError } from '@bugsee/nextjs';
     const descriptions = JSON.stringify(bundles.map((b) => b.request));
     expect(descriptions).toContain('next.request-error');
     expect(descriptions).toContain('path: /api/boom');
+    // #697: `onRequestError` sees no app recovery path (Next renders its own error UI), and the server survived: unhandled, never a crash.
+    const serverError = bundles.find((b) =>
+      JSON.stringify(b.request).includes('next.request-error'),
+    );
+    expect(serverError, 'the server-error bundle').toBeDefined();
+    expect((serverError as (typeof bundles)[number]).request).toMatchObject({ type: 'error' }); // an error, not a crash report
+    expect(
+      readJson<{ handled: boolean }>(serverError as (typeof bundles)[number], 'crash.json').handled,
+    ).toBe(false);
     expect(descriptions, 'request.json carries no query value of any key').not.toContain(CANARY_Q);
   }, 90_000);
 });

@@ -31,11 +31,13 @@ export type { AttributeValue } from '@bugsee/types';
 // Diagnostics helpers for packages that read a host option themselves (framework adapters) and must warn about
 // an invalid value without ever breaking launch; they live in @bugsee/util. `readCallerOptions` is the one guarded read of an
 // application-supplied options argument (round 20), for the adapters that take no direct @bugsee/util dependency.
+// `settleThenReport` is @internal (shared by the adapters; not public API; see its definition in @bugsee/util).
 export {
   describeValue,
   readCallerOptions,
   reportGuarded,
   resolveFlushTimeout,
+  settleThenReport,
 } from '@bugsee/util';
 export {
   type AppIdentity,

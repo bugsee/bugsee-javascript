@@ -191,6 +191,91 @@ describe('handleErrorWithBugsee', () => {
     expect(result).toEqual({ message: 'custom' });
   });
 
+  describe('classification by the app handler (#697): handled iff it recovered', () => {
+    const optsOf = (client: ReturnType<typeof fakeClient>) =>
+      (client.logException.mock.calls[0] as unknown as [unknown, Record<string, unknown>])[1];
+
+    it('createHandleServerError (no app handler to wrap): UNHANDLED, http-error, never a crash type', () => {
+      const client = fakeClient();
+      createHandleServerError({ getClient: () => client })(input());
+      expect(optsOf(client)).toMatchObject({ mechanism: 'http-error', unhandled: true });
+    });
+
+    it('no app handler: UNHANDLED', () => {
+      const client = fakeClient();
+      handleErrorWithBugsee(undefined, { getClient: () => client })(input());
+      expect(optsOf(client)).toMatchObject({ mechanism: 'http-error', unhandled: true });
+    });
+
+    it('an app handler that returns: HANDLED (no `unhandled` key), filed AFTER the handler ran', () => {
+      const client = fakeClient();
+      const order: string[] = [];
+      client.logException.mockImplementation(async () => {
+        order.push('report');
+        return { ok: true } as const;
+      });
+      handleErrorWithBugsee(
+        () => {
+          order.push('handler');
+          return { message: 'x' };
+        },
+        { getClient: () => client },
+      )(input());
+      expect(order).toEqual(['handler', 'report']);
+      expect('unhandled' in optsOf(client)).toBe(false);
+    });
+
+    it('an app handler that throws: UNHANDLED, and the same error is rethrown to SvelteKit', () => {
+      const client = fakeClient();
+      const boom = new Error('handler failed');
+      expect(() =>
+        handleErrorWithBugsee(
+          () => {
+            throw boom;
+          },
+          { getClient: () => client },
+        )(input()),
+      ).toThrow(boom);
+      expect(client.logException).toHaveBeenCalledTimes(1);
+      expect(optsOf(client).unhandled).toBe(true);
+    });
+
+    it('an async app handler: nothing filed until it resolves, then HANDLED; the promise is forwarded', async () => {
+      const client = fakeClient();
+      const out = handleErrorWithBugsee(() => Promise.resolve({ message: 'async' }), {
+        getClient: () => client,
+      })(input()) as Promise<unknown>;
+      expect(client.logException).not.toHaveBeenCalled();
+      await expect(out).resolves.toEqual({ message: 'async' });
+      expect(client.logException).toHaveBeenCalledTimes(1);
+      expect('unhandled' in optsOf(client)).toBe(false);
+    });
+
+    it('an async app handler that rejects: UNHANDLED, rejection forwarded; the call-site stack was taken at the hook', async () => {
+      const client = fakeClient();
+      const boom = new Error('async failed');
+      function frameworkHook(): Promise<unknown> {
+        return handleErrorWithBugsee(() => Promise.reject(boom), { getClient: () => client })(
+          input(),
+        ) as Promise<unknown>;
+      }
+      await expect(frameworkHook()).rejects.toBe(boom);
+      expect(optsOf(client).unhandled).toBe(true);
+      expect(String(optsOf(client).callSiteStack)).toContain('frameworkHook');
+    });
+
+    it('a <500 error is delegated but never reported, whatever the handler does', async () => {
+      const client = fakeClient();
+      const handler = vi.fn(() => Promise.resolve(1));
+      const out = await handleErrorWithBugsee(handler, { getClient: () => client })(
+        input({ status: 404 }),
+      );
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(out).toBe(1);
+      expect(client.logException).not.toHaveBeenCalled();
+    });
+  });
+
   it('reports even when there is no app handler (returns undefined)', () => {
     const client = fakeClient();
     expect(handleErrorWithBugsee(undefined, { getClient: () => client })(input())).toBeUndefined();

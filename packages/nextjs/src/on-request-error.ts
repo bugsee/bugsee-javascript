@@ -73,6 +73,7 @@ export function createOnRequestError(givenOptions: OnRequestErrorOptions = {}): 
         },
       },
       mechanism: 'http-error',
+      unhandled: true, // Next renders its own error UI (an `error.tsx` boundary is the client's React classification); the SDK sees no app recovery path here, so UNHANDLED, never a crash (#697).
     });
   };
 }

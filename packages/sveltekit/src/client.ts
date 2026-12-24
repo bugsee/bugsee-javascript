@@ -3,7 +3,8 @@
 // Browser-only (imports the batteries-included browser umbrella + @bugsee/svelte) → behind the
 // `@bugsee/sveltekit/client` subpath, never the portable `.` entry. Two things go in your app:
 //   1. `src/hooks.client.ts`: `export const handleError = handleErrorWithBugsee(myHandler?)` — reports a
-//      client-side load/render throw (labeled with the route id) via @bugsee/svelte's client error seam;
+//      client-side load/render throw (labeled with the route id) once your handler settles (handled if it returned,
+//      unhandled if it threw or rejected) via @bugsee/svelte's client error seam;
 //   2. init: `registerClient(appToken)` at the top of the client entry / root `+layout` — launches the
 //      browser SDK (DOM/console/network capture + web-vitals) that the error hook reports to.
 import { type Bugsee, type BugseeLaunchOptionsWithPerformance, launch } from '@bugsee/bugsee';

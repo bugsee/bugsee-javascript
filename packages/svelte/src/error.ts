@@ -1,15 +1,17 @@
 import {
   type AdapterMechanism,
+  captureCallSiteStack,
   neverThrow,
   type ReportErrorOptions,
   readCallerOptions,
   reportError,
+  settleThenReport,
 } from '@bugsee/web-adapter';
 
 // The @bugsee/svelte ERROR SEAM (the thin seam pattern shared by the frontend adapters, here for SvelteKit). Wraps
-// SvelteKit's `handleError` hook (the user exports it from `src/hooks.client.ts`): report the thrown error
-// to the launched Bugsee client, labeled with the navigation route id, then DELEGATE to the app's own
-// handleError and forward its return (the `App.Error` shape SvelteKit renders). A STRUCTURAL PEER over the
+// SvelteKit's `handleError` hook (the user exports it from `src/hooks.client.ts`): DELEGATE to the
+// app's own handleError (forwarding its return, throw or rejection: the `App.Error` shape SvelteKit renders), then report the thrown error
+// to the launched Bugsee client, labeled with the navigation route id, once that handler settles (#697). A STRUCTURAL PEER over the
 // SvelteKit hook input shape (no `@sveltejs/kit` import) → version-agnostic + unit-testable. v1 = error +
 // routing, client-side; the server `hooks.server.ts` path is a follow-up.
 
@@ -62,8 +64,9 @@ export function reportSvelteError(
   });
 }
 
-/** Build a SvelteKit `handleError` hook that reports the error (with the route id) and then DELEGATES to the
- *  app's own handler, forwarding its return. Wire it in `src/hooks.client.ts`:
+/** Build a SvelteKit `handleError` hook that DELEGATES to the app's own handler (forwarding its return, throw or
+ *  rejection) and reports the error (with the route id) once it settles: handled if it returned, unhandled if it threw
+ *  or rejected, unhandled with no handler (#697). Wire it in `src/hooks.client.ts`:
  *  `export const handleError = handleErrorWithBugsee(myHandler?)`. */
 export function handleErrorWithBugsee(
   appHandler?: HandleErrorHook,
@@ -83,16 +86,29 @@ export function handleErrorWithBugsee(
     // ENTIRELY rather than merely losing its label. `router.ts` has always read its navigation this way;
     // the error seam did not.
     const routeId = neverThrow(() => input.event?.route?.id, options.onError);
-    neverThrow(() => {
-      if (isExpectedStatus(input)) return;
-      reportSvelteError(input.error, {
-        // Handled when the app supplied its own `handleError` (its recovery path); without one the error page is SvelteKit's default.
-        handled: typeof appHandler === 'function',
-        callSiteBoundary: bugseeHandleError, // the outermost SDK frame
-        ...options,
-        ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
-      });
-    }, options.onError);
-    return appHandler?.(input); // the app keeps its own handleError (and its App.Error return)
+    const file = (recovered: boolean, callSiteStack?: string): void => {
+      neverThrow(() => {
+        if (isExpectedStatus(input)) return;
+        reportSvelteError(input.error, {
+          // Handled only when the app's own `handleError` recovered (returned); SvelteKit's default error page is no recovery (#697).
+          handled: recovered,
+          callSiteBoundary: bugseeHandleError, // the outermost SDK frame
+          ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+          ...options,
+          ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
+        });
+      }, options.onError);
+    };
+    if (typeof appHandler !== 'function') {
+      file(false);
+      return undefined;
+    }
+    // The app's handler is its recovery path: report AFTER it settles (handled if it returned, unhandled if it threw or rejected). The
+    // stack is taken NOW, since after an async handler only microtask frames remain.
+    const callSiteStack = captureCallSiteStack(bugseeHandleError);
+    return settleThenReport(
+      () => appHandler(input), // the app keeps its own handleError (and its App.Error return)
+      (recovered) => file(recovered, callSiteStack),
+    );
   };
 }

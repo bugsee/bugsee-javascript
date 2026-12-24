@@ -136,6 +136,12 @@ describe('@bugsee/sveltekit — real SvelteKit boot e2e', () => {
       .map((f) => strFromU8(f))
       .join('\n');
     expect(allText).toContain('e2e sveltekit boom');
+    // #697: the e2e app wires `handleErrorWithBugsee()` with no handler of its own (SvelteKit's default error page is no recovery), and the server survived: an unhandled error, never a crash.
+    const crash = JSON.parse(
+      strFromU8((errorBundle as ParsedBundle).files['crash.json'] as Uint8Array),
+    ) as { handled: boolean };
+    expect(crash.handled).toBe(false);
+    expect((errorBundle as { request: { type?: string } }).request.type).toBe('error'); // an error, not a crash report
     expect(collector.sessions.length).toBeGreaterThan(0);
     expect(collector.issues.length).toBeGreaterThan(0);
   });

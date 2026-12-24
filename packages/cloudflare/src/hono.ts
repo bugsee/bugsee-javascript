@@ -1,4 +1,4 @@
-import { ReflectApply, readCallerOptions } from '@bugsee/util';
+import { readCallerOptions, settleThenReport } from '@bugsee/util';
 import {
   type Bugsee,
   type CaptureEdgeErrorOptions,
@@ -85,45 +85,14 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
         ...(callSiteStack !== undefined ? { callSiteStack } : {}),
       });
     };
-    if (options.handler !== undefined) {
-      // The app supplied a recovery path, so the report waits for its verdict (#684): handled if it returns a response,
-      // unhandled if it throws or rejects (the same error rethrown is then deduped by the client: still ONE report).
+    const handler = options.handler;
+    if (handler !== undefined) {
       // An HTTPException is deliberate control flow: not reported, but still routed to the handler.
-      let result: Response | Promise<Response>;
-      try {
-        result = options.handler(error, c);
-      } catch (thrown) {
-        if (!deliberate) file(false);
-        throw thrown;
-      }
-      if (deliberate) return result;
-      // `then` is read ONCE and called through that reference: a hostile getter or a throwing `then` proves no recovery.
-      let thenFn: unknown;
-      try {
-        thenFn = (result as Promise<Response> | null)?.then;
-      } catch {
-        file(false);
-        return result;
-      }
-      if (typeof thenFn !== 'function') {
-        file(true);
-        return result;
-      }
-      try {
-        return ReflectApply(thenFn, result, [
-          (res: Response) => {
-            file(true);
-            return res;
-          },
-          (thrown: unknown) => {
-            file(false);
-            throw thrown;
-          },
-        ]) as Promise<Response>;
-      } catch {
-        file(false);
-        return result;
-      }
+      if (deliberate) return handler(error, c);
+      // The app supplied a recovery path, so the report waits for its verdict (#684): handled if it returns a response, unhandled if it
+      // throws or rejects (the same error rethrown is then deduped by the client: still ONE report). One shared implementation of
+      // settle-then-report (hostile `then` guards, `then` read once) for every adapter.
+      return settleThenReport(() => handler(error, c), file);
     }
     if (!deliberate) file(false); // no app recovery path: Hono's default 500 is not one
     if (deliberate) {

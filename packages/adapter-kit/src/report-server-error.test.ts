@@ -156,6 +156,15 @@ describe('reportServerError', () => {
       expect(stack).toContain('frameworkHook');
       expect(stack).not.toMatch(/at reportServerError /);
     });
+
+    it('uses a call-site stack the adapter captured earlier (a report filed after an async recovery path settles) instead of capturing its own', () => {
+      const client = fakeClient();
+      reportServerError(new Error('x'), {
+        getClient: () => client as never,
+        callSiteStack: 'at appFrame (app.ts:1:1)',
+      });
+      expect(optionsOf(client).callSiteStack).toBe('at appFrame (app.ts:1:1)');
+    });
   });
 });
 
