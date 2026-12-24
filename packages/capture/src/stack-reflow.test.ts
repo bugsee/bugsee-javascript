@@ -1154,26 +1154,34 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
   });
 
   it('a url that holds a url as a query value is written in its redacted form, encoded as often as it was redacted (a safe form, never the raw one)', () => {
-    const out = scrubTokens(
-      'Error: GET https://auth.ex/authorize?redirect_uri=https://app.ex/cb?code=s3cr3t failed',
-    );
-    expect(out).not.toContain('s3cr3t');
-    expect(out.startsWith('Error: GET https://auth.ex/authorize?redirect_uri=')).toBe(true);
-    expect(out.endsWith(' failed')).toBe(true);
-    const nested = scrubTokens('at https://h/a.js?next=https://u:pw7@h/x:1:2');
-    expect(nested).not.toContain('pw7');
-    expect(nested.endsWith(':1:2')).toBe(true);
-    // the reported leaks: a url after a delimiter, with a login redirect in its query
-    expect(
-      scrubTokens('}x://u:pw7@h/a,b?token=s3cr3t&redirect_uri=https://app.ex/cb?code=c0de'),
-    ).not.toMatch(/pw7|s3cr3t|c0de/);
-    expect(scrubTokens('}x://h/a,b?token=s3cr3t&next=/cb?code=c0de')).not.toMatch(/s3cr3t|c0de/);
-    expect(
-      scrubTokens(
+    const cases: Array<[string, string]> = [
+      [
+        'Error: GET https://auth.ex/authorize?redirect_uri=https://app.ex/cb?code=s3cr3t failed',
+        'Error: GET https://auth.ex/authorize?redirect_uri=https%3A%2F%2Fapp.ex%2Fcb%3Fcode%3D%253Credacted%253E failed',
+      ],
+      [
+        'at https://h/a.js?next=https://u:pw7@h/x:1:2',
+        'at https://h/a.js?next=https%3A%2F%2Fu%3A%253Credacted%253E%40h%2Fx:1:2',
+      ],
+      // the reported leaks: a url after a delimiter, with a login redirect in its query
+      [
+        '}x://u:pw7@h/a,b?token=s3cr3t&redirect_uri=https://app.ex/cb?code=c0de',
+        '}x://u:%3Credacted%3E@h/a,b?token=%3Credacted%3E&redirect_uri=https://app.ex/cb?code=%3Credacted%3E',
+      ],
+      [
+        '}x://h/a,b?token=s3cr3t&next=/cb?code=c0de',
+        '}x://h/a,b?token=%3Credacted%3E&next=/cb?code=%3Credacted%3E',
+      ],
+      [
         'GET /proxy/https://api.ex/v1,v2?api_key=s3cr3t&returnTo=https://app.ex/cb?code=c0de',
-      ),
-    ).not.toMatch(/s3cr3t|c0de/);
-    expect(scrubTokens('}x://u:pw7;a@h/a?r=https://k/cb?code=c0de')).not.toMatch(/pw7|c0de/);
+        'GET /proxy/https://api.ex/v1,v2?api_key=%3Credacted%3E&returnTo=https://app.ex/cb?code=%3Credacted%3E',
+      ],
+      [
+        '}x://u:pw7;a@h/a?r=https://k/cb?code=c0de',
+        '}x://u:%3Credacted%3E@h/a?r=https%3A%2F%2Fk%2Fcb%3Fcode%3D%253Credacted%253E',
+      ],
+    ];
+    for (const [input, expected] of cases) expect(scrubTokens(input)).toBe(expected);
   });
 
   it.each([
