@@ -1153,17 +1153,27 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
     expect(scrubTokens('}x://h/a#f,token=s3cr3t')).toBe('}x://h/a#f,token=%3Credacted%3E');
   });
 
-  it('leaves a url that holds a url as a query value to the path pass: one sanitizing, not two', () => {
+  it('a url that holds a url as a query value is written in its redacted form, encoded as often as it was redacted (a safe form, never the raw one)', () => {
+    const out = scrubTokens(
+      'Error: GET https://auth.ex/authorize?redirect_uri=https://app.ex/cb?code=s3cr3t failed',
+    );
+    expect(out).not.toContain('s3cr3t');
+    expect(out.startsWith('Error: GET https://auth.ex/authorize?redirect_uri=')).toBe(true);
+    expect(out.endsWith(' failed')).toBe(true);
+    const nested = scrubTokens('at https://h/a.js?next=https://u:pw7@h/x:1:2');
+    expect(nested).not.toContain('pw7');
+    expect(nested.endsWith(':1:2')).toBe(true);
+    // the reported leaks: a url after a delimiter, with a login redirect in its query
+    expect(
+      scrubTokens('}x://u:pw7@h/a,b?token=s3cr3t&redirect_uri=https://app.ex/cb?code=c0de'),
+    ).not.toMatch(/pw7|s3cr3t|c0de/);
+    expect(scrubTokens('}x://h/a,b?token=s3cr3t&next=/cb?code=c0de')).not.toMatch(/s3cr3t|c0de/);
     expect(
       scrubTokens(
-        'Error: GET https://auth.ex/authorize?redirect_uri=https://app.ex/cb?code=s3cr3t failed',
+        'GET /proxy/https://api.ex/v1,v2?api_key=s3cr3t&returnTo=https://app.ex/cb?code=c0de',
       ),
-    ).toBe(
-      'Error: GET https://auth.ex/authorize?redirect_uri=https://app.ex/cb?code=%3Credacted%3E failed',
-    );
-    expect(scrubTokens('at https://h/a.js?next=https://u:pw7@h/x:1:2')).toBe(
-      'at https://h/a.js?next=https://u:%3Credacted%3E@h/x:1:2',
-    );
+    ).not.toMatch(/s3cr3t|c0de/);
+    expect(scrubTokens('}x://u:pw7;a@h/a?r=https://k/cb?code=c0de')).not.toMatch(/pw7|c0de/);
   });
 
   it.each([

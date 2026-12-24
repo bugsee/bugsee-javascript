@@ -354,8 +354,9 @@ const redactUrlSecrets = (text: string): string => {
     // (`\\` and `\/` as JSON writes them)
     const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
     const scrubbed = PATH_SCHEME.test(whole) ? decoded : scrubFramePath(decoded);
-    // (a url that holds a url as a query value does not come out of the sanitizer the same twice: the path pass reads it again, so it is left to that pass)
-    if (scrubbed !== decoded && scrubFramePath(scrubbed) === scrubbed) {
+    // Always written, even for a url that holds a url as a query value, which the path pass re-encodes (a value redacted twice is encoded twice: safe). Left to that
+    // pass instead, it would be read as a drive/path that ends at a `,` (the #747 leak).
+    if (scrubbed !== decoded) {
       out += text.slice(last, start) + scrubbed + whole.slice(at);
       last = end;
     }

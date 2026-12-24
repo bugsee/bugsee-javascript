@@ -38,6 +38,10 @@ const piece = fc.oneof(
       ':12',
       'C:\\',
       '/Users/bob/p',
+      '&redirect_uri=https://app.ex/cb?code=c0de',
+      '&next=/cb?code=c0de',
+      '&returnTo=https://app.ex/cb?code=c0de',
+      '&u=data:text/plain,b0dy',
     ),
   },
   { weight: 2, arbitrary: fc.integer({ min: 1, max: 40 }).map((n) => '1'.repeat(n)) },
@@ -78,7 +82,7 @@ describe('scrubTokens (#739): same text as the unbounded-scheme reference', () =
   });
 });
 
-const SECRETS = ['pw7', 's3cr3t'];
+const SECRETS = ['pw7', 's3cr3t', 'c0de', 'b0dy'];
 const leaks = (s: string): boolean => SECRETS.some((x) => s.includes(x));
 const leaked = (s: string): number => SECRETS.reduce((n, x) => n + s.split(x).length - 1, 0);
 
@@ -139,5 +143,33 @@ describe('scrubTokens (#747): a url is sanitized whatever precedes it', () => {
     expect(scrubTokens('at } C:\\Users\\bob\\a.js')).not.toContain('bob');
     expect(scrubTokens('} /Users/bob/a.js,')).not.toContain('bob');
     expect(scrubTokens('} C://Users/bob/a.js')).not.toContain('bob');
+  });
+});
+
+describe('scrubTokens (#747): a url whose query holds a url or a path is sanitized whatever precedes it', () => {
+  const NESTED = [
+    '&redirect_uri=https://app.ex/cb?code=c0de',
+    '&next=/cb?code=c0de',
+    '&returnTo=https://app.ex/cb?code=c0de',
+    '&u=data:text/plain,b0dy',
+  ];
+  it('after every ASCII character, for a one-letter, a drive and a multi-letter scheme', () => {
+    for (const c of ['', ...ASCII, ' /']) {
+      for (const scheme of ['x', 'C', 'https']) {
+        for (const nested of NESTED) {
+          for (const mid of ['a,b', 'a;b', 'a']) {
+            const text = `${c}${scheme}://u:pw7@h/${mid}?token=s3cr3t${nested}`;
+            expect(leaked(scrubTokens(text)), JSON.stringify(text)).toBe(0);
+          }
+        }
+      }
+    }
+  });
+
+  it('with the secrets in the userinfo', () => {
+    for (const c of ['', ...ASCII]) {
+      const text = `${c}x://u:pw7;a@h/a?r=https://k/cb?code=c0de`;
+      expect(leaked(scrubTokens(text)), JSON.stringify(text)).toBe(0);
+    }
   });
 });
