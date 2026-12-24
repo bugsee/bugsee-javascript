@@ -2024,13 +2024,13 @@ describe('launch (webview)', () => {
     });
 
     it.each([
-      [0],
-      [null],
-      ['false'],
-      ['true'],
-      [1],
-      [{}],
-    ])('a non-boolean value (%j) fails closed like every capture switch: no websocket leaf, one onError report', (value) => {
+      [0, 'number'],
+      [null, 'object'],
+      ['false', 'string'],
+      ['true', 'string'],
+      [1, 'number'],
+      [{}, 'object'],
+    ])('a non-boolean value (%j) fails closed like every capture switch: no websocket leaf, one onError report', (value, type) => {
       const carrier = {};
       const errors: Error[] = [];
       vi.stubGlobal('fetch', async () => new Response('x'));
@@ -2047,7 +2047,7 @@ describe('launch (webview)', () => {
       expect(
         errors
           .map((e) => e.message)
-          .filter((m) => /^captureWebSocket must be a boolean \(got \w+\); using false$/.test(m)),
+          .filter((m) => m === `captureWebSocket must be a boolean (got ${type}); using false`),
       ).toHaveLength(1);
     });
 
@@ -4616,5 +4616,7 @@ describe('the capture switch of each FileType (the README table)', () => {
       'com.bugsee.option.capture.interactions': false,
     } as never);
     expect(off).toContain('input');
+    // ...and a canonical key of an option the WebView DOES define is not read as launch input either (logs stay on)
+    expect(await typesWith({ 'com.bugsee.option.capture.logs': false } as never)).toContain('log');
   });
 });
