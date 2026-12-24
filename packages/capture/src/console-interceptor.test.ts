@@ -691,6 +691,18 @@ describe('formatConsoleArgs: an Error argument is scrubbed like a crash stack (#
     expect(out).not.toContain('BEYOND');
   });
 
+  it('scrubs a frame deep in a long stack, and keeps it (the whole stack is read, not a prefix)', () => {
+    const filler = '    at g (/app/b.js:2:2)\n'.repeat(300);
+    const err = Object.assign(new Error('deep'), {
+      stack: `Error: deep\n${filler}    at h (https://user:pw123@h.test/a.js?token=SECRETVALUE:1:1)`,
+    });
+    const out = formatConsoleArgs([err]);
+    expect(out).toContain('h.test');
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('SECRETVALUE');
+    expect(out.length).toBeGreaterThan(5000);
+  });
+
   it('reaches the emitted log entry through the console wrapper', () => {
     const f = fake();
     const seen: LogEvent[] = [];

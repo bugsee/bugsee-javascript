@@ -487,6 +487,20 @@ describe('resource error source: URL handling', () => {
     expect(events[1]?.[1].url).toBe(src);
   });
 
+  it('pins the bound: exactly 2048 characters stays raw, one more is sanitized whole', () => {
+    const at = (len: number): string => {
+      const base = `https://x.test/?v=${JWT}&p=`;
+      return base + 'a'.repeat(len - base.length);
+    };
+    const { events, fire } = setup();
+    fire(el('IMG', { src: at(2048) }));
+    fire(el('IMG', { src: at(2049) }));
+    const urls = events.filter(([s]) => s === 'error').map(([, e]) => e.url);
+    expect(urls[0]).toBe(at(2048));
+    expect(urls[1]).not.toContain('eyJ');
+    expect(urls[1]).toBe(sanitizeUrl(at(2049)));
+  });
+
   it('still clips the sanitized URL to the bound, and keeps the full raw address as the dedup key', () => {
     const lookups: string[] = [];
     const performance = {
