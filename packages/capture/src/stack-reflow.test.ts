@@ -136,8 +136,8 @@ describe('scrubStackLikeText: review findings on PR 727', () => {
 
   it('a quote that does close the string still does, before each separator the value around it may use', () => {
     for (const after of ['', ',"code":5}', '}', ']', ': 1', ' + more', ')', '\t']) {
-      const out = scrubStackLikeText(`"Error: x\\n    at f (/a.js:1:2)"${after}`);
-      expect(out?.endsWith(`"${after}`)).toBe(true);
+      const text = `"Error: x\\n    at f (/a.js:1:2)"${after}`;
+      expect((scrubStackLikeText(text) ?? text).endsWith(`"${after}`)).toBe(true);
     }
   });
 
@@ -403,7 +403,7 @@ describe('scrubStackLikeText: review round 2 of PR 727', () => {
 
   it('a quote and another separator-like character followed by a quote does not close the string', () => {
     const out = scrubStackLikeText(
-      '"Error: x\\n    at f (https://h.example/a.js?x=1:2:3\'&"token=SECRET9:3:4)"',
+      '"Error: x\\n    at f (https://h.example/a.js?x=1:2:3\'&\\"token=SECRET9:3:4)"',
     );
     expect(out).not.toContain('SECRET9');
   });
@@ -421,12 +421,11 @@ describe('scrubStackLikeText: review round 2 of PR 727', () => {
     );
     expect(out).toBeDefined();
     expect(out).not.toContain('SECRET8');
-    const bare = scrubStackLikeText('"Error: x\\n    at /a.js:1:2"');
-    expect(bare?.endsWith('/a.js:1:2"')).toBe(true);
+    const bare = '"Error: x\\n    at /a.js:1:2"';
+    expect((scrubStackLikeText(bare) ?? bare).endsWith('/a.js:1:2"')).toBe(true);
     for (const after of [',"code":5}', ', "a": 1', ',{', ',[', ': "x"', ': {']) {
-      expect(
-        scrubStackLikeText(`"Error: x\\n    at f (/a.js:1:2)"${after}`)?.endsWith(`"${after}`),
-      ).toBe(true);
+      const text = `"Error: x\\n    at f (/a.js:1:2)"${after}`;
+      expect((scrubStackLikeText(text) ?? text).endsWith(`"${after}`)).toBe(true);
     }
   });
 
@@ -515,6 +514,144 @@ describe('scrubStackLikeText: narrow review of PR 727', () => {
   });
 });
 
+describe('scrubStackLikeText: the end of an escaped string is found through escaping (review of 57637de8d)', () => {
+  const J = (x: unknown) => JSON.stringify(x);
+  const stack = (...frames: string[]) =>
+    ['Error: boom', ...frames.map((f) => `    ${f}`)].join('\n');
+  const noLeak = (text: string, secret: string) => {
+    // `undefined` is "leave as written": it must then hold nothing to hide
+    expect(scrubStackLikeText(text) ?? text).not.toContain(secret);
+  };
+
+  it("a quote inside a data: body or URL query (JSON leaves ' unescaped) is not the end, whatever follows it", () => {
+    const f = 'at f (/app/a.js:1:2)';
+    noLeak(
+      J(stack(f, "at g (data:text/javascript,var t='10:30:45';var k='SECRETB';throw 1:1:30)")),
+      'SECRETB',
+    );
+    noLeak(J(stack(f, "at data:text/javascript,var a=['1:2:3',false,'SECRETA']:5:6")), 'SECRETA');
+    noLeak(J(stack(f, "at g (data:text/javascript,f('1:2:3',null,'SECRETC'):1:30)")), 'SECRETC');
+    noLeak(J(stack(f, "at g (data:text/javascript,f('1:2:3',5,'SECRETD'):1:30)")), 'SECRETD');
+    noLeak(J(stack(f, "at g (data:text/javascript,f('1:2:3');k='SECRETF':1:30)")), 'SECRETF');
+    noLeak(J(stack(f, "at g (data:text/javascript,f('1:2:3') + 'SECRETG':1:30)")), 'SECRETG');
+    noLeak(
+      J({ msg: stack(f, "at data:text/javascript,var a=['1:2:3',false,'SECRETI']:5:6"), code: 5 }),
+      'SECRETI',
+    );
+    noLeak(J(stack(f, "at g (app://bundle/a.js?v='1:2:3';token=SECRETK:5:6)")), 'SECRETK');
+  });
+
+  it('a single-quoted (util.inspect) stack ends at its own unescaped quote, a " inside is not one', () => {
+    const body = stack(
+      'at f (/app/a.js:1:2)',
+      'at g (data:text/javascript,f("1:2:3",false,"SECRETJ"):1:30)',
+    );
+    noLeak(`'${body.split('\n').join('\\n')}'`, 'SECRETJ');
+  });
+
+  it('a single frame, behind whatever tail, is scrubbed (the tail is outside the string)', () => {
+    const one = J(stack('at g (https://h.example/a.js?token=SECRETQ:5:6)'));
+    for (const tail of [
+      '.',
+      ',5]',
+      '!',
+      ',-1]',
+      '+x',
+      '|',
+      '>',
+      '/',
+      ';',
+      ' + "x"',
+      '=',
+      '&',
+      ':x',
+      ',x',
+    ]) {
+      noLeak(`${one}${tail}`, 'SECRETQ');
+    }
+    for (const wrap of [
+      (s: string) => `failed with ${s}.`,
+      (s: string) => `{"e":${s},"n":-1}`,
+      (s: string) => `[${s},-1]`,
+    ]) {
+      noLeak(wrap(J(stack('at g (https://h.example/a.js?token=SECRETW:5:6)'))), 'SECRETW');
+    }
+  });
+
+  it('two frames behind the tails the old limit left alone are scrubbed and the tail is kept', () => {
+    const two = J(stack('at f (/app/a.js:1:2)', 'at g (https://h.example/a.js?token=SECRETP:5:6)'));
+    for (const tail of ['+x', '.', '/', '|', '>', '.concat("q r")', ', "k": 1']) {
+      const out = scrubStackLikeText(`${two}${tail}`);
+      expect(out).toBeDefined();
+      expect(out).not.toContain('SECRETP');
+      expect(out?.endsWith(`)"${tail}`)).toBe(true);
+    }
+  });
+
+  it('a tail the old boundary set took for a boundary, inside a frame, is not an end', () => {
+    for (const inner of [';', ',5', ',t', ',f', ',n', ')', '}']) {
+      noLeak(
+        J(stack('at f (/a.js:1:2)', `at g (https://h/a.js?r=1:2:3'${inner}&token=SECRETX:5:6)`)),
+        'SECRETX',
+      );
+    }
+  });
+
+  it('an escaped quote inside the string (JSON \\" or inspect \\\') is not its end', () => {
+    const msg = J(
+      stack('at f (https://h.example/a.js?token=SECRETY:1:2)').replace('boom', 'said "hi" ok'),
+    );
+    noLeak(`${msg},5]`, 'SECRETY');
+    expect(scrubStackLikeText(`${msg},5]`)?.endsWith('"hi" ok'.length > 0 ? ',5]' : '')).toBe(true);
+    noLeak("'Error: it\\'s\\n    at f (https://h.example/a.js?token=SECRETY2:1:2)',5]", 'SECRETY2');
+  });
+
+  it('a message holding the other kind of quote (it\'s, "hi") still ends at its own string\'s quote, or fails closed', () => {
+    const frame = 'at f (https://h.example/a.js?token=SECRETM:1:2)';
+    noLeak(`{"m":"it's fine\\n    ${frame}","code":5}`, 'SECRETM');
+    noLeak(`'said "hi"\\n    ${frame}',5]`, 'SECRETM');
+    noLeak(`{"m":"it's\\n    ${frame}","n":"it's"}`, 'SECRETM');
+    // the later of the candidates wins: the tail it leaves unscrubbed is the shorter one
+    const out = scrubStackLikeText(`["it's","Error: x\\n    ${frame}","b",'c']`);
+    expect(out).not.toContain('SECRETM');
+  });
+
+  it('the latest candidate end wins; a second data: opener behind the close fails closed', () => {
+    const frame = "at f (https://h.example/a.js?x='y&token=SECRETR:1:2)";
+    noLeak(J(`it's\n    ${frame}`), 'SECRETR');
+    noLeak(
+      'Error: "x"\\n    at f (/a.js:1:2)\\n    at g (data:text/javascript,y="z"(data:text/javascript,SECRETD):1:1)',
+      'SECRETD',
+    );
+  });
+
+  it('a string that never closes, or a URL behind its close, leaves all that follows to the last frame', () => {
+    const frame = 'at f (https://h.example/a.js?token=SECRETN:1:2)';
+    const out = scrubStackLikeText(
+      `"Error: x\\n    ${frame}","u":"https://h.example/?token=SECRETO"`,
+    );
+    expect(out).not.toContain('SECRETN');
+    expect(out).not.toContain('SECRETO');
+  });
+
+  it('an unterminated or unquoted escaped stack is one string to its end (the last frame is scrubbed)', () => {
+    noLeak('Error: x\\n    at f (https://h.example/a.js?token=SECRETU:1:2)', 'SECRETU');
+    noLeak('"Error: x\\n    at f (https://h.example/a.js?token=SECRETU2:1:2)', 'SECRETU2');
+  });
+
+  it('escapes that hold no stack, with nothing for the scrubber to change, stay undefined (ordinary text)', () => {
+    expect(scrubStackLikeText('{"m":"done\\nat noon"}')).toBeUndefined();
+    expect(scrubStackLikeText('"a:1:2\\nbar"')).toBeUndefined();
+  });
+
+  it('escaped stack text is stable under a second pass', () => {
+    const once = scrubStackLikeText(
+      `${J(stack('at g (https://h.example/a.js?token=SECRETZ:5:6)'))}.`,
+    ) as string;
+    expect(scrubStackLikeText(once) ?? once).toBe(once);
+  });
+});
+
 describe('scrubStackLikeText: JSON-escaped line breaks', () => {
   const stack = ['Error: boom', `    ${f1}`, `    ${f2}`].join('\n');
   const escaped = JSON.stringify(stack).slice(1, -1);
@@ -554,7 +691,7 @@ describe('scrubStackLikeText: JSON-escaped line breaks', () => {
 
   it('a quote inside the last frame (a URL query) is skipped; the one after a position closes the string', () => {
     for (const q of ["'", '"']) {
-      const body = `Error: x\\n    at f (/a.js:1:2)\\n    at g (https://h.example/b.js?x=${q}a&token=SECRET2:3:4)`;
+      const body = `Error: x\\n    at f (/a.js:1:2)\\n    at g (https://h.example/b.js?x=\\${q}a&token=SECRET2:3:4)`;
       const out = scrubStackLikeText(`${q}${body}${q}`);
       expect(out).toBeDefined();
       expect(out).not.toContain('SECRET2');
@@ -719,8 +856,11 @@ describe('scrubStackLikeText: other layouts and ordinary text', () => {
     }));
     const mod = await import('./stack-reflow');
     expect(mod.scrubStackLikeText('look at that, at the end, at 10:30:45')).toBeUndefined();
-    expect(mod.scrubStackLikeText('a\\nb\\nat noon')).toBeUndefined();
     expect(scrub).not.toHaveBeenCalled();
+    // escaped breaks the scrubber is asked about all the same (fail closed); text it leaves as it was stays as written
+    expect(mod.scrubStackLikeText('a\\nb\\nat noon')).toBeUndefined();
+    expect(scrub).toHaveBeenCalledTimes(1);
+    scrub.mockClear();
     mod.scrubStackLikeText(`Error: x ${f1} ${f2}`);
     expect(scrub).toHaveBeenCalledTimes(1);
     vi.doUnmock('@bugsee/core');

@@ -20,6 +20,8 @@ import {
 //   unindented  a line that is one frame and starts at its first character (a trimmed stack): the scrubber reads frames by their indent
 //   prefixed    a line whose only frame is set off from the text before it by two or more blanks, or a tab: one space is prose (`stopped at f (/a.js:1:2)`)
 //   escaped     a text with no real line break whose literal `\n` breaks are the ones before an `at ` head, after a `:line:col`, or before an `fn@` frame line
+// The end of an escaped string is found through escaping (the first unescaped quote of the kind that opened it), never from what follows it; an end that stays
+// ambiguous (no opener, no close, a URL or data: opener behind it) fails closed: everything after the last break is scrubbed as part of the last frame.
 // Accepted limits (pinned by tests): text after the last frame on its line (`… +3ms`); a lone frame with a single space before it; a SpiderMonkey/JSC frame
 // that is flattened or prefixed (it is handled escaped); an escape in a text that also holds real line breaks; a `\\n` (escaped twice); the `\r` of an escaped `\r\n`;
 // a text holding TWO OR MORE escaped stack strings (`{"a":"…\n    at f (…)","b":"…"}`): only the last one's closing quote is set aside, so what follows the
@@ -231,29 +233,39 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
   endsInLineCol(text, from, to) ||
   (text.charCodeAt(to - 1) === CLOSE_PAREN && endsInLineCol(text, from, to - 1));
 
-// What may follow the quote that closes a stack string: the end of the text, a closing bracket, a blank or `;`; or a `,` / `:` and then the value around it (a key, a
-// bracket, a blank, a number, `true` / `false` / `null`), not URL content (`',&token=…`). A quote followed by anything else (`+x`, `.`, `/`) is taken as part of the frame.
-const STRING_END = /^(?:[})\]\s;]|$|[,:](?:[\s"'{[}\]\dtfn]|$))/;
+const AMBIGUOUS_TAIL = /:\/\/|data:/i;
 
-const QUOTE = /["']/g;
-/**
- * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`) and stands at a
- * boundary of the enclosing value, else -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
- * with (`"}`, `","code":5}`): the scrubber reads a frame by the end of its line, so that text is set aside before the scrub and put back after it.
- */
-const closingQuote = (text: string, from: number): number => {
-  QUOTE.lastIndex = from;
-  for (let quote = QUOTE.exec(text); quote; quote = QUOTE.exec(text)) {
-    if (
-      endsInPosition(text, from, quote.index) &&
-      STRING_END.test(text.slice(quote.index + 1, quote.index + 3))
-    )
-      return quote.index;
-  }
-  return -1;
+/** Whether the quote at `at` is escaped: preceded by an odd number of backslashes. */
+const isEscaped = (text: string, at: number): boolean => {
+  let odd = false;
+  while (text.charCodeAt(--at) === BACKSLASH) odd = !odd;
+  return odd;
 };
 
-/** A text with its escaped breaks turned into real line breaks, and what followed the stack string it held (see {@link closingQuote}). */
+/**
+ * The index of the quote that closes the string holding the escaped break at `brk` (`from` is where its last frame ends), else -1. The unescaped quotes of one kind alternate
+ * open / close (`"` JSON, `'` `util.inspect`), so the break is inside a string of that kind when an odd number of them lie before it, and the string ends at the next one
+ * at or after `from`. A message can hold the other kind (`it's`, `"hi"`), so each kind with an open string gives a candidate and the latest wins: a shorter tail is what ships
+ * unscrubbed. No open string, no close, or a URL / data: opener behind the close (the opener may be a message's own quote) is ambiguous and fails closed: -1, all that
+ * follows is part of the last frame.
+ */
+const stringEnd = (text: string, brk: number, from: number): number => {
+  let end = -1;
+  for (const kind of `"'`) {
+    const quotes: number[] = [];
+    for (let at = text.indexOf(kind); at >= 0; at = text.indexOf(kind, at + 1)) {
+      if (!isEscaped(text, at)) quotes.push(at);
+    }
+    if (quotes.filter((at) => at < brk).length % 2 < 1) continue;
+    const close = quotes.find((at) => at >= from) ?? -1;
+    if (close < 0) return -1;
+    end = MathMax(end, close);
+  }
+  // (`end` -1 slices the last character: a URL / data: opener is never one)
+  return AMBIGUOUS_TAIL.test(text.slice(end)) ? -1 : end;
+};
+
+/** A text with its escaped breaks turned into real line breaks, and what followed the stack string it held (see {@link stringEnd}). */
 interface Unescaped {
   readonly text: string;
   readonly tail: string;
@@ -270,6 +282,7 @@ const unescapeBreaks = (text: string): Unescaped | undefined => {
   if (brk < 0 || text.indexOf('\n') >= 0) return undefined;
   const pieces: string[] = [];
   let copied = 0;
+  const first = brk;
   while (brk >= 0) {
     const nextEscape = text.indexOf('\\n', brk + 2);
     const partEnd = nextEscape < 0 ? text.length : nextEscape;
@@ -288,7 +301,7 @@ const unescapeBreaks = (text: string): Unescaped | undefined => {
     brk = nextEscape;
   }
   if (pieces.length === 0) return undefined;
-  const quote = closingQuote(text, copied);
+  const quote = stringEnd(text, first, copied);
   pieces.push(text.slice(copied, quote < 0 ? text.length : quote));
   return { text: pieces.join(''), tail: quote < 0 ? '' : text.slice(quote) };
 };
@@ -310,12 +323,11 @@ const scrubLaidOut = (text: string): string | undefined => {
 export function scrubStackLikeText(text: string): string | undefined {
   const unescaped = unescapeBreaks(text);
   if (unescaped === undefined) return scrubLaidOut(text);
-  const scrubbed = scrubLaidOut(unescaped.text);
-  // Escapes that hold no stack (a `\n` inside a URL) leave the text to be judged as written.
-  if (scrubbed === undefined) return scrubLaidOut(text);
-  // What follows the stack string's closing quote is judged on its own (frames flattened after it).
-  const tail = scrubLaidOut(unescaped.tail) ?? unescaped.tail;
-  return (scrubbed + tail).split('\n').join('\\n');
+  // Never back to the text as written once escaped breaks were taken for a stack: what the re-laid text is not recognised as goes through the scrubber all the same.
+  const scrubbed = scrubLaidOut(unescaped.text) ?? scrubStackTextBounded(unescaped.text);
+  const out = (scrubbed + unescaped.tail).replace(/\n/g, '\\n');
+  // Text the scrubber left as it was is no stack: nothing to change.
+  return out === text ? undefined : out;
 }
 
 /**
