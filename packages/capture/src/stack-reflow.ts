@@ -32,6 +32,14 @@ import {
 
 const R = 114;
 const LF = 10;
+/** The scheme of an inline script, any case (the scrubber reads it that way), not inside a word (`metadata:`); one regexp, its position set before each search. */
+const DATA_SCHEME = /(?:^|\W)data:/gi;
+/** Where the first `data:` at or after `from` starts (at the character before it, when there is one), else -1. */
+const findData = (text: string, from = 0): number => {
+  DATA_SCHEME.lastIndex = from - 1; // below 0 it reads as 0
+  return DATA_SCHEME.exec(text)?.index ?? -1;
+};
+
 const BACKSLASH = 92;
 const CLOSE_PAREN = 41;
 const ZERO = 48;
@@ -136,9 +144,9 @@ const layOut = (text: string): Chunk[] | undefined => {
   if (from < 0) return undefined;
   const chunks: Chunk[] = [];
   // The first `data:` at or after the positions asked about (they only move forward, line by line): found again only once passed, so the search stays linear.
-  let dataAt = text.indexOf('data:');
+  let dataAt = findData(text);
   const nextData = (at: number): number => {
-    if (dataAt >= 0 && at > dataAt) dataAt = text.indexOf('data:', at);
+    if (dataAt >= 0 && at > dataAt) dataAt = findData(text, at);
     return dataAt;
   };
   let pos = 0;
@@ -221,21 +229,21 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
 
 /** What may follow the quote that closes a stack string: the end of the text, or a separator of the value around it (not a URL's `&token=…`). */
 const endsAString = (text: string, from: number): boolean =>
-  ',}]:) \t\r\n'.includes(text.charAt(from));
+  STRING_END.test(text.slice(from, from + 2));
+// the end of the text, a closing bracket or blank; or a `,` / `:` and then the value around it (a key, a bracket, a blank), not URL content (`',&token=…`)
+const STRING_END = /^(?:[})\]\s]|[,:][\s"'{[}\]]|$)/;
 
 /**
  * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`), else
  * -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
  * with (`"}`, `","code":5}`): the scrubber reads a frame by the end of its line, so that text is set aside before the scrub and put back after it.
  */
+const QUOTE = /["']/g;
 const closingQuote = (text: string, from: number): number => {
-  let double = text.indexOf('"', from);
-  let single = text.indexOf("'", from);
-  while (double >= 0 || single >= 0) {
-    const at = single < 0 || (double >= 0 && double < single) ? double : single;
-    if (endsInPosition(text, from, at) && endsAString(text, at + 1)) return at;
-    if (at === double) double = text.indexOf('"', at + 1);
-    else single = text.indexOf("'", at + 1);
+  QUOTE.lastIndex = from;
+  for (let quote = QUOTE.exec(text); quote; quote = QUOTE.exec(text)) {
+    if (endsInPosition(text, from, quote.index) && endsAString(text, quote.index + 1))
+      return quote.index;
   }
   return -1;
 };
@@ -339,7 +347,7 @@ export function scrubStackLikeTextOverBound(
   limit = SCRUB_INPUT_LIMIT,
 ): string | undefined {
   let head = text.slice(0, limit);
-  const data = head.indexOf('data:');
+  const data = findData(head);
   if (data >= 0) head = head.slice(0, data);
   let boundary = lastFrameStart(head);
   // A ` at ` inside a path (`look at files/a.js`) is no frame start: when the frame before it is left open, what is kept would end inside that frame, so the cut
@@ -349,15 +357,19 @@ export function scrubStackLikeTextOverBound(
       head.lastIndexOf('\n', boundary - 1),
       head.lastIndexOf('\\n', boundary - 2),
     );
-    for (
-      let previous = head.lastIndexOf(' at ', boundary - 4);
+    for (;;) {
+      const previous = head.lastIndexOf(' at ', boundary - 4);
       // `lastIndexOf` clamps a negative position to 0: a head that starts with ` at ` would find itself again and again, so it must lie before the cut
-      previous < boundary &&
-      previous > line &&
-      !endsInPosition(head, 0, skipBlanksBack(head, boundary, 0));
-      previous = head.lastIndexOf(' at ', boundary - 4)
-    )
+      if (previous >= boundary || previous <= line) break;
+      const end = skipBlanksBack(head, boundary, 0);
+      // closed: ends in a position, and no `(` was left open (its location may go on past the cut)
+      if (
+        endsInPosition(head, 0, end) &&
+        (head.charCodeAt(end - 1) === CLOSE_PAREN || !head.slice(previous, boundary).includes('('))
+      )
+        break;
       boundary = previous;
+    }
   }
   if (boundary <= 0) return undefined;
   const kept = head.slice(0, boundary);

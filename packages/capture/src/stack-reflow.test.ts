@@ -366,6 +366,78 @@ describe('scrubStackLikeText: a data: body is one unit (review of PR 727)', () =
   });
 });
 
+describe('scrubStackLikeText: review round 2 of PR 727', () => {
+  it('DATA: (any case, the scrubber reads the scheme case-insensitively) is one unit with its frame', () => {
+    for (const scheme of ['DATA:', 'Data:', 'data:']) {
+      const out = scrubStackLikeText(
+        `Error: x\n    at f (${scheme}text/javascript,x:1:2) at QSECRET (/p/a.js:1:2)`,
+      );
+      expect(out).toBeDefined();
+      expect(out).not.toContain('QSECRET');
+    }
+  });
+
+  it('an upper-case DATA: past the bound is cut like a data:', () => {
+    const t = `Error: x\n    at e (/a.js:1:2)\n    at f (DATA:text/javascript,Q at QSECRET:1:2) ${'x'.repeat(50)}`;
+    const out = scrubStackLikeTextOverBound(t, t.length - 5);
+    expect(out).toBeDefined();
+    expect(out).not.toContain('QSECRET');
+    expect(out).not.toContain('DATA');
+    expect(out).toContain('at e (/a.js:1:2)');
+  });
+
+  it('a "data:" inside another word (metadata:) is no data scheme: a prose frame stays as written', () => {
+    expect(
+      scrubStackLikeText('stopped at f (https://h.example/metadata:?token=KEEP:1:2)'),
+    ).toBeUndefined();
+  });
+
+  it('a word character before data: (a digit, a capital, an underscore) is no scheme either', () => {
+    for (const word of ['9data:', 'Xdata:', '_data:']) {
+      expect(
+        scrubStackLikeText(`stopped at f (https://h.example/${word}?token=KEEP:1:2)`),
+      ).toBeUndefined();
+    }
+  });
+
+  it('a quote and another separator-like character followed by a quote does not close the string', () => {
+    const out = scrubStackLikeText(
+      '"Error: x\\n    at f (https://h.example/a.js?x=1:2:3\'&"token=SECRET9:3:4)"',
+    );
+    expect(out).not.toContain('SECRET9');
+  });
+
+  it('an over-bound cut keeps frames without parentheses (nothing open)', () => {
+    const t = 'Error: x at /a.js:1:2 at /b.js:3:4 at /c.js:5:6';
+    const out = scrubStackLikeTextOverBound(t, t.indexOf('/c.js') + 3);
+    expect(out).toContain('at /b.js:3:4');
+    expect(out).not.toContain('/c.js');
+  });
+
+  it('a quote and a comma followed by URL content does not close the escaped string', () => {
+    const out = scrubStackLikeText(
+      '"Error: x\\n    at f (https://h.example/a.js?x=1:2:3\',&token=SECRET8:3:4)"',
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET8');
+    const bare = scrubStackLikeText('"Error: x\\n    at /a.js:1:2"');
+    expect(bare?.endsWith('/a.js:1:2"')).toBe(true);
+    for (const after of [',"code":5}', ', "a": 1', ',{', ',[', ': "x"', ': {']) {
+      expect(
+        scrubStackLikeText(`"Error: x\\n    at f (/a.js:1:2)"${after}`)?.endsWith(`"${after}`),
+      ).toBe(true);
+    }
+  });
+
+  it('an over-bound cut never keeps a frame whose parenthesis is open (the path may go on past the cut)', () => {
+    const t = '    at f (/home/alice/project/look:1:2 at files/a.js:3:4)';
+    const out = scrubStackLikeTextOverBound(`Error: ${'m'.repeat(30)}\n${t}`, t.length + 40 - 10);
+    expect(out).toBeDefined();
+    expect(out).not.toContain('alice');
+    expect(out).not.toContain('at f');
+  });
+});
+
 describe('scrubStackLikeText: JSON-escaped line breaks', () => {
   const stack = ['Error: boom', `    ${f1}`, `    ${f2}`].join('\n');
   const escaped = JSON.stringify(stack).slice(1, -1);

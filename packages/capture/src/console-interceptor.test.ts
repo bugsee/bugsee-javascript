@@ -1312,19 +1312,9 @@ describe('formatConsoleArgs: a nested Error keeps its cause, members and extras 
     expect(shown).toMatch(/level\d$/);
   });
 
-  it('scrubs a nested Error stack once (the string the serializer then visits is not scrubbed again)', async () => {
-    vi.resetModules();
-    const scrub = vi.fn((t: string) => t);
-    vi.doMock('@bugsee/core', async (original) => ({
-      ...(await original<object>()),
-      scrubStackTextBounded: scrub,
-    }));
-    const mod = await import('./console-interceptor');
-    const err = withStack('once', { code: 1 });
-    mod.formatConsoleArgs([{ err }]);
-    expect(scrub).toHaveBeenCalledTimes(1);
-    vi.doUnmock('@bugsee/core');
-    vi.resetModules();
+  it('the stack a nested Error shows is the one a top-level Error argument shows (scrubbing it again changes nothing)', () => {
+    const err = withStack('twice', { code: 1 });
+    expect(JSON.parse(formatConsoleArgs([{ err }])).err.stack).toBe(formatConsoleArgs([err]));
   });
 
   it('a top-level Error argument is unchanged (the stack string alone)', () => {

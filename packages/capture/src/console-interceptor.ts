@@ -89,8 +89,6 @@ const MAX_ERROR_EXTRAS = 16;
 const nestedScrub = (): ((value: unknown) => unknown) => {
   // Made at the first Error: most console objects hold none.
   let active: WeakSet<object> | undefined;
-  // The stacks already scrubbed: the serializer visits the string it is handed again, and a stack is scrubbed once.
-  let done: Set<string> | undefined;
   let described = 0;
 
   // The name and the message are the application's text and may hold a stack (`new Error(\`wrapped\n${inner.stack}\`)`): each is scrubbed, the serializer does not
@@ -105,7 +103,6 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
 
   const describe = (error: object, depth: number): unknown => {
     active ??= new WeakSet();
-    done ??= new Set();
     if (active.has(error)) return '[Circular]';
     // Past the bounds an Error is its name and message (no frames, so nothing to scrub)
     if (depth > MAX_ERROR_DEPTH || ++described > MAX_ERRORS) return plain(error);
@@ -115,9 +112,7 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
       const stack = stackOf(error);
       let hasMore = false;
       if (stack !== undefined) {
-        const scrubbed = scrubErrorStack(stack);
-        done.add(scrubbed);
-        out.stack = scrubbed;
+        out.stack = scrubErrorStack(stack);
       } else {
         // No frames to show: the name and message stand in when something else is shown beside them (alone, it stays what JSON made of it: `{}`).
         out.message = plain(error);
@@ -134,9 +129,8 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
         // `this.name = 'ValidationError'` (the usual custom-Error idiom) is already the stack's first line: no extra
         if (
           (key === 'name' || key === 'message') &&
-          stack !== undefined &&
           typeof value === 'string' &&
-          stack.includes(value)
+          stack?.includes(value)
         )
           continue;
         out[key] = member(value, depth + 1);
@@ -160,7 +154,7 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
   };
 
   return (value) => {
-    if (typeof value === 'string') return done?.has(value) ? value : scrubIfStack(value);
+    if (typeof value === 'string') return scrubIfStack(value);
     return typeof value === 'object' && value !== null && isGenuineError(value)
       ? describe(value, 0)
       : value;
