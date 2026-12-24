@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { recoverReports } from './capture-recovery';
 import { createInMemoryChunkStorage } from './chunk-storage';
 import { createClient } from './client';
+import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createFileChunkBackend } from './file-chunk-backend';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
+import { createReportingRequest, type ReportingRequest } from './reporting';
 import type { Bundle, UploadPipeline } from './transport';
 
 // #708: a report's id is the key the collector deduplicates its create-issue on (spec: bugsee/specs#117). The live upload and a
@@ -15,6 +17,24 @@ const getEnvironment = (): EnvironmentEnvelope => ({
   runtime: { type: 'web', version: '' },
   sdk: { version: '0', type: 'javascript' },
 });
+
+// A detection provider's submit, the path a renderer-gone report takes.
+async function submitVia(
+  client: ReturnType<typeof createClient>,
+  request: ReportingRequest,
+): Promise<void> {
+  let sink: ((r: ReportingRequest) => unknown) | undefined;
+  client.addDetectionProvider({
+    name: 'test-provider',
+    start: (_c, submit) => {
+      sink = submit;
+    },
+    stop: () => {},
+  });
+  client.launch();
+  sink?.(request);
+  await client.flush();
+}
 
 describe('idempotency_key: one report, one key, on every attempt', () => {
   it('a recovered upload sends the SAME key as the live attempt of that report', async () => {
@@ -77,5 +97,131 @@ describe('idempotency_key: one report, one key, on every attempt', () => {
     expect(keys[0]).toEqual(expect.any(String));
     expect(keys[1]).toEqual(expect.any(String));
     expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  // #731: a provider that already knows the key (a Crashpad dump's `nc-` key) names it on the request.
+  it('a request built with an idempotencyKey sends exactly that key, as wire key and bundle reportId', async () => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+    });
+    const key = `nc-${'a'.repeat(40)}`;
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: key }),
+    );
+    expect((live.mock.calls[0]?.[0] as Bundle).request.idempotency_key).toBe(key);
+    expect((live.mock.calls[0]?.[0] as IdentifiedBundle).reportId).toBe(key);
+  });
+
+  it.each([
+    '../x',
+    '',
+    'a b',
+    'x'.repeat(65),
+  ])('an idempotencyKey that does not fit the contract (%j) is ignored: a fresh key is generated', async (bad) => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+    });
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: bad }),
+    );
+    const sent = (live.mock.calls[0]?.[0] as Bundle).request.idempotency_key;
+    expect(sent).not.toBe(bad);
+    expect(sent).toEqual(expect.any(String));
+  });
+
+  it.each([
+    ['a copy', (r: ReportingRequest): unknown => ({ ...r, report: { ...r.report } })],
+    ['the same object', (r: ReportingRequest): unknown => r],
+    [
+      'a copy failing the checks (neutralised)',
+      (r: ReportingRequest): unknown => ({ ...r, report: { ...r.report, labels: 5 } }),
+    ],
+  ])('keeps the named key when a `before` handler returns %s (#731)', async (_name, before) => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+      onError: () => {},
+    });
+    client.setReportHandler?.({ before: before as never });
+    const key = `nc-${'b'.repeat(40)}`;
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: key }),
+    );
+    expect((live.mock.calls[0]?.[0] as Bundle).request.idempotency_key).toBe(key);
+  });
+
+  it('a `before` result that names a key of its own keeps it (the carried key never overwrites)', async () => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+    });
+    const own = `nc-${'d'.repeat(40)}`;
+    client.setReportHandler?.({
+      before: (r) =>
+        createReportingRequest({
+          source: r.source,
+          idempotencyKey: own,
+        }) as ReportingRequest,
+    });
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: `nc-${'e'.repeat(40)}` }),
+    );
+    expect((live.mock.calls[0]?.[0] as Bundle).request.idempotency_key).toBe(own);
+  });
+
+  it('accepts a key of exactly 64 characters', async () => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+    });
+    const key = 'k'.repeat(64);
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: key }),
+    );
+    expect((live.mock.calls[0]?.[0] as Bundle).request.idempotency_key).toBe(key);
+  });
+
+  it('stores the marker under the named key', async () => {
+    const markers = new Map<string, ReportMarker>();
+    const store: ReportMarkerStore = {
+      put: (marker) => {
+        markers.set(marker.request.id, marker);
+      },
+      list: () => [...markers.values()],
+      remove: () => {},
+    };
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: vi.fn(async () => ({ ok: true })),
+        flush: vi.fn(async () => true),
+        drop: vi.fn(),
+      },
+      appToken: 'tok',
+      getEnvironment,
+      reportMarkers: { store, generation: 7 },
+    });
+    const key = `nc-${'c'.repeat(40)}`;
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: key }),
+    );
+    expect([...markers.keys()]).toEqual([key]);
   });
 });

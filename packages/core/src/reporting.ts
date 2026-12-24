@@ -752,6 +752,27 @@ export interface ReportingRequestInit {
    * NOTHING otherwise (never a second report). Kept off the request, as {@link upgradeTargetOf} reads it.
    */
   upgradeOf?: ReportingRequest;
+  /**
+   * The key this report is submitted under, when its producer already knows it (#731: a renderer-gone report that holds a Crashpad dump
+   * sends the `nc-` key a later recovery of that dump derives, so the collector de-duplicates the two). It becomes the report id the
+   * client keys the submission by and the wire `idempotency_key`. Used only when it is a valid report id of at most 64 characters (the
+   * collector's limit); otherwise ignored and a fresh key is generated. Kept off the request, as {@link idempotencyKeyOf} reads it.
+   */
+  idempotencyKey?: string;
+}
+
+const idempotencyKeys = new WeakMap<ReportingRequest, string>();
+
+/** Carries the key `from` asked to be submitted under onto `to`, a copy it became (`before` returned one, #731). @internal */
+export function carryIdempotencyKey(from: ReportingRequest, to: ReportingRequest): void {
+  const key = idempotencyKeys.get(from);
+  if (key !== undefined && !idempotencyKeys.has(to)) idempotencyKeys.set(to, key);
+}
+
+/** The key `request` asked to be submitted under (`ReportingRequestInit.idempotencyKey`), when it is a usable one. @internal */
+export function idempotencyKeyOf(request: ReportingRequest): string | undefined {
+  const key = idempotencyKeys.get(request);
+  return key !== undefined && isReportId(key) && key.length <= 64 ? key : undefined;
 }
 
 // The report an upgrade-only request stands for (see `ReportingRequestInit.upgradeOf`), out-of-band like the thrown value.
@@ -1048,6 +1069,9 @@ export function createReportingRequest(
   thrownValues.set(request, init.thrown);
   if (init.upgradeOf !== undefined) {
     upgradeTargets.set(request, init.upgradeOf);
+  }
+  if (init.idempotencyKey !== undefined) {
+    idempotencyKeys.set(request, init.idempotencyKey);
   }
   return request;
 }

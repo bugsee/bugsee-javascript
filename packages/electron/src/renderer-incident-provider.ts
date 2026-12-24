@@ -66,6 +66,8 @@ export interface RendererGoneIncident {
   exitCode?: number;
   windowId: number;
   dump?: HarvestedDump;
+  /** The report key derived from the dump's name (core `nativeCrashKey`); absent without a dump or a digest. */
+  idempotencyKey?: string;
 }
 
 export class RendererIncidentProvider extends DetectionProviderBase {
@@ -187,11 +189,19 @@ export class RendererIncidentProvider extends DetectionProviderBase {
     }
   }
 
-  /** Submit an incident synthesised from `render-process-gone`. */
+  /**
+   * Submit an incident synthesised from `render-process-gone`.
+   *
+   * `incident.idempotencyKey` (the `nc-` key of the dump it holds, which the handler derives BEFORE claiming the dump, #731) keys the
+   * report, so a later native recovery of the same dump sends the same key and the collector files one issue. Submitting stays
+   * synchronous: the claim that deletes the dump and the marker write that preserves the report are in one run.
+   */
   submitGone(incident: RendererGoneIncident): void {
     try {
+      const idempotencyKey = incident.idempotencyKey;
       const request = this.createCrashReport({
         summary: `Renderer process gone: ${incident.reason}`,
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
       });
       const report = request.report as unknown as Record<string, unknown>;
       report.electron_window_id = incident.windowId;

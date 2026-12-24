@@ -8,6 +8,7 @@ import {
   createReportingRequest,
   floodControlExemption,
   type HarvestedDump,
+  idempotencyKeyOf,
   isUrlFiltered,
   type ReportingRequest,
   type UploadPipeline,
@@ -375,6 +376,14 @@ describe('RendererIncidentProvider — render-process-gone incidents', () => {
     const attachments = (submitted[0]?.report as { attachments?: Array<{ name: string }> })
       .attachments;
     expect(attachments?.[0]?.name).toBe('r.dmp');
+  });
+
+  it('keys the report by the incident idempotencyKey when given; without one it keeps the generated key (#731)', () => {
+    const { provider, submitted } = started();
+    provider.submitGone({ reason: 'crashed', windowId: 1, idempotencyKey: `nc-${'a'.repeat(40)}` });
+    provider.submitGone({ reason: 'oom', windowId: 1 });
+    expect(idempotencyKeyOf(submitted[0] as ReportingRequest)).toBe(`nc-${'a'.repeat(40)}`);
+    expect(idempotencyKeyOf(submitted[1] as ReportingRequest)).toBeUndefined();
   });
 
   it('omits attachments entirely when no dump was claimed', () => {
