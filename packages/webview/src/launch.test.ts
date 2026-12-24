@@ -2466,31 +2466,38 @@ describe('launch (webview)', () => {
       expect((fake.msgs()[0] as HelloMessage).caps).not.toContain('obscuring');
     });
 
-    it('does NOT declare `obscuring` when opted out via captureObscuring:false', () => {
+    it('captureObscuring:false is a no-op: obscuring is still declared and pulled, with ONE deprecation report', () => {
       const fake = fakeGlobal();
-      const dom = fakeDomDocument();
+      const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(5)] });
+      const onError = vi.fn();
       track(
         'tok',
         baseOptions({
           global: fake.global,
           document: dom.document as unknown as Document,
           captureObscuring: false,
+          onError,
         }),
       );
-      expect((fake.msgs()[0] as HelloMessage).caps).not.toContain('obscuring');
-      expect(fake.global.__bugsee_bridge?.snapshot()).toBe('[]'); // pull returns empty when off
+      expect((fake.msgs()[0] as HelloMessage).caps).toContain('obscuring');
+      expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toHaveLength(1);
+      const dep = onError.mock.calls.filter((c) =>
+        String((c[0] as Error).message).startsWith('captureObscuring is deprecated'),
+      );
+      expect(dep).toHaveLength(1);
     });
 
-    // `captureObscuring ?? true` made `0`, `''` and `null` (nullish aside) switch the masking OFF. It is a
-    // PROTECTIVE option, so an invalid value keeps it ON (fail-on) and tells onError; only boolean false opts out.
+    // `captureObscuring ?? true` once made `0`, `''` and `null` switch the masking OFF. The option is now ignored
+    // entirely: whatever its value, obscuring stays ON and ONE deprecation is reported.
     it.each([
+      true,
       0,
       '',
       'false',
       'true',
       1,
       null,
-    ])('captureObscuring=%j (invalid) keeps obscuring ON and reports', (bad) => {
+    ])('captureObscuring=%j keeps obscuring ON and reports the deprecation once', (bad) => {
       const fake = fakeGlobal();
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(5)] });
       const onError = vi.fn();
@@ -2506,13 +2513,13 @@ describe('launch (webview)', () => {
       expect((fake.msgs()[0] as HelloMessage).caps).toContain('obscuring');
       expect(
         onError.mock.calls.filter((c) =>
-          String((c[0] as Error).message).startsWith('captureObscuring must be a boolean'),
+          String((c[0] as Error).message).startsWith('captureObscuring is deprecated'),
         ),
       ).toHaveLength(1);
     });
 
-    it('captureObscuring=true / absent keep obscuring on without reporting', () => {
-      for (const over of [{ captureObscuring: true }, {}]) {
+    it('captureObscuring absent keeps obscuring on without reporting', () => {
+      for (const over of [{}, { captureObscuring: undefined }]) {
         const fake = fakeGlobal();
         const onError = vi.fn();
         track(
@@ -2529,7 +2536,7 @@ describe('launch (webview)', () => {
       }
     });
 
-    it('a SUB-frame with an invalid captureObscuring still runs its composer (bubbles to the parent)', () => {
+    it('a SUB-frame with a captureObscuring option still runs its composer (bubbles to the parent)', () => {
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(1)] });
       const win = fakeEventTarget();
       const parentPost = vi.fn();
@@ -2882,8 +2889,8 @@ describe('launch (webview)', () => {
         expect(JSON.parse(binding?.snapshot() ?? '[]')).toEqual(rects);
       });
 
-      it('the only switch is the HOST launch option, and an invalid value keeps masking ON', () => {
-        for (const bad of [0, '', null, 'false', {}, []]) {
+      it('no host launch option switches masking off either (captureObscuring is a deprecated no-op)', () => {
+        for (const bad of [false, 0, '', null, 'false', {}, []]) {
           const { fake } = setup({ captureObscuring: bad as never, onError: vi.fn() });
           expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
         }

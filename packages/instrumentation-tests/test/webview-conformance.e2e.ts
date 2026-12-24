@@ -346,6 +346,22 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     expect(validateMessage({ ...base, p: [{ type: 'text' }] })).toBe(false);
   });
 
+  it('no host option switches masking off: captureObscuring:false is ignored and obscuring is still declared and pulled', () => {
+    const input = document.createElement('input');
+    input.type = 'password';
+    document.body.appendChild(input);
+    const errors: unknown[] = [];
+    const { rx } = track(boot({ captureObscuring: false, onError: (e) => errors.push(e) }));
+    expect(rx.byKind('hello')[0]?.caps).toContain('obscuring');
+    expect(JSON.parse(rx.host.__bugsee_bridge?.snapshot() ?? '[]')).toHaveLength(1);
+    expect(
+      errors.filter((e) =>
+        String((e as Error).message).startsWith('captureObscuring is deprecated'),
+      ),
+    ).toHaveLength(1);
+    input.remove();
+  });
+
   it('no control message, however authenticated, switches masking off', () => {
     const { rx } = track(boot());
     const input = document.createElement('input');

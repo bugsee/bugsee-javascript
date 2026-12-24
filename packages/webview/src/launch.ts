@@ -51,7 +51,6 @@ import {
   createServiceContainer,
   type DetectedReportLimitOptions,
   FAIL_CLOSED_BOOLEAN_OPTION,
-  FAIL_ON_BOOLEAN_OPTION,
   type FilterStore,
   FiltersToken,
   getCarrierBlackout,
@@ -107,20 +106,12 @@ import { createWebViewReportPipeline } from './webview-report-pipeline';
 /** The SDK version reported in the handshake (default) + published on the injectable `BugseeWebView` global. */
 export const SDK_VERSION = BUGSEE_SDK_VERSION;
 
-/** WebView-local identifier of the `captureObscuring` switch: no cross-SDK identity. */
 /** How long a blackout announcement waits for native's handshake reply before "not declared support" is judged. */
 const NATIVE_REPLY_DEADLINE_MS = 5000;
-const OBSCURING_OPTION_KEY = 'com.bugsee.option.capture.obscuring';
 
-/** The shared options plus the WebView's own. `captureObscuring` is protective: invalid => ON + reported. */
+/** The shared options plus the WebView's own. (There is no obscuring switch: masking is not optional.) */
 const WEBVIEW_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
   ...COMMON_OPTION_DEFINITIONS,
-  {
-    friendly: 'captureObscuring',
-    key: OBSCURING_OPTION_KEY,
-    default: true,
-    ...FAIL_ON_BOOLEAN_OPTION,
-  },
   // `user_idle_state` is behavioural data: OPT-IN, only boolean `true` enables it (same switch as @bugsee/browser).
   {
     friendly: 'captureUserIdle',
@@ -274,12 +265,8 @@ export interface BugseeWebViewLaunchOptions {
    */
   limitDetectedReports?: boolean | DetectedReportLimitOptions;
   /**
-   * Stream the viewport rects of sensitive elements (password / payment inputs + `.bugsee-hide`) so native masks
-   * them in its captured frames. Default true. When on, the SDK declares the `obscuring` capability and streams
-   * rects native ADDS to its own mask (native never stands its masking down for a page-supplied claim).
-   *
-   * Turning it off does NOT fall back to legacy masking: on the advanced path the legacy in-page script is not
-   * injected, so opting out leaves this SDK contributing no rects at all.
+   * @deprecated Masking is NOT optional and cannot be switched off. This option is accepted for compatibility, IGNORED
+   * (obscuring stays on whatever its value) and reported once through `onError`. Remove it.
    */
   captureObscuring?: boolean;
   /**
@@ -591,8 +578,14 @@ export function launchWithSeams(
     WEBVIEW_OPTION_DEFINITIONS,
     options.onError,
   );
-  // Obscuring PROTECTS (it masks secure fields in native's frames): an invalid value keeps it ON.
-  const obscuringEnabled = resolved.options.get<boolean>(OBSCURING_OPTION_KEY, true);
+  // Masking is not switchable. The retired `captureObscuring` option is accepted for compatibility, ignored, and reported once.
+  if (options.captureObscuring !== undefined) {
+    options.onError?.(
+      new Error(
+        'captureObscuring is deprecated and ignored: masking of sensitive fields cannot be switched off',
+      ),
+    );
+  }
 
   const services = createServiceContainer();
 
@@ -835,7 +828,7 @@ export function launchWithSeams(
   // HAS a window. `isTopFrame` is derived from `win`, so `!isTopFrame` already implies it is defined —
   // spelling it here keeps the composer's `window` unconditional instead of leaving an unreachable branch.
   if (win !== undefined && !isTopFrame) {
-    if (obscuringEnabled && domDocument !== undefined) {
+    if (domDocument !== undefined) {
       const childComposer = createObscuringComposer({
         document: domDocument as unknown as ComposerDocument,
         window: win as unknown as ComposerWindow,
@@ -1089,7 +1082,7 @@ export function launchWithSeams(
   //   - a SUB-frame runs a composer that `postMessage`s its (composed) viewport rects to its parent — handled
   //     by the sub-frame branch above, which returns before reaching here.
   // (Native never drops its own masking for this. The union is what makes the whole path monotone.)
-  if (obscuringEnabled && domDocument !== undefined) {
+  if (domDocument !== undefined) {
     obscuring = createObscuringChannel({
       bridge,
       document: domDocument as unknown as ComposerDocument,

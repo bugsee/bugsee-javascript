@@ -223,6 +223,8 @@ const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #729 entry below
 // 294 KiB raw limit was 301,056 B; 829 B of raw headroom, 232 B on gzip). The growth is review-driven masking code in `@bugsee/webview`: observing
 // roots whose host is not in the page yet, scroll inside a shadow tree, the open-root rescan of tracked roots, the change gate on the mutation
 // path and the bubble baseline reset. No structural fix: it is the in-WebView mask source.
+// Final measured head of #729: 301,341 B raw / 104,237 B gzip (739 B raw / 211 B gzip headroom). The 295 KiB raw (and 102 KiB gzip) limit is
+// owner-approved 2026-12-24, beyond the 4 KiB standing raise (#727 merges after and needs its own combined raise, about 299 / 104 KiB, already approved).
 const RAW_BUDGET = 295 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
