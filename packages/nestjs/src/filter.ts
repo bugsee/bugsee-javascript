@@ -1,6 +1,6 @@
 import { captureCallSiteStack, readCallerOptions } from '@bugsee/core';
 import type { Bugsee } from '@bugsee/node';
-import { ReflectApply } from '@bugsee/util';
+import { settleThenReport } from '@bugsee/util';
 import { type ArgumentsHost, Catch } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import {
@@ -98,56 +98,20 @@ export function BugseeExceptionCaptured(givenOptions: NestAdapterOptions = {}): 
     ): unknown {
       // Taken NOW: a report filed after an async filter settles would see only microtask frames.
       const callSiteStack = captureCallSiteStack(bugseeCapturedCatch);
+      // `settleThenReport` swallows a throw from this, so reporting never breaks the user's filter.
       const file = (recovered: boolean): void => {
-        try {
-          const client = getClient();
-          if (client !== undefined) {
-            const req = host.switchToHttp().getRequest<NestHttpRequest>();
-            reportErrorOnce(client, exception, {
-              shouldReport,
-              route: matchedRoute(req),
-              recovered,
-              ...(callSiteStack !== undefined ? { callSiteStack } : {}),
-            });
-          }
-        } catch {
-          // never let reporting break the user's filter
+        const client = getClient();
+        if (client !== undefined) {
+          const req = host.switchToHttp().getRequest<NestHttpRequest>();
+          reportErrorOnce(client, exception, {
+            shouldReport,
+            route: matchedRoute(req),
+            recovered,
+            ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+          });
         }
       };
-      let result: unknown;
-      try {
-        result = original.apply(this, [exception, host, ...rest]);
-      } catch (thrown) {
-        file(false); // the app's filter itself failed: nobody recovered
-        throw thrown;
-      }
-      // `then` is read ONCE and called through that reference: a hostile getter or a throwing `then` proves no recovery.
-      let thenFn: unknown;
-      try {
-        thenFn = (result as { then?: unknown } | null | undefined)?.then;
-      } catch {
-        file(false);
-        return result;
-      }
-      if (typeof thenFn !== 'function') {
-        file(true);
-        return result;
-      }
-      try {
-        return ReflectApply(thenFn, result, [
-          (value: unknown) => {
-            file(true);
-            return value;
-          },
-          (thrown: unknown) => {
-            file(false);
-            throw thrown;
-          },
-        ]);
-      } catch {
-        file(false);
-        return result;
-      }
+      return settleThenReport(() => original.apply(this, [exception, host, ...rest]), file);
     };
     return descriptor;
   };
