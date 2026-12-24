@@ -18,7 +18,8 @@ import { ObjectDefineProperty, ObjectGetOwnPropertyDescriptor, ReflectApply } fr
 // === theirFunction` is false from then on. A page that REPLACES the property later (a polyfill assigning its own function) displaces it, so
 // `ensure()` re-wraps whatever is there — it runs on every read of the roots. The residual hole, stated rather
 // than hidden: a closed root created through a page's own replacement, in the gap before the next `ensure()`,
-// is unobservable; so is a closed root created by declarative shadow DOM (`<template shadowrootmode>`),
+// is unobservable; so are closed roots for the whole session when the page defines `attachShadow` as an
+// accessor (reported once through the error sink); so is a closed root created by declarative shadow DOM (`<template shadowrootmode>`),
 // which involves no `attachShadow` call at all. Open roots in both cases are found through `shadowRoot`.
 
 /** A node that can be queried: a document or a shadow root. */
@@ -139,7 +140,17 @@ export function createShadowTracker(opts: {
         return;
       }
       const d = ObjectGetOwnPropertyDescriptor(proto, 'attachShadow');
-      if (d === undefined || typeof d.value !== 'function' || d.value === wrapper) {
+      if (d === undefined || (wrapper !== undefined && d.value === wrapper)) {
+        return; // no shadow DOM on this engine, or already ours
+      }
+      if (typeof d.value !== 'function') {
+        // A getter or a non-function: there is nothing to wrap, so closed roots stay invisible for the session. Say so, once.
+        installFailed = true;
+        onError?.(
+          new Error(
+            'Bugsee: attachShadow is not a plain function property; closed shadow roots cannot be observed',
+          ),
+        );
         return;
       }
       try {

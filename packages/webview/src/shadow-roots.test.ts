@@ -195,15 +195,21 @@ describe('attachShadow wrapper', () => {
   it('leaves an accessor property alone', () => {
     const get = vi.fn(() => nativeAttach);
     Object.defineProperty(proto, 'attachShadow', { get, configurable: true });
-    const t = createShadowTracker({ proto });
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    t.ensure();
     t.ensure();
     expect(Object.getOwnPropertyDescriptor(proto, 'attachShadow')?.get).toBe(get);
+    expect(onError).toHaveBeenCalledTimes(1); // told once: closed roots are invisible for the session
+    expect(String((onError.mock.calls[0]?.[0] as Error).message)).toContain('closed shadow roots');
   });
 
   it('leaves a non-function property alone', () => {
     proto.attachShadow = 42;
-    createShadowTracker({ proto }).ensure();
+    const onError = vi.fn();
+    createShadowTracker({ proto, onError }).ensure();
     expect(proto.attachShadow).toBe(42);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('does nothing when there is no attachShadow at all', () => {

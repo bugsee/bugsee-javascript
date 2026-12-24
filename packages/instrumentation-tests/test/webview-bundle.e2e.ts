@@ -213,8 +213,8 @@ const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #729 entry below
 // rules, which keep ordinary log text away from the scrubber) and the nested scrub (`scrubNested`, the `mapValue` hook of `jsonSafeStringify`) in
 // the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
 // Raised again, on purpose, to 294 KiB raw (301,056 B) / 102 KiB gzip (104,448 B) under the owner's standing approval for the Web API audit
-// series (2026-12-24, #729): 296,772 B raw / 102,486 B gzip on main to 299,895 B raw / 103,730 B gzip (+3,123 / +1,244; the previous limits
-// were 296,960 B raw and 103,424 B gzip, both exceeded; 1,161 B of raw headroom, 718 B on gzip). The growth is the masking parity code in
+// series (2026-12-24, #729): 296,772 B raw / 102,486 B gzip on main to 300,482 B raw / 103,919 B gzip (+3,710 / +1,433; the previous limits
+// were 296,960 B raw and 103,424 B gzip, both exceeded; 574 B of raw headroom, 529 B on gzip). The growth is the masking parity code in
 // `@bugsee/webview` itself: the `attachShadow` observer and shadow-root registry (`shadow-roots.ts`), the per-root mutation observation
 // and open-root discovery, the change-gated freshness sampler (ResizeObserver, `document.fonts`, CSS motion, the no-ResizeObserver
 // backstop) and the secure-field `focused` flag. No structural fix: it is the in-WebView mask source, which has no other home.

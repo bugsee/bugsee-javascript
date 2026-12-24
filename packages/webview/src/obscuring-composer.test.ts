@@ -648,3 +648,55 @@ describe('createObscuringComposer — the secure-field focus flag', () => {
     c.stop();
   });
 });
+
+describe('createObscuringComposer — the change gate sees sub-frame movement', () => {
+  it('a layout-only move of a child iframe is posted although this frame own rects did not change', () => {
+    vi.useFakeTimers();
+    try {
+      const childWin = {};
+      let top = 50;
+      const iframe = {
+        contentWindow: childWin,
+        getBoundingClientRect: () => ({ top, left: 0, bottom: top + 100, right: 100 }),
+      };
+      const doc = fakeDoc({ iframe: [iframe] });
+      const win = fakeWin();
+      const onCompose = vi.fn();
+      let resize: () => void = () => undefined;
+      const c = createObscuringComposer({
+        document: doc,
+        window: win,
+        isTopFrame: true,
+        onCompose,
+        resizeObserver: class {
+          constructor(cb: () => void) {
+            resize = cb;
+          }
+          observe(): void {}
+          disconnect(): void {}
+        } as never,
+      });
+      c.start();
+      win.fire('message', {
+        source: childWin,
+        data: BUBBLE([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]),
+      });
+      resize();
+      vi.advanceTimersByTime(100); // baseline
+      onCompose.mockClear();
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).not.toHaveBeenCalled(); // nothing moved
+      top = 80; // a banner above the iframe grew
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).toHaveBeenCalledTimes(1);
+      expect(onCompose.mock.calls[0]?.[0]).toEqual([
+        { type: 'text', top: 81, left: 2, bottom: 83, right: 4 },
+      ]);
+      c.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

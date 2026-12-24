@@ -167,6 +167,69 @@ describe('the secure-field focus flag', () => {
   });
 });
 
+describe('focus moving inside ONE shadow tree', () => {
+  it.each([
+    'open',
+    'closed',
+  ] as const)('re-posts when focus moves between two fields of a %s root', (mode) => {
+    const root = host().attachShadow({ mode });
+    html(root, '<input id="a" type="text" class="bugsee-hide"><input id="b" type="password">');
+    const onChange = vi.fn<(a: SecureArea[]) => void>();
+    const src = createObscuringSource({ document, window, onChange, shadow: tracker });
+    src.start();
+    (root.getElementById('a') as HTMLInputElement).focus();
+    onChange.mockClear();
+    (root.getElementById('b') as HTMLInputElement).focus(); // the document sees no focus event for this move
+    expect(onChange).toHaveBeenCalled();
+    const areas = onChange.mock.calls.at(-1)?.[0] ?? [];
+    expect(areas.filter((a) => a.focused === true)).toHaveLength(1);
+    onChange.mockClear();
+    (root.getElementById('b') as HTMLInputElement).blur();
+    expect(onChange).toHaveBeenCalled();
+    src.stop();
+    onChange.mockClear();
+    (root.getElementById('a') as HTMLInputElement).focus();
+    expect(onChange).not.toHaveBeenCalled(); // listeners swept on stop
+  });
+
+  it('a focus / blur delivered only to the root (a browser does this for a move inside one tree) re-posts, and stop() removes it', () => {
+    const root = host().attachShadow({ mode: 'closed' });
+    html(root, '<input type="password">');
+    const onChange = vi.fn<(a: SecureArea[]) => void>();
+    const src = createObscuringSource({ document, window, onChange, shadow: tracker });
+    src.start();
+    onChange.mockClear();
+    root.dispatchEvent(new Event('focus')); // non-bubbling: the document never sees it
+    root.dispatchEvent(new Event('blur'));
+    expect(onChange).toHaveBeenCalledTimes(2);
+    const removed: string[] = [];
+    const realRemove = root.removeEventListener.bind(root);
+    root.removeEventListener = ((type: string, l: never, o: never) => {
+      removed.push(type);
+      realRemove(type, l, o);
+    }) as never;
+    src.stop();
+    expect(removed).toEqual(expect.arrayContaining(['focus', 'blur', 'transitionrun']));
+    onChange.mockClear();
+    root.dispatchEvent(new Event('focus'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('a focus move on a root stop() could not sweep is gated', () => {
+    const h = host();
+    const root = h.attachShadow({ mode: 'closed' });
+    html(root, '<input id="a" type="password">');
+    const onChange = vi.fn<(a: SecureArea[]) => void>();
+    const src = createObscuringSource({ document, window, onChange, shadow: tracker });
+    src.start();
+    h.remove();
+    src.stop();
+    onChange.mockClear();
+    root.dispatchEvent(new Event('focus'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
 /** Run the source until `n` changes arrive (jsdom MutationObserver callbacks are microtasks). */
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 

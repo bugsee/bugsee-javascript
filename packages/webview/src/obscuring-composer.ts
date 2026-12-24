@@ -204,7 +204,20 @@ export function createObscuringComposer(opts: {
     emit();
   };
 
+  /** The part of the composed output this frame's own rects do not capture: where each child iframe sits now. */
+  const layoutSignature = (): string => {
+    const parts: number[] = [];
+    for (const win of childAreas.keys()) {
+      const r = iframeFor(win)?.getBoundingClientRect();
+      if (r !== undefined) {
+        parts.push(MathFloor(r.left), MathFloor(r.top));
+      }
+    }
+    return parts.join(',');
+  };
+
   const source = createObscuringSource({
+    signature: layoutSignature,
     document,
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
     onChange: (areas) => {

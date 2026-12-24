@@ -190,6 +190,8 @@ export function createObscuringSource(opts: {
   mutationObserver?: MutationObserverCtor;
   /** ResizeObserver constructor; injectable for tests. Default `globalThis.ResizeObserver`; when neither exists a poll stands in. */
   resizeObserver?: ResizeObserverCtor;
+  /** Extra state folded into the change gate: what the composer adds to this frame's own rects (sub-frame offsets). */
+  signature?: () => string;
   /** Shadow-root tracker; injectable for tests. Default the per-realm one over `Element.prototype`. */
   shadow?: ShadowTracker;
   /** Where a collection/attach failure is reported. Without it the downgrade is silent. */
@@ -216,7 +218,7 @@ export function createObscuringSource(opts: {
   const refresh = (): void => {
     try {
       const next = areas();
-      const sig = JSONStringify(next);
+      const sig = JSONStringify(next) + (opts.signature?.() ?? '');
       if (sig !== lastSig) {
         lastSig = sig;
         onChange(next);
@@ -278,16 +280,33 @@ export function createObscuringSource(opts: {
     addEventListener?(type: string, listener: () => void, options?: unknown): void;
     removeEventListener?(type: string, listener: () => void, options?: unknown): void;
   };
-  const watchMotion = (target: Listenable): void => {
+  // Focus moving between two fields of ONE shadow tree stops at the shadow boundary (the document sees no event), so a root
+  // listens for it itself. The document already has its own focus / blur listeners, hence `withFocus`.
+  const onFocusMove = (): void => {
+    if (started) {
+      recompute();
+    }
+  };
+  const watchMotion = (target: Listenable, withFocus = false): void => {
     // No detach closure per root: it would pin every root a long session ever created. `stop()` sweeps the live
     // ones, and `started` gates the handler for any that is left.
     for (const type of [...MOTION_STARTS, ...MOTION_ENDS]) {
       target.addEventListener?.(type, onMotion as () => void, { capture: true, passive: true });
     }
+    if (withFocus) {
+      for (const type of DOCUMENT_EVENTS) {
+        target.addEventListener?.(type, onFocusMove, { capture: true, passive: true });
+      }
+    }
   };
-  const unwatchMotion = (target: Listenable): void => {
+  const unwatchMotion = (target: Listenable, withFocus = false): void => {
     for (const type of [...MOTION_STARTS, ...MOTION_ENDS]) {
       target.removeEventListener?.(type, onMotion as () => void, { capture: true, passive: true });
+    }
+    if (withFocus) {
+      for (const type of DOCUMENT_EVENTS) {
+        target.removeEventListener?.(type, onFocusMove, { capture: true, passive: true });
+      }
     }
   };
 
@@ -316,7 +335,7 @@ export function createObscuringSource(opts: {
       for (const root of shadow.roots()) {
         // Roots whose host is disconnected are not swept: their listener holds only this closure, and the handler is gated.
         try {
-          unwatchMotion(root as Listenable);
+          unwatchMotion(root as Listenable, true);
         } catch (error) {
           onError?.(error);
         }
@@ -346,7 +365,7 @@ export function createObscuringSource(opts: {
     // So every root the tracker knows — and every one it records later — gets observed too.
     const observeRoot = (root: QueryRoot): void => {
       observer?.observe(root, mutationOptions);
-      watchMotion(root as Listenable);
+      watchMotion(root as Listenable, true);
     };
     if (Observer !== undefined) {
       observer = new Observer((records) => {
