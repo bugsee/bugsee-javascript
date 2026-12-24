@@ -124,6 +124,52 @@ describe('scrubStackLikeText: a prefix that is itself a frame, and escapes that 
   });
 });
 
+describe('scrubStackLikeText: review findings on PR 727', () => {
+  it('a quote inside a frame URL (not followed by a separator) does not close the escaped stack string', () => {
+    const out = scrubStackLikeText(
+      '"Error: x\\n    at f (https://h.example/a.js?x=1:2:3\'&token=SECRET6:3:4)"',
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET6');
+    expect(out?.endsWith('"')).toBe(true);
+  });
+
+  it('a quote that does close the string still does, before each separator the value around it may use', () => {
+    for (const after of ['', ',"code":5}', '}', ']', ': 1', ' + more', ')', '\t']) {
+      const out = scrubStackLikeText(`"Error: x\\n    at f (/a.js:1:2)"${after}`);
+      expect(out?.endsWith(`"${after}`)).toBe(true);
+    }
+  });
+
+  it('a very long run of plain lines before a flattened stack is laid out without an argument spread', () => {
+    const out = scrubStackLikeText(`${'x\n'.repeat(160000)}at f (/a.js:1:2)  at g (/b.js:3:4)`);
+    expect(out).toBeDefined();
+    expect((out as string).length).toBeGreaterThan(320000);
+  });
+
+  it('an over-bound cut inside a path holding " at " goes back to the frame before it', () => {
+    const t = `Error: ${'m'.repeat(100)}\n    at e (/a.js:1:2)\n    at f (/home/alice/look at files/a.js:1:2)`;
+    const out = scrubStackLikeTextOverBound(t, t.indexOf('files') + 2)?.trimEnd();
+    expect(out).toBe(`Error: ${'m'.repeat(100)}\n    at e (/a.js:1:2)`);
+    const flat = `Error: x at e (/a.js:1:2)  at f (/home/alice/look at files/a.js:1:2)`;
+    expect(scrubStackLikeTextOverBound(flat, flat.indexOf('files') + 2)?.trimEnd()).toBe(
+      'Error: x at e (/a.js:1:2)',
+    );
+  });
+
+  it('an over-bound cut at a prose line keeps the line before it (only an open frame sends the cut back)', () => {
+    const t = `Error: x\nthe cat sat at home with a long tail`;
+    expect(scrubStackLikeTextOverBound(t, t.indexOf('home') + 2)).toBe('Error: x\nthe cat sat');
+  });
+
+  it('an over-bound cut after a closed frame (even behind two blanks) keeps that frame', () => {
+    const t = `Error: x at e (/a.js:1:2)  at f (/b.js:3:4)  at g (/c.js:5:6)`;
+    const out = scrubStackLikeTextOverBound(t, t.indexOf('at g') + 3);
+    expect(out).toContain('at f (/b.js:3:4)');
+    expect(out).not.toContain('at g');
+  });
+});
+
 describe('scrubStackLikeText: unindented frames (a trimmed stack)', () => {
   it('scrubs frames the logger trimmed, one per line or alone, and keeps them unindented', () => {
     const out = scrubStackLikeText(`Error: boom\n${f1}\n${f2}`);

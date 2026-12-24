@@ -170,7 +170,7 @@ const writeBack = (chunks: readonly Chunk[], scrubbed: string): string => {
   for (const chunk of chunks) {
     if (typeof chunk === 'string') {
       const count = chunk.split('\n').length;
-      out.push(...lines.slice(at, at + count));
+      for (let k = 0; k < count; k++) out.push(lines[at + k] as string);
       at += count;
       continue;
     }
@@ -199,6 +199,10 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
   endsInLineCol(text, from, to) ||
   (text.charCodeAt(to - 1) === CLOSE_PAREN && endsInLineCol(text, from, to - 1));
 
+/** What may follow the quote that closes a stack string: the end of the text, or a separator of the value around it (not a URL's `&token=…`). */
+const endsAString = (text: string, from: number): boolean =>
+  ',}]:+) \t\r\n'.includes(text.charAt(from));
+
 /**
  * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`), else
  * -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
@@ -209,7 +213,7 @@ const closingQuote = (text: string, from: number): number => {
   let single = text.indexOf("'", from);
   while (double >= 0 || single >= 0) {
     const at = single < 0 || (double >= 0 && double < single) ? double : single;
-    if (endsInPosition(text, from, at)) return at;
+    if (endsInPosition(text, from, at) && endsAString(text, at + 1)) return at;
     if (at === double) double = text.indexOf('"', at + 1);
     else single = text.indexOf("'", at + 1);
   }
@@ -285,17 +289,17 @@ export function scrubStackLikeText(text: string): string | undefined {
  * The last index in `head` where a frame can start: a line break, a ` at `, or an escaped `\n` that has a frame beside it (the `\n` of a path like `C:\net` is
  * none, and cutting there would leave half a frame). -1 when there is none.
  */
-const lastFrameStart = (head: string): number => {
-  const start = MathMax(head.lastIndexOf('\n'), head.lastIndexOf(' at '));
+const lastFrameStart = (head: string, end = head.length): number => {
+  const start = MathMax(head.lastIndexOf('\n', end - 1), head.lastIndexOf(' at ', end - 4));
   for (
-    let at = head.lastIndexOf('\\n');
+    let at = head.lastIndexOf('\\n', end - 2);
     at > start;
     at = at > 0 ? head.lastIndexOf('\\n', at - 1) : -1
   ) {
     const cr = head.charCodeAt(at - 1) === R && head.charCodeAt(at - 2) === BACKSLASH;
     if (
       head.charCodeAt(at - 1) !== BACKSLASH &&
-      (startsWithAt(head, at + 2, head.length) || endsInPosition(head, 0, cr ? at - 2 : at))
+      (startsWithAt(head, at + 2, end) || endsInPosition(head, 0, cr ? at - 2 : at))
     ) {
       return at;
     }
@@ -317,7 +321,18 @@ export function scrubStackLikeTextOverBound(
   let head = text.slice(0, limit);
   const data = head.indexOf('data:');
   if (data >= 0) head = head.slice(0, data);
-  const boundary = lastFrameStart(head);
+  let boundary = lastFrameStart(head);
+  // A ` at ` inside a path (`look at files/a.js`) is no frame start: when the frame before it is left open, what is kept would end inside that frame, so the cut
+  // goes back to it (repeating while the one before is open too).
+  while (boundary > 0 && head.startsWith(' at ', boundary)) {
+    const previous = lastFrameStart(head, boundary);
+    if (
+      !head.startsWith(' at ', previous) ||
+      endsInPosition(head, 0, skipBlanksBack(head, boundary, 0))
+    )
+      break;
+    boundary = previous;
+  }
   if (boundary <= 0) return undefined;
   const kept = head.slice(0, boundary);
   // Never the whole text again: a layout nothing here reads (one frame, a prefixed one) would then ship the cut frame's `user:password` or a `data:` body.
