@@ -7,7 +7,7 @@ import {
   type ServerInstrumentOptions,
   wrapFetchHandler,
 } from '@bugsee/node';
-import { ReflectApply } from '@bugsee/util';
+import { ObjectKeys, ReflectApply } from '@bugsee/util';
 
 // Native Bun.serve instrumentation. Replaces
 // `Bun.serve` to wrap its `fetch` handler via the shared `wrapFetchHandler` — so idiomatic
@@ -46,7 +46,8 @@ const isResponse = (value: unknown): boolean => {
  * Wrap the application's own `error` callback (#698). The report for an error the wrapped `fetch` threw is parked (see
  * `wrapFetchHandler`'s `deferred`) and filed HERE once the callback settles: handled if it returned a `Response` (sync or async),
  * unhandled if it returned anything else (Bun then sends its default 500), threw or rejected. The callback's own throw/rejection is passed on untouched, so Bun still
- * answers as it would; the parked report is filed exactly once either way.
+ * answers as it would; the parked report is filed exactly once either way. Matching is by thrown VALUE and best-effort: the same
+ * object thrown by an unwrapped path (`routes`, a `reload`ed fetch) can claim another request's parked report (telemetry only).
  * TODO(#697): the settle-then-report block below duplicates `honoOnError` (#692); move both onto the shared `settleThenReport`
  * helper from `@bugsee/core` once it lands (with a recovery predicate: here only a real `Response` recovers).
  * An error nothing is parked for reaches the callback as is.
@@ -126,25 +127,34 @@ export function createBunServeInterceptor(
   // refuses) is raised there. Built by this one factory so a probe over a thrower registers both places as the SDK's own.
   const patch = (orig: BunLike['serve'], cell: { on: boolean }): BunLike['serve'] =>
     function patchedServe(this: unknown, serveOptions) {
-      // One snapshot: an enumerable getter (`error`, `fetch`) is read once, and what is decided on is what is wrapped. An options
-      // object that cannot be copied (a throwing getter) is handed to Bun as it is, uninstrumented: never a throw before `serve`.
-      let snapshot: BunServeOptions | undefined;
+      // `fetch` and `error` are each read ONCE (through the prototype too: Bun accepts a class instance with a `fetch` method), and
+      // the other own keys are copied once: a getter is never asked twice. Options that cannot be read (a throwing getter) are handed
+      // to Bun as they are, uninstrumented: never a throw before `serve`.
+      let rest: BunServeOptions | undefined;
+      let appFetch: unknown;
+      let appError: unknown;
       if (cell.on && serveOptions !== null && typeof serveOptions === 'object') {
         try {
-          snapshot = { ...serveOptions };
+          appFetch = serveOptions.fetch;
+          appError = serveOptions.error;
+          rest = {};
+          for (const key of ObjectKeys(serveOptions)) {
+            if (key !== 'fetch' && key !== 'error') {
+              rest[key] = serveOptions[key];
+            }
+          }
         } catch {
-          snapshot = undefined;
+          rest = undefined;
         }
       }
-      if (snapshot !== undefined && typeof snapshot.fetch === 'function') {
-        const appError = snapshot.error;
+      if (rest !== undefined && typeof appFetch === 'function') {
         // An app `error` callback decides the outcome of a fetch error: its report waits for that verdict (#698).
         const deferred = typeof appError === 'function' ? createDeferredErrors() : undefined;
         return orig.call(this, {
-          ...snapshot,
-          fetch: wrapFetchHandler(snapshot.fetch, instrumentOptions, deferred),
+          ...rest,
+          fetch: wrapFetchHandler(appFetch as FetchHandler, instrumentOptions, deferred),
           ...(deferred !== undefined && typeof appError === 'function'
-            ? { error: wrapErrorCallback(appError, deferred) }
+            ? { error: wrapErrorCallback(appError as BunErrorCallback, deferred) }
             : {}),
         });
       }

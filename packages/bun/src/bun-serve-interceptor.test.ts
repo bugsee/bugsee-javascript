@@ -655,6 +655,29 @@ describe('createBunServeInterceptor: the app error callback (#698)', () => {
     expect(unhandledOf(logException)).toBe(true);
   });
 
+  it('instruments options whose `fetch` (and `error`) live on the prototype: a class instance', async () => {
+    const served: Array<Record<string, unknown>> = [];
+    const host = { Bun: { serve: (o: Record<string, unknown>) => pushServed(served, o) } };
+    const ic = createBunServeInterceptor({ target: host as never });
+    ic.install();
+    class App {
+      port = 0;
+      fetch() {
+        return new Response('x');
+      }
+      error() {
+        return new Response('y');
+      }
+    }
+    const app = new App();
+    host.Bun.serve(app as never);
+    ic.uninstall();
+    expect(served[0]?.fetch).not.toBe(App.prototype.fetch); // wrapped
+    expect(served[0]?.error).not.toBe(App.prototype.error); // wrapped
+    expect(served[0]?.port).toBe(0); // own keys carried over
+    expect(await (served[0]?.fetch as () => Response)().text()).toBe('x');
+  });
+
   it('a real Promise whose own `then` throws: UNHANDLED, once, the promise returned untouched', () => {
     const promise = Promise.resolve(new Response('ok'));
     Object.defineProperty(promise, 'then', {
