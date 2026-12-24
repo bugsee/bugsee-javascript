@@ -165,6 +165,16 @@ describe('createClient — a surviving uncaught error upgraded when the process 
     expect(uploaded().map((r) => r.type)).toEqual(['error']);
   });
 
+  it('an error the application vetoed (before returns null) files no crash when the process dies', async () => {
+    const { client, survive, died, uploaded } = built((request) =>
+      request.report.type === 'error' ? null : request,
+    );
+    const request = survive();
+    expect(died(request)).toBe(true);
+    await client.flush();
+    expect(uploaded()).toEqual([]); // the veto stands: nothing for the death either
+  });
+
   it('upgrading twice is one crash (the second finds the report already a crash)', async () => {
     const { client, survive, died, uploaded } = built();
     const request = survive();

@@ -498,7 +498,7 @@ export interface BugseeLaunchOptions {
    * A host `uncaughtException` listener counts as "the process survives" when the exception arrives, so its report starts as an
    * `error`. If that listener then ENDS the process with a non-zero code (`e => { log(e); process.exit(1) }`, a graceful-shutdown handler,
    * a non-zero `process.exitCode`), the last such report is upgraded to the `crash` it was, provided it has not been read for upload yet
-   * (a synchronous `process.exit` always meets that; a report already uploaded stays an `error`, and an exit code of 0 is never a crash).
+   * (a synchronous `process.exit` in a listener registered after `launch()` always meets that, since a listener registered before it runs first and the SDK never sees the exception; the exit must also come within 3 s; a report already uploaded stays an `error`, and an exit code of 0 is never a crash).
    *
    * Governs the `uncaughtException` path only. The unhandled-REJECTION path is governed by
    * {@link NodeLaunchOptions.unhandledRejections}: set it to `'warn'` to keep the process alive there.

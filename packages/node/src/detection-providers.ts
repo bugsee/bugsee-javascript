@@ -207,7 +207,7 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     proc: ProcessEvents,
     enrichFrames?: FrameEnricher,
     isFatal?: FatalPredicate,
-    now: () => number = Date.now,
+    now: () => number = () => performance.now(),
   ) {
     super(proc, enrichFrames, isFatal);
     this.#now = now;
