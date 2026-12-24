@@ -172,7 +172,7 @@ describe('createBridgeControl', () => {
     expect(onApplied).toHaveBeenCalledTimes(1);
   });
 
-  it('a malformed `capture` (a string, an array, null) still reaches onCapture, which owns the validation; an absent one does not', () => {
+  it('a malformed `capture` (a string, an array) still reaches onCapture, which owns the validation; an absent one does not', () => {
     const onCapture = vi.fn();
     const bc = createBridgeControl({ onCapture });
     bc.control(reply({ config: { reportTrigger: true } }));

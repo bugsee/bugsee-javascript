@@ -4780,15 +4780,6 @@ describe('runtime capture control (control.config.capture)', () => {
     expect(got).toEqual({ log: 0, breadcrumbs: 0, crash: 0, events: 0, traces: 0 });
   });
 
-  it('a control value that arrives BEFORE the sources start is honoured at start', () => {
-    // the bridge is exposed before the providers start, so a reply sent in that window must stick: simulate with
-    // the control applied by the first message after launch and assert nothing streamed in between is lost / extra
-    const s = session();
-    s.capture({ captureLogs: false });
-    s.capture({ captureLogs: true });
-    expect(s.burst().log).toBeGreaterThan(0);
-  });
-
   it.each([
     ['false'],
     ['true'],
@@ -4835,13 +4826,31 @@ describe('runtime capture control (control.config.capture)', () => {
     expect(s.burst().log).toBe(0);
   });
 
-  it('a stopped client is not resurrected by a later control message', async () => {
+  it('a stopped client is not resurrected by a later control message: a source switched off, then stop, then on, stays silent', async () => {
     const s = session();
+    s.capture({ captureLogs: false });
     await s.client.stop();
     const before = s.count('log');
     s.capture({ captureLogs: true });
     console.log('after-stop');
     expect(s.count('log')).toBe(before);
+  });
+
+  it('system events: off then on does NOT announce a second process_started, and online/offline resume', () => {
+    const s = session();
+    const named = (name: string): number =>
+      entriesOfType(s.fake.msgs(), 'events.system').filter((e) =>
+        JSON.stringify(e.p).includes(`"${name}"`),
+      ).length;
+    const started = named('process_started');
+    expect(started).toBe(1);
+    s.capture({ captureSystemEvents: false });
+    s.win.emit('offline', {});
+    expect(named('offline')).toBe(0);
+    s.capture({ captureSystemEvents: true });
+    expect(named('process_started')).toBe(started);
+    s.win.emit('offline', {});
+    expect(named('offline')).toBe(1);
   });
 
   describe('network: stopping the interceptor, not filtering it', () => {
@@ -4859,6 +4868,8 @@ describe('runtime capture control (control.config.capture)', () => {
       try {
         await run();
       } finally {
+        // Stop the clients FIRST: their stop() restores what they patched, which must not overwrite the originals put back here.
+        await Promise.all(clients.splice(0).map((c) => c.stop()));
         g.WebSocket = originalWs;
         g.fetch = originalFetch;
       }

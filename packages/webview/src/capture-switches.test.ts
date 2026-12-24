@@ -1,5 +1,6 @@
 import { type CaptureProvider, createMultiKeyEmitter, type DetectionProvider } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
+import bridgeSchema from '../bridge-protocol.schema.json' with { type: 'json' };
 import {
   CAPTURE_SWITCHES,
   createCaptureSwitches,
@@ -446,5 +447,68 @@ describe('gateSource (a listener that must not keep a stopped source alive)', ()
     s.apply({ captureNetwork: false });
     s.apply({ captureNetwork: true });
     expect(subscribed()).toBe(0);
+  });
+});
+
+describe("gateSource in 'drop' mode (a source that must not re-activate)", () => {
+  type M = { event: string };
+  const setup = () => {
+    const s = createCaptureSwitches();
+    const source = createMultiKeyEmitter<M>();
+    let activations = 0;
+    const real = source.onAny.bind(source);
+    source.onAny = ((handler: never) => {
+      activations++;
+      return real(handler);
+    }) as never;
+    const gated = gateSource(source, s, 'captureSystemEvents', 'drop');
+    return { s, source, gated, activations: () => activations };
+  };
+
+  it('stays subscribed across off and on (it is never re-activated), and relays only while on', () => {
+    const { s, source, gated, activations } = setup();
+    const seen: string[] = [];
+    gated.on('event', (e) => seen.push(e as string));
+    expect(activations()).toBe(1);
+    source.emit('event', 'one');
+    s.apply({ captureSystemEvents: false });
+    source.emit('event', 'dropped');
+    s.apply({ captureSystemEvents: true });
+    source.emit('event', 'two');
+    expect(activations()).toBe(1);
+    expect(seen).toEqual(['one', 'two']);
+  });
+
+  it('subscribes the source even when launched into the off state, and still releases it with the last listener', () => {
+    const { s, source, gated, activations } = setup();
+    s.apply({ captureSystemEvents: false });
+    const seen: string[] = [];
+    const off = gated.on('event', (e) => seen.push(e as string));
+    expect(activations()).toBe(1);
+    source.emit('event', 'dropped');
+    off();
+    s.apply({ captureSystemEvents: true });
+    expect(activations()).toBe(1);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('the bridge schema and CAPTURE_SWITCHES agree', () => {
+  it('config.capture lists exactly the switches the SDK implements, all booleans', () => {
+    const props = (
+      bridgeSchema as unknown as {
+        definitions: {
+          control: {
+            properties: {
+              config: {
+                properties: { capture: { properties: Record<string, { type: string }> } };
+              };
+            };
+          };
+        };
+      }
+    ).definitions.control.properties.config.properties.capture.properties;
+    expect(Object.keys(props).sort()).toEqual([...CAPTURE_SWITCHES].sort());
+    expect(Object.values(props).every((p) => p.type === 'boolean')).toBe(true);
   });
 });

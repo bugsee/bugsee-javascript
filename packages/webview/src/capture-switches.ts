@@ -134,7 +134,7 @@ function createGate(
     open(): void {
       open = true;
       // The coordinator's own start: a throw propagates to it (it reports and releases through close()), so `running` is set BEFORE.
-      if (switches.allows(name) && !running) {
+      if (switches.allows(name)) {
         running = true;
         begin();
       }
@@ -227,18 +227,25 @@ class SwitchedSource<M extends Record<string, unknown>> extends InterceptorBase<
   #live = false;
   readonly #source: EventSubscribable<M>;
   readonly #allowed: () => boolean;
+  readonly #drop: boolean;
 
-  constructor(source: EventSubscribable<M>, allowed: () => boolean) {
+  constructor(source: EventSubscribable<M>, allowed: () => boolean, drop: boolean) {
     super();
     this.#source = source;
     this.#allowed = allowed;
+    this.#drop = drop;
   }
 
   /** Reconcile the subscription with (listeners present AND allowed). */
   refresh(): void {
-    const wanted = this.#live && this.#allowed();
+    const wanted = this.#live && (this.#drop || this.#allowed());
     if (wanted && this.#off === undefined) {
-      this.#off = this.#source.onAny((name, payload) => this.emit(name, payload));
+      this.#off = this.#source.onAny((name, payload) => {
+        if (!this.#allowed()) {
+          return; // only DROP mode gets here (a released source has no subscription): it stays subscribed, so it never re-announces itself on resume; only the relay is shut
+        }
+        this.emit(name, payload);
+      });
     } else if (!wanted && this.#off !== undefined) {
       this.#off();
       this.#off = undefined;
@@ -260,13 +267,18 @@ class SwitchedSource<M extends Record<string, unknown>> extends InterceptorBase<
  * A view of `source` for a LISTENER that is not itself a capture source (the crash detectors read the network feed to attribute a
  * failed request to an error). It listens to `source` only while it has listeners and native allows `name`, so such a listener never
  * keeps the source's runtime hook installed after native switched the source off.
+ *
+ * `mode: 'drop'` is for a source whose ACTIVATION has side effects that must not repeat (the system-events source announces
+ * `process_started` every time it activates): it stays subscribed while there is a listener, and only what it emits is dropped while
+ * native has the source off.
  */
 export function gateSource<M extends Record<string, unknown>>(
   source: EventSubscribable<M>,
   switches: CaptureSwitches,
   name: CaptureSwitch,
+  mode: 'release' | 'drop' = 'release',
 ): EventSubscribable<M> {
-  const view = new SwitchedSource<M>(source, () => switches.allows(name));
+  const view = new SwitchedSource<M>(source, () => switches.allows(name), mode === 'drop');
   switches.bind(name, () => view.refresh());
   return view;
 }

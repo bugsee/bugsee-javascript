@@ -990,8 +990,9 @@ export function launchWithSeams(
   if (win !== undefined) {
     const matchMedia = boundMatchMedia(win, options.onError);
     client.addCaptureProvider(
-      gateCaptureProvider(
-        createSystemEventsProvider(
+      createSystemEventsProvider(
+        // DROP mode: this source announces `process_started` each time it activates, so a switch-off must not release it.
+        gateSource(
           createBrowserSystemEventsSource({
             window: win,
             ...(domDocument !== undefined ? { document: domDocument } : {}),
@@ -1001,10 +1002,10 @@ export function launchWithSeams(
             ...(matchMedia !== undefined ? { matchMedia } : {}),
             ...(options.onError !== undefined ? { onError: options.onError } : {}),
           }),
+          switches,
+          'captureSystemEvents',
+          'drop',
         ),
-        switches,
-        'captureSystemEvents',
-        options.onError,
       ),
     );
   }
