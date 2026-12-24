@@ -637,6 +637,8 @@ export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): 
     else lines[lines.length - 1] = scrubbedSplit;
   } else if (lines.length === 1 && HEADER_PATH_START.test(split)) {
     // Only the first word, which is all a header path is when it holds no space: a message that merely starts with `/` keeps its text.
+    // Accepted residual: a header path WITH a space (`/home/u/my project/…`) cut by the bound is a one-line text of 8 KiB / 1 MiB, almost always
+    // a message; only a directory-name fragment past its first word can then stay (a path and a message cannot be told apart here).
     const space = split.search(/\s/);
     lines[0] =
       space < 0

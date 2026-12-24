@@ -3122,4 +3122,14 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
     const text = `/v1/orders failed in /srv/app/node_modules/x.js ${'z'.repeat(100)}`;
     expect(scrubStackTextBounded(text, 70)).toBe(text.slice(0, 70));
   });
+
+  it('past the bound, a header path WITH a space is scrubbed only up to its first word (documented residual: it reads as a message)', () => {
+    setStackAppRoot('/home/u');
+    try {
+      const text = `/home/u/my project/app.js:12${'x'.repeat(100)}`;
+      expect(scrubStackTextBounded(text, 40)).toBe(`./my project/app.js:12${'x'.repeat(12)}`);
+    } finally {
+      setStackAppRoot(undefined);
+    }
+  });
 });
