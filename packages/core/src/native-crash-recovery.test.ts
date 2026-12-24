@@ -541,6 +541,74 @@ describe('recoverNativeCrashes', () => {
   });
 });
 
+describe('recoverNativeCrashes — idempotency key (#715)', () => {
+  const keyOf = (bundle: Bundle | undefined): string | undefined =>
+    unzip((bundle as Bundle).body as Uint8Array).request.idempotency_key;
+
+  const run = async (m: CrashpadSessionMarker, names: string[], generateId?: () => string) => {
+    const { backend } = fakeBackend();
+    const { pipeline, enqueued } = fakePipeline();
+    await recoverNativeCrashes({
+      backend,
+      marker: m,
+      source: fakeSource(names.map((n) => dump(n, 1))),
+      context: baseContext,
+      uploadPipeline: pipeline,
+      ...(generateId !== undefined ? { generateId } : {}),
+    });
+    return enqueued;
+  };
+
+  it('stamps a spec-valid key on request.json and on the bundle request', async () => {
+    const [bundle] = await run(marker(), ['0f8fad5b-d9cb-469f-a165-70867728950e.dmp']);
+    const key = keyOf(bundle);
+    expect(key).toMatch(/^nc-[0-9a-f]{40}$/);
+    expect((bundle as Bundle).request.idempotency_key).toBe(key);
+  });
+
+  it('re-running the recovery of the same native crash sends the SAME key, whatever fresh report id is minted', async () => {
+    const name = '0f8fad5b-d9cb-469f-a165-70867728950e.dmp';
+    const first = await run(marker(), [name], () => 'id-first');
+    const second = await run(marker(), [name], () => 'id-second');
+    expect(keyOf(first[0])).toBeDefined();
+    expect(keyOf(second[0])).toBe(keyOf(first[0]));
+  });
+
+  it('pins the exact key for a known dump name (an SDK upgrade must not re-key a pending crash)', async () => {
+    const [bundle] = await run(marker(), ['0f8fad5b-d9cb-469f-a165-70867728950e.dmp']);
+    expect(keyOf(bundle)).toBe('nc-dd35a2425d8d81013da90e15e844d9e854a8214d');
+  });
+
+  it('different dumps of one session get different keys', async () => {
+    const out = await run(marker(), ['a.dmp', 'b.dmp']);
+    expect(keyOf(out[0])).not.toBe(keyOf(out[1]));
+  });
+
+  it("the same dump harvested under another dead sibling's marker gets the SAME key (one crash, one issue)", async () => {
+    const a = await run(marker({ sessionId: 's1' }), ['x.dmp']);
+    const b = await run(marker({ sessionId: 's2' }), ['x.dmp']);
+    expect(keyOf(a[0])).toBeDefined();
+    expect(keyOf(b[0])).toBe(keyOf(a[0]));
+  });
+
+  it('is not the generated report id (that one is fresh per attempt)', async () => {
+    const [bundle] = await run(marker(), ['x.dmp'], () => 'nc-1');
+    expect(keyOf(bundle)).not.toBe('nc-1');
+  });
+
+  it('omits the key (never invents a colliding one) when no digest is available, and still uploads', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+    try {
+      const out = await run(marker(), ['x.dmp']);
+      expect(out).toHaveLength(1);
+      expect(keyOf(out[0])).toBeUndefined();
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'crypto', original);
+    }
+  });
+});
+
 describe('recoverNativeCrashes — windows of the crashed session', () => {
   it('freezes each part with the lane the crashed run persisted for it', async () => {
     const fake = fakeBackend();
