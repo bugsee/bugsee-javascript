@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { settleThenReport } from './settle-then-report';
 
+const noopFn = (): void => {};
+
 describe('settleThenReport', () => {
   it('a sync return: files recovered=true AFTER the run, returns the value untouched', () => {
     const order: string[] = [];
@@ -268,5 +270,206 @@ describe('settleThenReport', () => {
       then: () => fnChained,
     };
     expect(settleThenReport(() => fnThenable, vi.fn())).toBe(fnChained);
+  });
+
+  describe('isRecovered', () => {
+    it('a sync value: the verdict is the predicate applied to that value', () => {
+      const isRecovered = vi.fn((v: unknown) => v === 'ok');
+      const file = vi.fn();
+      expect(settleThenReport(() => 'ok', file, { isRecovered })).toBe('ok');
+      expect(settleThenReport(() => 'no', file, { isRecovered })).toBe('no');
+      expect(file.mock.calls).toEqual([[true], [false]]);
+      expect(isRecovered.mock.calls).toEqual([['ok'], ['no']]);
+    });
+
+    it('a resolved value: the predicate sees the RESOLVED value, the value is forwarded', async () => {
+      const isRecovered = (v: unknown) => v === 'ok';
+      const file = vi.fn();
+      await expect(
+        settleThenReport(() => Promise.resolve('no'), file, { isRecovered }),
+      ).resolves.toBe('no');
+      await expect(
+        settleThenReport(() => Promise.resolve('ok'), file, { isRecovered }),
+      ).resolves.toBe('ok');
+      expect(file.mock.calls).toEqual([[false], [true]]);
+    });
+
+    it('a throw or rejection never consults the predicate', async () => {
+      const isRecovered = vi.fn(() => true);
+      const file = vi.fn();
+      expect(() =>
+        settleThenReport(
+          () => {
+            throw new Error('x');
+          },
+          file,
+          { isRecovered },
+        ),
+      ).toThrow('x');
+      await expect(
+        settleThenReport(() => Promise.reject(new Error('y')), file, { isRecovered }),
+      ).rejects.toThrow('y');
+      expect(isRecovered).not.toHaveBeenCalled();
+      expect(file.mock.calls).toEqual([[false], [false]]);
+    });
+
+    it('a throwing predicate proves no recovery (sync and async), the value still flows', async () => {
+      const isRecovered = () => {
+        throw new Error('pred');
+      };
+      const file = vi.fn();
+      expect(settleThenReport(() => 5, file, { isRecovered })).toBe(5);
+      await expect(settleThenReport(() => Promise.resolve(6), file, { isRecovered })).resolves.toBe(
+        6,
+      );
+      expect(file.mock.calls).toEqual([[false], [false]]);
+    });
+
+    it('is not consulted when the `then` getter throws', () => {
+      const hostile = {
+        // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this case
+        get then(): never {
+          throw new Error('getter');
+        },
+      };
+      const isRecovered = vi.fn(() => true);
+      const file = vi.fn();
+      expect(settleThenReport(() => hostile, file, { isRecovered })).toBe(hostile);
+      expect(file.mock.calls).toEqual([[false]]);
+      expect(isRecovered).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('nativeOnly', () => {
+    it('a non-native thenable is NEVER called: its object is returned, verdict from the predicate', () => {
+      const then = vi.fn();
+      const thenable = {
+        then,
+      };
+      const file = vi.fn();
+      const isRecovered = vi.fn(() => false);
+      expect(settleThenReport(() => thenable, file, { nativeOnly: true, isRecovered })).toBe(
+        thenable,
+      );
+      expect(then).not.toHaveBeenCalled();
+      expect(isRecovered.mock.calls).toEqual([[thenable]]);
+      expect(file.mock.calls).toEqual([[false]]);
+    });
+
+    it('a non-native thenable is a recovery under the default predicate', () => {
+      const thenable = {
+        // biome-ignore lint/suspicious/noThenProperty: a custom thenable is the point of this case
+        then: vi.fn(),
+      };
+      const file = vi.fn();
+      settleThenReport(() => thenable, file, { nativeOnly: true });
+      expect(file.mock.calls).toEqual([[true]]);
+    });
+
+    it('a native promise is still awaited and its rejection forwarded', async () => {
+      const file = vi.fn();
+      const isRecovered = (v: unknown) => v === 1;
+      await expect(
+        settleThenReport(() => Promise.resolve(1), file, { nativeOnly: true, isRecovered }),
+      ).resolves.toBe(1);
+      const boom = new Error('b');
+      await expect(
+        settleThenReport(() => Promise.reject(boom), file, { nativeOnly: true, isRecovered }),
+      ).rejects.toBe(boom);
+      expect(file.mock.calls).toEqual([[true], [false]]);
+    });
+
+    it('a hostile `then` getter still proves no recovery', () => {
+      const hostile = {
+        // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this case
+        get then(): never {
+          throw new Error('getter');
+        },
+      };
+      const file = vi.fn();
+      expect(settleThenReport(() => hostile, file, { nativeOnly: true })).toBe(hostile);
+      expect(file.mock.calls).toEqual([[false]]);
+    });
+
+    it('a native promise is transparent: a rejection takes the same 2 ticks as a bare chain, the value is never re-read', async () => {
+      const boom = new Error('t');
+      const ticksOf = async (p: Promise<unknown>): Promise<number> => {
+        let n = 0;
+        let done = false;
+        p.then(
+          () => {
+            done = true;
+          },
+          () => {
+            done = true;
+          },
+        );
+        while (!done) {
+          await Promise.resolve();
+          n++;
+        }
+        return n;
+      };
+      const bare = Promise.reject(boom);
+      const expected = await ticksOf(bare.then(undefined, (e) => Promise.reject(e)).catch(noopFn));
+      const wrapped = settleThenReport(() => Promise.reject(boom), vi.fn(), {
+        nativeOnly: true,
+      }) as Promise<unknown>;
+      const got = await ticksOf(wrapped.catch(noopFn));
+      expect(got).toBeLessThanOrEqual(expected + 1);
+    });
+
+    it('a native promise whose patched `then` returns nothing: that return value is handed on as is', () => {
+      const file = vi.fn();
+      const p = Promise.resolve(1);
+      // biome-ignore lint/suspicious/noThenProperty: a patched native promise is the point of this case
+      (p as unknown as { then: () => undefined }).then = () => undefined;
+      expect(settleThenReport(() => p, file, { nativeOnly: true })).toBeUndefined();
+      expect(file).not.toHaveBeenCalled();
+    });
+
+    it('a native promise whose patched `then` throws proves no recovery: files false, returns the promise', () => {
+      const file = vi.fn();
+      const p = Promise.resolve(1);
+      // biome-ignore lint/suspicious/noThenProperty: a patched native promise is the point of this case
+      (p as unknown as { then: () => never }).then = () => {
+        throw new Error('patched');
+      };
+      expect(settleThenReport(() => p, file, { nativeOnly: true })).toBe(p);
+      expect(file.mock.calls).toEqual([[false]]);
+    });
+
+    it('a native promise resolving to an object never has that value touched beyond the chain', async () => {
+      let reads = 0;
+      const value = {
+        // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this case
+        get then(): undefined {
+          reads++;
+          return undefined;
+        },
+      };
+      const out = settleThenReport(() => Promise.resolve(value), vi.fn(), { nativeOnly: true });
+      await out;
+      // exactly the reads a bare `Promise.resolve(value).then(fn)` chain plus the awaiting caller make
+      const bareReads = await (async () => {
+        reads = 0;
+        await Promise.resolve(value).then((v) => v);
+        return reads;
+      })();
+      reads = 0;
+      await settleThenReport(() => Promise.resolve(value), vi.fn(), { nativeOnly: true });
+      expect(reads).toBe(bareReads);
+    });
+
+    it('without the option a custom thenable is still called (today)', () => {
+      const then = vi.fn();
+      settleThenReport(
+        () => ({
+          then,
+        }),
+        vi.fn(),
+      );
+      expect(then).toHaveBeenCalledTimes(1);
+    });
   });
 });

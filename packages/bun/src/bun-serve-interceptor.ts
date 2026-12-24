@@ -7,7 +7,7 @@ import {
   type ServerInstrumentOptions,
   wrapFetchHandler,
 } from '@bugsee/node';
-import { ObjectKeys, ReflectApply } from '@bugsee/util';
+import { ObjectKeys, ReflectApply, settleThenReport } from '@bugsee/util';
 
 // Native Bun.serve instrumentation. Replaces
 // `Bun.serve` to wrap its `fetch` handler via the shared `wrapFetchHandler` — so idiomatic
@@ -48,8 +48,6 @@ const isResponse = (value: unknown): boolean => {
  * unhandled if it returned anything else (Bun then sends its default 500), threw or rejected. The callback's own throw/rejection is passed on untouched, so Bun still
  * answers as it would; the parked report is filed exactly once either way. Matching is by thrown VALUE and best-effort: the same
  * object thrown by an unwrapped path (`routes`, a `reload`ed fetch) can claim another request's parked report (telemetry only).
- * TODO(#705): the settle-then-report block below duplicates `honoOnError` (#692); move both onto the shared `settleThenReport`
- * helper from `@bugsee/core` once it lands (with a recovery predicate: here only a real `Response` recovers).
  * An error nothing is parked for reaches the callback as is.
  */
 const wrapErrorCallback = (
@@ -61,42 +59,11 @@ const wrapErrorCallback = (
     if (settle === undefined) {
       return ReflectApply(appError, this, [error, ...rest]);
     }
-    let result: unknown;
-    try {
-      result = ReflectApply(appError, this, [error, ...rest]);
-    } catch (thrown) {
-      settle(false);
-      throw thrown;
-    }
-    // `then` is read ONCE and called through that reference: a hostile getter or a throwing `then` proves no recovery (as #692).
-    let thenFn: unknown;
-    try {
-      thenFn = (result as { then?: unknown } | null | undefined)?.then;
-    } catch {
-      settle(false);
-      return result;
-    }
-    if (typeof thenFn !== 'function' || !(result instanceof Promise)) {
-      // Bun only awaits a NATIVE promise: any other value (a custom thenable included) is not a response it will send. Its `then` is
-      // never called: its return value is not a fulfilment value, and it is the application's object.
-      settle(isResponse(result));
-      return result;
-    }
-    try {
-      return ReflectApply(thenFn, result, [
-        (value: unknown) => {
-          settle(isResponse(value));
-          return value;
-        },
-        (thrown: unknown) => {
-          settle(false);
-          throw thrown;
-        },
-      ]);
-    } catch {
-      settle(false);
-      return result;
-    }
+    // Bun only awaits a NATIVE promise (a custom thenable's `then` is never called) and only sends a real `Response`.
+    return settleThenReport(() => ReflectApply(appError, this, [error, ...rest]), settle, {
+      isRecovered: isResponse,
+      nativeOnly: true,
+    });
   };
 
 export interface BunServeInterceptorOptions extends ServerInstrumentOptions {
