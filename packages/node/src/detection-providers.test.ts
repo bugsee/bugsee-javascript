@@ -711,6 +711,22 @@ describe('createUncaughtExceptionProvider — upgrade on a non-zero exit', () =>
     expect(requests).toHaveLength(2);
   });
 
+  it('a clock that throws costs only the upgrade, never the report', () => {
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => {
+        throw new Error('clock');
+      },
+    );
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('boom'));
+    provider.upgradeOnExit(1);
+    expect(requests.map((r) => r.report.type)).toEqual(['error']);
+  });
+
   it('a throwing sink never escapes the exit hook', () => {
     const p = fakeProcess();
     const provider = createUncaughtExceptionProvider(p.proc, undefined, () => false);

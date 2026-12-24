@@ -185,8 +185,8 @@ type UncaughtInit = Omit<ReportingRequestInit, 'source'> & { mechanism: 'uncaugh
 export type UncaughtExceptionDetection = DetectionProvider & {
   /**
    * The process is exiting with `code`. A non-zero code after an uncaught exception this detector filed as a SURVIVING error means the
-   * host's own listener ended the process (`process.exit(1)`, or a non-zero `exitCode` the loop then drained): the report becomes the
-   * crash it was. Only the LAST such report, once; core upgrades it if assembly has not read it yet, and leaves it alone otherwise.
+   * host's own listener ended the process (`process.exit(1)` called synchronously in it; a non-zero `exitCode` or a delayed exit
+   * usually finds the report already read): the report becomes the crash it was. Only the LAST such report, once; core upgrades it if assembly has not read it yet, and leaves it alone otherwise.
    * Two bounds: the report must still be unread (core), and the exit must come within {@link UPGRADE_ON_EXIT_WINDOW_MS} of the
    * exception (assembly is serialized behind earlier uploads, so "unread" alone can stay true for seconds). Never throws.
    */
@@ -219,6 +219,8 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   }
 
   protected onDetected(thrown: unknown): void {
+    // A newer exception supersedes the pending one FIRST (before anything here can throw): it is the one the process is dying of.
+    this.#pending = undefined;
     const value = plainRejectionValue(thrown);
     const { summary, description } = describeError(value);
     const crash = crashOf(value, this.enrichFrames);
@@ -235,10 +237,10 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     };
     if (this.willExit() === false) {
       const request = this.createErrorReport(init);
-      this.#pending = { request, init, at: this.#now() };
       this.submit(request);
+      // After the submit, so a clock that throws costs only the optional upgrade, never the report itself.
+      this.#pending = { request, init, at: this.#now() };
     } else {
-      this.#pending = undefined; // this one ends the process itself: nothing left to upgrade
       this.submit(this.createCrashReport(init));
     }
   }
