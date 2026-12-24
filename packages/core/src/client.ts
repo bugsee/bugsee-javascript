@@ -275,10 +275,13 @@ export const defaultScheduler: Scheduler = {
 // A bounded flush(t) / stop(t) (#750) is a deadline the host set: a busy loop can spend that deadline on the turns this pacing hands
 // away, so while one is pending `urgency` says so and every yield collapses to nothing: the one an assembly is ALREADY parked on too
 // (it is raced against the urgency signal). Counted, not flagged, so concurrent bounded calls hold it until the last has settled.
-const createUrgency = () => {
+/** @internal exported for its test */
+export const createUrgency = () => {
   let pending = 0;
   const waiters = new Set<() => void>();
   return {
+    /** Yields currently parked on the signal (a settled yield must leave none behind). */
+    waiting: (): number => waiters.size,
     /** A bounded call began; returns the release to call once it settled. */
     enter: (): (() => void) => {
       pending += 1;

@@ -1,7 +1,7 @@
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { CaptureDataEntryBase } from './capture-data-entry';
-import { createClient } from './client';
+import { createClient, createUrgency } from './client';
 import type { Clock } from './clock';
 import { createMemoryCaptureStore } from './memory-capture-store';
 import type { UploadPipeline } from './transport';
@@ -192,5 +192,28 @@ describe('createClient: a bounded flush/stop deadline stops the pacing of report
     expect(yieldFn).toHaveBeenCalled();
     openUpload(true);
     await flushed;
+  });
+});
+
+describe('createUrgency (#750)', () => {
+  it('a yield that settled leaves nothing registered; a wake-released one leaves nothing either', async () => {
+    const urgency = createUrgency();
+    await urgency.yieldOf({
+      setInterval: () => 'h',
+      clearInterval: () => {},
+      yield: async () => {},
+    })();
+    expect(urgency.waiting()).toBe(0);
+    const parked = urgency.yieldOf({
+      setInterval: () => 'h',
+      clearInterval: () => {},
+      yield: () => new Promise<void>(() => {}),
+    })();
+    await tick();
+    expect(urgency.waiting()).toBe(1);
+    const relax = urgency.enter();
+    await parked;
+    expect(urgency.waiting()).toBe(0);
+    relax();
   });
 });
