@@ -1,6 +1,7 @@
 import { ObjectIs } from '@bugsee/util';
 import {
   type AdapterClientOptions,
+  detectsWindowRejections,
   isErrorLike,
   neverThrow,
   plainRejectionValue,
@@ -193,8 +194,8 @@ function settle(entry: Pending, send: boolean): void {
 /**
  * Run `send` unless the window reports the SAME reason itself (core then files it, so sending would double it), after at most
  * `WINDOW_GRACE_MS` (Firefox never delivers it) or at once when the page is hidden or unloading (a pending report must not be lost with it).
- * Without a window to listen on, send now. Known limit: with `detectCrashes: false` nothing files the window's event, so the report
- * this cancels is not filed at all (on Chromium and WebKit); and on Firefox a NATIVE rejection of an equal reason within the wait cancels
+ * Without a window to listen on, send now. The caller holds only while the window path is live for its client (`detectsWindowRejections`:
+ * `detectCrashes` on), whose ignore / veto / flood policy is the one a report of ours would meet. Known limit: on Firefox a NATIVE rejection of an equal reason within the wait cancels
  * the held one (core files only the native one).
  */
 function sendUnlessWindowHears(reason: unknown, send: () => void): void {
@@ -243,7 +244,8 @@ function createState(zone: ZoneLike, slot: string): State {
           neverThrow(() => report(reason, options, state.hook), options.onError);
         // Only the wrapping mode can be heard twice, and only for a reason core cannot dedupe by identity (an Error is the same object on
         // both paths): wait for the window to hear of it too.
-        if (wrapper && !isErrorLike(reason)) sendUnlessWindowHears(reason, send);
+        if (wrapper && !isErrorLike(reason) && detectsWindowRejections(options.getClient))
+          sendUnlessWindowHears(reason, send);
         else send();
       }, options.onError);
       return state.prior?.call(this, rejection);

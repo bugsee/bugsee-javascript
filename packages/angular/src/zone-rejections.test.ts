@@ -165,9 +165,11 @@ describe('observeZoneUnhandledRejections', () => {
         delete g.document;
       });
     };
-    const setup = () => {
+    const setup = (launchOptions: Record<string, unknown> = {}) => {
       installWindow();
       const { client, logException } = fakeClient();
+      (client as unknown as { getLaunchOptions: () => Record<string, unknown> }).getLaunchOptions =
+        () => launchOptions;
       const zone: FakeZone = {};
       restore.push(observe({ getClient: () => client, zone }));
       return { zone, logException };
@@ -334,6 +336,23 @@ describe('observeZoneUnhandledRejections', () => {
       fireWindow('unhandledrejection', { reason: -0 });
       vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
       expect(logException).not.toHaveBeenCalled();
+    });
+
+    it('with detectCrashes OFF nothing files the window event, so the observer reports at once and never listens (no regression: one report)', () => {
+      const { zone, logException } = setup({ 'com.bugsee.option.detect.crash': false });
+      slotOf(zone).call(undefined, wrapped('no window path'));
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(adds).toEqual([]);
+      fireWindow('unhandledrejection', { reason: 'no window path' });
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('with no client yet the observer does not hold anything back (there is nothing to file the window event)', () => {
+      installWindow();
+      const zone: FakeZone = {};
+      restore.push(observe({ getClient: () => undefined, zone }));
+      slotOf(zone).call(undefined, wrapped('no client'));
+      expect(adds).toEqual([]);
     });
 
     it('a wrapped Error is reported at once (core dedupes it by identity), without listening', () => {

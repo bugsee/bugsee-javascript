@@ -14,6 +14,7 @@ import {
   unlocatedRejectionLine,
 } from '@bugsee/core';
 import type { PerformanceApi } from '@bugsee/performance';
+import { BugseeOption } from '@bugsee/protocol';
 import { readCallerOptions, reportGuarded } from '@bugsee/util';
 
 // Re-exported so each adapter can contain its OWN pre-report work (component-name lookup, route extraction)
@@ -111,6 +112,21 @@ export function resolveClient(getClient?: () => Bugsee | undefined): Bugsee | un
     return (typeof getClient === 'function' ? getClient : defaultGetClient)();
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Will the browser's window `unhandledrejection` path file a rejection for this client? It is registered only with `detectCrashes` on, and
+ * it applies the same ignore / veto / flood policies a `logException` does, so when it is on, its decision (file or drop) IS the decision.
+ * False with no client or options that cannot be read: the caller then reports for itself, never losing the rejection.
+ */
+export function detectsWindowRejections(getClient?: () => Bugsee | undefined): boolean {
+  const client = resolveClient(getClient);
+  if (client === undefined) return false;
+  try {
+    return client.getLaunchOptions()[BugseeOption.DetectCrash] !== false;
+  } catch {
+    return false;
   }
 }
 

@@ -10,6 +10,7 @@ export { readCallerOptions, resolveTimeOrigin } from '@bugsee/util';
 export {
   type AdapterClientOptions,
   type AdapterMechanism,
+  detectsWindowRejections,
   getPerformanceApi,
   guarded,
   hasClientOrPendingLaunch,
