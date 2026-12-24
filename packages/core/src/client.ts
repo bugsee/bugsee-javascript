@@ -228,7 +228,7 @@ export interface Scheduler {
    */
   postBackground?(callback: () => void): void;
   /**
-   * OPTIONAL (the browser provides it, #519): resolves once the page has had its turn (`scheduler.yield()`). The report assembler
+   * OPTIONAL (the browser provides it, #519; the default scheduler does on runtimes with `setImmediate`, #738): resolves once the host has had its turn (`scheduler.yield()`). The report assembler
    * awaits it between slices of a long read. It MUST settle (a rejection or a throw is ignored; one that never settles would stall that report and those queued behind it).
    */
   yield?(): Promise<void>;
@@ -1773,7 +1773,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         ...(options.fileEncoders !== undefined ? { fileEncoders: options.fileEncoders } : {}),
         ...(options.streamEncoders !== undefined ? { streamEncoders: options.streamEncoders } : {}),
         ...(options.bundleSink !== undefined ? { sink: options.bundleSink } : {}),
-        // Page-friendly assembly (#519), for everything but a crash: a crash's report is the one the page may not outlive, so
+        // Host-friendly assembly (#519 the page, #738 the server's loop), for everything but a crash: a crash's report is the one the page may not outlive, so
         // its OWN assembly is never sliced (it still queues behind a report already assembling). The read yields only between entries, and the capture it reads is already frozen.
         ...(scheduler.yield !== undefined && sent.report.type !== 'crash'
           ? { yieldToMain: yieldOf(scheduler) }
