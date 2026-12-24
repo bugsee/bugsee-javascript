@@ -323,15 +323,18 @@ export function scrubStackLikeTextOverBound(
   if (data >= 0) head = head.slice(0, data);
   let boundary = lastFrameStart(head);
   // A ` at ` inside a path (`look at files/a.js`) is no frame start: when the frame before it is left open, what is kept would end inside that frame, so the cut
-  // goes back to it (repeating while the one before is open too).
-  while (boundary > 0 && head.startsWith(' at ', boundary)) {
-    const previous = lastFrameStart(head, boundary);
-    if (
-      !head.startsWith(' at ', previous) ||
-      endsInPosition(head, 0, skipBlanksBack(head, boundary, 0))
+  // goes back to it (repeating while the one before is open too). The line breaks are searched once, the ` at `s each from where the last one was found: linear.
+  if (boundary > 0 && head.startsWith(' at ', boundary)) {
+    const line = MathMax(
+      head.lastIndexOf('\n', boundary - 1),
+      head.lastIndexOf('\\n', boundary - 2),
+    );
+    for (
+      let previous = head.lastIndexOf(' at ', boundary - 4);
+      previous > line && !endsInPosition(head, 0, skipBlanksBack(head, boundary, 0));
+      previous = head.lastIndexOf(' at ', boundary - 4)
     )
-      break;
-    boundary = previous;
+      boundary = previous;
   }
   if (boundary <= 0) return undefined;
   const kept = head.slice(0, boundary);

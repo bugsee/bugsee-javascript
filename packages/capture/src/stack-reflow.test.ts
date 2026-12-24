@@ -162,6 +162,19 @@ describe('scrubStackLikeText: review findings on PR 727', () => {
     expect(scrubStackLikeTextOverBound(t, t.indexOf('home') + 2)).toBe('Error: x\nthe cat sat');
   });
 
+  it('an over-bound cut at a line break keeps a prose line holding " at " (only a cut ON the ` at ` looks back)', () => {
+    const t = `Error: x\nthe cat sat at home\nmore words here and there`;
+    expect(scrubStackLikeTextOverBound(t, t.indexOf('more') + 4)).toBe(
+      'Error: x\nthe cat sat at home',
+    );
+  });
+
+  it('an over-bound cut inside an escaped stack goes back to the open frame, not past the escaped break before it', () => {
+    const t = `Error: x\\n    at e (/a.js:1:2)\\n    at f (/home/alice/look at files/a.js:1:2)`;
+    const out = scrubStackLikeTextOverBound(t, t.indexOf('files') + 2)?.trimEnd();
+    expect(out).toBe('Error: x\\n    at e (/a.js:1:2)\\n');
+  });
+
   it('an over-bound cut after a closed frame (even behind two blanks) keeps that frame', () => {
     const t = `Error: x at e (/a.js:1:2)  at f (/b.js:3:4)  at g (/c.js:5:6)`;
     const out = scrubStackLikeTextOverBound(t, t.indexOf('at g') + 3);
@@ -594,7 +607,7 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
 
   // The work, not the clock (a loaded machine makes timings meaningless): the characters the native searches walk, summed over every `indexOf` /
   // `lastIndexOf` the scan makes. Linear means 4x the input walks about 4x as much; a quadratic scan would walk 16x.
-  const searchWork = (text: string): number => {
+  const searchWork = (text: string, scrub: (t: string) => unknown = scrubStackLikeText): number => {
     const proto = String.prototype as unknown as Record<string, (...args: never[]) => number>;
     const indexOf = proto.indexOf as (...args: never[]) => number;
     const lastIndexOf = proto.lastIndexOf as (...args: never[]) => number;
@@ -610,7 +623,7 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
       return at;
     } as never;
     try {
-      scrubStackLikeText(text);
+      scrub(text);
     } finally {
       proto.indexOf = indexOf;
       proto.lastIndexOf = lastIndexOf;
@@ -634,6 +647,19 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
     ]) {
       const small = searchWork(make(2000));
       const big = searchWork(make(8000));
+      expect(big / Math.max(small, 1)).toBeLessThan(6);
+    }
+  });
+
+  it('the over-bound cut walks about 4x as much for 4x the input (prose full of " at ", no frame closed)', () => {
+    for (const make of [
+      (n: number) => 'word at '.repeat(n),
+      (n: number) => `Error: x\n${'a at '.repeat(n)}`,
+      (n: number) => `${'q at (y '.repeat(n)}\\n`,
+    ]) {
+      const cut = (t: string) => scrubStackLikeTextOverBound(t, t.length);
+      const small = searchWork(make(2000), cut);
+      const big = searchWork(make(8000), cut);
       expect(big / Math.max(small, 1)).toBeLessThan(6);
     }
   });
