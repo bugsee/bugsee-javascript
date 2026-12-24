@@ -391,7 +391,7 @@ describe('settleThenReport', () => {
       expect(file.mock.calls).toEqual([[false]]);
     });
 
-    it('a native promise is transparent: a rejection takes the same 2 ticks as a bare chain, the value is never re-read', async () => {
+    it('a native promise is transparent: a rejection takes exactly the ticks of a bare rethrowing chain', async () => {
       const boom = new Error('t');
       const ticksOf = async (p: Promise<unknown>): Promise<number> => {
         let n = 0;
@@ -411,12 +411,27 @@ describe('settleThenReport', () => {
         return n;
       };
       const bare = Promise.reject(boom);
-      const expected = await ticksOf(bare.then(undefined, (e) => Promise.reject(e)).catch(noopFn));
+      const expected = await ticksOf(
+        bare
+          .then(undefined, (e) => {
+            throw e;
+          })
+          .catch(noopFn),
+      );
       const wrapped = settleThenReport(() => Promise.reject(boom), vi.fn(), {
         nativeOnly: true,
       }) as Promise<unknown>;
       const got = await ticksOf(wrapped.catch(noopFn));
-      expect(got).toBeLessThanOrEqual(expected + 1);
+      expect(got).toBe(expected);
+    });
+
+    it('a resolved native promise is judged by the predicate', async () => {
+      const file = vi.fn();
+      await settleThenReport(() => Promise.resolve('no'), file, {
+        nativeOnly: true,
+        isRecovered: (v) => v === 'yes',
+      });
+      expect(file.mock.calls).toEqual([[false]]);
     });
 
     it('a native promise whose patched `then` returns nothing: that return value is handed on as is', () => {
