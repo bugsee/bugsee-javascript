@@ -47,6 +47,7 @@ function harness(
 describe('createRendererGoneHandler — idempotency key (#731)', () => {
   it('derives the dump-name key BEFORE the claim and submits it with the dump, also when the claim throws', async () => {
     const order: string[] = [];
+    let turnPassed = false;
     const { handler, submitted, errors } = harness(
       {
         source: {
@@ -56,11 +57,15 @@ describe('createRendererGoneHandler — idempotency key (#731)', () => {
           })(),
           claim: () => {
             order.push('claim');
+            // anything awaited between the claim and the submit would let this run first
+            queueMicrotask(() => {
+              turnPassed = true;
+            });
             throw new Error('EBUSY');
           },
         },
         submit: (i) => {
-          order.push('submit');
+          order.push(turnPassed ? 'submit-after-await' : 'submit');
           submitted.push(i as never);
         },
       },
