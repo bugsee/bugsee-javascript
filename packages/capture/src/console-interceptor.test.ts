@@ -1114,6 +1114,49 @@ describe('formatConsoleArgs: a nested Error keeps its cause, members and extras 
     expect(shown[59]).toBe('Error: e59');
   });
 
+  it('an Error past the count bound, or past the depth bound, still has its message scrubbed (it may hold a stack)', () => {
+    const stackText = `Error\n    at f (${url}:1:2)`;
+    const many = Array.from({ length: 40 }, () => Object.assign(new Error(stackText), { code: 1 }));
+    for (const e of many) e.stack = `Error: m\n    at g (/a.js:1:2)`;
+    const out = formatConsoleArgs([{ many }]);
+    clean(out);
+    expect(JSON.parse(out).many[39]).toContain('Error: Error');
+    // past the depth bound
+    let tail: Error = withStack('level0');
+    for (let i = 1; i <= 8; i++) {
+      const next = withStack(`level${i}`);
+      (next as { cause?: unknown }).cause = tail;
+      tail = next;
+    }
+    (tail as { cause?: unknown }).cause = undefined;
+    const deep = withStack('deepest');
+    deep.message = stackText;
+    let wrapper: Error = deep;
+    for (let i = 0; i < 6; i++) {
+      const next = withStack(`w${i}`);
+      (next as { cause?: unknown }).cause = wrapper;
+      wrapper = next;
+    }
+    clean(formatConsoleArgs([{ wrapper }]));
+  });
+
+  it('an Error stack that reads as no stack in any layout still goes through the bounded scrubber', () => {
+    const err = new Error('odd');
+    err.stack = `Error: odd\n    at ${url}`;
+    clean(formatConsoleArgs([err]));
+    clean(formatConsoleArgs([{ err }]));
+  });
+
+  it('a message that holds a flattened stack is scrubbed in the Error stack too, alone and beside the same string', () => {
+    const flat = `wrapped: Error: x at f (${url}:1:2) at g (https://h.example/b.js?token=QSECRET:3:4)`;
+    const e = new Error(flat);
+    e.stack = `Error: ${flat}\n    at h (/a.js:1:1)`;
+    clean(formatConsoleArgs([e]));
+    clean(formatConsoleArgs([{ e }]));
+    clean(formatConsoleArgs([{ e, s: e.stack }]));
+    clean(formatConsoleArgs([{ s: e.stack, e }]));
+  });
+
   it('bounds the extras per error', () => {
     const extras = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, i]));
     const shown = JSON.parse(formatConsoleArgs([{ err: withStack('wide', extras) }])).err;

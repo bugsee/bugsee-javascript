@@ -60,11 +60,16 @@ const DEFAULT_LEVELS: Record<string, LogLevelName> = {
 // Stack text in any layout (one frame per line, logger-prefixed, flattened onto one line, JSON-escaped) goes through the scrubber; see stack-reflow.ts.
 // A text longer than the scrubber's bound is read only up to it, fail-closed: its layout past the cut is unknowable (the detector reads only that much, so it cannot
 // vouch for what lies past it). A stack in any layout is cut back to its last frame boundary and scrubbed; any other text goes to the bounded scrubber whole
-// (the same cut a long Error stack gets).
-const scrubIfStack = (text: string): string =>
+// (the same cut a long Error stack gets). `other` answers for a text that is no stack in any layout: as written, or (an Error's own stack) the bounded scrubber's.
+const scrubStackString = (text: string, other: (text: string) => string): string =>
   text.length > SCRUB_INPUT_LIMIT
     ? (scrubStackLikeTextOverBound(text) ?? scrubStackTextBounded(text))
-    : (scrubStackLikeText(text) ?? text);
+    : (scrubStackLikeText(text) ?? other(text));
+
+const scrubIfStack = (text: string): string => scrubStackString(text, (as) => as);
+
+/** The stack of an Error: scrubbed in any layout (a message may hold a flattened stack), and by the bounded scrubber even when nothing reads as one. */
+const scrubErrorStack = (stack: string): string => scrubStackString(stack, scrubStackTextBounded);
 
 // What a NESTED Error keeps (#711): its scrubbed stack, its own enumerable extras (`code`, `status`), its `cause` chain and an AggregateError's members,
 // each scrubbed the same way. Bounded: a cause chain this deep, this many errors per console argument, this many extras per error.
@@ -88,8 +93,9 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
   let done: Set<string> | undefined;
   let described = 0;
 
+  // The message is the application's text and may hold a stack (`new Error(\`wrapped\n${inner.stack}\`)`): scrubbed, the serializer does not visit a string returned for an Error.
   const plain = (error: object): string =>
-    `${stringField(error, 'name') || 'Error'}: ${stringField(error, 'message')}`;
+    scrubIfStack(`${stringField(error, 'name') || 'Error'}: ${stringField(error, 'message')}`);
 
   const member = (value: unknown, depth: number): unknown =>
     typeof value === 'object' && value !== null && isGenuineError(value)
@@ -108,7 +114,7 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
       const stack = stackOf(error);
       let hasMore = false;
       if (stack !== undefined) {
-        const scrubbed = scrubStackTextBounded(stack);
+        const scrubbed = scrubErrorStack(stack);
         done.add(scrubbed);
         out.stack = scrubbed;
       } else {
@@ -165,7 +171,7 @@ const stringifyArg = (arg: unknown): string => {
     // bounded and fail-closed, BEFORE anything downstream can cut it (#700). The name/message fallback carries no frames.
     const stack = stackOf(arg);
     return stack !== undefined
-      ? scrubStackTextBounded(stack)
+      ? scrubErrorStack(stack)
       : `${stringField(arg, 'name') || 'Error'}: ${stringField(arg, 'message')}`;
   }
   if (typeof arg === 'object' && arg !== null) {

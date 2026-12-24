@@ -214,6 +214,16 @@ describe('scrubStackLikeText: JSON-escaped line breaks', () => {
     expect(out?.endsWith(`:3:4)','b':"at h (/a.js:1:2)"}`)).toBe(true);
   });
 
+  it("two escaped stack strings in one text: nothing leaks from either (the first one's tail is a documented limit)", () => {
+    const out = scrubStackLikeText(
+      `{"a":"Error\\n    at f (https://h.example/a.js?token=S1:1:2)","b":"Error\\n    at g (https://h.example/b.js?token=S2:3:4)"}`,
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('S1');
+    expect(out).not.toContain('S2');
+    expect(out?.endsWith(':3:4)"}')).toBe(true);
+  });
+
   it('a Firefox / Safari escaped string closed by a quote keeps its last position', () => {
     const out = scrubStackLikeText(
       `"boom@${SECRET_URL}:3:9\\nmain@https://h.example/b.js?token=SECRET2:3:4"`,
@@ -387,6 +397,55 @@ describe('scrubStackLikeTextOverBound', () => {
     const escaped = scrubStackLikeTextOverBound(escapedText, escapedText.indexOf('part') + 2);
     leaks(escaped);
     expect(escaped).not.toContain('part');
+  });
+
+  it('does not cut inside a Windows path whose `\\n` looks like a break', () => {
+    const a = 'at a (C:\\\\Users\\\\alice\\\\proj\\\\src\\\\a.js:1:2)';
+    const text = `Error: boom\\n    ${a}\\n    at f (C:\\Users\\alice\\proj\\src\\net\\client.js:1:2)\\n${'y'.repeat(50)}`;
+    const cutAt = text.indexOf('client.js');
+    const out = scrubStackLikeTextOverBound(text, cutAt);
+    expect(out).toBeDefined();
+    expect(out).not.toContain('alice\\proj\\src\\net');
+    expect(out).not.toContain('net');
+    expect(out).toContain('a.js:1:2)');
+  });
+
+  it('an escaped `\\\\n` (a backslash, then `\\n`) is no boundary', () => {
+    const text = `Error: x\\n    at a (/a.js:1:2)\\n    at ok (/b.js:3:4) \\\\nat g (/c.js:5:6) ${'y'.repeat(60)}`;
+    const out = scrubStackLikeTextOverBound(text, text.indexOf('g (/c') + 3);
+    expect(out).toBeDefined();
+    expect(out).toContain('at a (/a.js:1:2)');
+    expect(out).not.toContain('at ok');
+  });
+
+  it('an escaped Firefox / Safari stack is cut at the break after a position, with or without `\\r`', () => {
+    const lf = `boom@${SECRET_URL}:3:9\\nmain@https://h.example/a.js:1:1\\nlast@https://h.example/partial`;
+    const crlf = lf.split('\\n').join('\\r\\n');
+    for (const text of [lf, crlf]) {
+      const out = scrubStackLikeTextOverBound(text, text.indexOf('partial') + 3);
+      leaks(out);
+      expect(out).not.toContain('last@');
+      expect(out).toContain('main@https://h.example/a.js:1:1');
+    }
+  });
+
+  it('a closed `data:` frame still drops what follows it (the bounded scrubber cannot know the rest)', () => {
+    const text = `Error: x\n    at h (data:text/javascript,x:1:2)\n    at ok (/a.js:3:4)\nmore ${'y'.repeat(80)}`;
+    const out = scrubStackLikeTextOverBound(text, 120);
+    expect(out).toBe(undefined);
+    const before = `Error: x\n    at first (/a.js:1:2)\n    at h (data:text/javascript,x:1:2)\n    at ok (/a.js:3:4)\nmore ${'y'.repeat(80)}`;
+    const kept = scrubStackLikeTextOverBound(before, 160);
+    expect(kept).toContain('at first');
+    expect(kept).not.toContain('at ok');
+  });
+
+  it('drops everything from the first `data:` (the bounded scrubber does), even a body line shaped like a frame', () => {
+    const text = `Error: x\n    at ok (/a.js:1:2)\n    at h (data:text/javascript,const t = "SECRET";\n    at fake (/a.js:3:4)\nmore ${'y'.repeat(80)}`;
+    const out = scrubStackLikeTextOverBound(text, 160);
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET');
+    expect(out).not.toContain('fake');
+    expect(out).toContain('at ok');
   });
 
   it('is undefined with no boundary, and for text that holds no stack', () => {

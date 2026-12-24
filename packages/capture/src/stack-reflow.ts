@@ -1,4 +1,5 @@
 import { SCRUB_INPUT_LIMIT, scrubStackTextBounded } from '@bugsee/core';
+import { MathMax } from '@bugsee/util';
 import {
   endsInLineCol,
   isBlank,
@@ -20,7 +21,9 @@ import {
 //   prefixed    a line whose only frame is set off from the text before it by two or more blanks, or a tab: one space is prose (`stopped at f (/a.js:1:2)`)
 //   escaped     a text with no real line break whose literal `\n` breaks are the ones before an `at ` head, after a `:line:col`, or before an `fn@` frame line
 // Accepted limits (pinned by tests): text after the last frame on its line (`… +3ms`); a lone frame with a single space before it; a SpiderMonkey/JSC frame
-// that is flattened or prefixed (it is handled escaped); an escape in a text that also holds real line breaks; a `\\n` (escaped twice); the `\r` of an escaped `\r\n`.
+// that is flattened or prefixed (it is handled escaped); an escape in a text that also holds real line breaks; a `\\n` (escaped twice); the `\r` of an escaped `\r\n`;
+// a text holding TWO OR MORE escaped stack strings (`{"a":"…\n    at f (…)","b":"…"}`): only the last one's closing quote is set aside, so what follows the
+// first one's last frame (`","b":"Error`) is read as part of that frame (nothing leaks, but that text is rewritten by the URL sanitizer).
 //
 // Cost: linear in the text. Every line is judged once (the anchor search resumes after the line judged), every anchor's segment is read once.
 
@@ -261,19 +264,40 @@ export function scrubStackLikeText(text: string): string | undefined {
 }
 
 /**
- * {@link scrubStackLikeText} for a text longer than the scrubber's bound `limit` (default {@link SCRUB_INPUT_LIMIT}): only the first `limit` characters are read, and
- * the unit the bound cuts (a frame, whose location may be cut inside a `user:password`) is dropped with everything after it, the way the bounded scrubber drops
- * a frame line it splits: the text is cut back to the last place a frame can start (a line break, an escaped `\n`, a ` at `). `undefined` when that holds no stack text.
+ * The last index in `head` where a frame can start: a line break, a ` at `, or an escaped `\n` that has a frame beside it (the `\n` of a path like `C:\net` is
+ * none, and cutting there would leave half a frame). -1 when there is none.
+ */
+const lastFrameStart = (head: string): number => {
+  const start = MathMax(head.lastIndexOf('\n'), head.lastIndexOf(' at '));
+  for (
+    let at = head.lastIndexOf('\\n');
+    at > start;
+    at = at > 0 ? head.lastIndexOf('\\n', at - 1) : -1
+  ) {
+    const cr = head.charCodeAt(at - 1) === R && head.charCodeAt(at - 2) === BACKSLASH;
+    if (
+      head.charCodeAt(at - 1) !== BACKSLASH &&
+      (startsWithAt(head, at + 2, head.length) || endsInPosition(head, 0, cr ? at - 2 : at))
+    ) {
+      return at;
+    }
+  }
+  return start;
+};
+
+/**
+ * {@link scrubStackLikeText} for a text longer than the scrubber's bound `limit` (default {@link SCRUB_INPUT_LIMIT}): only the first `limit` characters are read,
+ * fail-closed the way the bounded scrubber is. The text is cut at the first `data:` (the bounded scrubber drops everything from a `data:` opener: a body's own
+ * structure is unknowable), then back to the last place a frame can start ({@link lastFrameStart}), so the unit the bound cuts (a frame whose location is cut
+ * inside a `user:password`, or short of its closing `)`) is dropped with all that follows. `undefined` when what is left holds no stack text.
  */
 export function scrubStackLikeTextOverBound(
   text: string,
   limit = SCRUB_INPUT_LIMIT,
 ): string | undefined {
-  const head = text.slice(0, limit);
-  const boundary = Math.max(
-    head.lastIndexOf('\n'),
-    head.lastIndexOf('\\n'),
-    head.lastIndexOf(' at '),
-  );
+  let head = text.slice(0, limit);
+  const data = head.indexOf('data:');
+  if (data >= 0) head = head.slice(0, data);
+  const boundary = lastFrameStart(head);
   return boundary <= 0 ? undefined : scrubStackLikeText(head.slice(0, boundary));
 }
