@@ -716,3 +716,180 @@ describe('formatConsoleArgs: an Error argument is scrubbed like a crash stack (#
     i.stop();
   });
 });
+
+describe('formatConsoleArgs: stack-shaped strings and nested errors are scrubbed (#707)', () => {
+  const R = 'data:%3Credacted%3E';
+  const v8 = [
+    'Error: boom',
+    '    at boom (data:text/javascript,const token = "SECRET";',
+    "export function boom(){ throw new Error('boom') }:2:35)",
+    '    at main (https://user:pw123@h.example/app.js?token=QSECRET:10:5)',
+  ].join('\n');
+  const firefox = [
+    'boom@https://user:pw123@h.example/app.js?token=QSECRET:3:9',
+    'main@data:text/javascript,const token = "SECRET";:2:7',
+    '@https://h.example/app.js:10:5',
+  ].join('\n');
+  const safari = [
+    'boom@https://user:pw123@h.example/app.js?token=QSECRET:3:9',
+    'global code@https://h.example/app.js:10:5',
+  ].join('\n');
+
+  const clean = (out: string) => {
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+    expect(out).not.toContain('SECRET"');
+  };
+
+  it('console.error(err.stack) on V8: the string is scrubbed like the Error is', () => {
+    const out = formatConsoleArgs([v8]);
+    clean(out);
+    expect(out).toContain(R);
+    expect(out).toContain('h.example');
+    expect(out.startsWith('Error: boom\n')).toBe(true);
+    const err = Object.assign(new Error('boom'), { stack: v8 });
+    expect(out).toBe(formatConsoleArgs([err]));
+  });
+
+  it('console.error(err.stack) on Firefox', () => {
+    const out = formatConsoleArgs([firefox]);
+    clean(out);
+    expect(out).toContain('@https://h.example/app.js:10:5');
+  });
+
+  it('console.error(err.stack) on Safari', () => {
+    const out = formatConsoleArgs([safari]);
+    clean(out);
+    expect(out).toContain('global code@https://h.example/app.js:10:5');
+  });
+
+  it('a message line before a stack string is kept', () => {
+    const out = formatConsoleArgs([`Failed: ${v8}`]);
+    clean(out);
+    expect(out.startsWith('Failed: Error: boom\n')).toBe(true);
+  });
+
+  it('only the stack argument of several is rewritten', () => {
+    expect(formatConsoleArgs(['a ?token=keep', v8, 'b'])).toBe(
+      `a ?token=keep ${formatConsoleArgs([v8])} b`,
+    );
+  });
+
+  it('{ stack } nested in an object: the stack value is scrubbed, its siblings untouched', () => {
+    const out = formatConsoleArgs([{ id: 7, note: 'see ?token=keep', stack: v8 }]);
+    clean(out);
+    expect(out).toContain('"id":7');
+    expect(out).toContain('"note":"see ?token=keep"');
+    expect(JSON.parse(out).stack).toContain(R);
+  });
+
+  it('{ err } with a real Error nested: its scrubbed stack, not `{}`', () => {
+    const err = Object.assign(new Error('boom'), { stack: v8 });
+    const out = formatConsoleArgs([{ err }]);
+    clean(out);
+    expect(JSON.parse(out)).toEqual({ err: formatConsoleArgs([err]) });
+  });
+
+  it('an Error nested in an array and deeper in objects', () => {
+    const err = Object.assign(new Error('boom'), { stack: v8 });
+    const out = formatConsoleArgs([{ a: [{ b: err }] }, [err]]);
+    clean(out);
+    expect(out).toContain('"a":[{"b":"Error: boom');
+  });
+
+  it('a nested Error with no stack is still serialized as JSON, as before', () => {
+    const err = Object.assign(new Error('only'), { stack: undefined });
+    expect(formatConsoleArgs([{ err }])).toBe('{"err":{}}');
+  });
+
+  it('a nested stack-shaped string in an array, and a Firefox stack in an object', () => {
+    const out = formatConsoleArgs([[firefox], { trace: safari }]);
+    clean(out);
+  });
+
+  it('keeps unscrubbed ordinary nested strings and non-string values exactly', () => {
+    const value = { url: 'https://h.example/a?token=abc', n: 1, ok: true, nil: null, list: ['x'] };
+    expect(formatConsoleArgs([value])).toBe(JSON.stringify(value));
+  });
+
+  it('does not rewrite a normal message holding a URL (string or nested)', () => {
+    const line = 'GET https://user:pw@h.example/a?token=abc 200 at 10:30:45';
+    expect(formatConsoleArgs([line])).toBe(line);
+    expect(formatConsoleArgs([{ line }])).toBe(JSON.stringify({ line }));
+  });
+
+  it('does not rewrite `@` / `:line:col`-looking text that is not a frame', () => {
+    for (const text of [
+      'mail bob@example.com:80:90 now',
+      'contact: bob@example.com/a?token=abc:1:2 please',
+      'at foo (12:34:56)',
+      'ssh git@github.com:org/repo.git?token=abc',
+    ]) {
+      expect(formatConsoleArgs([text])).toBe(text);
+      expect(formatConsoleArgs([{ text }])).toBe(JSON.stringify({ text }));
+    }
+  });
+
+  it('keeps a multi-line message with no frame as it is', () => {
+    const text = 'step 1\n  at the start\nstep 2: https://h.example/a?token=abc';
+    expect(formatConsoleArgs([text])).toBe(text);
+  });
+
+  it('fails closed past the input bound for a stack-shaped string too', () => {
+    const big = `Error: big\n    at f (data:text/javascript,SECRET\n${'x'.repeat(SCRUB_INPUT_LIMIT)}`;
+    const out = formatConsoleArgs([big]);
+    expect(out).not.toContain('SECRET');
+    expect(out.length).toBeLessThan(SCRUB_INPUT_LIMIT);
+  });
+
+  it('a Bun data:, stack string (no media type) is scrubbed', () => {
+    const bun = 'Error: x\n    at data:,const token = "SECRET";\nthrow new Error("x"):2:11';
+    expect(formatConsoleArgs([bun])).not.toContain('SECRET');
+    expect(formatConsoleArgs([{ stack: bun }])).not.toContain('SECRET');
+  });
+
+  it('a firefox frame after a message line with spaces is scrubbed', () => {
+    const out = formatConsoleArgs([
+      'Failed: x y\nf@https://u:pw123@h.example/a.js?token=QSECRET:1:2',
+    ]);
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+  });
+
+  it('a stack that starts past the scrubber bound is not shipped raw (string or nested)', () => {
+    const late = `${'x'.repeat(SCRUB_INPUT_LIMIT)}\nError: x\n    at f (https://u:pw123@h.example/a.js?token=QSECRET:1:2)`;
+    for (const out of [formatConsoleArgs([late]), formatConsoleArgs([{ late }])]) {
+      expect(out).not.toContain('pw123');
+      expect(out).not.toContain('QSECRET');
+      expect(out.length).toBeLessThan(SCRUB_INPUT_LIMIT + 100);
+    }
+  });
+
+  it('a nested plain { message, stack } object keeps its other fields (only a real Error becomes its stack)', () => {
+    const shaped = { message: 'm', stack: 'plain text, no frame', code: 7 };
+    expect(formatConsoleArgs([{ shaped }])).toBe(JSON.stringify({ shaped }));
+  });
+
+  it('a hostile nested value never throws out of the formatter', () => {
+    const hostile = {
+      get stack(): string {
+        throw new Error('getter');
+      },
+    };
+    expect(() => formatConsoleArgs([{ hostile }])).not.toThrow();
+  });
+
+  it('reaches the emitted log entry through the console wrapper (string and nested)', () => {
+    const f = fake();
+    const seen: LogEvent[] = [];
+    const i = createConsoleInterceptor();
+    i.on('log', (e) => seen.push(e));
+    i.start();
+    con().error(v8);
+    con().log({ err: Object.assign(new Error('x'), { stack: v8 }) });
+    clean(seen[0]?.message ?? '');
+    clean(seen[1]?.message ?? '');
+    expect(f.calls[0]?.args[0]).toBe(v8);
+    i.stop();
+  });
+});

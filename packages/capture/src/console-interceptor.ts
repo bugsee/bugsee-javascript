@@ -3,9 +3,11 @@ import {
   type Interceptor,
   InterceptorBase,
   isErrorLike,
+  isGenuineError,
   type LogEvent,
   markSdkWrapper,
   parseV8Stack,
+  SCRUB_INPUT_LIMIT,
   type StackFrame,
   scrubStackTextBounded,
   stackOf,
@@ -13,6 +15,7 @@ import {
 } from '@bugsee/core';
 import type { LogLevelName } from '@bugsee/types';
 import { jsonSafeStringify, ObjectEntries } from '@bugsee/util';
+import { looksLikeStackText } from './stack-shaped';
 
 // Cross-runtime console capture SOURCE: patches the global `console` methods, emits a
 // LogEvent to client.hubs.log on each call, and calls through to the original so the app's own
@@ -51,10 +54,35 @@ const DEFAULT_LEVELS: Record<string, LogLevelName> = {
   trace: 'verbose',
 };
 
-/** Stringify one console argument: strings as-is, Errors as their SCRUBBED stack, objects as JSON, else String. */
+/** A stack-shaped string, scrubbed with the crash path's own bounded scrubber; any other text exactly as written (#707). */
+// A text longer than the scrubber's bound goes to it whole: the detector reads only that much, so it cannot vouch for what lies past it, and the
+// bounded scrub is fail-closed there (the same cut a long Error stack gets).
+const scrubIfStack = (text: string): string =>
+  text.length > SCRUB_INPUT_LIMIT || looksLikeStackText(text) ? scrubStackTextBounded(text) : text;
+
+/**
+ * The value to serialize in place of one NESTED value of a logged object: a stack-shaped string (`{ stack }`, `{ trace: err.stack }`)
+ * scrubbed, and a real Error (which JSON prints as `{}`, its message and stack being non-enumerable) as its scrubbed stack. The stack string
+ * stands for the Error, as it does for a top-level Error argument; its own enumerable extras (`code`, `status`) are not kept alongside it. Everything else is returned as it is (#707).
+ */
+const scrubNested = (value: unknown): unknown => {
+  if (typeof value === 'string') {
+    return scrubIfStack(value);
+  }
+  if (typeof value === 'object' && value !== null && isGenuineError(value)) {
+    const stack = stackOf(value);
+    return stack === undefined ? value : scrubStackTextBounded(stack);
+  }
+  return value;
+};
+
+/**
+ * Stringify one console argument: a string as-is unless it is a stack (`console.error(err.stack)`), Errors as their SCRUBBED stack,
+ * objects as JSON with the same scrub on the stacks and Errors inside, else String.
+ */
 const stringifyArg = (arg: unknown): string => {
   if (typeof arg === 'string') {
-    return arg;
+    return scrubIfStack(arg);
   }
   if (isErrorLike(arg)) {
     // Any realm: an iframe/vm Error is not `instanceof Error` here and used to print as `{}`.
@@ -66,7 +94,7 @@ const stringifyArg = (arg: unknown): string => {
       : `${stringField(arg, 'name') || 'Error'}: ${stringField(arg, 'message')}`;
   }
   if (typeof arg === 'object' && arg !== null) {
-    return jsonSafeStringify(arg);
+    return jsonSafeStringify(arg, undefined, scrubNested);
   }
   return String(arg);
 };
