@@ -39,6 +39,16 @@ describe('scanFloor: syntax the floor engines cannot parse', () => {
     expect(scanFloor('var r = new RegExp(`(?<year>${x})b`);')).toEqual([]);
   });
 
+  it('reads the raw text AND the cooked text of a template: a valid escape does not hide a lookbehind', () => {
+    // String.raw`\\(?<=a)`: the cooked text reads as an escaped paren, the pattern the engine gets is an escaped backslash then a lookbehind
+    expect(kinds('var r = new RegExp(String.raw`\\\\(?<=a)`);')).toEqual(['lookbehind']);
+    // an untagged template: the cooked text is the pattern, and `\u003c` is a `<` only there
+    expect(kinds('var r = new RegExp(`(?\\u003c=a)`);')).toEqual(['lookbehind']);
+    // `\1` makes it uncookable, `\(` is an escaped paren in the raw text: no lookbehind
+    expect(scanFloor('var r = new RegExp(String.raw`\\1\\(?<=a)`);')).toEqual([]);
+    expect(kinds('var r = new RegExp(String.raw`\\1(?<=a)`);')).toEqual(['lookbehind']);
+  });
+
   it('reads the raw text of a tagged template whose escape makes it uncookable (String.raw with a backreference)', () => {
     expect(kinds('var r = new RegExp(String.raw`(\\w)(?<=\\1)x`);')).toEqual(['lookbehind']);
     expect(kinds('var r = new RegExp(String.raw`(?<=a)\\x`);')).toEqual(['lookbehind']);

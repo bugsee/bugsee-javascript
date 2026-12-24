@@ -199,10 +199,16 @@ export function scanFloor(source: string): FloorFinding[] {
         break;
       }
       case 'TemplateElement': {
-        // `cooked` is null for an escape a plain string refuses (`\1`, `\x`) in a tagged template: the raw text is the pattern then.
+        // Both readings count: the raw text is what `String.raw` hands the engine (`\\(?<=a)` is an escaped backslash, then a lookbehind,
+        // though it cooks to an escaped paren), the cooked text is what an untagged template does (`\u003c` is `<`). `cooked` is null
+        // for an escape a plain string refuses (`\1`, `\x`) in a tagged template.
         const { cooked, raw } = node.value as { cooked: string | null; raw: string };
-        const text = cooked ?? raw;
-        if (hasLookbehind(text)) add('lookbehind', JSON.stringify(text).slice(0, 80), node);
+        const hit = hasLookbehind(raw)
+          ? raw
+          : cooked !== null && hasLookbehind(cooked)
+            ? cooked
+            : undefined;
+        if (hit !== undefined) add('lookbehind', JSON.stringify(hit).slice(0, 80), node);
         break;
       }
       case 'CallExpression':
