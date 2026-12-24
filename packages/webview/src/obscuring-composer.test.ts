@@ -551,6 +551,37 @@ describe('createObscuringComposer — lifecycle', () => {
     c.stop();
   });
 
+  it('a native snapshot push is the new baseline: layout reverting to the old set then a mutation still posts it', () => {
+    const sets: Record<string, unknown[]> = { [HIDE]: [secureEl(0)] };
+    const doc = fakeDoc(sets);
+    const cbs: Array<() => void> = [];
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: doc,
+      window: fakeWin(),
+      isTopFrame: true,
+      onCompose,
+      mutationObserver: class {
+        constructor(cb: () => void) {
+          cbs.push(cb);
+        }
+        observe(): void {}
+        disconnect(): void {}
+      } as never,
+    });
+    c.start();
+    cbs[0]?.(); // posts set X (the change gate's baseline)
+    sets[HIDE] = [secureEl(50)];
+    c.refresh(); // the native push posts set Z without the gate seeing it
+    sets[HIDE] = [secureEl(0)]; // layout reverts to X
+    onCompose.mockClear();
+    cbs[0]?.();
+    expect(onCompose).toHaveBeenLastCalledWith([
+      { type: 'hidden', top: 0, left: 1, bottom: 2, right: 3 },
+    ]);
+    c.stop();
+  });
+
   it('stop() detaches the message listener + the source (no emits after stop)', () => {
     const childWin = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
@@ -571,5 +602,186 @@ describe('createObscuringComposer — lifecycle', () => {
     });
     doc.fire('focus');
     expect(onCompose).toHaveBeenCalledTimes(1); // only start()'s initial push
+  });
+});
+
+describe('createObscuringComposer — the secure-field focus flag', () => {
+  const focusedEl = (top: number) => ({
+    ...secureEl(top),
+    localName: 'input',
+  });
+
+  it('survives the page-scroll offset into the document-absolute rects', () => {
+    const el = focusedEl(10);
+    const doc = { ...fakeDoc({ [SECURE_INPUT]: [el] }), activeElement: el };
+    const c = createObscuringComposer({
+      document: doc,
+      window: fakeWin({ scrollY: 100 }),
+      isTopFrame: true,
+    });
+    expect(c.snapshot()).toEqual([
+      { type: 'text', top: 110, left: 11, bottom: 112, right: 13, focused: true },
+    ]);
+  });
+
+  it('is carried by a child bubble and re-mapped by the iframe offset, still focused', () => {
+    const childWin = {};
+    const doc = fakeDoc({ iframe: [iframeEl(childWin, 50, 20)] });
+    const win = fakeWin();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
+    c.start();
+    win.fire('message', {
+      source: childWin,
+      data: BUBBLE([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4, focused: true }]),
+    });
+    expect(onCompose).toHaveBeenLastCalledWith([
+      { type: 'text', top: 51, left: 22, bottom: 53, right: 24, focused: true },
+    ]);
+    c.stop();
+  });
+
+  it.each([
+    ['the string "true"', { type: 'text', focused: 'true' }],
+    ['1', { type: 'text', focused: 1 }],
+    ['false', { type: 'text', focused: false }],
+    ['a hidden area', { type: 'hidden', focused: true }],
+  ])('drops a forged flag from a bubble: %s', (_n, extra) => {
+    const childWin = {};
+    const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
+    const win = fakeWin();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
+    c.start();
+    win.fire('message', {
+      source: childWin,
+      data: BUBBLE([{ top: 1, left: 2, bottom: 3, right: 4, ...extra } as never]),
+    });
+    const last = onCompose.mock.calls.at(-1)?.[0] as SecureArea[];
+    expect(last).toHaveLength(1);
+    expect(last[0]).not.toHaveProperty('focused');
+    c.stop();
+  });
+
+  it('a child frame bubbles its own focused field to the parent', () => {
+    const el = focusedEl(1);
+    const doc = { ...fakeDoc({ [SECURE_INPUT]: [el] }), activeElement: el };
+    const win = fakeWin();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: false });
+    c.start();
+    expect(win.postMessage).toHaveBeenLastCalledWith(
+      {
+        __bugsee_secure_bubble: 1,
+        areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4, focused: true }],
+      },
+      '*',
+    );
+    c.stop();
+  });
+});
+
+describe('createObscuringComposer — the change gate sees sub-frame movement', () => {
+  it('a layout-only move of a child iframe is posted although this frame own rects did not change', () => {
+    vi.useFakeTimers();
+    try {
+      const childWin = {};
+      let top = 50;
+      const iframe = {
+        contentWindow: childWin,
+        getBoundingClientRect: () => ({ top, left: 0, bottom: top + 100, right: 100 }),
+      };
+      const doc = fakeDoc({ iframe: [iframe] });
+      const win = fakeWin();
+      const onCompose = vi.fn();
+      let resize: () => void = () => undefined;
+      const c = createObscuringComposer({
+        document: doc,
+        window: win,
+        isTopFrame: true,
+        onCompose,
+        resizeObserver: class {
+          constructor(cb: () => void) {
+            resize = cb;
+          }
+          observe(): void {}
+          disconnect(): void {}
+        } as never,
+      });
+      c.start();
+      win.fire('message', {
+        source: childWin,
+        data: BUBBLE([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]),
+      });
+      resize();
+      vi.advanceTimersByTime(100); // baseline
+      onCompose.mockClear();
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).not.toHaveBeenCalled(); // nothing moved
+      top = 80; // a banner above the iframe grew
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).toHaveBeenCalledTimes(1);
+      expect(onCompose.mock.calls[0]?.[0]).toEqual([
+        { type: 'text', top: 81, left: 2, bottom: 83, right: 4 },
+      ]);
+      c.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('createObscuringComposer — a child bubble resets the change-gate baseline', () => {
+  it('after a bubble posts, the next freshness check posts again even if nothing moved since the last one', () => {
+    vi.useFakeTimers();
+    try {
+      const childWin = {};
+      const iframe = {
+        contentWindow: childWin,
+        getBoundingClientRect: () => ({ top: 50, left: 0, bottom: 150, right: 100 }),
+      };
+      const doc = fakeDoc({ iframe: [iframe] });
+      const win = fakeWin();
+      const onCompose = vi.fn();
+      let resize: () => void = () => undefined;
+      const c = createObscuringComposer({
+        document: doc,
+        window: win,
+        isTopFrame: true,
+        onCompose,
+        resizeObserver: class {
+          constructor(cb: () => void) {
+            resize = cb;
+          }
+          observe(): void {}
+          disconnect(): void {}
+        } as never,
+      });
+      c.start();
+      const bubble = () =>
+        win.fire('message', {
+          source: childWin,
+          data: BUBBLE([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]),
+        });
+      bubble();
+      resize();
+      vi.advanceTimersByTime(100); // the gate's baseline now includes the child
+      resize();
+      vi.advanceTimersByTime(100);
+      onCompose.mockClear();
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).not.toHaveBeenCalled(); // nothing moved: gated
+      bubble();
+      expect(onCompose).toHaveBeenCalledTimes(1); // the bubble's own post
+      onCompose.mockClear();
+      resize();
+      vi.advanceTimersByTime(100);
+      expect(onCompose).toHaveBeenCalledTimes(1); // the bubble made the old baseline stale
+      c.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -87,8 +87,6 @@ const DIRECTIONS: Record<string, Direction> = {
   captureLocalVariables: 'off',
   captureSourceContext: 'off',
   instrumentIncomingRequests: 'off', // default ON, collects request data: an invalid value is OFF
-  // webview
-  captureObscuring: 'on',
   // webworker
   persist: 'off',
   // performance (umbrella)
@@ -117,6 +115,11 @@ interface RawEntry {
   check?: [pkg: string, pattern: RegExp];
 }
 const RAW_STRICT: Record<string, RawEntry> = {
+  'webview:captureObscuring': {
+    safe: 'n/a',
+    why: 'retired: masking is not switchable, so the option is a deprecated no-op (ignored, one onError report); no value can turn it off',
+    check: ['webview', /captureObscuring !== undefined/],
+  },
   'node:traceResponse': {
     safe: 'n/a',
     why: 'default ON (#573): `false` disables the whole return-header block; an object configures it (per-switch reads classified in NESTED)',
@@ -431,7 +434,7 @@ describe('every boolean launch option has an explicit, tested fail direction', {
 }, () => {
   it('finds the definitions it is meant to audit (guards the scanner itself)', () => {
     const names = definitions.map((d) => d.friendly);
-    for (const expected of ['captureLogs', 'startInBlackout', 'captureObscuring', 'persist']) {
+    for (const expected of ['captureLogs', 'startInBlackout', 'diskProtection', 'persist']) {
       expect(names).toContain(expected);
     }
   });

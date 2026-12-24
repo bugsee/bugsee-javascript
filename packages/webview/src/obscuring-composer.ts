@@ -3,10 +3,12 @@ import {
   createObscuringSource,
   FAIL_CLOSED_AREA,
   type MutationObserverCtor,
+  type ResizeObserverCtor,
   type SecureDocument,
   type SecureWindow,
 } from './obscuring-source';
 import type { SecureArea } from './protocol';
+import type { ShadowTracker } from './shadow-roots';
 
 // Sub-frame secure-rect COMPOSITION.
 // A WebView can host (cross-origin) sub-frames, each injected with its own SDK. The native mask is composed over
@@ -73,6 +75,9 @@ export function createObscuringComposer(opts: {
   onCompose?: (areas: SecureArea[]) => void;
   /** MutationObserver constructor; injectable for tests. */
   mutationObserver?: MutationObserverCtor;
+  /** ResizeObserver constructor / shadow tracker; injectable for tests. */
+  resizeObserver?: ResizeObserverCtor;
+  shadow?: ShadowTracker;
   /** Where a collection/compose failure is reported. */
   onError?: (error: unknown) => void;
 }): ObscuringComposer {
@@ -89,6 +94,7 @@ export function createObscuringComposer(opts: {
       left: a.left + dx,
       bottom: a.bottom + dy,
       right: a.right + dx,
+      ...(a.focused === true ? { focused: true as const } : {}),
     }));
 
   /** Keep only well-formed secure areas from a received bubble — a valid type + four FINITE numeric coords. A
@@ -111,6 +117,8 @@ export function createObscuringComposer(opts: {
           left: a.left as number,
           bottom: a.bottom as number,
           right: a.right as number,
+          // Only a `text` area can hold the keyboard, and only the literal `true` counts (a bubble is page-reachable).
+          ...(a.focused === true && a.type === 'text' ? { focused: true as const } : {}),
         });
       }
     }
@@ -193,10 +201,24 @@ export function createObscuringComposer(opts: {
       return; // SECURITY: only accept bubbles from a verified child iframe of THIS frame
     }
     childAreas.set(e.source, sanitize(data.areas)); // drop malformed/non-finite rects before composing
+    source.invalidate(); // this post is the new baseline for the change gate
     emit();
   };
 
+  /** The part of the composed output this frame's own rects do not capture: where each child iframe sits now. */
+  const layoutSignature = (): string => {
+    const parts: number[] = [];
+    for (const win of childAreas.keys()) {
+      const r = iframeFor(win)?.getBoundingClientRect();
+      if (r !== undefined) {
+        parts.push(MathFloor(r.left), MathFloor(r.top));
+      }
+    }
+    return parts.join(',');
+  };
+
   const source = createObscuringSource({
+    signature: layoutSignature,
     document,
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
     onChange: (areas) => {
@@ -204,6 +226,8 @@ export function createObscuringComposer(opts: {
       emit();
     },
     ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
+    ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
+    ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
     ...(onError !== undefined ? { onError } : {}),
   });
 
@@ -237,6 +261,7 @@ export function createObscuringComposer(opts: {
       // happens, and the mask goes stale either way.
       try {
         ownAreas = source.snapshot();
+        source.invalidate(); // this post is the new baseline for the change gate
         emit();
       } catch (error) {
         onError?.(error);

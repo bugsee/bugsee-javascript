@@ -1,4 +1,5 @@
 import type { AttributeValue } from '@bugsee/types';
+import { sha256Hex } from '@bugsee/util';
 import type { BundleAssemblyContext } from './bundle-assembler';
 import { defaultEntryFactory } from './capture-data-entry';
 import type { ChunkBackend, FrozenPart } from './chunk-backend';
@@ -33,7 +34,11 @@ export interface CrashpadSessionMarker {
   readonly userIdentifier: string | null;
 }
 
-/** One harvested native-crash dump: the `.dmp` filename + its bytes. */
+/**
+ * One harvested native-crash dump: the `.dmp` filename + its bytes. The name MUST be unique per crash and stable for the dump's life
+ * (Crashpad's report UUID): it is what the report's `idempotency_key` is derived from, so a source that reuses a name makes the
+ * collector drop the second crash as a repeat of the first.
+ */
 export interface HarvestedDump {
   readonly name: string;
   readonly data: Uint8Array;
@@ -104,6 +109,26 @@ export interface NativeCrashRecoveryResult {
   readonly complete: boolean;
 }
 
+/**
+ * The collector's `idempotency_key` for ONE native crash (#715; spec bugsee/specs#117: 1-64 of `[A-Za-z0-9._:-]`).
+ *
+ * Derived, not stored: it is `nc-` + the first 160 bits of SHA-256 over the dump's file name. That name is Crashpad's own report UUID:
+ * unique per crash across the whole database and fixed for the file's life. So every retry, and a recovery that runs twice (a crash
+ * mid-upload, two processes), derives the SAME key with no extra write that could itself be lost, while two crashes never share one.
+ * It deliberately does NOT include the session id: the Electron source attributes every pending dump to whichever dead sibling's
+ * marker asks (native-crash-source.ts), so the same dump can be harvested under several markers and must keep ONE key. The hash
+ * (always 43 characters: `nc-` + 40 hex) keeps an arbitrary seam-supplied name inside the spec's charset and length without an escaping scheme
+ * that could collide. Where no digest exists (WebCrypto absent, unflagged Node 18) it answers `undefined`: the report then goes
+ * without a key, as before, rather than with a guessable one.
+ */
+async function nativeCrashKey(dumpName: string): Promise<string | undefined> {
+  try {
+    return `nc-${(await sha256Hex(dumpName)).slice(0, 40)}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function recoverNativeCrashes(
   options: RecoverNativeCrashesOptions,
 ): Promise<NativeCrashRecoveryResult> {
@@ -151,8 +176,10 @@ export async function recoverNativeCrashes(
           },
           options.generateId,
         );
+        const idempotencyKey = await nativeCrashKey(dump.name);
         const bundle = await assembleFromSnapshot(request, backend.snapshot(frozen), entryFactory, {
           ...base,
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
           onError: base.onError ?? onError,
           attributes: marker.attributes,
           userIdentifier: marker.userIdentifier,

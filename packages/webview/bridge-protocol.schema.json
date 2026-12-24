@@ -170,7 +170,7 @@
     },
     "secure": {
       "type": "object",
-      "description": "JS->native: the current secure-area rects to MASK. `p` is the SecureArea[] INLINE (an array). A CURRENT native receiver DISCARDS this payload and re-reads the rects from `__bugsee_bridge.snapshot()` instead (D-A9) — the message is a freshness signal, because anything on this interface is page-forgeable. An older receiver applies the payload directly, so it must still be correct and must fail CLOSED (a whole-frame rect) rather than empty.",
+      "description": "JS->native: the current secure-area rects to MASK. `p` is the SecureArea[] INLINE (an array); each element is validated against `secureArea`. A CURRENT native receiver DISCARDS this payload and re-reads the rects from `__bugsee_bridge.snapshot()` instead (D-A9) — the message is a freshness signal, because anything on this interface is page-forgeable. An older receiver applies the payload directly, so it must still be correct and must fail CLOSED (a whole-frame rect) rather than empty.",
       "properties": {
         "b": {
           "type": "integer",
@@ -200,7 +200,7 @@
         "p": {
           "type": "array",
           "items": {
-            "type": "object"
+            "$ref": "#/definitions/secureArea"
           }
         }
       },
@@ -339,7 +339,7 @@
     },
     "secureArea": {
       "type": "object",
-      "description": "One masked rect inside a `secure` message's `p` payload (DOCUMENT-absolute coordinates).",
+      "description": "One masked rect inside a `secure` message's `p` payload (DOCUMENT-absolute coordinates). `type` is `text` for a secure input AND for a `.bugsee-hide` input, textarea or select (the form controls the legacy script typed `text`), `hidden` for any other `.bugsee-hide` element. Receivers that only mask may ignore `type`.",
       "properties": {
         "type": {
           "enum": ["text", "hidden"]
@@ -355,6 +355,10 @@
         },
         "right": {
           "type": "number"
+        },
+        "focused": {
+          "const": true,
+          "description": "Present, and true, only on the `text` area of the secure field that has input focus right now (it is the focused element of its document; a window blur or a back button that hides the keyboard without blurring the field does not clear it): the secure-field focus signal. Absent when no secure field is focused, so a page that never focuses one sends the same payload as before. It rides the same two routes as the rects (the `secure` message, which every focus or blur re-posts, and the `__bugsee_bridge.snapshot()` pull), so a receiver that ignores unknown fields is unaffected and one that hides its soft keyboard in the recorded frames reads it from the pull it already makes. At most one area carries it per frame; a focused field inside a sub-frame is composed up with the rest."
         }
       },
       "required": ["type", "top", "left", "bottom", "right"],

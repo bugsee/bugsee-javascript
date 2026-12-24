@@ -1,6 +1,12 @@
 import { SENSITIVE_INPUT_MATCHERS } from '@bugsee/core';
-import { ArrayFrom, ObjectFreeze } from '@bugsee/util';
+import { ArrayFrom, JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
 import type { SecureArea } from './protocol';
+import {
+  getShadowTracker,
+  type QueryRoot,
+  type RectElement,
+  type ShadowTracker,
+} from './shadow-roots';
 
 // The obscuring source — the WebView-specific capability that lets the
 // advanced SDK fully REPLACE the legacy inject-script. JS cannot redact native-rendered pixels, so it streams
@@ -37,17 +43,39 @@ const HIDE_SELECTOR = '.bugsee-hide';
 // the legacy `hidden-view` re-ran on `load`/`DOMContentLoaded` for exactly this).
 const WINDOW_EVENTS = ['scroll', 'resize', 'orientationchange', 'load'] as const;
 const DOCUMENT_EVENTS = ['focus', 'blur'] as const;
+// Layout that changes with no DOM mutation: CSS transitions and animations move a secure field's rect for a
+// while and fire only these. `*run` / `*start` open a sampling window, `*end` / `*cancel` close it.
+const MOTION_STARTS = ['transitionrun', 'animationstart'] as const;
+const MOTION_ENDS = [
+  'transitionend',
+  'transitioncancel',
+  'animationend',
+  'animationcancel',
+] as const;
+/** Cost bounds for the freshness triggers (ResizeObserver, fonts, motion, backstop): all coalesce into one recompute
+ *  at most every `SAMPLE_MS`, and only a CHANGED set is posted. A motion window never samples longer than
+ *  `MOTION_CAP_MS` past the last start event, so a lost end event cannot keep a timer alive. */
+const SAMPLE_MS = 100;
+const MOTION_CAP_MS = 5000;
+/** Without ResizeObserver layout-only changes are caught by this poll (idle cost: one full-page shadow-root scan plus one query pair per period). */
+const BACKSTOP_MS = 1000;
+/** Form controls that raise a soft keyboard; a `.bugsee-hide` one is typed `text` (what the legacy script sent). */
+const TEXT_CONTROLS = ['input', 'textarea', 'select'];
 
-interface RectEl {
-  getBoundingClientRect(): { top: number; left: number; bottom: number; right: number };
-}
+type RectEl = RectElement;
 /** The minimal DOM document surface the source needs. */
-export interface SecureDocument {
-  querySelectorAll(selectors: string): ArrayLike<RectEl>;
+export interface SecureDocument extends Pick<QueryRoot, 'querySelectorAll' | 'activeElement'> {
   addEventListener(type: string, listener: () => void, options?: unknown): void;
   removeEventListener(type: string, listener: () => void, options?: unknown): void;
   /** The mutation-observation root (defaults to the document itself when absent). */
   body?: unknown;
+  documentElement?: unknown;
+  /** `document.fonts` (FontFaceSet): `ready` and `loadingdone` signal a layout-moving font swap. */
+  fonts?: {
+    ready?: PromiseLike<unknown>;
+    addEventListener?(type: string, listener: () => void): void;
+    removeEventListener?(type: string, listener: () => void): void;
+  };
 }
 /** The minimal window surface (a change-event target for scroll/resize/orientation). */
 export interface SecureWindow {
@@ -58,7 +86,10 @@ interface MutationObserverLike {
   observe(target: unknown, options?: unknown): void;
   disconnect(): void;
 }
-export type MutationObserverCtor = new (callback: () => void) => MutationObserverLike;
+export type MutationObserverCtor = new (
+  callback: (records?: ArrayLike<{ addedNodes?: ArrayLike<unknown> }>) => void,
+) => MutationObserverLike;
+export type ResizeObserverCtor = new (callback: () => void) => MutationObserverLike;
 
 /**
  * The answer when secure areas CANNOT be computed: obscure the whole frame.
@@ -97,23 +128,42 @@ export interface ObscuringErrorSink {
 export function collectSecureAreas(
   document: SecureDocument,
   sink: ObscuringErrorSink = {},
+  shadow: Pick<ShadowTracker, 'roots'> = getShadowTracker(),
 ): SecureArea[] {
   try {
     const seen = new Set<RectEl>();
     const areas: SecureArea[] = [];
-    const add = (element: RectEl, type: SecureArea['type']): void => {
+    const add = (
+      root: Pick<QueryRoot, 'activeElement'>,
+      element: RectEl,
+      type: SecureArea['type'],
+    ): void => {
       if (seen.has(element)) {
         return; // an input matched by BOTH selectors is reported once (as `text`, collected first)
       }
       seen.add(element);
       const r = element.getBoundingClientRect();
-      areas.push({ type, top: r.top, left: r.left, bottom: r.bottom, right: r.right });
+      // `focused` marks the one field a soft keyboard is up for; only a `text` area can have it, and it is
+      // present only when true (the payload stays what it was for every unfocused page).
+      const focused = type === 'text' && root.activeElement === element;
+      areas.push({
+        type,
+        top: r.top,
+        left: r.left,
+        bottom: r.bottom,
+        right: r.right,
+        ...(focused ? { focused: true as const } : {}),
+      });
     };
-    for (const element of ArrayFrom(document.querySelectorAll(SECURE_INPUT_SELECTOR))) {
-      add(element, 'text');
-    }
-    for (const element of ArrayFrom(document.querySelectorAll(HIDE_SELECTOR))) {
-      add(element, 'hidden');
+    // The document first, then every shadow root (open or closed) the tracker knows: a query never crosses
+    // a shadow boundary, so each tree is read on its own.
+    for (const root of [document as QueryRoot, ...shadow.roots()]) {
+      for (const element of ArrayFrom(root.querySelectorAll(SECURE_INPUT_SELECTOR))) {
+        add(root, element, 'text');
+      }
+      for (const element of ArrayFrom(root.querySelectorAll(HIDE_SELECTOR))) {
+        add(root, element, TEXT_CONTROLS.includes(element.localName ?? '') ? 'text' : 'hidden');
+      }
     }
     return areas;
   } catch (error) {
@@ -129,6 +179,8 @@ export interface ObscuringSource {
   start(): void;
   /** Stop tracking + detach all observers/listeners. */
   stop(): void;
+  /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). */
+  invalidate(): void;
 }
 
 /** Build the obscuring source over a document (+ optional window) — read-only, never mutates the app's DOM. */
@@ -138,27 +190,171 @@ export function createObscuringSource(opts: {
   onChange: (areas: SecureArea[]) => void;
   /** MutationObserver constructor; injectable for tests. Default `globalThis.MutationObserver`. */
   mutationObserver?: MutationObserverCtor;
+  /** ResizeObserver constructor; injectable for tests. Default `globalThis.ResizeObserver`; when neither exists a poll stands in. */
+  resizeObserver?: ResizeObserverCtor;
+  /** Extra state folded into the change gate: what the composer adds to this frame's own rects (sub-frame offsets). */
+  signature?: () => string;
+  /** Shadow-root tracker; injectable for tests. Default the per-realm one over `Element.prototype`. */
+  shadow?: ShadowTracker;
   /** Where a collection/attach failure is reported. Without it the downgrade is silent. */
   onError?: (error: unknown) => void;
 }): ObscuringSource {
   const { document, window, onChange } = opts;
   const onError = opts.onError;
-  const areas = (): SecureArea[] => collectSecureAreas(document, { onError });
+  const shadow = opts.shadow ?? getShadowTracker();
+  const areas = (): SecureArea[] => collectSecureAreas(document, { onError }, shadow);
+  // The signature of the last set posted by `refresh`, so a freshness trigger that finds nothing moved is silent.
+  let lastSig: string | undefined;
+  let unreadable = 0;
   // A recompute that throws used to be swallowed by the event-dispatch machinery, leaving the previous rects
   // in place — so the mask went STALE and silent. `areas()` already fails closed, so the emit that follows a
   // failure obscures the whole frame instead.
   const recompute = (): void => {
+    lastSig = undefined; // a posted set is no longer the baseline
     try {
       onChange(areas());
     } catch (error) {
       onError?.(error);
     }
   };
+  /** The freshness path: post only a set that differs from the last one posted. */
+  const refresh = (): void => {
+    try {
+      const next = areas();
+      // A gate that cannot be read (a hostile or mid-teardown iframe rect) means "unknown", never "unchanged": post, and
+      // the composer's own fallback decides what the post says.
+      let layout: string;
+      try {
+        layout = opts.signature?.() ?? '';
+      } catch (error) {
+        onError?.(error);
+        layout = `?${unreadable++}`;
+      }
+      const sig = JSONStringify(next) + layout;
+      if (sig !== lastSig) {
+        lastSig = sig;
+        onChange(next);
+      }
+    } catch (error) {
+      onError?.(error);
+    }
+  };
   const detach: Array<() => void> = [];
   let started = false;
+  // Coalescing sampler for the freshness triggers: one timer, one recompute per SAMPLE_MS, re-armed only while a
+  // motion window is open.
+  let timer: unknown;
+  let until = 0;
+  let running = 0;
+  const arm = (): void => {
+    if (timer !== undefined) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!started) {
+        return;
+      }
+      if (needScan) {
+        needScan = false;
+        rediscover(); // once per coalesced tick, however many resizes asked
+      }
+      refresh();
+      if (Date.now() < until) {
+        arm();
+      } else {
+        running = 0;
+      }
+    }, SAMPLE_MS);
+    (timer as { unref?: () => void }).unref?.();
+  };
+  /** Open roots that came with no mutation and no `attachShadow` call (a root made through a replaced `attachShadow`, on an element already in the page). O(page): run at most once per coalesced tick for resize / fonts, once per poll period, never for motion sampling. */
+  const rediscover = (): void => {
+    shadow.discover(document);
+    for (const root of shadow.all()) {
+      shadow.discover(root); // an open root can appear inside a root we already track
+    }
+  };
+  let needScan = false;
+  const pulse = (ms: number): void => {
+    until = MathMax(until, Date.now() + ms);
+    arm();
+  };
+  const onMotion = (event: unknown): void => {
+    const type = (event as { type?: string } | undefined)?.type;
+    if (MOTION_STARTS.includes(type as never)) {
+      running++;
+      pulse(MOTION_CAP_MS);
+    } else if (MOTION_ENDS.includes(type as never)) {
+      running = MathMax(0, running - 1);
+      if (running === 0) {
+        until = 0; // the last one ended: one settled sample, then stop
+      }
+      arm();
+    }
+  };
+  type Listenable = {
+    addEventListener?(type: string, listener: () => void, options?: unknown): void;
+    removeEventListener?(type: string, listener: () => void, options?: unknown): void;
+  };
+  // Focus moving between two fields of ONE shadow tree stops at the shadow boundary (the document sees no event), so a root
+  // listens for it itself. The document already has its own focus / blur listeners, hence `withFocus`.
+  // One focus change into nested roots is ONE composed event that every ancestor root and the document each hear: recompute
+  // once per event, not once per listener.
+  let lastFocusEvent: unknown;
+  const onFocusMove = (event?: unknown): void => {
+    if (typeof event === 'object' && event !== null) {
+      if (event === lastFocusEvent) {
+        return;
+      }
+      lastFocusEvent = event;
+    }
+    if (started) {
+      recompute();
+    }
+  };
+  const onScroll = (): void => {
+    if (started) {
+      recompute();
+    }
+  };
+  const watchMotion = (target: Listenable, withFocus = false): void => {
+    // No detach closure per root: it would pin every root a long session ever created. `stop()` sweeps the live
+    // ones, and `started` gates the handler for any that is left.
+    for (const type of [...MOTION_STARTS, ...MOTION_ENDS]) {
+      target.addEventListener?.(type, onMotion as () => void, { capture: true, passive: true });
+    }
+    if (withFocus) {
+      for (const type of DOCUMENT_EVENTS) {
+        target.addEventListener?.(type, onFocusMove as () => void, {
+          capture: true,
+          passive: true,
+        });
+      }
+      // An element's `scroll` is not composed: a scroller inside a shadow tree never reaches the window listener.
+      target.addEventListener?.('scroll', onScroll, { capture: true, passive: true });
+    }
+  };
+  const unwatchMotion = (target: Listenable, withFocus = false): void => {
+    for (const type of [...MOTION_STARTS, ...MOTION_ENDS]) {
+      target.removeEventListener?.(type, onMotion as () => void, { capture: true, passive: true });
+    }
+    if (withFocus) {
+      for (const type of DOCUMENT_EVENTS) {
+        target.removeEventListener?.(type, onFocusMove as () => void, {
+          capture: true,
+          passive: true,
+        });
+      }
+      target.removeEventListener?.('scroll', onScroll, { capture: true, passive: true });
+    }
+  };
 
   return {
     snapshot: areas,
+    invalidate(): void {
+      lastSig = undefined;
+    },
     start(): void {
       if (started) {
         return; // idempotent — a second start() must not double-attach observers/listeners (duplicate emits)
@@ -174,6 +370,19 @@ export function createObscuringSource(opts: {
     },
     stop(): void {
       started = false;
+      clearTimeout(timer as number);
+      timer = undefined;
+      until = 0;
+      running = 0;
+      lastSig = undefined;
+      lastFocusEvent = undefined; // an Event keeps its target alive
+      for (const root of shadow.all()) {
+        try {
+          unwatchMotion(root as Listenable, true);
+        } catch (error) {
+          onError?.(error);
+        }
+      }
       for (const off of detach.splice(0)) {
         try {
           off();
@@ -188,16 +397,52 @@ export function createObscuringSource(opts: {
     const Observer =
       opts.mutationObserver ??
       (globalThis as { MutationObserver?: MutationObserverCtor }).MutationObserver;
+    const mutationOptions = {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true, // a text-node change can move/resize a secure element (legacy parity)
+    };
+    let observer: MutationObserverLike | undefined;
+    // A shadow tree is its own mutation scope: observing the document never reports a change inside one.
+    // So every root the tracker knows — and every one it records later — gets observed too.
+    const observeRoot = (root: QueryRoot): void => {
+      observer?.observe(root, mutationOptions);
+      watchMotion(root as Listenable, true);
+    };
     if (Observer !== undefined) {
-      const observer = new Observer(recompute);
-      observer.observe(document.body ?? document, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        characterData: true, // a text-node change can move/resize a secure element (legacy parity)
+      observer = new Observer((records) => {
+        // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in).
+        for (const record of ArrayFrom(records ?? [])) {
+          for (const node of ArrayFrom(record.addedNodes ?? [])) {
+            shadow.discover(node);
+          }
+        }
+        refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
       });
-      detach.push(() => observer.disconnect());
+      observer.observe(document.body ?? document, mutationOptions);
+      detach.push(() => observer?.disconnect());
     }
+    // Roots that exist before this source does: the open ones by a one-off scan, every one the wrapper recorded.
+    shadow.discover(document);
+    // One root failing to set up (a hostile or revoked one) must not leave the others, or the triggers below, unattached.
+    const watch = (root: QueryRoot): void => {
+      try {
+        observeRoot(root);
+      } catch (error) {
+        onError?.(error);
+      }
+    };
+    // `all()`, not `roots()`: a root whose host is not in the page yet is observed too, so it is watched when the host arrives.
+    for (const root of shadow.all()) {
+      watch(root);
+    }
+    detach.push(
+      shadow.subscribe((root) => {
+        watch(root);
+        pulse(0); // a new tree may already hold secure fields
+      }),
+    );
     const options = { capture: true, passive: true };
     if (window !== undefined) {
       for (const type of WINDOW_EVENTS) {
@@ -206,8 +451,46 @@ export function createObscuringSource(opts: {
       }
     }
     for (const type of DOCUMENT_EVENTS) {
-      document.addEventListener(type, recompute, options);
-      detach.push(() => document.removeEventListener(type, recompute, options));
+      document.addEventListener(type, onFocusMove, options);
+      detach.push(() => document.removeEventListener(type, onFocusMove, options));
     }
+    // Layout-only changes fire no mutation. Four triggers cover them, each coalesced and change-gated:
+    // CSS motion (above), a ResizeObserver on <html>/<body>, the font set, and — only where ResizeObserver does not exist —
+    // a slow poll.
+    watchMotion(document);
+    detach.push(() => unwatchMotion(document));
+    const Resize =
+      opts.resizeObserver ?? (globalThis as { ResizeObserver?: ResizeObserverCtor }).ResizeObserver;
+    if (Resize !== undefined) {
+      const resize = new Resize(() => {
+        needScan = true;
+        pulse(0);
+      });
+      for (const el of [document.documentElement, document.body]) {
+        if (el != null) {
+          resize.observe(el);
+        }
+      }
+      detach.push(() => resize.disconnect());
+    } else {
+      const poll = setInterval(() => {
+        rediscover();
+        refresh();
+      }, BACKSTOP_MS);
+      (poll as { unref?: () => void }).unref?.();
+      detach.push(() => clearInterval(poll));
+    }
+    const fonts = document.fonts;
+    const onFonts = (): void => {
+      needScan = true;
+      pulse(0);
+    };
+    // `ready` settles once for the first load; `loadingdone` covers every later swap (a font that arrives after the first layout).
+    fonts?.ready?.then(
+      () => started && onFonts(),
+      () => undefined,
+    );
+    fonts?.addEventListener?.('loadingdone', onFonts);
+    detach.push(() => fonts?.removeEventListener?.('loadingdone', onFonts));
   }
 }

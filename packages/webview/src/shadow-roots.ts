@@ -1,0 +1,291 @@
+import {
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  ReflectApply,
+} from '@bugsee/util';
+
+// Shadow-root tracking for the obscuring source.
+//
+// `document.querySelectorAll` stops at a shadow boundary and a MutationObserver on the document never sees
+// inside a shadow tree, so a secure field in a web component is invisible to the source — and, on the advanced
+// path, legible in the native recording. Open roots are reachable through `element.shadowRoot`; CLOSED roots
+// (and every root a page keeps to itself) are reachable only from the `attachShadow` call that made them.
+// Hence an observation-only wrapper on `Element.prototype.attachShadow`, installed at document start.
+//
+// The wrapper must be invisible to the page: it returns exactly what the original returns, passes `this` and
+// the arguments through untouched, throws what the original throws, and keeps the property's descriptor
+// (enumerable / writable / configurable). It is a Proxy over the original function for that reason: `name`,
+// `length`, the prototype chain and own properties are the original's. Two things a page CAN see, stated rather
+// than hidden: `Function.prototype.toString` of any callable Proxy is `function () { [native code] }` (the
+// original's own text is not reproducible without patching `Function.prototype.toString`, which is a bigger
+// intrusion), and a replacement the page assigned later is swapped for a Proxy over it, so `proto.attachShadow
+// === theirFunction` is false from then on. A page that REPLACES the property later (a polyfill assigning its own function) displaces it, so
+// `ensure()` re-wraps whatever is there — it runs on every read of the roots. The residual hole, stated rather
+// than hidden: a closed root created through a page's own replacement, in the gap before the next `ensure()`,
+// is unobservable; so are closed roots for the whole session when the page defines `attachShadow` as an
+// accessor (reported once through the error sink); so is a closed root created by declarative shadow DOM (`<template shadowrootmode>`),
+// which involves no `attachShadow` call at all. Open roots in both cases are found through `shadowRoot`.
+
+/** A node that can be queried: a document or a shadow root. */
+export interface QueryRoot {
+  querySelectorAll(selectors: string): ArrayLike<RectElement>;
+  /** The focused element of THIS tree (document or shadow root). */
+  readonly activeElement?: unknown;
+  /** Present on a shadow root: the element it is attached to. */
+  readonly host?: { readonly isConnected?: boolean; readonly shadowRoot?: unknown };
+}
+export interface RectElement {
+  getBoundingClientRect(): { top: number; left: number; bottom: number; right: number };
+  /** Lower-case tag name (`input`, `textarea`, …). */
+  readonly localName?: string;
+  readonly shadowRoot?: QueryRoot | null;
+}
+const STRONG_CAP = 2000;
+const COMPACT_EVERY = 512;
+const NONE = {};
+type RootListener = (root: QueryRoot) => void;
+interface Ref {
+  deref(): QueryRoot | undefined;
+}
+
+export interface ShadowTracker {
+  /** The live, connected shadow roots known so far (never the document itself). */
+  roots(): QueryRoot[];
+  /** Every live root known, connected or not: what a source must OBSERVE (a root whose host is not in the page yet is still watched). */
+  all(): QueryRoot[];
+  /** Call `fn` synchronously for every root recorded from now on. Returns the unsubscribe. */
+  subscribe(fn: RootListener): () => void;
+  /** Record the OPEN roots at or under `node` (and, recursively, inside them). Never throws. */
+  discover(node: unknown): void;
+  /** Re-wrap `attachShadow` when the page replaced our wrapper. Never throws. */
+  ensure(): void;
+}
+
+export function createShadowTracker(opts: {
+  /** The object that owns `attachShadow` (default `Element.prototype`). */
+  proto?: object;
+  onError?: (error: unknown) => void;
+}): ShadowTracker {
+  const { onError } = opts;
+  const known = new WeakSet<object>();
+  let refs: Ref[] = [];
+  const listeners = new Set<RootListener>();
+  let wrapper: unknown;
+  let installFailed = false;
+  let lastGetter: unknown = NONE;
+
+  const safe = (fn: () => void): void => {
+    try {
+      fn();
+    } catch (error) {
+      onError?.(error);
+    }
+  };
+
+  const add = (root: QueryRoot): void => {
+    if (known.has(root)) {
+      return;
+    }
+    known.add(root);
+    const WeakRefCtor = (globalThis as { WeakRef?: new (v: QueryRoot) => Ref }).WeakRef;
+    // Without WeakRef a strong reference is the only option; `roots()` still drops disconnected hosts' roots from the answer.
+    refs.push(WeakRefCtor !== undefined ? new WeakRefCtor(root) : { deref: () => root });
+    if (refs.length % COMPACT_EVERY === 0) {
+      // Dead refs are otherwise dropped only when a source reads `roots()`; with none running the list would grow with every
+      // component a long session creates.
+      refs = refs.filter((r) => r.deref() !== undefined);
+    }
+    if (WeakRefCtor === undefined && refs.length > STRONG_CAP) {
+      // No WeakRef: nothing else lets a discarded component's root go. Forget the OPEN roots whose host is out of the
+      // document: `host.shadowRoot` finds them again. A CLOSED root cannot be found again, so it is never forgotten
+      // (on those engines a session that discards closed-root components keeps them; masking wins over memory).
+      refs = refs.filter((r) => {
+        const kept = r.deref();
+        // A hostile page getter must not abort the add (the root would stay unobserved): unreadable = keep it.
+        let recoverable = false;
+        try {
+          recoverable = kept?.host?.isConnected === false && kept.host.shadowRoot === kept;
+        } catch (error) {
+          onError?.(error);
+        }
+        if (recoverable && kept !== undefined) {
+          known.delete(kept);
+        }
+        return !recoverable;
+      });
+    }
+    for (const fn of listeners) {
+      safe(() => fn(root));
+    }
+    discover(root);
+  };
+
+  function discover(node: unknown): void {
+    safe(() => {
+      const el = node as RectElement | undefined;
+      const own = el?.shadowRoot;
+      if (own != null) {
+        add(own);
+      }
+      const all = (
+        node as { querySelectorAll?: (s: string) => ArrayLike<RectElement> }
+      )?.querySelectorAll?.('*');
+      for (let i = 0; all !== undefined && i < all.length; i++) {
+        const sr = (all[i] as RectElement).shadowRoot;
+        if (sr != null) {
+          add(sr);
+        }
+      }
+    });
+  }
+
+  const wrap = (original: (...args: unknown[]) => unknown): unknown => {
+    return new Proxy(original, {
+      apply(target, thisArg, args): unknown {
+        const root = ReflectApply(target, thisArg, args) as unknown;
+        if (typeof root === 'object' && root !== null) {
+          safe(() => add(root as QueryRoot));
+        }
+        return root;
+      },
+    });
+  };
+
+  const ensure = (): void => {
+    if (installFailed) {
+      return;
+    }
+    safe(() => {
+      const proto =
+        opts.proto ?? (globalThis as { Element?: { prototype?: object } }).Element?.prototype;
+      if (proto === undefined) {
+        return;
+      }
+      const d = ObjectGetOwnPropertyDescriptor(proto, 'attachShadow');
+      if (d === undefined || (wrapper !== undefined && d.value === wrapper)) {
+        return; // no shadow DOM on this engine, or already ours
+      }
+      if (typeof d.value !== 'function') {
+        // A getter (or a non-function): there is nothing to wrap while it stays one. Keep looking — a lazy polyfill
+        // turns it into a plain function later — and say so ONCE per distinct getter, and only when it does not
+        // already hand out our own wrapper (a page that wrapped ours behind an accessor still lets roots through).
+        const key = d.get ?? d.value;
+        if (key !== lastGetter) {
+          lastGetter = key;
+          const handed = ((): unknown => {
+            try {
+              // A throwaway receiver: a lazy-binding getter that defines its result on `this` must not do it to the prototype.
+              return d.get?.call(ObjectCreate(proto));
+            } catch {
+              return undefined;
+            }
+          })();
+          if (wrapper === undefined || handed !== wrapper) {
+            onError?.(
+              new Error(
+                'Bugsee: attachShadow is not a plain function property; closed shadow roots cannot be observed',
+              ),
+            );
+          }
+        }
+        return;
+      }
+      try {
+        const next = wrap(d.value as (...args: unknown[]) => unknown);
+        // A partial descriptor changes only the value: enumerable / writable / configurable stay the page's.
+        ObjectDefineProperty(proto, 'attachShadow', { value: next });
+        wrapper = next;
+      } catch (error) {
+        installFailed = true; // frozen prototype: give up quietly rather than retry on every read
+        onError?.(error);
+      }
+    });
+  };
+
+  return {
+    all(): QueryRoot[] {
+      ensure();
+      const out: QueryRoot[] = [];
+      for (const ref of refs) {
+        const root = ref.deref();
+        if (root !== undefined) {
+          out.push(root);
+        }
+      }
+      return out;
+    },
+    roots(): QueryRoot[] {
+      ensure();
+      const live: Ref[] = [];
+      const out: QueryRoot[] = [];
+      for (const ref of refs) {
+        const root = ref.deref();
+        if (root === undefined) {
+          continue;
+        }
+        live.push(ref);
+        if (root.host?.isConnected !== false) {
+          out.push(root);
+        }
+      }
+      refs = live;
+      return out;
+    },
+    subscribe(fn): () => void {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    discover,
+    ensure,
+  };
+}
+
+let sink: ((error: unknown) => void) | undefined;
+// True between a stopped client's `clearShadowErrorSink` and the next `setShadowErrorSink`: failures then are dropped, not
+// buffered, so they are never replayed into an unrelated later session.
+let released = false;
+// The tracker is installed when the bundle is evaluated, before `launch()` can name a sink: failures in that window are
+// kept (a few) and replayed when the sink is first set.
+const early: unknown[] = [];
+/** Where the per-realm tracker reports a failure (a wrapper that could not be installed, a hostile getter, a throwing
+ *  subscriber). Set by `launch()`; before that the failures are held and replayed. */
+export function setShadowErrorSink(fn: ((error: unknown) => void) | undefined): void {
+  sink = fn;
+  released = false;
+  if (fn !== undefined) {
+    for (const error of early.splice(0)) {
+      fn(error);
+    }
+  }
+}
+
+/** Drop the sink if it is still `fn` (a stopped client must not keep receiving the tracker's reports). `fn` may be undefined
+ *  (a client launched without `onError`): its failures were buffered, and must not reach a later session either. */
+export function clearShadowErrorSink(fn: ((error: unknown) => void) | undefined): void {
+  if (sink === fn) {
+    sink = undefined;
+    released = true;
+    early.length = 0;
+  }
+}
+
+let shared: ShadowTracker | undefined;
+/** The per-realm tracker over the real `Element.prototype`, installed on first use (idempotent). */
+export function getShadowTracker(): ShadowTracker {
+  if (shared === undefined) {
+    shared = createShadowTracker({
+      onError: (error) => {
+        if (sink !== undefined) {
+          sink(error);
+        } else if (!released && early.length < 5) {
+          early.push(error);
+        }
+      },
+    });
+    shared.ensure();
+  }
+  return shared;
+}
