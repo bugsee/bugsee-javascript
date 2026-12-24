@@ -251,17 +251,19 @@ describe('onError hook', () => {
     return (logException.mock.calls[0]?.[1] as { unhandled?: boolean }).unhandled;
   };
 
-  it("files UNHANDLED when the instance still has Fastify's default error handler, or none is readable", () => {
+  it('files UNHANDLED unless the handler is the BOUND function setErrorHandler stores (the default is never bound, whatever a minifier names it)', () => {
     expect(flagFor({ errorHandler: function defaultErrorHandler() {} })).toBe(true);
+    expect(flagFor({ errorHandler: function a() {} })).toBe(true); // a minified default
+    expect(flagFor({ errorHandler: () => {} })).toBe(true); // not bound: not setErrorHandler's
     expect(flagFor(undefined)).toBe(true);
     expect(flagFor({})).toBe(true);
     expect(flagFor({ errorHandler: 'not a function' })).toBe(true);
   });
 
-  it('files HANDLED when the app installed its own error handler (anything but the default)', () => {
-    expect(flagFor({ errorHandler: () => {} })).toBeUndefined();
-    expect(flagFor({ errorHandler: function appHandler() {} })).toBeUndefined();
-    expect(flagFor({ errorHandler: (() => {}).bind(null) })).toBeUndefined(); // Fastify binds the app's function
+  it('files HANDLED when the app installed its own error handler (Fastify stores it bound)', () => {
+    expect(flagFor({ errorHandler: (() => {}).bind(null) })).toBeUndefined();
+    expect(flagFor({ errorHandler: function appHandler() {}.bind(null) })).toBeUndefined();
+    expect(flagFor({ errorHandler: function a() {}.bind(null) })).toBeUndefined(); // minified app handler
   });
 
   it('files UNHANDLED when reading the error handler throws (never breaks the hook)', () => {

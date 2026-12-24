@@ -168,12 +168,14 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
 
   const getClient = options.getClient ?? defaultGetClient;
   const shouldReport = options.shouldReport ?? defaultShouldReport;
-  // Fastify's own default handler is the one named `defaultErrorHandler`; `setErrorHandler` replaces it with the app's (bound) function.
-  // The app's handler is a recovery path (#689): it answers the error. Anything unreadable keeps the unhandled default, and so does a handler set on a single route (not exposed on the request).
+  // `setErrorHandler` stores the app's function as `func.bind(instance)` (Fastify 4 and 5), so its name always starts with `bound `, and
+  // that survives minification; Fastify's own default handler is never bound. Identifying the DEFAULT by its name would fail the other way
+  // under a minifier (every error filed handled), so the app's handler is the positive match. The app's handler is a recovery path (#689):
+  // it answers the error. Anything unreadable keeps the unhandled default, and so does a handler set on a single route (not exposed on the request).
   const appHandlesErrors = (req: FastifyRequest): boolean => {
     try {
       const handler = req.server?.errorHandler;
-      return typeof handler === 'function' && handler.name !== 'defaultErrorHandler';
+      return typeof handler === 'function' && handler.name.startsWith('bound ');
     } catch {
       return false;
     }
