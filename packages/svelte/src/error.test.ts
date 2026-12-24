@@ -28,6 +28,31 @@ describe('reportSvelteError', () => {
   });
 
   describe('handleErrorWithBugsee classification (#697): handled iff the app handleError recovered', () => {
+    it('reports the error and the <500 decision read BEFORE the app handler mutated its input', () => {
+      const { client, logException } = fakeClient();
+      const original = new Error('original');
+      handleErrorWithBugsee(
+        (inp) => {
+          inp.error = new Error('replaced');
+          inp.status = 404;
+          return undefined;
+        },
+        { getClient: () => client },
+      )({ error: original, status: 500 });
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe(original);
+
+      const skipped = fakeClient();
+      handleErrorWithBugsee(
+        (inp) => {
+          inp.status = 500;
+          return undefined;
+        },
+        { getClient: () => skipped.client },
+      )({ error: new Error('nf'), status: 404 });
+      expect(skipped.logException).not.toHaveBeenCalled();
+    });
+
     it('no app handler: UNHANDLED', () => {
       const { client, logException } = fakeClient();
       handleErrorWithBugsee(undefined, { getClient: () => client })({ error: new Error('x') });
