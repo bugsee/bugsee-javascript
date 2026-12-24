@@ -1,4 +1,9 @@
-import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
+import {
+  type CrashpadSessionMarker,
+  type HarvestedDump,
+  type HarvestedDumps,
+  nativeCrashKey,
+} from '@bugsee/core';
 import { NumberIsFinite } from '@bugsee/util';
 
 // Renderer killed before it could report anything
@@ -68,13 +73,16 @@ export interface RendererGoneHandlerOptions {
     exitCode?: number;
     windowId: number;
     dump?: HarvestedDump;
+    /** The `nc-` key of the dump (core `nativeCrashKey`), so a recovery of it sends the same key (#731). */
+    idempotencyKey?: string;
   }) => void;
   /**
    * Called instead of a dump-bearing submit when claiming did not succeed for a dump-producing reason.
    *
    * The incident is still submitted (with capture but no dump). The dump is deliberately NOT claimed, so if
    * Crashpad writes it after our window the next-launch recovery still delivers it — at the cost of a
-   * possible second, dump-bearing incident for the same crash. Losing the crash entirely would be worse;
+   * possible second, dump-bearing incident for the same crash (no name was known to key this one by, so the collector cannot
+   * de-duplicate the pair; a dump that WAS claimed-or-seen shares its key, #731). Losing the crash entirely would be worse;
    * this seam exists so a host can observe how often it happens.
    */
   onFallback?: (reason: string) => void;
@@ -198,15 +206,23 @@ export function createRendererGoneHandler(
           options.submit(base);
           return;
         }
+        // The key is derived from the dump's NAME BEFORE the claim (#731): the claim deletes the dump, and nothing may sit between
+        // that and the submit (which writes the recovery marker). It does not depend on the claim succeeding.
+        const idempotencyKey = await nativeCrashKey(dump.name);
         // Claim BEFORE submitting: the claim is what stops the next-launch recovery re-reporting this crash.
-        // If the claim throws we still submit — with the dump — and accept a possible duplicate from
-        // recovery rather than dropping a crash we already hold.
+        // If the claim throws we still submit — with the dump — rather than dropping a crash we already hold. Recovery may then
+        // report the same dump again; both carry the dump-derived `nc-` idempotency key (the provider's `submitGone`, #731), so
+        // the collector files one issue.
         try {
           source.claim(marker, dump.name);
         } catch (error) {
           onError(error);
         }
-        options.submit({ ...base, dump });
+        options.submit({
+          ...base,
+          dump,
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+        });
       } catch (error) {
         onError(error);
       }

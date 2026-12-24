@@ -1,4 +1,9 @@
-import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
+import {
+  type CrashpadSessionMarker,
+  type HarvestedDump,
+  type HarvestedDumps,
+  nativeCrashKey,
+} from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createRendererGoneHandler } from './renderer-gone';
 
@@ -38,6 +43,61 @@ function harness(
   });
   return { handler, submitted, claimed, fallbacks, errors };
 }
+
+describe('createRendererGoneHandler — idempotency key (#731)', () => {
+  it('derives the dump-name key BEFORE the claim and submits it with the dump, also when the claim throws', async () => {
+    const order: string[] = [];
+    let turnPassed = false;
+    const { handler, submitted, errors } = harness(
+      {
+        source: {
+          harvest: (() => {
+            let n = 0;
+            return () => (n++ === 0 ? [] : [dump('a.dmp')]);
+          })(),
+          claim: () => {
+            order.push('claim');
+            // anything awaited between the claim and the submit would let this run first
+            queueMicrotask(() => {
+              turnPassed = true;
+            });
+            throw new Error('EBUSY');
+          },
+        },
+        submit: (i) => {
+          order.push(turnPassed ? 'submit-after-await' : 'submit');
+          submitted.push(i as never);
+        },
+      },
+      [[]],
+    );
+    await handler.handle(1, { reason: 'crashed' });
+    expect(order).toEqual(['claim', 'submit']);
+    expect(errors).toHaveLength(1);
+    expect(submitted[0]?.idempotencyKey).toBe(await nativeCrashKey('a.dmp'));
+    expect(submitted[0]?.idempotencyKey).toMatch(/^nc-[0-9a-f]{40}$/);
+  });
+
+  it('with no digest available the report is still submitted WITH its dump and without a key', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+    try {
+      const { handler, submitted } = harness({}, [[], [dump('a.dmp')]]);
+      await handler.handle(1, { reason: 'crashed' });
+      expect(submitted).toHaveLength(1);
+      expect((submitted[0]?.dump as HarvestedDump).name).toBe('a.dmp');
+      expect(submitted[0]).not.toHaveProperty('idempotencyKey');
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'crypto', original);
+    }
+  });
+
+  it('a report with no dump carries no key', async () => {
+    const { handler, submitted } = harness();
+    await handler.handle(1, { reason: 'crashed' });
+    expect(submitted[0]).not.toHaveProperty('idempotencyKey');
+  });
+});
 
 describe('createRendererGoneHandler — reason gating', () => {
   it('IGNORES clean-exit — synthesising here would manufacture crashes that never happened', async () => {

@@ -9,6 +9,7 @@ import {
   type HarvestedDump,
   type HarvestedDumps,
   type NativeCrashSource,
+  nativeCrashKey,
   recoverNativeCrashes,
 } from './native-crash-recovery';
 import type { Bundle } from './transport';
@@ -577,6 +578,13 @@ describe('recoverNativeCrashes — idempotency key (#715)', () => {
   it('pins the exact key for a known dump name (an SDK upgrade must not re-key a pending crash)', async () => {
     const [bundle] = await run(marker(), ['0f8fad5b-d9cb-469f-a165-70867728950e.dmp']);
     expect(keyOf(bundle)).toBe('nc-dd35a2425d8d81013da90e15e844d9e854a8214d');
+  });
+
+  it('exports the ONE derivation (#731): a live report that holds the dump keys itself with exactly the recovery key', async () => {
+    const name = '0f8fad5b-d9cb-469f-a165-70867728950e.dmp';
+    expect(await nativeCrashKey(name)).toBe('nc-dd35a2425d8d81013da90e15e844d9e854a8214d');
+    const [bundle] = await run(marker(), [name]);
+    expect(await nativeCrashKey(name)).toBe(keyOf(bundle));
   });
 
   it('different dumps of one session get different keys', async () => {
