@@ -78,6 +78,20 @@ describe('createRendererGoneHandler — idempotency key (#731)', () => {
     expect(submitted[0]?.idempotencyKey).toMatch(/^nc-[0-9a-f]{40}$/);
   });
 
+  it('with no digest available the report is still submitted WITH its dump and without a key', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+    try {
+      const { handler, submitted } = harness({}, [[], [dump('a.dmp')]]);
+      await handler.handle(1, { reason: 'crashed' });
+      expect(submitted).toHaveLength(1);
+      expect((submitted[0]?.dump as HarvestedDump).name).toBe('a.dmp');
+      expect(submitted[0]).not.toHaveProperty('idempotencyKey');
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'crypto', original);
+    }
+  });
+
   it('a report with no dump carries no key', async () => {
     const { handler, submitted } = harness();
     await handler.handle(1, { reason: 'crashed' });
