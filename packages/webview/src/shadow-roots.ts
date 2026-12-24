@@ -262,11 +262,13 @@ export function setShadowErrorSink(fn: ((error: unknown) => void) | undefined): 
   }
 }
 
-/** Drop the sink if it is still `fn` (a stopped client must not keep receiving the tracker's reports). */
-export function clearShadowErrorSink(fn: (error: unknown) => void): void {
+/** Drop the sink if it is still `fn` (a stopped client must not keep receiving the tracker's reports). `fn` may be undefined
+ *  (a client launched without `onError`): its failures were buffered, and must not reach a later session either. */
+export function clearShadowErrorSink(fn: ((error: unknown) => void) | undefined): void {
   if (sink === fn) {
     sink = undefined;
     released = true;
+    early.length = 0;
   }
 }
 

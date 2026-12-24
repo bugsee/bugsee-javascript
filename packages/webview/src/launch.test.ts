@@ -2838,6 +2838,20 @@ describe('launch (webview)', () => {
         expect(first.some((e) => (e as Error).message === 'hostile-after-stop')).toBe(false);
       });
 
+      it('a client launched without onError holds nothing for a later session once it has stopped', async () => {
+        const hostile = {
+          get shadowRoot(): never {
+            throw new Error('hostile-no-sink');
+          },
+        };
+        const c = setup();
+        getShadowTracker().discover(hostile); // held: no sink names it
+        await c.client.stop();
+        const later: unknown[] = [];
+        setup({ onError: (e) => later.push(e) });
+        expect(later.some((e) => (e as Error).message === 'hostile-no-sink')).toBe(false);
+      });
+
       it('a page that calls launch() again with captureObscuring:false changes nothing (the repeat is ignored)', () => {
         const { fake, carrier, dom } = setup();
         const second = launch('tok', {

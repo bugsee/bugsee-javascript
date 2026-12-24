@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearShadowErrorSink,
   createShadowTracker,
   getShadowTracker,
   type QueryRoot,
@@ -510,6 +511,37 @@ describe('the shared tracker error sink', () => {
     setShadowErrorSink(undefined);
     setShadowErrorSink((e) => seen.push(e));
     expect(seen).toHaveLength(6); // replayed once, not again
+  });
+
+  it('a released sink (stopped client) drops later failures instead of holding them for the next session', () => {
+    const t = getShadowTracker();
+    const mine = (): void => undefined;
+    setShadowErrorSink(mine);
+    clearShadowErrorSink(mine);
+    t.discover(hostile); // after the stop: dropped, not held
+    const seen: unknown[] = [];
+    setShadowErrorSink((e) => seen.push(e));
+    expect(seen).toHaveLength(0);
+    setShadowErrorSink(undefined);
+  });
+
+  it('a client without onError: its failures are held while it runs, dropped when it stops, and holding resumes for the next', () => {
+    const t = getShadowTracker();
+    const mine = (): void => undefined;
+    setShadowErrorSink(mine);
+    clearShadowErrorSink(mine); // released
+    setShadowErrorSink(undefined); // a new client, no onError: no longer released
+    t.discover(hostile); // held
+    const heldFor: unknown[] = [];
+    setShadowErrorSink((e) => heldFor.push(e)); // (a sink arriving replays what was held)
+    expect(heldFor).toHaveLength(1);
+    setShadowErrorSink(undefined);
+    t.discover(hostile); // held again
+    clearShadowErrorSink(undefined); // stops: dropped
+    const next: unknown[] = [];
+    setShadowErrorSink((e) => next.push(e));
+    expect(next).toHaveLength(0);
+    setShadowErrorSink(undefined);
   });
 });
 
