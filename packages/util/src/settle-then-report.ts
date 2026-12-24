@@ -40,19 +40,35 @@ export function settleThenReport<T>(run: () => T, fileReport: (recovered: boolea
     file(true);
     return result;
   }
+  // A thenable that does not chain (its `then` returns nothing) must still hand the framework the app's value or rejection, so the
+  // callbacks also settle this native promise, returned in place of such a `then` result.
+  let settleOk: (value: unknown) => void = noop;
+  let settleNo: (thrown: unknown) => void = noop;
+  const settled = new Promise<unknown>((resolve, reject) => {
+    settleOk = resolve;
+    settleNo = reject;
+  });
+  settled.catch(noop); // never an unhandled rejection when a chaining `then` result is returned instead
   try {
-    return ReflectApply(thenFn, result, [
+    const chained: unknown = ReflectApply(thenFn, result, [
       (value: unknown) => {
         file(true);
+        settleOk(value);
         return value;
       },
       (thrown: unknown) => {
         file(false);
+        settleNo(thrown);
         throw thrown;
       },
-    ]) as T;
+    ]);
+    const chains =
+      chained !== null && (typeof chained === 'object' || typeof chained === 'function');
+    return (chains ? chained : settled) as T;
   } catch {
     file(false);
     return result;
   }
 }
+
+function noop(): void {}

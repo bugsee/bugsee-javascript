@@ -146,4 +146,58 @@ describe('settleThenReport', () => {
       }),
     ).toEqual([true]);
   });
+
+  it('a NON-CHAINING thenable (then returns undefined) still hands the framework its value / rejection, filing once', async () => {
+    const boom = new Error('nope');
+    const make = (settle: (ok: (v: unknown) => void, no: (e: unknown) => void) => void) => ({
+      // biome-ignore lint/suspicious/noThenProperty: a non-chaining thenable is the point of this case
+      then(ok: (v: unknown) => void, no: (e: unknown) => void): undefined {
+        settle(ok, no);
+        return undefined;
+      },
+    });
+    const fileOk = vi.fn();
+    const okOut = settleThenReport(() => make((ok) => ok('v')), fileOk);
+    await expect(okOut).resolves.toBe('v');
+    expect(fileOk.mock.calls).toEqual([[true]]);
+
+    const fileNo = vi.fn();
+    const noOut = settleThenReport(
+      () =>
+        make((_ok, no) => {
+          try {
+            no(boom);
+          } catch {
+            // the reject callback rethrows
+          }
+        }),
+      fileNo,
+    );
+    await expect(noOut).rejects.toBe(boom);
+    expect(fileNo.mock.calls).toEqual([[false]]);
+
+    // asynchronous settle, and nothing is filed until it does
+    const fileLate = vi.fn();
+    let release: (v: unknown) => void = () => {};
+    const lateOut = settleThenReport(() => make((ok) => (release = ok)), fileLate);
+    expect(fileLate).not.toHaveBeenCalled();
+    release(3);
+    await expect(lateOut).resolves.toBe(3);
+    expect(fileLate.mock.calls).toEqual([[true]]);
+  });
+
+  it('a chaining thenable keeps returning what its `then` returned', () => {
+    const chained = { marker: 1 };
+    const thenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a chaining thenable is the point of this case
+      then: () => chained,
+    };
+    expect(settleThenReport(() => thenable, vi.fn())).toBe(chained);
+    const fnChained = () => 1;
+    const fnThenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a chaining thenable is the point of this case
+      then: () => fnChained,
+    };
+    expect(settleThenReport(() => fnThenable, vi.fn())).toBe(fnChained);
+  });
 });
