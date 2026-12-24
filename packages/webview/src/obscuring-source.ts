@@ -357,6 +357,7 @@ export function createObscuringSource(opts: {
       until = 0;
       running = 0;
       lastSig = undefined;
+      lastFocusEvent = undefined; // an Event keeps its target alive
       for (const root of shadow.roots()) {
         // Roots whose host is disconnected are not swept: their listener holds only this closure, and the handler is gated.
         try {

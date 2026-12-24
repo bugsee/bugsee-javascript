@@ -243,6 +243,26 @@ describe('focus moving inside ONE shadow tree', () => {
     src.stop();
   });
 
+  it('stop() forgets the last focus event, so a restarted source does not dedupe against it', () => {
+    const root = host().attachShadow({ mode: 'closed' });
+    html(root, '<input type="password">');
+    const onChange = vi.fn<(a: SecureArea[]) => void>();
+    const src = createObscuringSource({ document, window, onChange, shadow: tracker });
+    const event = new Event('focus');
+    src.start();
+    onChange.mockClear();
+    root.dispatchEvent(event);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    root.dispatchEvent(event);
+    expect(onChange).toHaveBeenCalledTimes(1); // the same event object: deduped
+    src.stop();
+    src.start();
+    onChange.mockClear();
+    root.dispatchEvent(event);
+    expect(onChange).toHaveBeenCalledTimes(1); // forgotten on stop
+    src.stop();
+  });
+
   it('a focus move on a root stop() could not sweep is gated', () => {
     const h = host();
     const root = h.attachShadow({ mode: 'closed' });

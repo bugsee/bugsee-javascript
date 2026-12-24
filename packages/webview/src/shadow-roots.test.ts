@@ -201,7 +201,7 @@ describe('attachShadow wrapper', () => {
     t.ensure();
     expect(Object.getOwnPropertyDescriptor(proto, 'attachShadow')?.get).toBe(get);
     expect(get).toHaveBeenCalledTimes(1); // asked once, not on every read
-    expect(onError).toHaveBeenCalledTimes(1); // told once: closed roots are invisible for the session
+    expect(onError).toHaveBeenCalledTimes(1); // told once per getter (not on every read)
     expect(String((onError.mock.calls[0]?.[0] as Error).message)).toContain('closed shadow roots');
   });
 
