@@ -746,6 +746,43 @@ describe('createUncaughtExceptionProvider — upgrade on a non-zero exit', () =>
     expect(requests).toHaveLength(1);
   });
 
+  it('the window runs from the exception, not from the end of its (slow) filing', () => {
+    let now = 0;
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => now,
+    );
+    const requests: ReportingRequest[] = [];
+    provider.start(dummyClient, (r) => {
+      requests.push(r);
+      now += UPGRADE_ON_EXIT_WINDOW_MS + 1; // a `before` hook / marker write that takes longer than the window
+    });
+    p.emit('uncaughtException', new Error('slow to file'));
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('a nested exception (raised while the outer one is still being filed) is the pending one', () => {
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(p.proc, undefined, () => false);
+    const requests: ReportingRequest[] = [];
+    let nested = false;
+    provider.start(dummyClient, (r) => {
+      requests.push(r);
+      if (!nested) {
+        nested = true;
+        p.emit('uncaughtException', new Error('nested')); // from the host's `before`
+      }
+    });
+    p.emit('uncaughtException', new Error('outer'));
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(3);
+    expect(upgradeTargetOf(requests[2] as ReportingRequest)).toBe(requests[1]); // the nested report, not the outer
+  });
+
   it('a throwing sink never escapes the exit hook', () => {
     const p = fakeProcess();
     const provider = createUncaughtExceptionProvider(p.proc, undefined, () => false);

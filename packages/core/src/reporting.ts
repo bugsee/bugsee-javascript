@@ -755,7 +755,10 @@ export interface ReportingRequestInit {
 }
 
 // The report an upgrade-only request stands for (see `ReportingRequestInit.upgradeOf`), out-of-band like the thrown value.
-const upgradeTargets = new WeakMap<ReportingRequest, ReportingRequest>();
+const upgradeTargets = sharedRegistry(
+  'upgradeTargets',
+  () => new WeakMap<ReportingRequest, ReportingRequest>(),
+);
 
 /** The earlier report `request` upgrades when it can (`ReportingRequestInit.upgradeOf`); `undefined` for an ordinary request. */
 export function upgradeTargetOf(request: ReportingRequest): ReportingRequest | undefined {

@@ -202,6 +202,7 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     | { readonly request: ReportingRequest; readonly init: UncaughtInit; readonly at: number }
     | undefined;
   readonly #now: () => number;
+  #detections = 0; // counts detections: a nested one (a `before` hook that throws again) outranks the outer one that is still filing
 
   constructor(
     proc: ProcessEvents,
@@ -221,6 +222,15 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   protected onDetected(thrown: unknown): void {
     // A newer exception supersedes the pending one FIRST (before anything here can throw): it is the one the process is dying of.
     this.#pending = undefined;
+    const detection = ++this.#detections;
+    // The window runs from the exception, not from the end of its filing (`before` hooks and marker writes take time). A clock that throws
+    // costs only the optional upgrade, never the report.
+    let at: number | undefined;
+    try {
+      at = this.#now();
+    } catch {
+      at = undefined;
+    }
     const value = plainRejectionValue(thrown);
     const { summary, description } = describeError(value);
     const crash = crashOf(value, this.enrichFrames);
@@ -238,8 +248,8 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     if (this.willExit() === false) {
       const request = this.createErrorReport(init);
       this.submit(request);
-      // After the submit, so a clock that throws costs only the optional upgrade, never the report itself.
-      this.#pending = { request, init, at: this.#now() };
+      // After the submit; and only if no newer exception was detected meanwhile (a nested one is the one the process is dying of).
+      if (at !== undefined && detection === this.#detections) this.#pending = { request, init, at };
     } else {
       this.submit(this.createCrashReport(init));
     }
