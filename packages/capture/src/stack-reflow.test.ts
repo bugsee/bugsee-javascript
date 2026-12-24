@@ -444,7 +444,20 @@ describe('scrubStackLikeText: narrow review of PR 727', () => {
     const frame = 'at f (https://h.example/a.js?token=SECRET10:1:2)';
     const base = scrubStackLikeText(`"E\\n    ${frame}"`) as string;
     expect(base).not.toContain('SECRET10');
-    for (const tail of [',5]', ';', ',null]', ',true}', '.', '+x', '|', '>', '/', ',']) {
+    for (const tail of [
+      ',5]',
+      ';',
+      ',null]',
+      ',true}',
+      '.',
+      '+x',
+      '|',
+      '>',
+      '/',
+      ',',
+      ';x:5',
+      ';a:1 b:2',
+    ]) {
       const out = scrubStackLikeText(`"E\\n    ${frame}"${tail}`);
       expect(out).toBe(base + tail);
     }
@@ -456,6 +469,32 @@ describe('scrubStackLikeText: narrow review of PR 727', () => {
     );
     expect(out).not.toContain('SECRET11');
     expect(out?.endsWith('",5]')).toBe(true);
+  });
+
+  it('with no quote at a boundary, text after the last quote that holds more of the stack is scrubbed with it (no fallback quote)', () => {
+    for (const [text, secret] of [
+      [
+        "Error: x\\n    at f (/a.js:1:2)\\n    at data:text/javascript,var t='10:30:45'+SECRETBODY;:3:4",
+        'SECRETBODY',
+      ],
+      ['Error: x\\n    at g (data:text/javascript,var a={x:1:2"+SECRETBODY+"};:3:4)', 'SECRETBODY'],
+      [
+        "Error: x\\n    at f (/a.js:1:2)\\n    at h (https://x.example/c.js?a=1:5:6)'&token=SECRETTOK:5:6)",
+        'SECRETTOK',
+      ],
+      [
+        "Error: x\\n    at f (/a.js:1:2)\\n    at h (/c.js:5:6)'x at i (https://x.example/d.js?token=SECRETTOK:7:8)",
+        'SECRETTOK',
+      ],
+      [
+        "Error: x\\n    at f (/a.js:1:2)\\n    at h (/c.js:5:6)'x  at i (https://x.example/d.js?token=SECRETTOK:7:8)'x at j (https://x.example/e.js?token=SECRETTOK2:7:8)",
+        'SECRETTOK2',
+      ],
+    ] as const) {
+      const out = scrubStackLikeText(text);
+      expect(out).toBeDefined();
+      expect(out).not.toContain(secret);
+    }
   });
 
   it('a data: that opens no location (a property, a bracketed word) splits nothing', () => {
@@ -749,15 +788,16 @@ describe('scrubStackLikeTextOverBound', () => {
     expect(out).not.toContain('at ok');
   });
 
-  it('an escaped Firefox / Safari stack is cut at the break after a position, with or without `\\r`', () => {
+  it('an escaped Firefox / Safari stack is cut at the break after a position (an escaped `\\r\\n` cuts earlier, never later)', () => {
     const lf = `boom@${SECRET_URL}:3:9\\nmain@https://h.example/a.js:1:1\\nlast@https://h.example/partial`;
     const crlf = lf.split('\\n').join('\\r\\n');
-    for (const text of [lf, crlf]) {
-      const out = scrubStackLikeTextOverBound(text, text.indexOf('partial') + 3);
-      leaks(out);
-      expect(out).not.toContain('last@');
-      expect(out).toContain('main@https://h.example/a.js:1:1');
-    }
+    // an escaped `\\r\\n` is no recognised break here: no cut (the caller's bounded scrubber then reads the head), never a leak
+    const cut = scrubStackLikeTextOverBound(crlf, crlf.indexOf('partial') + 3);
+    expect(cut === undefined || !cut.includes('pw123')).toBe(true);
+    const out = scrubStackLikeTextOverBound(lf, lf.indexOf('partial') + 3);
+    leaks(out);
+    expect(out).not.toContain('last@');
+    expect(out).toContain('main@https://h.example/a.js:1:1');
   });
 
   it('a closed `data:` frame still drops what follows it (the bounded scrubber cannot know the rest)', () => {

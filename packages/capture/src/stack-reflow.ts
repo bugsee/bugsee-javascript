@@ -231,13 +231,11 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
   endsInLineCol(text, from, to) ||
   (text.charCodeAt(to - 1) === CLOSE_PAREN && endsInLineCol(text, from, to - 1));
 
-/** What may follow the quote that closes a stack string: the end of the text, or a separator of the value around it (not a URL's `&token=…`). */
-const endsAString = (text: string, from: number): boolean =>
-  STRING_END.test(text.slice(from, from + 2));
-// the end of the text, a closing bracket or blank; or a `,` / `:` and then the value around it (a key, a bracket, a blank), not URL content (`',&token=…`)
+// What may follow the quote that closes a stack string: the end of the text, a closing bracket or blank; or a `,` / `:` and then the value around it (a key, a bracket, a blank), not URL content (`',&token=…`)
 const STRING_END = /^(?:[})\]\s]|[,:][\s"'{[}\]]|$)/;
 
 const QUOTE = /["']/g;
+const POSITION = /:\d+:\d+/g;
 /**
  * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`) and stands at a
  * boundary of the enclosing value, else the last one after a position, else -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
@@ -248,11 +246,13 @@ const closingQuote = (text: string, from: number): number => {
   QUOTE.lastIndex = from;
   for (let quote = QUOTE.exec(text); quote; quote = QUOTE.exec(text)) {
     if (!endsInPosition(text, from, quote.index)) continue;
-    if (endsAString(text, quote.index + 1)) return quote.index;
+    if (STRING_END.test(text.slice(quote.index + 1, quote.index + 3))) return quote.index;
     last = quote.index;
   }
-  // none stands at a boundary (`",5]`, `";`): the last one after a position still ends the string (a stack is scrubbed whole rather than left in the tail)
-  return last;
+  // none stands at a boundary (`",5]`, `";`): the last one after a position still ends the string, unless more of the stack follows it (a quote inside a
+  // `data:` body or a URL: that text must reach the scrubber with its frame)
+  POSITION.lastIndex = last;
+  return last >= 0 && !POSITION.test(text) ? last : -1;
 };
 
 /** A text with its escaped breaks turned into real line breaks, and what followed the stack string it held (see {@link closingQuote}). */
@@ -331,10 +331,9 @@ const lastFrameStart = (head: string, end = head.length): number => {
     at > start;
     at = at > 0 ? head.lastIndexOf('\\n', at - 1) : -1
   ) {
-    const cr = head.charCodeAt(at - 1) === R && head.charCodeAt(at - 2) === BACKSLASH;
     if (
       head.charCodeAt(at - 1) !== BACKSLASH &&
-      (startsWithAt(head, at + 2, end) || endsInPosition(head, 0, cr ? at - 2 : at))
+      (startsWithAt(head, at + 2, end) || endsInPosition(head, 0, at))
     ) {
       return at;
     }
