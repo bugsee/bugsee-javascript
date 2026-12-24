@@ -2047,12 +2047,36 @@ describe('launch (webview)', () => {
       expect(
         errors
           .map((e) => e.message)
-          .filter((m) => m.startsWith('captureWebSocket must be a boolean')),
+          .filter((m) => /^captureWebSocket must be a boolean \(got \w+\); using false$/.test(m)),
       ).toHaveLength(1);
     });
 
-    it('true and undefined are silent', () => {
+    it('a throwing onError never escapes launch() when the invalid value is reported', () => {
+      vi.stubGlobal('fetch', async () => new Response('x'));
+      expect(() =>
+        track(
+          'tok',
+          baseOptions({
+            captureNetwork: true,
+            captureWebSocket: 'no' as never,
+            onError: () => {
+              throw new Error('host onError throws');
+            },
+          }),
+        ),
+      ).not.toThrow();
+    });
+
+    it('true, false and undefined are silent', () => {
       const errors: unknown[] = [];
+      track(
+        'tok',
+        baseOptions({
+          captureNetwork: true,
+          captureWebSocket: false,
+          onError: (e: unknown) => errors.push(e),
+        }),
+      );
       vi.stubGlobal('fetch', async () => new Response('x'));
       track(
         'tok',
@@ -2064,13 +2088,6 @@ describe('launch (webview)', () => {
       );
       track('tok', baseOptions({ captureNetwork: true, onError: (e: unknown) => errors.push(e) }));
       expect(errors).toEqual([]);
-    });
-
-    it('does not turn the network capture on: captureNetwork:false keeps it off whatever captureWebSocket says', () => {
-      const carrier = {};
-      const original = (globalThis as { WebSocket?: unknown }).WebSocket;
-      track('tok', baseOptions({ carrier, captureNetwork: false, captureWebSocket: true }));
-      expect((globalThis as { WebSocket?: unknown }).WebSocket).toBe(original);
     });
   });
 

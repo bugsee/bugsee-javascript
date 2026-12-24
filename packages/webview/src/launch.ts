@@ -64,6 +64,7 @@ import {
   neverThrow,
   type OptionDefinition,
   type ReportHandler,
+  resolveFailClosedBoolean,
   resolveLaunchOptions,
   type Scheduler,
   screenTrackerFor,
@@ -78,6 +79,7 @@ import {
   ObjectFreeze,
   ObjectKeys,
   randomId,
+  reportGuarded,
   withGuardedOnError,
 } from '@bugsee/util';
 import { mintControlToken } from './control-token';
@@ -196,7 +198,7 @@ export interface BugseeWebViewLaunchOptions {
   captureLogsLevel?: 'error' | 'warning' | 'info' | 'debug' | 'verbose' | 1 | 2 | 3 | 4 | 5;
   /**
    * Detect the page's own uncaught errors: the window `error` event and `unhandledrejection`. Default true. `false` stops both detectors, so
-   * no `crash` entry is streamed for such an error (and no report is opened for it). It does NOT suppress an explicit `logException()`: the
+   * no `crash` entry is streamed for such an error (and no report is opened for it). An invalid (non-boolean) value keeps detection ON and is reported. It does NOT suppress an explicit `logException()`: the
    * application asked for that, and it still streams its `crash` entry. Hosts AND their global crash-detection option with the WebView's errors
    * option into this one switch. The same key as the shared option table (`com.bugsee.option.detect.crash`).
    */
@@ -878,17 +880,13 @@ export function launchWithSeams(
   const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
   const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
   // A capture leaf, on by default: like every capture switch an INVALID value (not a boolean) fails closed (OFF) and is reported.
-  const webSocketSwitch: unknown = options.captureWebSocket;
-  const webSocketOn = webSocketSwitch === undefined || webSocketSwitch === true;
-  if (!webSocketOn && webSocketSwitch !== false) {
-    neverThrow(
-      () =>
-        options.onError?.(
-          new Error(
-            `captureWebSocket must be a boolean (got ${typeof webSocketSwitch}); using false`,
-          ),
-        ),
-      undefined,
+  const webSocketOn = resolveFailClosedBoolean(options.captureWebSocket, true);
+  if (!webSocketOn && options.captureWebSocket !== false) {
+    reportGuarded(
+      options.onError,
+      new Error(
+        `captureWebSocket must be a boolean (got ${typeof options.captureWebSocket}); using false`,
+      ),
     );
   }
   const network = installNetworkCapture({
