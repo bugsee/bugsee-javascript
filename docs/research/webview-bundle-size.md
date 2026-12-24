@@ -11,7 +11,7 @@ Measured 2026-12-24 for #730 (size). Method: esbuild's metafile (`bytesInOutput`
 | this change, full bundle (`bugsee-webview.iife.js`) | 277,025 B | 94,734 B |
 | change | -30,955 B (-10.1%) | -12,339 B (-11.5%) |
 | this change, sub-frame script (`bugsee-webview-frame.iife.js`) | 10,203 B | 4,232 B |
-| after the engine floor (#730 PR B): full bundle | 277,271 B | 94,841 B |
+| after the engine floor (#730 PR B): full bundle | 277,271 B | 94,841 B (277,477 / 94,891 once rebased onto main) |
 | after the engine floor (#730 PR B): sub-frame script | 10,203 B | 4,229 B |
 
 (The gzip figure of the full bundle on main, 107,073 B, and this change's 94,734 B are both `zlib` default level, as the bundle guard and `manifest.json` measure.)
