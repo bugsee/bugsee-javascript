@@ -1605,6 +1605,15 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
     );
   });
 
+  it('a `<` or `>` ends the userinfo scan', () => {
+    expect(scrubTokens('<https://h>a@b')).toBe('<https://h>a@b');
+    expect(scrubTokens('(x://h>a@b')).toBe('(x://h>a@b');
+  });
+
+  it('a url with no path, closed by a bracket, then a `@` in the same token reads the bracket as userinfo (over-redaction, never a leak)', () => {
+    expect(scrubTokens('(https://a.com),joe@b.com')).toBe('(https://%3Credacted%3E@b.com');
+  });
+
   it('a `@` after the first `/` is not the userinfo', () => {
     expect(scrubTokens('(https://h/a)@b')).toBe('(https://h/a)@b');
     expect(scrubTokens('at f (https://h/a.js:1:2)@')).toBe('at f (https://h/a.js:1:2)@');

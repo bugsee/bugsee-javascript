@@ -34,9 +34,6 @@ const piece = fc.oneof(
     weight: 2,
     arbitrary: fc.constantFrom(
       'user:pw7@',
-      'user:p)w7@',
-      'u:p]w7}@',
-      'u:(w7)@',
       'h.ex',
       '/a',
       '?token=s3cr3t',
@@ -177,6 +174,50 @@ describe('scrubTokens (#747): a url whose query holds a url or a path is sanitiz
       const text = `${c}x://u:pw7;a@h/a?r=https://k/cb?code=c0de`;
       expect(leaked(scrubTokens(text)), JSON.stringify(text)).toBe(0);
     }
+  });
+});
+
+describe('scrubTokens (#756): a closing bracket inside a userinfo, in a generated mix', () => {
+  // A `data:` body right after a url (`x://u:pw@h&u=data:text/plain,b0dy`, with or without a bracket) is read as part of the url and kept: a gap that exists
+  // without any bracket (#759), so this mix holds no `data:` piece and checks the password and the query secrets absolutely.
+  const part = fc.constantFrom(
+    'x',
+    'C',
+    'https',
+    'file',
+    '://',
+    ':\\/\\/',
+    'u:p)w7@',
+    'u:p]w7}@',
+    'u:(w7)@',
+    'h.ex',
+    '/a',
+    ',',
+    ';',
+    '?token=s3cr3t',
+    '&r=x://u:p)w7@k/cb?code=c0de',
+    ')',
+    ']',
+    ' ',
+    '(',
+    ':1:2',
+    '#',
+  );
+  it('leaks no userinfo password after a scheme and `://`', () => {
+    fc.assert(
+      fc.property(
+        fc.array(part, { maxLength: 14 }).map((p) => p.join('')),
+        fc.constantFrom('x', 'C', 'https'),
+        fc.constantFrom('://', ':\\/\\/'),
+        fc.constantFrom('u:p)w7@', 'u:p]w7}@', 'u:(w7)@'),
+        (junk, scheme, sep, userinfo) => {
+          // (the junk may hold its own secrets as plain text, and may close the url early: only what follows the scheme directly is the url)
+          const text = `${scheme}${sep}${userinfo}h/a?token=s3cr3t${junk.replace(/w7|c0de|s3cr3t/g, '')}`;
+          expect(scrubTokens(text), JSON.stringify(text)).not.toMatch(/w7|s3cr3t/);
+        },
+      ),
+      { numRuns: 3000 },
+    );
   });
 });
 
