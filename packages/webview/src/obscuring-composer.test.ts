@@ -605,6 +605,97 @@ describe('createObscuringComposer — lifecycle', () => {
   });
 });
 
+// #744: a stop() whose listener cleanup throws (a page-patched `removeEventListener`) must still end all publishing.
+describe('createObscuringComposer — stop() that fails to detach still stops publishing', () => {
+  const secureArea = { type: 'text', top: 1, left: 1, bottom: 2, right: 2 } as const;
+  const throwingWindow = () => {
+    const win = fakeWin();
+    const real = win.removeEventListener;
+    let broken = false;
+    win.removeEventListener = (t: string, l: (e: unknown) => void) => {
+      if (broken) throw new Error('page-patched removeEventListener');
+      real(t, l);
+    };
+    return { win, breakRemoval: () => (broken = true) };
+  };
+
+  it.each([
+    ['a bubble from a child frame (top)', true],
+    ['a bubble from a child frame (child)', false],
+  ])('%s is not published after stop() when the message listener cannot be removed', (_name, isTopFrame) => {
+    const childWin = {};
+    const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
+    const { win, breakRemoval } = throwingWindow();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame,
+      onCompose,
+      mutationObserver: undefined,
+    });
+    c.start();
+    const published = (): number =>
+      (isTopFrame ? onCompose.mock.calls.length : win.postMessage.mock.calls.length) +
+      win.parent.postMessage.mock.calls.length;
+    const before = published();
+    breakRemoval();
+    expect(() => c.stop()).not.toThrow(); // stop() itself must not leak the page's failure
+    win.fire('message', { data: BUBBLE([secureArea]), source: childWin });
+    expect(published()).toBe(before);
+  });
+
+  it('reports the failed cleanup through onError, and still detaches the source after a throwing listener removal', () => {
+    const doc = fakeDoc({ [SECURE_INPUT]: [secureEl(10)] });
+    const { win, breakRemoval } = throwingWindow();
+    const onError = vi.fn();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame: true,
+      onCompose,
+      onError,
+      mutationObserver: undefined,
+    });
+    c.start();
+    breakRemoval();
+    c.stop();
+    // the source's own scroll/resize listeners are removed through the same patched method: each failure is told, none escapes
+    expect(onError.mock.calls.length).toBeGreaterThan(0);
+    expect(
+      onError.mock.calls.every(
+        (x) => (x[0] as Error).message === 'page-patched removeEventListener',
+      ),
+    ).toBe(true);
+    // the DOCUMENT listeners (not patched) were still detached: a focus drives no compose
+    const before = onCompose.mock.calls.length;
+    doc.fire('focus');
+    expect(onCompose).toHaveBeenCalledTimes(before);
+  });
+
+  it('own-area changes and refresh() publish nothing after stop(), listeners attached or not', () => {
+    const doc = fakeDoc({ [SECURE_INPUT]: [secureEl(10)] });
+    const { win, breakRemoval } = throwingWindow();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame: true,
+      onCompose,
+      mutationObserver: undefined,
+    });
+    c.start();
+    const before = onCompose.mock.calls.length;
+    breakRemoval();
+    c.stop();
+    c.refresh();
+    doc.fire('focus');
+    win.fire('scroll');
+    expect(onCompose).toHaveBeenCalledTimes(before);
+  });
+});
+
 describe('createObscuringComposer — the secure-field focus flag', () => {
   const focusedEl = (top: number) => ({
     ...secureEl(top),

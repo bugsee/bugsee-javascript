@@ -46,6 +46,12 @@ export interface InstallNetworkCaptureOptions {
   captureBodies?: boolean;
   /** Max response-body bytes read before stopping (bounded). Default 20480 (interceptor default). */
   maxBodyBytes?: number;
+  /**
+   * Include the WebSocket leaf. Default true; ONLY an explicit `false` leaves it out, so the WebSocket constructor is never patched
+   * and no websocket entry is recorded. A leaf toggle UNDER the network umbrella: the provider (and so every leaf) is still gated by
+   * the network switch.
+   */
+  captureWebSocket?: boolean;
 }
 
 export interface NetworkCapture {
@@ -95,7 +101,9 @@ export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}
         ...(options.sendBeaconTarget !== undefined ? { target: options.sendBeaconTarget } : {}),
       }),
     ),
-    leaf('websocket', () => createWebSocketInterceptor(nowOpt)),
+    ...(options.captureWebSocket === false
+      ? []
+      : [leaf('websocket', () => createWebSocketInterceptor(nowOpt))]),
     leaf('sse', () => createSseInterceptor(nowOpt)),
     leaf('webtransport', () => createWebTransportInterceptor(nowOpt)),
   ];

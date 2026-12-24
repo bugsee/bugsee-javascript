@@ -12,6 +12,7 @@ import {
   clearCarrierClient,
   contributeServiceManifest,
   FiltersToken,
+  getCarrier,
   getCarrierBlackout,
   getCarrierClient,
   getCarrierStatus,
@@ -2000,6 +2001,36 @@ describe('launch (webview)', () => {
     expect(spy.mock.calls.at(-1)?.[2]).toBeUndefined();
   });
 
+  // #730 §2: one switch per source. `captureWebSocket` is a leaf under the network umbrella.
+  describe('captureWebSocket (a leaf switch under captureNetwork)', () => {
+    const leaves = (carrier: object): string[] =>
+      [...getCarrier(carrier).interceptors.keys()].sort();
+
+    it('is on by default: the websocket leaf is part of the network capture', () => {
+      const carrier = {};
+      vi.stubGlobal('fetch', async () => new Response('x'));
+      track('tok', baseOptions({ carrier, captureNetwork: true }));
+      expect(leaves(carrier)).toContain('websocket');
+    });
+
+    it('captureWebSocket:false drops only the websocket leaf (fetch/xhr/beacon/sse/webtransport stay)', () => {
+      const carrier = {};
+      vi.stubGlobal('fetch', async () => new Response('x'));
+      track('tok', baseOptions({ carrier, captureNetwork: true, captureWebSocket: false }));
+      expect(leaves(carrier)).toEqual(
+        expect.arrayContaining(['fetch', 'sendbeacon', 'sse', 'webtransport', 'xhr']),
+      );
+      expect(leaves(carrier)).not.toContain('websocket');
+    });
+
+    it('does not turn the network capture on: captureNetwork:false keeps it off whatever captureWebSocket says', () => {
+      const carrier = {};
+      const original = (globalThis as { WebSocket?: unknown }).WebSocket;
+      track('tok', baseOptions({ carrier, captureNetwork: false, captureWebSocket: true }));
+      expect((globalThis as { WebSocket?: unknown }).WebSocket).toBe(original);
+    });
+  });
+
   it('leaves fetch untouched when captureNetwork is off (opaque-error attribution must not patch it)', () => {
     const original = async () => new Response('x');
     vi.stubGlobal('fetch', original);
@@ -2279,6 +2310,58 @@ describe('launch (webview)', () => {
     expect(
       entriesOfType(fake.msgs(), 'crash').some((e) => JSON.stringify(e.p).includes('rejected-wv')),
     ).toBe(true);
+  });
+
+  // #730 §2: `detectCrashes` is the one documented switch for the page-error detectors.
+  describe('detectCrashes', () => {
+    const windowError = (win: ReturnType<typeof fakeEventTarget>, name: string): void => {
+      win.emit('error', {
+        message: name,
+        error: new Error(name),
+        filename: 'a.js',
+        lineno: 1,
+        colno: 2,
+      });
+      win.emit('unhandledrejection', {
+        reason: new Error(`${name}-rej`),
+        promise: Promise.resolve(),
+      });
+    };
+
+    it('false: neither a window error nor an unhandled rejection streams a crash entry', () => {
+      const fake = fakeGlobal();
+      const win = fakeEventTarget();
+      track(
+        'tok',
+        baseOptions({
+          global: fake.global,
+          window: win.target as unknown as WindowEvents,
+          detectCrashes: false,
+        }),
+      );
+      windowError(win, 'off-wv');
+      expect(entriesOfType(fake.msgs(), 'crash')).toEqual([]);
+    });
+
+    it('true (the default): both stream one crash entry each', () => {
+      const fake = fakeGlobal();
+      const win = fakeEventTarget();
+      track(
+        'tok',
+        baseOptions({ global: fake.global, window: win.target as unknown as WindowEvents }),
+      );
+      windowError(win, 'on-wv');
+      expect(entriesOfType(fake.msgs(), 'crash')).toHaveLength(2);
+    });
+
+    it('false does NOT suppress an explicit logException: the application asked for that report, and it is still a `crash` entry', async () => {
+      const fake = fakeGlobal();
+      const client = track('tok', baseOptions({ global: fake.global, detectCrashes: false }));
+      await client.logException(new Error('logged-wv'));
+      expect(
+        entriesOfType(fake.msgs(), 'crash').some((e) => JSON.stringify(e.p).includes('logged-wv')),
+      ).toBe(true);
+    });
   });
 
   describe('flood control of detected errors (limitDetectedReports)', () => {
@@ -4122,6 +4205,68 @@ describe('a sub-frame contributes obscuring only (document-start step 1)', () =>
     expect(fake.msgs().map((m) => m.k)).toEqual(['entry']);
   });
 
+  it('stop() of a sub-frame client stops its composer: the bubble listener is removed from the window', async () => {
+    const fake = fakeGlobal();
+    const { win } = subFrameWindow();
+    const added: string[] = [];
+    const removed: string[] = [];
+    const real = win.target;
+    const add = real.addEventListener.bind(real);
+    const remove = real.removeEventListener.bind(real);
+    real.addEventListener = ((t: string, l: (e: Event) => void) => {
+      added.push(t);
+      add(t, l);
+    }) as typeof real.addEventListener;
+    real.removeEventListener = ((t: string, l: (e: Event) => void) => {
+      removed.push(t);
+      remove(t, l);
+    }) as typeof real.removeEventListener;
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        window: real as unknown as WindowEvents,
+        document: real as unknown as Document,
+      }),
+    );
+    expect(added).toContain('message');
+    await client.stop();
+    expect(removed).toContain('message');
+  });
+
+  // #740: the top frame's stop() releases the shadow tracker's error sink; a sub-frame's stop() must too, or a stopped sub-frame client keeps
+  // receiving the tracker's reports (and a later session's buffered failures would be replayed into it).
+  it.each([
+    ['with a document (a composer to stop)', true],
+    ['without a document', false],
+  ])('stop() of a sub-frame client releases the shadow tracker error sink, %s', async (_name, withDocument) => {
+    const fake = fakeGlobal();
+    const { win } = subFrameWindow();
+    const onError = vi.fn();
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        window: win.target as unknown as WindowEvents,
+        ...(withDocument ? { document: win.target as unknown as Document } : {}),
+        onError,
+      }),
+    );
+    const hostile = {
+      get shadowRoot(): never {
+        throw new Error('hostile-after-subframe-stop');
+      },
+    };
+    getShadowTracker().discover(hostile);
+    expect(
+      onError.mock.calls.some((c) => (c[0] as Error).message === 'hostile-after-subframe-stop'),
+    ).toBe(true);
+    onError.mockClear();
+    await client.stop();
+    getShadowTracker().discover(hostile);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('installs NO capture — a third-party iframe’s console is not the app’s session', () => {
     const fake = fakeGlobal();
     const { win } = subFrameWindow();
@@ -4335,5 +4480,81 @@ describe('webview launch lifecycle', () => {
     await client.logException(new Error('boom-after'));
     expect(order).toEqual(['after:0']); // once, and BEFORE the crash entry reached native
     expect(entriesOfType(fake.msgs(), 'crash').length).toBeGreaterThan(0);
+  });
+});
+
+// #730 §2: which launch option controls which FileType the WebView streams (the README table; hosts build their AND mapping from it).
+describe('the capture switch of each FileType (the README table)', () => {
+  const typesWith = async (over: Partial<BugseeWebViewLaunchOptions>): Promise<string[]> => {
+    const fake = fakeGlobal();
+    const win = fakeEventTarget();
+    const doc = fakeEventTarget();
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        window: win.target as unknown as WindowEvents,
+        document: doc.target as unknown as Document,
+        ...over,
+      }),
+    );
+    client.addBreadcrumb({ message: 'a-breadcrumb' } as never);
+    console.log('a-log-line');
+    doc.emit('pointerdown', {
+      pointerId: 1,
+      pointerType: 'touch',
+      target: {
+        tagName: 'BUTTON',
+        getAttribute: () => null,
+        closest: () => null,
+        matches: () => false,
+        textContent: 'Buy',
+      },
+      clientX: 3,
+      clientY: 4,
+      button: 0,
+      pressure: 1,
+    });
+    win.emit('error', {
+      message: 'e',
+      error: new Error('a-page-error'),
+      filename: 'a.js',
+      lineno: 1,
+      colno: 2,
+    });
+    return [
+      ...new Set(
+        fake
+          .msgs()
+          .filter((m) => m.k === 'entry')
+          .map((m) => (m as EntryMessage).t),
+      ),
+    ];
+  };
+
+  it('with every switch on, each of these FileTypes streams', async () => {
+    expect(await typesWith({})).toEqual(
+      expect.arrayContaining(['log', 'breadcrumbs', 'events.system', 'input', 'crash']),
+    );
+  });
+
+  it.each([
+    ['captureLogs', 'log'],
+    ['captureBreadcrumbs', 'breadcrumbs'],
+    ['captureSystemEvents', 'events.system'],
+    ['detectCrashes', 'crash'],
+  ] as const)('%s:false is the switch of `%s` and of no other type', async (option, type) => {
+    const all = await typesWith({});
+    const without = await typesWith({ [option]: false });
+    expect(without).not.toContain(type);
+    expect(without.sort()).toEqual(all.filter((t) => t !== type).sort());
+  });
+
+  it('`input` has no WebView switch: neither captureInteractions nor the canonical key reaches it', async () => {
+    const off = await typesWith({
+      captureInteractions: false,
+      'com.bugsee.option.capture.interactions': false,
+    } as never);
+    expect(off).toContain('input');
   });
 });

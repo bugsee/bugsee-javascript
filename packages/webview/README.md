@@ -41,6 +41,23 @@ Both scripts are built to parse and run on **iOS 15.0 / WebKit 15.0** and **Chro
 - **Builtins newer than the floor** (`Array.prototype.at`, `Object.hasOwn`, `structuredClone`, `findLast`, `toSorted`, `crypto.randomUUID`, ...) are not called unguarded: the SDK's `Object.hasOwn` alias falls back to the spec definition, and `randomUUID` is called only inside the branch of a positive probe of the same object (`if (c?.randomUUID)`, `typeof c.randomUUID === "function"`, `c && c.randomUUID && ...`).
 - **How it is checked.** `pnpm --filter @bugsee/webview build` runs `scan-floor` over both shipped scripts and fails on a lookbehind (in a regex literal, a string or a template literal; a pattern assembled at run time is not seen), a regex flag or static block beyond the floor, a script that does not parse as ES2022, or an unguarded post-floor builtin. The scan is deliberately strict about guards: an early-return guard (`if (!c?.randomUUID) return …`), an optional call (`c.randomUUID?.()`) or a `typeof structuredClone` probe is reported (rewrite it as a positive probe, or extend the scan). The scan reads names, so a builtin reached through a computed or aliased name (`const f = a.findLast`) can slip past it, and `at` / `any` / `timeout` count only when called (`{ at: t }` is a plain object in this bundle). The shipped-boot e2e boots both scripts a second time in a realm from which the post-floor builtins in `webview-shipped.ts` (`POST_FLOOR_BUILTINS`) are removed (arrays that jsdom builds in Node's own realm, such as mutation records, still have `.at`, so that boot is a second net, not a proof). What is NOT proven: a real iOS 15 WebKit or Chromium 91 (CI has current engines only); a builtin newer than the floor that is not in the scan's list is caught only if the boot reaches it. A builtin found in the field is added to `BUILTINS_AFTER_FLOOR` (the scan) and `POST_FLOOR_BUILTINS` (the boot). One known degradation: on Chromium 91-92 `Error` has no `cause`, so the `cause` of an SDK-internal error is dropped (nothing else changes).
 
+## Capture switches (one per source)
+
+Pass these to `BugseeWebView.launch(token, options)` (the host's bootstrap). Each is a plain boolean, every one is on by default, and a host maps its own per-source setting onto it. The WebView reads the option NAMES below; the canonical `com.bugsee.option.*` keys are what the effective options report carries, they are not accepted as launch input here.
+
+| Source | Launch option | Canonical key | FileTypes it controls |
+|---|---|---|---|
+| network | `captureNetwork` | `com.bugsee.option.capture.network` | `network` (fetch, XHR, sendBeacon, WebSocket, SSE, WebTransport) |
+| WebSocket | `captureWebSocket` | none: a launch option of this SDK, not a native key | the WebSocket part of `network`; a leaf UNDER `captureNetwork` (no effect while it is off). Only an explicit `false` turns it off, and then the page's `WebSocket` is never wrapped |
+| logs | `captureLogs` (+ `captureLogsLevel`) | `com.bugsee.option.capture.logs` | `log` |
+| breadcrumbs | `captureBreadcrumbs` | `com.bugsee.option.capture.breadcrumbs` | `breadcrumbs` (the application's own `addBreadcrumb` calls and the SDK's `ui.*` trail). Default **true** (mobile hosts default to false): a host passes it explicitly |
+| errors | `detectCrashes` | `com.bugsee.option.detect.crash` | the page's uncaught-error detectors (window `error`, `unhandledrejection`), so the `crash` entries they stream. It does NOT suppress an explicit `logException()`, which still streams its `crash` entry. A host ANDs its global crash-detection option with the WebView's errors option into this one switch |
+| system traces | `captureSystemTraces` | `com.bugsee.option.capture.system-traces` | `traces.system` |
+| system events | `captureSystemEvents` | `com.bugsee.option.capture.system-events` | `events.system` |
+| view hierarchy | not supported | | The WebView streams no `viewtree`. A host leaves its view-hierarchy option inert for a WebView |
+
+FileTypes with no switch: `input` (the pointer / key interactions; `captureInteractions` is not a WebView option, so passing it does nothing), `events.user` and `traces.user` (the application's own `client.event()` / `client.trace()` data: the SDK never writes them), and `secure` (masking: it can never be switched off, by an option or by `control`).
+
 ## Masking (what the bundle masks, and how the host reads it)
 
 The bundle is the complete in-WebView mask source: it streams the rects of secure fields and `.bugsee-hide` elements and the native host paints over them in its frames. The host pulls them with `__bugsee_bridge.snapshot()` (document-absolute CSS px) and is told to pull again by every `secure` message.
