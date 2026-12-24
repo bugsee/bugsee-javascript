@@ -271,8 +271,40 @@ export const defaultScheduler: Scheduler = {
 
 // The scheduler's yield as the assembler's `yieldToMain`: `async`, so a synchronous throw of a custom scheduler becomes a rejection the
 // assembler ignores (a yield that fails must not fail the report it paces).
-const yieldOf = (scheduler: Scheduler) => async (): Promise<void> =>
-  (scheduler.yield as NonNullable<Scheduler['yield']>)();
+//
+// A bounded flush(t) / stop(t) (#750) is a deadline the host set: a busy loop can spend that deadline on the turns this pacing hands
+// away, so while one is pending `urgency` says so and every yield collapses to nothing: the one an assembly is ALREADY parked on too
+// (it is raced against the urgency signal). Counted, not flagged, so concurrent bounded calls hold it until the last has settled.
+/** @internal exported for its test */
+export const createUrgency = () => {
+  let pending = 0;
+  const waiters = new Set<() => void>();
+  return {
+    /** Yields currently parked on the signal (a settled yield must leave none behind). */
+    waiting: (): number => waiters.size,
+    /** A bounded call began; returns the release to call once it settled. */
+    enter: (): (() => void) => {
+      pending += 1;
+      for (const wake of [...waiters]) wake();
+      return () => {
+        pending -= 1;
+      };
+    },
+    yieldOf: (scheduler: Scheduler) => async (): Promise<void> => {
+      if (pending > 0) return;
+      let wake!: () => void;
+      const urgent = new Promise<void>((resolve) => {
+        wake = resolve;
+        waiters.add(resolve);
+      });
+      try {
+        await Promise.race([(scheduler.yield as NonNullable<Scheduler['yield']>)(), urgent]);
+      } finally {
+        waiters.delete(wake);
+      }
+    },
+  };
+};
 
 const globalTimeout = globalThis as unknown as {
   setTimeout(cb: () => void, ms: number): unknown;
@@ -1776,7 +1808,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         // Host-friendly assembly (#519 the page, #738 the server's loop), for everything but a crash: a crash's report is the one the page may not outlive, so
         // its OWN assembly is never sliced (it still queues behind a report already assembling). The read yields only between entries, and the capture it reads is already frozen.
         ...(scheduler.yield !== undefined && sent.report.type !== 'crash'
-          ? { yieldToMain: yieldOf(scheduler) }
+          ? { yieldToMain: urgency.yieldOf(scheduler) }
           : {}),
       });
       const bundle: IdentifiedBundle = {
@@ -1894,6 +1926,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // only after its full path completes (assemble → enqueue → upload), so flush()/stop() await these
   // to drain reports still ASSEMBLING — which uploadPipeline.flush alone misses (no upload enqueued
   // yet). This is what lets a crash flush-then-exit actually deliver the crash bundle.
+  const urgency = createUrgency(); // #750: set while a bounded flush/stop is pending; collapses the report assembly yields
   const pendingReports = new Set<Promise<UploadResult>>();
   const track = (report: Promise<UploadResult>): Promise<UploadResult> => {
     pendingReports.add(report);
@@ -1962,8 +1995,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const boundDrain = (drained: Promise<boolean>, timeout?: number): Promise<boolean> => {
     if (timeout === undefined) return whileAwaited(drained);
     const deadline = deadlineTimer(timeout);
+    const relax = urgency.enter(); // #750: no pacing of report assembly while this deadline is pending
     return whileAwaited(
-      Promise.race([drained, deadline.elapsed.then(() => false)]).finally(deadline.cancel),
+      Promise.race([drained, deadline.elapsed.then(() => false)]).finally(() => {
+        deadline.cancel();
+        relax();
+      }),
     );
   };
   const drainPending = (timeout?: number): Promise<boolean> =>
