@@ -71,7 +71,7 @@ export { BugseeExceptionFilter };
  * registering {@link BugseeExceptionFilter}.
  *
  * With the `interceptor` seam installed (`setupNest`'s default) the interceptor has already filed the error (unhandled) before any
- * filter runs, and the client keeps ONE report per error, so the interceptor's verdict stands. For the filter's verdict to count, wire
+ * filter runs (for an error thrown in a handler, service or pipe; a guard error never reaches it), and the client keeps ONE report per error, so the interceptor's verdict stands. For the filter's verdict to count, wire
  * `createBugseeMiddleware()` and the decorated filter without the interceptor.
  */
 export function BugseeExceptionCaptured(givenOptions: NestAdapterOptions = {}): MethodDecorator {

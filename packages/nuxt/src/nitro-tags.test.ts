@@ -7,6 +7,11 @@ describe('isUnrecoveredNitroError', () => {
     [{ tags: ['plugin', 'request'] }, true],
     [{ tags: ['unhandledRejection'] }, true],
     [{ tags: ['uncaughtException'] }, true],
+    [{ tags: ['ssr'] }, true],
+    [{ tags: ['ssr', 'streaming'] }, true],
+    [{ tags: ['ssr', 'error-page'] }, true],
+    [{ tags: ['ssr', 'async-data'] }, false], // surfaced to the app through asyncData.error
+    [{ tags: ['async-data'] }, false],
     [{ tags: ['cache'] }, false],
     [{ tags: ['plugin'] }, false],
     [{ tags: [] }, false],

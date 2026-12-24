@@ -66,6 +66,8 @@ describe('installBugseeNitro: handled by provenance (#689)', () => {
     [['request', 'response'], true],
     [['unhandledRejection'], true],
     [['uncaughtException'], true],
+    [['ssr', 'error-page'], true],
+    [['ssr', 'async-data'], false],
     [['cache'], false],
     [['plugin'], false],
     [undefined, false], // the application called event.captureError() itself
