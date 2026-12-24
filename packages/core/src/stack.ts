@@ -6,6 +6,7 @@
 
 import { sanitizeUrl } from '@bugsee/protocol';
 import { sharedRegistry } from './shared-registry';
+import { cutAt } from './text-bound';
 
 /** Source lines around a frame: the line itself, plus a bounded window either side. */
 export interface FrameContext {
@@ -595,6 +596,74 @@ export function scrubStackText(text: string): string {
     out.push(scrubbed === undefined ? line : `${scrubbed}${suffix?.[0] ?? ''}${cr}`);
   }
   return out.join('\n');
+}
+
+/**
+ * The most text {@link scrubStackTextBounded} reads: 1 MiB, 16x the 64 KiB a description keeps. A scrub is linear, but a 50 MB description
+ * scrubbed whole was 36x slower than one cut first (round 21), so the input of a larger text is cut at this bound.
+ */
+export const SCRUB_INPUT_LIMIT = 1024 * 1024;
+
+// An `fn@<local path>` location (POSIX or Windows drive; `file://` holds `://`): cut inside its root prefix it no longer matches the app root, so it would ship raw.
+const LOCAL_LOCATION = /@\s*(?:[\\/]|[A-Za-z]:[\\/])/;
+
+// A line that starts like Node's decorated header (a local path; only the first line of a stack can be one).
+const HEADER_PATH_START = /^(?:file:\/\/|\/|[A-Za-z]:[\\/])/;
+
+// A line that may OPEN a `data:` span: a frame (`    at …`, or `fn@…`) naming a `data:` location. Deliberately loose: over-matching only drops more.
+// (`[^\n]`, not `.`: a `\r` or U+2028 inside the line is whitespace the scrubber's own opener test accepts, e.g. `at f (\u2028data:`.)
+// The `fn@data:` form is the scrubber's own separator test, so a message line holding an `@` and a `data:` (an e-mail address) is none.
+const DATA_FRAME_LINE = /^\s+at [^\n]*data:/i;
+
+/**
+ * {@link scrubStackText} for a text of any size, scrubbed BEFORE it is cut to a length cap (#688): a cut taken first can land inside a multi-line
+ * `data:` body whose closer lies past it, and the body lines left at the cut are then read as the stack's own trailing frames.
+ * A text within `limit` (default {@link SCRUB_INPUT_LIMIT}) is scrubbed whole. A longer one is read only up to the bound, FAIL-CLOSED: its span structure
+ * is unknowable past the cut, so a frame line the cut splits and everything from the first line that may open a `data:` span is dropped (frames are lost, body text never ships;
+ * the same rule as an unclosed span, #681). An opener is ANY line naming `data:`, even the redacted marker: the scrubber itself reads a
+ * redacted-looking `data:` followed by a body as open, so a text already scrubbed and still over the bound loses its frames from the first
+ * redacted one (never leaks).
+ */
+export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): string {
+  if (text.length <= limit) return scrubStackText(text);
+  const lines = cutAt(text, limit).split('\n');
+  // The line the cut splits is dropped when the scrubber would have scrubbed it whole (a frame: a URL cut inside its `user:password` no longer
+  // parses as one, so its prefix would ship); a message line is left alone by the scrubber, so cutting it costs nothing. The FIRST line may be
+  // Node's decorated header (`<file>:<line>`, scrubbed as a path only when it ends in the line): the part the cut left is scrubbed as a path
+  // (a message that starts with `/` is left readable: its title survives).
+  const split = lines[lines.length - 1] as string;
+  const scrubbedSplit = scrubFrameLine(split);
+  if (scrubbedSplit !== undefined) {
+    // A V8 frame or any line holding a URL is dropped (a cut inside `user:password` leaves a prefix no scrub can recognise). Another
+    // `fn@location` shape (`admin@example.com: …` in a message reads as one) is kept as the scrubber would write it, so a long message's title survives.
+    if (AT_LINE.test(split) || split.includes('://') || LOCAL_LOCATION.test(split)) lines.pop();
+    else lines[lines.length - 1] = scrubbedSplit;
+  } else if (lines.length === 1 && HEADER_PATH_START.test(split)) {
+    // Only the first word, which is all a header path is when it holds no space: a message that merely starts with `/` keeps its text.
+    // Accepted residual: a header path WITH a space (`/home/u/my project/…`) cut by the bound is a one-line text of 8 KiB / 1 MiB, almost always
+    // a message; only a directory-name fragment past its first word can then stay (a path and a message cannot be told apart here).
+    const space = split.search(/\s/);
+    lines[0] =
+      space < 0
+        ? scrubFramePath(split)
+        : scrubFramePath(split.slice(0, space)) + split.slice(space);
+  }
+  const open = lines.findIndex(
+    (line) => DATA_FRAME_LINE.test(line) || dataFrameSeparator(line) >= 0,
+  );
+  return scrubStackText((open < 0 ? lines : lines.slice(0, open)).join('\n'));
+}
+
+/**
+ * `kept`, a text just cut for a length cap, without a partial redaction marker at its end (#688): `data:%3Cred` is not the marker, and
+ * reads as an unredacted `data:` url. A trailing proper prefix of the marker (from its `data:`) is dropped.
+ */
+export function withoutPartialRedaction(kept: string): string {
+  const at = kept.lastIndexOf('data:');
+  const tail = at < 0 ? '' : kept.slice(at);
+  return at >= 0 && tail.length < REDACTED_DATA.length && REDACTED_DATA.startsWith(tail)
+    ? kept.slice(0, at)
+    : kept;
 }
 
 // Node's decorated header: a LOCAL file (a `file://` URL, an absolute POSIX or Windows path) and a line, alone on the line.

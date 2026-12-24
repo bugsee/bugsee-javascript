@@ -53,7 +53,7 @@ import {
   readContextIds,
   readContextString,
 } from './request-context';
-import { scrubStackText } from './stack';
+import { scrubStackTextBounded, withoutPartialRedaction } from './stack';
 import { bounded, MAX_TEXT_FIELD_LENGTH, TRUNCATED } from './text-bound';
 import type { Bundle } from './transport';
 
@@ -311,10 +311,17 @@ export function buildRequestJson(
     MAX_SUMMARY_LENGTH,
   );
   // Every frame line scrubbed like the crash frames, whoever wrote the description (a platform detector's `Suppressed:` lines, a
-  // forwarded or recovered report, a handler): round 14, a token in a script URL's query reached the wire here. Cut FIRST (bounded
-  // work), then scrubbed, so the line the cut ends in is scrubbed too.
-  const description = mapDefined(optionalString(report.description, 'description', told), (text) =>
-    bounded(text, MAX_DESCRIPTION_LENGTH, scrubStackText),
+  // forwarded or recovered report, a handler): round 14, a token in a script URL's query reached the wire here. Scrubbed FIRST, then
+  // cut (#688): a cut taken first can land inside a multi-line `data:` body and leave body lines the scrubber reads as frames. The scrub
+  // reads at most SCRUB_INPUT_LIMIT characters (fail-closed past it), and the cut never ends in half a redaction marker.
+  const description = mapDefined(
+    optionalString(report.description, 'description', told),
+    (text) => {
+      const scrubbed = scrubStackTextBounded(text);
+      return scrubbed.length > MAX_DESCRIPTION_LENGTH
+        ? bounded(scrubbed, MAX_DESCRIPTION_LENGTH, withoutPartialRedaction)
+        : scrubbed;
+    },
   );
   const ownEmail = optionalString(report.email, 'email', told);
   const crash: unknown = report.crash;

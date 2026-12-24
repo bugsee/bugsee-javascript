@@ -71,6 +71,45 @@ describe('assembleBundle — request.json', () => {
     });
   });
 
+  // #688: the description is scrubbed in FULL, then cut. A cut taken first can land in a multi-line `data:` body whose closer is past it,
+  // leaving body lines that look like the stack's own trailing frames: the scrubber then ends the span early and ships them.
+  it('scrubs a description before cutting it: a cut inside a data: body ships none of the body (#688)', () => {
+    const room = 64 * 1024 - '… [truncated]'.length;
+    const head = ['Error: x', '    at f (data:text/javascript,const a="BODY_SECRET_0";'];
+    const tailLines = ['y:1:2)', '    at LEAK_SECRET (s.js:3:4)'];
+    const fixed = [...head, '', ...tailLines].join('\n').length;
+    const pad = 'p'.repeat(room - fixed);
+    const description = [
+      ...head,
+      pad,
+      ...tailLines,
+      'more BODY_SECRET_1',
+      'end:5:6)',
+      '    at main (/app/index.js:10:5)',
+    ].join('\n');
+    expect(description.indexOf('LEAK_SECRET') + 'LEAK_SECRET (s.js:3:4)'.length).toBe(room);
+    const request = createReportingRequest({ source: { type: 'crash' }, id: 'r1', description });
+    const out = assembleBundle(request, new Map(), context()).request.description as string;
+    expect(out).not.toContain('SECRET');
+    expect(out).toContain('at f (data:%3Credacted%3E)');
+    expect(out).toContain('at main (/app/index.js:10:5)');
+  });
+
+  it('never leaves half of the data: redaction marker at the cut, whatever the cut lands in (#688)', () => {
+    const marker = 'data:%3Credacted%3E';
+    const room = 64 * 1024 - '… [truncated]'.length;
+    for (let inside = 1; inside < marker.length; inside++) {
+      // the scrubbed frame's marker starts `inside` characters before the cut
+      const site = '    at f (';
+      const filler = 'p'.repeat(room - site.length - inside - 'Error: x\n'.length - 1);
+      const description = `Error: x\n${filler}\n${site}data:text/javascript,SECRET:1:2)\n    at g (/a.js:1:2)`;
+      const request = createReportingRequest({ source: { type: 'crash' }, id: 'r1', description });
+      const out = assembleBundle(request, new Map(), context()).request.description as string;
+      expect(out).not.toMatch(/data:(?!%3Credacted%3E)/);
+      expect(out).not.toContain('SECRET');
+    }
+  });
+
   it('defaults the summary from the issue type when absent', () => {
     const crash = createReportingRequest({ source: { type: 'crash' }, id: 'r1' });
     expect(assembleBundle(crash, new Map(), context()).request.summary).toBe('Crash');

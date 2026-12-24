@@ -3453,3 +3453,188 @@ describe('an application that IS a browser extension (own origin)', () => {
     expect(mod.isUserFrame({ file: 'chrome-extension://other/x.js', line: 1 })).toBe(false);
   });
 });
+
+describe('describeThrown / describeCauseValue scrub before they cut (#688)', () => {
+  const R = 'data:%3Credacted%3E';
+  // a thrown STRING that is a whole Bun stack: its `data:` body holds a line that looks like a trailing frame, right at the 256-character cut
+  const thrown = (() => {
+    const tail = ['y:1:2)', '    at LEAK_SECRET (s.js:3:4)'];
+    const head = ['Error: x', '    at f (data:text/javascript,const a="BODY_SECRET";'];
+    const fixed = [...head, '', ...tail].join('\n').length;
+    return [
+      ...head,
+      'p'.repeat(255 - fixed),
+      ...tail,
+      'more',
+      'z:5:6)',
+      '    at main (/app/i.js:1:2)',
+    ].join('\n');
+  })();
+
+  it('a thrown string cut inside a data: body keeps none of the body', () => {
+    expect(thrown.indexOf('LEAK_SECRET') + 'LEAK_SECRET (s.js:3:4)'.length).toBe(255);
+    const out = describeThrown(thrown);
+    expect(out).not.toContain('SECRET');
+    expect(out).toContain(`at f (${R})`);
+    expect(describeCauseValue(thrown)).toBe(out);
+  });
+
+  it('a cut never leaves half of the redaction marker', () => {
+    const marker = 'data:%3Credacted%3E';
+    for (let inside = 1; inside < marker.length; inside++) {
+      const lead = 'Error: x\n    at f (';
+      const out = describeThrown(
+        `${lead}${'p'.repeat(255 - lead.length - 11 - inside)}\n    at f (data:text/javascript,S:1:2)\n    at g (/a.js:1:2)`,
+      );
+      expect(out).not.toMatch(/data:(?!%3Credacted%3E)/);
+      expect(out.endsWith('…')).toBe(true);
+    }
+  });
+
+  // An object or an Error carries the same text in its `message`: it must not be cut to the 1 KiB reason before it is scrubbed.
+  const thrownCutAt = (cut: number) => {
+    const tail = ['y:1:2)', '    at LEAK_SECRET (s.js:3:4)'];
+    const head = ['Error: x', '    at f (data:text/javascript,const a="BODY_SECRET";'];
+    const fixed = [...head, '', ...tail].join('\n').length;
+    return [
+      ...head,
+      'p'.repeat(cut - fixed),
+      ...tail,
+      'more',
+      'z:5:6)',
+      '    at main (/app/i.js:1:2)',
+    ].join('\n');
+  };
+
+  it.each([
+    ['an object with a message', (text: string) => ({ message: text })],
+    ['an Error', (text: string) => new Error(text)],
+  ])('%s: the message is scrubbed before the 1 KiB reason cut', (_name, make) => {
+    const value = make(thrownCutAt(1023));
+    expect(describeThrown(value)).not.toContain('SECRET');
+    expect(describeCauseValue(value)).not.toContain('SECRET');
+  });
+
+  it('the scrub input of a clip is bounded (8 KiB): past it the first data: opener and all after are dropped', () => {
+    const huge = `Error: x\n    at f (data:text/javascript,S:1:2)\n${'    at a (/app/a.js:1:2)\n'.repeat(1000)}`;
+    expect(describeThrown(huge)).toBe('Error: x');
+    // within the bound, the same text is scrubbed whole, its redacted frame kept
+    const whole = describeThrown(huge.slice(0, 200));
+    expect(whole).toContain(R);
+    expect(whole).not.toContain('text/javascript');
+  });
+
+  it('a clip cut inside a frame URL password ships none of it (#688 round 2)', () => {
+    // the first frame scrubs down to a short path; the second is split by the 8 KiB bound inside its password
+    const first = `    at f (/${'a'.repeat(8100)}/node_modules/x.js:1:2)`;
+    const out = describeThrown(
+      `Error: x\n${first}\n    at g (https://user:${'SECRET'.repeat(50)}@h.test/x.js:1:2)`,
+    );
+    expect(out).toContain('node_modules/x.js');
+    expect(out).not.toContain('SECRET');
+  });
+
+  it('a long first frame line the bound has to drop leaves the value its label, not an empty text', () => {
+    const long = `    at f (https://user:${'p'.repeat(9000)}`;
+    expect(describeThrown(long)).toBe('String');
+    const multi = `Boom\n${long}`;
+    expect(describeThrown({ message: multi })).toBe('Object: Boom');
+    expect(describeCauseValue({ message: multi })).toBe('Object: Boom');
+  });
+
+  it('a long message that merely reads like an fn@host: frame keeps its readable start (title, grouping)', () => {
+    const long = `Request failed for admin@example.com: ${'x'.repeat(9000)}`;
+    expect(describeThrown(long).startsWith('Request failed for admin@example.com:')).toBe(true);
+    const error = new Error(long);
+    error.stack = '';
+    expect(buildCrashJson(error)?.exception.frames?.[0]?.data?.member).toMatch(
+      /^Request failed for admin@example\.com:/,
+    );
+  });
+
+  it('the marker frame of a frameless Error whose first line is a frame the bound drops is named by the Error', () => {
+    const error = new Error(`    at f (https://user:${'p'.repeat(9000)}`);
+    error.stack = '';
+    expect(buildCrashJson(error)?.exception.frames?.[0]?.data?.member).toBe('Error');
+  });
+
+  it('the marker frame of a thrown multi-line stack ships none of a data: body (scrubbed before it is collapsed)', () => {
+    const stack = [
+      'Error: x',
+      '    at f (data:text/javascript,const a="BODY_SECRET";',
+      'y:1:2)',
+      '    at main (/app/i.js:1:2)',
+    ].join('\n');
+    for (const value of [
+      stack,
+      { message: stack },
+      Object.assign(new Error(stack), { stack: '' }),
+    ]) {
+      const member = buildCrashJson(value)?.exception.frames?.[0]?.data?.member ?? '';
+      expect(member).not.toContain('BODY_SECRET');
+      expect(member).toContain('data:%3Credacted%3E');
+    }
+  });
+
+  it('the marker frame is scrubbed from the UNCUT text: what the scrub shortens is not lost to the 1 KiB reason cut', () => {
+    const value = `    at f (/${'a'.repeat(1500)}/node_modules/x.js:1:2)\nTAIL_MARKER`;
+    for (const thrown of [value, { message: value }]) {
+      const member = buildCrashJson(thrown)?.exception.frames?.[0]?.data?.member ?? '';
+      expect(member).toContain('node_modules/x.js');
+      expect(member).toContain('TAIL_MARKER');
+    }
+  });
+
+  it.each([
+    'Connection to user@db.internal:5432 refused',
+    'git@github.com:org/repo.git failed',
+    'mail admin@example.com: bad',
+    '/v1/orders returned 500: boom',
+    'C:\\Users\\a\\x failed: no',
+  ])('a short message (%s) keeps its exact text as a summary and as a marker frame', (message) => {
+    expect(describeThrown(message)).toBe(message);
+    const error = new Error(message);
+    error.stack = '';
+    for (const value of [message, error]) {
+      expect(buildCrashJson(value)?.exception.frames?.[0]?.data?.member).toBe(message);
+    }
+  });
+
+  it('a long thrown string that starts with a slash keeps its readable start at the 8 KiB bound', () => {
+    const long = `/v1/orders returned 500: ${'x'.repeat(9000)}`;
+    expect(describeThrown(long).startsWith('/v1/orders returned 500: xxx')).toBe(true);
+    expect(describeThrown(long)).not.toBe('String');
+  });
+
+  it('a message that IS an indented stack is scrubbed before the type tag takes its leading whitespace', () => {
+    const message = '    at f (data:text/javascript,SECRET\nSECRETBODY:1:2)\n    at g (/a.js:1:2)';
+    for (const value of [
+      { message },
+      new Error(message),
+      Object.assign(Object.create(null), { message }),
+    ]) {
+      for (const out of [describeThrown(value), describeCauseValue(value)]) {
+        expect(out).not.toContain('SECRET');
+        expect(out).toContain('data:%3Credacted%3E');
+        expect(out).toContain('at g (/a.js:1:2)');
+      }
+    }
+  });
+
+  it('the marker frame of a thrown Symbol scrubs its description before collapsing it', () => {
+    const member =
+      buildCrashJson(Symbol('\n    at f (data:text/javascript,SECRET\nBODY:1:2)'))?.exception
+        .frames?.[0]?.data?.member ?? '';
+    expect(member).not.toContain('SECRET');
+    expect(member).toContain('data:%3Credacted%3E');
+    expect(member.startsWith('<thrown Symbol(')).toBe(true);
+  });
+
+  it('the clip bound is exactly 8 KiB: a text at it is scrubbed whole, one more character is cut and fail-closed', () => {
+    const head = 'Error: x\n    at f (data:text/javascript,S:1:2)\n';
+    const at = `${head}${'p'.repeat(8192 - head.length)}`;
+    expect(at.length).toBe(8192);
+    expect(describeThrown(at)).toContain(R);
+    expect(describeThrown(`${at}p`)).toBe('Error: x');
+  });
+});

@@ -25,7 +25,13 @@ import {
   stringField,
 } from './error-like';
 import { sharedRegistry } from './shared-registry';
-import { type FrameContext, parseV8Stack, type StackFrame } from './stack';
+import {
+  type FrameContext,
+  parseV8Stack,
+  type StackFrame,
+  scrubStackTextBounded,
+  withoutPartialRedaction,
+} from './stack';
 import { cutAt } from './text-bound';
 
 export { cutAt };
@@ -733,7 +739,7 @@ function buildException(
   // frameless innermost cause left the whole report without a signature. The link's reason is already signed, so the marker adds no split.
   // The REPORTED Error with none (only it is given `callSite`): the caller's frames locate it, as they do a thrown non-Error (round 16 U1:
   // the marker alone grouped every call site of one message together); an adapter's call site ships behind the marker.
-  const marker: StackFrame = { function: clip(collapseSpace(message) || name) };
+  const marker: StackFrame = { function: clip(message, name, true) };
   let located = frames;
   if (frames.length === 0) {
     const caller = callSite?.frames() ?? [];
@@ -857,12 +863,14 @@ function syntheticException(
   // downstream: it carries `trace`, the `user` classification and any debug-id, and symbolicates the
   // same way.
   const isLink = depth > 0;
-  const reason = isLink ? renderLinkReason(value) : renderThrowable(value);
+  // Rendered ONCE, uncut: the marker scrubs it before it cuts it (#688), `reason` is the cut of it.
+  const fullReason = isLink ? renderLinkReason(value, false) : renderThrowable(value, false);
+  const reason = cutReason(fullReason);
   // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
   // A reason-less object (`{}`, a nameless `Exception`) is named by its class: stable, and never its contents.
-  const marker = markerFrame(value, reason);
+  const marker = markerFrame(value, fullReason);
   // An ADAPTER's call site (a framework hook that caught a thrown string) is the framework's frames, not the fault's: left as the location,
   // every such report would group under the same framework function. The marker leads (the backend takes the first user frame as the
   // location) and the framework frames still ship behind it as context.
@@ -890,14 +898,16 @@ const UNLOCATED_FILE = '<unlocated>';
  * A reason-less object (`{}`, a nameless `Exception`) is named by its class: stable, and never its contents.
  */
 function markerFrame(value: unknown, reason: string): StackFrame {
-  const text = collapseSpace(reason);
+  // `reason` is the rendered text UNCUT: the clip scrubs it before it collapses and cuts it (#688).
   if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
-    return { function: clip(text || typeTag(value)) };
+    return { function: clip(reason, typeTag(value), true) };
   }
-  if (typeof value === 'string' && text !== '') return { function: clip(text) };
-  // A blank string is the only primitive with no text of its own.
+  if (typeof value === 'string' && reason.trim() !== '') {
+    return { function: clip(reason, typeTag(value), true) };
+  }
+  // A blank string is the only primitive with no text of its own. The text of a Symbol / BigInt is the application's: scrubbed before it is collapsed.
   return {
-    function: clip(`<thrown ${text === '' ? 'an empty string' : text}>`),
+    function: clip(`<thrown ${reason.trim() === '' ? 'an empty string' : reason}>`, '', true),
     file: UNLOCATED_FILE,
   };
 }
@@ -1013,8 +1023,14 @@ const isOpaque = (value: object): boolean =>
   value instanceof WeakMap;
 
 /** A bounded, never-throwing rendering of a thrown value for `exception.reason`. */
-function renderThrowable(value: unknown): string {
+function renderThrowable(value: unknown, cut = true): string {
   const text = renderThrowableUnbounded(value);
+  // `cut: false`: the caller scrubs the text BEFORE it cuts it (#688), so the cut here would come first.
+  return cut ? cutReason(text) : text.trim() === '' ? '' : text;
+}
+
+/** `text` as an `exception.reason`: blank is none, one past {@link REASON_LIMIT} is cut. */
+function cutReason(text: string): string {
   if (text.trim() === '') return '';
   return text.length > REASON_LIMIT ? `${cutAt(text, REASON_LIMIT - 1)}\u2026` : text;
 }
@@ -1028,12 +1044,12 @@ const REASON_JSON_LIMITS = { nodes: 4096, chars: 64 * 1024 };
  * object found behind a wrapper's `cause` is request/response/config data and can hold credentials, and unlike the top-level thrown
  * value (the application's own choice to throw it) nobody chose to report it.
  */
-function renderLinkReason(value: unknown): string {
+function renderLinkReason(value: unknown, cut = true): string {
   if (typeof value === 'object' && value !== null) {
     const message = stringField(value, 'message');
-    return message.trim() === '' ? '' : renderThrowable({ message });
+    return message.trim() === '' ? '' : renderThrowable({ message }, cut);
   }
-  return renderThrowable(value);
+  return renderThrowable(value, cut);
 }
 
 function renderThrowableUnbounded(value: unknown): string {
@@ -1075,12 +1091,34 @@ function renderThrowableUnbounded(value: unknown): string {
 }
 
 const DESCRIBE_LIMIT = 256;
+/** What {@link clip} reads of a text before it scrubs and cuts it to {@link DESCRIBE_LIMIT}: 32x what it keeps (the scrub bound is fail-closed, #688). */
+const CLIP_SCRUB_LIMIT = 8 * 1024;
 
 /** One line, single spaces: the marker is a LOCATION (it becomes the title), and the raw text stays in `reason`. */
 const collapseSpace = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
-const clip = (text: string): string =>
-  text.length > DESCRIBE_LIMIT ? `${cutAt(text, DESCRIBE_LIMIT - 1)}…` : text;
+// Scrubbed BEFORE the cut (#688): a thrown string can be a whole stack with a multi-line `data:` body, and a cut taken first can leave
+// body lines the later description scrub reads as frames. The cut never ends in half a redaction marker.
+const clip = (text: string, fallback = '', oneLine = false): string => {
+  // `oneLine` (a marker frame, a title): the scrubbed text collapsed to one line AFTER the scrub, never before (a collapsed stack has no frame lines left to scrub).
+  const read = scrubStackTextBounded(text, CLIP_SCRUB_LIMIT);
+  const scrubbed = oneLine ? collapseSpace(read) : read;
+  const out =
+    scrubbed.length > DESCRIBE_LIMIT
+      ? `${withoutPartialRedaction(cutAt(scrubbed, DESCRIBE_LIMIT - 1))}…`
+      : scrubbed;
+  // The fail-closed scrub bound can leave nothing (a long first line it had to drop): the caller's own short label stands in.
+  return out === '' && fallback !== '' ? clip(fallback) : out;
+};
+
+/**
+ * `tag` + `: ` + the message, clipped. The message is scrubbed BEFORE the tag is put in front of it (#688): the tag would take the
+ * leading whitespace a frame line needs to be recognised, and a message that IS a stack would keep its first frame's `data:` body.
+ */
+function tagged(tag: string, message: string): string {
+  const scrubbed = scrubStackTextBounded(message, CLIP_SCRUB_LIMIT);
+  return clip(scrubbed.trim() === '' ? tag : `${tag}: ${scrubbed}`, tag);
+}
 
 /**
  * A thrown value found BEHIND another error (a `cause`, a member of an AggregateError), for a report DESCRIPTION line: a primitive keeps
@@ -1089,8 +1127,8 @@ const clip = (text: string): string =>
 export function describeCauseValue(value: unknown): string {
   if (typeof value === 'object' && value !== null) {
     const tag = typeTag(value);
-    const message = renderLinkReason(value);
-    return clip(message === '' ? tag : `${tag}: ${message}`);
+    const message = renderLinkReason(value, false);
+    return tagged(tag, message);
   }
   return describeThrown(value);
 }
@@ -1133,12 +1171,12 @@ export function describeThrown(value: unknown): string {
       return typeof name === 'string' && name !== '' ? `Function: ${clip(name)}` : 'Function';
     }
     if (typeof value === 'object' && value !== null) {
-      const reason = renderThrowable(value);
+      const reason = renderThrowable(value, false);
       const tag = typeTag(value);
-      return clip(reason === '' ? tag : `${tag}: ${reason}`);
+      return tagged(tag, reason);
     }
     const text = String(value);
-    return text.trim() === '' ? typeTag(value) : clip(text); // a blank string says nothing: its type does
+    return text.trim() === '' ? typeTag(value) : clip(text, typeTag(value)); // a blank string says nothing: its type does
   } catch {
     return clip(engineTag(value));
   }

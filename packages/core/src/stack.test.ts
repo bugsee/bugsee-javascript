@@ -8,10 +8,13 @@ import {
   isDataFrameFile,
   parseLocation,
   parseV8Stack,
+  SCRUB_INPUT_LIMIT,
   type StackFrame,
   scrubFramePath,
   scrubStackText,
+  scrubStackTextBounded,
   setStackAppRoot,
+  withoutPartialRedaction,
 } from './stack';
 
 describe('parseV8Stack', () => {
@@ -2946,5 +2949,202 @@ describe('POSIX and UNC ES module frames (#660)', () => {
       expect(esm('file://server/other/app/a.mjs').file).toBe('server/other/app/a.mjs');
       expect(esm('file:///C:/server/share/app/a.mjs').file).toBe('/C:/server/share/app/a.mjs');
     });
+  });
+});
+
+describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
+  const R = 'data:%3Credacted%3E';
+
+  it('scrubs a text within the bound exactly as scrubStackText does', () => {
+    const text = [
+      'Error: x',
+      '    at f (data:text/javascript,SECRET',
+      'b',
+      'c:1:2)',
+      '    at m (/a.js:1:2)',
+    ].join('\n');
+    expect(scrubStackTextBounded(text)).toBe(scrubStackText(text));
+    expect(scrubStackTextBounded(text)).not.toContain('SECRET');
+  });
+
+  it('a text exactly at the bound is scrubbed whole, one past it is cut and fail-closed', () => {
+    const frame = '    at f (data:text/javascript,SECRET:1:2)';
+    const pad = (n: number) => 'p'.repeat(n);
+    const atBound = `Error: x\n${frame}\n${pad(SCRUB_INPUT_LIMIT - frame.length - 'Error: x\n'.length - 1)}`;
+    expect(atBound.length).toBe(SCRUB_INPUT_LIMIT);
+    expect(scrubStackTextBounded(atBound)).toBe(scrubStackText(atBound));
+    const past = `${atBound}\n    at tail (/late.js:1:2)`;
+    const out = scrubStackTextBounded(past);
+    // the first line that may open a data: span, and all after it, are gone: no frame of the past-the-bound text is trusted
+    expect(out).toBe('Error: x');
+  });
+
+  it('past the bound, a message line naming data: is no span opener, frames before the first data: frame are kept', () => {
+    const text = [
+      'TypeError: bad data: field',
+      '    at a (/app/a.js:1:2)',
+      `    at f (data:text/javascript,SECRET\n${'x'.repeat(SCRUB_INPUT_LIMIT)}`,
+    ].join('\n');
+    expect(scrubStackTextBounded(text)).toBe(
+      ['TypeError: bad data: field', '    at a (/app/a.js:1:2)'].join('\n'),
+    );
+  });
+
+  it('past the bound, an fn@location data: frame (Firefox / WebKit) opens too, and a text with none is just cut', () => {
+    const body = `${'y'.repeat(SCRUB_INPUT_LIMIT)}`;
+    expect(scrubStackTextBounded(`Error: x\nf@data:text/javascript,SECRET\n${body}`)).toBe(
+      'Error: x',
+    );
+    expect(scrubStackTextBounded(`Error: x\n${body}`)).toBe(
+      `Error: x\n${'y'.repeat(SCRUB_INPUT_LIMIT - 9)}`,
+    );
+  });
+
+  it.each([
+    '\u2028',
+    '\r',
+    '\t',
+    ' ',
+  ])('past the bound, an opener with %j between the paren and data: is found like the scrubber finds it', (space) => {
+    const text = `Error: x\n    at f (${space}data:text/javascript,SECRET\n${'y'.repeat(SCRUB_INPUT_LIMIT)}`;
+    expect(scrubStackTextBounded(text)).toBe('Error: x');
+  });
+
+  it('past the bound, a message line holding an e-mail address and a data: is no opener (it is not emptied)', () => {
+    const text = `Error: write to admin@example.com failed: data: invalid\n    at a (/app/a.js:1:2)\n${'y'.repeat(SCRUB_INPUT_LIMIT)}`;
+    expect(
+      scrubStackTextBounded(text).startsWith(
+        'Error: write to admin@example.com failed: data: invalid\n    at a (/app/a.js:1:2)\n',
+      ),
+    ).toBe(true);
+  });
+
+  it("a smaller bound is honoured: the same rule at the caller's limit", () => {
+    const text = [
+      'Error: x',
+      '    at a (/a.js:1:2)',
+      '    at f (data:text/javascript,S',
+      'y'.repeat(100),
+    ].join('\n');
+    expect(scrubStackTextBounded(text, 64)).toBe('Error: x\n    at a (/a.js:1:2)');
+    expect(scrubStackTextBounded(text, text.length)).toBe(scrubStackText(text));
+  });
+
+  it("a caller's limit cuts the text read: nothing past it is kept", () => {
+    expect(scrubStackTextBounded(`Error: x\nline 2\n${'a'.repeat(100)}`, 20)).toBe(
+      'Error: x\nline 2\naaaa',
+    );
+  });
+
+  it('past the bound, the line the cut splits is dropped: a URL cut inside its user:password would not parse as one', () => {
+    const text = `Error: x\n    at a (/app/a.js:1:2)\n    at g (https://user:SECRETPASSWORD@h.test/x.js:1:2)`;
+    const cut = text.indexOf('SECRETPASSWORD') + 6;
+    const out = scrubStackTextBounded(text, cut);
+    expect(out).toBe('Error: x\n    at a (/app/a.js:1:2)');
+    expect(out).not.toContain('SECRET');
+    // the same line, whole, is scrubbed (its password redacted)
+    expect(scrubStackTextBounded(text, text.length)).not.toContain('SECRETPASSWORD');
+  });
+
+  it.each([
+    ['an upper-case DATA: opener', 'Error: x\n    at f (DATA:text/javascript,SECRET'],
+    [
+      'an anonymous fn@data: opener (the separator at index 0)',
+      'Error: x\n@data:text/javascript,SECRET',
+    ],
+  ])('past the bound, %s is found', (_name, head) => {
+    expect(scrubStackTextBounded(`${head}\n${'y'.repeat(SCRUB_INPUT_LIMIT)}`)).toBe('Error: x');
+  });
+
+  it.each([
+    ['a', 'data:', 'a'],
+    ['a', 'data:%3C', 'a'],
+    ['a', 'data:%3Credacted%3', 'a'],
+    ['a', `${R}`, `a${R}`],
+    ['a', 'data:%3Cx', 'a' + 'data:%3Cx'],
+    ['a', 'data', 'adata'],
+    ['', 'data:%3Credacted%3Edata:%3Cre', `${R}`],
+    ['x', '', 'x'],
+  ])('withoutPartialRedaction(%s + %s)', (lead, tail, expected) => {
+    expect(withoutPartialRedaction(lead + tail)).toBe(expected);
+  });
+
+  describe('a first line the cut splits that starts like a header path', () => {
+    afterEach(() => setStackAppRoot(undefined));
+
+    it.each([
+      ['inside the path', '/Users/alice/proj/app.js:12', 20, './ap'],
+      ['after the colon', '/Users/alice/proj/app.js:12', 25, './app.js:'],
+    ])('%s: scrubbed as a path, the app root gone', (_name, text, limit, expected) => {
+      setStackAppRoot('/Users/alice/proj');
+      expect(scrubStackTextBounded(`${text}\nmore`, limit)).toBe(expected);
+    });
+
+    it('a message that merely starts with a slash keeps its text', () => {
+      const text = `/v1/orders returned 500: ${'x'.repeat(100)}`;
+      expect(scrubStackTextBounded(text, 40)).toBe(text.slice(0, 40));
+    });
+
+    it('a later line starting with a slash is a message line: kept', () => {
+      const text = 'Error: x\n    at a (/app/a.js:1:2)\n/v1/orders failed qqqqqqqqqq';
+      expect(scrubStackTextBounded(text, 55)).toBe(text.slice(0, 55));
+    });
+  });
+
+  it('past the bound, the cut never leaves half a surrogate pair', () => {
+    const text = `Error: x\n${'a'.repeat(20)}😀${'b'.repeat(20)}`;
+    expect(scrubStackTextBounded(text, 9 + 21)).toBe(`Error: x\n${'a'.repeat(20)}`);
+  });
+
+  it('past the bound, a split fn@location line without a URL is kept as the scrubber writes it, one with a URL is dropped', () => {
+    const message = `Request failed for admin@example.com: ${'x'.repeat(100)}`;
+    expect(
+      scrubStackTextBounded(message, 60).startsWith('Request failed for admin@example.com:'),
+    ).toBe(true);
+    expect(scrubStackTextBounded(`Error: x\nf@https://user:${'p'.repeat(100)}`, 40)).toBe(
+      'Error: x',
+    );
+  });
+
+  it('past the bound, a split V8 frame line without a URL is dropped too', () => {
+    const text = 'Error: x\n    at a (/app/a.js:1:2)\n    at g (/app/b.js:3:4)';
+    expect(scrubStackTextBounded(text, text.length - 6)).toBe('Error: x\n    at a (/app/a.js:1:2)');
+  });
+
+  it('past the bound, a slash-led message with a path inside keeps its words (only its first word is read as a path)', () => {
+    const text = `/srv/app/node_modules/x/y.js failed to load ${'z'.repeat(100)}`;
+    expect(scrubStackTextBounded(text, 60)).toBe(
+      `node_modules/x/y.js failed to load ${'z'.repeat(16)}`,
+    );
+  });
+
+  it('past the bound, a path later in a slash-led message does not cut the message down to it', () => {
+    const text = `/v1/orders failed in /srv/app/node_modules/x.js ${'z'.repeat(100)}`;
+    expect(scrubStackTextBounded(text, 70)).toBe(text.slice(0, 70));
+  });
+
+  it('past the bound, a header path WITH a space is scrubbed only up to its first word (documented residual: it reads as a message)', () => {
+    setStackAppRoot('/home/u');
+    try {
+      const text = `/home/u/my project/app.js:12${'x'.repeat(100)}`;
+      expect(scrubStackTextBounded(text, 40)).toBe(`./my project/app.js:12${'x'.repeat(12)}`);
+    } finally {
+      setStackAppRoot(undefined);
+    }
+  });
+
+  it.each([
+    ['POSIX', 'f@/Users/alice/proj/src/x.js:1:2', 'f@/Users/ali'],
+    ['Windows', 'f@C:\\Users\\alice\\proj\\x.js:1:2', 'f@C:\\Users\\al'],
+    ['file:', 'f@file:///Users/alice/x.js:1:2', 'f@file:///Users/al'],
+  ])('past the bound, a split fn@<local path> line (%s) is dropped: cut inside its root it would ship raw', (_n, line, kept) => {
+    setStackAppRoot('/Users/alice/proj');
+    try {
+      const text = `Error: boom\n    at a (/app/a.js:1:2)\n${line}`;
+      const out = scrubStackTextBounded(text, text.indexOf(line) + kept.length);
+      expect(out).toBe('Error: boom\n    at a (/app/a.js:1:2)');
+    } finally {
+      setStackAppRoot(undefined);
+    }
   });
 });

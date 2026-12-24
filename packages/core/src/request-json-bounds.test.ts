@@ -91,12 +91,12 @@ describe('request.json free text is bounded (round 20)', () => {
     expect(sentWithin).toBe(
       `${`${'w'.repeat(MAX_DESCRIPTION_LENGTH - line.length - 1)}\n${scrubbedLine}`.slice(0, room)}${TRUNCATED}`,
     );
-    // Over the bound, and the part kept lengthens past the room left for the marker: cut again.
-    const over = `${'o'.repeat(room - line.length - 1)}\n${line}${'o'.repeat(100)}`;
+    // Over the bound, and the scrubbed text (scrubbed BEFORE the cut, #688) is cut to the room left for the marker.
+    const over = `${'o'.repeat(room - line.length - 1)}\n${line}\n${'o'.repeat(100)}`;
     const sentOver = built({ description: over }).json.description as string;
     expect(sentOver.length).toBe(MAX_DESCRIPTION_LENGTH);
     expect(sentOver).toBe(
-      `${`${'o'.repeat(room - line.length - 1)}\n${scrubbedLine}`.slice(0, room)}${TRUNCATED}`,
+      `${`${'o'.repeat(room - line.length - 1)}\n${scrubbedLine}\n${'o'.repeat(100)}`.slice(0, room)}${TRUNCATED}`,
     );
   });
 
