@@ -64,14 +64,15 @@ describe('installBugseeNitroEdge: handled by provenance (#689)', () => {
   it.each([
     [['request'], true],
     [['request', 'response'], true],
+    [['response'], true],
     [['unhandledRejection'], true],
     [['uncaughtException'], true],
     [['ssr', 'error-page'], true],
-    [['ssr', 'async-data'], false],
-    [['cache'], false],
-    [['plugin'], false],
-    [undefined, false], // the application called event.captureError() itself
-    [[], false],
+    [['plugin'], true],
+    [undefined, true], // Nitro 3 tags nothing for h3's request error: cannot be told from an app's own captureError
+    [[], true],
+    [['ssr', 'async-data'], false], // surfaced to the app through asyncData.error
+    [['cache'], false], // Nitro logs it and carries on
   ] as const)('tags %j files unhandled=%s', async (tags, unhandled) => {
     const client = fakeClient();
     const { nitroApp, fireError } = fakeNitro();

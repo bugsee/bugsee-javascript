@@ -33,6 +33,7 @@ import {
   resolveWaitUntil,
 } from '@bugsee/vercel-edge';
 import { relaunchEdge, rememberEdgeLaunch } from '@bugsee/vercel-edge/relaunch-edge';
+import { isRecoveredNitroError } from './nitro-tags';
 
 /** The Nitro edge error-hook context subset we read (structural; no `nitropack` dep). On the Cloudflare
  *  preset, Nitro 2 exposes the platform `ExecutionContext` (with `waitUntil`) at `event.context.cloudflare.context`; Nitro 3 at `event.runtime.cloudflare.context` (and `event.req.waitUntil`). */
@@ -164,8 +165,8 @@ export function installBugseeNitroEdge(
           await asInternalClient(target).logException(error, {
             mechanism: 'http-error',
             detected: true, // a request error the hook caught: flood-controlled like an HTTP error
-            // h3's request error is no recovery path and the isolate survives: `handled: false`, never a crash (#689); an app's `captureError`, a cache or plugin error is not that
-            ...(isUnrecoveredNitroError(context) ? { unhandled: true } : {}),
+            // unhandled (never a crash: the isolate survives) unless the tags name a source known to be recovered from (`cache`, `async-data`); see nitro-tags.ts (#689)
+            ...(isRecoveredNitroError(context) ? {} : { unhandled: true }),
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
           });
           // `undefined` (Infinity / 2^31-1 ms or more, see resolveFlushTimeout) is the unbounded form.
@@ -211,8 +212,6 @@ export {
   type LifecycleEventType,
   type ReportAttachmentInput,
 } from '@bugsee/vercel-edge';
-
-import { isUnrecoveredNitroError } from './nitro-tags';
 
 /** Options for the edge {@link relaunch}: the launch options plus the same launch seam as {@link InstallBugseeNitroEdgeOptions}. */
 export interface NitroEdgeRelaunchOptions extends BugseeEdgeLaunchOptions {
