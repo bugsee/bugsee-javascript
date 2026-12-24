@@ -276,6 +276,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/node:createUnhandledRejectionProvider#proc',
     '@bugsee/node:launchCore#runtime',
     '@bugsee/node:reportServerThrown#client',
+    '@bugsee/node:wrapFetchHandler#deferred',
     '@bugsee/opentelemetry:createTraceAssembler#deps',
     '@bugsee/performance:collectHttpSpans#deps',
     '@bugsee/performance:collectInteractions#deps',

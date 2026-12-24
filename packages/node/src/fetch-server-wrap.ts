@@ -142,21 +142,172 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | un
     // best-effort: never break the response over a correlation header
   }
 };
+/** The client already disconnected (`req.signal`); guarded, a request without a readable signal is not aborted. */
+const requestAborted = (req: FetchRequestLike): boolean => {
+  try {
+    return (req as { signal?: { aborted?: unknown } }).signal?.aborted === true;
+  } catch {
+    return false;
+  }
+};
+
 /** A native fetch-style server handler: `(request, ...runtimeArgs) => Response`. */
 export type FetchHandler<A extends unknown[] = unknown[]> = (
   req: FetchRequestLike,
   ...rest: A
 ) => FetchResponseLike | Promise<FetchResponseLike>;
 
+/** Files a deferred report once the application's recovery verdict is known; see {@link ServerRequestSpan.deferError}. */
+type Settle = (recovered: boolean) => boolean;
+
+/** The most thrown PRIMITIVES (`throw 'x'`) parked at once. Objects need no cap: each is released within the fallback timeout. */
+const MAX_PARKED_PRIMITIVES = 64;
+
+/**
+ * How long a parked report waits for the application's `error` callback. The runtime calls it right after the handler fails, so
+ * this only expires when it never will: the client disconnected first, the app `reload()`ed in a callback we did not wrap, or the
+ * server stopped. The report is then filed UNHANDLED (unless the process exits within the window: the timer is unref-ed).
+ * The figure is a HEURISTIC: a callback Bun enters later than this (an event loop blocked for longer, a suspended process) finds its
+ * report already filed unhandled, so a recovery that late is misclassified.
+ */
+const PARKED_REPORT_TIMEOUT_MS = 5_000;
+
+interface Parked {
+  settle: Settle;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+/**
+ * Reports parked between a wrapped fetch handler (which sees the throw) and the application's own `error` callback (which decides
+ * the outcome), matched by the thrown value: the runtime passes the SAME value on. An object is keyed by identity, a primitive by
+ * value, and bounded: past the cap the oldest is settled UNHANDLED rather than lost. A parked report the callback never claims
+ * within {@link PARKED_REPORT_TIMEOUT_MS} is likewise settled UNHANDLED.
+ */
+export interface DeferredErrors {
+  /** Park `settle` for `err`. */
+  add(err: unknown, settle: Settle): void;
+  /** Take the oldest settle parked for `err`, or `undefined` (the error did not come through a wrapped fetch handler). */
+  take(err: unknown): Settle | undefined;
+  /**
+   * File every parked (not yet claimed) report now, unhandled, and clear the timers. With `final` (the process is going away: `stop()`, a
+   * crash exit) also the reports claimed by an app callback that is still running. A routine `flush()` is NOT final: a live callback may
+   * still recover, and its verdict could not upgrade a report already filed.
+   */
+  drain(final?: boolean): void;
+}
+
+/** @internal Used by `@bugsee/bun` (`Bun.serve({ error })`); may change. */
+export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_MS): DeferredErrors {
+  const objects = new WeakMap<object, Parked[]>();
+  const primitives = new Map<unknown, Parked[]>();
+  // Every parked primitive in arrival order, across keys: the cap evicts the globally oldest, not the oldest KEY.
+  const primitiveOrder: Array<[unknown, Parked]> = [];
+  // Every parked entry with its key, for `drain` (a WeakMap cannot be iterated). Keyed by entry: O(1) removal.
+  const all = new Map<Parked, unknown>();
+  // Settles handed out by `take` whose callback has not finished: a shutdown while the app's async callback is still running must
+  // still file them (unhandled), or the report is lost.
+  const claimed = new Set<Settle>();
+  const isObject = (v: unknown): v is object =>
+    (typeof v === 'object' && v !== null) || typeof v === 'function';
+  const queueOf = (err: unknown): Parked[] | undefined =>
+    isObject(err) ? objects.get(err) : primitives.get(err);
+  const drop = (err: unknown, entry: Parked): void => {
+    all.delete(entry);
+    // Always present: every path that removes an entry (take, eviction, the timer) clears the others' claim on it first.
+    const queue = queueOf(err) as Parked[];
+    queue.splice(queue.indexOf(entry), 1);
+    if (!isObject(err)) {
+      primitiveOrder.splice(
+        primitiveOrder.findIndex(([, e]) => e === entry),
+        1,
+      );
+    }
+    if (queue.length === 0) {
+      if (isObject(err)) {
+        objects.delete(err);
+      } else {
+        primitives.delete(err);
+      }
+    }
+  };
+  const fileUnhandled = (entry: Parked): void => {
+    try {
+      entry.settle(false);
+    } catch {
+      // reporting never throws into the request path
+    }
+  };
+  return {
+    add(err, settle) {
+      const entry: Parked = { settle, timer: undefined };
+      entry.timer = setTimeout(() => {
+        drop(err, entry);
+        fileUnhandled(entry);
+      }, timeoutMs);
+      (entry.timer as { unref?: () => void }).unref?.(); // never keep the process alive for a report
+      all.set(entry, err);
+      const queue = queueOf(err);
+      if (queue !== undefined) {
+        queue.push(entry);
+      } else if (isObject(err)) {
+        objects.set(err, [entry]);
+      } else {
+        primitives.set(err, [entry]);
+      }
+      if (isObject(err)) {
+        return;
+      }
+      primitiveOrder.push([err, entry]);
+      if (primitiveOrder.length > MAX_PARKED_PRIMITIVES) {
+        const [oldKey, evicted] = primitiveOrder[0] as [unknown, Parked];
+        clearTimeout(evicted.timer);
+        drop(oldKey, evicted);
+        fileUnhandled(evicted);
+      }
+    },
+    drain(final = false) {
+      for (const [entry, err] of [...all]) {
+        clearTimeout(entry.timer);
+        drop(err, entry);
+        fileUnhandled(entry);
+      }
+      for (const settle of final ? [...claimed] : []) {
+        claimed.delete(settle);
+        try {
+          settle(false); // the callback is still running; a recovery that finishes after the drain is lost to the shutdown anyway
+        } catch {
+          // reporting never throws into the request path
+        }
+      }
+    },
+    take(err) {
+      const entry = queueOf(err)?.[0];
+      if (entry === undefined) {
+        return undefined;
+      }
+      clearTimeout(entry.timer);
+      drop(err, entry);
+      const claim: Settle = (recovered) => {
+        claimed.delete(claim);
+        return entry.settle(recovered);
+      };
+      claimed.add(claim);
+      return claim;
+    },
+  };
+}
+
 /**
  * Wrap a native fetch handler so each request is instrumented. Returns a drop-in replacement that opens
  * the context + http.server transaction, runs the handler inside it, finishes from the Response status,
  * and captures + re-throws a handler error (sync or async) as `ERROR`/500. A no-op passthrough when no
- * client is launched.
+ * client is launched. With `deferred`, a handler error is NOT reported here: it is parked for the application's own error
+ * callback to settle (#698), because only that outcome says whether the error was recovered.
  */
 export function wrapFetchHandler<A extends unknown[]>(
   handler: FetchHandler<A>,
   givenOptions: ServerInstrumentOptions = {},
+  deferred?: DeferredErrors,
 ): FetchHandler<A> {
   // Read ONCE, guarded, at wrap time (round 23): handed raw to `runServerRequest` on every request, a throwing getter cost the request
   // its instrumentation, and was read again on each one.
@@ -175,12 +326,23 @@ export function wrapFetchHandler<A extends unknown[]>(
       return handler(req, ...rest);
     }
     return runServerRequest(request, options, (span) => {
+      const failed = (err: unknown): void => {
+        if (deferred === undefined || requestAborted(req)) {
+          // no app `error` callback, or the client left first: the runtime will not call it for this request
+          span.captureError(err);
+          return;
+        }
+        const settle = span.deferError(err);
+        if (settle !== undefined) {
+          deferred.add(err, settle);
+        }
+      };
       let result: FetchResponseLike | Promise<FetchResponseLike>;
       try {
         result = handler(req, ...rest);
       } catch (err) {
         // synchronous throw from the handler
-        span.captureError(err);
+        failed(err);
         span.finish(500, 'ERROR');
         throw err;
       }
@@ -199,7 +361,7 @@ export function wrapFetchHandler<A extends unknown[]>(
         },
         (err) => {
           // the handler's returned promise rejected
-          span.captureError(err);
+          failed(err);
           span.finish(500, 'ERROR');
           throw err;
         },
