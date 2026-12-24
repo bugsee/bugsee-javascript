@@ -87,6 +87,43 @@ describe('scrubStackLikeText: prefixed lines', () => {
   });
 });
 
+describe('scrubStackLikeText: a prefix that is itself a frame, and escapes that hold no stack', () => {
+  it('shows the scrubber a prefix holding an `@` (an fn@url frame behind a logger prefix)', () => {
+    const out = scrubStackLikeText(
+      '[ERROR] foo@https://x.example/a.js?token=SECRET3:1:2    at g (/b.js:3:4)\n    at h (/c.js:5:6)',
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET3');
+    expect(out?.endsWith('\n    at h (/c.js:5:6)')).toBe(true);
+    expect(out).toContain('    at g (/b.js:3:4)');
+  });
+
+  it('a prefix without an `@` is not shown to the scrubber and comes back as written', () => {
+    const out = scrubStackLikeText('[app] ?token=KEEP    at g (/b.js:3:4)\n    at h (/c.js:5:6)');
+    expect(out).toContain('[app] ?token=KEEP    at g');
+  });
+
+  it('a literal `\\n` inside a URL is no break: the single line is judged as written', () => {
+    for (const text of [
+      '    at f (https://x.example/a.js?token=SECRET4&q=1:2:3\\nfoo:1:2)',
+      'f@https://x.example/a.js?token=SECRET4&m=\\nat x:1:2',
+    ]) {
+      const out = scrubStackLikeText(text);
+      expect(out).toBeDefined();
+      expect(out).not.toContain('SECRET4');
+    }
+  });
+
+  it('frames flattened after the closing quote are scrubbed too', () => {
+    const out = scrubStackLikeText(
+      '"E\\n    at f (/a.js:1:2)" then at g (https://x.example/a.js?token=SECRET5:3:4) at h (/c.js:5:6)',
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET5');
+    expect(out?.startsWith('"E\\n    at f (/a.js:1:2)" then at g (')).toBe(true);
+  });
+});
+
 describe('scrubStackLikeText: unindented frames (a trimmed stack)', () => {
   it('scrubs frames the logger trimmed, one per line or alone, and keeps them unindented', () => {
     const out = scrubStackLikeText(`Error: boom\n${f1}\n${f2}`);
@@ -432,7 +469,8 @@ describe('scrubStackLikeTextOverBound', () => {
   it('a closed `data:` frame still drops what follows it (the bounded scrubber cannot know the rest)', () => {
     const text = `Error: x\n    at h (data:text/javascript,x:1:2)\n    at ok (/a.js:3:4)\nmore ${'y'.repeat(80)}`;
     const out = scrubStackLikeTextOverBound(text, 120);
-    expect(out).toBe(undefined);
+    expect(out).not.toContain('data');
+    expect(out).not.toContain('at ok');
     const before = `Error: x\n    at first (/a.js:1:2)\n    at h (data:text/javascript,x:1:2)\n    at ok (/a.js:3:4)\nmore ${'y'.repeat(80)}`;
     const kept = scrubStackLikeTextOverBound(before, 160);
     expect(kept).toContain('at first');
@@ -448,12 +486,34 @@ describe('scrubStackLikeTextOverBound', () => {
     expect(out).toContain('at ok');
   });
 
-  it('is undefined with no boundary, and for text that holds no stack', () => {
+  it('is undefined only when the head holds no place a frame can start (the caller then takes the bounded scrubber)', () => {
     expect(scrubStackLikeTextOverBound('x'.repeat(100), 50)).toBeUndefined();
-    expect(
-      scrubStackLikeTextOverBound(`${'plain words go on and on '.repeat(10)}at the end`, 50),
-    ).toBeUndefined();
-    expect(scrubStackLikeTextOverBound('\nabc'.repeat(30), 5)).toBeUndefined();
+    expect(scrubStackLikeTextOverBound(`\n${'x'.repeat(100)}`, 50)).toBeUndefined();
+  });
+
+  it('what is cut is scrubbed by the bounded scrubber when no layout reads a stack in it (never the whole text again)', () => {
+    // one prefixed frame, a lone frame behind a single space, a `data:` body: no layout reads a stack before the cut, yet nothing of the cut unit may ship
+    const filler = 'm'.repeat(200);
+    for (const [text, secret] of [
+      [`[ERROR] boom  at f (data:text/javascript,SECRETBODY${'x'.repeat(100)}:1:2)`, 'SECRETBODY'],
+      [`Error: ${filler} at f (https://bob:SECRETPASSWORD@x.example/a.js:1:2)`, 'SECRETPASSWORD'],
+      [
+        `"Error: ${filler}\\n    at f (https://bob:SECRETPASSWORD@x.example/a.js:1:2)`,
+        'SECRETPASSWORD',
+      ],
+    ] as const) {
+      const cut = text.indexOf('bob') >= 0 ? text.indexOf('bob') + 6 : 80;
+      const out = scrubStackLikeTextOverBound(text, cut);
+      expect(out).toBeDefined();
+      expect(out).not.toContain(secret);
+      expect(out).not.toContain('bob:');
+    }
+  });
+
+  it('plain words are cut back to the last place a frame can start and kept as written', () => {
+    const text = 'we look at the plain words go on and on and on '.repeat(5);
+    const out = scrubStackLikeTextOverBound(text, 50);
+    expect(out).toBe('we look');
   });
 });
 

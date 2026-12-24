@@ -93,9 +93,10 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
   let done: Set<string> | undefined;
   let described = 0;
 
-  // The message is the application's text and may hold a stack (`new Error(\`wrapped\n${inner.stack}\`)`): scrubbed, the serializer does not visit a string returned for an Error.
+  // The name and the message are the application's text and may hold a stack (`new Error(\`wrapped\n${inner.stack}\`)`): each is scrubbed, the serializer does not
+  // visit a string returned for an Error.
   const plain = (error: object): string =>
-    scrubIfStack(`${stringField(error, 'name') || 'Error'}: ${stringField(error, 'message')}`);
+    `${scrubIfStack(stringField(error, 'name') || 'Error')}: ${scrubIfStack(stringField(error, 'message'))}`;
 
   const member = (value: unknown, depth: number): unknown =>
     typeof value === 'object' && value !== null && isGenuineError(value)

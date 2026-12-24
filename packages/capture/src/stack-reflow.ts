@@ -25,6 +25,9 @@ import {
 // a text holding TWO OR MORE escaped stack strings (`{"a":"…\n    at f (…)","b":"…"}`): only the last one's closing quote is set aside, so what follows the
 // first one's last frame (`","b":"Error`) is read as part of that frame (nothing leaks, but that text is rewritten by the URL sanitizer).
 //
+// A text just under the scrubber's bound can cross it once each frame has its indent and line break (4 characters a frame): it is then cut by the bounded scrubber,
+// and comes back as one frame per line without its prefixes (fail-closed: nothing is shipped uncut).
+//
 // Cost: linear in the text. Every line is judged once (the anchor search resumes after the line judged), every anchor's segment is read once.
 
 const R = 114;
@@ -114,10 +117,11 @@ const cutLine = (
 
 /** The lines of `text` as chunks (verbatim text, or a {@link Cut}), or `undefined` when no line needed it. */
 const layOut = (text: string): Chunk[] | undefined => {
+  let from = text.indexOf('at ');
+  if (from < 0) return undefined;
   const chunks: Chunk[] = [];
   const dataPossible = text.includes('data:');
   let pos = 0;
-  let from = text.indexOf('at ');
   while (from >= 0) {
     if (from > 0 && text.charCodeAt(from - 1) !== LF && !isBlank(text.charCodeAt(from - 1))) {
       from = text.indexOf('at ', from + 3);
@@ -138,9 +142,19 @@ const layOut = (text: string): Chunk[] | undefined => {
   return chunks;
 };
 
-/** The canonical lines of a chunk: a verbatim chunk as it is; a cut as one indented line per frame. */
+/**
+ * Whether the scrubber is shown the prefix of a cut line. A message is never scrubbed, so a prefix is kept out of the lines it reads (a frame then keeps its place
+ * among a stack's lines, which a `data:` body's span relies on); one holding an `@` may be a SpiderMonkey/JSC frame itself (`[app] f@https://…:1:2`) and is shown.
+ */
+const showsPrefix = (cut: Cut): boolean => cut.prefix.includes('@');
+
+/** The canonical lines of a chunk: a verbatim chunk as it is; a cut as its prefix (when shown, see {@link showsPrefix}) and one indented line per frame. */
 const canonical = (chunk: Chunk): string =>
-  typeof chunk === 'string' ? chunk : chunk.frames.map((f) => INDENT + f).join('\n');
+  typeof chunk === 'string'
+    ? chunk
+    : [...(showsPrefix(chunk) ? [chunk.prefix] : []), ...chunk.frames.map((f) => INDENT + f)].join(
+        '\n',
+      );
 
 /**
  * The scrubbed canonical text written back as the text came: each cut line is its prefix, then each frame behind the blanks it had. When the scrubber
@@ -160,7 +174,7 @@ const writeBack = (chunks: readonly Chunk[], scrubbed: string): string => {
       at += count;
       continue;
     }
-    let line = chunk.prefix;
+    let line = showsPrefix(chunk) ? (lines[at++] as string) : chunk.prefix;
     for (let k = 0; k < chunk.frames.length; k++) {
       const frame = lines[at++] as string;
       line +=
@@ -260,7 +274,11 @@ export function scrubStackLikeText(text: string): string | undefined {
   const unescaped = unescapeBreaks(text);
   if (unescaped === undefined) return scrubLaidOut(text);
   const scrubbed = scrubLaidOut(unescaped.text);
-  return scrubbed === undefined ? undefined : scrubbed.split('\n').join('\\n') + unescaped.tail;
+  // Escapes that hold no stack (a `\n` inside a URL) leave the text to be judged as written.
+  if (scrubbed === undefined) return scrubLaidOut(text);
+  // What follows the stack string's closing quote is judged on its own (frames flattened after it).
+  const tail = scrubLaidOut(unescaped.tail) ?? unescaped.tail;
+  return (scrubbed + tail).split('\n').join('\\n');
 }
 
 /**
@@ -289,7 +307,8 @@ const lastFrameStart = (head: string): number => {
  * {@link scrubStackLikeText} for a text longer than the scrubber's bound `limit` (default {@link SCRUB_INPUT_LIMIT}): only the first `limit` characters are read,
  * fail-closed the way the bounded scrubber is. The text is cut at the first `data:` (the bounded scrubber drops everything from a `data:` opener: a body's own
  * structure is unknowable), then back to the last place a frame can start ({@link lastFrameStart}), so the unit the bound cuts (a frame whose location is cut
- * inside a `user:password`, or short of its closing `)`) is dropped with all that follows. `undefined` when what is left holds no stack text.
+ * inside a `user:password`, or short of its closing `)`) is dropped with all that follows. What is left is scrubbed in any layout, else by the bounded scrubber.
+ * `undefined` only when the head holds no place a frame can start (the caller then takes the bounded scrubber as it did before).
  */
 export function scrubStackLikeTextOverBound(
   text: string,
@@ -299,5 +318,8 @@ export function scrubStackLikeTextOverBound(
   const data = head.indexOf('data:');
   if (data >= 0) head = head.slice(0, data);
   const boundary = lastFrameStart(head);
-  return boundary <= 0 ? undefined : scrubStackLikeText(head.slice(0, boundary));
+  if (boundary <= 0) return undefined;
+  const kept = head.slice(0, boundary);
+  // Never the whole text again: a layout nothing here reads (one frame, a prefixed one) would then ship the cut frame's `user:password` or a `data:` body.
+  return scrubStackLikeText(kept) ?? scrubStackTextBounded(kept);
 }

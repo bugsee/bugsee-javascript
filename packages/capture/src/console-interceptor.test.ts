@@ -1140,6 +1140,12 @@ describe('formatConsoleArgs: a nested Error keeps its cause, members and extras 
     clean(formatConsoleArgs([{ wrapper }]));
   });
 
+  it('the name of a stackless nested Error is scrubbed too when it is shown with its message', () => {
+    const bare = Object.assign(new Error('m'), { stack: undefined, code: 1 });
+    bare.name = `X\n    at f (${url}:1:2)`;
+    clean(formatConsoleArgs([{ bare }]));
+  });
+
   it('an Error stack that reads as no stack in any layout still goes through the bounded scrubber', () => {
     const err = new Error('odd');
     err.stack = `Error: odd\n    at ${url}`;
