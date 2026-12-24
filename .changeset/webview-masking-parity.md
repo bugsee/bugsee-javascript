@@ -1,0 +1,5 @@
+---
+'@bugsee/webview': minor
+---
+
+The injectable WebView bundle is now a complete masking source. Secure inputs and `.bugsee-hide` elements are found inside open and closed shadow roots (closed ones through an observation-only `attachShadow` wrapper installed when the bundle is evaluated; every root is observed for mutations, including roots created after load). Rects are also recomputed on layout-only changes: a ResizeObserver on `<html>`/`<body>`, `document.fonts`, CSS transitions and animations, and a 1 s poll where ResizeObserver does not exist; these are coalesced to one recompute per 100 ms and post only a changed set. A `.bugsee-hide` `input`, `textarea` or `select` is typed `text` (as the legacy script sent it). New wire field: a `secure` area carries `focused: true` while that secure field has input focus, on the `secure` message and the `snapshot()` pull, so a host can keep hiding its soft keyboard in recorded frames. `bridge-protocol.schema.json` now validates every secure area.
