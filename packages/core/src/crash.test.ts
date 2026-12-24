@@ -3534,17 +3534,55 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
     expect(out).not.toContain('SECRET');
   });
 
-  it('a long first line the bound has to drop leaves the value its label, not an empty text', () => {
-    const long = `Request failed for admin@example.com: ${'x'.repeat(9000)}`;
+  it('a long first frame line the bound has to drop leaves the value its label, not an empty text', () => {
+    const long = `    at f (https://user:${'p'.repeat(9000)}`;
     expect(describeThrown(long)).toBe('String');
-    expect(describeThrown({ message: long })).toBe('Object');
-    expect(describeCauseValue({ message: long })).toBe('Object');
+    const multi = `Boom\n${long}`;
+    expect(describeThrown({ message: multi })).toBe('Object: Boom');
+    expect(describeCauseValue({ message: multi })).toBe('Object: Boom');
   });
 
-  it('the marker frame of a frameless Error whose long first line the bound drops is named by the Error, not empty', () => {
-    const error = new Error(`Request failed for admin@example.com: ${'x'.repeat(9000)}`);
+  it('a long message that merely reads like an fn@host: frame keeps its readable start (title, grouping)', () => {
+    const long = `Request failed for admin@example.com: ${'x'.repeat(9000)}`;
+    expect(describeThrown(long).startsWith('Request failed for admin@example.com:')).toBe(true);
+    const error = new Error(long);
+    error.stack = '';
+    expect(buildCrashJson(error)?.exception.frames?.[0]?.data?.member).toMatch(
+      /^Request failed for admin@example\.com:/,
+    );
+  });
+
+  it('the marker frame of a frameless Error whose first line is a frame the bound drops is named by the Error', () => {
+    const error = new Error(`    at f (https://user:${'p'.repeat(9000)}`);
     error.stack = '';
     expect(buildCrashJson(error)?.exception.frames?.[0]?.data?.member).toBe('Error');
+  });
+
+  it('the marker frame of a thrown multi-line stack ships none of a data: body (scrubbed before it is collapsed)', () => {
+    const stack = [
+      'Error: x',
+      '    at f (data:text/javascript,const a="BODY_SECRET";',
+      'y:1:2)',
+      '    at main (/app/i.js:1:2)',
+    ].join('\n');
+    for (const value of [
+      stack,
+      { message: stack },
+      Object.assign(new Error(stack), { stack: '' }),
+    ]) {
+      const member = buildCrashJson(value)?.exception.frames?.[0]?.data?.member ?? '';
+      expect(member).not.toContain('BODY_SECRET');
+      expect(member).toContain('data:%3Credacted%3E');
+    }
+  });
+
+  it('the marker frame is scrubbed from the UNCUT text: what the scrub shortens is not lost to the 1 KiB reason cut', () => {
+    const value = `    at f (/${'a'.repeat(1500)}/node_modules/x.js:1:2)\nTAIL_MARKER`;
+    for (const thrown of [value, { message: value }]) {
+      const member = buildCrashJson(thrown)?.exception.frames?.[0]?.data?.member ?? '';
+      expect(member).toContain('node_modules/x.js');
+      expect(member).toContain('TAIL_MARKER');
+    }
   });
 
   it('the clip bound is exactly 8 KiB: a text at it is scrubbed whole, one more character is cut and fail-closed', () => {

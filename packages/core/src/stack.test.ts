@@ -3095,4 +3095,19 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
     const text = `Error: x\n${'a'.repeat(20)}😀${'b'.repeat(20)}`;
     expect(scrubStackTextBounded(text, 9 + 21)).toBe(`Error: x\n${'a'.repeat(20)}`);
   });
+
+  it('past the bound, a split fn@location line without a URL is kept as the scrubber writes it, one with a URL is dropped', () => {
+    const message = `Request failed for admin@example.com: ${'x'.repeat(100)}`;
+    expect(
+      scrubStackTextBounded(message, 60).startsWith('Request failed for admin@example.com:'),
+    ).toBe(true);
+    expect(scrubStackTextBounded(`Error: x\nf@https://user:${'p'.repeat(100)}`, 40)).toBe(
+      'Error: x',
+    );
+  });
+
+  it('past the bound, a split V8 frame line without a URL is dropped too', () => {
+    const text = 'Error: x\n    at a (/app/a.js:1:2)\n    at g (/app/b.js:3:4)';
+    expect(scrubStackTextBounded(text, text.length - 6)).toBe('Error: x\n    at a (/app/a.js:1:2)');
+  });
 });

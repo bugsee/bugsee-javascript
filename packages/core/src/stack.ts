@@ -629,8 +629,13 @@ export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): 
   // Node's decorated header (`<file>:<line>`, scrubbed as a path only when it ends in the line): the part the cut left is scrubbed as a path
   // (a message that starts with `/` is left readable: its title survives).
   const split = lines[lines.length - 1] as string;
-  if (scrubFrameLine(split) !== undefined) lines.pop();
-  else if (lines.length === 1 && HEADER_PATH_START.test(split)) lines[0] = scrubFramePath(split);
+  const scrubbedSplit = scrubFrameLine(split);
+  if (scrubbedSplit !== undefined) {
+    // A V8 frame or any line holding a URL is dropped (a cut inside `user:password` leaves a prefix no scrub can recognise). Another
+    // `fn@location` shape (`admin@example.com: …` in a message reads as one) is kept as the scrubber would write it, so a long message's title survives.
+    if (AT_LINE.test(split) || split.includes('://')) lines.pop();
+    else lines[lines.length - 1] = scrubbedSplit;
+  } else if (lines.length === 1 && HEADER_PATH_START.test(split)) lines[0] = scrubFramePath(split);
   const open = lines.findIndex(
     (line) => DATA_FRAME_LINE.test(line) || dataFrameSeparator(line) >= 0,
   );

@@ -739,7 +739,7 @@ function buildException(
   // frameless innermost cause left the whole report without a signature. The link's reason is already signed, so the marker adds no split.
   // The REPORTED Error with none (only it is given `callSite`): the caller's frames locate it, as they do a thrown non-Error (round 16 U1:
   // the marker alone grouped every call site of one message together); an adapter's call site ships behind the marker.
-  const marker: StackFrame = { function: clip(collapseSpace(message) || name, name) };
+  const marker: StackFrame = { function: clip(message, name, true) };
   let located = frames;
   if (frames.length === 0) {
     const caller = callSite?.frames() ?? [];
@@ -863,12 +863,14 @@ function syntheticException(
   // downstream: it carries `trace`, the `user` classification and any debug-id, and symbolicates the
   // same way.
   const isLink = depth > 0;
-  const reason = isLink ? renderLinkReason(value) : renderThrowable(value);
+  // Rendered ONCE, uncut: the marker scrubs it before it cuts it (#688), `reason` is the cut of it.
+  const fullReason = isLink ? renderLinkReason(value, false) : renderThrowable(value, false);
+  const reason = cutReason(fullReason);
   // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
   // A reason-less object (`{}`, a nameless `Exception`) is named by its class: stable, and never its contents.
-  const marker = markerFrame(value, reason);
+  const marker = markerFrame(value, fullReason);
   // An ADAPTER's call site (a framework hook that caught a thrown string) is the framework's frames, not the fault's: left as the location,
   // every such report would group under the same framework function. The marker leads (the backend takes the first user frame as the
   // location) and the framework frames still ship behind it as context.
@@ -896,12 +898,15 @@ const UNLOCATED_FILE = '<unlocated>';
  * A reason-less object (`{}`, a nameless `Exception`) is named by its class: stable, and never its contents.
  */
 function markerFrame(value: unknown, reason: string): StackFrame {
-  const text = collapseSpace(reason);
+  // `reason` is the rendered text UNCUT: the clip scrubs it before it collapses and cuts it (#688).
   if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
-    return { function: clip(text || typeTag(value), typeTag(value)) };
+    return { function: clip(reason, typeTag(value), true) };
   }
-  if (typeof value === 'string' && text !== '') return { function: clip(text, typeTag(value)) };
-  // A blank string is the only primitive with no text of its own.
+  if (typeof value === 'string' && reason.trim() !== '') {
+    return { function: clip(reason, typeTag(value), true) };
+  }
+  // A blank string is the only primitive with no text of its own; every other primitive's text is short.
+  const text = collapseSpace(reason);
   return {
     function: clip(`<thrown ${text === '' ? 'an empty string' : text}>`),
     file: UNLOCATED_FILE,
@@ -1021,9 +1026,14 @@ const isOpaque = (value: object): boolean =>
 /** A bounded, never-throwing rendering of a thrown value for `exception.reason`. */
 function renderThrowable(value: unknown, cut = true): string {
   const text = renderThrowableUnbounded(value);
-  if (text.trim() === '') return '';
   // `cut: false`: the caller scrubs the text BEFORE it cuts it (#688), so the cut here would come first.
-  return cut && text.length > REASON_LIMIT ? `${cutAt(text, REASON_LIMIT - 1)}\u2026` : text;
+  return cut ? cutReason(text) : text.trim() === '' ? '' : text;
+}
+
+/** `text` as an `exception.reason`: blank is none, one past {@link REASON_LIMIT} is cut. */
+function cutReason(text: string): string {
+  if (text.trim() === '') return '';
+  return text.length > REASON_LIMIT ? `${cutAt(text, REASON_LIMIT - 1)}\u2026` : text;
 }
 
 const REASON_LIMIT = 1024;
@@ -1090,8 +1100,10 @@ const collapseSpace = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
 // Scrubbed BEFORE the cut (#688): a thrown string can be a whole stack with a multi-line `data:` body, and a cut taken first can leave
 // body lines the later description scrub reads as frames. The cut never ends in half a redaction marker.
-const clip = (text: string, fallback = ''): string => {
-  const scrubbed = scrubStackTextBounded(text, CLIP_SCRUB_LIMIT);
+const clip = (text: string, fallback = '', oneLine = false): string => {
+  // `oneLine` (a marker frame, a title): the scrubbed text collapsed to one line AFTER the scrub, never before (a collapsed stack has no frame lines left to scrub).
+  const read = scrubStackTextBounded(text, CLIP_SCRUB_LIMIT);
+  const scrubbed = oneLine ? collapseSpace(read) : read;
   const out =
     scrubbed.length > DESCRIBE_LIMIT
       ? `${withoutPartialRedaction(cutAt(scrubbed, DESCRIBE_LIMIT - 1))}…`
