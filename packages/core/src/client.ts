@@ -48,12 +48,7 @@ import {
   reportChangeSignature,
 } from './attachments';
 import { type BlackoutState, BlackoutToken, createBlackoutState } from './blackout';
-import {
-  type BundleAssemblyContext,
-  readableRequest,
-  settableAttribute,
-  snapshotRequestContext,
-} from './bundle-assembler';
+import type { BundleAssemblyContext } from './bundle-assembler';
 import { assembleBundleStream } from './bundle-stream-assembler';
 import { createCaptureAggregator } from './capture-aggregator';
 import { createCaptureCoordinator, type OptionGate } from './capture-coordinator';
@@ -187,6 +182,7 @@ import {
   type RequestContextSnapshot,
   readContextString,
 } from './request-context';
+import { readableRequest, settableAttribute, snapshotRequestContext } from './request-snapshot';
 import {
   createScriptUrlIgnorer,
   exemptFromUrlFilters,

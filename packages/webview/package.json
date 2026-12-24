@@ -15,16 +15,26 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
-    }
+    },
+    "./iife": "./dist/bugsee-webview.iife.js",
+    "./iife.sha256": "./dist/bugsee-webview.iife.js.sha256",
+    "./frame-iife": "./dist/bugsee-webview-frame.iife.js",
+    "./frame-iife.sha256": "./dist/bugsee-webview-frame.iife.js.sha256",
+    "./manifest.json": "./dist/manifest.json",
+    "./bridge-protocol.schema.json": "./bridge-protocol.schema.json",
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
-    "bridge-protocol.schema.json"
+    "!dist/*.metafile.json",
+    "bridge-protocol.schema.json",
+    "WIRE-CHANGELOG.md"
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup",
-    "typecheck": "tsc --noEmit",
+    "build": "tsup && tsx scripts/release-info.ts",
+    "size:report": "tsx scripts/size-report.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.build.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage"
   },
@@ -34,6 +44,10 @@
     "@bugsee/core": "workspace:*",
     "@bugsee/protocol": "workspace:*",
     "@bugsee/util": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",
@@ -49,7 +63,14 @@
           "types": "./dist/index.d.cts",
           "default": "./dist/index.cjs"
         }
-      }
+      },
+      "./iife": "./dist/bugsee-webview.iife.js",
+      "./iife.sha256": "./dist/bugsee-webview.iife.js.sha256",
+      "./frame-iife": "./dist/bugsee-webview-frame.iife.js",
+      "./frame-iife.sha256": "./dist/bugsee-webview-frame.iife.js.sha256",
+      "./manifest.json": "./dist/manifest.json",
+      "./bridge-protocol.schema.json": "./bridge-protocol.schema.json",
+      "./package.json": "./package.json"
     },
     "access": "public"
   }

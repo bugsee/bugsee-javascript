@@ -193,6 +193,259 @@ describe('attachShadow wrapper', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it('several trackers in one realm (two copies of the module) share one wrapper chain that does not grow, and each records every root', () => {
+    const a = createShadowTracker({ proto });
+    const b = createShadowTracker({ proto });
+    for (let i = 0; i < 3000; i++) {
+      // A read re-checks the wrapper; each tracker used to wrap the other's wrapper on every read, until a call overflowed the stack.
+      (i % 2 === 0 ? a : b).roots();
+    }
+    const first = attach('closed');
+    expect(() => attach('closed')).not.toThrow();
+    expect(a.all()).toContain(first);
+    expect(b.all()).toContain(first);
+    const chain = (proto.attachShadow as unknown as Record<symbol, unknown[]>)[
+      Symbol.for('@bugsee/webview:attachShadow-chain')
+    ];
+    expect(chain).toHaveLength(2); // one entry per tracker, not one per read
+  });
+
+  it('a tracker is not fooled by a page function that merely claims to be a chain, and wraps over it', () => {
+    const t = createShadowTracker({ proto });
+    const page = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    Object.defineProperty(page, Symbol.for('@bugsee/webview:attachShadow-chain'), {
+      value: [{}, {}], // a forged chain: it does not contain THIS tracker
+    });
+    proto.attachShadow = page;
+    t.ensure();
+    expect(proto.attachShadow).not.toBe(page);
+    const root = attach('closed');
+    expect(t.all()).toContain(root);
+  });
+
+  it('a page function with a hostile chain getter is wrapped over, not fatal', () => {
+    const t = createShadowTracker({ proto });
+    const page = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    Object.defineProperty(page, Symbol.for('@bugsee/webview:attachShadow-chain'), {
+      get(): never {
+        throw new Error('hostile chain');
+      },
+    });
+    proto.attachShadow = page;
+    expect(() => t.ensure()).not.toThrow();
+    expect(proto.attachShadow).not.toBe(page);
+    const wrapped = proto.attachShadow;
+    t.ensure();
+    t.ensure();
+    expect(proto.attachShadow).toBe(wrapped); // its own wrapper is still recognised: not wrapped again on every read
+    // another copy of the module reads the chain through our wrapper: a hostile getter beneath it must not take that read down
+    expect(
+      (wrapped as unknown as Record<symbol, unknown[]>)[
+        Symbol.for('@bugsee/webview:attachShadow-chain')
+      ],
+    ).toHaveLength(1);
+    const root = attach('closed');
+    expect(t.all().includes(root)).toBe(true);
+  });
+
+  it('two trackers stay bounded over a page function whose chain key is non-configurable (a Proxy invariant)', () => {
+    const errA = vi.fn();
+    const errB = vi.fn();
+    const a = createShadowTracker({ proto, onError: errA });
+    const b = createShadowTracker({ proto, onError: errB });
+    const page = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    Object.defineProperty(page, Symbol.for('@bugsee/webview:attachShadow-chain'), { value: [] });
+    proto.attachShadow = page;
+    for (let i = 0; i < 400; i++) {
+      (i % 2 === 0 ? a : b).roots();
+    }
+    // each tracker wrapped a bounded number of times, then the first to reach its bound reported once and stopped:
+    // the chain does not grow with reads (the other one finds the outermost wrapper its own and has nothing to do)
+    expect(errA.mock.calls.length + errB.mock.calls.length).toBe(1);
+    const key = Symbol.for('@bugsee/webview:attachShadow-chain');
+    expect(() => (proto.attachShadow as unknown as Record<symbol, unknown>)[key]).not.toThrow(); // the invariant is honoured
+    const settled = proto.attachShadow;
+    a.roots();
+    b.roots();
+    expect(proto.attachShadow).toBe(settled);
+    expect(() => attach('closed')).not.toThrow();
+  });
+
+  it('a page that replaced Array.prototype methods cannot make the chain check lie', () => {
+    const a = createShadowTracker({ proto });
+    const b = createShadowTracker({ proto });
+    const includes = Array.prototype.includes;
+    const iterator = Array.prototype[Symbol.iterator];
+    Array.prototype.includes = (): boolean => false;
+    Array.prototype[Symbol.iterator] = function* (): Generator<never> {
+      // an empty iteration: a spread would lose every entry
+    };
+    try {
+      for (let i = 0; i < 100; i++) {
+        (i % 2 === 0 ? a : b).roots();
+      }
+      const chain = (proto.attachShadow as unknown as Record<symbol, unknown[]>)[
+        Symbol.for('@bugsee/webview:attachShadow-chain')
+      ];
+      expect(chain?.length).toBe(2);
+    } finally {
+      Array.prototype.includes = includes;
+      Array.prototype[Symbol.iterator] = iterator;
+    }
+  });
+
+  it('a page that keeps replacing attachShadow is wrapped a bounded number of times, then reported once and left alone', () => {
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    for (let i = 0; i < 200; i++) {
+      const before = proto.attachShadow;
+      proto.attachShadow = function (this: Element, init: ShadowRootInit) {
+        return (before as (i: ShadowRootInit) => ShadowRoot).call(this, init);
+      };
+      t.ensure();
+    }
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toContain('keeps being replaced');
+  });
+
+  it('a polyfill put back again and again (the same function) is never counted against the bound, and stays observed', () => {
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    const polyfill = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    for (let i = 0; i < 300; i++) {
+      proto.attachShadow = polyfill; // a route change re-applies it
+      t.roots();
+    }
+    expect(onError).not.toHaveBeenCalled();
+    const root = attach('closed');
+    expect(t.all().includes(root)).toBe(true);
+    const again = proto.attachShadow;
+    t.ensure();
+    expect(proto.attachShadow).toBe(again); // our wrapper for it, installed once, not nested
+  });
+
+  it('putting a known function back over a frozen property is told once and does not throw', () => {
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    const polyfill = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    proto.attachShadow = polyfill;
+    t.roots(); // wrapped, now known
+    Object.defineProperty(proto, 'attachShadow', {
+      value: polyfill,
+      writable: false,
+      configurable: false,
+    });
+    expect(() => t.roots()).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('exactly MAX_WRAPS distinct replacements are wrapped; the next is reported and left alone', () => {
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    t.ensure(); // the first wrap (1)
+    for (let i = 1; i < 64; i++) {
+      proto.attachShadow = function (this: Element, init: ShadowRootInit) {
+        return nativeAttach.call(this, init);
+      };
+      t.ensure();
+    }
+    expect(onError).not.toHaveBeenCalled();
+    const last = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    proto.attachShadow = last;
+    t.ensure();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(proto.attachShadow).toBe(last);
+  });
+
+  it('a forged huge chain length neither hangs the check nor the chain read', () => {
+    const t = createShadowTracker({ proto });
+    const page = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    const forged: unknown[] = [];
+    forged.length = 2 ** 32 - 1; // sparse: a loop that trusts `length` runs four billion times
+    Object.defineProperty(page, Symbol.for('@bugsee/webview:attachShadow-chain'), {
+      value: forged,
+      configurable: true,
+    });
+    proto.attachShadow = page;
+    const started = Date.now();
+    t.ensure();
+    const chain = (proto.attachShadow as unknown as Record<symbol, unknown[]>)[
+      Symbol.for('@bugsee/webview:attachShadow-chain')
+    ];
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(chain?.length).toBe(256); // us first, then the forged entries cut to fit MAX_CHAIN
+  });
+
+  it('a chain full of junk (MAX_CHAIN entries) never pushes a tracker out of the read window: a later polyfill is still tracked by both', () => {
+    const a = createShadowTracker({ proto });
+    const b = createShadowTracker({ proto });
+    const page = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    Object.defineProperty(page, Symbol.for('@bugsee/webview:attachShadow-chain'), {
+      value: Array.from({ length: 256 }, () => ({})),
+      configurable: true,
+    });
+    proto.attachShadow = page;
+    for (let i = 0; i < 400; i++) {
+      (i % 2 === 0 ? a : b).roots();
+    }
+    // neither tracker gave up: a polyfill installed afterwards is wrapped and its closed root seen by both
+    const polyfill = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    proto.attachShadow = polyfill;
+    a.roots();
+    b.roots();
+    const root = attach('closed');
+    expect(a.all().includes(root)).toBe(true);
+    expect(b.all().includes(root)).toBe(true);
+  });
+
+  it('an index setter a page put on Array.prototype cannot swallow the chain entries', () => {
+    const a = createShadowTracker({ proto });
+    const b = createShadowTracker({ proto });
+    const trapped: unknown[] = [];
+    Object.defineProperty(Array.prototype, '0', {
+      configurable: true,
+      get: () => undefined,
+      set: (v: unknown) => {
+        trapped.push(v);
+      },
+    });
+    let entry: unknown;
+    let length: unknown;
+    try {
+      for (let i = 0; i < 20; i++) {
+        (i % 2 === 0 ? a : b).roots();
+      }
+      const chain = (proto.attachShadow as unknown as Record<symbol, unknown[]>)[
+        Symbol.for('@bugsee/webview:attachShadow-chain')
+      ];
+      entry = Object.getOwnPropertyDescriptor(chain, '0')?.value;
+      length = chain?.length;
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0']; // before any assertion: a trap on every array breaks them
+    }
+    expect(entry).toBeDefined();
+    expect(length).toBe(2);
+    expect(trapped.length).toBe(0); // the page never saw our identity
+  });
+
   it('leaves an accessor property alone', () => {
     const get = vi.fn(() => nativeAttach);
     Object.defineProperty(proto, 'attachShadow', { get, configurable: true });

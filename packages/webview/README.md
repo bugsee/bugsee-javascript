@@ -12,6 +12,26 @@ What it contains:
 - The bridge protocol and its JSON schema (`bridge-protocol.schema.json`, published with the package).
 - Masking of secure areas of the page, which the native side applies to its own screen capture.
 
+## Shipped files (what a host embeds and verifies)
+
+Import them through the package `exports`, or read them from `dist/` of the tarball:
+
+| Subpath | File | Inject into |
+|---|---|---|
+| `@bugsee/webview/iife` | `dist/bugsee-webview.iife.js` (global `BugseeWebView`) | the TOP frame, at document start |
+| `@bugsee/webview/frame-iife` | `dist/bugsee-webview-frame.iife.js` (global `BugseeWebViewFrame`) | every OTHER frame, at document start |
+| `@bugsee/webview/iife.sha256`, `@bugsee/webview/frame-iife.sha256` | `<file>.sha256` (`sha256sum` format: `shasum -a 256 -c` verifies it from `dist/`) | build-time verification |
+| `@bugsee/webview/manifest.json` | `dist/manifest.json`: `{version, protocol, sizeRaw, sizeGzip, engineFloor, files}` | build-time verification and the size per release |
+| `@bugsee/webview/bridge-protocol.schema.json` | the wire schema | native receiver tests |
+
+`manifest.json` carries the version, the bridge `protocol` number (`b` on every message), the full script's `sizeRaw` / `sizeGzip` (top level), and `files.iife` / `files.frame` with each script's own size and `sha256`. `engineFloor` is `null` until the engine floor is declared. A host build compares the checksum of the script it embeds with `files.<name>.sha256` and fails on a mismatch.
+
+**The sub-frame script.** Masking has to run in every frame (an ad, an OAuth or payment frame holds secure fields too), but the full bundle is the whole SDK. `bugsee-webview-frame.iife.js` is the masking only: the same composer, source and shadow-root tracker the full bundle runs in a sub-frame (the code is shared, not copied), in a file with no client, bridge or capture (about 10 KB, a twenty-seventh of the full bundle). Inject the full bundle into the top frame and this script into the others, then call `BugseeWebViewFrame.launch({ onError })` once per frame. It opens no handshake and takes no control (a sub-frame never receives control); it posts its secure rects to its parent frame, which the top frame composes into its `secure` message. Called in the top frame by mistake it masks nothing (`launch()` returns `{ active: false }`; the full bundle masks there); evaluating it only starts observing `attachShadow`. A page cannot give it a window or document of its own: only `onError` is read from its options. A host that still injects the full bundle into every frame keeps working: its sub-frame path is unchanged. Injecting BOTH scripts into one frame is not needed (the full bundle already masks a sub-frame it is injected into) and is not recommended, but is safe: the two share one `attachShadow` wrapper chain, and the frame composes the same rects twice at worst. A repeat `BugseeWebViewFrame.launch()` is ignored and reported, and its handle cannot stop the masking; only the first caller's handle can.
+
+**Size per release.** `pnpm --filter @bugsee/webview build` prints the full and sub-frame sizes, writes the manifest, and `pnpm --filter @bugsee/webview size:report` prints where the bytes of each script come from, per package and per module. Release notes quote the manifest. The bundle guard (`packages/instrumentation-tests/test/webview-bundle.e2e.ts`) holds the budgets; wire changes per release are listed in [WIRE-CHANGELOG.md](./WIRE-CHANGELOG.md).
+
+**What the full bundle leaves out.** It does not carry the shared-core code the WebView never takes a path into: the zip assemblers (and fflate), the chunk capture store behind the default stores, and bundle recovery. Reports cross to native as messages and nothing is persisted here. Those modules are swapped for stubs that throw a distinctive error if ever reached, in the IIFE build only (`build/lean-core-plugin.ts`); the `webview-shipped-boot` e2e boots the shipped artifact and fails if one is. Measurements: `docs/research/webview-bundle-size.md`.
+
 ## Masking (what the bundle masks, and how the host reads it)
 
 The bundle is the complete in-WebView mask source: it streams the rects of secure fields and `.bugsee-hide` elements and the native host paints over them in its frames. The host pulls them with `__bugsee_bridge.snapshot()` (document-absolute CSS px) and is told to pull again by every `secure` message.

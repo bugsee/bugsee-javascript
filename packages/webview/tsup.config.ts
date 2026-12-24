@@ -1,5 +1,7 @@
-import { defineConfig } from 'tsup';
+import { defineConfig, type Options } from 'tsup';
 import { baseConfig } from '../../tsup.config.base';
+import { leanCorePlugin } from './build/lean-core-plugin';
+import { metafilePlugin } from './build/metafile-plugin';
 
 // Two build targets:
 //  1. the dual ESM+CJS npm/ESM entry (baseConfig) — for web apps that detect-and-adapt + tests; deps externalized.
@@ -15,13 +17,13 @@ import { baseConfig } from '../../tsup.config.base';
 // pin a deterministic clean: baseConfig cleans everything EXCEPT the IIFE artifact, and the IIFE config never
 // cleans — so neither target can wipe the other regardless of which finishes first.
 const IIFE_FILE = 'bugsee-webview.iife.js';
+const FRAME_IIFE_FILE = 'bugsee-webview-frame.iife.js';
 
-export default defineConfig([
-  { ...baseConfig, clean: ['**/*', `!${IIFE_FILE}`] },
-  {
-    entry: { 'bugsee-webview': 'src/iife.ts' },
+function iifeConfig(name: string, file: string, globalName: string): Options {
+  return {
+    entry: { [name]: file },
     format: ['iife'],
-    globalName: 'BugseeWebView',
+    globalName,
     platform: 'browser',
     target: 'es2022',
     minify: true,
@@ -29,6 +31,12 @@ export default defineConfig([
     sourcemap: false,
     dts: false,
     clean: false, // never wipe — baseConfig owns the clean (and excludes this file)
+    // Core modules the WebView never takes a path into are swapped for throwing stubs (build/lean-core-plugin.ts).
+    esbuildPlugins: [leanCorePlugin(), metafilePlugin(name)],
+    // The metafile feeds the per-module size report and the manifest (scripts/size-report.ts); see build/metafile-plugin.ts.
+    esbuildOptions: (options) => {
+      options.metafile = true;
+    },
     noExternal: [/.*/], // bundle everything (self-contained injectable)…
     // …deliberately with NO `external` carve-out for `node:*`: tsup unconditionally skips its own
     // `externalPlugin` — the thing that reads the `external`/`noExternal` config arrays — whenever
@@ -47,5 +55,11 @@ export default defineConfig([
     // import reachable from this bundle's graph and a broken/non-self-contained build — do not "fix" it by
     // spreading baseConfig or adding `removeNodeProtocol: false` to this object.
     outExtension: () => ({ js: '.iife.js' }),
-  },
+  };
+}
+
+export default defineConfig([
+  { ...baseConfig, clean: ['**/*', `!${IIFE_FILE}`, `!${FRAME_IIFE_FILE}`, '!*.metafile.json'] },
+  iifeConfig('bugsee-webview', 'src/iife.ts', 'BugseeWebView'),
+  iifeConfig('bugsee-webview-frame', 'src/iife-frame.ts', 'BugseeWebViewFrame'),
 ]);

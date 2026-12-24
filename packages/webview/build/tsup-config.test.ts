@@ -1,0 +1,50 @@
+import type { Options } from 'tsup';
+import { describe, expect, it } from 'vitest';
+import config from '../tsup.config';
+import { SHIPPED_SCRIPTS } from './release-info';
+
+const configs = (Array.isArray(config) ? config : [config]) as Options[];
+const iife = configs.filter((c) => [c.format].flat().includes('iife'));
+
+describe('the IIFE targets of tsup.config.ts', () => {
+  it('builds exactly the two shipped scripts, under the names release-info and exports know', () => {
+    const names = iife.flatMap((c) => Object.keys(c.entry as Record<string, string>)).sort();
+    expect(names).toEqual(['bugsee-webview', 'bugsee-webview-frame']);
+    for (const c of iife) {
+      const [name] = Object.keys(c.entry as Record<string, string>);
+      expect(`${name}.iife.js`).toBe(
+        name === 'bugsee-webview' ? SHIPPED_SCRIPTS.iife : SHIPPED_SCRIPTS.frame,
+      );
+      expect((c.outExtension as () => { js: string })().js).toBe('.iife.js');
+    }
+  });
+
+  it('applies the lean-core swap and writes a per-target metafile in EVERY IIFE build', () => {
+    for (const c of iife) {
+      const plugins = (c.esbuildPlugins ?? []).map((p) => p.name);
+      expect(plugins).toEqual(['bugsee-lean-core', 'bugsee-metafile']);
+      const options: { metafile?: boolean } = {};
+      (c.esbuildOptions as (o: typeof options) => void)(options);
+      expect(options.metafile).toBe(true);
+    }
+  });
+
+  it('the package build leaves the IIFE files and their metafiles alone when it cleans dist', () => {
+    const base = configs.find((c) => ![c.format].flat().includes('iife')) as Options;
+    expect(base.clean).toEqual([
+      '**/*',
+      '!bugsee-webview.iife.js',
+      '!bugsee-webview-frame.iife.js',
+      '!*.metafile.json',
+    ]);
+    for (const c of iife) expect(c.clean).toBe(false);
+  });
+
+  it('bundles self-contained and browser-targeted, never external', () => {
+    for (const c of iife) {
+      expect(c.platform).toBe('browser');
+      expect(c.noExternal).toEqual([/.*/]);
+      expect(c.minify).toBe(true);
+    }
+  });
+});

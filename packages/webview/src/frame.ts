@@ -1,0 +1,143 @@
+import { BUGSEE_SDK_VERSION, neverThrow } from '@bugsee/core';
+import { guardedSink, ObjectCreate } from '@bugsee/util';
+import { isTopFrame } from './frame-role';
+import {
+  type ComposerDocument,
+  type ComposerWindow,
+  createObscuringComposer,
+} from './obscuring-composer';
+import { clearShadowErrorSink, getShadowTracker, setShadowErrorSink } from './shadow-roots';
+
+/** The version of the sub-frame script, the same as the full bundle's (one release, two files). */
+export const VERSION = BUGSEE_SDK_VERSION;
+
+/** What a host passes to the sub-frame script. */
+export interface BugseeWebViewFrameOptions {
+  /** Told of every failure the script survives (a hostile `window.parent`, an unreadable frame relationship). */
+  onError?: (error: unknown) => void;
+}
+
+/** The injectable seams (tests only; the page-reachable {@link launchFrame} strips them). */
+export interface BugseeWebViewFrameSeams extends BugseeWebViewFrameOptions {
+  window?: unknown;
+  document?: unknown;
+}
+
+/** The running sub-frame script. */
+export interface BugseeWebViewFrame {
+  /**
+   * `true` when this script's masking is running in this frame; `false` in the top frame, where the full bundle owns masking.
+   * It means the composer started, NOT that the parent has received the rects: a failed post to the parent is reported through
+   * `onError`, and the composer posts again on its next change.
+   */
+  readonly active: boolean;
+  /** Stops masking in this frame (detaches every listener and observer). Safe to call twice. */
+  stop(): void;
+}
+
+const INERT: BugseeWebViewFrame = Object.freeze({ active: false, stop: () => undefined });
+
+/** What a repeat launch gets: masking is running, and nothing in this handle can stop it. */
+const RESTRICTED: BugseeWebViewFrame = Object.freeze({ active: true, stop: () => undefined });
+
+// One masking composer per copy of this script. A repeat launch (the global is page-reachable) is ignored and told, and gets
+// a handle that cannot stop the masking: only the first caller's handle can (the same rule as the full bundle's repeat launch).
+// Two copies in one realm each keep their own; they share the realm's `attachShadow` wrapper chain (see shadow-roots.ts).
+let running: BugseeWebViewFrame | undefined;
+
+function hostRead<T>(read: () => T, onError?: (error: unknown) => void): T | undefined {
+  try {
+    return read();
+  } catch (error) {
+    neverThrow(() => onError?.(error), undefined);
+    return undefined;
+  }
+}
+
+/**
+ * The sub-frame script's launch with the seams honoured. Obscuring ONLY, and nothing else: no handshake, no capture, no
+ * control (a sub-frame can never receive control), no client. The frame's secure-area rects go to its PARENT by
+ * `postMessage`, composed there into the top frame's `secure` message (see the composer). It is the SAME masking code the
+ * full bundle runs in a sub-frame, in a file that carries none of the SDK. NOT for page-reachable surfaces.
+ */
+export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): BugseeWebViewFrame {
+  if (running !== undefined) {
+    neverThrow(
+      () =>
+        guardedSink(seams.onError)?.(
+          new Error('BugseeWebViewFrame.launch was called more than once: ignored'),
+        ),
+      undefined,
+    );
+    return RESTRICTED;
+  }
+  getShadowTracker(); // idempotent; the IIFE entry did it at evaluation
+  // The host's sink, made safe once: the composer calls it from event handlers, where a throw would reach the page.
+  const onError = guardedSink(seams.onError);
+  const win = (seams.window ??
+    hostRead(() => (globalThis as { window?: unknown }).window, onError)) as
+    | (ComposerWindow & { top?: unknown; self?: unknown })
+    | undefined;
+  const doc = (seams.document ??
+    (win !== undefined
+      ? hostRead(() => (win as { document?: unknown }).document, onError)
+      : undefined)) as ComposerDocument | undefined;
+  if (win === undefined || doc === undefined || isTopFrame(win, onError)) {
+    return INERT;
+  }
+  // Reserve the frame BEFORE any host callback can run: `setShadowErrorSink` replays buffered tracker errors into the host's
+  // sink synchronously, and a sink that launches again must find the frame taken (it gets the restricted handle), not start
+  // a second composer that nothing owns.
+  running = RESTRICTED; // held until the real handle replaces it: a re-entrant launch is a repeat
+  let composer: ReturnType<typeof createObscuringComposer>;
+  try {
+    // The tracker's failures (an `attachShadow` it cannot wrap) go to the host's sink, as the full bundle's do.
+    setShadowErrorSink(onError);
+    composer = createObscuringComposer({
+      document: doc,
+      window: win,
+      ...(onError !== undefined ? { onError } : {}),
+      isTopFrame: false,
+    });
+  } catch (error) {
+    running = undefined;
+    clearShadowErrorSink(onError);
+    neverThrow(() => onError?.(error), undefined);
+    return INERT;
+  }
+  // `window.parent` is [Replaceable]: one line of page script makes the composer throw, and that must not fail the page.
+  neverThrow(() => composer.start(), onError);
+  let stopped = false;
+  const frame: BugseeWebViewFrame = {
+    active: true,
+    stop(): void {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      neverThrow(() => composer.stop(), onError);
+      clearShadowErrorSink(onError);
+      running = undefined; // only the running frame can be stopped for the first time
+    },
+  };
+  running = frame;
+  return frame;
+}
+
+/**
+ * Launch the sub-frame script. Page-reachable (it is the `BugseeWebViewFrame.launch` global), so only `onError` is read
+ * from `options`: a page cannot hand it a window or document of its own and so cannot make it mask nothing.
+ */
+export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebViewFrame {
+  // Only `onError` is read, guarded: a getter or a revoked Proxy must not fail the page.
+  const onError = hostRead(
+    () => (options as { onError?: (error: unknown) => unknown } | null | undefined)?.onError,
+  );
+  // A null-prototype bag, as the full bundle's launch builds: nothing planted on `Object.prototype` (a `window` or `document`)
+  // can be inherited into the seams and move the masking to another document or switch it off.
+  const seams = ObjectCreate(null) as BugseeWebViewFrameSeams;
+  if (onError !== undefined) {
+    seams.onError = onError;
+  }
+  return launchFrameWithSeams(seams);
+}
