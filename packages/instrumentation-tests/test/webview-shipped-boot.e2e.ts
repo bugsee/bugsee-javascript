@@ -15,7 +15,8 @@ import { Ajv } from 'ajv';
 import { JSDOM } from 'jsdom';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import schema from '../../webview/bridge-protocol.schema.json';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { scanFloor } from '../../webview/build/scan-floor';
+import { buildShipped, emulateFloor, FRAME_NAME, type Shipped } from './webview-shipped';
 
 const CONTROL_NONCE = 'boot-control-nonce';
 const CAPTURE_NONCE = 'boot-capture-nonce';
@@ -50,7 +51,7 @@ afterAll(() => {
   if (outDir) rmSync(outDir, { recursive: true, force: true });
 });
 
-function boot(): {
+function boot(floor = false): {
   win: BootedWindow;
   raw: string[];
   errors: unknown[];
@@ -67,6 +68,8 @@ function boot(): {
   const raw: string[] = [];
   const errors: unknown[] = [];
   win.BugseeBridge = { post: (s) => raw.push(s) };
+  // The floor realm: a script reaching for a builtin newer than the engine floor fails here, as it would there.
+  if (floor) expect(emulateFloor(win)).toContain('Object.hasOwn');
   win.eval(shipped.code);
   return {
     win,
@@ -90,9 +93,12 @@ function boot(): {
   };
 }
 
-describe('the shipped WebView IIFE, booted in a real DOM', () => {
+describe.each([
+  ['on this engine', false],
+  ['in a realm without the builtins newer than the engine floor', true],
+])('the shipped WebView IIFE, booted in a real DOM, %s', (_label, floor) => {
   it('runs a full session without ever reaching a lean stub, and every message is schema-valid', async () => {
-    const b = boot();
+    const b = boot(floor);
     const client = b.launch();
     const hello = b.messages().find((m) => m.k === 'hello');
     expect(hello?.caps).toContain('obscuring');
@@ -135,7 +141,7 @@ describe('the shipped WebView IIFE, booted in a real DOM', () => {
   });
 
   it('detects window errors and unhandled rejections, captures network, and ends on the control stop, never reaching a lean stub', async () => {
-    const b = boot();
+    const b = boot(floor);
     const win = b.win as unknown as {
       dispatchEvent(e: Event): boolean;
       ErrorEvent: typeof ErrorEvent;
@@ -196,9 +202,12 @@ describe('the shipped WebView IIFE, booted in a real DOM', () => {
   });
 });
 
-describe('the shipped SUB-FRAME script, booted in a real sub-frame', () => {
+describe.each([
+  ['on this engine', false],
+  ['in a realm without the builtins newer than the engine floor', true],
+])('the shipped SUB-FRAME script, booted in a real sub-frame, %s', (_label, floor) => {
   it('masks the frame and composes its rects into the top frame secure message, without any SDK in the frame', async () => {
-    const top = boot();
+    const top = boot(floor);
     top.launch();
     const iframe = top.win.document.createElement('iframe');
     top.win.document.body.appendChild(iframe);
@@ -216,6 +225,7 @@ describe('the shipped SUB-FRAME script, booted in a real sub-frame', () => {
         }),
       );
     };
+    if (floor) expect(emulateFloor(sub)).toContain('Object.hasOwn');
     sub.eval(frame.code);
     const input = sub.document.createElement('input');
     input.type = 'password';
@@ -264,5 +274,19 @@ describe('the shipped SUB-FRAME script, booted in a real sub-frame', () => {
       expect(carried(gone), `${gone} is carried by the sub-frame script`).toEqual([]);
     }
     expect(carried('webview/src/obscuring-composer')).toHaveLength(1); // the masking code is the same code
+  });
+});
+
+describe('the shipped scripts and the engine floor (Chromium 91, WebKit 15.0)', () => {
+  it.each([
+    ['the full bundle', () => shipped.code],
+    ['the sub-frame script', () => frame.code],
+  ])('%s holds no syntax or builtin beyond the floor: no lookbehind, no static block, no unguarded post-floor builtin', (_name, code) => {
+    expect(scanFloor(code())).toEqual([]);
+  });
+
+  it('would notice one: the scan reports a lookbehind and an unguarded Object.hasOwn if either is appended', () => {
+    const found = scanFloor(`${shipped.code};var r=/(?<=a)b/;var h=Object.hasOwn;`);
+    expect(found.map((f) => f.kind).sort()).toEqual(['builtin', 'lookbehind']);
   });
 });

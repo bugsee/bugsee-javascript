@@ -385,3 +385,31 @@ describe('intrinsics (per-symbol regression)', () => {
     expect(() => call(Promise.resolve as Fn, 1)).toThrow(TypeError);
   });
 });
+
+describe('ObjectHasOwn on an engine without Object.hasOwn (Safari before 15.4, Chrome before 93)', () => {
+  it('falls back to the spec definition, with the same results and the same TypeError', async () => {
+    const original = Object.hasOwn;
+    // @ts-expect-error simulating the old engine
+    Object.hasOwn = undefined;
+    try {
+      const { vi } = await import('vitest');
+      vi.resetModules();
+      const fresh = await import('./intrinsics');
+      expect(fresh.ObjectHasOwn).not.toBe(original);
+      expect(fresh.ObjectHasOwn({ a: undefined }, 'a')).toBe(true);
+      expect(fresh.ObjectHasOwn({}, 'toString')).toBe(false);
+      expect(fresh.ObjectHasOwn(Object.create({ a: 1 }), 'a')).toBe(false);
+      expect(fresh.ObjectHasOwn(Object.assign(Object.create(null), { z: 1 }), 'z')).toBe(true);
+      expect(fresh.ObjectHasOwn('abc' as unknown as object, 'length')).toBe(true);
+      expect(fresh.ObjectHasOwn({ [sym]: 1 }, sym)).toBe(true);
+      expect(() => fresh.ObjectHasOwn(null as unknown as object, 'a')).toThrow(TypeError);
+      expect(() => fresh.ObjectHasOwn(undefined as unknown as object, 'a')).toThrow(TypeError);
+    } finally {
+      Object.hasOwn = original;
+    }
+  });
+
+  it('is the host function itself where it exists', () => {
+    expect(intrinsics.ObjectHasOwn).toBe(Object.hasOwn);
+  });
+});

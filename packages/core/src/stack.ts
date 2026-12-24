@@ -107,12 +107,23 @@ const SCHEME_START = /^(?:(?:blob|filesystem):)?[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 // path, `and(eq(a,1),eq(b,2))` in the query, `(b),c` in the fragment). An eval whose origin has a `sourceURL` has no
 // position at all. The closing `)` must not follow another `)`: without that, the lazy URL stops at every `)` of a run of
 // them and rescans (quadratic in the run length, bounded only by the 4096 clip). The cap on the examined text bounds the scan.
-const EVAL_WRAPPED_URL =
-  /\(((?:(?:blob|filesystem):)?[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*?)((?::\d+:\d+)?)(?<!\))\)(?=\)*(?:,\s|$))/g;
+//
+// No lookbehind (the injectable bundle must parse on WebKit 15, which has none): "the closing `)` must not follow another `)`" is
+// written as a property of what the lazy URL ENDS with. The URL part may end on a non-`)` character, or on a `)` only when the
+// position (`:l:c`) and the closing `)` follow, which is the one case where the original lookbehind looked at a `:digit`, not at the
+// `)`. At every candidate length the two forms accept exactly the same texts in the same (lazy, shortest-first) order
+// (`stack-lookbehind.test.ts` runs both against each other on generated input).
+/** @internal Exported for the equivalence test only. */
+export const EVAL_WRAPPED_URL =
+  /\(((?:(?:blob|filesystem):)?[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:\S*?(?:[^\s)]|\)(?=:\d+:\d+\))))??)((?::\d+:\d+)?)\)(?=\)*(?:,\s|$))/g;
 // A URL standing outside any wrapper (after a comma, after `async `, or cut off by the clip): everything to the next
-// whitespace is the URL. The lookbehind makes only a token START a candidate (linear on a long run of letters).
-const FREE_URL = /(?<![A-Za-z0-9+.-])(?:(?:blob|filesystem):)?[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+/g;
-const FREE_URL_START = /(?<![A-Za-z0-9+.-])(?:(?:blob|filesystem):)?[A-Za-z][A-Za-z0-9+.-]*:\/\//g;
+// whitespace is the URL. Only a token START is a candidate (linear on a long run of letters): the match takes the one character
+// before the token (or the start of the text) as group 1, where it used to look behind, and gives it back unchanged.
+const FREE_URL = /(^|[^A-Za-z0-9+.-])((?:(?:blob|filesystem):)?[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+)/g;
+// The same start rule for `openUrlStart`, which needs positions only: the `//` stays out of the match (a lookahead), so a token that
+// begins right after another's `//` (`a://b://`) still finds its own boundary character instead of finding it consumed.
+const FREE_URL_START =
+  /(^|[^A-Za-z0-9+.-])((?:(?:blob|filesystem):)?[A-Za-z][A-Za-z0-9+.-]*:)(?=\/\/)/g;
 const EVAL_WRAPPER_MAX = 4096;
 
 function sanitizeCached(url: string): string {
@@ -129,14 +140,18 @@ function sanitizeCached(url: string): string {
 export const frameUrlCacheSize = (): number => frameUrlCache.size;
 
 /** Where the LAST `scheme://` of `text` starts when no whitespace follows it (a URL the text ends inside), else -1. */
-function openUrlStart(text: string): number {
+/** @internal Exported for the equivalence test only. */
+export function openUrlStart(text: string): number {
   let start = -1;
-  for (const match of text.matchAll(FREE_URL_START)) start = match.index;
+  for (const match of text.matchAll(FREE_URL_START))
+    start = match.index + (match[1] as string).length;
   if (start < 0) return -1;
   return /\s/.test(text.slice(start)) ? -1 : start;
 }
 
-const sanitizeFreeUrls = (text: string): string => text.replace(FREE_URL, sanitizeCached);
+/** @internal Exported for the equivalence test only. */
+export const sanitizeFreeUrls = (text: string): string =>
+  text.replace(FREE_URL, (_match, before: string, url: string) => before + sanitizeCached(url));
 
 /**
  * Sanitize the URL of a browser frame's file string.
@@ -185,8 +200,10 @@ const EVAL_LOCAL_ORIGIN =
 // balanced reading, so the origin is delimited the way the URL form is (EVAL_WRAPPED_URL): it ends at the `)` that is followed by any
 // further `)`s and then `, ` or the end of the string, after an optional position; every other `)` belongs to the path. Capped at 4096
 // characters (EVAL_WRAPPER_MAX), which also bounds the rescan from each candidate `(`. Idempotent on an origin already scrubbed.
-const EVAL_LOCAL_ORIGIN_OPEN =
-  /\(((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)[\s\S]{0,4096}?)((?::\d+:\d+)?)(?<!\))\)(?=\)*(?:,\s|$))/g;
+// The closing `)` must not follow another `)`, written without a lookbehind as the origin's last character (see EVAL_WRAPPED_URL).
+/** @internal Exported for the equivalence test only. */
+export const EVAL_LOCAL_ORIGIN_OPEN =
+  /\(((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)(?:[\s\S]{0,4095}?(?:[^)]|\)(?=:\d+:\d+\))))??)((?::\d+:\d+)?)\)(?=\)*(?:,\s|$))/g;
 
 const EVAL_LOCAL_ORIGIN_START = /\((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/g;
 

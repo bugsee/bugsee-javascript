@@ -80,3 +80,50 @@ export async function buildShipped(outDir: string, name = 'bugsee-webview'): Pro
     ),
   };
 }
+
+/**
+ * The builtins that arrived after the engine floor (Chromium 91 / WebKit 15.0; `packages/webview/build/engine-floor.ts`), as
+ * [host, member] pairs, `prototype.` marking an instance method. `scan-floor.ts` looks for them in the shipped text; this list removes
+ * them from a realm, so a script that reaches for one without a guard fails the run instead of passing on a modern engine.
+ */
+export const POST_FLOOR_BUILTINS: ReadonlyArray<readonly [string, string]> = [
+  ['Object', 'hasOwn'],
+  ['Object', 'groupBy'],
+  ['Map', 'groupBy'],
+  ['Array', 'fromAsync'],
+  ['Promise', 'withResolvers'],
+  ['AbortSignal', 'timeout'],
+  ['AbortSignal', 'any'],
+  ['Array.prototype', 'at'],
+  ['String.prototype', 'at'],
+  ['%TypedArray%.prototype', 'at'],
+  ['Array.prototype', 'findLast'],
+  ['Array.prototype', 'findLastIndex'],
+  ['Array.prototype', 'toSorted'],
+  ['Array.prototype', 'toReversed'],
+  ['Array.prototype', 'toSpliced'],
+  ['String.prototype', 'isWellFormed'],
+  ['String.prototype', 'toWellFormed'],
+  ['crypto', 'randomUUID'],
+  ['globalThis', 'structuredClone'],
+];
+
+/** Remove every post-floor builtin from `win`'s realm (what a floor engine does not have) and prove each is gone. Returns what was removed. */
+export function emulateFloor(win: { eval(code: string): unknown }): string[] {
+  const removed = win.eval(`(function (list) {
+    var gone = [];
+    for (var i = 0; i < list.length; i++) {
+      var host = list[i][0], member = list[i][1];
+      var target = host === '%TypedArray%.prototype' ? Object.getPrototypeOf(Int8Array.prototype) : host.split('.').reduce(function (o, k) { return o == null ? o : o[k]; }, globalThis);
+      if (target == null || !(member in target)) continue;
+      // the member may be inherited (crypto.randomUUID lives on Crypto.prototype): delete it where it is defined
+      var owner = target;
+      while (owner != null && !Object.prototype.hasOwnProperty.call(owner, member)) owner = Object.getPrototypeOf(owner);
+      delete owner[member];
+      if (member in target) throw new Error('could not remove ' + host + '.' + member);
+      gone.push(host + '.' + member);
+    }
+    return gone;
+  })(${JSON.stringify(POST_FLOOR_BUILTINS)})`) as string[];
+  return removed;
+}

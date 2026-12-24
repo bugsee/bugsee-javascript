@@ -227,6 +227,8 @@ const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry be
 // artifact, same code on main (after #727, the base of this change): 307,980 B raw / 107,073 B gzip to 277,025 B raw / 94,734 B gzip (-30,955 / -12,339). The limits
 // follow it down from the #711 raise (301 KiB raw / 105 KiB gzip): to 272 KiB raw (278,528 B; 1,503 B of headroom) and 94 KiB gzip (96,256 B; 1,522 B of
 // headroom). Re-measured 2026-12-24 after rebasing onto #727 (its console-capture growth of about +6.6 KB raw stays; only the unused core went). The headroom is deliberately small: freed space is not spendable by the next feature without a measured, dated raise here.
+// Engine floor (#730 PR B, 2026-12-25), measured on the shipped artifact: 277,271 B raw / 94,841 B gzip (+246 / +107 over the line above: the
+// iOS 15 / Chromium 91 esbuild target and the lookbehind-free rules). The limits do not move: 1,257 B raw / 1,415 B gzip of headroom remain.
 // The sub-frame script (below) has its own, much smaller budget.
 const RAW_BUDGET = 272 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin

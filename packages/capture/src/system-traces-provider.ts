@@ -321,7 +321,7 @@ class SystemTracesProvider extends CaptureProviderBase {
       history = { name, displayId, changes: [] };
       this.#history.set(key, history);
     }
-    const last = history.changes.at(-1);
+    const last = history.changes[history.changes.length - 1]; // not `.at(-1)`: Safari before 15.4 and Chrome before 92 have none
     if (last === undefined || !sameValue(last.value, value)) {
       history.changes.push({ timestamp, value });
       if (history.changes.length > MAX_HISTORY) history.changes.shift();

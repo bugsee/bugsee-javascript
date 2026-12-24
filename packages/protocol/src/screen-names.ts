@@ -1,4 +1,4 @@
-import { ROUTE_EMAIL_ADDRESS } from './email';
+import { replaceRouteEmails } from './email';
 import { sanitizeLocationUrl, TRUNCATED_URL_MARKER } from './location-url';
 import { REDACTED_URL_ENCODED } from './sensitive';
 
@@ -130,10 +130,10 @@ const USERINFO_URL = /^([A-Za-z][A-Za-z0-9+.-]*:|(?=[/\\]{2}))[/\\]+(?:[^/\\?#@]
 const USERINFO_BARE = /^[^/\\?#@:]+:[^/\\?#@]*@/;
 
 function withoutPersonalData(route: string): string {
-  return route
-    .replace(USERINFO_URL, '$1//')
-    .replace(USERINFO_BARE, '')
-    .replace(ROUTE_EMAIL_ADDRESS, REDACTED_URL_ENCODED);
+  return replaceRouteEmails(
+    route.replace(USERINFO_URL, '$1//').replace(USERINFO_BARE, ''),
+    REDACTED_URL_ENCODED,
+  );
 }
 
 /**

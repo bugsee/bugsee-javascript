@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildManifest,
   describeFile,
-  ENGINE_FLOOR,
   emitReleaseInfo,
   readProtocolVersion,
   SHIPPED_SCRIPTS,
@@ -62,7 +61,7 @@ describe('buildManifest', () => {
       protocol: 1,
       sizeRaw: 200,
       sizeGzip: 100,
-      engineFloor: ENGINE_FLOOR,
+      engineFloor: { chromium: 91, webkit: '15.0' }, // the declared floor, by default
       files,
     });
   });
@@ -89,6 +88,7 @@ describe('emitReleaseInfo', () => {
     expect(manifest.version).toBe('9.9.9-test');
     expect(manifest.protocol).toBe(3);
     expect(manifest.sizeRaw).toBe(400);
+    expect(manifest.engineFloor).toEqual({ chromium: 91, webkit: '15.0' });
     expect(manifest.files.frame.sizeRaw).toBe(50);
     expect(JSON.parse(readFileSync(join(pkg, 'dist', 'manifest.json'), 'utf8'))).toEqual(manifest);
     for (const key of ['iife', 'frame'] as const) {

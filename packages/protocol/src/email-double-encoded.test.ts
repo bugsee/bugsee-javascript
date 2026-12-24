@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMAIL_ADDRESS, ROUTE_EMAIL_ADDRESS, redactEmails } from './email';
+import { EMAIL_ADDRESS, ROUTE_EMAIL_ADDRESS, redactEmails, replaceRouteEmails } from './email';
 
 describe('double-percent-encoded address (#381)', () => {
   it.each([
@@ -13,7 +13,7 @@ describe('double-percent-encoded address (#381)', () => {
   });
 
   it('route rule takes the double-encoded form too', () => {
-    expect('/u/alice%2540example.com/x'.replace(ROUTE_EMAIL_ADDRESS, 'R')).toBe('/u/R/x');
+    expect(replaceRouteEmails('/u/alice%2540example.com/x', 'R')).toBe('/u/R/x');
   });
 
   it('does not take a version, a scope or a short suffix for an address', () => {
