@@ -53,6 +53,20 @@ describe('reportSvelteError', () => {
       expect(skipped.logException).not.toHaveBeenCalled();
     });
 
+    it('an unreadable input (throwing getter) is not reported and the app handler still runs', () => {
+      const { client, logException } = fakeClient();
+      const hostile = {
+        get error(): never {
+          throw new Error('getter');
+        },
+      } as unknown as Parameters<ReturnType<typeof handleErrorWithBugsee>>[0];
+      const app = vi.fn(() => ({ message: 'rendered' }));
+      expect(handleErrorWithBugsee(app, { getClient: () => client })(hostile)).toEqual({
+        message: 'rendered',
+      });
+      expect(logException).not.toHaveBeenCalled();
+    });
+
     it('no app handler: UNHANDLED', () => {
       const { client, logException } = fakeClient();
       handleErrorWithBugsee(undefined, { getClient: () => client })({ error: new Error('x') });

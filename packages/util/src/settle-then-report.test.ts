@@ -186,6 +186,52 @@ describe('settleThenReport', () => {
     expect(fileLate.mock.calls).toEqual([[true]]);
   });
 
+  it('a non-chaining thenable that rejects asynchronously, or synchronously without a catch, neither throws nor leaks', async () => {
+    const boom = new Error('rej');
+    {
+      const file = vi.fn();
+      let reject: (e: unknown) => void = () => {};
+      const out = settleThenReport(
+        () => ({
+          // biome-ignore lint/suspicious/noThenProperty: a non-chaining thenable is the point of this case
+          then(_ok: unknown, no: (e: unknown) => void): undefined {
+            reject = no;
+            return undefined;
+          },
+        }),
+        file,
+      );
+      expect(() => reject(boom)).not.toThrow(); // no rethrow into the thenable's scheduler
+      await expect(out).rejects.toBe(boom);
+      expect(file.mock.calls).toEqual([[false]]);
+
+      const file2 = vi.fn();
+      const out2 = settleThenReport(
+        () => ({
+          // biome-ignore lint/suspicious/noThenProperty: a non-chaining thenable is the point of this case
+          then(_ok: unknown, no: (e: unknown) => void): undefined {
+            no(boom); // no try/catch in the thenable
+            return undefined;
+          },
+        }),
+        file2,
+      );
+      await expect(out2).rejects.toBe(boom);
+      expect(file2.mock.calls).toEqual([[false]]);
+    }
+  });
+
+  it('a `then` returning null is non-chaining too', async () => {
+    const thenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a non-chaining thenable is the point of this case
+      then(ok: (v: unknown) => void): null {
+        ok('n');
+        return null;
+      },
+    };
+    await expect(settleThenReport(() => thenable, vi.fn())).resolves.toBe('n');
+  });
+
   it('a chaining thenable keeps returning what its `then` returned', () => {
     const chained = { marker: 1 };
     const thenable = {

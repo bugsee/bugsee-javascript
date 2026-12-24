@@ -59,7 +59,9 @@ export function settleThenReport<T>(run: () => T, fileReport: (recovered: boolea
       (thrown: unknown) => {
         file(false);
         settleNo(thrown);
-        throw thrown;
+        // Hand the rejection on as a rejected promise rather than throwing: a chaining `then` (a native promise) still rejects with it,
+        // while a non-chaining thenable has no chain to catch a throw and would leak it into its own scheduler.
+        return settled;
       },
     ]);
     const chains =

@@ -86,13 +86,16 @@ export function handleErrorWithBugsee(
     // ENTIRELY rather than merely losing its label. `router.ts` has always read its navigation this way;
     // the error seam did not.
     const routeId = neverThrow(() => input.event?.route?.id, options.onError);
-    // Read BEFORE the app handler runs: it may mutate `input`, and a late report must not re-read it.
-    const originalError = neverThrow(() => input.error, options.onError);
-    const expected = neverThrow(() => isExpectedStatus(input), options.onError) === true;
+    // Read ONCE, BEFORE the app handler runs: it may mutate `input`, and a late report must not re-read it. An unreadable input
+    // (throwing getter) is not reported (as before), but never disrupts the app's handler.
+    const snapshot = neverThrow(
+      () => ({ error: input.error, expected: isExpectedStatus(input) }),
+      options.onError,
+    );
     const file = (recovered: boolean, callSiteStack?: string): void => {
       neverThrow(() => {
-        if (expected) return;
-        reportSvelteError(originalError, {
+        if (snapshot === undefined || snapshot.expected) return;
+        reportSvelteError(snapshot.error, {
           // Handled only when the app's own `handleError` recovered (returned); SvelteKit's default error page is no recovery (#697).
           handled: recovered,
           callSiteBoundary: bugseeHandleError, // the outermost SDK frame

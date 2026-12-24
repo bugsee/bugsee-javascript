@@ -302,7 +302,9 @@ describe('handleErrorWithBugsee', () => {
     expect(out).toEqual({ message: 'ok' });
     expect(client.logException).toHaveBeenCalledTimes(1);
     expect((client.logException.mock.calls[0] as unknown[])[0]).toBe(original);
-    expect(descriptionOf(client)).not.toContain('/changed');
+    expect(descriptionOf(client)).toBe(
+      renderAttribution(NAME, { method: 'GET', path: '/users/42', routeId: '/users/[id]' }),
+    );
   });
 
   it('an unreadable input (throwing getter) is not reported and never disrupts the app handler', () => {
