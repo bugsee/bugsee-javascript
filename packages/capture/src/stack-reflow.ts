@@ -317,20 +317,17 @@ const TOKEN =
   /^([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)/gi;
 
 /**
- * The first url inside a path token: what comes before its scheme run (everything up to and including its anchor, then its leading digits and `+.-`), the
- * scheme run and the `://`; the first may start the token. The first thing that ends a url segment (one URL_STOP match: a url end, `?` / `#`, or the anchor of
- * the next url), and the end of a url.
+ * A url (the scheme run anchored at its start by a character that is not a scheme character: no lookbehind; leading digits and `+.-` stay in front of the
+ * scheme) and what ends the segment of it that is read as one: a url end, a `?` / `#` (what follows is the query or fragment), or the anchor of the next url
+ * (not an `@`: what follows that is the host of the userinfo before it).
  */
-const URL_FIRST = /^(|[\s\S]*?[^a-z\d+.-])([\d+.-]*)[a-z][a-z\d+.-]*:(?:\\?\/){2}/i;
+const URL_START = /(^|[^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2})/gi;
 const URL_STOP = /[\s"'`<>)\]}?#]|[^a-z\d+.@-][\d+.-]*[a-z][a-z\d+.-]*:(?:\\?\/){2}/gi;
 const URL_END = /[\s"'`<>)\]}]/g;
-/** A token that is not searched for a url: a `data:` one is redacted whole, and the frame rules keep a `file:` / `webpack:` userinfo (which the path form they were read as does not). */
-const NO_URL_INSIDE = /^(?:file|webpack|data):/i;
+/** A url the frame rules read as a path (they keep a `file:` / `webpack:` userinfo): left to the path pass, as a `data:` one is redacted whole there. */
+const PATH_SCHEME = /^(?:file|webpack|data):/i;
 
-/**
- * Where the url segment that has read its `://` at `from` ends: at the end of the url, or at the anchor of the next url if that comes before a `?` / `#`
- * (a url after one is a value of the query, read with it); an `@` is no anchor (what follows it is the host of the userinfo before it). Each segment is read once, so a text of many urls is read in one pass.
- */
+/** Where the url segment whose `://` ends at `from` ends: at the end of the url, or at the anchor of the next url if that comes before a `?` / `#` (a url after one is a value of the query). */
 const urlSegmentEnd = (text: string, from: number): number => {
   URL_STOP.lastIndex = from;
   const stop = URL_STOP.exec(text);
@@ -340,75 +337,65 @@ const urlSegmentEnd = (text: string, from: number): number => {
   return URL_END.exec(text)?.index ?? text.length;
 };
 
-/** `whole` (a url or a path, `:line:col` at its end kept as written) scrubbed by the frame-path rules, as written when they leave it alone. */
-const scrubWhole = (whole: string): string => {
-  const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
-  // (`\\` and `\/` as JSON writes them)
-  const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
-  const scrubbed = redactHomePath(scrubFramePath(decoded));
-  return scrubbed === decoded ? whole : scrubbed + whole.slice(at);
+/**
+ * `text` with the userinfo password and the sensitive query values of every url in it redacted, whatever precedes the url (#747): the path pass below reads a
+ * url after a delimiter as a drive/path (`x://u:pw@h/a,b?token=s` after a `}`: `x:` is a drive) that ends at a `,` or `;`, where the url goes on. A url runs up to
+ * the next url (so one after a `,` is read as its own), each segment is read once: linear. Only the url rules run here: a path is left to the path pass.
+ */
+const redactUrlSecrets = (text: string): string => {
+  let out = '';
+  let last = 0;
+  URL_START.lastIndex = 0;
+  for (let m = URL_START.exec(text); m !== null; m = URL_START.exec(text)) {
+    const start = m.index + (m[1] as string).length + (m[2] as string).length;
+    const end = urlSegmentEnd(text, m.index + m[0].length);
+    const whole = text.slice(start, end);
+    const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
+    // (`\\` and `\/` as JSON writes them)
+    const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
+    const scrubbed = PATH_SCHEME.test(whole) ? decoded : scrubFramePath(decoded);
+    if (scrubbed !== decoded) {
+      out += text.slice(last, start) + scrubbed + whole.slice(at);
+      last = end;
+    }
+    URL_START.lastIndex = end;
+  }
+  return out + text.slice(last);
 };
+
+const scrubTokenPaths = (text: string): string =>
+  text.replace(
+    TOKEN,
+    (
+      _all,
+      leadAtStart: string | undefined,
+      urlAtStart: string | undefined,
+      delimiter: string | undefined,
+      token: string | undefined,
+      anchor: string | undefined,
+      leadAfter: string | undefined,
+      urlAfter: string | undefined,
+    ) => {
+      const whole = (urlAtStart ?? token ?? urlAfter) as string;
+      const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
+      // (`\\` and `\/` as JSON writes them)
+      const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
+      const scrubbed = redactHomePath(scrubFramePath(decoded));
+      return (
+        (delimiter ?? anchor ?? '') +
+        (leadAtStart ?? leadAfter ?? '') +
+        (scrubbed === decoded ? whole : scrubbed + whole.slice(at))
+      );
+    },
+  );
 
 /**
  * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
  * query values, app root, dependency cut), and a home directory redacted: the ONE pass over text that is not decoded into frames (the fail-closed pass, what
  * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to. A token the rules leave alone stays as written.
- *
- * A path token ends at a `,` or `;` where a url goes on, so a url that starts inside one (after any character that is not a scheme character, #747; the
- * one-letter scheme `x://` is a drive too) is cut out of it and read as the url, up to the next url (or its end): the path before it is scrubbed as a path,
- * the url as a url, and only when the url rules change it (userinfo, a sensitive query value): `C://Users/bob` stays a drive path. Each segment is read
- * once, so the work stays linear. A url in the query or fragment of the path before it is a value of it: when the rules read the two as one url (and change
- * it), they are one.
+ * The url secrets first (#747), then the paths, and the urls once more as they always were.
  */
-export const scrubTokens = (text: string): string => {
-  let out = '';
-  let last = 0;
-  // a url segment that the rules left alone reaches to here: a url after a `?` inside it is a value of it, not read again
-  let readUntil = 0;
-  TOKEN.lastIndex = 0;
-  for (let m = TOKEN.exec(text); m !== null; m = TOKEN.exec(text)) {
-    const [, leadAtStart, urlAtStart, delimiter, token, anchor, leadAfter, urlAfter] = m;
-    let end = m.index + m[0].length;
-    let piece: string | undefined;
-    const found = token === undefined || NO_URL_INSIDE.test(token) ? null : URL_FIRST.exec(token);
-    if (found !== null) {
-      const start = m.index + (delimiter as string).length;
-      const cut = (found[1] as string).length;
-      const from = cut + (found[2] as string).length;
-      if (start + from >= readUntil) {
-        const segmentEnd = urlSegmentEnd(text, start + found[0].length);
-        const segment = text.slice(start + from, segmentEnd);
-        const scrubbed = NO_URL_INSIDE.test(segment) ? segment : scrubWhole(segment);
-        if (scrubbed !== segment) {
-          const prefix = (token as string).slice(0, cut);
-          const range = text.slice(start, segmentEnd);
-          // a url in the query or fragment of what comes before it is a value of it: when the rules read the two as one url (and change it), they are one
-          const one = /[?#]/.test(prefix) ? scrubWhole(range) : range;
-          piece =
-            delimiter +
-            (one !== range
-              ? one
-              : scrubWhole(prefix) + (token as string).slice(cut, from) + scrubbed);
-          end = segmentEnd;
-        } else if (segmentEnd < end) {
-          // the next url starts inside this token: read from there
-          piece = delimiter + scrubWhole(text.slice(start, segmentEnd));
-          end = segmentEnd;
-        } else {
-          readUntil = segmentEnd;
-        }
-      }
-    }
-    if (piece === undefined) {
-      const whole = (urlAtStart ?? token ?? urlAfter) as string;
-      piece = (delimiter ?? anchor ?? '') + (leadAtStart ?? leadAfter ?? '') + scrubWhole(whole);
-    }
-    out += text.slice(last, m.index) + piece;
-    last = end;
-    TOKEN.lastIndex = end;
-  }
-  return out + text.slice(last);
-};
+export const scrubTokens = (text: string): string => scrubTokenPaths(redactUrlSecrets(text));
 
 // --- entry ----------------------------------------------------------------------------------------------------------------------------------
 

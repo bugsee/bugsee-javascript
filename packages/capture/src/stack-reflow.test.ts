@@ -1131,6 +1131,28 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
     expect(scrubTokens('}/Users/bob/a/b://k/c/d://e')).not.toContain('bob');
   });
 
+  it('keeps what the path pass redacts after a drive-form url the url rules leave alone', () => {
+    expect(scrubTokens('} C://Users/bob/a.js,/Users/alice/b.js')).toBe('} ~/a.js,~/b.js');
+    expect(scrubTokens('} C://Users/bob/a.js;data:text/plain,secret')).toBe(
+      '} ~/a.js;data:%3Credacted%3E',
+    );
+    expect(scrubTokens('}x://u:pw7@h/a,/Users/alice/b.js')).toBe(
+      '}x://u:%3Credacted%3E@h/a,~/b.js',
+    );
+  });
+
+  it('a url after a `,?` / `,#` / `,@` of an earlier one, and one after a multi-letter url, are read as their own', () => {
+    for (const mid of ['?', '#', '@', '(', ';', '|', '[', '{'])
+      expect(scrubTokens(`}x://h/a,${mid}x://u:pw7@h?token=s3cr3t`)).not.toMatch(/pw7|s3cr3t/);
+    expect(scrubTokens('}http://h/a,x://u:pw7@h/b')).toBe('}http://h/a,x://u:%3Credacted%3E@h/b');
+  });
+
+  it('keeps the position after a redacted url, and reads a fragment like a query', () => {
+    expect(scrubTokens('}x://u:pw7@h/a.js:1:2')).toBe('}x://u:%3Credacted%3E@h/a.js:1:2');
+    expect(scrubTokens('}x://h/a#token=s3cr3t) /Users/bob/p.js')).not.toMatch(/s3cr3t|bob/);
+    expect(scrubTokens('}x://h/a#f,token=s3cr3t')).toBe('}x://h/a#f,token=%3Credacted%3E');
+  });
+
   it('a hostile text of many comma / semicolon separated urls is read once (not quadratic)', () => {
     const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
     const t = (s: string) => {
@@ -1139,7 +1161,17 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
       return clock.now() - t0;
     };
     // 420 KB of each shape: a few milliseconds when linear, many seconds when every url is read to the end of the text
-    for (const unit of [';C://h;', '/a/x://h/,', ',x://h', ';C://h?', ',x://h?a=1', ';C://u@h;']) {
+    for (const unit of [
+      ';C://h;',
+      '/a/x://h/,',
+      ',x://h',
+      ';C://h?',
+      ',x://h?a=1',
+      ';C://u@h;',
+      ':x://h',
+      '=x://h',
+      ':C://h',
+    ]) {
       expect(t(unit.repeat(Math.ceil(420000 / unit.length)))).toBeLessThan(2000);
     }
   });
