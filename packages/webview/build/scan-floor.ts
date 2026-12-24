@@ -199,10 +199,10 @@ export function scanFloor(source: string): FloorFinding[] {
         break;
       }
       case 'TemplateElement': {
-        const cooked = (node.value as { cooked: string | null }).cooked;
-        if (cooked !== null && hasLookbehind(cooked)) {
-          add('lookbehind', JSON.stringify(cooked).slice(0, 80), node);
-        }
+        // `cooked` is null for an escape a plain string refuses (`\1`, `\x`) in a tagged template: the raw text is the pattern then.
+        const { cooked, raw } = node.value as { cooked: string | null; raw: string };
+        const text = cooked ?? raw;
+        if (hasLookbehind(text)) add('lookbehind', JSON.stringify(text).slice(0, 80), node);
         break;
       }
       case 'CallExpression':

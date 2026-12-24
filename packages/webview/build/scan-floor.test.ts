@@ -39,6 +39,12 @@ describe('scanFloor: syntax the floor engines cannot parse', () => {
     expect(scanFloor('var r = new RegExp(`(?<year>${x})b`);')).toEqual([]);
   });
 
+  it('reads the raw text of a tagged template whose escape makes it uncookable (String.raw with a backreference)', () => {
+    expect(kinds('var r = new RegExp(String.raw`(\\w)(?<=\\1)x`);')).toEqual(['lookbehind']);
+    expect(kinds('var r = new RegExp(String.raw`(?<=a)\\x`);')).toEqual(['lookbehind']);
+    expect(scanFloor('var r = new RegExp(String.raw`(\\w)\\1x`);')).toEqual([]);
+  });
+
   it('does not take a `(` inside a character class for a lookbehind, and does take one after it', () => {
     expect(kinds('var r = /[(?<=]x/;')).toEqual([]);
     expect(kinds('var r = /[a\\]](?<=b)x/;')).toEqual(['lookbehind']);
