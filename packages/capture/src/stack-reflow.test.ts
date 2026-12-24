@@ -1268,7 +1268,7 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
   it('the frame gate is linear: blank escaped lines before a long frame-like line', () => {
     const hostile = `x:1:2${'\\n'.repeat(60000)}at a${'b'.repeat(120000)}`;
     expect(scrubStackLikeText(hostile)).toBeUndefined();
-  });
+  }, 2000);
 
   it('a frame without a column, or with <anonymous>, still makes the fail-closed pass redact a home path', () => {
     expect(
@@ -1290,6 +1290,12 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
       '"m":"cwd\\t/Users/alice/x"',
       '"u":"https:\\/\\/u:pw3@h.ex\\/?token=S3"',
       'cwd:/Users/alice/x',
+      '"p":"\\/Users\\/alice\\/secret.txt"',
+      '"u":"<https://user:pw1@h.ex/?token=S1>"',
+      '"u":"|https://user:pw2@h.ex/x"',
+      '"m":"\\u001b[31mhttps://user:pw3@h.ex/x\\u001b[39m"',
+      '"m":"</Users/alice/x>"',
+      '"m":"!/Users/alice/x"',
       'f@/Users/alice/x',
       '"m":"cwd\\r/Users/alice/x"',
     ]) {
@@ -1303,5 +1309,14 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
     expect(scrubStackLikeText('say "hi\\n    at /Users/alice/proj/a.js\\n see x')).not.toContain(
       'alice',
     );
+  });
+
+  it('a token the rules leave alone stays as written, JSON escapes included; a Windows root matches through doubled backslashes', () => {
+    const same = `${J(st)},"q":"D:\\\\data\\\\x.txt","u":"https:\\/\\/h.ex\\/a"`;
+    expect(scrubbedAs(same).endsWith(',"q":"D:\\\\data\\\\x.txt","u":"https:\\/\\/h.ex\\/a"')).toBe(
+      true,
+    );
+    const win = scrubbedAs(`${J(st)},"q":"D:\\\\srv\\\\app\\\\cfg\\\\k.js"`, 'D:\\srv\\app');
+    expect(win).not.toContain('srv');
   });
 });

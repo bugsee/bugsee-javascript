@@ -306,23 +306,26 @@ const encode = (text: string, quote: string): string => {
   return quote === '"' ? json : json.replace(/\\"|'/g, (m) => (m === "'" ? "\\'" : '"'));
 };
 
-/** After a delimiter (or an escaped `\n` / `\t` / `\r`: these regions are not decoded): a `data:` url, a url, or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them), `:line:col` included. */
+/**
+ * A url (after anything), or after a delimiter (a character that cannot continue a path; an escaped `\n` / `\t` / `\r` too, these regions are not decoded) a
+ * `data:` url or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them; `\/` for a slash), `:line:col` included.
+ */
 const TOKEN =
-  /(^|[\s"'`(=,;[{:@]|\\[ntr])(data:[^\s"'`)]*|[a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*|(?:[A-Za-z]:[\\/]+|\/)[^\s"'`,;()<>[\]{}|]*)/gi;
+  /([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)/gi;
 
 /**
  * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
  * query values, app root, dependency cut), and a home directory redacted: the ONE pass over text that is not decoded into frames (the fail-closed pass, what
- * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to.
+ * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to. A token the rules leave alone stays as written.
  */
 const scrubTokens = (text: string): string =>
-  text.replace(TOKEN, (_all, before: string, token: string) => {
-    const position = /(?::\d+){1,2}$/.exec(token)?.index ?? token.length;
-    return (
-      before +
-      redactHomePath(scrubFramePath(token.slice(0, position).replace(/\\\//g, '/'))) +
-      token.slice(position)
-    );
+  text.replace(TOKEN, (_all, url: string | undefined, before = '', token: string) => {
+    const whole = url ?? token;
+    const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
+    // (`\\` and `\/` as JSON writes them)
+    const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
+    const scrubbed = redactHomePath(scrubFramePath(decoded));
+    return before + (scrubbed === decoded ? whole : scrubbed + whole.slice(at));
   });
 
 // --- entry ----------------------------------------------------------------------------------------------------------------------------------
