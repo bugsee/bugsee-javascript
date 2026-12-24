@@ -124,6 +124,15 @@ describe('EVAL_WRAPPED_URL without a lookbehind', () => {
 });
 
 describe('EVAL_LOCAL_ORIGIN_OPEN without a lookbehind', () => {
+  it('stays linear on a long run of `)` (the closing paren must not follow another one)', () => {
+    // Without that rule every `(/` start scans its whole `)` run before failing: 10 starts over 4000 `)` took 76 ms against 0.2 ms.
+    for (const text of [`${'(/'.repeat(10)}${')'.repeat(4000)}x`, `(/${')'.repeat(4094)}x`]) {
+      const started = performance.now();
+      matches(EVAL_LOCAL_ORIGIN_OPEN, text);
+      expect(performance.now() - started).toBeLessThan(40);
+    }
+  });
+
   it('finds the same matches as the lookbehind original on generated input', () => {
     const next = rng(2);
     let nonEmpty = 0;

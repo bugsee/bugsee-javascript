@@ -49,16 +49,29 @@ describe('intrinsics (integration)', () => {
   });
 
   it('a polyfill installed AFTER load is NOT seen: a missing static aliases to undefined (the one behavioural hazard)', async () => {
+    const original = Object.fromEntries;
+    // @ts-expect-error simulating an old runtime without Object.fromEntries
+    delete Object.fromEntries;
+    try {
+      const m = await load();
+      expect(m.ObjectFromEntries).toBeUndefined();
+      Object.fromEntries = original; // late polyfill
+      expect(m.ObjectFromEntries).toBeUndefined();
+      // Loading is still safe (no throw at import): other aliases are intact.
+      expect(m.ObjectKeys).toBe(Object.keys);
+    } finally {
+      Object.fromEntries = original;
+    }
+  });
+
+  it('ObjectHasOwn is the one alias with a fallback: it is a working function on an engine without Object.hasOwn (WebKit before 15.4)', async () => {
     const original = Object.hasOwn;
-    // @ts-expect-error simulating an old runtime without Object.hasOwn
+    // @ts-expect-error simulating an engine without Object.hasOwn
     delete Object.hasOwn;
     try {
       const m = await load();
-      expect(m.ObjectHasOwn).toBeUndefined();
-      Object.hasOwn = original; // late polyfill
-      expect(m.ObjectHasOwn).toBeUndefined();
-      // Loading is still safe (no throw at import): other aliases are intact.
-      expect(m.ObjectKeys).toBe(Object.keys);
+      expect(m.ObjectHasOwn?.({ a: 1 } as never, 'a' as never)).toBe(true);
+      expect(m.ObjectHasOwn?.({ a: 1 } as never, 'toString' as never)).toBe(false);
     } finally {
       Object.hasOwn = original;
     }

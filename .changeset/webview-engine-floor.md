@@ -1,7 +1,7 @@
 ---
 '@bugsee/webview': minor
 '@bugsee/core': patch
-'@bugsee/protocol': patch
+'@bugsee/protocol': minor
 '@bugsee/util': patch
 '@bugsee/capture': patch
 ---

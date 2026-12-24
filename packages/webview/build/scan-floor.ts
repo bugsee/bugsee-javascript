@@ -5,7 +5,7 @@ import { parse } from 'acorn';
  * the floor engines do not have. It reads the output of the build, not the sources, so a dependency's code counts, and what esbuild
  * did or did not lower is what is judged.
  *
- * Syntax is exact (a parse plus a walk). Builtins are a LIST of the ones newer than the floor, each added when it is met: a
+ * Syntax is exact (a parse plus a walk) except a lookbehind or flag built at run time. Builtins are a LIST of the ones newer than the floor, each added when it is met: a
  * denylist cannot prove absence, so the floor realm of the shipped-boot e2e removes the same builtins and runs the script.
  */
 export interface FloorFinding {
@@ -33,7 +33,6 @@ const BUILTINS_AFTER_FLOOR: Map<string, string> = new Map(
     isWellFormed: 'String.prototype.isWellFormed: Chrome 111, Safari 16.4',
     toWellFormed: 'String.prototype.toWellFormed: Chrome 111, Safari 16.4',
     randomUUID: 'crypto.randomUUID: Chrome 92, Safari 15.4',
-    waitAsync: 'Atomics.waitAsync: Chrome 87, Safari: none',
   }),
 );
 
@@ -61,6 +60,63 @@ function hasLookbehind(pattern: string): boolean {
   return false;
 }
 
+/** Names too common as property names (`{ at: Date.now() }`, `{ timeout }`) to be a builtin use on their own: they count when CALLED, or on `AbortSignal`. */
+const NEEDS_CALL_OR_ABORT_SIGNAL = new Set(['any', 'timeout', 'at']);
+/** Names whose use is safe behind a probe of the same name (`c?.randomUUID ? c.randomUUID() : …`). */
+const PROBE_GUARDABLE = new Set(['randomUUID']);
+
+const memberName = (node: Node): string | undefined => {
+  const property = node.property as Node & { name?: string; value?: unknown };
+  if (node.computed === true)
+    return typeof property.value === 'string' ? property.value : undefined;
+  return property.name;
+};
+
+/** Whether `tree` reads a member called `name` (optional or not). */
+function mentionsMember(tree: unknown, name: string): boolean {
+  if (Array.isArray(tree)) return tree.some((child) => mentionsMember(child, name));
+  if (!isNode(tree)) return false;
+  if (tree.type === 'MemberExpression' && memberName(tree) === name) return true;
+  return Object.keys(tree).some((key) => mentionsMember(tree[key], name));
+}
+
+/**
+ * Whether the member read `name` at the end of `path` (the ancestors, outermost first, then the node) is a probe or sits behind one:
+ * inside the test of an `if` / `?:` / the left of an `&&`, or in the branch such a test guards.
+ */
+function behindProbe(path: Node[], name: string): boolean {
+  for (let i = 0; i < path.length - 1; i++) {
+    const ancestor = path[i] as Node;
+    const child = path[i + 1];
+    const conditional =
+      ancestor.type === 'IfStatement' || ancestor.type === 'ConditionalExpression';
+    const and = ancestor.type === 'LogicalExpression' && ancestor.operator === '&&';
+    if (conditional && (child === ancestor.test || child === ancestor.consequent)) {
+      if (child === ancestor.test || mentionsMember(ancestor.test, name)) return true;
+    }
+    if (and && (child === ancestor.left || mentionsMember(ancestor.left, name))) return true;
+  }
+  return false;
+}
+
+/** Whether `node` (the last of `path`'s ancestors' child) is called: `a.at(0)`, `a.at.call(b, 0)`, `(0, a.at)(0)`. */
+function isCalled(path: Node[], node: Node): boolean {
+  const parent = path[path.length - 1] as Node; // a member read always has an ancestor (the Program)
+  if (parent.type === 'CallExpression') return parent.callee === node;
+  if (parent.type === 'MemberExpression' && parent.object === node) {
+    const via = memberName(parent);
+    return via === 'call' || via === 'apply' || via === 'bind';
+  }
+  const grand = path[path.length - 2];
+  const expressions = parent.expressions as Node[] | undefined;
+  return (
+    parent.type === 'SequenceExpression' &&
+    expressions?.[expressions.length - 1] === node &&
+    grand?.type === 'CallExpression' &&
+    grand.callee === parent
+  );
+}
+
 export function scanFloor(source: string): FloorFinding[] {
   const findings: FloorFinding[] = [];
   const lineAt = (offset: number): number => {
@@ -72,53 +128,42 @@ export function scanFloor(source: string): FloorFinding[] {
   try {
     ast = parse(source, { ecmaVersion: 2022, sourceType: 'script' }) as unknown as Node;
   } catch (error) {
-    return [{ kind: 'parse', detail: (error as Error).message, line: 1 }];
+    const { message, loc } = error as SyntaxError & { loc: { line: number } };
+    return [{ kind: 'parse', detail: message, line: loc.line }];
   }
   const add = (kind: FloorFinding['kind'], detail: string, node: Node): void => {
     findings.push({ kind, detail, line: lineAt(node.start) });
   };
-  /** `a ?? b` with `node` on the left, `c ? … : …` testing `x?.name`: the guarded forms that make a newer builtin safe. */
-  const guarded = (node: Node, parent: Node | undefined, name: string): boolean => {
-    if (parent === undefined) return false;
-    if (name === 'hasOwn') {
-      return (
-        parent.type === 'LogicalExpression' && parent.operator === '??' && parent.left === node
-      );
-    }
-    return false;
+  const builtin = (name: string, node: Node): void => {
+    add('builtin', BUILTINS_AFTER_FLOOR.get(name) as string, node);
   };
-  const optionalNames = new Set<string>();
-  // First pass: the names read through `?.` (the test of a guarded call such as `c?.randomUUID ? c.randomUUID() : …`).
-  (function collect(node: unknown): void {
-    if (Array.isArray(node)) {
-      for (const child of node) collect(child);
-      return;
-    }
-    if (!isNode(node)) return;
-    if (node.type === 'MemberExpression' && node.optional === true && isNode(node.property)) {
-      const property = node.property as Node & { name?: string };
-      if (property.name !== undefined) optionalNames.add(property.name);
-    }
-    for (const key of Object.keys(node)) collect(node[key]);
-  })(ast);
 
-  (function walk(node: unknown, parent: Node | undefined): void {
+  (function walk(node: unknown, path: Node[]): void {
     if (Array.isArray(node)) {
-      for (const child of node) walk(child, parent);
+      for (const child of node) walk(child, path);
       return;
     }
     if (!isNode(node)) return;
+    const parent = path[path.length - 1];
+    const here = [...path, node];
     switch (node.type) {
       case 'Literal': {
-        const regex = (node as unknown as { regex?: { pattern: string; flags: string } }).regex;
-        if (regex !== undefined) {
-          if (hasLookbehind(regex.pattern)) add('lookbehind', `/${regex.pattern}/`, node);
-          for (const flag of regex.flags) {
-            if (flag === 'd' || flag === 'v')
-              add('regex-flag', `/${regex.pattern}/${regex.flags}`, node);
-          }
-        } else if (typeof node.value === 'string' && hasLookbehind(node.value)) {
-          add('lookbehind', JSON.stringify(node.value).slice(0, 80), node);
+        const regex = (node as unknown as { regex?: { pattern: string } }).regex;
+        const text = regex?.pattern ?? node.value;
+        if (typeof text === 'string' && hasLookbehind(text)) {
+          add('lookbehind', JSON.stringify(text).slice(0, 80), node);
+        }
+        break;
+      }
+      case 'CallExpression':
+      case 'NewExpression': {
+        // `new RegExp(pattern, "v")`: esbuild keeps the `v` flag out of a literal for a floor target, but a constructor call is opaque to it.
+        const callee = node.callee as Node & { name?: string };
+        const args = node.arguments as Node[];
+        const flags = args[1];
+        if (callee.type === 'Identifier' && callee.name === 'RegExp' && flags?.type === 'Literal') {
+          if (String(flags.value).includes('v'))
+            add('regex-flag', `RegExp flags "${String(flags.value)}"`, node);
         }
         break;
       }
@@ -126,34 +171,54 @@ export function scanFloor(source: string): FloorFinding[] {
         add('static-block', 'class static block: Chrome 94, Safari 16.4', node);
         break;
       case 'MemberExpression': {
-        const property = node.property as Node & { name?: string };
-        if (node.computed !== true && property.name !== undefined) {
-          const note = BUILTINS_AFTER_FLOOR.get(property.name);
-          const isCall = parent?.type === 'CallExpression' && parent.callee === node;
-          // `.at`, `.any`, `.timeout` are common names: only a CALL (or, for hasOwn, any read) is a builtin use. A member read of
-          // the other names is one too, but the two lists below keep the noise out.
-          const named = property.name;
-          const needsCall = named === 'at' || named === 'any' || named === 'timeout';
-          if (
-            note !== undefined &&
-            (!needsCall || isCall) &&
-            !guarded(node, parent, named) &&
-            !(named === 'randomUUID' && optionalNames.has('randomUUID'))
-          ) {
-            add('builtin', note, node);
-          }
+        const name = memberName(node);
+        if (name === undefined || !BUILTINS_AFTER_FLOOR.has(name)) break;
+        const object = node.object as Node & { name?: string };
+        const isCall = isCalled(path, node);
+        if (NEEDS_CALL_OR_ABORT_SIGNAL.has(name) && !isCall && object.name !== 'AbortSignal') break;
+        // `Object.hasOwn ?? fallback`: the left of a `??` is a probe.
+        if (
+          name === 'hasOwn' &&
+          parent?.type === 'LogicalExpression' &&
+          parent.operator === '??' &&
+          parent.left === node
+        )
+          break;
+        if (PROBE_GUARDABLE.has(name) && behindProbe(here, name)) break;
+        builtin(name, node);
+        break;
+      }
+      case 'Property': {
+        // `const { at, findLast } = array`: the destructured read of a builtin (`any` and `timeout` are too common as option names).
+        const key = node.key as Node & { name?: string };
+        if (
+          parent?.type === 'ObjectPattern' &&
+          node.computed !== true &&
+          key.name !== undefined &&
+          BUILTINS_AFTER_FLOOR.has(key.name) &&
+          !NEEDS_CALL_OR_ABORT_SIGNAL.has(key.name)
+        ) {
+          builtin(key.name, node);
         }
         break;
       }
       case 'Identifier': {
-        if (node.name === 'structuredClone' && parent?.type !== 'MemberExpression') {
-          add('builtin', BUILTINS_AFTER_FLOOR.get('structuredClone') as string, node);
-        }
+        const reference =
+          !(
+            parent?.type === 'MemberExpression' &&
+            parent.property === node &&
+            parent.computed !== true
+          ) && !(parent?.type === 'Property' && parent.key === node && parent.computed !== true);
+        if (node.name === 'structuredClone' && reference) builtin('structuredClone', node);
         break;
       }
       default:
     }
-    for (const key of Object.keys(node)) walk(node[key], node);
-  })(ast, undefined);
+    for (const key of Object.keys(node)) {
+      // `{ a }`: the key and the value are one identifier, read once.
+      if (key === 'key' && node.type === 'Property' && node.shorthand === true) continue;
+      walk(node[key], here);
+    }
+  })(ast, []);
   return findings;
 }
