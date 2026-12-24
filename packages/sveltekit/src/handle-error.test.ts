@@ -282,6 +282,56 @@ describe('handleErrorWithBugsee', () => {
     expect(client.logException).toHaveBeenCalledTimes(1);
   });
 
+  it('reports the error and route read BEFORE the app handler ran, even if that handler mutates its input', () => {
+    const client = fakeClient();
+    const original = new Error('original');
+    const i = input({ error: original, status: 500 });
+    const out = handleErrorWithBugsee(
+      (inp) => {
+        inp.error = new Error('replaced');
+        inp.status = 404; // would skip the report if re-read afterwards
+        inp.event = {
+          route: { id: '/changed' },
+          request: { method: 'POST' },
+          url: { pathname: '/changed' },
+        };
+        return { message: 'ok' };
+      },
+      { getClient: () => client },
+    )(i);
+    expect(out).toEqual({ message: 'ok' });
+    expect(client.logException).toHaveBeenCalledTimes(1);
+    expect((client.logException.mock.calls[0] as unknown[])[0]).toBe(original);
+    expect(descriptionOf(client)).not.toContain('/changed');
+  });
+
+  it('an unreadable input (throwing getter) is not reported and never disrupts the app handler', () => {
+    const client = fakeClient();
+    const hostile = {
+      get error(): never {
+        throw new Error('getter');
+      },
+    } as unknown as SvelteKitServerErrorInput;
+    const appHandler = vi.fn(() => ({ message: 'still rendered' }));
+    expect(handleErrorWithBugsee(appHandler, { getClient: () => client })(hostile)).toEqual({
+      message: 'still rendered',
+    });
+    expect(client.logException).not.toHaveBeenCalled();
+  });
+
+  it('a 4xx decided BEFORE the app handler stays skipped even if the handler rewrites the status to 500', () => {
+    const client = fakeClient();
+    const i = input({ status: 404 });
+    handleErrorWithBugsee(
+      (inp) => {
+        inp.status = 500;
+        return undefined;
+      },
+      { getClient: () => client },
+    )(i);
+    expect(client.logException).not.toHaveBeenCalled();
+  });
+
   it('delegates to the app handler even for a skipped <500 error (does not report it)', () => {
     const client = fakeClient();
     const appHandler = vi.fn(() => ({ message: 'nf' }));

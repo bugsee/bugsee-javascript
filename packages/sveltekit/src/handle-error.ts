@@ -55,24 +55,48 @@ export interface CreateHandleServerErrorOptions {
   getClient?: () => BugseeClient | undefined;
 }
 
-/** Report a SvelteKit server error (skipping expected <500), with route/method/path attribution. UNHANDLED
+/** What a report needs from the framework's input, READ ONCE up front: the app's own `handleError` runs between the read and a late
+ *  report and may mutate `input` (or its `error`), so nothing is re-read from `input` afterwards. `undefined` = nothing to report. */
+interface ServerErrorSnapshot {
+  error: unknown;
+  method?: string;
+  path?: string;
+  routeId?: string;
+}
+
+/** Read the report inputs from the framework's input; `undefined` for an expected <500 status (e.g. 404 not-found, 400
+ *  validation: not a crash) or an unreadable input. Never throws. */
+function snapshotServerError(input: SvelteKitServerErrorInput): ServerErrorSnapshot | undefined {
+  try {
+    const status = effectiveStatus(input);
+    if (status !== undefined && status < 500) return undefined;
+    const routeId = input?.event?.route?.id;
+    const method = input?.event?.request?.method;
+    const path = input?.event?.url?.pathname;
+    return {
+      error: input.error,
+      ...(method !== undefined ? { method } : {}),
+      ...(path !== undefined ? { path } : {}),
+      ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Report a SvelteKit server error snapshot, with route/method/path attribution. UNHANDLED
  *  (never a crash: the server survives) unless the app's own `handleError` `recovered` from it (#697); a
  *  `callSiteStack` taken earlier is used for a report filed after that handler settled. Fully defensive — never throws. */
 function reportSvelteKitServerError(
-  input: SvelteKitServerErrorInput,
+  snapshot: ServerErrorSnapshot | undefined,
   options: CreateHandleServerErrorOptions,
   boundary: (...args: never[]) => unknown,
   recovered: boolean,
   callSiteStack?: string,
 ): void {
+  if (snapshot === undefined) return;
   try {
-    // A <500 status (e.g. 404 not-found, 400 validation) is expected, not a crash.
-    const status = effectiveStatus(input);
-    if (status !== undefined && status < 500) return;
-    const routeId = input?.event?.route?.id;
-    const method = input?.event?.request?.method;
-    const path = input?.event?.url?.pathname;
-    reportServerError(input.error, {
+    reportServerError(snapshot.error, {
       ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
       callSiteBoundary: boundary,
       ...(callSiteStack !== undefined ? { callSiteStack } : {}),
@@ -80,9 +104,9 @@ function reportSvelteKitServerError(
       attribution: {
         name: 'sveltekit.server-error',
         params: {
-          ...(method !== undefined ? { method } : {}),
-          ...(path !== undefined ? { path } : {}),
-          ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
+          ...(snapshot.method !== undefined ? { method: snapshot.method } : {}),
+          ...(snapshot.path !== undefined ? { path: snapshot.path } : {}),
+          ...(snapshot.routeId !== undefined ? { routeId: snapshot.routeId } : {}),
         },
       },
       mechanism: 'http-error',
@@ -104,7 +128,7 @@ export function createHandleServerError(
   );
   return function bugseeHandleServerError(input) {
     // SvelteKit renders its default error page: no recovery path the SDK can see, so UNHANDLED (#697).
-    reportSvelteKitServerError(input, options, bugseeHandleServerError, false);
+    reportSvelteKitServerError(snapshotServerError(input), options, bugseeHandleServerError, false);
     return undefined;
   };
 }
@@ -123,17 +147,24 @@ export function handleErrorWithBugsee(
   );
   return function bugseeHandleErrorWithBugsee(input) {
     if (typeof appHandler !== 'function') {
-      reportSvelteKitServerError(input, options, bugseeHandleErrorWithBugsee, false); // SvelteKit's default error page is no recovery
+      // SvelteKit's default error page is no recovery
+      reportSvelteKitServerError(
+        snapshotServerError(input),
+        options,
+        bugseeHandleErrorWithBugsee,
+        false,
+      );
       return undefined;
     }
     // The app's `handleError` is its recovery path (it renders the `App.Error`): report AFTER it settles, handled if it returned,
     // unhandled if it threw or rejected (#697). The stack is taken NOW: after an async handler only microtask frames remain.
     const callSiteStack = captureCallSiteStack(bugseeHandleErrorWithBugsee);
+    const snapshot = snapshotServerError(input); // BEFORE the app handler runs: it may mutate `input`
     return settleThenReport(
       () => appHandler(input), // the app keeps its own handleError (and its App.Error return)
       (recovered) =>
         reportSvelteKitServerError(
-          input,
+          snapshot,
           options,
           bugseeHandleErrorWithBugsee,
           recovered,
