@@ -1325,3 +1325,28 @@ describe('formatConsoleArgs: a nested Error keeps its cause, members and extras 
     expect(out).not.toContain('E_');
   });
 });
+
+describe('formatConsoleArgs: a logged object graph is bounded (#734)', () => {
+  it('an axios-style error holding a huge, deep request/response graph yields a bounded line, scrubbed extras intact', () => {
+    const deep = (): Record<string, unknown> => {
+      let node: Record<string, unknown> = { end: true };
+      for (let i = 0; i < 5000; i++) node = { n: node };
+      return node;
+    };
+    const err = Object.assign(new Error('Request failed'), {
+      code: 'ERR_BAD_REQUEST',
+      config: deep(),
+      response: { data: Array.from({ length: 50_000 }, (_, i) => ({ i })) },
+    });
+    const out = formatConsoleArgs([{ err }]);
+    expect(out.length).toBeLessThan(50_000);
+    const shown = JSON.parse(out).err;
+    expect(shown.code).toBe('ERR_BAD_REQUEST');
+    expect(out).toContain('"[Object]"');
+    expect(out).toContain('"[Truncated]"');
+  });
+
+  it('a small logged object is unchanged', () => {
+    expect(formatConsoleArgs([{ a: [1, { b: 2 }] }])).toBe('{"a":[1,{"b":2}]}');
+  });
+});

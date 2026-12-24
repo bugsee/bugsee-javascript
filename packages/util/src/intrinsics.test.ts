@@ -9,6 +9,8 @@ type Fn = (...args: never[]) => unknown;
 type Case = (f: Fn) => unknown;
 const call = (f: Fn, ...args: unknown[]): unknown =>
   (f as (...a: unknown[]) => unknown).call(undefined, ...args);
+const callOn = (f: Fn, thisArg: unknown, ...args: unknown[]): unknown =>
+  (f as (...a: unknown[]) => unknown).call(thisArg, ...args);
 const sym = Symbol('s');
 const sample = (): Record<PropertyKey, unknown> => ({ a: 1, b: 'two', [sym]: 3 });
 
@@ -336,6 +338,67 @@ const CASES: Record<string, { host: string; member: string; run: Case }> = {
       call(f, { toJSON: () => 'j' }),
     ],
   },
+  // Prototype methods read `this`, so they are called ON a receiver (`.call(value)`), as the serializer does; a wrong receiver must throw alike.
+  StringPrototypeValueOf: {
+    host: 'String.prototype',
+    member: 'valueOf',
+    run: (f) => [
+      callOn(f, new String('ab')),
+      callOn(f, 'cd'),
+      (() => {
+        try {
+          return callOn(f, {});
+        } catch (e) {
+          return (e as Error).constructor.name;
+        }
+      })(),
+    ],
+  },
+  NumberPrototypeValueOf: {
+    host: 'Number.prototype',
+    member: 'valueOf',
+    run: (f) => [
+      callOn(f, new Number(3)),
+      callOn(f, 4),
+      (() => {
+        try {
+          return callOn(f, {});
+        } catch (e) {
+          return (e as Error).constructor.name;
+        }
+      })(),
+    ],
+  },
+  BooleanPrototypeValueOf: {
+    host: 'Boolean.prototype',
+    member: 'valueOf',
+    run: (f) => [
+      callOn(f, new Boolean(false)),
+      callOn(f, true),
+      (() => {
+        try {
+          return callOn(f, {});
+        } catch (e) {
+          return (e as Error).constructor.name;
+        }
+      })(),
+    ],
+  },
+  BigIntPrototypeValueOf: {
+    host: 'BigInt.prototype',
+    member: 'valueOf',
+    run: (f) => [
+      callOn(f, Object(5n)),
+      callOn(f, 7n),
+      (() => {
+        try {
+          return callOn(f, {});
+        } catch (e) {
+          return (e as Error).constructor.name;
+        }
+      })(),
+    ],
+  },
   StringFromCharCode: {
     host: 'String',
     member: 'fromCharCode',
@@ -349,7 +412,10 @@ const CASES: Record<string, { host: string; member: string; run: Case }> = {
 };
 
 const hostOf = (host: string): Record<string, Fn> =>
-  (globalThis as unknown as Record<string, Record<string, Fn>>)[host]!;
+  host
+    .split('.')
+    .reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], globalThis) as Record<string, Fn>;
+const capital = (w: string): string => w[0]!.toUpperCase() + w.slice(1);
 const exported = intrinsics as unknown as Record<string, Fn>;
 
 describe('intrinsics (per-symbol regression)', () => {
@@ -367,7 +433,7 @@ describe('intrinsics (per-symbol regression)', () => {
     member,
     run,
   }) => {
-    expect(name).toBe(host + member[0]!.toUpperCase() + member.slice(1)); // naming convention <Host><Member>
+    expect(name).toBe(host.split('.').map(capital).join('') + capital(member)); // naming convention <Host><Member>
     expect(run(exported[name]!)).toEqual(run(hostOf(host)[member]!));
   });
 
