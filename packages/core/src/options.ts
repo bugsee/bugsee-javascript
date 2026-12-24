@@ -75,7 +75,7 @@ export const FAIL_CLOSED_BOOLEAN_OPTION = {
 } as const;
 /**
  * A boolean option that PROTECTS (it hides or blocks data) where ON is the safe side, e.g. `startInBlackout`,
- * WebView `captureObscuring`, performance `sanitizeSpans`: an invalid value (`'true'`, `1`, `null`, `0`, ...) turns
+ * performance `sanitizeSpans`: an invalid value (`'true'`, `1`, `null`, `0`, ...) turns
  * it ON and is reported, never silently OFF. Only boolean `false` switches it off.
  */
 export const FAIL_ON_BOOLEAN_OPTION = {

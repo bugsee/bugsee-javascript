@@ -152,7 +152,7 @@ const carrierKey = (carrier: object | undefined): object => carrier ?? globalThi
 
 // The capture FileTypes this SDK emits — declared in the hello. Native records them nowhere and they decide
 // nothing: a claim arriving from the page must never reduce masking. The `obscuring`
-// capability is added DYNAMICALLY (only when the obscuring channel is active — a DOM is present + not opted out)
+// capability is added DYNAMICALLY (only when the obscuring channel is active — a DOM is present)
 // so native knows whether this SDK contributes a masking source at all — rects it ADDS to its own mask, never
 // a reason to stand that mask down. The DOM viewtree + performance streams land in later slices.
 const CAPABILITIES = [

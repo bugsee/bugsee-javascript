@@ -2536,7 +2536,11 @@ describe('launch (webview)', () => {
       }
     });
 
-    it('a SUB-frame with a captureObscuring option still runs its composer (bubbles to the parent)', () => {
+    it.each([
+      false,
+      0,
+    ])('a SUB-frame with captureObscuring=%j still runs its composer and reports the deprecation', (bad) => {
+      const onError = vi.fn();
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(1)] });
       const win = fakeEventTarget();
       const parentPost = vi.fn();
@@ -2550,10 +2554,16 @@ describe('launch (webview)', () => {
         baseOptions({
           document: dom.document as unknown as Document,
           window: win.target as unknown as WindowEvents,
-          captureObscuring: 0 as never,
+          captureObscuring: bad as never,
+          onError,
         }),
       );
       expect(parentPost).toHaveBeenCalled();
+      expect(
+        onError.mock.calls.filter((c) =>
+          String((c[0] as Error).message).startsWith('captureObscuring is deprecated'),
+        ),
+      ).toHaveLength(1);
     });
 
     it('a SUB-frame does NOT declare `obscuring`/post to native, but BUBBLES its rects to the parent', () => {
