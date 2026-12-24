@@ -213,9 +213,10 @@ const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #711 entry below
 // rules, which keep ordinary log text away from the scrubber) and the nested scrub (`scrubNested`, the `mapValue` hook of `jsonSafeStringify`) in
 // the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
 // Raised again, on purpose, to 294 KiB raw (301,056 B) / 102 KiB gzip (104,448 B) under the owner's standing approval for the Web API audit
-// series (2026-12-24, #711): 296,398 B raw / 102,339 B gzip on main (after #709) to 300,511 B raw / 103,966 B gzip (+4,113 / +1,627; the previous
-// limits were 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; 293 KiB raw (300,032 B) does not fit (479 B short), so 294 KiB, which keeps a
-// parallel audit PR from tripping it too, leaves 545 B of headroom; 101 KiB gzip would fail by 542 B, so 102 KiB leaves 482 B). The growth is the console
+// series (2026-12-24, #711): 296,398 B raw / 102,339 B gzip on main (after #709) plus #718's +374 / +152 gives 296,772 / 102,491, and this change measures
+// 300,885 B raw / 104,118 B gzip (+4,113 / +1,627 from it). The previous limits were 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; the raw
+// limit rises by exactly 4 KiB (293 KiB raw, 300,032 B, does not fit: 853 B short) and leaves 171 B of headroom, the gzip limit by 1 KiB (101 KiB would fail
+// by 694 B) and leaves 330 B. The growth is the console
 // capture's stack text in other layouts (`capture/stack-reflow.ts`: the escaped-break pass with its closing-quote tail, the flattened / prefixed /
 // trimmed line layout and its write-back, the over-bound cut) and the nested Error's cause chain, AggregateError members and extras (`nestedScrub`,
 // with its depth / count / cycle bounds) in the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by
