@@ -1618,6 +1618,41 @@ describe('launch', () => {
           }
         });
 
+        it('a handled report still being read when an uncaught exception ends the process stops yielding from then on', async () => {
+          const p = emitterProcess();
+          const real = defaultScheduler.yield as () => Promise<void>;
+          let calls = 0;
+          const yielded = vi.spyOn(defaultScheduler, 'yield').mockImplementation(() => {
+            calls += 1;
+            if (calls === 1) {
+              p.ee.emit('uncaughtException', new Error('fatal'), 'uncaughtException'); // mid-assembly
+            }
+            return real();
+          });
+          try {
+            const client = launch(
+              'tok',
+              baseOptions({
+                process: p.proc,
+                captureStore: memStore(),
+                clock: slowClock(),
+                shutdownTimeoutMs: FLUSH_MS,
+              }),
+            );
+            for (let i = 0; i < 4; i += 1) {
+              client.captureAggregator.addEntry(
+                new CaptureDataEntryBase('log', 1000 + i, { msg: `m${i}` }),
+              );
+            }
+            await client.logException(new Error('handled'));
+            await waitForExit(p.exit);
+            expect(calls).toBe(1); // the slices after the emit did not yield
+            await client.stop();
+          } finally {
+            yielded.mockRestore();
+          }
+        });
+
         it('the report of a rejection that ends the process never yields', async () => {
           const yielded = vi.spyOn(defaultScheduler, 'yield');
           try {

@@ -16,8 +16,10 @@ const RUNS = 3;
 const MAX_RATIO = 0.5;
 /** ...and below this many ms outright (the target is ~50; a loaded runner adds noise, never a 300 ms task). */
 const ABSOLUTE_CAP_MS = 300;
-/** A baseline this small means the fixture did not stall on this machine at all: the ratio would be noise, only the cap applies. */
-const MIN_MEANINGFUL_BASELINE_MS = 100;
+/** The unpaced baseline must be at least this long for the comparison to discriminate (with the fix reverted the paced run would equal it). */
+const MIN_DISCRIMINATING_BASELINE_MS = 150;
+/** The fixture is grown through these sizes (captured console lines) until the unpaced baseline is long enough: bounded, never open-ended. */
+const FIXTURE_LINES = [60_000, 120_000, 180_000];
 
 interface Measured {
   longestBlockMs: number;
@@ -37,13 +39,17 @@ describe('a report does not block the event loop (#738)', () => {
     await collector.close();
   });
 
-  const measure = async (target: RuntimeTarget, noYield: boolean): Promise<Measured> => {
+  const measure = async (
+    target: RuntimeTarget,
+    noYield: boolean,
+    lines: number,
+  ): Promise<Measured> => {
     collector.uploads.length = 0;
     const result = await runScenarioProcess(
       target,
       collector.url,
       'report-block',
-      { BLOCK_YIELD: noYield ? 'off' : 'on' },
+      { BLOCK_YIELD: noYield ? 'off' : 'on', REPORT_BLOCK_LINES: String(lines) },
       120_000,
     );
     expect(result.exitCode, `${target.name}\n${result.stderr}`).toBe(0);
@@ -65,12 +71,29 @@ describe('a report does not block the event loop (#738)', () => {
   };
 
   for (const target of available) {
-    it(`${target.name}: the longest block stays well under an unpaced report's, with the same content`, async () => {
-      const paced: Measured[] = [];
+    it(`${target.name}: the longest block stays well under an unpaced report's, with the same content`, async (context) => {
+      // Grow the fixture until the unpaced report stalls enough to tell the fix from its absence. A machine so fast that even the
+      // largest does not stall SKIPS, loudly: passing there would assert nothing (the cap alone passes with the fix reverted).
+      let lines = 0;
       const unpaced: Measured[] = [];
-      for (let run = 0; run < RUNS; run += 1) {
-        unpaced.push(await measure(target, true));
-        paced.push(await measure(target, false));
+      for (const size of FIXTURE_LINES) {
+        lines = size;
+        unpaced.length = 0;
+        unpaced.push(await measure(target, true, size));
+        if ((unpaced[0] as Measured).longestBlockMs >= MIN_DISCRIMINATING_BASELINE_MS) break;
+      }
+      if ((unpaced[0] as Measured).longestBlockMs < MIN_DISCRIMINATING_BASELINE_MS) {
+        console.warn(
+          `[e2e] ${target.name}: an unpaced report blocked only ${(unpaced[0] as Measured).longestBlockMs.toFixed(0)} ms at ${lines} lines; the #738 guard cannot discriminate here and is SKIPPED`,
+        );
+        context.skip();
+        return;
+      }
+      const paced: Measured[] = [];
+      paced.push(await measure(target, false, lines));
+      for (let run = 1; run < RUNS; run += 1) {
+        unpaced.push(await measure(target, true, lines));
+        paced.push(await measure(target, false, lines));
       }
       const best = (runs: Measured[]): number => Math.min(...runs.map((r) => r.longestBlockMs));
       const pacedBest = best(paced);
@@ -78,9 +101,7 @@ describe('a report does not block the event loop (#738)', () => {
       const detail = `${target.name}: paced ${JSON.stringify(paced)} unpaced ${JSON.stringify(unpaced)}`;
 
       expect(pacedBest, detail).toBeLessThan(ABSOLUTE_CAP_MS);
-      if (unpacedBest >= MIN_MEANINGFUL_BASELINE_MS) {
-        expect(pacedBest, detail).toBeLessThan(unpacedBest * MAX_RATIO);
-      }
+      expect(pacedBest, detail).toBeLessThan(unpacedBest * MAX_RATIO);
       // Pacing changes WHEN the work runs, never what is reported: both variants ship the same captured lines.
       expect(new Set([...paced, ...unpaced].map((r) => r.logLines)).size, detail).toBe(1);
       expect(paced[0]?.logLines, detail).toBeGreaterThan(1000);

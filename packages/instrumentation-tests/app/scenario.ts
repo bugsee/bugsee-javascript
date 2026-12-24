@@ -1180,6 +1180,8 @@ async function runProfileStampScenario(launch: LaunchFn, collectorUrl: string): 
 
 /** The lines the `report-block` scenario captures before it reports (sized so a synchronous assembly is a visible stall). */
 const REPORT_BLOCK_LINES = 60_000;
+/** The runner may ask for more (`REPORT_BLOCK_LINES` in the environment) when its machine is too fast for the default to stall. */
+const reportBlockLines = (): number => Number(process.env.REPORT_BLOCK_LINES ?? REPORT_BLOCK_LINES);
 
 /**
  * #738: how long a report holds the event loop. Captures a fixed volume of console output, then times a handled report
@@ -1211,7 +1213,8 @@ async function runReportBlockScenario(launch: LaunchFn, collectorUrl: string): P
         }
       : {}),
   });
-  for (let i = 0; i < REPORT_BLOCK_LINES; i += 1) {
+  const lines = reportBlockLines();
+  for (let i = 0; i < lines; i += 1) {
     console.log(`e2e report-block line ${i} ${'x'.repeat(90)} user=alice@example.com session=${i}`);
     if (i % 1000 === 0) {
       await new Promise<void>((resolve) => setImmediate(resolve)); // the capture keeps pace, as an app's own loop would let it
@@ -1230,6 +1233,7 @@ async function runReportBlockScenario(launch: LaunchFn, collectorUrl: string): P
   await client.logException(new Error('e2e report-block'));
   await client.flush(60_000);
   const wallMs = performance.now() - started;
+  longest = Math.max(longest, performance.now() - previous); // a block after the probe's last tick
   clearInterval(probe);
   console.log(`REPORT_BLOCK ${JSON.stringify({ longestBlockMs: longest, wallMs, noYield })}`);
   await client.stop(20_000);
