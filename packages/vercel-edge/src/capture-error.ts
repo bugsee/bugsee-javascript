@@ -11,12 +11,12 @@ export interface CaptureEdgeErrorOptions {
   /** Where an SDK-internal failure is reported. Never thrown into the caller. */
   onError?: (error: unknown) => void;
   /**
-   * The app's own handler recovered from this error (it produced a response). Filed as HANDLED then; default `false`
+   * @internal Used by `@bugsee/cloudflare` (`honoOnError`); may change. The app's own handler recovered from this error (it produced a response). Filed as HANDLED then; default `false`
    * (unhandled: no recovery path the SDK can see). Never a crash either way (#684).
    */
   recovered?: boolean;
   /**
-   * A call-site stack the caller captured SYNCHRONOUSLY at the framework hook (`captureEdgeCallSite`), for a report filed later
+   * @internal Used by `@bugsee/cloudflare` (`honoOnError`); may change. A call-site stack the caller captured SYNCHRONOUSLY at the framework hook (`captureEdgeCallSite`), for a report filed later
    * (after an async app handler settles, the live stack is only microtask frames). Default: captured here (#684).
    */
   callSiteStack?: string;
@@ -24,7 +24,7 @@ export interface CaptureEdgeErrorOptions {
 
 /**
  * Report an error a framework's error hook caught and turned into a response, from inside the active invocation context.
- * It is filed as an UNHANDLED error by default (`handled: false`, never a crash): the SDK sees no app recovery path, and the isolate survives (#678). `recovered: true` files it HANDLED instead (#684).
+ * It is filed as an UNHANDLED error by default (`handled: false`, never a crash): the SDK sees no app recovery path, and the isolate survives (#678).
  *
  * `withBugsee` / `runInEdgeContext` only see errors that PROPAGATE out of the handler. A framework that
  * catches the throw and turns it into a response (Hono's `compose`, for one) hides it from them; the
@@ -69,7 +69,7 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
 }
 
 /**
- * Capture the application's call site NOW, to hand to {@link captureEdgeError} later as `callSiteStack` (a framework hook that
+ * @internal Used by `@bugsee/cloudflare` (`honoOnError`); may change. Capture the application's call site NOW, to hand to {@link captureEdgeError} later as `callSiteStack` (a framework hook that
  * reports after an async app handler settles). `boundary` is the hook function itself: frames above it are dropped (#684).
  */
 export function captureEdgeCallSite(boundary: (...args: never[]) => unknown): string | undefined {

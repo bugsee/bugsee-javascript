@@ -38,7 +38,7 @@ export default {
 
 ### Errors a framework swallows
 
-`withBugseeFetch` only sees errors that propagate out of your handler. A framework that turns a throw into a response (Hono's `app.onError`, for one) hides it, so call `captureEdgeError(error)` from the framework's error hook. It reports inside the active request context, is a no-op when no client is launched, and never throws. It files an unhandled error (never a crash); pass `recovered: true` when your own handler produced the response (filed handled), and `callSiteStack` (from `captureEdgeCallSite(hook)`, taken synchronously) when the report is filed after an async handler settles. On Cloudflare, `@bugsee/cloudflare` ships `honoOnError()` built on it.
+`withBugseeFetch` only sees errors that propagate out of your handler. A framework that turns a throw into a response (Hono's `app.onError`, for one) hides it, so call `captureEdgeError(error)` from the framework's error hook. It reports inside the active request context, is a no-op when no client is launched, and never throws. On Cloudflare, `@bugsee/cloudflare` ships `honoOnError()` built on it.
 
 ## Options
 
