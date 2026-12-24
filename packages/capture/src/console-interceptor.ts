@@ -130,7 +130,16 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
       }
       for (const key of keys) {
         if (key === 'stack' || key === 'cause') continue;
-        out[key] = member(readField(error, key), depth + 1);
+        const value = readField(error, key);
+        // `this.name = 'ValidationError'` (the usual custom-Error idiom) is already the stack's first line: no extra
+        if (
+          (key === 'name' || key === 'message') &&
+          stack !== undefined &&
+          typeof value === 'string' &&
+          stack.includes(value)
+        )
+          continue;
+        out[key] = member(value, depth + 1);
         hasMore = true;
       }
       const cause = readField(error, 'cause');

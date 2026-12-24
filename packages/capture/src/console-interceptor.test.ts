@@ -992,6 +992,50 @@ describe('formatConsoleArgs: a nested Error keeps its cause, members and extras 
     expect(JSON.parse(formatConsoleArgs([{ err }]))).toEqual({ err: formatConsoleArgs([err]) });
   });
 
+  it('an own enumerable name / message the stack already shows is no extra (the custom-Error idiom stays the stack string)', () => {
+    const named = Object.assign(new Error('bad'), {
+      stack: 'ValidationError: bad\n    at f (/a.js:1:2)',
+    });
+    named.name = 'ValidationError';
+    Object.defineProperty(named, 'name', { value: 'ValidationError', enumerable: true });
+    Object.defineProperty(named, 'message', { value: 'bad', enumerable: true });
+    expect(JSON.parse(formatConsoleArgs([{ named }]))).toEqual({
+      named: 'ValidationError: bad\n    at f (/a.js:1:2)',
+    });
+  });
+
+  it('a name / message the stack does not show is kept as an extra', () => {
+    const odd = Object.assign(new Error('x'), {
+      stack: 'Error: x\n    at f (/a.js:1:2)',
+      name: 'Renamed',
+    });
+    Object.defineProperty(odd, 'message', { value: 'later', enumerable: true });
+    const shown = JSON.parse(formatConsoleArgs([{ odd }])).odd;
+    expect(shown.name).toBe('Renamed');
+    expect(shown.message).toBe('later');
+  });
+
+  it('a non-string name is kept as an extra (even when the stack text holds its digits)', () => {
+    const e = Object.assign(new Error('x'), {
+      stack: 'Error: x7\n    at f (/a.js:1:2)',
+      name: 7 as unknown as string,
+    });
+    expect(JSON.parse(formatConsoleArgs([{ e }])).e.name).toBe(7);
+  });
+
+  it('only name / message are folded into the stack: another extra the stack happens to hold stays', () => {
+    const e = Object.assign(new Error('boom'), {
+      stack: 'Error: boom\n    at f (/a.js:1:2)',
+      code: 'boom',
+    });
+    expect(JSON.parse(formatConsoleArgs([{ e }])).e.code).toBe('boom');
+  });
+
+  it('a stackless Error keeps its own enumerable name', () => {
+    const e = Object.assign(new Error('m'), { stack: undefined, name: 'Named' });
+    expect(JSON.parse(formatConsoleArgs([{ e }])).e.name).toBe('Named');
+  });
+
   it('own enumerable extras are kept, scrubbed, next to the stack', () => {
     const err = withStack('boom', { code: 'E_BOOM', status: 502, target: 'host-a' });
     const out = formatConsoleArgs([{ err }]);
