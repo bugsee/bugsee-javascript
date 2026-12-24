@@ -1096,7 +1096,7 @@ describe('scrubTokens: a url scheme run longer than 16 characters (#739)', () =>
     expect(scrubTokens('1234567890123456789://h.ex/a')).toBe('1234567890123456789://h.ex/a');
   });
 
-  it('a long non-letter or letter run is read once (4x the input, about 4x the time)', () => {
+  it('a long non-letter or letter run is read once (200k characters: well under a second, not quadratic)', () => {
     const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
     // the best of a few runs each: a shared CI runner's pause inflates one run, not all of them
     const t = (s: string, runs = 1) => {
@@ -1108,11 +1108,9 @@ describe('scrubTokens: a url scheme run longer than 16 characters (#739)', () =>
       }
       return best;
     };
+    // 200k characters take about a millisecond when linear; a quadratic scan takes many seconds. An absolute limit, 1000x over the linear time, so a slow runner cannot trip it.
     for (const unit of ['1', 'a', '1a', '+', '.-', 'a1:', 'a1:/', '1://', ' a1']) {
-      const small = Math.max(t(unit.repeat(Math.ceil(50000 / unit.length)), 5), 1);
-      const big = t(unit.repeat(Math.ceil(200000 / unit.length)), 3);
-      expect(big / small).toBeLessThan(10);
-      expect(big).toBeLessThan(3000);
+      expect(t(unit.repeat(Math.ceil(200000 / unit.length)), 3)).toBeLessThan(1000);
     }
     expect(t(`a${'1'.repeat(200000)}://u:p@h/x`)).toBeLessThan(3000);
   });
