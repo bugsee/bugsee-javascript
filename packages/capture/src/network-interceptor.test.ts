@@ -125,3 +125,89 @@ describe('createNetworkInterceptor — request-decorator fan-out', () => {
     expect(() => off()).not.toThrow();
   });
 });
+
+describe('createNetworkInterceptor — setSourceEnabled (a leaf switched at runtime)', () => {
+  it("a source that is not one of the umbrella's changes nothing", () => {
+    const a = mkSource();
+    const stranger = mkSource();
+    const umbrella = createNetworkInterceptor(a);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    umbrella.setSourceEnabled(stranger, false);
+    umbrella.setSourceEnabled(stranger, true);
+    a.emit('complete', netEvent({ id: 'a' }));
+    stranger.emit('complete', netEvent({ id: 'stranger' })); // never adopted by a switch
+    expect(seen).toEqual(['a']);
+  });
+
+  it('an INACTIVE umbrella subscribes to nothing when a leaf is switched on (only the choice is recorded)', () => {
+    const a = mkSource();
+    let subscribed = 0;
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      subscribed++;
+      return real(handler);
+    }) as never;
+    const umbrella = createNetworkInterceptor(a);
+    umbrella.setSourceEnabled(a, true);
+    umbrella.setSourceEnabled(a, false);
+    umbrella.setSourceEnabled(a, true);
+    expect(subscribed).toBe(0);
+    const off = umbrella.onAny(() => undefined);
+    expect(subscribed).toBe(1);
+    off();
+  });
+
+  it('a leaf switched off BEFORE activation is not subscribed when the umbrella activates', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const umbrella = createNetworkInterceptor(a, b);
+    umbrella.setSourceEnabled(b, false);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    a.emit('complete', netEvent({ id: 'a' }));
+    b.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['a']);
+  });
+
+  it('off unsubscribes the leaf (it is stopped, not filtered); on resubscribes it; deactivation releases only what is live', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const count = (s: typeof a) => {
+      const real = s.onAny.bind(s);
+      let n = 0;
+      s.onAny = ((h: never) => {
+        n++;
+        const off = real(h);
+        let done = false;
+        return () => {
+          if (!done) {
+            done = true;
+            n--;
+          }
+          off();
+        };
+      }) as never;
+      return () => n;
+    };
+    const na = count(a);
+    const nb = count(b);
+    const umbrella = createNetworkInterceptor(a, b);
+    const seen: string[] = [];
+    const off = umbrella.onAny((_s, e) => seen.push(e.id));
+    expect([na(), nb()]).toEqual([1, 1]);
+    umbrella.setSourceEnabled(b, false);
+    expect([na(), nb()]).toEqual([1, 0]);
+    b.emit('complete', netEvent({ id: 'b-off' }));
+    umbrella.setSourceEnabled(b, false); // idempotent
+    expect([na(), nb()]).toEqual([1, 0]);
+    umbrella.setSourceEnabled(b, true);
+    umbrella.setSourceEnabled(b, true); // idempotent
+    expect([na(), nb()]).toEqual([1, 1]);
+    b.emit('complete', netEvent({ id: 'b-on' }));
+    umbrella.setSourceEnabled(a, false);
+    off(); // deactivate with a already released
+    expect([na(), nb()]).toEqual([0, 0]);
+    expect(seen).toEqual(['b-on']);
+  });
+});

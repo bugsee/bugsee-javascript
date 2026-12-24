@@ -60,6 +60,12 @@ export interface NetworkCapture {
   interceptor: NetworkUmbrella & RequestDecoratable;
   /** The network capture provider — register with the client to record `network` entries. */
   provider: CaptureProvider;
+  /**
+   * Turn the WebSocket leaf off (the page's `WebSocket` constructor is restored at once) or back on, while the provider runs.
+   * Only a leaf that was built can be turned on: with `captureWebSocket: false` at install this does nothing, so the launch
+   * value and the runtime value are ANDed. Safe to call before the provider starts.
+   */
+  setWebSocketEnabled(enabled: boolean): void;
 }
 
 export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}): NetworkCapture {
@@ -78,6 +84,10 @@ export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}
   const carrier = options.carrier;
   const leaf = (name: string, make: () => NetworkUmbrella): NetworkUmbrella =>
     getOrCreateInterceptor<Record<NetworkStage, NetworkEvent>>(name, make, carrier);
+  const webSocketLeaf =
+    options.captureWebSocket === false
+      ? undefined
+      : leaf('websocket', () => createWebSocketInterceptor(nowOpt));
   const sources: NetworkUmbrella[] = [
     leaf('fetch', () =>
       createFetchInterceptor({
@@ -101,12 +111,18 @@ export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}
         ...(options.sendBeaconTarget !== undefined ? { target: options.sendBeaconTarget } : {}),
       }),
     ),
-    ...(options.captureWebSocket === false
-      ? []
-      : [leaf('websocket', () => createWebSocketInterceptor(nowOpt))]),
+    ...(webSocketLeaf === undefined ? [] : [webSocketLeaf]),
     leaf('sse', () => createSseInterceptor(nowOpt)),
     leaf('webtransport', () => createWebTransportInterceptor(nowOpt)),
   ];
   const interceptor = createNetworkInterceptor(...sources, ...(options.additionalSources ?? []));
-  return { interceptor, provider: createNetworkCaptureProvider(interceptor) };
+  return {
+    interceptor,
+    provider: createNetworkCaptureProvider(interceptor),
+    setWebSocketEnabled(enabled: boolean): void {
+      if (webSocketLeaf !== undefined) {
+        interceptor.setSourceEnabled(webSocketLeaf, enabled);
+      }
+    },
+  };
 }

@@ -56,9 +56,55 @@ Pass these to `BugseeWebView.launch(token, options)` (the host's bootstrap). Eac
 | system events | `captureSystemEvents` | `com.bugsee.option.capture.system-events` | `events.system` |
 | view hierarchy | not supported | | The WebView streams no `viewtree`. A host leaves its view-hierarchy option inert for a WebView |
 
-Notes for the host's mapping. (1) These switches are read once, at launch; `control.config.enabledTypes` is accepted by the bridge schema but is not applied yet (runtime capture control is the next slice). (2) The hello `caps` list does not follow these switches (it is fixed, apart from `obscuring`), and native decides nothing from it. (3) `traces.user` (the application's own `client.trace()`) streams although it is not declared in `caps`.
+### Switching a source at runtime (`control.config.capture`)
+
+A host changes these switches after the page has loaded (an option changed, a per-WebView override set by a wrapper) by sending a `control` message whose `config` carries a `capture` map, keyed by the launch option names:
+
+```json
+{"b":1,"k":"control","tok":"<controlNonce>","config":{"capture":{"captureLogs":false,"captureWebSocket":false}}}
+```
+
+- **Keys:** `captureNetwork`, `captureWebSocket`, `captureLogs`, `captureBreadcrumbs`, `captureSystemTraces`, `captureSystemEvents`, `detectCrashes`. Values are booleans. The schema (`bridge-protocol.schema.json`) accepts exactly these.
+- **Effective value = launch value AND control value.** Every control value is true until the host sends one. A source launched OFF is never started, so no message turns it on; a source launched ON runs only while its control value is true. Turning it back on resumes it, with the options it was launched with.
+- **From the next entry.** A source that goes off records nothing from then on. Where the source owns a runtime hook it is RELEASED, not just filtered: `captureWebSocket:false` restores the page's `WebSocket` constructor at once, `captureNetwork:false` restores `fetch` / `XMLHttpRequest` / `sendBeacon` / the other network hooks, `captureLogs:false` restores the console, `detectCrashes:false` removes the window `error` and `unhandledrejection` listeners. (`detectHttpErrors`, if the host turned it on, listens to the network feed itself and keeps those hooks installed; it records nothing into `network`.)
+- **Partial maps are fine.** A key not sent keeps its value. Several messages compose. A key the SDK does not know is ignored (a newer host may send more); a `capture` that is not an object is ignored whole. A value that is not a boolean turns that source OFF (like every capture option) and is reported once per source through `onError`.
+- **Per-WebView values travel only over `control`.** Several WebViews can share one injected bootstrap script; each is sent its own map. The launch options carry no per-WebView value.
+- **Authenticated like every control message.** With the native-minted `controlNonce`, an untokened message is rejected whole and switches nothing.
+- **Masking is out of reach.** `secure` and `snapshot()` have no key; no message, however authenticated, switches masking off (unknown keys, `obscuring` among them, are ignored).
+- **Stopped is stopped.** A source switched on after the client was stopped does not come back.
+- **Not switchable at runtime:** `input`, `events.user`, `traces.user` (see below), and the launch-only options (`captureLogsLevel`, `captureNetworkBodies`, the filters).
+- `config.enabledTypes` is RESERVED: the schema accepts it and the SDK ignores it. Use `capture`.
+
+Notes for the host's mapping. (1) The launch options are read once, at launch; runtime changes go through the map above. (2) The hello `caps` list does not follow these switches (it is fixed, apart from `obscuring`), and native decides nothing from it. (3) `traces.user` (the application's own `client.trace()`) streams although it is not declared in `caps`.
 
 FileTypes with no switch: `input` (the pointer / key interactions; `captureInteractions` is not a WebView option, so passing it does nothing), `events.user` and `traces.user` (the application's own `client.event()` / `client.trace()` data: the SDK never writes them), and masking (the `secure` message is not a FileType: it can never be switched off, by an option or by `control`).
+
+## Bootstrap contract (what a host passes, expects and sends)
+
+**1. Inject** `dist/bugsee-webview.iife.js` into the top frame at document start and `dist/bugsee-webview-frame.iife.js` into every sub-frame (the full bundle in a sub-frame is unnecessary: the small script only takes part in masking; call `BugseeWebViewFrame.launch({ onError })` once there). Verify both against `dist/manifest.json` (sizes, checksums, protocol number, engine floor).
+
+**2. Call** `BugseeWebView.launch(appToken, options)` once per page. The options a host should pass:
+
+| Option | Mobile default | Why |
+|---|---|---|
+| `transport` | `'android'` (a `@JavascriptInterface` host) or `'webkit'` (a `WKScriptMessageHandler` host) | MUST be declared: each native leaves the other interface name vacant and page-writable, so omitting it makes the SDK probe |
+| `controlNonce` | a fresh secret per WebView, minted by native | authenticates every `control` message; without it the channel falls back to the weaker JS-minted token |
+| `captureNonce` | a second fresh secret, minted by native | stamped on every outgoing message; native drops what does not carry it |
+| `captureNetwork`, `captureWebSocket`, `captureLogs`, `captureBreadcrumbs`, `captureSystemTraces`, `captureSystemEvents`, `detectCrashes` | the host's per-source effective values (breadcrumbs: pass it explicitly, the SDK default is true, mobile defaults to false) | the table above; each is later changeable over `control.config.capture` |
+| `reportTrigger` | `false` | whether a page error may OPEN a native report; native may flip it in the handshake reply. The error always streams as a `crash` entry |
+| `onError` | optional | invalid options and rejected control messages are reported here |
+
+**3. Expect** a `hello` message first (`sdk`, `caps`, `session`), then `entry` messages, `report` triggers, `secure` (masking areas), `blackout` and a final `bye`. The shapes are in `bridge-protocol.schema.json`.
+
+**4. Reply** to the handshake with one `control` message (`b`, `k:"control"`, `tok`, optionally `accept`, `session`, `config`). `config` may carry `reportTrigger`, `blackout` (native applies `blackout` messages to its own video), `hostOwnedTraces` (the system trace names native writes itself, which the WebView then does not), and `capture` (above). Send further `control` messages with a `config` whenever a setting changes.
+
+**5. Commands** are `control` messages with `command`: `pause` / `resume` (drop / resume the capture stream; masking is never paused), `flush`, `snapshot` (re-push the masked areas; they can also be PULLED synchronously with `__bugsee_bridge.snapshot()`), and `stop` (end the session; the SDK posts `bye`). Unknown commands are ignored.
+
+Every `control` message carries `tok` = the `controlNonce`. Host-facing wire changes per release are in `WIRE-CHANGELOG.md`.
+
+## Resource timing rows: not supported
+
+The older injected script reported non-intercepted sub-resources (scripts, styles, images) from `PerformanceObserver('resource')` as network rows. This bundle does NOT: `network` carries what the SDK intercepts (fetch, XHR, sendBeacon, WebSocket, SSE, WebTransport), not what the browser loads by itself. There is no option for it. A host that needs those rows takes them from its native sub-resource hook (`WebViewClient.shouldInterceptRequest` on Android, `WKURLSchemeHandler` or the network stack on iOS). Reasons: the entries would carry URLs and timings but no headers, bodies or status, so they fit neither the `network` schema nor its redaction; and the SDK already pays a size and CPU cost on every navigation in every injected frame.
 
 ## Masking (what the bundle masks, and how the host reads it)
 
@@ -68,7 +114,7 @@ The bundle is the complete in-WebView mask source: it streams the rects of secur
 - **Closed shadow roots** are reachable only from the `attachShadow` call that made them, so the bundle wraps `Element.prototype.attachShadow` when it is evaluated (observation only: it returns exactly what the original returns, with the same `this`, arguments and property descriptor). A page that replaces `attachShadow` later is re-wrapped over its function on the next read (so `Element.prototype.attachShadow === theirFunction` is false from then on). What a page can see: the wrapper is a Proxy, so `Function.prototype.toString` of it reads `function () { [native code] }` whatever the original's text was. Not observable, by design of the platform: every closed root while the page defines `attachShadow` as a getter (reported through `onError` once per getter, and not at all when the getter hands out our own wrapper; it is re-checked on every read, so a lazy polyfill that later turns it into a function is wrapped from then on), a closed root made by declarative shadow DOM (`<template shadowrootmode="closed">`), and a closed root created through a page's own replacement of `attachShadow` in the gap before that recompute. Open roots are found either way: by a scan at start, over every added subtree, and again on the slow triggers (resize, fonts, the poll). Inject at document start.
 - **Freshness.** Rects are recomputed on DOM mutations (document and every shadow root; a mutation that moved nothing posts nothing), scroll (including a scroller inside a shadow tree), resize, orientation, load, focus and blur, and on layout-only changes that fire no mutation: a ResizeObserver on `<html>` and `<body>`, `document.fonts` (`ready`, `loadingdone`), CSS transitions and animations (sampled every 100 ms while one runs, at most 5 s past the last start, plus one settled sample at the end), and, where ResizeObserver is missing, a 1 s poll. These triggers are coalesced to one recompute per 100 ms and post only when the set changed.
 - **Secure-field focus.** The `text` area of the secure field that is the focused element of its document carries `focused: true` (it does not clear on a window or WebView blur, nor when the back button hides the keyboard without blurring the field, so it can read true with no keyboard up; that over-masks, never under-masks) (absent otherwise). Hosts that hide the soft keyboard in recorded frames read it from `snapshot()` or from the `secure` message that every focus or blur re-posts. It is part of the area, not a separate message, so it composes across sub-frames with the rects and is never ordered against them.
-- **Masking cannot be switched off from the page or the wire.** No `control` message carries a capture or masking switch (unknown `config` keys are ignored; with the native-minted `controlNonce` an unauthenticated message is rejected whole, and a host that injects no nonce falls back to the weaker token scheme, so inject one); `pause` pauses the capture stream, never masking. The one native-driven end is native's own authenticated `stop`, which ends the whole session. There is no host switch either: the retired `captureObscuring` launch option is `@deprecated`, accepted for compatibility and ignored (masking stays on whatever its value), and reported once through `onError`.
+- **Masking cannot be switched off from the page or the wire.** No `control` message carries a masking switch (the `capture` map names the seven capture sources only, and unknown `config` keys are ignored; with the native-minted `controlNonce` an unauthenticated message is rejected whole, and a host that injects no nonce falls back to the weaker token scheme, so inject one); `pause` pauses the capture stream, never masking. The one native-driven end is native's own authenticated `stop`, which ends the whole session. There is no host switch either: the retired `captureObscuring` launch option is `@deprecated`, accepted for compatibility and ignored (masking stays on whatever its value), and reported once through `onError`.
 
 ## Flood control (`limitDetectedReports`)
 

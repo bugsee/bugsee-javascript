@@ -1,0 +1,272 @@
+import type {
+  CaptureDataEntry,
+  CaptureProvider,
+  DetectionProvider,
+  OptionsContainer,
+  SnapshotWindow,
+} from '@bugsee/core';
+import { type EventSubscribable, InterceptorBase, neverThrow } from '@bugsee/core';
+import { ArrayIsArray, ObjectHasOwn } from '@bugsee/util';
+
+// Runtime capture switches: native turns a source off and on AFTER the page has loaded, over `control.config.capture`.
+//
+// The effective state of a source is the AND of two values: the LAUNCH value (the option the bundle was started with, which
+// the coordinators read once when they start a provider) and the CONTROL value held here (true until native says otherwise).
+// A source launched OFF is never started, so no control message can turn it on; a source launched ON runs only while the
+// control value is on. Masking is not among the switches and cannot be added to them: `secure` and `snapshot()` have no entry.
+//
+// "Off" STOPS the provider (its interceptor loses its last subscriber and restores the runtime hook it patched) rather
+// than filtering what it records; "on" starts it again with the options it was launched with.
+
+/** The sources native can switch, named like the launch options they AND with. */
+export const CAPTURE_SWITCHES = [
+  'captureNetwork',
+  'captureWebSocket',
+  'captureLogs',
+  'captureBreadcrumbs',
+  'captureSystemTraces',
+  'captureSystemEvents',
+  'detectCrashes',
+] as const;
+
+export type CaptureSwitch = (typeof CAPTURE_SWITCHES)[number];
+
+export interface CaptureSwitches {
+  /**
+   * Apply the `config.capture` map of an ADMITTED control message. Only the named switches change; an unknown key is ignored (a
+   * newer native may send more); a malformed map (not a plain object) is ignored whole. A value that is not a boolean turns that
+   * switch OFF (fail closed, like every capture option) and is reported once per switch.
+   */
+  apply(map: unknown): void;
+  /** The control value of a switch: `true` until native sets it. */
+  allows(name: CaptureSwitch): boolean;
+  /** Call `listener` with the current value now, then with every CHANGE of it. A throwing listener is reported. */
+  bind(name: CaptureSwitch, listener: (on: boolean) => void): void;
+}
+
+export function createCaptureSwitches(onError?: (error: unknown) => void): CaptureSwitches {
+  const values = new Map<CaptureSwitch, boolean>();
+  const listeners = new Map<CaptureSwitch, Array<(on: boolean) => void>>();
+  const reported = new Set<CaptureSwitch>();
+  const current = (name: CaptureSwitch): boolean => values.get(name) ?? true;
+  const notify = (name: CaptureSwitch, on: boolean): void => {
+    for (const listener of listeners.get(name) ?? []) {
+      neverThrow(() => listener(on), onError);
+    }
+  };
+
+  return {
+    allows: current,
+    bind(name, listener): void {
+      const list = listeners.get(name) ?? [];
+      list.push(listener);
+      listeners.set(name, list);
+      neverThrow(() => listener(current(name)), onError);
+    },
+    apply(map): void {
+      if (typeof map !== 'object' || map === null || ArrayIsArray(map)) {
+        return;
+      }
+      for (const name of CAPTURE_SWITCHES) {
+        if (!ObjectHasOwn(map, name)) {
+          continue;
+        }
+        const value = (map as Record<string, unknown>)[name];
+        if (typeof value !== 'boolean' && !reported.has(name)) {
+          reported.add(name);
+          neverThrow(() => {
+            onError?.(new Error(`${name} must be a boolean (got ${typeof value}); using false`));
+          }, undefined);
+        }
+        const before = current(name);
+        const on = value === true;
+        values.set(name, on);
+        if (on !== before) {
+          notify(name, on);
+        }
+      }
+    },
+  };
+}
+
+interface Gate {
+  /** The coordinator started the provider (it may be switched off, and then does not run). */
+  open(): void;
+  /** The coordinator stopped it: ends it for good, whatever native sends next. */
+  close(): void;
+  readonly running: boolean;
+}
+
+// One lifecycle for both provider kinds: a provider runs while (its session is open) AND (native allows its source).
+function createGate(
+  switches: CaptureSwitches,
+  name: CaptureSwitch,
+  onError: ((error: unknown) => void) | undefined,
+  begin: () => void,
+  end: () => void,
+): Gate {
+  let open = false;
+  let running = false;
+  const quietEnd = (): void => {
+    neverThrow(end, undefined);
+  };
+  const sync = (): void => {
+    const wanted = open && switches.allows(name);
+    if (wanted && !running) {
+      running = true;
+      try {
+        begin();
+      } catch (error) {
+        running = false;
+        quietEnd(); // it may be half started: release whatever it attached
+        neverThrow(() => onError?.(error), undefined);
+      }
+    } else if (!wanted && running) {
+      running = false;
+      end(); // a throw is reported by the listener guard in `notify`, and the provider already counts as stopped
+    }
+  };
+  switches.bind(name, sync);
+  return {
+    get running() {
+      return running;
+    },
+    open(): void {
+      open = true;
+      // The coordinator's own start: a throw propagates to it (it reports and releases through close()), so `running` is set BEFORE.
+      if (switches.allows(name) && !running) {
+        running = true;
+        begin();
+      }
+    },
+    close(): void {
+      open = false;
+      if (running) {
+        running = false;
+        end();
+      }
+    },
+  };
+}
+
+/**
+ * Wrap a capture provider so native can stop and resume it at runtime. The wrapper IS the provider the coordinator sees (same name,
+ * same controlling option), so the launch value still decides whether it ever starts.
+ */
+export function gateCaptureProvider(
+  provider: CaptureProvider,
+  switches: CaptureSwitches,
+  name: CaptureSwitch,
+  onError?: (error: unknown) => void,
+): CaptureProvider {
+  let options: OptionsContainer | undefined;
+  const gate = createGate(
+    switches,
+    name,
+    onError,
+    () => provider.start(options as OptionsContainer),
+    () => provider.stop(),
+  );
+  const prepare = provider.prepareSnapshot?.bind(provider);
+  return {
+    name: provider.name,
+    ...(provider.controllingOption !== undefined
+      ? { controllingOption: provider.controllingOption }
+      : {}),
+    init: (init) => provider.init(init),
+    start(launchOptions): void {
+      options = launchOptions;
+      gate.open();
+    },
+    stop(): void {
+      gate.close();
+    },
+    ...(prepare !== undefined
+      ? {
+          prepareSnapshot: (window: SnapshotWindow): void | readonly CaptureDataEntry[] =>
+            gate.running ? prepare(window) : undefined,
+        }
+      : {}),
+  };
+}
+
+/** The detection-provider twin of {@link gateCaptureProvider}. */
+export function gateDetectionProvider(
+  provider: DetectionProvider,
+  switches: CaptureSwitches,
+  name: CaptureSwitch,
+  onError?: (error: unknown) => void,
+): DetectionProvider {
+  let args: Parameters<DetectionProvider['start']> | undefined;
+  const gate = createGate(
+    switches,
+    name,
+    onError,
+    () => provider.start(...(args as Parameters<DetectionProvider['start']>)),
+    () => provider.stop(),
+  );
+  return {
+    name: provider.name,
+    ...(provider.controllingOption !== undefined
+      ? { controllingOption: provider.controllingOption }
+      : {}),
+    start(client, report): void {
+      args = [client, report];
+      gate.open();
+    },
+    stop(): void {
+      gate.close();
+    },
+  };
+}
+
+// A listener on the source: the relay below subscribes to the real source only while a listener exists AND native allows the source.
+class SwitchedSource<M extends Record<string, unknown>> extends InterceptorBase<M> {
+  readonly name = 'switched-source';
+  #off: (() => void) | undefined;
+  #live = false;
+  readonly #source: EventSubscribable<M>;
+  readonly #allowed: () => boolean;
+
+  constructor(source: EventSubscribable<M>, allowed: () => boolean) {
+    super();
+    this.#source = source;
+    this.#allowed = allowed;
+  }
+
+  /** Reconcile the subscription with (listeners present AND allowed). */
+  refresh(): void {
+    const wanted = this.#live && this.#allowed();
+    if (wanted && this.#off === undefined) {
+      this.#off = this.#source.onAny((name, payload) => this.emit(name, payload));
+    } else if (!wanted && this.#off !== undefined) {
+      this.#off();
+      this.#off = undefined;
+    }
+  }
+
+  protected onActivate(): void {
+    this.#live = true;
+    this.refresh();
+  }
+
+  protected override onDeactivate(): void {
+    this.#live = false;
+    this.refresh();
+  }
+}
+
+/**
+ * A view of `source` for a LISTENER that is not itself a capture source (the crash detectors read the network feed to attribute a
+ * failed request to an error). It listens to `source` only while it has listeners and native allows `name`, so such a listener never
+ * keeps the source's runtime hook installed after native switched the source off.
+ */
+export function gateSource<M extends Record<string, unknown>>(
+  source: EventSubscribable<M>,
+  switches: CaptureSwitches,
+  name: CaptureSwitch,
+): EventSubscribable<M> {
+  const view = new SwitchedSource<M>(source, () => switches.allows(name));
+  switches.bind(name, () => view.refresh());
+  return view;
+}

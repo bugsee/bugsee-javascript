@@ -387,6 +387,46 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     rx.assertAllConform();
   });
 
+  it('native switches a capture source off and on over a schema-valid control.config.capture, and the stream follows', () => {
+    const { rx } = track(boot());
+    const logs = (): number => rx.entries('log').length;
+    console.log('wv-log-1');
+    const first = logs();
+    expect(first).toBeGreaterThan(0);
+    rx.sendControl({ config: { capture: { captureLogs: false } } }); // sendControl asserts the message validates
+    console.log('wv-log-2');
+    expect(logs()).toBe(first); // from the next entry, nothing
+    rx.sendControl({ config: { capture: { captureLogs: true } } });
+    console.log('wv-log-3');
+    expect(logs()).toBeGreaterThan(first);
+    rx.assertAllConform();
+  });
+
+  it('the schema pins the capture map: the seven sources, booleans only, nothing else (no masking key)', () => {
+    const msg = (capture: unknown) => ({ b: 1, k: 'control', config: { capture } });
+    expect(
+      validateMessage(
+        msg({
+          captureNetwork: false,
+          captureWebSocket: false,
+          captureLogs: false,
+          captureBreadcrumbs: true,
+          captureSystemTraces: false,
+          captureSystemEvents: false,
+          detectCrashes: false,
+        }),
+      ),
+    ).toBe(true);
+    expect(validateMessage(msg({}))).toBe(true);
+    expect(validateMessage(msg({ captureLogs: 'false' }))).toBe(false); // a boolean, not a string
+    expect(validateMessage(msg({ captureLogs: 0 }))).toBe(false);
+    expect(validateMessage(msg({ obscuring: false }))).toBe(false); // masking has no key
+    expect(validateMessage(msg({ secure: false }))).toBe(false);
+    expect(validateMessage(msg({ captureTeleport: false }))).toBe(false);
+    expect(validateMessage(msg('captureLogs'))).toBe(false);
+    expect(validateMessage(msg([]))).toBe(false);
+  });
+
   it('composes a SUB-frame bubble into the top frame secure message (sub-frame composition)', () => {
     const { rx } = track(boot());
     // A real sub-frame in the page; the top SDK is the receiving (top) frame.

@@ -1,0 +1,450 @@
+import { type CaptureProvider, createMultiKeyEmitter, type DetectionProvider } from '@bugsee/core';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CAPTURE_SWITCHES,
+  createCaptureSwitches,
+  gateCaptureProvider,
+  gateDetectionProvider,
+  gateSource,
+} from './capture-switches';
+
+const fakeProvider = (over: Partial<CaptureProvider> = {}) => {
+  const calls: string[] = [];
+  const provider: CaptureProvider = {
+    name: 'p',
+    controllingOption: 'com.bugsee.option.capture.logs' as never,
+    init: () => {
+      calls.push('init');
+    },
+    start: () => {
+      calls.push('start');
+    },
+    stop: () => {
+      calls.push('stop');
+    },
+    ...over,
+  };
+  return { provider, calls };
+};
+
+describe('createCaptureSwitches', () => {
+  it('lists the switches a host can drive, named like the launch options', () => {
+    expect([...CAPTURE_SWITCHES]).toEqual([
+      'captureNetwork',
+      'captureWebSocket',
+      'captureLogs',
+      'captureBreadcrumbs',
+      'captureSystemTraces',
+      'captureSystemEvents',
+      'detectCrashes',
+    ]);
+  });
+
+  it('every switch is ON until native says otherwise', () => {
+    const s = createCaptureSwitches();
+    for (const name of CAPTURE_SWITCHES) {
+      expect(s.allows(name)).toBe(true);
+    }
+  });
+
+  it('apply() sets only the named switches, and turns them back on', () => {
+    const s = createCaptureSwitches();
+    s.apply({ captureLogs: false, detectCrashes: false });
+    expect(s.allows('captureLogs')).toBe(false);
+    expect(s.allows('detectCrashes')).toBe(false);
+    expect(s.allows('captureNetwork')).toBe(true);
+    s.apply({ captureLogs: true });
+    expect(s.allows('captureLogs')).toBe(true);
+    expect(s.allows('detectCrashes')).toBe(false); // untouched by a partial map
+  });
+
+  it.each([
+    [undefined],
+    [null],
+    ['x'],
+    [1],
+    [true],
+    [[]],
+    [[{ captureLogs: false }]],
+    [Object.assign([], { captureLogs: false })],
+  ])('a malformed map (%j) is ignored whole, silently', (map) => {
+    const onError = vi.fn();
+    const s = createCaptureSwitches(onError);
+    s.apply(map);
+    expect(CAPTURE_SWITCHES.every((n) => s.allows(n))).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('an unknown key is ignored (a newer native may send more), a known one beside it still applies', () => {
+    const onError = vi.fn();
+    const s = createCaptureSwitches(onError);
+    s.apply({ captureTeleport: false, captureLogs: false });
+    expect(s.allows('captureLogs')).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['false', 'string'],
+    ['true', 'string'],
+    [0, 'number'],
+    [1, 'number'],
+    [null, 'object'],
+    [{}, 'object'],
+  ])('a non-boolean value (%j) fails closed: OFF, reported once per switch', (value, type) => {
+    const onError = vi.fn();
+    const s = createCaptureSwitches(onError);
+    s.apply({ captureLogs: value });
+    s.apply({ captureLogs: value });
+    expect(s.allows('captureLogs')).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toBe(
+      `captureLogs must be a boolean (got ${type}); using false`,
+    );
+    s.apply({ captureBreadcrumbs: value });
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a prototype-polluted map is not read through the chain: only own keys count', () => {
+    const s = createCaptureSwitches();
+    const map = Object.create({ captureLogs: false });
+    s.apply(map);
+    expect(s.allows('captureLogs')).toBe(true);
+  });
+
+  it('a throwing onError never escapes apply()', () => {
+    const s = createCaptureSwitches(() => {
+      throw new Error('host');
+    });
+    expect(() => s.apply({ captureLogs: 'no' })).not.toThrow();
+    expect(s.allows('captureLogs')).toBe(false);
+  });
+
+  it('bind() reports the current value at once, then every CHANGE (not a repeat)', () => {
+    const s = createCaptureSwitches();
+    const seen: boolean[] = [];
+    s.bind('captureLogs', (on) => seen.push(on));
+    expect(seen).toEqual([true]);
+    s.apply({ captureLogs: false });
+    s.apply({ captureLogs: false });
+    s.apply({ captureNetwork: false }); // another switch
+    s.apply({ captureLogs: true });
+    expect(seen).toEqual([true, false, true]);
+  });
+
+  it('a listener that throws is reported and does not stop the others or the apply', () => {
+    const onError = vi.fn();
+    const s = createCaptureSwitches(onError);
+    const seen: boolean[] = [];
+    s.bind('captureLogs', () => {
+      throw new Error('listener');
+    });
+    s.bind('captureLogs', (on) => seen.push(on));
+    onError.mockClear(); // the immediate calls
+    s.apply({ captureLogs: false });
+    expect(seen).toEqual([true, false]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toBe('listener');
+  });
+
+  it('a value that arrives BEFORE a binding is delivered to it at bind time', () => {
+    const s = createCaptureSwitches();
+    s.apply({ captureLogs: false });
+    const seen: boolean[] = [];
+    s.bind('captureLogs', (on) => seen.push(on));
+    expect(seen).toEqual([false]);
+  });
+});
+
+describe('gateCaptureProvider (a provider that native can switch at runtime)', () => {
+  const setup = (over: Partial<CaptureProvider> = {}, onError?: (e: unknown) => void) => {
+    const s = createCaptureSwitches(onError);
+    const { provider, calls } = fakeProvider(over);
+    const gated = gateCaptureProvider(provider, s, 'captureLogs', onError);
+    return { s, gated, calls, provider };
+  };
+
+  it('keeps the provider identity the coordinator relies on', () => {
+    const { gated, provider } = setup();
+    expect(gated.name).toBe(provider.name);
+    expect(gated.controllingOption).toBe(provider.controllingOption);
+  });
+
+  it('delegates init once, and start/stop while the switch is on', () => {
+    const { gated, calls } = setup();
+    const init = {} as never;
+    gated.init(init);
+    gated.start({} as never);
+    gated.stop();
+    expect(calls).toEqual(['init', 'start', 'stop']);
+  });
+
+  it('off while running stops the provider; on resumes it with the SAME launch options; stop() ends it for good', () => {
+    const starts: unknown[] = [];
+    const calls: string[] = [];
+    const { s, gated } = setup({
+      start: (o) => {
+        starts.push(o);
+        calls.push('start');
+      },
+      stop: () => {
+        calls.push('stop');
+      },
+    });
+    const opts = { tag: 'launch-options' } as never;
+    gated.start(opts);
+    s.apply({ captureLogs: false });
+    expect(calls).toEqual(['start', 'stop']);
+    s.apply({ captureLogs: true });
+    expect(starts).toEqual([opts, opts]);
+    gated.stop();
+    s.apply({ captureLogs: false });
+    s.apply({ captureLogs: true });
+    expect(calls).toEqual(['start', 'stop', 'start', 'stop']); // a stopped session is never resurrected by native
+  });
+
+  it('a switch made BEFORE the coordinator starts the provider holds: off means it is not started, on starts it', () => {
+    const { s, gated, calls } = setup();
+    s.apply({ captureLogs: false });
+    gated.start({} as never);
+    expect(calls).toEqual([]);
+    s.apply({ captureLogs: true });
+    expect(calls).toEqual(['start']);
+  });
+
+  it('off when it is not running and on when it is running are no-ops (no double start / stop)', () => {
+    const { s, gated, calls } = setup();
+    s.apply({ captureLogs: false });
+    s.apply({ captureLogs: false });
+    gated.start({} as never);
+    s.apply({ captureLogs: true });
+    s.apply({ captureLogs: true });
+    gated.stop();
+    gated.stop();
+    expect(calls).toEqual(['start', 'stop']);
+  });
+
+  it('a start that throws on resume is reported, the provider is released, and the next change retries', () => {
+    const onError = vi.fn();
+    let fail = false;
+    const calls: string[] = [];
+    const { s, gated } = setup(
+      {
+        prepareSnapshot: () => [{ k: 'x' }] as never,
+        start: () => {
+          calls.push('start');
+          if (fail) throw new Error('boom');
+        },
+        stop: () => {
+          calls.push('stop');
+        },
+      },
+      onError,
+    );
+    gated.start({} as never);
+    s.apply({ captureLogs: false });
+    fail = true;
+    s.apply({ captureLogs: true });
+    expect((onError.mock.calls[0]?.[0] as Error).message).toBe('boom');
+    expect(calls).toEqual(['start', 'stop', 'start', 'stop']); // released after the failed resume
+    expect(gated.prepareSnapshot?.({ start: 0, end: 1 })).toBeUndefined(); // and it does not count as running
+    fail = false;
+    s.apply({ captureLogs: false });
+    s.apply({ captureLogs: true });
+    expect(calls.slice(-1)).toEqual(['start']);
+  });
+
+  it('a stop that throws on switch-off is reported and the provider counts as stopped', () => {
+    const onError = vi.fn();
+    const { s, gated } = setup(
+      {
+        stop: () => {
+          throw new Error('stop-boom');
+        },
+      },
+      onError,
+    );
+    gated.start({} as never);
+    expect(() => s.apply({ captureLogs: false })).not.toThrow();
+    expect((onError.mock.calls[0]?.[0] as Error).message).toBe('stop-boom');
+  });
+
+  it('a start() that throws propagates to the coordinator (it reports and isolates it)', () => {
+    const { gated } = setup({
+      start: () => {
+        throw new Error('start-boom');
+      },
+    });
+    expect(() => gated.start({} as never)).toThrow('start-boom');
+  });
+
+  it('prepareSnapshot is offered only while the provider runs', () => {
+    const entries = [{ k: 'x' }] as never;
+    const { s, gated } = setup({ prepareSnapshot: () => entries });
+    expect(gated.prepareSnapshot?.({ start: 0, end: 1 })).toBeUndefined(); // not started
+    gated.start({} as never);
+    expect(gated.prepareSnapshot?.({ start: 0, end: 1 })).toBe(entries);
+    s.apply({ captureLogs: false });
+    expect(gated.prepareSnapshot?.({ start: 0, end: 1 })).toBeUndefined();
+  });
+
+  it('has no prepareSnapshot when the provider has none', () => {
+    const { gated } = setup();
+    expect(gated.prepareSnapshot).toBeUndefined();
+  });
+});
+
+describe('gateDetectionProvider', () => {
+  const setup = (onError?: (e: unknown) => void) => {
+    const s = createCaptureSwitches(onError);
+    const calls: string[] = [];
+    const reports: unknown[] = [];
+    const provider: DetectionProvider = {
+      name: 'd',
+      controllingOption: 'com.bugsee.option.detect.crash' as never,
+      start: (_client, report) => {
+        calls.push('start');
+        reports.push(report);
+      },
+      stop: () => {
+        calls.push('stop');
+      },
+    };
+    const gated = gateDetectionProvider(provider, s, 'detectCrashes', onError);
+    return { s, gated, calls, reports };
+  };
+
+  it('keeps identity, starts and stops with the coordinator while on', () => {
+    const { gated, calls } = setup();
+    expect(gated.name).toBe('d');
+    expect(gated.controllingOption).toBe('com.bugsee.option.detect.crash');
+    gated.start({} as never, () => undefined);
+    gated.stop();
+    expect(calls).toEqual(['start', 'stop']);
+  });
+
+  it('off stops detection; on resumes it with the SAME client and report sink', () => {
+    const { s, gated, calls, reports } = setup();
+    const client = {} as never;
+    const sink = () => undefined;
+    gated.start(client, sink);
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    expect(calls).toEqual(['start', 'stop', 'start']);
+    expect(reports).toEqual([sink, sink]);
+    gated.stop();
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    expect(calls).toEqual(['start', 'stop', 'start', 'stop']);
+  });
+
+  it('a switch made before the coordinator starts it holds', () => {
+    const { s, gated, calls } = setup();
+    s.apply({ detectCrashes: false });
+    gated.start({} as never, () => undefined);
+    expect(calls).toEqual([]);
+    s.apply({ detectCrashes: true });
+    expect(calls).toEqual(['start']);
+  });
+
+  it('a failing resume is reported and released', () => {
+    const onError = vi.fn();
+    const s = createCaptureSwitches(onError);
+    let n = 0;
+    const calls: string[] = [];
+    const gated = gateDetectionProvider(
+      {
+        name: 'd',
+        start: () => {
+          calls.push('start');
+          if (++n === 2) throw new Error('resume-boom');
+        },
+        stop: () => {
+          calls.push('stop');
+        },
+      },
+      s,
+      'detectCrashes',
+      onError,
+    );
+    gated.start({} as never, () => undefined);
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    expect((onError.mock.calls[0]?.[0] as Error).message).toBe('resume-boom');
+    expect(calls).toEqual(['start', 'stop', 'start', 'stop']);
+  });
+});
+
+describe('gateSource (a listener that must not keep a stopped source alive)', () => {
+  type M = { a: number; b: string };
+  const setup = () => {
+    const s = createCaptureSwitches();
+    const source = createMultiKeyEmitter<M>();
+    let subscribed = 0;
+    const real = source.onAny.bind(source);
+    source.onAny = ((handler: never) => {
+      subscribed++;
+      const off = real(handler);
+      return () => {
+        subscribed--;
+        off();
+      };
+    }) as never;
+    const gated = gateSource(source, s, 'captureNetwork');
+    return { s, source, gated, subscribed: () => subscribed };
+  };
+
+  it('is not subscribed to the source until somebody listens, and releases it when the last listener leaves', () => {
+    const { gated, subscribed } = setup();
+    expect(subscribed()).toBe(0);
+    const off = gated.onAny(() => undefined);
+    expect(subscribed()).toBe(1);
+    off();
+    expect(subscribed()).toBe(0);
+  });
+
+  it('relays every channel with its payload while on', () => {
+    const { gated, source } = setup();
+    const seen: unknown[] = [];
+    gated.onAny((name, payload) => seen.push([name, payload]));
+    source.emit('a', 1);
+    source.emit('b', 'x');
+    expect(seen).toEqual([
+      ['a', 1],
+      ['b', 'x'],
+    ]);
+  });
+
+  it('off releases the source though listeners remain; on re-subscribes them, once', () => {
+    const { s, gated, source, subscribed } = setup();
+    const seen: number[] = [];
+    gated.onAny((_n, p) => seen.push(p as number));
+    s.apply({ captureNetwork: false });
+    expect(subscribed()).toBe(0);
+    source.emit('a', 1);
+    s.apply({ captureNetwork: true });
+    s.apply({ captureNetwork: true });
+    expect(subscribed()).toBe(1);
+    source.emit('a', 2);
+    expect(seen).toEqual([2]);
+  });
+
+  it('a listener added while the switch is OFF does not subscribe the source; it starts when the switch turns on', () => {
+    const { s, gated, source, subscribed } = setup();
+    s.apply({ captureNetwork: false });
+    const seen: number[] = [];
+    gated.onAny((_n, p) => seen.push(p as number));
+    expect(subscribed()).toBe(0);
+    s.apply({ captureNetwork: true });
+    source.emit('a', 3);
+    expect(seen).toEqual([3]);
+  });
+
+  it('after the last listener left, a later switch change does not subscribe the source', () => {
+    const { s, gated, subscribed } = setup();
+    const off = gated.onAny(() => undefined);
+    off();
+    s.apply({ captureNetwork: false });
+    s.apply({ captureNetwork: true });
+    expect(subscribed()).toBe(0);
+  });
+});
