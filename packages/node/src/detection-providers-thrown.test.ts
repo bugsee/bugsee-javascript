@@ -1,4 +1,9 @@
-import { type Client, type ReportingRequest, thrownValueOf } from '@bugsee/core';
+import {
+  type Client,
+  type DetectionProvider,
+  type ReportingRequest,
+  thrownValueOf,
+} from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import {
   createUncaughtExceptionProvider,
@@ -24,7 +29,7 @@ function fakeProcess() {
   return { proc, emit: (event: string, value: unknown) => listeners.get(event)?.(value) };
 }
 
-function start(provider: ReturnType<typeof createUncaughtExceptionProvider>): ReportingRequest[] {
+function start(provider: DetectionProvider): ReportingRequest[] {
   const requests: ReportingRequest[] = [];
   provider.start({} as Client, (request) => requests.push(request));
   return requests;

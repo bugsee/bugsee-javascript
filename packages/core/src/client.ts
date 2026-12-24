@@ -176,6 +176,7 @@ import {
   settleLists,
   thrownValueOf,
   unassemblableProblems,
+  upgradeTargetOf,
   withheldAttributes,
 } from './reporting';
 import {
@@ -1397,6 +1398,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     });
   };
   const derivedAtSubmit = new WeakSet<ReportingRequest>();
+  // The report in flight for each DETECTED request (the one a detector built and handed to the sink): what a detector's later
+  // upgrade-only request (`ReportingRequestInit.upgradeOf`) reaches, also for a thrown value the dedup cannot key (a string).
+  const filedFor = new WeakMap<ReportingRequest, ReportingRequest>();
   const upgrading = new WeakSet<ReportingRequest>(); // an upgrade decision is open (its filters are running)
   /** `attributes` without the keys in `keys`. */
   const without = <V>(
@@ -2659,8 +2663,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     const list = snapshotList(value, MAX_REPORT_LIST);
     return (list === NOT_A_LIST ? value : typeof list === 'string' ? undefined : list) as T;
   };
-  const upgradeToCrash = (thrown: unknown, detected: ReportingRequest): boolean => {
-    const taken = identifiable(thrown) ? takenReports.get(thrown) : undefined;
+  const upgradeToCrash = (
+    thrown: unknown,
+    detected: ReportingRequest,
+    pending?: ReportingRequest,
+  ): boolean => {
+    const taken = pending ?? (identifiable(thrown) ? takenReports.get(thrown) : undefined);
     if (taken === undefined) {
       return false; // claimed, but not by this client (another client, a relaunch): this detector files its report
     }
@@ -3751,6 +3759,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       try {
         detectionCoordinator.start(context, isEnabled, (incoming) => {
+          // The crash a surviving error turned out to be (the process died after the host's own handler ran): upgrade the report the
+          // detector filed if assembly has not read it, and otherwise leave it as it is. Never a report of its own, never a dedup claim.
+          const upgraded = upgradeTargetOf(incoming);
+          if (upgraded !== undefined) {
+            const filed = filedFor.get(upgraded);
+            if (filed !== undefined) upgradeToCrash(undefined, incoming, filed);
+            return true;
+          }
           // One thrown object is one report (PR #324): a wrapper that captured it with logException and rethrew it (withBugseeEvent),
           // or the app's `catch { logException(e); throw e }`, hands the SAME object to a global detector, whose report would be a
           // second issue. Read off the ORIGINAL request (a resubmission copy does not carry it), before a handler can replace it. A
@@ -3760,6 +3776,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           const taken = claim(thrown);
           const held = claimOf(thrown); // what this occurrence writes, it writes under ITS claim
           if (taken && upgradeToCrash(thrown, incoming)) {
+            // The report this occurrence stands for is the one already filed for the object (a logged-then-rethrown error): a later
+            // upgrade-only request of the detector reaches it, as it would a report this occurrence filed itself.
+            const standing = identifiable(thrown) ? takenReports.get(thrown) : undefined;
+            if (standing !== undefined && !(standing instanceof Veto))
+              filedFor.set(incoming, standing);
             return true;
           }
           const request = ownSubmission(incoming); // admitted below: what it writes is this submission's alone
@@ -3806,6 +3827,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
             // A rejection report may still be upgraded by a later crash of the same object; a crash filed because the upgrade came
             // too late now is the one report, so a repeat detection stays quiet. `handled` is this submission's own (ownSubmission).
             takeReport(thrown, held, handled, derived);
+            filedFor.set(incoming, handled);
+            if (derived) derivedAtSubmit.add(handled);
             void submitReport(handled);
           } catch (error) {
             // Never reached the pipeline: the drops its note reported are owed again. A report that got here was admitted.

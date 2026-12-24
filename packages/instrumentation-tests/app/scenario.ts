@@ -377,6 +377,32 @@ async function runDiskRecoveryScenario(launch: LaunchFn, collectorUrl: string): 
     // claim. A pending promise holds nothing, so the process exits when its loop drains.
     await new Promise<never>(() => undefined);
   }
+  if (process.env.BUGSEE_E2E_PHASE === 'seed-host-exit') {
+    // #691: the host's own `uncaughtException` listener logs the error and then ends the process (`exit1`: process.exit(1); `exit0`:
+    // process.exit(0)), or lets the process live on (`survive`, which exits 0 on its own timer later). The endpoint is unreachable, so
+    // nothing is delivered live: the next launch on the same data folder recovers what the dead process left behind, and the TYPE
+    // of that report is what the test reads (crash only when the process died with a non-zero code).
+    const mode = process.env.BUGSEE_E2E_HOSTEXIT ?? 'survive';
+    await launch('e2e-app-token', {
+      endpoint: 'http://127.0.0.1:1',
+      dataDir,
+      detectHangs: false,
+      profiling: false,
+      recover: true,
+      onError: noteOnError,
+    });
+    process.on('uncaughtException', (e) => {
+      console.log(`e2e host-exit logged ${(e as Error).message}`);
+      if (mode === 'exit1') process.exit(1);
+      if (mode === 'exit0') process.exit(0);
+    });
+    setTimeout(() => {
+      throw new Error('e2e host-exit report');
+    }, 20);
+    await sleep(1500); // `survive`: the process is still here after the exception, and the report is assembled and staged
+    console.log('e2e host-exit survived');
+    process.exit(0);
+  }
   if (process.env.BUGSEE_E2E_PHASE === 'seed-same-id') {
     // Two incidents whose `before` gives both the SAME id, then SIGKILL (no exit hook runs): each submission is keyed by the client's
     // own id, so BOTH markers survive and the next launch recovers both. Sharing the id once shared one marker: one incident was lost.

@@ -21,6 +21,7 @@ import {
   settleAttributes,
   thrownValueOf,
   unassemblableProblems,
+  upgradeTargetOf,
   withheldAttributes,
   withholdAttributes,
 } from './reporting';
@@ -935,6 +936,20 @@ describe('requestSkeleton / neutralizeRequest: what a broken `before` result is 
     const skeleton = requestSkeleton(r);
     writable(r).report.crash = {};
     expect(writable(neutralizeRequest(r, skeleton)).report.crash).toEqual(minimal);
+  });
+});
+
+describe('upgradeTargetOf', () => {
+  it('returns the report an upgrade-only request stands for, kept off the request itself', () => {
+    const earlier = createReportingRequest({ source: { type: 'error' } });
+    const request = createReportingRequest({ source: { type: 'crash' }, upgradeOf: earlier });
+    expect(upgradeTargetOf(request)).toBe(earlier);
+    expect('upgradeOf' in request).toBe(false);
+    expect(Object.values(request)).not.toContain(earlier);
+  });
+
+  it('is undefined for an ordinary request', () => {
+    expect(upgradeTargetOf(createReportingRequest({ source: { type: 'crash' } }))).toBeUndefined();
   });
 });
 

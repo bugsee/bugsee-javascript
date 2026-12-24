@@ -746,6 +746,23 @@ export interface ReportingRequestInit {
    * reported this very object, so one thrown error is one report.
    */
   thrown?: unknown;
+  /**
+   * Marks this request as the CRASH the process turned out to be for a report a detector filed earlier as a surviving error (the host's
+   * `uncaughtException` listener then exited the process): the client upgrades that report if assembly has not read it yet, and files
+   * NOTHING otherwise (never a second report). Kept off the request, as {@link upgradeTargetOf} reads it.
+   */
+  upgradeOf?: ReportingRequest;
+}
+
+// The report an upgrade-only request stands for (see `ReportingRequestInit.upgradeOf`), out-of-band like the thrown value.
+const upgradeTargets = sharedRegistry(
+  'upgradeTargets',
+  () => new WeakMap<ReportingRequest, ReportingRequest>(),
+);
+
+/** The earlier report `request` upgrades when it can (`ReportingRequestInit.upgradeOf`); `undefined` for an ordinary request. */
+export function upgradeTargetOf(request: ReportingRequest): ReportingRequest | undefined {
+  return upgradeTargets.get(request);
 }
 
 // The thrown value a request was built from, out-of-band like `derivedSeverity` below, so it is never
@@ -1007,5 +1024,8 @@ export function createReportingRequest(
   }
   const request: ReportingRequest = { id, source: init.source, report };
   thrownValues.set(request, init.thrown);
+  if (init.upgradeOf !== undefined) {
+    upgradeTargets.set(request, init.upgradeOf);
+  }
   return request;
 }

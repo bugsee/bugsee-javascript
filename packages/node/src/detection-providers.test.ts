@@ -7,6 +7,7 @@ import {
   floodControlExemption,
   type ReportingRequest,
   type StackFrame,
+  upgradeTargetOf,
 } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -14,6 +15,7 @@ import {
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
   type ProcessEvents,
+  UPGRADE_ON_EXIT_WINDOW_MS,
 } from './detection-providers';
 
 // A fake process event emitter: records listeners by event and can fire them.
@@ -69,7 +71,7 @@ const hostileError = (): Error => {
   return error;
 };
 
-function started(provider: ReturnType<typeof createUncaughtExceptionProvider>) {
+function started(provider: DetectionProvider) {
   const requests: ReportingRequest[] = [];
   provider.start(dummyClient, (r) => requests.push(r));
   return requests;
@@ -589,6 +591,215 @@ describe('uncaughtException: crash only when the process will end, otherwise an 
     const requests = started(createUncaughtExceptionProvider(p.proc, undefined, fatal));
     p.emit('uncaughtException', new Error('a'));
     expect(requests.map(floodControlExemption)).toEqual([undefined]);
+  });
+});
+
+// A host listener that logs and then exits the process (`process.exit(1)`, a non-zero `exitCode` that lets the loop drain): the
+// report was filed as a surviving error, but the process died. On `exit` with a non-zero code, the provider hands the sink an
+// upgrade-only crash for the LAST such report (core upgrades it when assembly has not read it).
+describe('createUncaughtExceptionProvider — upgrade on a non-zero exit', () => {
+  const surviving = () => {
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(p.proc, undefined, () => false);
+    const requests = started(provider);
+    return { p, provider, requests };
+  };
+
+  it('a non-zero exit after a surviving uncaught hands the sink a crash that upgrades THAT report', () => {
+    const { p, provider, requests } = surviving();
+    p.emit('uncaughtException', new Error('boom'));
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(2);
+    const [error, crash] = requests as [ReportingRequest, ReportingRequest];
+    expect(upgradeTargetOf(crash)).toBe(error);
+    expect(crash.source).toEqual({ type: 'crash', mechanism: 'uncaught' });
+    expect(crash.report.type).toBe('crash');
+    expect((crash.report.crash as CrashJson).handled).toBe(false);
+    expect(crash.report.summary).toBe('boom');
+  });
+
+  it('exit code 0 (or none) upgrades nothing', () => {
+    const { p, provider, requests } = surviving();
+    p.emit('uncaughtException', new Error('boom'));
+    provider.upgradeOnExit(0);
+    provider.upgradeOnExit(undefined);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('nothing to upgrade without a surviving uncaught', () => {
+    const { provider, requests } = surviving();
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('only the LAST uncaught exception is upgraded', () => {
+    const { p, provider, requests } = surviving();
+    p.emit('uncaughtException', new Error('first'));
+    p.emit('uncaughtException', new Error('second'));
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(3);
+    expect(upgradeTargetOf(requests[2] as ReportingRequest)).toBe(requests[1]);
+  });
+
+  it('a later exception that ends the process (a crash already) clears the pending one', () => {
+    const p = fakeProcess();
+    let exits = false;
+    const provider = createUncaughtExceptionProvider(p.proc, undefined, () => exits);
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('survived'));
+    exits = true;
+    p.emit('uncaughtException', new Error('fatal'));
+    provider.upgradeOnExit(1);
+    expect(requests.map((r) => r.report.type)).toEqual(['error', 'crash']);
+  });
+
+  it('upgrades at most once per report', () => {
+    const { p, provider, requests } = surviving();
+    p.emit('uncaughtException', new Error('boom'));
+    provider.upgradeOnExit(1);
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(2);
+  });
+
+  it('a crash classified report (the process exits anyway) has nothing pending', () => {
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(p.proc, undefined, () => true);
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('boom'));
+    provider.upgradeOnExit(1);
+    expect(requests.map((r) => r.report.type)).toEqual(['crash']);
+  });
+
+  it('stop() forgets the pending report: a restarted provider upgrades nothing', () => {
+    const { p, provider, requests } = surviving();
+    p.emit('uncaughtException', new Error('boom'));
+    provider.stop();
+    provider.start(dummyClient, (r) => requests.push(r));
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('only an exit within the window counts: a later one is not this exception\u2019s death', () => {
+    let now = 1000;
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => now,
+    );
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('late'));
+    now += UPGRADE_ON_EXIT_WINDOW_MS + 1;
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('an exit exactly at the window edge still counts', () => {
+    let now = 1000;
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => now,
+    );
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('edge'));
+    now += UPGRADE_ON_EXIT_WINDOW_MS;
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(2);
+  });
+
+  it('a clock that throws costs only the upgrade, never the report', () => {
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => {
+        throw new Error('clock');
+      },
+    );
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('boom'));
+    provider.upgradeOnExit(1);
+    expect(requests.map((r) => r.report.type)).toEqual(['error']);
+  });
+
+  it('a clock that throws only at exit never escapes the exit hook, and upgrades nothing', () => {
+    let calls = 0;
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => {
+        calls += 1;
+        if (calls > 1) throw new Error('clock at exit');
+        return 0;
+      },
+    );
+    const requests = started(provider);
+    p.emit('uncaughtException', new Error('boom'));
+    expect(() => provider.upgradeOnExit(1)).not.toThrow();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('the window runs from the exception, not from the end of its (slow) filing', () => {
+    let now = 0;
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      () => false,
+      () => now,
+    );
+    const requests: ReportingRequest[] = [];
+    provider.start(dummyClient, (r) => {
+      requests.push(r);
+      now += UPGRADE_ON_EXIT_WINDOW_MS + 1; // a `before` hook / marker write that takes longer than the window
+    });
+    p.emit('uncaughtException', new Error('slow to file'));
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('a nested exception (raised while the outer one is still being filed) is the pending one', () => {
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(p.proc, undefined, () => false);
+    const requests: ReportingRequest[] = [];
+    let nested = false;
+    provider.start(dummyClient, (r) => {
+      requests.push(r);
+      if (!nested) {
+        nested = true;
+        p.emit('uncaughtException', new Error('nested')); // from the host's `before`
+      }
+    });
+    p.emit('uncaughtException', new Error('outer'));
+    provider.upgradeOnExit(1);
+    expect(requests).toHaveLength(3);
+    expect(upgradeTargetOf(requests[2] as ReportingRequest)).toBe(requests[1]); // the nested report, not the outer
+  });
+
+  it('a throwing sink never escapes the exit hook', () => {
+    const p = fakeProcess();
+    const provider = createUncaughtExceptionProvider(p.proc, undefined, () => false);
+    let calls = 0;
+    provider.start(dummyClient, () => {
+      calls += 1;
+      if (calls === 2) throw new Error('sink');
+    });
+    p.emit('uncaughtException', new Error('boom'));
+    expect(() => provider.upgradeOnExit(1)).not.toThrow();
+  });
+
+  it('a non-error thrown value is upgraded too', () => {
+    const { p, provider, requests } = surviving();
+    p.emit('uncaughtException', 'a string');
+    provider.upgradeOnExit(2);
+    expect(requests.map((r) => r.report.type)).toEqual(['error', 'crash']);
   });
 });
 

@@ -84,4 +84,14 @@ describe('core registries are shared by every copy of core in the process', () =
     const request = writer.createReportingRequest({ source: { type: 'error' }, summary: 's' });
     expect(reader.hasDefaultSeverity(request.report)).toBe(true);
   });
+
+  it("an upgrade-only request, built by one copy, names its target for the other copy's client", async () => {
+    const [writer, reader] = await twoCopies<Reporting>(() => import('./reporting'));
+    const earlier = writer.createReportingRequest({ source: { type: 'error' } });
+    const request = writer.createReportingRequest({
+      source: { type: 'crash' },
+      upgradeOf: earlier,
+    });
+    expect(reader.upgradeTargetOf(request)).toBe(earlier);
+  });
 });
