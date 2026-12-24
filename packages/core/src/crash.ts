@@ -739,7 +739,7 @@ function buildException(
   // frameless innermost cause left the whole report without a signature. The link's reason is already signed, so the marker adds no split.
   // The REPORTED Error with none (only it is given `callSite`): the caller's frames locate it, as they do a thrown non-Error (round 16 U1:
   // the marker alone grouped every call site of one message together); an adapter's call site ships behind the marker.
-  const marker: StackFrame = { function: clip(collapseSpace(message) || name) };
+  const marker: StackFrame = { function: clip(collapseSpace(message) || name, name) };
   let located = frames;
   if (frames.length === 0) {
     const caller = callSite?.frames() ?? [];
@@ -898,9 +898,9 @@ const UNLOCATED_FILE = '<unlocated>';
 function markerFrame(value: unknown, reason: string): StackFrame {
   const text = collapseSpace(reason);
   if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
-    return { function: clip(text || typeTag(value)) };
+    return { function: clip(text || typeTag(value), typeTag(value)) };
   }
-  if (typeof value === 'string' && text !== '') return { function: clip(text) };
+  if (typeof value === 'string' && text !== '') return { function: clip(text, typeTag(value)) };
   // A blank string is the only primitive with no text of its own.
   return {
     function: clip(`<thrown ${text === '' ? 'an empty string' : text}>`),
@@ -1090,11 +1090,14 @@ const collapseSpace = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
 // Scrubbed BEFORE the cut (#688): a thrown string can be a whole stack with a multi-line `data:` body, and a cut taken first can leave
 // body lines the later description scrub reads as frames. The cut never ends in half a redaction marker.
-const clip = (text: string): string => {
+const clip = (text: string, fallback = ''): string => {
   const scrubbed = scrubStackTextBounded(text, CLIP_SCRUB_LIMIT);
-  return scrubbed.length > DESCRIBE_LIMIT
-    ? `${withoutPartialRedaction(cutAt(scrubbed, DESCRIBE_LIMIT - 1))}…`
-    : scrubbed;
+  const out =
+    scrubbed.length > DESCRIBE_LIMIT
+      ? `${withoutPartialRedaction(cutAt(scrubbed, DESCRIBE_LIMIT - 1))}…`
+      : scrubbed;
+  // The fail-closed scrub bound can leave nothing (a long first line it had to drop): the caller's own short label stands in.
+  return out === '' && fallback !== '' ? clip(fallback) : out;
 };
 
 /**
@@ -1105,7 +1108,7 @@ export function describeCauseValue(value: unknown): string {
   if (typeof value === 'object' && value !== null) {
     const tag = typeTag(value);
     const message = renderLinkReason(value, false);
-    return clip(message === '' ? tag : `${tag}: ${message}`);
+    return clip(message === '' ? tag : `${tag}: ${message}`, tag);
   }
   return describeThrown(value);
 }
@@ -1150,10 +1153,10 @@ export function describeThrown(value: unknown): string {
     if (typeof value === 'object' && value !== null) {
       const reason = renderThrowable(value, false);
       const tag = typeTag(value);
-      return clip(reason === '' ? tag : `${tag}: ${reason}`);
+      return clip(reason === '' ? tag : `${tag}: ${reason}`, tag);
     }
     const text = String(value);
-    return text.trim() === '' ? typeTag(value) : clip(text); // a blank string says nothing: its type does
+    return text.trim() === '' ? typeTag(value) : clip(text, typeTag(value)); // a blank string says nothing: its type does
   } catch {
     return clip(engineTag(value));
   }

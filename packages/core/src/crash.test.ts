@@ -3525,6 +3525,46 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
   });
 
   it('a clip cut inside a frame URL password ships none of it (#688 round 2)', () => {
+    // the first frame scrubs down to a short path; the second is split by the 8 KiB bound inside its password
+    const first = `    at f (/${'a'.repeat(8100)}/node_modules/x.js:1:2)`;
+    const out = describeThrown(
+      `Error: x\n${first}\n    at g (https://user:${'SECRET'.repeat(50)}@h.test/x.js:1:2)`,
+    );
+    expect(out).toContain('node_modules/x.js');
+    expect(out).not.toContain('SECRET');
+  });
+
+  it('a long first line the bound has to drop leaves the value its label, not an empty text', () => {
+    const long = `Request failed for admin@example.com: ${'x'.repeat(9000)}`;
+    expect(describeThrown(long)).toBe('String');
+    expect(describeThrown({ message: long })).toBe('Object');
+    expect(describeCauseValue({ message: long })).toBe('Object');
+  });
+
+  it('the marker frame of a frameless Error whose long first line the bound drops is named by the Error, not empty', () => {
+    const error = new Error(`Request failed for admin@example.com: ${'x'.repeat(9000)}`);
+    error.stack = '';
+    expect(buildCrashJson(error)?.exception.frames?.[0]?.data?.member).toBe('Error');
+  });
+
+  it('the clip bound is exactly 8 KiB: a text at it is scrubbed whole, one more character is cut and fail-closed', () => {
+    const head = 'Error: x\n    at f (data:text/javascript,S:1:2)\n';
+    const at = `${head}${'p'.repeat(8192 - head.length)}`;
+    expect(at.length).toBe(8192);
+    expect(describeThrown(at)).toContain(R);
+    expect(describeThrown(`${at}p`)).toBe('Error: x');
+  });
+
+  it('the scrub input of a clip is bounded (8 KiB): past it the first data: opener and all after are dropped', () => {
+    const huge = `Error: x\n    at f (data:text/javascript,S:1:2)\n${'    at a (/app/a.js:1:2)\n'.repeat(1000)}`;
+    expect(describeThrown(huge)).toBe('Error: x');
+    // within the bound, the same text is scrubbed whole, its redacted frame kept
+    const whole = describeThrown(huge.slice(0, 200));
+    expect(whole).toContain(R);
+    expect(whole).not.toContain('text/javascript');
+  });
+
+  it('a clip cut inside a frame URL password ships none of it (#688 round 2)', () => {
     const path = `    at f (/home/u/node_modules/${'a'.repeat(8 * 1024)}/x.js:1:2)`;
     const out = describeThrown(
       `Error: x\n${path}\n    at g (https://user:SECRETPASSWORD@h.test/x.js:1:2)`,

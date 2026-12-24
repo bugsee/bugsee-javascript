@@ -3068,4 +3068,14 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
   ])('withoutPartialRedaction(%s + %s)', (lead, tail, expected) => {
     expect(withoutPartialRedaction(lead + tail)).toBe(expected);
   });
+
+  it.each([
+    ['at the start of the path', 'Error: x\n/Users/alice/proj/app.js:12', 12],
+    ['inside the path', 'Error: x\n/Users/alice/proj/app.js:12', 25],
+    ['right after the colon', 'Error: x\n/Users/alice/proj/app.js:12', 31],
+    ['a Windows path', 'Error: x\nC:\\Users\\alice\\app.js:12', 14],
+    ['a file:// url', 'Error: x\nfile:///Users/alice/app.js:12', 20],
+  ])('past the bound, a header path the cut splits (%s) is dropped', (_name, text, limit) => {
+    expect(scrubStackTextBounded(text, limit)).toBe('Error: x');
+  });
 });

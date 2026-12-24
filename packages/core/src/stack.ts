@@ -603,6 +603,9 @@ export function scrubStackText(text: string): string {
  */
 export const SCRUB_INPUT_LIMIT = 1024 * 1024;
 
+// A line that starts like Node's decorated header (a local path, scrubbed only when the whole `<file>:<line>` is there).
+const HEADER_PATH_START = /^(?:file:\/\/|\/|[A-Za-z]:[\\/])/;
+
 // A line that may OPEN a `data:` span: a frame (`    at …`, or `fn@…`) naming a `data:` location. Deliberately loose: over-matching only drops more.
 // (`[^\n]`, not `.`: a `\r` or U+2028 inside the line is whitespace the scrubber's own opener test accepts, e.g. `at f (\u2028data:`.)
 // The `fn@data:` form is the scrubber's own separator test, so a message line holding an `@` and a `data:` (an e-mail address) is none.
@@ -612,16 +615,18 @@ const DATA_FRAME_LINE = /^\s+at [^\n]*data:/i;
  * {@link scrubStackText} for a text of any size, scrubbed BEFORE it is cut to a length cap (#688): a cut taken first can land inside a multi-line
  * `data:` body whose closer lies past it, and the body lines left at the cut are then read as the stack's own trailing frames.
  * A text within `limit` (default {@link SCRUB_INPUT_LIMIT}) is scrubbed whole. A longer one is read only up to the bound, FAIL-CLOSED: its span structure
- * is unknowable past the cut, so a frame line the cut splits and everything from the first line that may open a `data:` span is dropped (frames are lost, body text never ships;
- * the same rule as an unclosed span, #681).
+ * is unknowable past the cut, so a frame or header-path line the cut splits and everything from the first line that may open a `data:` span is dropped (frames are lost, body text never ships;
+ * the same rule as an unclosed span, #681). An opener is ANY line naming `data:`, even the redacted marker: the scrubber itself reads a
+ * redacted-looking `data:` followed by a body as open, so a text already scrubbed and still over the bound loses its frames from the first
+ * redacted one (never leaks).
  */
 export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): string {
   if (text.length <= limit) return scrubStackText(text);
   const lines = text.slice(0, limit).split('\n');
-  // The line the cut splits is dropped when the scrubber would have scrubbed it whole (a frame: a URL cut inside its `user:password` no longer
+  // The line the cut splits is dropped when the scrubber would have scrubbed it whole (a frame, or the start of a decorated header path: a URL cut inside its `user:password` no longer
   // parses as one, so its prefix would ship); a message line is left alone by the scrubber, so cutting it costs nothing.
   const split = lines[lines.length - 1] as string;
-  if (scrubFrameLine(split) !== undefined) lines.pop();
+  if (scrubFrameLine(split) !== undefined || HEADER_PATH_START.test(split)) lines.pop();
   const open = lines.findIndex(
     (line) => DATA_FRAME_LINE.test(line) || dataFrameSeparator(line) >= 0,
   );
