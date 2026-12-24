@@ -70,9 +70,9 @@ export { BugseeExceptionFilter };
  * resolves) and UNHANDLED when it throws (or rejects): the error then escaped the app (#689). This is the escape hatch instead of
  * registering {@link BugseeExceptionFilter}.
  *
- * With the default `interceptor` seam installed the interceptor has already filed the error (unhandled) before any filter runs,
- * and the client keeps ONE report per error, so the interceptor's verdict stands; use `errorCapture: 'filter'` or the decorator alone
- * for the filter's verdict to count.
+ * With the `interceptor` seam installed (`setupNest`'s default) the interceptor has already filed the error (unhandled) before any
+ * filter runs, and the client keeps ONE report per error, so the interceptor's verdict stands. For the filter's verdict to count, wire
+ * `createBugseeMiddleware()` and the decorated filter without the interceptor.
  */
 export function BugseeExceptionCaptured(givenOptions: NestAdapterOptions = {}): MethodDecorator {
   // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw out of the class definition.

@@ -60,6 +60,31 @@ const descriptionOf = (client: ReturnType<typeof fakeClient>): string =>
   (client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }])[1]
     .extraDescription;
 
+describe('installBugseeNitro: handled by provenance (#689)', () => {
+  it.each([
+    [['request'], true],
+    [['request', 'response'], true],
+    [['unhandledRejection'], true],
+    [['uncaughtException'], true],
+    [['cache'], false],
+    [['plugin'], false],
+    [undefined, false], // the application called event.captureError() itself
+    [[], false],
+  ] as const)('tags %j files unhandled=%s', (tags, unhandled) => {
+    const client = fakeClient();
+    const { nitroApp, fireError } = fakeNitro();
+    installBugseeNitro(nitroApp, { appToken: 'tok', launch: () => client as never });
+    fireError(new Error('x'), tags === undefined ? undefined : { tags: [...tags] });
+    const options = (client.logException.mock.calls[0] as unknown as [unknown, unknown])[1] as {
+      mechanism?: string;
+      unhandled?: boolean;
+    };
+    expect(options.mechanism).toBe('http-error');
+    expect('unhandled' in options).toBe(unhandled);
+    expect(options.unhandled === true).toBe(unhandled);
+  });
+});
+
 describe('installBugseeNitro', () => {
   // `relaunch()` stops the launched client and starts another; the hooks installed ONCE at server start
   // must follow it, never keep reporting into the stopped one.
@@ -243,7 +268,7 @@ describe('installBugseeNitro', () => {
 
     // The H3-status probe must tolerate anything Nitro hands it — `null?.statusCode` is the whole point of
     // the optional chain.
-    expect(() => fireError(thrown)).not.toThrow();
+    expect(() => fireError(thrown, { tags: ['request'] })).not.toThrow();
     expect(client.logException).toHaveBeenCalledWith(
       thrown,
       expect.objectContaining({

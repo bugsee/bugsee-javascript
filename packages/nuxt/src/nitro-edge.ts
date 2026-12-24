@@ -164,7 +164,8 @@ export function installBugseeNitroEdge(
           await asInternalClient(target).logException(error, {
             mechanism: 'http-error',
             detected: true, // a request error the hook caught: flood-controlled like an HTTP error
-            unhandled: true, // Nitro's `error` hook is no recovery path, and the isolate survives: `handled: false`, never a crash (#689)
+            // h3's request error is no recovery path and the isolate survives: `handled: false`, never a crash (#689); an app's `captureError`, a cache or plugin error is not that
+            ...(isUnrecoveredNitroError(context) ? { unhandled: true } : {}),
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
           });
           // `undefined` (Infinity / 2^31-1 ms or more, see resolveFlushTimeout) is the unbounded form.
@@ -210,6 +211,8 @@ export {
   type LifecycleEventType,
   type ReportAttachmentInput,
 } from '@bugsee/vercel-edge';
+
+import { isUnrecoveredNitroError } from './nitro-tags';
 
 /** Options for the edge {@link relaunch}: the launch options plus the same launch seam as {@link InstallBugseeNitroEdgeOptions}. */
 export interface NitroEdgeRelaunchOptions extends BugseeEdgeLaunchOptions {

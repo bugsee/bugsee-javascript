@@ -64,7 +64,7 @@ The two middlewares are also exported as `requestHandler()` (mount first) and `e
 
 - Opens a per-request context, so anything reported inside a route is attributed to that request and stays isolated across concurrent requests.
 - Continues an inbound W3C `traceparent` and records an `http.server` transaction named after the route pattern.
-- Reports unhandled route errors with the request context merged in, then re-throws them through `next(err)`. The report is `handled: false` (never a crash): an error middleware you chain after ours is not visible to the SDK, and Express's default 500 is not a recovery.
+- Reports unhandled route errors with the request context merged in, then re-throws them through `next(err)`. The report is `handled: false` (never a crash): the SDK does not inspect the error middleware you chain after ours, and Express's default 500 is not a recovery.
 - With no SDK launched, the middleware is a transparent no-op.
 
 ## Options

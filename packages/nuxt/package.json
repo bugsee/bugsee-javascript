@@ -42,6 +42,7 @@
   "dependencies": {
     "@bugsee/adapter-kit": "workspace:*",
     "@bugsee/core": "workspace:*",
+    "@bugsee/util": "workspace:*",
     "@bugsee/vercel-edge": "workspace:*",
     "@bugsee/vue": "workspace:*",
     "@bugsee/bugsee": "workspace:*",

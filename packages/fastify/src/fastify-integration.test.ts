@@ -10,7 +10,7 @@ import {
   RequestContextStoreToken,
 } from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setupFastify } from './index';
 
@@ -419,5 +419,58 @@ describe('fastify adapter — a context field the app broke with an accessor nev
     } finally {
       await app.close();
     }
+  });
+});
+
+// #689: the app's own `setErrorHandler` is a recovery path the SDK can see through `request.server.errorHandler`, and the default is not.
+describe('fastify adapter: handled by recovery path (real Fastify, #689)', () => {
+  const run = async (install: (app: FastifyInstance) => void) => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+    });
+    clients.push(client);
+    const app = Fastify({ logger: false });
+    setupFastify(app);
+    install(app);
+    app.get('/boom', async () => {
+      throw new Error('route boom');
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const port = (app.server.address() as AddressInfo).port;
+      const res = await fetchWithDeadline(`http://127.0.0.1:${port}/boom`);
+      const body = await res.text();
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      return { status: res.status, body, bundle: parseBundle(bundles[0] as Uint8Array) };
+    } finally {
+      await app.close();
+    }
+  };
+
+  it("Fastify's default handler: UNHANDLED (handled:false, http-error)", async () => {
+    const { status, bundle } = await run(() => {});
+    expect(status).toBe(500);
+    expect(bundle.request.source.mechanism).toBe('http-error');
+    expect(bundle.crash.handled).toBe(false);
+  });
+
+  it("the app's own setErrorHandler answered: HANDLED, and its response is untouched", async () => {
+    const { status, body, bundle } = await run((app) => {
+      app.setErrorHandler((_error, _request, reply) => {
+        reply.status(503).send('app recovered');
+      });
+    });
+    expect(status).toBe(503);
+    expect(body).toBe('app recovered');
+    expect(bundle.request.source.mechanism).toBe('http-error');
+    expect(bundle.crash.handled).toBe(true);
   });
 });

@@ -48,7 +48,7 @@ import { setupFastify } from "@bugsee/fastify";
 `setupFastify` installs lifecycle hooks that cover the whole app:
 
 - `onRequest` opens a per-request context, continues an inbound W3C `traceparent` and starts an `http.server` transaction.
-- `onError` reports an unhandled route error with the request context merged in, as `handled: false` (never a crash). Fastify runs this hook only for an error the reply sends back, and your own `setErrorHandler` is not visible to the SDK.
+- `onError` reports a route error with the request context merged in. It is `handled: false` (never a crash) unless your app installed its own `setErrorHandler`, which counts as a recovery path and files it `handled: true`. Fastify runs this hook before your handler, so the SDK decides by whether a custom handler exists, not by what it returns.
 - `onResponse` finishes the transaction with the route pattern and status.
 - `onRequestAbort` finishes it as cancelled when the client aborts.
 

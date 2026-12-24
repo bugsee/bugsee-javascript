@@ -27,6 +27,7 @@ import {
   reportGuarded,
   resolveFailClosedBoolean,
 } from '@bugsee/core';
+import { isUnrecoveredNitroError } from './nitro-tags';
 
 /** The Nitro error-hook context subset we read (structural; no `nitropack` dep). */
 export interface NitroErrorContext {
@@ -152,7 +153,8 @@ export function installBugseeNitro(
       callSiteBoundary: bugseeNuxtErrorHook,
       attribution: { name: 'nuxt.request-error', params: requestErrorParams(context) },
       mechanism: 'http-error',
-      unhandled: true, // Nitro's `error` hook is no recovery path: the response is Nitro's own error page (#689)
+      // h3's request error (Nitro's own error page) is no recovery path (#689); an app's `captureError`, a cache or plugin error is not that
+      ...(isUnrecoveredNitroError(context) ? { unhandled: true } : {}),
     });
   });
 
