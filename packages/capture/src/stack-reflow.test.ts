@@ -349,6 +349,7 @@ describe('scrubStackLikeText: a data: body is one unit (review of PR 727)', () =
 
   it('a data: on a later line does not make a single prose frame a stack', () => {
     expect(scrubStackLikeText('see at f (/a.js:1:2)\ndata: x')).toBeUndefined();
+    expect(scrubStackLikeText('see at f (/a.js:1:2)\nnext (data:x)')).toBeUndefined();
   });
 
   it('a quote followed by a plus inside a URL does not close the string', () => {
@@ -435,6 +436,56 @@ describe('scrubStackLikeText: review round 2 of PR 727', () => {
     expect(out).toBeDefined();
     expect(out).not.toContain('alice');
     expect(out).not.toContain('at f');
+  });
+});
+
+describe('scrubStackLikeText: narrow review of PR 727', () => {
+  it('the last frame of an escaped stack string is scrubbed whatever follows its closing quote', () => {
+    const frame = 'at f (https://h.example/a.js?token=SECRET10:1:2)';
+    const base = scrubStackLikeText(`"E\\n    ${frame}"`) as string;
+    expect(base).not.toContain('SECRET10');
+    for (const tail of [',5]', ';', ',null]', ',true}', '.', '+x', '|', '>', '/', ',']) {
+      const out = scrubStackLikeText(`"E\\n    ${frame}"${tail}`);
+      expect(out).toBe(base + tail);
+    }
+  });
+
+  it('an earlier quote that is not a boundary does not hide a later closing one', () => {
+    const out = scrubStackLikeText(
+      '"E\\n    at f (https://h.example/a.js?x=1:2:3\'+x&token=SECRET11:3:4)",5]',
+    );
+    expect(out).not.toContain('SECRET11');
+    expect(out?.endsWith('",5]')).toBe(true);
+  });
+
+  it('a data: that opens no location (a property, a bracketed word) splits nothing', () => {
+    for (const mid of ['{ data: 1, [cause]: Error: y', 'at g [data: x]']) {
+      const out = scrubStackLikeText(
+        `E at f (https://h.example/a.js?token=SECRET12:1:2) ${mid} at h (https://h.example/b.js?token=SECRET13:5:6) at i (https://h.example/c.js?token=SECRET14:7:8)`,
+      );
+      expect(out).toBeDefined();
+      for (const n of [12, 13, 14]) expect(out).not.toContain(`SECRET${n}`);
+    }
+  });
+
+  it('prose that says "at data:<path>" is not a stack', () => {
+    for (const text of [
+      'stored at data:/var/db and ok',
+      'Volume mounted at data:/mnt/vol1 is full',
+      'see the value at data:/users/12',
+      'look at data:,hello',
+    ]) {
+      expect(scrubStackLikeText(text)).toBeUndefined();
+    }
+  });
+
+  it('a data: location after "(", "@" or file:/// still opens a body', () => {
+    for (const open of ['(data:', '( data:', '(file:///data:', '(//data:']) {
+      const out = scrubStackLikeText(
+        `Error: x\n    at f ${open}text/javascript,Q at QSECRET (/p/a.js:1:2) x:2:3)`,
+      );
+      expect(out).not.toContain('QSECRET');
+    }
   });
 });
 

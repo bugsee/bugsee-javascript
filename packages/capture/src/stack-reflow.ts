@@ -32,11 +32,15 @@ import {
 
 const R = 114;
 const LF = 10;
-/** The scheme of an inline script, any case (the scrubber reads it that way), not inside a word (`metadata:`); one regexp, its position set before each search. */
-const DATA_SCHEME = /(?:^|\W)data:/gi;
-/** Where the first `data:` at or after `from` starts (at the character before it, when there is one), else -1. */
+/**
+ * Where a `data:` location opens, as the scrubber reads one (any case): after a `(` or an `@` (the scrubber reads no `at data:` as one),
+ * with the blanks, `file://` and slashes it allows between. A `data:` property, a word like `metadata:`, a bracketed `[data: x]` opens nothing. One regexp, its
+ * position set before each search; the match starts at the opener (the `(` or `@`).
+ */
+const DATA_SCHEME = /[(@]\s*(?:file:\/\/)?\/*data:/gi;
+/** Where the first data location at or after `from` opens, else -1. */
 const findData = (text: string, from = 0): number => {
-  DATA_SCHEME.lastIndex = from - 1; // below 0 it reads as 0
+  DATA_SCHEME.lastIndex = from;
   return DATA_SCHEME.exec(text)?.index ?? -1;
 };
 
@@ -233,19 +237,22 @@ const endsAString = (text: string, from: number): boolean =>
 // the end of the text, a closing bracket or blank; or a `,` / `:` and then the value around it (a key, a bracket, a blank), not URL content (`',&token=…`)
 const STRING_END = /^(?:[})\]\s]|[,:][\s"'{[}\]]|$)/;
 
+const QUOTE = /["']/g;
 /**
- * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`), else
- * -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
+ * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`) and stands at a
+ * boundary of the enclosing value, else the last one after a position, else -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
  * with (`"}`, `","code":5}`): the scrubber reads a frame by the end of its line, so that text is set aside before the scrub and put back after it.
  */
-const QUOTE = /["']/g;
 const closingQuote = (text: string, from: number): number => {
+  let last = -1;
   QUOTE.lastIndex = from;
   for (let quote = QUOTE.exec(text); quote; quote = QUOTE.exec(text)) {
-    if (endsInPosition(text, from, quote.index) && endsAString(text, quote.index + 1))
-      return quote.index;
+    if (!endsInPosition(text, from, quote.index)) continue;
+    if (endsAString(text, quote.index + 1)) return quote.index;
+    last = quote.index;
   }
-  return -1;
+  // none stands at a boundary (`",5]`, `";`): the last one after a position still ends the string (a stack is scrubbed whole rather than left in the tail)
+  return last;
 };
 
 /** A text with its escaped breaks turned into real line breaks, and what followed the stack string it held (see {@link closingQuote}). */
