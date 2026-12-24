@@ -136,9 +136,11 @@ function sanitizeAddress(
     return `${name}:${REDACTED_URL_ENCODED}`;
   }
   // And backs off before a secret the cut would leave half-written (#700): a partial token no longer matches the shape rules.
-  const cut = clipped ? normalised.replace(/%[0-9A-Fa-f]?$/, '') : normalised;
-  const unfinished = clipped ? unfinishedSecretStart(cut) : -1;
-  const url = unfinished < 0 ? cut : cut.slice(0, unfinished);
+  // The back-off can itself cut inside an escape (`%2AKIA…`: the `A` is both a hex digit and a shape start), so the partial-escape trim runs AFTER it.
+  const unfinished = clipped ? unfinishedSecretStart(normalised) : -1;
+  const url = clipped
+    ? (unfinished < 0 ? normalised : normalised.slice(0, unfinished)).replace(/%[0-9A-Fa-f]?$/, '')
+    : normalised;
   const result = sanitizeBounded(
     url,
     scheme === null ? undefined : scheme[0].length,

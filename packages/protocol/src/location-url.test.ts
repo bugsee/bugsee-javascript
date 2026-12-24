@@ -550,6 +550,19 @@ describe('sanitizeLocationUrl: the rule table', () => {
       expect(out).not.toContain('eyJ');
       expect(out.startsWith('https://x.test/aaaa')).toBe(true);
     });
+    it('the back-off never leaves half a percent-escape glued to the marker (#700)', () => {
+      for (const [tail, half] of [
+        ['%2AKIA1234567890', '%2'],
+        ['%AeyJabcdef', '%A'],
+        ['%eyJabcdef', '%'],
+      ] as const) {
+        const pad = 'a'.repeat(8192 - 'https://x.test/'.length - 3); // the cut lands inside the tail
+        const out = sanitizeLocationUrl(`https://x.test/${pad}${tail}`);
+        expect(out.endsWith(MARK)).toBe(true);
+        expect(out.slice(0, -MARK.length)).not.toMatch(/%[0-9A-Fa-f]?$/);
+        expect(out.slice(0, -MARK.length).endsWith(`a${half}`)).toBe(false);
+      }
+    });
     it('an address within the cap is never backed off (only a CUT can leave a half secret)', () => {
       const url = 'https://x.test/p?v=eyJhbGciOiJIUzI1NiJ9';
       const out = sanitizeLocationUrl(url);
