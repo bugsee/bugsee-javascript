@@ -251,12 +251,12 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
     this.#pending = undefined;
     // Bounded: a report still unread long after it was filed (a pipeline backed up behind a slow upload) says nothing about why the
     // process dies now, and an exit that late is more likely someone else's.
-    if (this.#now() - pending.at > UPGRADE_ON_EXIT_WINDOW_MS) return;
-    neverThrow(() =>
+    neverThrow(() => {
+      if (this.#now() - pending.at > UPGRADE_ON_EXIT_WINDOW_MS) return;
       this.handleReportingRequest(
         this.createCrashReport({ ...pending.init, upgradeOf: pending.request }),
-      ),
-    );
+      );
+    });
   }
 }
 

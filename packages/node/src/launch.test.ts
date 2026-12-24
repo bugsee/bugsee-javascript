@@ -1044,6 +1044,27 @@ describe('launch', () => {
       expect(issueTypes(transport)).toEqual(['crash/uncaught']);
     });
 
+    it('an exit later than the window (by the launch clock) is not this exception’s death', async () => {
+      let now = 0;
+      const fp = fakeProcess();
+      fp.addHostListener('uncaughtException');
+      const transport = uploadTransport();
+      const client = launchTracked(
+        'tok',
+        baseOptions({
+          process: fp.proc,
+          transport,
+          captureStore: memStore(),
+          clock: { wallNow: () => 1000, monotonicNow: () => now },
+        }),
+      );
+      fp.fire('uncaughtException', new Error('late exit'));
+      now = 60_000;
+      fp.fire('exit', 1);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['error/uncaught']);
+    });
+
     it('exit code 0: the process left cleanly, the report stays an error', async () => {
       const { fp, transport, client } = setup();
       fp.fire('uncaughtException', new Error('logged, then process.exit(0)'));

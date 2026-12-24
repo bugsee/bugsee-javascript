@@ -1627,8 +1627,8 @@ function buildLaunch(
     }
 
     // A host `uncaughtException` listener that ends the process (`process.exit(1)` called synchronously) made the
-    // detector file a SURVIVING error for a process that died: on a non-zero exit it is upgraded to the crash it was (core only does so
-    // while assembly has not read the report, within a short window of the exception, and never for the SDK's own exit). Any other exit code (0) changes nothing. The
+    // detector file a SURVIVING error for a process that died: on a non-zero exit it is upgraded to the crash it was (the provider bounds it to a short window of the
+    // exception, core only upgrades a report assembly has not read, and the SDK's own exit is skipped here). Any other exit code (0) changes nothing. The
     // marker rewrite is synchronous, so the order against the buffer flush below does not matter.
     const upgradeOnExit = (code: unknown): void => {
       if (!sdkExiting) uncaughtDetection.upgradeOnExit(code);
