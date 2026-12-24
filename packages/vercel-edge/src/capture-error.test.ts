@@ -1,6 +1,6 @@
 import { clearCarrierClient, setCarrierClient } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
-import { captureEdgeError } from './capture-error';
+import { captureEdgeCallSite, captureEdgeError } from './capture-error';
 import type { Bugsee } from './launch';
 
 const clientWith = (logException: (e: unknown, o?: unknown) => Promise<unknown>) =>
@@ -30,6 +30,38 @@ describe('captureEdgeError', () => {
       callSiteStack: expect.any(String),
     });
     expect((logException.mock.calls as unknown[][])[0]?.[1]).not.toHaveProperty('uncaught'); // never a crash (#678)
+  });
+
+  it('files a HANDLED report (no unhandled flag) when the app recovered, still never a crash (#684)', () => {
+    const logException = vi.fn(() => Promise.resolve({ ok: true }));
+    const error = new Error('boom');
+    captureEdgeError(error, { client: clientWith(logException), recovered: true });
+    expect(logException).toHaveBeenCalledWith(error, {
+      mechanism: 'uncaught',
+      detected: true,
+      callSiteStack: expect.any(String),
+    });
+    captureEdgeError(error, { client: clientWith(logException), recovered: false });
+    expect((logException.mock.calls as unknown[][])[1]?.[1]).toMatchObject({ unhandled: true });
+  });
+
+  it('uses a caller-captured call-site stack verbatim instead of capturing its own (#684)', () => {
+    const logException = vi.fn(() => Promise.resolve({ ok: true }));
+    captureEdgeError('x', {
+      client: clientWith(logException),
+      callSiteStack: 'at hook (app.ts:1:1)',
+    });
+    expect((logException.mock.calls as unknown[][])[0]?.[1]).toMatchObject({
+      callSiteStack: 'at hook (app.ts:1:1)',
+    });
+  });
+
+  it('captureEdgeCallSite returns the stack above the boundary (the hook caller), without the hook itself', () => {
+    const hook = () => captureEdgeCallSite(hook);
+    const callerOfHook = () => hook();
+    const stack = callerOfHook();
+    expect(stack).toContain('callerOfHook');
+    expect(stack).not.toMatch(/at (?:\S+\.)?hook /);
   });
 
   it('falls back to the isolate singleton client (carrier) when none is given', () => {

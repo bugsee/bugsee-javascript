@@ -55,7 +55,7 @@ SDK-internal problems found while a handler runs (an invalid `flushTimeoutMs`, a
 
 ### Hono
 
-`withBugsee` only sees errors that propagate out of your handler, and Hono catches a route's thrown error and answers through `app.onError` (by default a plain `500`), so nothing would be reported. Register `honoOnError()` as the app's error handler: it reports the error, then answers as Hono would have. Pass the app itself to `withBugsee`.
+`withBugsee` only sees errors that propagate out of your handler, and Hono catches a route's thrown error and answers through `app.onError` (by default a plain `500`), so nothing would be reported. Register `honoOnError()` as the app's error handler: it reports the error and answers as Hono would have. Pass the app itself to `withBugsee`.
 
 ```ts
 import { honoOnError, withBugsee } from '@bugsee/cloudflare';
@@ -70,7 +70,7 @@ app.get('/boom', () => {
 export default withBugsee((env) => env.BUGSEE_APP_TOKEN, app);
 ```
 
-A Hono `HTTPException` is deliberate control flow and is not reported; its own response is returned with the headers your middleware set, and unexpected errors are also logged with `console.error`, as Hono's default does. To keep your own error response (a JSON body, say), pass it inline as `app.onError(honoOnError({ handler: (err, c) => c.json({ error: 'internal' }, 500) }))` (stored in a variable first, give the context type: `honoOnError<Context>({ ... })` with `Context` from `hono`): unexpected errors are reported first, then your handler runs for every error (an `HTTPException` included) and its response is used. If your handler rethrows, the same error is not reported twice.
+A Hono `HTTPException` is deliberate control flow and is not reported; its own response is returned with the headers your middleware set, and unexpected errors are also logged with `console.error`, as Hono's default does. To keep your own error response (a JSON body, say), pass it inline as `app.onError(honoOnError({ handler: (err, c) => c.json({ error: 'internal' }, 500) }))` (stored in a variable first, give the context type: `honoOnError<Context>({ ... })` with `Context` from `hono`): your handler runs for every error (an `HTTPException` included) and its response is used. The report is filed once your handler settles: handled if it returned a response, unhandled if it threw or rejected (the same error rethrown is not reported twice). A handler that never settles files nothing; without a `handler` the report is filed immediately, as unhandled.
 
 A sub-app with no `onError` of its own falls through to the parent's `honoOnError()`. A sub-app with its own `onError` handles its errors itself, so wrap that handler to keep its response: `sub.onError(honoOnError({ handler: yourSubHandler }))`. To skip errors your handler maps to expected responses (a validation error to a 400, say), use the global `ignoreErrors` option.
 

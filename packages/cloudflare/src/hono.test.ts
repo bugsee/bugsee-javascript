@@ -68,7 +68,7 @@ describe('honoOnError', () => {
     expect(logException).not.toHaveBeenCalled();
   });
 
-  it('reports then delegates to the app handler, whose response wins', async () => {
+  it('delegates to the app handler, whose response wins, and reports', async () => {
     const { client, logException } = fakeClient();
     const app = new Hono();
     app.get('/boom', () => {
@@ -250,7 +250,7 @@ describe('honoOnError fidelity with Hono default', () => {
     expect(spy).toHaveBeenCalledWith(error);
   });
 
-  it('reports BEFORE the app handler runs', async () => {
+  it('reports AFTER the app handler settles (the verdict decides the flag, #684)', async () => {
     const order: string[] = [];
     const client = {
       logException: () => {
@@ -272,7 +272,187 @@ describe('honoOnError fidelity with Hono default', () => {
       }),
     );
     await app.request('/boom');
-    expect(order).toEqual(['report', 'handler']);
+    expect(order).toEqual(['handler', 'report']);
+  });
+});
+
+describe('honoOnError recovery classification (#684)', () => {
+  const flagsOf = (logException: { mock: { calls: unknown[][] } }) =>
+    logException.mock.calls.map((c) => ({
+      msg: (c[0] as Error).message,
+      unhandled: (c[1] as { unhandled?: boolean }).unhandled,
+    }));
+  const run = async (handler: unknown, error = new Error('orig')) => {
+    const { client, logException } = fakeClient();
+    const onErrorHandler = honoOnError({ client, handler: handler as never });
+    const c = {
+      text: (t: string, s: number) => new Response(t, { status: s }),
+      newResponse: vi.fn(),
+    };
+    let out: unknown;
+    let thrown: unknown;
+    try {
+      out = await onErrorHandler(error, c as never);
+    } catch (e) {
+      thrown = e;
+    }
+    return { logException, out, thrown };
+  };
+
+  it('files HANDLED when a sync handler returns a response', async () => {
+    const { logException, out } = await run(
+      (_e: Error, c: { text: (t: string, s: number) => Response }) => c.text('ok', 500),
+    );
+    expect(await (out as Response).text()).toBe('ok');
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: undefined }]);
+  });
+
+  it('files HANDLED when an async handler resolves', async () => {
+    const { logException, out } = await run(() => Promise.resolve(new Response('ok')));
+    expect(await (out as Response).text()).toBe('ok');
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: undefined }]);
+  });
+
+  it('files UNHANDLED and rethrows when a sync handler throws', async () => {
+    const boom = new Error('again');
+    const { logException, thrown } = await run(() => {
+      throw boom;
+    });
+    expect(thrown).toBe(boom);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
+  it('files UNHANDLED and rejects when an async handler rejects', async () => {
+    const boom = new Error('again');
+    const { logException, thrown } = await run(() => Promise.reject(boom));
+    expect(thrown).toBe(boom);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
+  it('files UNHANDLED for the original error when the handler throws a DIFFERENT error', async () => {
+    const { logException, thrown } = await run(() => {
+      throw new Error('different');
+    });
+    expect((thrown as Error).message).toBe('different');
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
+  it('keeps the hook call-site stack for a stack-less throw filed after an ASYNC handler settles', async () => {
+    const { client, logException } = fakeClient();
+    const handler = honoOnError({
+      client,
+      // settles from a timer: the continuation then has NO async frames of the hook on its stack
+      handler: (() => new Promise((r) => setTimeout(() => r(new Response('ok')), 0))) as never,
+    });
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const frameFromHonoHook = () => handler('plain string' as never, c as never);
+    await frameFromHonoHook();
+    const opts = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(opts.callSiteStack).toContain('frameFromHonoHook');
+  });
+
+  it('files UNHANDLED when the handler returns an object whose then getter throws', () => {
+    const hostile = Object.defineProperty({}, 'then', {
+      get(): never {
+        throw new Error('getter');
+      },
+    });
+    const { client, logException } = fakeClient();
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const out = honoOnError({ client, handler: (() => hostile) as never })(
+      new Error('orig'),
+      c as never,
+    );
+    expect(out).toBe(hostile);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
+  it("files UNHANDLED when the returned thenable's then THROWS when called", () => {
+    const hostile = Object.defineProperty({}, 'then', {
+      value: (): never => {
+        throw new Error('then');
+      },
+    });
+    const { client, logException } = fakeClient();
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const out = honoOnError({ client, handler: (() => hostile) as never })(
+      new Error('orig'),
+      c as never,
+    );
+    expect(out).toBe(hostile);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
+  it('reads then ONCE: a getter that works the first time and throws the second still files HANDLED', async () => {
+    let reads = 0;
+    const res = new Response('ok');
+    const flaky = Object.defineProperty({}, 'then', {
+      get() {
+        reads += 1;
+        if (reads > 1) throw new Error('second read');
+        return (onOk: (r: Response) => unknown) => Promise.resolve(onOk(res));
+      },
+    });
+    const { client, logException } = fakeClient();
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const out = honoOnError({ client, handler: (() => flaky) as never })(
+      new Error('orig'),
+      c as never,
+    );
+    await out;
+    expect(reads).toBe(1);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: undefined }]);
+  });
+
+  it('files UNHANDLED immediately when there is no app handler', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { client, logException } = fakeClient();
+    const c = {
+      text: (t: string, s: number) => new Response(t, { status: s }),
+      newResponse: vi.fn(),
+    };
+    await honoOnError({ client })(new Error('orig'), c as never);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
+  });
+
+  it('files nothing for an HTTPException routed to the handler, whether it returns, throws or rejects', async () => {
+    const http = new HTTPException(401);
+    expect((await run(() => new Response('a'), http as never)).logException).not.toHaveBeenCalled();
+    expect(
+      (
+        await run(() => {
+          throw new Error('t');
+        }, http as never)
+      ).logException,
+    ).not.toHaveBeenCalled();
+    expect(
+      (await run(() => Promise.reject(new Error('r')), http as never)).logException,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('end to end through withBugsee: a handler that rethrows the SAME error is only ever filed unhandled', async () => {
+    const { client, logException } = fakeClient();
+    vi.spyOn(cfLaunch, 'launch').mockReturnValue(client);
+    const app = new Hono();
+    app.get('/boom', () => {
+      throw new Error('route failed');
+    });
+    app.onError(
+      honoOnError({
+        client,
+        handler: (e: Error) => {
+          throw e;
+        },
+      }),
+    );
+    const worker = withBugsee('tok', app);
+    await Promise.resolve(worker.fetch(new Request('https://x.test/boom'), {}, ctxStub())).catch(
+      () => undefined,
+    );
+    expect(
+      logException.mock.calls.every((c) => (c[1] as { unhandled?: boolean }).unhandled === true),
+    ).toBe(true);
+    expect(logException.mock.calls.length).toBeGreaterThanOrEqual(1); // fakeClient has no core dedup; the real client drops the 2nd call (client.ts instance dedup)
   });
 });
 

@@ -1,10 +1,15 @@
-import { readCallerOptions } from '@bugsee/util';
-import { type Bugsee, type CaptureEdgeErrorOptions, captureEdgeError } from '@bugsee/vercel-edge';
+import { ReflectApply, readCallerOptions } from '@bugsee/util';
+import {
+  type Bugsee,
+  type CaptureEdgeErrorOptions,
+  captureEdgeCallSite,
+  captureEdgeError,
+} from '@bugsee/vercel-edge';
 
 // Hono integration for Workers. `withBugsee` only observes errors that PROPAGATE out of the handler; Hono's
 // `compose` catches a route's throw and answers through `app.onError` (default: a plain 500), so the throw
 // never reaches the wrapper and nothing is reported. `honoOnError` is the `app.onError` handler that reports
-// first, then answers as Hono would have. Structural types only: `hono` is not a dependency.
+// and answers as Hono would have. Structural types only: `hono` is not a dependency.
 
 /** The slice of Hono's context the handler touches (structural: a real `Context` is assignable). */
 export interface HonoErrorContextLike {
@@ -14,7 +19,10 @@ export interface HonoErrorContextLike {
   newResponse(data: any, init: any): Response;
 }
 
-/** An app-owned `app.onError` handler, run AFTER the report; its response wins. */
+/**
+ * An app-owned `app.onError` handler: its response wins. It is a recovery path, so the report waits for its verdict:
+ * HANDLED if it returns a response, UNHANDLED if it throws/rejects (#684). A handler that never settles files nothing.
+ */
 export type HonoErrorHandler<C extends HonoErrorContextLike = HonoErrorContextLike> = (
   error: Error,
   c: C,
@@ -39,7 +47,7 @@ const isHttpException = (err: unknown): err is { getResponse(): Response } => {
 };
 
 /**
- * Build a Hono `app.onError` handler that reports the error to Bugsee, then responds.
+ * Build a Hono `app.onError` handler that reports the error to Bugsee and responds.
  *
  * ```ts
  * const app = new Hono();
@@ -63,21 +71,61 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
     'onError',
     'handler',
   ]);
-  return (error, c) => {
-    // An HTTPException is deliberate control flow: not reported, but still routed to the app's handler.
-    // The report is sent BEFORE the handler runs. If the handler rethrows, `withBugsee` captures the same
-    // error object again; the client's instance dedup makes that second capture a no-op.
+  const onError = (error: Error, c: C): Response | Promise<Response> => {
     const deliberate = isHttpException(error);
-    if (!deliberate) {
+    // Captured NOW (not for a never-reported HTTPException): a report filed after an async handler settles would see only
+    // microtask frames (#684).
+    const callSiteStack = deliberate ? undefined : captureEdgeCallSite(onError);
+    const file = (recovered: boolean): void => {
       captureEdgeError(error, {
         ...(options.client !== undefined ? { client: options.client } : {}),
         ...(options.carrier !== undefined ? { carrier: options.carrier } : {}),
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        recovered,
+        ...(callSiteStack !== undefined ? { callSiteStack } : {}),
       });
-    }
+    };
     if (options.handler !== undefined) {
-      return options.handler(error, c);
+      // The app supplied a recovery path, so the report waits for its verdict (#684): handled if it returns a response,
+      // unhandled if it throws or rejects (the same error rethrown is then deduped by the client: still ONE report).
+      // An HTTPException is deliberate control flow: not reported, but still routed to the handler.
+      let result: Response | Promise<Response>;
+      try {
+        result = options.handler(error, c);
+      } catch (thrown) {
+        if (!deliberate) file(false);
+        throw thrown;
+      }
+      if (deliberate) return result;
+      // `then` is read ONCE and called through that reference: a hostile getter or a throwing `then` proves no recovery.
+      let thenFn: unknown;
+      try {
+        thenFn = (result as Promise<Response> | null)?.then;
+      } catch {
+        file(false);
+        return result;
+      }
+      if (typeof thenFn !== 'function') {
+        file(true);
+        return result;
+      }
+      try {
+        return ReflectApply(thenFn, result, [
+          (res: Response) => {
+            file(true);
+            return res;
+          },
+          (thrown: unknown) => {
+            file(false);
+            throw thrown;
+          },
+        ]) as Promise<Response>;
+      } catch {
+        file(false);
+        return result;
+      }
     }
+    if (!deliberate) file(false); // no app recovery path: Hono's default 500 is not one
     if (deliberate) {
       // Same as Hono's default: keep the headers set on the context.
       const res = error.getResponse();
@@ -86,4 +134,5 @@ export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLik
     console.error(error); // Hono's default logs the error; keep it visible in `wrangler tail`
     return c.text('Internal Server Error', 500);
   };
+  return onError;
 }
