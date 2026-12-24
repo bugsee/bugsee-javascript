@@ -113,7 +113,7 @@ describe('settleThenReport', () => {
     type Cb = { ok: (v: unknown) => void; no: (e: unknown) => void };
     const swallow = (fn: () => void): void => {
       try {
-        fn(); // the reject callback rethrows
+        fn(); // tolerated: the reject callback no longer throws
       } catch {
         // swallowed
       }
@@ -168,7 +168,7 @@ describe('settleThenReport', () => {
           try {
             no(boom);
           } catch {
-            // the reject callback rethrows
+            // tolerated: the reject callback no longer throws
           }
         }),
       fileNo,
