@@ -2681,6 +2681,145 @@ describe('launch (webview)', () => {
       expect(secure.at(-1)?.p).toEqual([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]);
     });
 
+    describe('the secure-field focus flag on the wire', () => {
+      const field = (top: number) => ({ ...secureEl(top), localName: 'input' });
+
+      it('rides the secure message and the snapshot pull while a secure field has focus, and clears on blur', () => {
+        const fake = fakeGlobal();
+        const el = field(10);
+        const dom = fakeDomDocument({ [SECURE_INPUT]: [el, secureEl(30)] });
+        const doc = dom.document as unknown as { activeElement?: unknown };
+        track(
+          'tok',
+          baseOptions({ global: fake.global, document: dom.document as unknown as Document }),
+        );
+        doc.activeElement = el;
+        dom.emit('focus'); // the document focus event every focus change already fires
+        const focusedPush = fake
+          .msgs()
+          .filter((m): m is SecureMessage => m.k === 'secure')
+          .at(-1);
+        expect(focusedPush?.p).toEqual([
+          { type: 'text', top: 10, left: 11, bottom: 12, right: 13, focused: true },
+          { type: 'text', top: 30, left: 31, bottom: 32, right: 33 },
+        ]);
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(focusedPush?.p);
+        doc.activeElement = undefined;
+        dom.emit('blur');
+        const blurredPush = fake
+          .msgs()
+          .filter((m): m is SecureMessage => m.k === 'secure')
+          .at(-1);
+        expect(blurredPush?.p).toEqual([
+          { type: 'text', top: 10, left: 11, bottom: 12, right: 13 },
+          { type: 'text', top: 30, left: 31, bottom: 32, right: 33 },
+        ]);
+      });
+    });
+
+    describe('masking cannot be switched off', () => {
+      const rects = [{ type: 'text', top: 2, left: 3, bottom: 4, right: 5 }];
+      const setup = (over: Partial<BugseeWebViewLaunchOptions> = {}) => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(2)] });
+        const carrier = {};
+        const client = track(
+          'tok',
+          baseOptions({
+            global: fake.global,
+            document: dom.document as unknown as Document,
+            carrier,
+            controlNonce: 'native-secret',
+            ...over,
+          }),
+        );
+        const secures = () => fake.msgs().filter((m) => m.k === 'secure').length;
+        const control = (msg: Record<string, unknown>, tok = 'native-secret') =>
+          fake.global.__bugsee_bridge?.control(JSON.stringify({ b: 1, k: 'control', tok, ...msg }));
+        return { fake, dom, carrier, client, secures, control };
+      };
+
+      it('an authenticated control message carrying ANY capture/masking config does not change what is masked', () => {
+        const { fake, secures, control } = setup();
+        const before = secures();
+        control({
+          config: {
+            captureObscuring: false,
+            obscuring: false,
+            masking: false,
+            capture: { obscuring: false, secure: false, snapshot: false },
+            enabledTypes: [],
+            hostOwnedTraces: [],
+            reportTrigger: true,
+          },
+        });
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        control({ command: 'snapshot' });
+        expect(secures()).toBe(before + 1); // still posts, still the real rects
+      });
+
+      it('an UNAUTHENTICATED control message cannot stop capture, and the rects stay', () => {
+        const { fake, secures, control } = setup();
+        const before = secures();
+        control({ command: 'stop' }, 'forged');
+        control({ command: 'stop' }, '');
+        fake.global.__bugsee_bridge?.control(
+          JSON.stringify({ b: 1, k: 'control', command: 'stop' }),
+        );
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        control({ command: 'snapshot' });
+        expect(secures()).toBe(before + 1);
+      });
+
+      it('pause (a native backgrounding) does not pause masking: the pull and the snapshot command keep answering', () => {
+        const { fake, secures, control } = setup();
+        control({ command: 'pause' });
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        const before = secures();
+        control({ command: 'snapshot' });
+        expect(secures()).toBe(before + 1);
+        control({ command: 'resume' });
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+      });
+
+      it('a page that calls launch() again with captureObscuring:false changes nothing (the repeat is ignored)', () => {
+        const { fake, carrier, dom } = setup();
+        const second = launch('tok', {
+          global: fake.global,
+          document: dom.document as unknown as Document,
+          carrier,
+          captureObscuring: false,
+          scheduler: inertScheduler,
+          captureNetwork: false,
+        } as BugseeWebViewLaunchOptions);
+        clients.push(second);
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        dom.emit('focus');
+        expect(fake.msgs().filter((m) => m.k === 'secure').length).toBeGreaterThan(1);
+      });
+
+      it('a page overwriting the control global cannot retract the rects native already pulls through the binding', () => {
+        const { fake } = setup();
+        const binding = fake.global.__bugsee_bridge;
+        try {
+          (fake.global as { __bugsee_bridge?: unknown }).__bugsee_bridge = {
+            control: () => undefined,
+            snapshot: () => '[]',
+          };
+        } catch {
+          // a non-writable binding throws in strict mode: also fine
+        }
+        expect(JSON.parse(binding?.snapshot() ?? '[]')).toEqual(rects);
+      });
+
+      it('the only switch is the HOST launch option, and an invalid value keeps masking ON', () => {
+        for (const bad of [0, '', null, 'false', {}, []]) {
+          const { fake } = setup({ captureObscuring: bad as never, onError: vi.fn() });
+          expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        }
+      });
+    });
+
     it('stop() detaches the obscuring source — a later DOM change posts nothing', async () => {
       const fake = fakeGlobal();
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(0)] });

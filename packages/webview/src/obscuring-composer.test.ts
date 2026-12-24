@@ -573,3 +573,78 @@ describe('createObscuringComposer — lifecycle', () => {
     expect(onCompose).toHaveBeenCalledTimes(1); // only start()'s initial push
   });
 });
+
+describe('createObscuringComposer — the secure-field focus flag', () => {
+  const focusedEl = (top: number) => ({
+    ...secureEl(top),
+    localName: 'input',
+  });
+
+  it('survives the page-scroll offset into the document-absolute rects', () => {
+    const el = focusedEl(10);
+    const doc = { ...fakeDoc({ [SECURE_INPUT]: [el] }), activeElement: el };
+    const c = createObscuringComposer({
+      document: doc,
+      window: fakeWin({ scrollY: 100 }),
+      isTopFrame: true,
+    });
+    expect(c.snapshot()).toEqual([
+      { type: 'text', top: 110, left: 11, bottom: 112, right: 13, focused: true },
+    ]);
+  });
+
+  it('is carried by a child bubble and re-mapped by the iframe offset, still focused', () => {
+    const childWin = {};
+    const doc = fakeDoc({ iframe: [iframeEl(childWin, 50, 20)] });
+    const win = fakeWin();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
+    c.start();
+    win.fire('message', {
+      source: childWin,
+      data: BUBBLE([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4, focused: true }]),
+    });
+    expect(onCompose).toHaveBeenLastCalledWith([
+      { type: 'text', top: 51, left: 22, bottom: 53, right: 24, focused: true },
+    ]);
+    c.stop();
+  });
+
+  it.each([
+    ['the string "true"', { type: 'text', focused: 'true' }],
+    ['1', { type: 'text', focused: 1 }],
+    ['false', { type: 'text', focused: false }],
+    ['a hidden area', { type: 'hidden', focused: true }],
+  ])('drops a forged flag from a bubble: %s', (_n, extra) => {
+    const childWin = {};
+    const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
+    const win = fakeWin();
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
+    c.start();
+    win.fire('message', {
+      source: childWin,
+      data: BUBBLE([{ top: 1, left: 2, bottom: 3, right: 4, ...extra } as never]),
+    });
+    const last = onCompose.mock.calls.at(-1)?.[0] as SecureArea[];
+    expect(last).toHaveLength(1);
+    expect(last[0]).not.toHaveProperty('focused');
+    c.stop();
+  });
+
+  it('a child frame bubbles its own focused field to the parent', () => {
+    const el = focusedEl(1);
+    const doc = { ...fakeDoc({ [SECURE_INPUT]: [el] }), activeElement: el };
+    const win = fakeWin();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: false });
+    c.start();
+    expect(win.postMessage).toHaveBeenLastCalledWith(
+      {
+        __bugsee_secure_bubble: 1,
+        areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4, focused: true }],
+      },
+      '*',
+    );
+    c.stop();
+  });
+});

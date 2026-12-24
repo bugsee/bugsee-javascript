@@ -106,6 +106,10 @@ export interface SecureArea {
   readonly left: number;
   readonly bottom: number;
   readonly right: number;
+  /** Present, and `true`, only on the `text` area of the secure field that currently has input focus (the soft
+   *  keyboard is up for it). Hosts that hide the keyboard in their recorded frames read it from the `secure`
+   *  message or the `snapshot()` pull. Absent otherwise, so an unfocused page's payload is unchanged. */
+  readonly focused?: true;
 }
 
 /** JS→native: the current set of secure-area rects to mask. A current native receiver DISCARDS this payload and

@@ -9,8 +9,10 @@ import {
   collectSecureAreas,
   FAIL_CLOSED_AREA,
   type MutationObserverCtor,
+  type ResizeObserverCtor,
 } from './obscuring-source';
 import { encode, type SecureArea, secureMessage } from './protocol';
+import type { ShadowTracker } from './shadow-roots';
 
 // The obscuring CHANNEL — the TOP frame's native I/O for obscuring. It owns
 // a top-frame obscuring COMPOSER (which tracks this frame's secure rects AND folds in the rects bubbled up from
@@ -60,6 +62,9 @@ export interface ObscuringChannelOptions {
   timeOrigin?: number;
   /** MutationObserver constructor; injectable for tests. Default `globalThis.MutationObserver`. */
   mutationObserver?: MutationObserverCtor;
+  /** ResizeObserver constructor / shadow tracker; injectable for tests. */
+  resizeObserver?: ResizeObserverCtor;
+  shadow?: ShadowTracker;
   /** Where an obscuring failure is reported. Without it the fail-closed downgrade is silent. */
   onError?: (error: unknown) => void;
 }
@@ -111,6 +116,8 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     isTopFrame: true,
     onCompose: post,
     ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
+    ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
+    ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
     ...(opts.onError !== undefined ? { onError: opts.onError } : {}),
   });
 
@@ -139,11 +146,15 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
       guard(() => JSONStringify(composer.snapshot()), JSONStringify([FAIL_CLOSED_AREA])),
     probe: () =>
       guard(() => {
-        collectSecureAreas(opts.document, {
-          onError: (error) => {
-            throw error; // surface it here so `guard` answers false rather than swallowing it
+        collectSecureAreas(
+          opts.document,
+          {
+            onError: (error) => {
+              throw error; // surface it here so `guard` answers false rather than swallowing it
+            },
           },
-        });
+          opts.shadow,
+        );
         return true;
       }, false),
   };

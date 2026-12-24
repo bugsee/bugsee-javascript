@@ -297,6 +297,80 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     rx.assertAllConform();
   });
 
+  it('masks a secure input inside a CLOSED shadow root created after launch, and keeps masking as it changes', async () => {
+    const { rx } = track(boot());
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'closed' }); // no property on `host` reveals it
+    expect(host.shadowRoot).toBeNull();
+    root.innerHTML = '<input type="password" id="pw"><div class="bugsee-hide">x</div>';
+    await new Promise((r) => setTimeout(r, 0)); // the root's own MutationObserver
+    const secure = rx.byKind('secure').at(-1);
+    const areas = secure?.p as unknown as Array<{ type: string }>;
+    expect(areas.map((a) => a.type).sort()).toEqual(['hidden', 'text']);
+    const pulled = JSON.parse(rx.host.__bugsee_bridge?.snapshot() ?? '[]') as unknown[];
+    expect(pulled).toHaveLength(2);
+    rx.assertAllConform();
+  });
+
+  it('signals secure-field focus and blur on the secure message and the snapshot pull (the `focused` flag)', () => {
+    const { rx } = track(boot());
+    const input = document.createElement('input');
+    input.type = 'password';
+    document.body.appendChild(input);
+    const flags = (): unknown[] =>
+      (rx.byKind('secure').at(-1)?.p as unknown as Array<{ focused?: boolean }>).map(
+        (a) => a.focused,
+      );
+    document.dispatchEvent(new window.Event('blur'));
+    expect(flags()).toEqual([undefined]); // present only when true
+    input.focus();
+    expect(flags()).toEqual([true]);
+    expect(
+      (JSON.parse(rx.host.__bugsee_bridge?.snapshot() ?? '[]') as Array<{ focused?: boolean }>)[0]
+        ?.focused,
+    ).toBe(true);
+    input.blur();
+    expect(flags()).toEqual([undefined]);
+    rx.assertAllConform(); // and every one of those validates against the schema
+  });
+
+  it('the schema validates each secure area: `focused` is only ever `true`, and unknown fields are rejected', () => {
+    const base = { b: 1, k: 'secure', n: CAPTURE_NONCE, s: 0, ts: 1, mono: 1, o: 0 };
+    const area = { type: 'text', top: 1, left: 2, bottom: 3, right: 4 };
+    expect(validateMessage({ ...base, p: [{ ...area, focused: true }] })).toBe(true);
+    expect(validateMessage({ ...base, p: [area] })).toBe(true);
+    expect(validateMessage({ ...base, p: [{ ...area, focused: false }] })).toBe(false);
+    expect(validateMessage({ ...base, p: [{ ...area, focused: 'yes' }] })).toBe(false);
+    expect(validateMessage({ ...base, p: [{ ...area, type: 'nope' }] })).toBe(false);
+    expect(validateMessage({ ...base, p: [{ ...area, extra: 1 }] })).toBe(false);
+    expect(validateMessage({ ...base, p: [{ type: 'text' }] })).toBe(false);
+  });
+
+  it('no control message, however authenticated, switches masking off', () => {
+    const { rx } = track(boot());
+    const input = document.createElement('input');
+    input.type = 'password';
+    document.body.appendChild(input);
+    // Not schema-valid on purpose (the schema forbids unknown config keys, so native cannot even send these): the
+    // SDK must ignore them anyway. Sent raw, with the real secret, so only the SDK's own handling is under test.
+    rx.host.__bugsee_bridge?.control(
+      JSON.stringify({
+        b: 1,
+        k: 'control',
+        tok: CONTROL_NONCE,
+        session: 'native-session',
+        config: { captureObscuring: false, obscuring: false, capture: { obscuring: false } },
+      }),
+    );
+    rx.sendControl({ command: 'pause' });
+    const pulled = JSON.parse(rx.host.__bugsee_bridge?.snapshot() ?? '[]') as unknown[];
+    expect(pulled).toHaveLength(1);
+    const before = rx.byKind('secure').length;
+    rx.sendControl({ command: 'snapshot' });
+    expect(rx.byKind('secure').length).toBe(before + 1);
+    rx.assertAllConform();
+  });
+
   it('composes a SUB-frame bubble into the top frame secure message (sub-frame composition)', () => {
     const { rx } = track(boot());
     // A real sub-frame in the page; the top SDK is the receiving (top) frame.

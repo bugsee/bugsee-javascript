@@ -1,0 +1,192 @@
+import {
+  ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  ReflectApply,
+  ReflectGet,
+} from '@bugsee/util';
+
+// Shadow-root tracking for the obscuring source.
+//
+// `document.querySelectorAll` stops at a shadow boundary and a MutationObserver on the document never sees
+// inside a shadow tree, so a secure field in a web component is invisible to the source — and, on the advanced
+// path, legible in the native recording. Open roots are reachable through `element.shadowRoot`; CLOSED roots
+// (and every root a page keeps to itself) are reachable only from the `attachShadow` call that made them.
+// Hence an observation-only wrapper on `Element.prototype.attachShadow`, installed at document start.
+//
+// The wrapper must be invisible to the page: it returns exactly what the original returns, passes `this` and
+// the arguments through untouched, throws what the original throws, keeps the property's descriptor
+// (enumerable / writable / configurable), and answers `toString()` with the original's text. It is a Proxy over the
+// original function for that reason: `name`, `length`, the prototype chain and own properties are the
+// original's. A page that REPLACES the property later (a polyfill assigning its own function) displaces it, so
+// `ensure()` re-wraps whatever is there — it runs on every read of the roots. The residual hole, stated rather
+// than hidden: a closed root created through a page's own replacement, in the gap before the next `ensure()`,
+// is unobservable; so is a closed root created by declarative shadow DOM (`<template shadowrootmode>`),
+// which involves no `attachShadow` call at all. Open roots in both cases are found through `shadowRoot`.
+
+/** A node that can be queried: a document or a shadow root. */
+export interface QueryRoot {
+  querySelectorAll(selectors: string): ArrayLike<RectElement>;
+  /** The focused element of THIS tree (document or shadow root). */
+  readonly activeElement?: unknown;
+  /** Present on a shadow root: the element it is attached to. */
+  readonly host?: { readonly isConnected?: boolean };
+}
+export interface RectElement {
+  getBoundingClientRect(): { top: number; left: number; bottom: number; right: number };
+  /** Lower-case tag name (`input`, `textarea`, …). */
+  readonly localName?: string;
+  readonly shadowRoot?: QueryRoot | null;
+}
+type RootListener = (root: QueryRoot) => void;
+interface Ref {
+  deref(): QueryRoot | undefined;
+}
+
+export interface ShadowTracker {
+  /** The live, connected shadow roots known so far (never the document itself). */
+  roots(): QueryRoot[];
+  /** Call `fn` synchronously for every root recorded from now on. Returns the unsubscribe. */
+  subscribe(fn: RootListener): () => void;
+  /** Record the OPEN roots at or under `node` (and, recursively, inside them). Never throws. */
+  discover(node: unknown): void;
+  /** Re-wrap `attachShadow` when the page replaced our wrapper. Never throws. */
+  ensure(): void;
+}
+
+export function createShadowTracker(opts: {
+  /** The object that owns `attachShadow` (default `Element.prototype`). */
+  proto?: object;
+  onError?: (error: unknown) => void;
+}): ShadowTracker {
+  const { onError } = opts;
+  const known = new WeakSet<object>();
+  let refs: Ref[] = [];
+  const listeners = new Set<RootListener>();
+  let wrapper: unknown;
+  let installFailed = false;
+
+  const safe = (fn: () => void): void => {
+    try {
+      fn();
+    } catch (error) {
+      onError?.(error);
+    }
+  };
+
+  const add = (root: QueryRoot): void => {
+    if (known.has(root)) {
+      return;
+    }
+    known.add(root);
+    const WeakRefCtor = (globalThis as { WeakRef?: new (v: QueryRoot) => Ref }).WeakRef;
+    // Without WeakRef a strong reference is the only option; `roots()` still drops disconnected hosts' roots from the answer.
+    refs.push(WeakRefCtor !== undefined ? new WeakRefCtor(root) : { deref: () => root });
+    for (const fn of listeners) {
+      safe(() => fn(root));
+    }
+    discover(root);
+  };
+
+  function discover(node: unknown): void {
+    safe(() => {
+      const el = node as RectElement | undefined;
+      const own = el?.shadowRoot;
+      if (own != null) {
+        add(own);
+      }
+      const all = (
+        node as { querySelectorAll?: (s: string) => ArrayLike<RectElement> }
+      )?.querySelectorAll?.('*');
+      for (let i = 0; all !== undefined && i < all.length; i++) {
+        const sr = (all[i] as RectElement).shadowRoot;
+        if (sr != null) {
+          add(sr);
+        }
+      }
+    });
+  }
+
+  const wrap = (original: (...args: unknown[]) => unknown): unknown => {
+    const originalToString = (original as { toString?: unknown }).toString;
+    const toStringOfOriginal = (): unknown =>
+      typeof originalToString === 'function'
+        ? ReflectApply(originalToString as () => unknown, original, [])
+        : '';
+    return new Proxy(original, {
+      apply(target, thisArg, args): unknown {
+        const root = ReflectApply(target, thisArg, args) as unknown;
+        if (typeof root === 'object' && root !== null) {
+          safe(() => add(root as QueryRoot));
+        }
+        return root;
+      },
+      get(target, prop, receiver): unknown {
+        return prop === 'toString' ? toStringOfOriginal : ReflectGet(target, prop, receiver);
+      },
+    });
+  };
+
+  const ensure = (): void => {
+    if (installFailed) {
+      return;
+    }
+    safe(() => {
+      const proto =
+        opts.proto ?? (globalThis as { Element?: { prototype?: object } }).Element?.prototype;
+      if (proto === undefined) {
+        return;
+      }
+      const d = ObjectGetOwnPropertyDescriptor(proto, 'attachShadow');
+      if (d === undefined || typeof d.value !== 'function' || d.value === wrapper) {
+        return;
+      }
+      try {
+        const next = wrap(d.value as (...args: unknown[]) => unknown);
+        // A partial descriptor changes only the value: enumerable / writable / configurable stay the page's.
+        ObjectDefineProperty(proto, 'attachShadow', { value: next });
+        wrapper = next;
+      } catch (error) {
+        installFailed = true; // frozen prototype: give up quietly rather than retry on every read
+        onError?.(error);
+      }
+    });
+  };
+
+  return {
+    roots(): QueryRoot[] {
+      ensure();
+      const live: Ref[] = [];
+      const out: QueryRoot[] = [];
+      for (const ref of refs) {
+        const root = ref.deref();
+        if (root === undefined) {
+          continue;
+        }
+        live.push(ref);
+        if (root.host?.isConnected !== false) {
+          out.push(root);
+        }
+      }
+      refs = live;
+      return out;
+    },
+    subscribe(fn): () => void {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    discover,
+    ensure,
+  };
+}
+
+let shared: ShadowTracker | undefined;
+/** The per-realm tracker over the real `Element.prototype`, installed on first use (idempotent). */
+export function getShadowTracker(): ShadowTracker {
+  if (shared === undefined) {
+    shared = createShadowTracker({});
+    shared.ensure();
+  }
+  return shared;
+}

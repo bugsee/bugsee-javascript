@@ -7,3 +7,10 @@
 // `VERSION` is re-exported from the single source of truth (`launch.ts` `SDK_VERSION`, also the handshake
 // `sdkVersion` default) so the global's version can never drift from what the SDK actually reports.
 export { launch, SDK_VERSION as VERSION } from './launch';
+
+import { getShadowTracker } from './shadow-roots';
+
+// Document start: wrap `attachShadow` NOW, as the bundle is evaluated, not when native later calls `launch()`. A closed
+// shadow root is reachable only from the `attachShadow` call that made it, so every root a page builds between
+// injection and `launch()` must already be seen. Idempotent; `launch()` asks for the same per-realm tracker.
+getShadowTracker();

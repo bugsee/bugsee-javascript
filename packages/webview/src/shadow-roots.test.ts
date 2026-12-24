@@ -1,0 +1,410 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createShadowTracker, getShadowTracker, type QueryRoot } from './shadow-roots';
+
+// A fresh prototype per test: the tracker wraps whatever `attachShadow` is on the object it is given, so
+// each case owns its prototype and the real `Element.prototype` is only touched by the singleton test.
+const nativeAttach = Element.prototype.attachShadow;
+let proto: { attachShadow: unknown };
+let seq = 0;
+beforeEach(() => {
+  seq++;
+  proto = {
+    attachShadow: function attachShadow(this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    },
+  };
+});
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+/** Call the (possibly wrapped) `attachShadow` on a real host element. */
+const attach = (mode: 'open' | 'closed', host?: HTMLElement): ShadowRoot => {
+  const el = host ?? document.body.appendChild(document.createElement('div'));
+  return (proto.attachShadow as (init: ShadowRootInit) => ShadowRoot).call(el, { mode });
+};
+
+describe('attachShadow wrapper', () => {
+  it('records a CLOSED root that no property on the host reveals', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = attach('closed', host);
+    expect(host.shadowRoot).toBeNull(); // closed: unreachable without the call
+    expect(t.roots()).toEqual([root]);
+  });
+
+  it('records an open root the same way', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    expect(t.roots()).toEqual([]);
+    const root = attach('open', host);
+    expect(t.roots()).toEqual([root]);
+  });
+
+  it('returns exactly what the original returns', () => {
+    const results: unknown[] = [];
+    const original = proto.attachShadow as (this: Element, init: ShadowRootInit) => unknown;
+    proto.attachShadow = function (this: Element, init: ShadowRootInit) {
+      const r = original.call(this, init);
+      results.push(r);
+      return r;
+    };
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const got = attach('open');
+    expect(got).toBe(results[0]);
+  });
+
+  it('keeps `this` and the arguments the page passed', () => {
+    const seen: Array<{ self: unknown; args: unknown[] }> = [];
+    proto.attachShadow = function (this: unknown, ...args: unknown[]) {
+      seen.push({ self: this, args });
+      return nativeAttach.call(this as Element, args[0] as ShadowRootInit);
+    };
+    createShadowTracker({ proto }).ensure();
+    const host = document.createElement('div');
+    const init = { mode: 'open' as const, delegatesFocus: true };
+    (proto.attachShadow as (i: ShadowRootInit, extra: string) => unknown).call(host, init, 'extra');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.self).toBe(host);
+    expect(seen[0]?.args).toEqual([init, 'extra']);
+    expect(seen[0]?.args[0]).toBe(init);
+  });
+
+  it('throws what the original throws and records nothing for the failed call', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const host = document.body.appendChild(document.createElement('div'));
+    attach('open', host);
+    expect(() => attach('open', host)).toThrow(/already|shadow/i);
+    expect(t.roots()).toHaveLength(1);
+  });
+
+  it('keeps the property descriptor (enumerable / writable / configurable), changing only the value', () => {
+    const before = { enumerable: true, writable: false, configurable: true };
+    Object.defineProperty(proto, 'attachShadow', { ...before, value: proto.attachShadow });
+    const original = proto.attachShadow;
+    createShadowTracker({ proto }).ensure();
+    const d = Object.getOwnPropertyDescriptor(proto, 'attachShadow');
+    expect(d?.enumerable).toBe(true);
+    expect(d?.writable).toBe(false);
+    expect(d?.configurable).toBe(true);
+    expect(d?.value).not.toBe(original);
+    expect(typeof d?.value).toBe('function');
+  });
+
+  it('keeps name, length and answers toString with the ORIGINAL function text', () => {
+    const original = proto.attachShadow as (init: ShadowRootInit) => unknown;
+    createShadowTracker({ proto }).ensure();
+    const wrapped = proto.attachShadow as typeof original;
+    expect(wrapped.name).toBe(original.name);
+    expect(wrapped.length).toBe(original.length);
+    expect(wrapped.toString()).toBe(Function.prototype.toString.call(original));
+    expect(String(wrapped)).toBe(Function.prototype.toString.call(original));
+    expect(wrapped.toString()).toContain('nativeAttach.call');
+  });
+
+  it('answers toString with the original text when the original is the engine own', () => {
+    proto.attachShadow = nativeAttach;
+    createShadowTracker({ proto }).ensure();
+    expect(String(proto.attachShadow)).toBe(Function.prototype.toString.call(nativeAttach));
+  });
+
+  it('answers toString with an empty string when the original has no usable toString', () => {
+    const fn = Object.assign(() => undefined, { toString: 5 });
+    proto.attachShadow = fn;
+    createShadowTracker({ proto }).ensure();
+    expect((proto.attachShadow as { toString(): unknown }).toString()).toBe('');
+  });
+
+  it('forwards every other property read to the original', () => {
+    const fn = Object.assign(() => undefined, { marker: 'x' });
+    proto.attachShadow = fn;
+    createShadowTracker({ proto }).ensure();
+    expect((proto.attachShadow as { marker?: string }).marker).toBe('x');
+  });
+
+  it('is installed once: a second ensure() does not wrap the wrapper', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const first = proto.attachShadow;
+    t.ensure();
+    t.roots();
+    expect(proto.attachShadow).toBe(first);
+  });
+
+  it('wraps a page-defined attachShadow that existed BEFORE the bundle, and still calls it', () => {
+    const calls: string[] = [];
+    const nativeOnProto = proto.attachShadow as (this: Element, i: ShadowRootInit) => ShadowRoot;
+    proto.attachShadow = function pageAttach(this: Element, init: ShadowRootInit) {
+      calls.push(`page:${init.mode}`);
+      return nativeOnProto.call(this, init);
+    };
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const root = attach('closed');
+    expect(calls).toEqual(['page:closed']);
+    expect(t.roots()).toEqual([root]);
+    expect(String(proto.attachShadow)).toContain('pageAttach');
+  });
+
+  it('re-wraps a page replacement made AFTER the bundle, from the next read of the roots', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const ours = proto.attachShadow;
+    const calls: string[] = [];
+    // The page assigns its own function, which does NOT call ours.
+    proto.attachShadow = function laterPage(this: Element, init: ShadowRootInit) {
+      calls.push('laterPage');
+      return nativeAttach.call(this, init);
+    };
+    expect(proto.attachShadow).not.toBe(ours);
+    const missed = attach('closed'); // the gap: unobservable, documented
+    expect(t.roots()).toEqual([]); // roots() runs ensure(), which wraps the replacement now...
+    expect(proto.attachShadow).not.toBe(ours);
+    const seen = attach('closed'); // ...so this one is recorded, and the page's function still ran
+    expect(calls).toEqual(['laterPage', 'laterPage']);
+    expect(t.roots()).toEqual([seen]);
+    expect(t.roots()).not.toContain(missed);
+  });
+
+  it('a page that wraps OUR wrapper still lets the root through exactly once', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const ours = proto.attachShadow as (this: Element, i: ShadowRootInit) => ShadowRoot;
+    proto.attachShadow = function (this: Element, init: ShadowRootInit) {
+      return ours.call(this, init);
+    };
+    const listener = vi.fn();
+    t.subscribe(listener);
+    const root = attach('closed');
+    t.ensure();
+    expect(t.roots()).toEqual([root]);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an accessor property alone', () => {
+    const get = vi.fn(() => nativeAttach);
+    Object.defineProperty(proto, 'attachShadow', { get, configurable: true });
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    expect(Object.getOwnPropertyDescriptor(proto, 'attachShadow')?.get).toBe(get);
+  });
+
+  it('leaves a non-function property alone', () => {
+    proto.attachShadow = 42;
+    createShadowTracker({ proto }).ensure();
+    expect(proto.attachShadow).toBe(42);
+  });
+
+  it('does nothing when there is no attachShadow at all', () => {
+    delete (proto as { attachShadow?: unknown }).attachShadow;
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    t.ensure();
+    expect('attachShadow' in proto).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('a frozen prototype is reported once and never retried or thrown at the page', () => {
+    const original = proto.attachShadow;
+    Object.freeze(proto);
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    expect(() => t.ensure()).not.toThrow();
+    t.ensure();
+    t.roots();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(proto.attachShadow).toBe(original);
+  });
+
+  it('is a no-op in a realm with no Element (no throw, no roots)', () => {
+    const el = (globalThis as { Element?: unknown }).Element;
+    (globalThis as { Element?: unknown }).Element = undefined;
+    try {
+      const t = createShadowTracker({});
+      t.ensure();
+      expect(t.roots()).toEqual([]);
+    } finally {
+      (globalThis as { Element?: unknown }).Element = el;
+    }
+  });
+
+  it('a throwing subscriber is contained: the page call still returns the root', () => {
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    t.ensure();
+    t.subscribe(() => {
+      throw new Error('boom');
+    });
+    const root = attach('open');
+    expect(root).toBeInstanceOf(ShadowRoot);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(t.roots()).toEqual([root]); // recorded before the subscriber ran
+  });
+
+  it('notifies each new root once, and not after unsubscribe', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const listener = vi.fn();
+    const off = t.subscribe(listener);
+    const a = attach('open');
+    expect(listener).toHaveBeenCalledWith(a);
+    off();
+    attach('open');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a non-object return value', () => {
+    proto.attachShadow = () => 7;
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    expect((proto.attachShadow as () => unknown)()).toBe(7);
+    expect(t.roots()).toEqual([]);
+  });
+});
+
+describe('roots()', () => {
+  it('drops a root whose host is disconnected and brings it back on reattach', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = attach('closed', host);
+    expect(t.roots()).toEqual([root]);
+    host.remove();
+    expect(t.roots()).toEqual([]);
+    document.body.appendChild(host);
+    expect(t.roots()).toEqual([root]);
+  });
+
+  it('answers a root without a host (a fake) as live', () => {
+    const t = createShadowTracker({ proto });
+    const fake = { querySelectorAll: () => [] } as unknown as QueryRoot;
+    t.discover({ shadowRoot: fake });
+    expect(t.roots()).toEqual([fake]);
+  });
+
+  it('forgets a root the garbage collector reclaimed', () => {
+    const live = { querySelectorAll: () => [] } as unknown as QueryRoot;
+    let alive = true;
+    const Original = (globalThis as { WeakRef?: unknown }).WeakRef;
+    (globalThis as { WeakRef?: unknown }).WeakRef = class {
+      constructor(private v: QueryRoot) {}
+      deref(): QueryRoot | undefined {
+        return alive ? this.v : undefined;
+      }
+    };
+    try {
+      const t = createShadowTracker({ proto });
+      t.discover({ shadowRoot: live });
+      expect(t.roots()).toEqual([live]);
+      alive = false;
+      expect(t.roots()).toEqual([]);
+      alive = true;
+      expect(t.roots()).toEqual([]); // dropped for good, not merely hidden
+    } finally {
+      (globalThis as { WeakRef?: unknown }).WeakRef = Original;
+    }
+  });
+
+  it('holds the root strongly when the engine has no WeakRef', () => {
+    const Original = (globalThis as { WeakRef?: unknown }).WeakRef;
+    (globalThis as { WeakRef?: unknown }).WeakRef = undefined;
+    try {
+      const t = createShadowTracker({ proto });
+      t.ensure();
+      const root = attach('closed');
+      expect(t.roots()).toEqual([root]);
+    } finally {
+      (globalThis as { WeakRef?: unknown }).WeakRef = Original;
+    }
+  });
+});
+
+describe('discover()', () => {
+  it('finds open roots that predate the wrapper, nested ones included, closed ones not', () => {
+    // Built with the NATIVE attachShadow: the tracker never saw these.
+    const outer = document.createElement('div');
+    document.body.appendChild(outer);
+    const outerRoot = nativeAttach.call(outer, { mode: 'open' });
+    const inner = document.createElement('section');
+    outerRoot.appendChild(inner);
+    const innerRoot = nativeAttach.call(inner, { mode: 'open' });
+    const closedHost = document.createElement('div');
+    document.body.appendChild(closedHost);
+    nativeAttach.call(closedHost, { mode: 'closed' });
+
+    const t = createShadowTracker({ proto });
+    t.discover(document);
+    expect(new Set(t.roots())).toEqual(new Set([outerRoot, innerRoot]));
+  });
+
+  it('finds the open root of the node itself (an added host), and recurses below it', () => {
+    const host = document.createElement('div');
+    const root = nativeAttach.call(host, { mode: 'open' });
+    const t = createShadowTracker({ proto });
+    t.discover(host);
+    expect(t.roots()).toEqual([]); // not connected yet
+    document.body.appendChild(host);
+    expect(t.roots()).toEqual([root]);
+  });
+
+  it('records a root once however often it is discovered', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    nativeAttach.call(host, { mode: 'open' });
+    const t = createShadowTracker({ proto });
+    const listener = vi.fn();
+    t.subscribe(listener);
+    t.discover(document);
+    t.discover(document);
+    t.discover(host);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores nodes that cannot be scanned (text nodes, null) and reports a hostile getter', () => {
+    const onError = vi.fn();
+    const t = createShadowTracker({ proto, onError });
+    expect(() => {
+      t.discover(undefined);
+      t.discover(document.createTextNode('x'));
+    }).not.toThrow();
+    expect(onError).not.toHaveBeenCalled();
+    const hostile = {
+      get shadowRoot(): never {
+        throw new Error('hostile');
+      },
+    };
+    expect(() => t.discover(hostile)).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('works without an onError sink', () => {
+    const t = createShadowTracker({ proto });
+    expect(() =>
+      t.discover({
+        get shadowRoot(): never {
+          throw new Error('hostile');
+        },
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('getShadowTracker()', () => {
+  it('is one tracker per realm, installed over the real Element.prototype', () => {
+    const t = getShadowTracker();
+    expect(getShadowTracker()).toBe(t);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'closed' });
+    expect(t.roots()).toContain(root);
+    expect(seq).toBeGreaterThan(0);
+  });
+});
