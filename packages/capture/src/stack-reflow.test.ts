@@ -175,6 +175,15 @@ describe('scrubStackLikeText: review findings on PR 727', () => {
     expect(out).toBe('Error: x\\n    at e (/a.js:1:2)\\n');
   });
 
+  it('terminates when the head starts with " at " and holds no line break (the search clamps to index 0)', () => {
+    for (const text of [' at a at b at c', ' at a at b', '  at a at b at c', ' at  at  at  at x']) {
+      for (let limit = 3; limit <= text.length; limit++) {
+        scrubStackLikeTextOverBound(text, limit);
+      }
+    }
+    expect(scrubStackLikeTextOverBound(' at a at b', 8)).toBeUndefined();
+  });
+
   it('an over-bound cut after a closed frame (even behind two blanks) keeps that frame', () => {
     const t = `Error: x at e (/a.js:1:2)  at f (/b.js:3:4)  at g (/c.js:5:6)`;
     const out = scrubStackLikeTextOverBound(t, t.indexOf('at g') + 3);

@@ -351,7 +351,10 @@ export function scrubStackLikeTextOverBound(
     );
     for (
       let previous = head.lastIndexOf(' at ', boundary - 4);
-      previous > line && !endsInPosition(head, 0, skipBlanksBack(head, boundary, 0));
+      // `lastIndexOf` clamps a negative position to 0: a head that starts with ` at ` would find itself again and again, so it must lie before the cut
+      previous < boundary &&
+      previous > line &&
+      !endsInPosition(head, 0, skipBlanksBack(head, boundary, 0));
       previous = head.lastIndexOf(' at ', boundary - 4)
     )
       boundary = previous;
