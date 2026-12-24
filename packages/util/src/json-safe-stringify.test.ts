@@ -52,4 +52,40 @@ describe('jsonSafeStringify', () => {
   it('omits nested undefined and function values (standard JSON behavior)', () => {
     expect(jsonSafeStringify({ a: undefined, b: () => 1, c: 2 })).toBe('{"c":2}');
   });
+
+  describe('mapValue hook', () => {
+    it('maps every nested value (a replaced value is serialized in its place), the root included', () => {
+      const seenKeysFree: unknown[] = [];
+      const out = jsonSafeStringify({ a: 'x', n: { b: 'y' }, l: ['z', 1] }, undefined, (v) => {
+        seenKeysFree.push(v);
+        return typeof v === 'string' ? v.toUpperCase() : v;
+      });
+      expect(out).toBe('{"a":"X","n":{"b":"Y"},"l":["Z",1]}');
+      expect(seenKeysFree[0]).toEqual({ a: 'x', n: { b: 'y' }, l: ['z', 1] });
+    });
+
+    it('can replace an object (an Error, which JSON would print as {}) by a string, which is then not walked', () => {
+      const err = new Error('boom');
+      const out = jsonSafeStringify({ err }, undefined, (v) => (v instanceof Error ? 'E!' : v));
+      expect(out).toBe('{"err":"E!"}');
+    });
+
+    it('keeps the cycle guard working with a hook that changes nothing', () => {
+      const o: Record<string, unknown> = { a: 1 };
+      o.self = o;
+      expect(jsonSafeStringify(o, undefined, (v) => v)).toBe('{"a":1,"self":"[Circular]"}');
+    });
+
+    it('is optional: no hook, no change', () => {
+      expect(jsonSafeStringify({ a: 'x' }, undefined, undefined)).toBe('{"a":"x"}');
+    });
+
+    it('a throwing hook still never throws out of jsonSafeStringify', () => {
+      expect(
+        jsonSafeStringify({ a: 1 }, undefined, () => {
+          throw new Error('x');
+        }),
+      ).toBe('"[Unserializable]"');
+    });
+  });
 });

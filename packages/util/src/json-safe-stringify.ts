@@ -22,11 +22,19 @@ const UNSERIALIZABLE = '"[Unserializable]"';
  *
  * Note: repeated (non-circular) references to the same object are also reported as `"[Circular]"`
  * — a deliberate simplification to keep this non-throwing and allocation-light.
+ *
+ * `mapValue` (optional) sees every value the serializer visits (the root included, after `toJSON`) and returns the value to serialize in its
+ * place; a string it returns is emitted as is, not walked. It is how a caller rewrites nested data (the console interceptor scrubs stacks)
+ * without a second walk. A hook that throws yields the `"[Unserializable]"` placeholder, never a throw.
  */
-export function jsonSafeStringify(value: unknown, space?: string | number): string {
+export function jsonSafeStringify(
+  value: unknown,
+  space?: string | number,
+  mapValue?: (value: unknown) => unknown,
+): string {
   const seen = new WeakSet<object>();
   try {
-    return stringify(value, seen, space);
+    return stringify(value, seen, space, mapValue);
   } catch {
     // Deliberately swallowed: there is no safe way to report it from here (this is the app's call
     // stack), and the placeholder tells whoever reads the capture exactly what happened.
@@ -34,10 +42,16 @@ export function jsonSafeStringify(value: unknown, space?: string | number): stri
   }
 }
 
-function stringify(value: unknown, seen: WeakSet<object>, space?: string | number): string {
+function stringify(
+  value: unknown,
+  seen: WeakSet<object>,
+  space: string | number | undefined,
+  mapValue: ((value: unknown) => unknown) | undefined,
+): string {
   const result = JSONStringify(
     value,
-    (_key: string, val: unknown): unknown => {
+    (_key: string, mapped: unknown): unknown => {
+      const val = mapValue === undefined ? mapped : mapValue(mapped);
       if (typeof val === 'bigint') {
         return val.toString();
       }

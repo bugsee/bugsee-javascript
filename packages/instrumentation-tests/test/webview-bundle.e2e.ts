@@ -206,7 +206,13 @@ const GZIP_BUDGET = 100 * KB; // raised from 99 KiB, see the #688 entry below
 // gzip. The growth is the scrub-before-cut fix in the shared report path the WebView bundles: `scrubStackTextBounded` (the fail-closed
 // input bound, opener / split-line rules), `withoutPartialRedaction`, and the scrub-first `clip` of thrown-value descriptions
 // (`core/stack.ts`, `core/crash.ts`). No structural fix: it is report-path scrubbing, not browser-only code.
-const RAW_BUDGET = 288 * KB;
+// Raised again, on purpose, to 290 KiB raw (296,960 B) / gzip unchanged (100 KiB, 102,400 B) under the owner's standing approval for the
+// Web API audit series (2026-12-24, #707): 294,492 B raw / 101,647 B gzip on main (after #704) to 296,283 B raw / 102,245 B gzip (+1,791 /
+// +598; the previous 288 KiB raw limit was 294,912 B; 677 B of raw headroom, 155 B on gzip; 289 KiB, 295,936 B, does not fit). The growth
+// is the console capture's stack-shaped gate (`capture/stack-shaped.ts`: the anchor search and frame-line shape rules, which keep ordinary
+// log text away from the scrubber) and the nested scrub (`scrubNested`, the `mapValue` hook of `jsonSafeStringify`) in the console
+// interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
+const RAW_BUDGET = 290 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
