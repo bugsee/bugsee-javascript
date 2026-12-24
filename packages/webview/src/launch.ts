@@ -51,7 +51,6 @@ import {
   createServiceContainer,
   type DetectedReportLimitOptions,
   FAIL_CLOSED_BOOLEAN_OPTION,
-  FAIL_ON_BOOLEAN_OPTION,
   type FilterStore,
   FiltersToken,
   getCarrierBlackout,
@@ -93,6 +92,7 @@ import {
 } from './obscuring-composer';
 import { blackoutMessage, byeMessage, encode, helloMessage } from './protocol';
 import { createRedactionProvenance } from './redaction-provenance';
+import { clearShadowErrorSink, getShadowTracker, setShadowErrorSink } from './shadow-roots';
 import { createWebViewReportPipeline } from './webview-report-pipeline';
 
 // @bugsee/webview launch — the WebView composition root. A WebView is a
@@ -106,20 +106,12 @@ import { createWebViewReportPipeline } from './webview-report-pipeline';
 /** The SDK version reported in the handshake (default) + published on the injectable `BugseeWebView` global. */
 export const SDK_VERSION = BUGSEE_SDK_VERSION;
 
-/** WebView-local identifier of the `captureObscuring` switch: no cross-SDK identity. */
 /** How long a blackout announcement waits for native's handshake reply before "not declared support" is judged. */
 const NATIVE_REPLY_DEADLINE_MS = 5000;
-const OBSCURING_OPTION_KEY = 'com.bugsee.option.capture.obscuring';
 
-/** The shared options plus the WebView's own. `captureObscuring` is protective: invalid => ON + reported. */
+/** The shared options plus the WebView's own. (There is no obscuring switch: masking is not optional.) */
 const WEBVIEW_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
   ...COMMON_OPTION_DEFINITIONS,
-  {
-    friendly: 'captureObscuring',
-    key: OBSCURING_OPTION_KEY,
-    default: true,
-    ...FAIL_ON_BOOLEAN_OPTION,
-  },
   // `user_idle_state` is behavioural data: OPT-IN, only boolean `true` enables it (same switch as @bugsee/browser).
   {
     friendly: 'captureUserIdle',
@@ -160,7 +152,7 @@ const carrierKey = (carrier: object | undefined): object => carrier ?? globalThi
 
 // The capture FileTypes this SDK emits — declared in the hello. Native records them nowhere and they decide
 // nothing: a claim arriving from the page must never reduce masking. The `obscuring`
-// capability is added DYNAMICALLY (only when the obscuring channel is active — a DOM is present + not opted out)
+// capability is added DYNAMICALLY (only when the obscuring channel is active — a DOM is present)
 // so native knows whether this SDK contributes a masking source at all — rects it ADDS to its own mask, never
 // a reason to stand that mask down. The DOM viewtree + performance streams land in later slices.
 const CAPABILITIES = [
@@ -273,12 +265,8 @@ export interface BugseeWebViewLaunchOptions {
    */
   limitDetectedReports?: boolean | DetectedReportLimitOptions;
   /**
-   * Stream the viewport rects of sensitive elements (password / payment inputs + `.bugsee-hide`) so native masks
-   * them in its captured frames. Default true. When on, the SDK declares the `obscuring` capability and streams
-   * rects native ADDS to its own mask (native never stands its masking down for a page-supplied claim).
-   *
-   * Turning it off does NOT fall back to legacy masking: on the advanced path the legacy in-page script is not
-   * injected, so opting out leaves this SDK contributing no rects at all.
+   * @deprecated Masking is NOT optional and cannot be switched off. This option is accepted for compatibility, IGNORED
+   * (obscuring stays on whatever its value) and reported once through `onError`. Remove it.
    */
   captureObscuring?: boolean;
   /**
@@ -545,6 +533,8 @@ export function launchWithSeams(
   appToken: string,
   rawOptions: BugseeWebViewLaunchOptions = {},
 ): Bugsee {
+  // Idempotent. The IIFE entry already did this at evaluation; this is for every other way in (the npm entry, a test).
+  getShadowTracker();
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
   const options = withGuardedOnError(rawOptions);
@@ -579,13 +569,23 @@ export function launchWithSeams(
       : inertClient(options.onError, carrier);
   }
 
+  // A page's repeat launch() returned above, so it never redirects the tracker's reports.
+  // Every accepted launch names the sink (none clears the previous client's); stop() releases it.
+  const shadowSink = options.onError;
+  setShadowErrorSink(shadowSink);
   const resolved = resolveLaunchOptions(
     options as unknown as Record<string, unknown>,
     WEBVIEW_OPTION_DEFINITIONS,
     options.onError,
   );
-  // Obscuring PROTECTS (it masks secure fields in native's frames): an invalid value keeps it ON.
-  const obscuringEnabled = resolved.options.get<boolean>(OBSCURING_OPTION_KEY, true);
+  // Masking is not switchable. The retired `captureObscuring` option is accepted for compatibility, ignored, and reported once.
+  if (options.captureObscuring !== undefined) {
+    options.onError?.(
+      new Error(
+        'captureObscuring is deprecated and ignored: masking of sensitive fields cannot be switched off',
+      ),
+    );
+  }
 
   const services = createServiceContainer();
 
@@ -828,7 +828,7 @@ export function launchWithSeams(
   // HAS a window. `isTopFrame` is derived from `win`, so `!isTopFrame` already implies it is defined —
   // spelling it here keeps the composer's `window` unconditional instead of leaving an unreachable branch.
   if (win !== undefined && !isTopFrame) {
-    if (obscuringEnabled && domDocument !== undefined) {
+    if (domDocument !== undefined) {
       const childComposer = createObscuringComposer({
         document: domDocument as unknown as ComposerDocument,
         window: win as unknown as ComposerWindow,
@@ -1082,7 +1082,7 @@ export function launchWithSeams(
   //   - a SUB-frame runs a composer that `postMessage`s its (composed) viewport rects to its parent — handled
   //     by the sub-frame branch above, which returns before reaching here.
   // (Native never drops its own masking for this. The union is what makes the whole path monotone.)
-  if (obscuringEnabled && domDocument !== undefined) {
+  if (domDocument !== undefined) {
     obscuring = createObscuringChannel({
       bridge,
       document: domDocument as unknown as ComposerDocument,
@@ -1173,6 +1173,7 @@ export function launchWithSeams(
       torn = true;
       judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
       obscuring?.stop(); // detach the secure-area observers/listeners
+      clearShadowErrorSink(shadowSink);
       // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
       // launch in the same task must not leak the old incident into the new session's stream. Releasing hands it on synchronously.
       releasing = true;

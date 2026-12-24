@@ -335,6 +335,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/web-adapter:setViewName#name',
     '@bugsee/web-adapter:unlocatedRejectionLine#value',
     '@bugsee/webview:collectSecureAreas#document',
+    '@bugsee/webview:collectSecureAreas#shadow',
     '@bugsee/webview:collectSecureAreas#sink',
     '@bugsee/webview:createBridgeControl#opts',
     '@bugsee/webview:createHostBridge#opts',

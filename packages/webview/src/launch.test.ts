@@ -34,6 +34,7 @@ import {
   SDK_VERSION,
 } from './launch';
 import { SECURE_INPUT_SELECTOR } from './obscuring-source';
+import { getShadowTracker } from './shadow-roots';
 
 /** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
 type UnhandledHost = {
@@ -2465,31 +2466,38 @@ describe('launch (webview)', () => {
       expect((fake.msgs()[0] as HelloMessage).caps).not.toContain('obscuring');
     });
 
-    it('does NOT declare `obscuring` when opted out via captureObscuring:false', () => {
+    it('captureObscuring:false is a no-op: obscuring is still declared and pulled, with ONE deprecation report', () => {
       const fake = fakeGlobal();
-      const dom = fakeDomDocument();
+      const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(5)] });
+      const onError = vi.fn();
       track(
         'tok',
         baseOptions({
           global: fake.global,
           document: dom.document as unknown as Document,
           captureObscuring: false,
+          onError,
         }),
       );
-      expect((fake.msgs()[0] as HelloMessage).caps).not.toContain('obscuring');
-      expect(fake.global.__bugsee_bridge?.snapshot()).toBe('[]'); // pull returns empty when off
+      expect((fake.msgs()[0] as HelloMessage).caps).toContain('obscuring');
+      expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toHaveLength(1);
+      const dep = onError.mock.calls.filter((c) =>
+        String((c[0] as Error).message).startsWith('captureObscuring is deprecated'),
+      );
+      expect(dep).toHaveLength(1);
     });
 
-    // `captureObscuring ?? true` made `0`, `''` and `null` (nullish aside) switch the masking OFF. It is a
-    // PROTECTIVE option, so an invalid value keeps it ON (fail-on) and tells onError; only boolean false opts out.
+    // `captureObscuring ?? true` once made `0`, `''` and `null` switch the masking OFF. The option is now ignored
+    // entirely: whatever its value, obscuring stays ON and ONE deprecation is reported.
     it.each([
+      true,
       0,
       '',
       'false',
       'true',
       1,
       null,
-    ])('captureObscuring=%j (invalid) keeps obscuring ON and reports', (bad) => {
+    ])('captureObscuring=%j keeps obscuring ON and reports the deprecation once', (bad) => {
       const fake = fakeGlobal();
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(5)] });
       const onError = vi.fn();
@@ -2505,13 +2513,13 @@ describe('launch (webview)', () => {
       expect((fake.msgs()[0] as HelloMessage).caps).toContain('obscuring');
       expect(
         onError.mock.calls.filter((c) =>
-          String((c[0] as Error).message).startsWith('captureObscuring must be a boolean'),
+          String((c[0] as Error).message).startsWith('captureObscuring is deprecated'),
         ),
       ).toHaveLength(1);
     });
 
-    it('captureObscuring=true / absent keep obscuring on without reporting', () => {
-      for (const over of [{ captureObscuring: true }, {}]) {
+    it('captureObscuring absent keeps obscuring on without reporting', () => {
+      for (const over of [{}, { captureObscuring: undefined }]) {
         const fake = fakeGlobal();
         const onError = vi.fn();
         track(
@@ -2528,7 +2536,11 @@ describe('launch (webview)', () => {
       }
     });
 
-    it('a SUB-frame with an invalid captureObscuring still runs its composer (bubbles to the parent)', () => {
+    it.each([
+      false,
+      0,
+    ])('a SUB-frame with captureObscuring=%j still runs its composer and reports the deprecation', (bad) => {
+      const onError = vi.fn();
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(1)] });
       const win = fakeEventTarget();
       const parentPost = vi.fn();
@@ -2542,10 +2554,16 @@ describe('launch (webview)', () => {
         baseOptions({
           document: dom.document as unknown as Document,
           window: win.target as unknown as WindowEvents,
-          captureObscuring: 0 as never,
+          captureObscuring: bad as never,
+          onError,
         }),
       );
       expect(parentPost).toHaveBeenCalled();
+      expect(
+        onError.mock.calls.filter((c) =>
+          String((c[0] as Error).message).startsWith('captureObscuring is deprecated'),
+        ),
+      ).toHaveLength(1);
     });
 
     it('a SUB-frame does NOT declare `obscuring`/post to native, but BUBBLES its rects to the parent', () => {
@@ -2679,6 +2697,214 @@ describe('launch (webview)', () => {
       const secure = fake.msgs().filter((m): m is SecureMessage => m.k === 'secure');
       expect(secure.length).toBe(before + 1);
       expect(secure.at(-1)?.p).toEqual([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]);
+    });
+
+    describe('the secure-field focus flag on the wire', () => {
+      const field = (top: number) => ({ ...secureEl(top), localName: 'input' });
+
+      it('rides the secure message and the snapshot pull while a secure field has focus, and clears on blur', () => {
+        const fake = fakeGlobal();
+        const el = field(10);
+        const dom = fakeDomDocument({ [SECURE_INPUT]: [el, secureEl(30)] });
+        const doc = dom.document as unknown as { activeElement?: unknown };
+        track(
+          'tok',
+          baseOptions({ global: fake.global, document: dom.document as unknown as Document }),
+        );
+        doc.activeElement = el;
+        dom.emit('focus'); // the document focus event every focus change already fires
+        const focusedPush = fake
+          .msgs()
+          .filter((m): m is SecureMessage => m.k === 'secure')
+          .at(-1);
+        expect(focusedPush?.p).toEqual([
+          { type: 'text', top: 10, left: 11, bottom: 12, right: 13, focused: true },
+          { type: 'text', top: 30, left: 31, bottom: 32, right: 33 },
+        ]);
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(focusedPush?.p);
+        doc.activeElement = undefined;
+        dom.emit('blur');
+        const blurredPush = fake
+          .msgs()
+          .filter((m): m is SecureMessage => m.k === 'secure')
+          .at(-1);
+        expect(blurredPush?.p).toEqual([
+          { type: 'text', top: 10, left: 11, bottom: 12, right: 13 },
+          { type: 'text', top: 30, left: 31, bottom: 32, right: 33 },
+        ]);
+      });
+    });
+
+    describe('masking cannot be switched off', () => {
+      const rects = [{ type: 'text', top: 2, left: 3, bottom: 4, right: 5 }];
+      const setup = (over: Partial<BugseeWebViewLaunchOptions> = {}) => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(2)] });
+        const carrier = {};
+        const client = track(
+          'tok',
+          baseOptions({
+            global: fake.global,
+            document: dom.document as unknown as Document,
+            carrier,
+            controlNonce: 'native-secret',
+            ...over,
+          }),
+        );
+        const secures = () => fake.msgs().filter((m) => m.k === 'secure').length;
+        const control = (msg: Record<string, unknown>, tok = 'native-secret') =>
+          fake.global.__bugsee_bridge?.control(JSON.stringify({ b: 1, k: 'control', tok, ...msg }));
+        return { fake, dom, carrier, client, secures, control };
+      };
+
+      it('an authenticated control message carrying ANY capture/masking config does not change what is masked', () => {
+        const { fake, secures, control } = setup();
+        const before = secures();
+        control({
+          config: {
+            captureObscuring: false,
+            obscuring: false,
+            masking: false,
+            capture: { obscuring: false, secure: false, snapshot: false },
+            enabledTypes: [],
+            hostOwnedTraces: [],
+            reportTrigger: true,
+          },
+        });
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        control({ command: 'snapshot' });
+        expect(secures()).toBe(before + 1); // still posts, still the real rects
+      });
+
+      it('an UNAUTHENTICATED control message cannot stop capture, and the rects stay', () => {
+        const { fake, secures, control } = setup();
+        const before = secures();
+        control({ command: 'stop' }, 'forged');
+        control({ command: 'stop' }, '');
+        fake.global.__bugsee_bridge?.control(
+          JSON.stringify({ b: 1, k: 'control', command: 'stop' }),
+        );
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        control({ command: 'snapshot' });
+        expect(secures()).toBe(before + 1);
+      });
+
+      it("the one wire-driven end of masking is native's own authenticated stop, which ends the whole session (documented)", async () => {
+        const { fake, control } = setup();
+        control({ command: 'stop' });
+        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(fake.global.__bugsee_bridge?.snapshot()).toBe('[]'); // session over: nothing is captured or masked afterwards
+      });
+
+      it('pause (a native backgrounding) does not pause masking: the pull and the snapshot command keep answering', () => {
+        const { fake, secures, control } = setup();
+        control({ command: 'pause' });
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        const before = secures();
+        control({ command: 'snapshot' });
+        expect(secures()).toBe(before + 1);
+        control({ command: 'resume' });
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+      });
+
+      it('a page repeat launch() cannot redirect the shadow tracker error sink to its own onError', () => {
+        const hostSeen: unknown[] = [];
+        const pageSeen: unknown[] = [];
+        const { fake, carrier, dom } = setup({ onError: (e) => hostSeen.push(e) });
+        clients.push(
+          launch('tok', {
+            global: fake.global,
+            document: dom.document as unknown as Document,
+            carrier,
+            scheduler: inertScheduler,
+            captureNetwork: false,
+            onError: (e: unknown) => pageSeen.push(e),
+          } as BugseeWebViewLaunchOptions),
+        );
+        getShadowTracker().discover({
+          get shadowRoot(): never {
+            throw new Error('hostile');
+          },
+        });
+        expect(hostSeen.some((e) => (e as Error).message === 'hostile')).toBe(true);
+        expect(pageSeen.some((e) => (e as Error).message === 'hostile')).toBe(false);
+      });
+
+      it('a stopped client releases the shadow tracker sink, and a later launch without onError does not inherit it', async () => {
+        const hostile = {
+          get shadowRoot(): never {
+            throw new Error('hostile-after-stop');
+          },
+        };
+        const first: unknown[] = [];
+        const a = setup({ onError: (e) => first.push(e) });
+        getShadowTracker().discover(hostile);
+        expect(first.some((e) => (e as Error).message === 'hostile-after-stop')).toBe(true);
+        first.length = 0;
+        await a.client.stop();
+        getShadowTracker().discover(hostile);
+        expect(first).toHaveLength(0); // released on stop
+        const b = setup({ onError: (e) => first.push(e) });
+        void b;
+        expect(first).toHaveLength(0); // the stopped session's failure is not replayed into the new one
+        // a second accepted launch with NO onError replaces (clears) the previous client's sink
+        const c = setup();
+        void c;
+        getShadowTracker().discover(hostile);
+        expect(first.some((e) => (e as Error).message === 'hostile-after-stop')).toBe(false);
+      });
+
+      it('a client launched without onError holds nothing for a later session once it has stopped', async () => {
+        const hostile = {
+          get shadowRoot(): never {
+            throw new Error('hostile-no-sink');
+          },
+        };
+        const c = setup();
+        getShadowTracker().discover(hostile); // held: no sink names it
+        await c.client.stop();
+        const later: unknown[] = [];
+        setup({ onError: (e) => later.push(e) });
+        expect(later.some((e) => (e as Error).message === 'hostile-no-sink')).toBe(false);
+      });
+
+      it('a page that calls launch() again with captureObscuring:false changes nothing (the repeat is ignored)', () => {
+        const { fake, carrier, dom } = setup();
+        const second = launch('tok', {
+          global: fake.global,
+          document: dom.document as unknown as Document,
+          carrier,
+          captureObscuring: false,
+          scheduler: inertScheduler,
+          captureNetwork: false,
+        } as BugseeWebViewLaunchOptions);
+        clients.push(second);
+        expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        dom.emit('focus');
+        expect(fake.msgs().filter((m) => m.k === 'secure').length).toBeGreaterThan(1);
+      });
+
+      it('a page overwriting the control global cannot retract the rects native already pulls through the binding', () => {
+        const { fake } = setup();
+        const binding = fake.global.__bugsee_bridge;
+        try {
+          (fake.global as { __bugsee_bridge?: unknown }).__bugsee_bridge = {
+            control: () => undefined,
+            snapshot: () => '[]',
+          };
+        } catch {
+          // a non-writable binding throws in strict mode: also fine
+        }
+        expect(JSON.parse(binding?.snapshot() ?? '[]')).toEqual(rects);
+      });
+
+      it('no host launch option switches masking off either (captureObscuring is a deprecated no-op)', () => {
+        for (const bad of [false, 0, '', null, 'false', {}, []]) {
+          const { fake } = setup({ captureObscuring: bad as never, onError: vi.fn() });
+          expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+        }
+      });
     });
 
     it('stop() detaches the obscuring source — a later DOM change posts nothing', async () => {

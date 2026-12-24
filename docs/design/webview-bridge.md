@@ -292,7 +292,7 @@ background → `pause`; foreground → `resume`; native session rotation → `se
    auto-added a `.bugsee-hide` class, which we DON'T — interceptors must not alter app behavior) + an
    `obscuring-channel.ts` that streams a `secure` envelope on change and answers native's synchronous pull
    `__bugsee_bridge.snapshot()` (serialized rects) + the `snapshot` control command (async re-push). Adds
-   `obscuring` to `hello.caps` ONLY when a DOM is present + not opted out (`captureObscuring`, default true) — so
+   `obscuring` to `hello.caps` ONLY when a DOM is present (the former `captureObscuring` opt-out was retired 2026-12-24: masking is not switchable) — so
    native does NOT drop its legacy masking for any claim the page makes (D-A7) — it unions both sources.
    `secure` wire message + builder added to the protocol. 100% cov, mutator-looped.
 5. **Redaction wiring (D3) — DONE.** Webview launch options `networkFilter`/`logFilter`/`breadcrumbFilter`/

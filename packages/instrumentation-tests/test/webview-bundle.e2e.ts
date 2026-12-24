@@ -168,7 +168,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 101 * KB; // raised from 100 KiB, see the #707 entry below
+const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #729 entry below
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -212,7 +212,20 @@ const GZIP_BUDGET = 101 * KB; // raised from 100 KiB, see the #707 entry below
 // would leave 61 B). The growth is the console capture's stack-shaped gate (`capture/stack-shaped.ts`: the anchor search and frame-line shape
 // rules, which keep ordinary log text away from the scrubber) and the nested scrub (`scrubNested`, the `mapValue` hook of `jsonSafeStringify`) in
 // the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
-const RAW_BUDGET = 290 * KB;
+// Raised again, on purpose, to 294 KiB raw (301,056 B) / 102 KiB gzip (104,448 B) under the owner's standing approval for the Web API audit
+// series (2026-12-24, #729): 296,772 B raw / 102,486 B gzip on main to 300,783 B raw / 104,063 B gzip (+4,011 / +1,577; the previous limits
+// were 296,960 B raw and 103,424 B gzip, both exceeded; 273 B of raw headroom, 385 B on gzip). The growth is the masking parity code in
+// `@bugsee/webview` itself: the `attachShadow` observer and shadow-root registry (`shadow-roots.ts`), the per-root mutation observation
+// and open-root discovery, the change-gated freshness sampler (ResizeObserver, `document.fonts`, CSS motion, the no-ResizeObserver
+// backstop) and the secure-field `focused` flag. No structural fix: it is the in-WebView mask source, which has no other home.
+// Raised again, on purpose, to 295 KiB raw (302,080 B), gzip unchanged (102 KiB, 104,448 B), under the owner's standing approval for the Web API
+// audit series (2026-12-24, #729 review round on the PR): 300,783 B raw / 104,063 B gzip to 301,251 B raw / 104,216 B gzip (+468 / +153; the
+// 294 KiB raw limit was 301,056 B; 829 B of raw headroom, 232 B on gzip). The growth is review-driven masking code in `@bugsee/webview`: observing
+// roots whose host is not in the page yet, scroll inside a shadow tree, the open-root rescan of tracked roots, the change gate on the mutation
+// path and the bubble baseline reset. No structural fix: it is the in-WebView mask source.
+// Final measured head of #729: 301,341 B raw / 104,237 B gzip (739 B raw / 211 B gzip headroom). The 295 KiB raw (and 102 KiB gzip) limit is
+// owner-approved 2026-12-24, beyond the 4 KiB standing raise (#727 merges after and needs its own combined raise, about 299 / 104 KiB, already approved).
+const RAW_BUDGET = 295 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
