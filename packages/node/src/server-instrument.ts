@@ -90,6 +90,20 @@ export interface ServerRequestSpan {
       boundary?: (...args: never[]) => unknown;
     },
   ): boolean;
+  /**
+   * Settle-then-report (#698): for a seam that can only learn AFTER the fact whether the application recovered (its own error
+   * callback returned a response, or threw). Decides NOW whether the error is reportable and captures what a later report
+   * would lose (the request's context, the call site); files nothing. Returns `undefined` when the error is not reportable, else
+   * a `settle(recovered)` that files the report ONCE (handled when `recovered`, else unhandled) inside the original context and
+   * returns whether it filed. Never throws.
+   */
+  deferError(
+    err: unknown,
+    opts?: {
+      shouldReport?: (err: unknown) => boolean;
+      boundary?: (...args: never[]) => unknown;
+    },
+  ): ((recovered: boolean) => boolean) | undefined;
   /** Finish the http.server transaction. Outcome defaults to `OK` if `status < 500`, else `ERROR`; pass an
    * explicit `outcome` when the framework decides it independently of the recorded status (Nest/Elysia). */
   finish(status: number, outcome?: 'OK' | 'ERROR' | 'CANCELLED'): void;
@@ -328,6 +342,9 @@ const NOOP_SPAN: ServerRequestSpan = ObjectFreeze({
   captureError() {
     return false;
   },
+  deferError() {
+    return undefined;
+  },
   finish() {},
   cancel() {},
   responseHeaders() {
@@ -514,6 +531,12 @@ function refiningHandle(
         boundary: opts?.boundary ?? captureError,
       });
     },
+    deferError: function deferError(err, opts) {
+      return owner.deferError(err, {
+        shouldReport: opts?.shouldReport ?? refinerShouldReport,
+        boundary: opts?.boundary ?? deferError,
+      });
+    },
     finish() {},
     cancel() {},
     // The OWNER holds the real transaction + the return-header policy; the refiner forwards to it.
@@ -599,6 +622,22 @@ function makeSpan(
     }
   };
 
+  const fileReport = (
+    err: unknown,
+    boundary: (...args: never[]) => unknown,
+    report: ReportServerThrownOptions = {},
+  ): void => {
+    try {
+      // Round 23: bounded (cut on a code point) — the SDK's own write of a long path was refused at 1,024 characters and told
+      // the APPLICATION's onError about a value it never set.
+      store?.setAttribute('http.route', bounded(route ?? urlPath(info.url), MAX_TEXT_FIELD_LENGTH));
+    } catch {
+      // The context merge is enrichment, not the report: a custom store whose mutator throws
+      // must not convert a reportable error into a silent "not reported".
+    }
+    reportServerThrown(client, err, boundary, report);
+  };
+
   const span: ServerRequestSpan = {
     setRoute(r) {
       route = r;
@@ -609,21 +648,45 @@ function makeSpan(
         if (!shouldReport(err)) {
           return false;
         }
-        try {
-          // Round 23: bounded (cut on a code point) — the SDK's own write of a long path was refused at 1,024 characters and told
-          // the APPLICATION's onError about a value it never set.
-          store?.setAttribute(
-            'http.route',
-            bounded(route ?? urlPath(info.url), MAX_TEXT_FIELD_LENGTH),
-          );
-        } catch {
-          // The context merge is enrichment, not the report: a custom store whose mutator throws
-          // must not convert a reportable error into a silent "not reported".
-        }
-        reportServerThrown(client, err, opts?.boundary ?? captureError);
+        fileReport(err, opts?.boundary ?? captureError);
         return true;
       } catch {
         return false; // reporting must never replace the app's own error handling
+      }
+    },
+    deferError: function deferError(err, opts) {
+      try {
+        const shouldReport = opts?.shouldReport ?? shouldReportDefault;
+        if (!shouldReport(err)) {
+          return undefined;
+        }
+        const boundary = opts?.boundary ?? deferError;
+        const callSiteStack = captureCallSiteStack(boundary);
+        const context = safeCurrent(store);
+        let settled = false;
+        return (recovered) => {
+          if (settled) {
+            return false;
+          }
+          settled = true;
+          try {
+            const file = (): void =>
+              fileReport(err, boundary, {
+                recovered,
+                ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+              });
+            if (context !== undefined && store !== undefined) {
+              store.run(context, file); // the report belongs to the REQUEST, not to whatever settled it
+            } else {
+              file();
+            }
+            return true;
+          } catch {
+            return false; // reporting must never replace the app's own error handling
+          }
+        };
+      } catch {
+        return undefined;
       }
     },
     finish(status, outcome) {

@@ -1676,3 +1676,157 @@ describe('integrator-hostile RequestContextStore members', () => {
     expect(span?.captureError(new Error('x'))).toBe(true);
   });
 });
+
+describe('ServerRequestSpan.deferError (settle-then-report, #698)', () => {
+  const setup = () => {
+    const store = createNodeRequestContextStore();
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ store, logException });
+    return { store, logException, client };
+  };
+
+  it('files NOTHING until settled; settle(false) files unhandled, settle(true) files handled', () => {
+    const { store, logException, client } = setup();
+    for (const recovered of [false, true]) {
+      logException.mockClear();
+      const err = new Error('boom');
+      const settle = runServerRequest(
+        info({ route: '/r' }),
+        { getClient: () => client, newContextId: () => 'cid' },
+        (span) => span.deferError(err),
+      );
+      expect(settle).toBeTypeOf('function');
+      expect(logException).not.toHaveBeenCalled();
+      expect(store.getCurrent()).toBeUndefined();
+      expect(settle?.(recovered)).toBe(true);
+      expect(logException).toHaveBeenCalledTimes(1);
+      const [reported, options] = logException.mock.calls[0] as [unknown, Record<string, unknown>];
+      expect(reported).toBe(err);
+      expect(options.mechanism).toBe('http-error');
+      expect(options.detected).toBe(true);
+      expect(options.unhandled).toBe(recovered ? undefined : true);
+      expect(options.callSiteStack).toEqual(expect.any(String));
+    }
+  });
+
+  it('files inside the ORIGINAL request context, even though settled outside it', () => {
+    const { store, client } = setup();
+    let seen: string | undefined;
+    let route: unknown;
+    const logException = vi.fn(() => {
+      seen = store.getCurrent()?.contextId;
+      route = store.getCurrent()?.attributes?.['http.route'];
+      return Promise.resolve();
+    });
+    const withLog = fakeClient({ store, logException });
+    void client;
+    const settle = runServerRequest(
+      info({ route: '/r/:id' }),
+      { getClient: () => withLog, newContextId: () => 'req-ctx' },
+      (span) => span.deferError(new Error('x')),
+    );
+    expect(store.getCurrent()).toBeUndefined();
+    settle?.(false);
+    expect(seen).toBe('req-ctx');
+    expect(route).toBe('/r/:id');
+    expect(store.getCurrent()).toBeUndefined();
+  });
+
+  it('files ONCE: a second settle is a no-op returning false', () => {
+    const { logException, client } = setup();
+    const settle = runServerRequest(info(), { getClient: () => client }, (span) =>
+      span.deferError(new Error('x')),
+    );
+    expect(settle?.(false)).toBe(true);
+    expect(settle?.(true)).toBe(false);
+    expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  it('captures the call site NOW: a non-Error keeps the frames of the deferring seam', () => {
+    const { logException, client } = setup();
+    function frameworkCatch() {
+      return runServerRequest(info(), { getClient: () => client }, (span) =>
+        span.deferError('thrown string'),
+      );
+    }
+    const settle = frameworkCatch();
+    // settled from a stack that has nothing of frameworkCatch in it
+    void Promise.resolve().then(() => undefined);
+    settle?.(false);
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('frameworkCatch');
+  });
+
+  it('returns undefined, and files nothing, when shouldReport refuses the error', () => {
+    const { logException, client } = setup();
+    const settle = runServerRequest(info(), { getClient: () => client }, (span) =>
+      span.deferError({ getStatus: () => 404 }),
+    );
+    expect(settle).toBeUndefined();
+    const custom = runServerRequest(info(), { getClient: () => client }, (span) =>
+      span.deferError(new Error('x'), { shouldReport: () => false }),
+    );
+    expect(custom).toBeUndefined();
+    expect(logException).not.toHaveBeenCalled();
+  });
+
+  it('is undefined on the no-client no-op span', () => {
+    expect(
+      runServerRequest(info(), { getClient: () => undefined }, (span) =>
+        span.deferError(new Error('x')),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('works without a store (files without a context) and never throws from a failing report', () => {
+    const logException = vi.fn(() => Promise.resolve());
+    const client = fakeClient({ logException });
+    const settle = runServerRequest(info(), { getClient: () => client }, (span) =>
+      span.deferError(new Error('x')),
+    );
+    expect(settle?.(false)).toBe(true);
+    expect(logException).toHaveBeenCalledTimes(1);
+    const hostile = fakeClient({
+      store: createNodeRequestContextStore(),
+      logException: vi.fn(() => {
+        throw new Error('sink down');
+      }),
+    });
+    const settle2 = runServerRequest(info(), { getClient: () => hostile }, (span) =>
+      span.deferError(new Error('x')),
+    );
+    expect(() => settle2?.(false)).not.toThrow();
+  });
+
+  it('a hostile shouldReport that throws yields undefined, never a throw', () => {
+    const { client } = setup();
+    const settle = runServerRequest(
+      info(),
+      {
+        getClient: () => client,
+        shouldReport: () => {
+          throw new Error('policy');
+        },
+      },
+      (span) => span.deferError(new Error('x')),
+    );
+    expect(settle).toBeUndefined();
+  });
+
+  it('a REFINER forwards to the owner under its own report policy', () => {
+    const { logException, client } = setup();
+    runServerRequest(info(), { getClient: () => client }, () => {
+      const refiner = openServerRequest(info(), {
+        getClient: () => client,
+        shouldReport: () => false,
+      });
+      expect(refiner.deferError(new Error('x'))).toBeUndefined();
+      const refiner2 = openServerRequest(info(), { getClient: () => client });
+      const settle = refiner2.deferError('str');
+      settle?.(true);
+      return null;
+    });
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect((logException.mock.calls[0]?.[1] as { unhandled?: boolean }).unhandled).toBeUndefined();
+  });
+});

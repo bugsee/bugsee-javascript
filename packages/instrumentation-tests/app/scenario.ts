@@ -963,6 +963,73 @@ async function runNativeServerScenario(launch: LaunchFn, collectorUrl: string): 
 }
 
 /**
+ * `Bun.serve({ fetch, error })` — the application's own `error` callback is a recovery path the SDK can see (#698).
+ * `BUGSEE_E2E_VARIANT` picks what that callback does for a fetch handler that throws: `returns` (a Response, sync), `returns-async`,
+ * `returns-string` (Bun ignores it), `abort` (the client disconnects before the handler fails: Bun never calls the callback), `rethrows`/`rethrows-async` (the request's own error), `throws`, `rejects`, or `none` (no callback at all: Bun's default 500). The report is filed after the callback settles: handled when it
+ * answered, unhandled when it threw/rejected/was absent. Bun-only (no native serve elsewhere).
+ */
+async function runNativeServerErrorScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const g = globalThis as { Bun?: { serve(o: unknown): { port: number; stop(): void } } };
+  const variant = process.env.BUGSEE_E2E_VARIANT ?? 'none';
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    onError: noteOnError,
+  });
+  if (g.Bun === undefined) {
+    console.log('[e2e] no native serve on this runtime — nothing to instrument');
+    await client.stop(20_000);
+    return;
+  }
+  const callbacks: Record<string, ((e: unknown) => unknown) | undefined> = {
+    returns: () => new Response('recovered', { status: 500 }),
+    'returns-string': () => 'not a Response', // Bun ignores it and sends its default 500: no recovery
+    abort: () => new Response('recovered', { status: 500 }), // never called: the client left first
+    'returns-async': async () => new Response('recovered', { status: 500 }),
+    rethrows: (e) => {
+      throw e; // the request's own error, handed back
+    },
+    'rethrows-async': async (e) => {
+      throw e;
+    },
+    throws: () => {
+      throw new Error('e2e callback itself failed');
+    },
+    rejects: async () => {
+      throw new Error('e2e callback itself rejected');
+    },
+    none: undefined,
+  };
+  const error = callbacks[variant];
+  const server = g.Bun.serve({
+    port: 0,
+    fetch: async () => {
+      await sleep(variant === 'abort' ? 300 : 5);
+      throw new Error(`e2e bun serve error ${variant}`);
+    },
+    ...(error !== undefined ? { error } : {}),
+  });
+  if (variant === 'abort') {
+    const aborter = new AbortController();
+    setTimeout(() => aborter.abort(), 50);
+    await fetch(`http://127.0.0.1:${server.port}/boom`, { signal: aborter.signal }).catch(
+      () => undefined,
+    );
+    await sleep(600); // the handler fails AFTER the disconnect
+  } else {
+    const res = await fetch(`http://127.0.0.1:${server.port}/boom`);
+    await res.text();
+  }
+  server.stop();
+  await sleep(300); // a SECOND report (a rethrown error filed twice) would land in this window
+  await client.flush(20_000);
+  await client.stop(20_000);
+}
+
+/**
  * OVERLAPPING requests with distinct identities.
  *
  * The `server` scenario issues ONE request, so every per-request mechanism it exercises — the context, the
@@ -1141,6 +1208,9 @@ export async function runScenario(
   }
   if (opts.scenario === 'native-server') {
     return runNativeServerScenario(launch, opts.collectorUrl);
+  }
+  if (opts.scenario === 'native-server-error') {
+    return runNativeServerErrorScenario(launch, opts.collectorUrl);
   }
   if (opts.scenario === 'multi-instance') {
     await runMultiInstanceScenario(launch, opts.collectorUrl);

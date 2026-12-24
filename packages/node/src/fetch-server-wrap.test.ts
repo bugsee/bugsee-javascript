@@ -1,7 +1,12 @@
 import type { BugseeClient } from '@bugsee/core';
 import type { Transaction } from '@bugsee/performance';
 import { describe, expect, it, vi } from 'vitest';
-import { type FetchHandler, type FetchRequestLike, wrapFetchHandler } from './fetch-server-wrap';
+import {
+  createDeferredErrors,
+  type FetchHandler,
+  type FetchRequestLike,
+  wrapFetchHandler,
+} from './fetch-server-wrap';
 import { createNodeRequestContextStore, type RequestContextStore } from './request-context-store';
 
 // Fully conforming — deliberately NOT cast (`as unknown as Transaction`/`as Transaction`). Left as a
@@ -868,5 +873,231 @@ describe('wrapFetchHandler', () => {
     expect(seen).toHaveLength(2);
     expect(seen[0]).toBeDefined();
     expect(seen[0]).not.toBe(seen[1]); // the two native requests had distinct contexts
+  });
+});
+
+describe('createDeferredErrors (#698)', () => {
+  it('hands a registered settle back ONCE, by error identity (object)', () => {
+    const d = createDeferredErrors();
+    const err = new Error('x');
+    const settle = vi.fn(() => true);
+    d.add(err, settle);
+    expect(d.take(new Error('x'))).toBeUndefined();
+    expect(d.take(err)).toBe(settle);
+    expect(d.take(err)).toBeUndefined();
+  });
+
+  it('queues several settles for the SAME error object (a shared error thrown by concurrent requests), FIFO', () => {
+    const d = createDeferredErrors();
+    const err = new Error('shared');
+    const a = vi.fn(() => true);
+    const b = vi.fn(() => true);
+    d.add(err, a);
+    d.add(err, b);
+    expect(d.take(err)).toBe(a);
+    expect(d.take(err)).toBe(b);
+    expect(d.take(err)).toBeUndefined();
+  });
+
+  it('keys a primitive thrown value by value (not identity), and queues duplicates', () => {
+    const d = createDeferredErrors();
+    const a = vi.fn(() => true);
+    const b = vi.fn(() => true);
+    d.add('boom', a);
+    d.add('boom', b);
+    d.add(null, a);
+    expect(d.take('boom')).toBe(a);
+    expect(d.take('boom')).toBe(b);
+    expect(d.take('boom')).toBeUndefined();
+    expect(d.take(null)).toBe(a);
+    expect(d.take(undefined)).toBeUndefined();
+  });
+
+  it('bounds the primitive table: the first-parked entry is settled UNHANDLED (never lost) when the cap is exceeded', () => {
+    const d = createDeferredErrors();
+    const first = vi.fn(() => true);
+    d.add('first', first);
+    for (let i = 0; i < 64; i++)
+      d.add(
+        `p${i}`,
+        vi.fn(() => true),
+      );
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(first).toHaveBeenCalledWith(false);
+    expect(d.take('first')).toBeUndefined();
+    expect(d.take('p0')).toBeTypeOf('function');
+    expect(d.take('p63')).toBeTypeOf('function');
+  });
+
+  it('an eviction whose settle throws never throws out of add()', () => {
+    const d = createDeferredErrors();
+    d.add('first', () => {
+      throw new Error('sink');
+    });
+    expect(() => {
+      for (let i = 0; i < 64; i++) d.add(`p${i}`, () => true);
+    }).not.toThrow();
+  });
+});
+
+describe('createDeferredErrors: a parked report nobody claims is never lost (#698)', () => {
+  it('settles UNHANDLED after the timeout, and then no longer hands it out', () => {
+    vi.useFakeTimers();
+    try {
+      const d = createDeferredErrors(1000);
+      const err = new Error('x');
+      const settle = vi.fn(() => true);
+      d.add(err, settle);
+      vi.advanceTimersByTime(999);
+      expect(settle).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(settle).toHaveBeenCalledWith(false);
+      expect(d.take(err)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a claimed report is NOT settled by the timer; the timer of an expired one leaves its siblings queued', () => {
+    vi.useFakeTimers();
+    try {
+      const d = createDeferredErrors(1000);
+      const err = new Error('shared');
+      const first = vi.fn(() => true);
+      const second = vi.fn(() => true);
+      d.add(err, first);
+      expect(d.take(err)).toBe(first);
+      vi.advanceTimersByTime(5000);
+      expect(first).not.toHaveBeenCalled();
+      d.add('p', first);
+      vi.advanceTimersByTime(500);
+      d.add('p', second);
+      vi.advanceTimersByTime(500); // the first expired, the second still waits
+      expect(first).toHaveBeenCalledWith(false);
+      expect(second).not.toHaveBeenCalled();
+      expect(d.take('p')).toBe(second);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an eviction clears the evicted timer (no second settle) and an expiry that throws is contained', () => {
+    vi.useFakeTimers();
+    try {
+      const d = createDeferredErrors(1000);
+      const first = vi.fn(() => true);
+      d.add('first', first);
+      for (let i = 0; i < 64; i++) d.add(`p${i}`, () => true);
+      expect(first).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(5000);
+      expect(first).toHaveBeenCalledTimes(1);
+      const t = createDeferredErrors(10);
+      t.add(new Error('y'), () => {
+        throw new Error('sink');
+      });
+      expect(() => vi.advanceTimersByTime(10)).not.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not keep the process alive (the timer is unref-ed when the runtime supports it)', () => {
+    const unref = vi.fn();
+    const real = globalThis.setTimeout;
+    vi.stubGlobal('setTimeout', (() => ({ unref })) as unknown as typeof setTimeout);
+    try {
+      createDeferredErrors().add(new Error('x'), () => true);
+    } finally {
+      vi.stubGlobal('setTimeout', real);
+    }
+    expect(unref).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('wrapFetchHandler with deferred error reporting (#698)', () => {
+  it('a request whose client already disconnected is reported at once, unhandled: the runtime never calls the error callback', async () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ store: createNodeRequestContextStore(), logException });
+    const deferred = createDeferredErrors();
+    const err = new Error('late');
+    const wrapped = wrapFetchHandler(
+      async () => {
+        throw err;
+      },
+      { getClient: () => client },
+      deferred,
+    );
+    const req = { ...makeReq('GET', '/x'), signal: { aborted: true } };
+    await expect(wrapped(req as FetchRequestLike)).rejects.toBe(err);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect((logException.mock.calls[0]?.[1] as { unhandled?: boolean }).unhandled).toBe(true);
+    expect(deferred.take(err)).toBeUndefined();
+    // an unreadable signal is "not aborted": parked as usual
+    const hostile = {
+      ...makeReq('GET', '/x'),
+      get signal(): never {
+        throw new Error('hostile');
+      },
+    };
+    const err2 = new Error('b');
+    const wrapped2 = wrapFetchHandler(
+      () => {
+        throw err2;
+      },
+      { getClient: () => client },
+      deferred,
+    );
+    expect(() => wrapped2(hostile as FetchRequestLike)).toThrow(err2);
+    expect(deferred.take(err2)).toBeTypeOf('function');
+  });
+
+  const run = (handler: FetchHandler) => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ store: createNodeRequestContextStore(), logException });
+    const deferred = createDeferredErrors();
+    const wrapped = wrapFetchHandler(handler, { getClient: () => client }, deferred);
+    return { logException, deferred, wrapped };
+  };
+
+  it('a SYNC throw files nothing yet, rethrows the same error and parks a settle for it', () => {
+    const err = new Error('sync');
+    const { logException, deferred, wrapped } = run((() => {
+      throw err;
+    }) as FetchHandler);
+    expect(() => wrapped(makeReq('GET', '/x'))).toThrow(err);
+    expect(logException).not.toHaveBeenCalled();
+    const settle = deferred.take(err);
+    expect(settle).toBeTypeOf('function');
+    settle?.(true);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect((logException.mock.calls[0]?.[1] as { unhandled?: boolean }).unhandled).toBeUndefined();
+  });
+
+  it('a REJECTION files nothing yet, rejects with the same error and parks a settle for it', async () => {
+    const err = new Error('async');
+    const { logException, deferred, wrapped } = run(async () => {
+      throw err;
+    });
+    await expect(wrapped(makeReq('GET', '/x'))).rejects.toBe(err);
+    expect(logException).not.toHaveBeenCalled();
+    deferred.take(err)?.(false);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect((logException.mock.calls[0]?.[1] as { unhandled?: boolean }).unhandled).toBe(true);
+  });
+
+  it('parks nothing for an error the report policy refuses', async () => {
+    const err = { getStatus: () => 404 };
+    const { deferred, wrapped } = run(async () => {
+      throw err;
+    });
+    await expect(wrapped(makeReq('GET', '/x'))).rejects.toBe(err);
+    expect(deferred.take(err)).toBeUndefined();
+  });
+
+  it('a successful response parks nothing and files nothing', async () => {
+    const { logException, deferred, wrapped } = run(() => new Response('ok') as never);
+    await wrapped(makeReq('GET', '/x'));
+    expect(logException).not.toHaveBeenCalled();
+    expect(deferred.take(undefined)).toBeUndefined();
   });
 });

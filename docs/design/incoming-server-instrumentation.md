@@ -232,10 +232,12 @@ runServerRequest({ method: request.method, url: request.url, traceparent: reques
   `server.reload()`-survival are KNOWN GAPS** (documented; `reload` rebinding is a follow-up — Sentry had to
   special-case it).
 - **Error-capture asymmetry (SPIKE-CONFIRMED, §8.0):** a throw escaping the handler round-trips through our
-  wrap → we `captureError` + re-throw (→ 500). Because our wrap is INSIDE the user's `fetch`/handler, our
-  catch fires BEFORE the runtime's `error`/`onError` callback regardless — so capture works even when the
-  user supplies one, and re-throwing preserves their handling (verified on Bun 1.3.14 + Deno 2.8.3, with
-  and without an error callback). (The node:http path captures nothing — the framework swallows it.)
+  wrap → we re-throw (→ 500, or the user's `error`/`onError` callback). With NO app error callback we
+  `captureError` (UNHANDLED) at once. **With an app `Bun.serve({ error })` (#698)** the report is PARKED and
+  filed after that callback settles: handled if it returned a real `Response` (sync or async), unhandled if
+  it returned anything else, threw or rejected; exactly one report, in the original request context, with the
+  call site captured at the failure. A parked report nobody claims (client disconnected first, `reload()`
+  swapped the callback) is filed unhandled after 5 s. (Historical: Bun 1.3.14 + Deno 2.8.3 round-trip check.) (The node:http path captures nothing — the framework swallows it.)
 - **Injected** via `launchCore({ serverInstrumentations: [bunServeInstaller] })`; bun/deno installers stay
   on **plain-value types** (no `@bugsee/performance` types) so they need no new dep.
 

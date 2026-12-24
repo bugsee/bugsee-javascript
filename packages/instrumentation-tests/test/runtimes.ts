@@ -140,6 +140,7 @@ export function runScenarioProcess(
     | 'fatal-storm'
     | 'native-frames'
     | 'native-server'
+    | 'native-server-error'
     | 'concurrent-server'
     | 'once-handlers'
     | 'profile-stamp',

@@ -76,6 +76,8 @@ export {
   type HangThresholds,
 } from './event-loop-watchdog';
 export {
+  createDeferredErrors,
+  type DeferredErrors,
   type FetchHandler,
   type FetchRequestLike,
   type FetchResponseLike,

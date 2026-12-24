@@ -52,6 +52,7 @@ const EXPECTED_EXPORTS = [
   'createUnhandledRejectionProvider',
   'defaultShouldReport',
   'evaluateHang',
+  'createDeferredErrors',
   'getActiveServerSpan',
   'guarded',
   'launch',
