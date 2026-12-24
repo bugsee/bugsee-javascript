@@ -4637,6 +4637,7 @@ describe('runtime capture control (control.config.capture)', () => {
     };
     return {
       scheduler,
+      live,
       tick: () => {
         for (const cb of [...live.values()]) cb();
       },
@@ -4826,14 +4827,39 @@ describe('runtime capture control (control.config.capture)', () => {
     expect(s.burst().log).toBe(0);
   });
 
-  it('a stopped client is not resurrected by a later control message: a source switched off, then stop, then on, stays silent', async () => {
+  it('a stopped client is not resurrected by a later control message: a source switched off, then stop, then on, stays released', async () => {
     const s = session();
     s.capture({ captureLogs: false });
     await s.client.stop();
-    const before = s.count('log');
+    const released = console.log;
     s.capture({ captureLogs: true });
-    console.log('after-stop');
-    expect(s.count('log')).toBe(before);
+    expect(console.log).toBe(released); // the console was NOT patched again
+    expect(s.sched.live.size).toBe(0);
+  });
+
+  it('off RELEASES what the source installed, on installs it again (not merely filtering)', () => {
+    const s = session();
+    const patched = console.log;
+    const listeners = s.win.count('error');
+    expect(listeners).toBeGreaterThan(0);
+    const timers = s.sched.live.size;
+    expect(timers).toBeGreaterThan(0);
+
+    s.capture({ captureLogs: false });
+    const restored = console.log;
+    expect(restored).not.toBe(patched);
+    s.capture({ captureLogs: true });
+    expect(console.log).not.toBe(restored); // patched again
+
+    s.capture({ detectCrashes: false });
+    expect(s.win.count('error')).toBeLessThan(listeners);
+    s.capture({ detectCrashes: true });
+    expect(s.win.count('error')).toBe(listeners);
+
+    s.capture({ captureSystemTraces: false });
+    expect(s.sched.live.size).toBeLessThan(timers);
+    s.capture({ captureSystemTraces: true });
+    expect(s.sched.live.size).toBe(timers);
   });
 
   it('system events: off then on does NOT announce a second process_started, and online/offline resume', () => {

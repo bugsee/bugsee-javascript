@@ -15,8 +15,13 @@ import { ArrayIsArray, ObjectHasOwn } from '@bugsee/util';
 // A source launched OFF is never started, so no control message can turn it on; a source launched ON runs only while the
 // control value is on. Masking is not among the switches and cannot be added to them: `secure` and `snapshot()` have no entry.
 //
-// "Off" STOPS the provider (its interceptor loses its last subscriber and restores the runtime hook it patched) rather
-// than filtering what it records; "on" starts it again with the options it was launched with.
+// "Off" STOPS a provider (its interceptor loses its last subscriber and restores the runtime hook it patched) rather than filtering
+// what it records; "on" starts it again with the options it was launched with. Two sources are FILTERED instead: breadcrumbs (checked
+// per call by the client's gate) and system events (`gateSource` in drop mode: re-activating that source would announce
+// `process_started` again).
+//
+// A switch notification is delivered synchronously, and a notification that arrives from INSIDE a provider's own start or stop is not
+// supported: native's channel is asynchronous (`evaluateJavascript` / `postMessage`), so it cannot happen on this path.
 
 /** The sources native can switch, named like the launch options they AND with. */
 export const CAPTURE_SWITCHES = [
