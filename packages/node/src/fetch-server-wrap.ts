@@ -192,7 +192,8 @@ export interface DeferredErrors {
 export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_MS): DeferredErrors {
   const objects = new WeakMap<object, Parked[]>();
   const primitives = new Map<unknown, Parked[]>();
-  let parked = 0;
+  // Every parked primitive in arrival order, across keys: the cap evicts the globally oldest, not the oldest KEY.
+  const primitiveOrder: Array<[unknown, Parked]> = [];
   const isObject = (v: unknown): v is object =>
     (typeof v === 'object' && v !== null) || typeof v === 'function';
   const queueOf = (err: unknown): Parked[] | undefined =>
@@ -202,7 +203,10 @@ export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_M
     const queue = queueOf(err) as Parked[];
     queue.splice(queue.indexOf(entry), 1);
     if (!isObject(err)) {
-      parked--;
+      primitiveOrder.splice(
+        primitiveOrder.findIndex(([, e]) => e === entry),
+        1,
+      );
     }
     if (queue.length === 0) {
       if (isObject(err)) {
@@ -238,11 +242,9 @@ export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_M
       if (isObject(err)) {
         return;
       }
-      parked++;
-      if (parked > MAX_PARKED_PRIMITIVES) {
-        // Map iterates in insertion order: the first key is evicted (its queue's head), bounding the table.
-        const [oldKey, oldQueue] = primitives.entries().next().value as [unknown, Parked[]];
-        const evicted = oldQueue[0] as Parked;
+      primitiveOrder.push([err, entry]);
+      if (primitiveOrder.length > MAX_PARKED_PRIMITIVES) {
+        const [oldKey, evicted] = primitiveOrder[0] as [unknown, Parked];
         clearTimeout(evicted.timer);
         drop(oldKey, evicted);
         fileUnhandled(evicted);

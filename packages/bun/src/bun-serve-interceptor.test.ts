@@ -628,6 +628,84 @@ describe('createBunServeInterceptor: the app error callback (#698)', () => {
     expect(unhandledOf(logException)).toBe(true);
   });
 
+  it('a custom thenable is never called and is not a recovery, even if it would resolve a Response', async () => {
+    const calls: string[] = [];
+    const custom = {
+      // biome-ignore lint/suspicious/noThenProperty: a custom thenable is the point of this test
+      then(resolve: (r: Response) => void) {
+        calls.push('then');
+        resolve(new Response('ok'));
+      },
+    };
+    const { logException, options, server } = setup(
+      () => {
+        throw new Error('a');
+      },
+      () => custom,
+    );
+    let err: unknown;
+    try {
+      options.fetch(makeReq('GET', '/x'));
+    } catch (e) {
+      err = e;
+    }
+    expect(options.error?.call(server, err)).toBe(custom);
+    expect(calls).toEqual([]);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(unhandledOf(logException)).toBe(true);
+  });
+
+  it('a real Promise whose own `then` throws: UNHANDLED, once, the promise returned untouched', () => {
+    const promise = Promise.resolve(new Response('ok'));
+    Object.defineProperty(promise, 'then', {
+      value() {
+        throw new Error('own then');
+      },
+    });
+    const { logException, options, server } = setup(
+      () => {
+        throw new Error('a');
+      },
+      () => promise,
+    );
+    let err: unknown;
+    try {
+      options.fetch(makeReq('GET', '/x'));
+    } catch (e) {
+      err = e;
+    }
+    expect(options.error?.call(server, err)).toBe(promise);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(unhandledOf(logException)).toBe(true);
+  });
+
+  it('reads each serve option ONCE (a getter is not asked twice), and an uncopyable options object still reaches Bun', () => {
+    const served: Array<Record<string, unknown>> = [];
+    const host = { Bun: { serve: (o: Record<string, unknown>) => pushServed(served, o) } };
+    const ic = createBunServeInterceptor({ target: host as never });
+    ic.install();
+    let reads = 0;
+    const opts = {
+      fetch: () => new Response('x'),
+      get error() {
+        reads++;
+        if (reads > 1) throw new Error('second read');
+        return () => new Response('y');
+      },
+    };
+    expect(() => host.Bun.serve(opts)).not.toThrow();
+    expect(reads).toBe(1);
+    expect(typeof served[0]?.error).toBe('function');
+    const hostile = {
+      get fetch(): never {
+        throw new Error('hostile fetch');
+      },
+    };
+    host.Bun.serve(hostile);
+    expect(served[1]).toBe(hostile); // handed over untouched, uninstrumented
+    ic.uninstall();
+  });
+
   it('a callback returning a thenable whose `then` throws: UNHANDLED, once, result untouched', async () => {
     const hostile = {
       // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this test

@@ -75,7 +75,9 @@ const wrapErrorCallback = (
       settle(false);
       return result;
     }
-    if (typeof thenFn !== 'function') {
+    if (typeof thenFn !== 'function' || !(result instanceof Promise)) {
+      // Bun only awaits a NATIVE promise: any other value (a custom thenable included) is not a response it will send. Its `then` is
+      // never called: its return value is not a fulfilment value, and it is the application's object.
       settle(isResponse(result));
       return result;
     }
@@ -124,18 +126,23 @@ export function createBunServeInterceptor(
   // refuses) is raised there. Built by this one factory so a probe over a thrower registers both places as the SDK's own.
   const patch = (orig: BunLike['serve'], cell: { on: boolean }): BunLike['serve'] =>
     function patchedServe(this: unknown, serveOptions) {
-      if (
-        cell.on &&
-        serveOptions !== null &&
-        typeof serveOptions === 'object' &&
-        typeof serveOptions.fetch === 'function'
-      ) {
+      // One snapshot: an enumerable getter (`error`, `fetch`) is read once, and what is decided on is what is wrapped. An options
+      // object that cannot be copied (a throwing getter) is handed to Bun as it is, uninstrumented: never a throw before `serve`.
+      let snapshot: BunServeOptions | undefined;
+      if (cell.on && serveOptions !== null && typeof serveOptions === 'object') {
+        try {
+          snapshot = { ...serveOptions };
+        } catch {
+          snapshot = undefined;
+        }
+      }
+      if (snapshot !== undefined && typeof snapshot.fetch === 'function') {
+        const appError = snapshot.error;
         // An app `error` callback decides the outcome of a fetch error: its report waits for that verdict (#698).
-        const appError = serveOptions.error; // read ONCE: the same value decides the deferral and is wrapped
         const deferred = typeof appError === 'function' ? createDeferredErrors() : undefined;
         return orig.call(this, {
-          ...serveOptions,
-          fetch: wrapFetchHandler(serveOptions.fetch, instrumentOptions, deferred),
+          ...snapshot,
+          fetch: wrapFetchHandler(snapshot.fetch, instrumentOptions, deferred),
           ...(deferred !== undefined && typeof appError === 'function'
             ? { error: wrapErrorCallback(appError, deferred) }
             : {}),

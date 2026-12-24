@@ -929,6 +929,23 @@ describe('createDeferredErrors (#698)', () => {
     expect(d.take('p63')).toBeTypeOf('function');
   });
 
+  it('evicts the globally OLDEST entry, even when a newer one shares the oldest key', () => {
+    const d = createDeferredErrors();
+    const a1 = vi.fn(() => true);
+    const b1 = vi.fn(() => true);
+    const a2 = vi.fn(() => true);
+    d.add('a', a1);
+    d.add('b', b1);
+    d.add('a', a2);
+    for (let i = 0; i < 61; i++) d.add(`p${i}`, () => true); // 64 parked: at the cap
+    expect(a1).not.toHaveBeenCalled();
+    d.add('x', () => true);
+    expect(a1).toHaveBeenCalledWith(false);
+    d.add('y', () => true);
+    expect(b1).toHaveBeenCalledWith(false); // not a2, although a2's KEY is older
+    expect(a2).not.toHaveBeenCalled();
+  });
+
   it('an eviction whose settle throws never throws out of add()', () => {
     const d = createDeferredErrors();
     d.add('first', () => {
