@@ -480,6 +480,13 @@ describe('resource error source: URL handling', () => {
     expect(url).toBe(sanitizeUrl(`https://x.test/${'a'.repeat(2000)}?v=${JWT}`));
   });
 
+  it('leaves an address within the bound to the network provider (its filter / opt-out decide there)', () => {
+    const { events, fire } = setup();
+    const src = `https://x.test/a.png?token=${JWT}`;
+    fire(el('IMG', { src }));
+    expect(events[1]?.[1].url).toBe(src);
+  });
+
   it('still clips the sanitized URL to the bound, and keeps the full raw address as the dedup key', () => {
     const lookups: string[] = [];
     const performance = {

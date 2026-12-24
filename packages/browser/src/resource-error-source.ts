@@ -8,7 +8,7 @@ import { ArrayIsArray } from '@bugsee/util';
 //
 // Destination: a `network` entry (the viewer's failed-request UI), fed to a network capture provider of its own
 // (same class as the umbrella's), so redaction (`sanitizeUrl`, the user's network filter, `captureNetwork`) is the ONE
-// existing seam — the only thing done here is calling that same `sanitizeUrl` BEFORE the length clip (#700), and nothing bypasses it. Mechanism is `fetch` (the contract has
+// existing seam — the one exception is an address past the length clip, which gets that same `sanitizeUrl` BEFORE the clip (#700), and nothing bypasses it. Mechanism is `fetch` (the contract has
 // no resource-load value; a new one is a protocol change). It rides its OWN provider, never the umbrella: the HTTP-error
 // detector and APM spans treat a `fetch` entry as a real request.
 //
@@ -41,9 +41,11 @@ export const RESOURCE_ERROR_MAX_URLS = 200;
 /** Longest URL kept (a data: URI is cut to its header first, so this only bounds a pathological http URL). */
 const MAX_URL_LENGTH = 2048;
 
-/** The address as reported: sanitized WHOLE, then clipped (#700). A cut taken first can land inside a secret (a JWT, a long token) and leave a
+/** The address as reported. One within the bound is left to the network provider's own sanitizer (a user filter, or `captureNetworkDefaultSanitizer: false`,
+ *  decides there). One PAST the bound is sanitized WHOLE, then clipped (#700): a cut taken first can land inside a secret (a JWT, a long token) and leave a
  *  partial the sanitizer's shape rules no longer match, so the head of the secret would ship. */
-const reportable = (raw: string): string => sanitizeUrl(raw).slice(0, MAX_URL_LENGTH);
+const reportable = (raw: string): string =>
+  raw.length <= MAX_URL_LENGTH ? raw : sanitizeUrl(raw).slice(0, MAX_URL_LENGTH);
 
 interface PerformanceLike {
   getEntriesByName(name: string, type?: string): ArrayLike<unknown>;

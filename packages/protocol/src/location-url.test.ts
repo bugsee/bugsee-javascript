@@ -551,16 +551,12 @@ describe('sanitizeLocationUrl: the rule table', () => {
       expect(out.startsWith('https://x.test/aaaa')).toBe(true);
     });
     it('the back-off never leaves half a percent-escape glued to the marker (#700)', () => {
-      for (const [tail, half] of [
-        ['%2AKIA1234567890', '%2'],
-        ['%AeyJabcdef', '%A'],
-        ['%eyJabcdef', '%'],
-      ] as const) {
-        const pad = 'a'.repeat(8192 - 'https://x.test/'.length - 3); // the cut lands inside the tail
-        const out = sanitizeLocationUrl(`https://x.test/${pad}${tail}`);
-        expect(out.endsWith(MARK)).toBe(true);
-        expect(out.slice(0, -MARK.length)).not.toMatch(/%[0-9A-Fa-f]?$/);
-        expect(out.slice(0, -MARK.length).endsWith(`a${half}`)).toBe(false);
+      for (const tail of ['%2AKIA1234567890', '%AeyJabcdef', '%eyJabcdef']) {
+        // The cut lands 8 characters into the tail, past the shape start: the back-off runs and leaves `%2` / `%A` / `%`, which the trim removes.
+        const pad = 'a'.repeat(8192 - 'https://x.test/'.length - 8);
+        expect(sanitizeLocationUrl(`https://x.test/${pad}${tail}`)).toBe(
+          `https://x.test/${pad}${MARK}`,
+        );
       }
     });
     it('an address within the cap is never backed off (only a CUT can leave a half secret)', () => {
