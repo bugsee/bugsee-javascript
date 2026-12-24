@@ -1003,13 +1003,30 @@ describe('createDeferredErrors.drain (#698)', () => {
     d.add(e2, done);
     d.take(e1); // the app's async callback is running
     d.take(e2)?.(true); // this one finished (recovered)
-    d.drain();
+    d.drain(true);
     expect(pending).toHaveBeenCalledTimes(1);
     expect(pending).toHaveBeenCalledWith(false);
     expect(done).toHaveBeenCalledTimes(1);
     expect(done).toHaveBeenCalledWith(true);
     d.drain(); // nothing left
     expect(pending).toHaveBeenCalledTimes(1);
+  });
+
+  it('a NON-final drain (a routine flush) leaves a claimed report to its still-running callback, whose verdict then counts', () => {
+    const d = createDeferredErrors();
+    const settle = vi.fn(() => true);
+    const parked = vi.fn(() => true);
+    const err = new Error('running');
+    d.add(err, settle);
+    d.add('waiting', parked);
+    const claim = d.take(err); // the callback is running
+    d.drain();
+    expect(parked).toHaveBeenCalledWith(false); // not yet claimed: filed
+    expect(settle).not.toHaveBeenCalled(); // claimed: left alone
+    claim?.(true); // the callback recovered
+    expect(settle).toHaveBeenCalledWith(true);
+    d.drain(true);
+    expect(settle).toHaveBeenCalledTimes(1); // and a final drain does not file it again
   });
 
   it('a claimed settle that throws during drain does not stop the rest', () => {
@@ -1021,7 +1038,7 @@ describe('createDeferredErrors.drain (#698)', () => {
     d.take(bad);
     const next = vi.fn(() => true);
     d.add('x', next);
-    expect(() => d.drain()).not.toThrow();
+    expect(() => d.drain(true)).not.toThrow();
     expect(next).toHaveBeenCalledWith(false);
   });
 
@@ -1040,7 +1057,7 @@ describe('createDeferredErrors.drain (#698)', () => {
     );
     d.add('p', next);
     const claim = d.take(e1);
-    expect(() => d.drain()).not.toThrow();
+    expect(() => d.drain(true)).not.toThrow();
     expect(claimed).toHaveBeenCalledWith(false); // claimed but its callback has not settled: filed by the drain
     claim?.(true); // the late verdict is then a no-op for a settle that latches (here: the raw mock, called once more)
     expect(next).toHaveBeenCalledWith(false);

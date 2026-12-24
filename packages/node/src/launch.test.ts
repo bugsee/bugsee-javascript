@@ -4592,6 +4592,7 @@ describe('launch — incoming-server instrumentation wiring', () => {
     );
     await client.flush();
     expect(drain).toHaveBeenCalledTimes(1);
+    expect(drain).toHaveBeenCalledWith(false); // a routine flush is not final
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'drain failed' }));
     await client.stop();
   });
@@ -4645,7 +4646,7 @@ describe('launch — incoming-server instrumentation wiring', () => {
     );
     fp.fire('uncaughtException', new Error('boom'));
     await exit;
-    expect(drain).toHaveBeenCalled();
+    expect(drain).toHaveBeenCalledWith(true); // the process is going away: final
   });
 
   it('the preserved-rejection flush drains too', async () => {
@@ -4660,7 +4661,7 @@ describe('launch — incoming-server instrumentation wiring', () => {
       }),
     );
     fp.fire('unhandledRejection', new Error('rejected'));
-    await vi.waitFor(() => expect(drain).toHaveBeenCalled());
+    await vi.waitFor(() => expect(drain).toHaveBeenCalledWith(true));
   });
 
   it('flag on with no serverInstrumentations: installs ONLY the node:http interceptor', async () => {

@@ -357,7 +357,11 @@ describe('createBunServeInterceptor: the app error callback (#698)', () => {
     list.push(e);
     return new Response('ok');
   };
-  const setup = (fetchImpl: (req: FetchRequestLike) => unknown, error?: ErrorCb) => {
+  const setup = (
+    fetchImpl: (req: FetchRequestLike) => unknown,
+    error?: ErrorCb,
+    keepInstalled = false,
+  ) => {
     const store = createNodeRequestContextStore();
     const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
     const { client } = fakeClient(store);
@@ -383,7 +387,7 @@ describe('createBunServeInterceptor: the app error callback (#698)', () => {
       ...(error !== undefined ? { error } : {}),
       port: 0,
     } as never);
-    ic.uninstall();
+    if (!keepInstalled) ic.uninstall();
     const options = served[0] as Served;
     // What Bun does: run fetch; on a throw/rejection hand the error to `error`.
     const fail = async (): Promise<unknown> => {
@@ -400,8 +404,10 @@ describe('createBunServeInterceptor: the app error callback (#698)', () => {
         return { caught, rethrown };
       }
     };
-    return { logException, options, fail, server };
+    return { logException, options, fail, server, ic };
   };
+  const setupWithIc = (fetchImpl: (req: FetchRequestLike) => unknown, error?: ErrorCb) =>
+    setup(fetchImpl, error, true);
   const unhandledOf = (logException: { mock: { calls: unknown[][] } }, i = 0) =>
     (logException.mock.calls[i]?.[1] as { unhandled?: boolean }).unhandled;
 
@@ -688,6 +694,36 @@ describe('createBunServeInterceptor: the app error callback (#698)', () => {
     };
     await run('drain');
     await run('uninstall');
+  });
+
+  it('a flush-style drain() does not preempt a callback that is still running: its recovery counts; stop (uninstall) files it unhandled', async () => {
+    for (const stopsFirst of [false, true]) {
+      let release!: (r: Response) => void;
+      const { logException, options, server, ic } = setupWithIc(
+        async () => {
+          throw new Error('running');
+        },
+        () => new Promise<Response>((r) => (release = r)),
+      );
+      const err = await (options.fetch(makeReq('GET', '/x')) as Promise<unknown>).catch((e) => e);
+      const pending = options.error?.call(server, err); // claimed; the callback is mid-flight
+      ic.drain?.(); // a routine client.flush()
+      expect(logException).not.toHaveBeenCalled();
+      if (stopsFirst) {
+        ic.uninstall(); // client.stop(): the process is going away
+        expect(logException).toHaveBeenCalledTimes(1);
+        expect(unhandledOf(logException)).toBe(true);
+        release(new Response('late'));
+        await pending;
+        expect(logException).toHaveBeenCalledTimes(1); // the late recovery files nothing more
+      } else {
+        release(new Response('recovered'));
+        await pending;
+        expect(logException).toHaveBeenCalledTimes(1);
+        expect(unhandledOf(logException)).toBeUndefined(); // handled
+        ic.uninstall();
+      }
+    }
   });
 
   it('instruments options whose `fetch` (and `error`) live on the prototype: a class instance', async () => {

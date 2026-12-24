@@ -166,9 +166,9 @@ export function createBunServeInterceptor(
       return orig.call(this, serveOptions);
     };
 
-  const drain = (): void => {
+  const drain = (final = false): void => {
     for (const registry of registries) {
-      registry.drain();
+      registry.drain(final);
     }
   };
 
@@ -208,7 +208,7 @@ export function createBunServeInterceptor(
       }
       installed = false;
       live.on = false;
-      drain(); // client stop(): a report still waiting for the app's verdict is filed (unhandled), never dropped
+      drain(true); // client stop(): a report still waiting for the app's verdict is filed (unhandled), never dropped
       registries.clear();
       // Another library wrapped `Bun.serve` after us: restoring `original` would silently remove THEIR layer too. Leave the chain alone.
       if (bun.serve === patched) {

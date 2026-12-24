@@ -188,8 +188,12 @@ export interface DeferredErrors {
   add(err: unknown, settle: Settle): void;
   /** Take the oldest settle parked for `err`, or `undefined` (the error did not come through a wrapped fetch handler). */
   take(err: unknown): Settle | undefined;
-  /** File EVERY parked report now, unhandled, claimed-but-unsettled ones included, and clear the timers (client `flush()`/`stop()`: nothing held may be lost). */
-  drain(): void;
+  /**
+   * File every parked (not yet claimed) report now, unhandled, and clear the timers. With `final` (the process is going away: `stop()`, a
+   * crash exit) also the reports claimed by an app callback that is still running. A routine `flush()` is NOT final: a live callback may
+   * still recover, and its verdict could not upgrade a report already filed.
+   */
+  drain(final?: boolean): void;
 }
 
 /** @internal Used by `@bugsee/bun` (`Bun.serve({ error })`); may change. */
@@ -261,13 +265,13 @@ export function createDeferredErrors(timeoutMs: number = PARKED_REPORT_TIMEOUT_M
         fileUnhandled(evicted);
       }
     },
-    drain() {
+    drain(final = false) {
       for (const [entry, err] of [...all]) {
         clearTimeout(entry.timer);
         drop(err, entry);
         fileUnhandled(entry);
       }
-      for (const settle of [...claimed]) {
+      for (const settle of final ? [...claimed] : []) {
         claimed.delete(settle);
         try {
           settle(false); // the callback is still running; a recovery that finishes after the drain is lost to the shutdown anyway
