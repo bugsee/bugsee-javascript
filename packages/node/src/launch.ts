@@ -459,7 +459,7 @@ export interface BugseeLaunchOptions {
   hangSevereMs?: number;
   /** Attach a rolling V8 CPU profile to incident bundles (profile.json). Default false (overhead). */
   profiling?: boolean;
-  /** CPU profiler sampling interval in microseconds. Default 1000 (1ms; <1% overhead). */
+  /** CPU profiler sampling interval in microseconds. Default 1000 (1 ms) on Node, 10000 (10 ms) on Bun, whose rollover stall grows with the sample count (#736). */
   profilingSamplingIntervalMicros?: number;
 
   /** Rolling recording window in seconds. Default 60. */
@@ -728,6 +728,14 @@ const warnToConsole = (message: string): void => {
 export interface RuntimeLaunchDefaults {
   /** The gates of the default system trace producers (`createNodeSystemTraceProducers`); this launch's `scheduler`/`onError` win. */
   systemTraceDefaults?: Omit<NodeTraceProducerDeps, 'onError' | 'scheduler'>;
+  /**
+   * The CPU profiler's defaults on this runtime (Node's own: 1 ms and 60 s chunks). `samplingIntervalMicros` is only a DEFAULT: the
+   * application's `profilingSamplingIntervalMicros` still wins. `chunkMs` is the longest one profiler chunk runs, decoupled from the
+   * retention window (`maxRecordingTime`): a report still merges every chunk of its window, so a shorter chunk changes how often the
+   * profiler is stopped (and what each stop costs), not the window a report covers (each chunk carries its own call tree, so the
+   * retained-node backstop is reached sooner on a very large window: the oldest chunk is dropped and the profile marked truncated).
+   */
+  profiling?: { samplingIntervalMicros?: number; chunkMs?: number };
 }
 
 // The public composition root's lifecycle shell: it publishes Launched once a client was built (the Node
@@ -823,7 +831,14 @@ function buildLaunch(
   // providers read, and the canonical record sent (wire-form) in environment.sdk.options.
   const resolved = resolveLaunchOptions(
     options as unknown as Record<string, unknown>,
-    NODE_OPTION_DEFINITIONS,
+    // A runtime's own default interval replaces the definition's default (an option the application sets still wins, and is validated alike).
+    runtime.profiling?.samplingIntervalMicros === undefined
+      ? NODE_OPTION_DEFINITIONS
+      : NODE_OPTION_DEFINITIONS.map((d) =>
+          d.key === ProfilingOption.SamplingInterval
+            ? { ...d, default: runtime.profiling?.samplingIntervalMicros }
+            : d,
+        ),
     options.onError,
   );
 
@@ -1199,7 +1214,8 @@ function buildLaunch(
             samplingIntervalMicros: resolved.options.get(ProfilingOption.SamplingInterval, 1000),
           }),
         scheduler: client.getService(SchedulerToken),
-        rollingIntervalMs: maxRecordingTime * 1000, // the retention window: chunks of 60 s are kept for all of it
+        rollingIntervalMs: maxRecordingTime * 1000, // the retention window: the chunks (60 s, or the runtime's own length) are kept for all of it
+        ...(runtime.profiling?.chunkMs !== undefined ? { chunkMs: runtime.profiling.chunkMs } : {}),
         stampedDebugId: createStampedDebugIdReader(), // #649: a profile frame is never source-mapped, so the script's own stamp joins
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       });

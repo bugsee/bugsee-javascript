@@ -16,6 +16,11 @@ import { bunSystemProbe } from './environment';
 // gates of the default system trace producers (guarded perf_hooks). Both remain overridable — a
 // caller-supplied `systemProbe` spreads AFTER the Bun default, and `systemTraceProducers` replaces the set.
 
+/** The default CPU sampling interval on Bun (10 ms), in microseconds. */
+export const BUN_PROFILING_INTERVAL_MICROS = 10_000;
+/** The longest one profiler chunk runs on Bun (15 s). */
+export const BUN_PROFILING_CHUNK_MS = 15_000;
+
 export function launchCore(appToken: string, rawOptions: BugseeLaunchOptions = {}): LaunchResult {
   // The application's onError, made safe ONCE, before anything here is handed it (node's own wrap then returns it as it is).
   // Read ONCE, guarded (round 20): a hostile argument (`null`, a revoked Proxy, a throwing getter) is ignored and told, never thrown out
@@ -50,6 +55,15 @@ export function launchCore(appToken: string, rawOptions: BugseeLaunchOptions = {
     // guarded onError: built here, before node decided, an ignored launch (a repeat, a missing token) rebound the process-wide tracker
     // to its own raw sink and scheduler. A caller's `systemTraceProducers` replaces the set, gates included.
     {
+      // Bun's profiler stop is synchronous on the JS thread and costs ~25 us per collected sample (measured, #736), so the stall at
+      // each rollover grows with the sample count: at the node defaults (1 ms, 60 s) a saturated server froze ~0.85 s once a minute
+      // and held +36..125 MB. At 10 ms in 15 s chunks it is 3..23 ms and +5 MB. `Profiler.start` measured ~0.01 ms on Bun, so a shorter
+      // chunk adds almost nothing per roll, and the report still merges every chunk of its `maxRecordingTime` window. An explicit
+      // `profilingSamplingIntervalMicros` still wins.
+      profiling: {
+        samplingIntervalMicros: BUN_PROFILING_INTERVAL_MICROS,
+        chunkMs: BUN_PROFILING_CHUNK_MS,
+      },
       systemTraceDefaults: {
         // JSC's heap statistics are not a V8 ceiling (`limit - used` is meaningless; ~1000x Node's cost per call),
         // so the V8 heap traces are omitted here.

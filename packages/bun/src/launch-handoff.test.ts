@@ -36,6 +36,8 @@ describe('@bugsee/bun — what it hands the node composition', () => {
     // Exact: event-loop delay is NOT opted out (Bun measures it), and no scheduler or onError rides here (node adds the accepted
     // launch's own).
     expect(runtime).toEqual({
+      // #736: Bun's CPU profiler defaults (10 ms, 15 s chunks)
+      profiling: { samplingIntervalMicros: 10_000, chunkMs: 15_000 },
       systemTraceDefaults: {
         measuresV8Heap: false,
         measuresConstrainedMemory: cgroup,
@@ -87,5 +89,17 @@ describe('@bugsee/bun — what it hands the node composition', () => {
     expect(handed().options.systemProbe).toBe(bunSystemProbe);
     const probe = { ...bunSystemProbe };
     expect(handed({ systemProbe: probe }).options.systemProbe).toBe(probe);
+  });
+});
+
+describe('@bugsee/bun — CPU profiler defaults (#736)', () => {
+  it('hands node a 10 ms interval and 15 s chunks as DEFAULTS, and passes an explicit interval through untouched', () => {
+    expect(handed().runtime).toMatchObject({
+      profiling: { samplingIntervalMicros: 10_000, chunkMs: 15_000 },
+    });
+    // the application's option travels in the options, where node's resolver lets it beat the runtime default
+    expect(
+      handed({ profilingSamplingIntervalMicros: 1000 }).options.profilingSamplingIntervalMicros,
+    ).toBe(1000);
   });
 });

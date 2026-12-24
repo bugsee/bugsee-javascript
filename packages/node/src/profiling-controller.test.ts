@@ -993,6 +993,41 @@ describe('chunked retention', () => {
     expect((p?.nodes as unknown[]).length).toBe(1); // each chunk is a lone root: they share the merged one
   });
 
+  it('a window larger than one chunk is covered in full by 15 s chunks (#736), with the profiler rolling at the chunk length', async () => {
+    // A 15 s chunk holds 3 samples, at 4/8/12 s into it (profile clock, microseconds).
+    const quarter = (i: number): CpuProfile => ({
+      nodes: [{ id: 1, hitCount: 0, children: [] }],
+      startTime: i * 15e6,
+      endTime: (i + 1) * 15e6,
+      samples: [1, 1, 1],
+      timeDeltas: [4e6, 4e6, 4e6],
+    });
+    const s = fakeScheduler();
+    let t = 0;
+    const profiler = sequence(Array.from({ length: 9 }, (_, i) => quarter(i)));
+    const c = createProfilingController({
+      profiler,
+      scheduler: s.scheduler,
+      rollingIntervalMs: 60_000, // the report window
+      chunkMs: 15_000, // the profiler chunk
+      now: () => t,
+    });
+    c.start();
+    expect(s.intervalMs()).toBe(15_000); // the profiler rolls every 15 s, not every window
+    for (let i = 1; i <= 7; i++) {
+      t = i * 15_000;
+      s.fire();
+      await flush();
+    }
+    t = 8 * 15_000;
+    const p = await snap(c); // collects chunk 7 (105 s .. 120 s): the window is 60 s .. 120 s
+    // 60 s of the profile clock is held: the chunks 4..7 (60 s .. 120 s), 12 samples, not just the newest 15 s (3); chunk 3 ended at the cutoff, its samples are before it
+    expect(p?.samples).toHaveLength(12);
+    expect(p?.startTime).toBe(4 * 15e6 + 4e6); // the first sample at or after the cutoff
+    expect(p?.endTime).toBe(8 * 15e6);
+    expect(p?.bugsee).toEqual(UNTRUNCATED);
+  });
+
   it('cuts at the window: a chunk that ended before it is gone, and a chunk straddling it is trimmed', async () => {
     // window 15 s: the newest ends at 30_001_000 us, so the cutoff is 15_001_000
     const s = fakeScheduler();

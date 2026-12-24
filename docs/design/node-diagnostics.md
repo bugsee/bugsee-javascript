@@ -49,7 +49,7 @@ domain**, so CPU profiling works on both runtimes while a live-inspector ANR sta
   better OOTB experience than Android (which defaults its hang detector off for mobile-battery reasons).
 - **CPU profiling: opt-in** (`profiling` off by default) — even though @1 ms is <1%, profiling is the kind
   of thing teams opt into; default-off matches Sentry's `profilesSampleRate=0`. Sampling interval
-  configurable (default 1 ms).
+  configurable (default 1 ms on Node, 10 ms on Bun: #736).
 - **Android-canonical for ANR** (`BugseeDetectionHang`): escalating thresholds **Fair 3000 / Medium 5000 /
   Severe 10000 ms** (validated strictly-increasing + positive, falling back to the defaults like Android),
   domains `AppHang::Fair|Medium|Severe`, reported as an **Error** ("Main thread hang detected"). No new
@@ -70,13 +70,13 @@ domain**, so CPU profiling works on both runtimes while a live-inspector ANR sta
   Profile). Capability-guarded: if `Session`/`Profiler` is unavailable, every method no-ops and `stop()`
   returns `undefined`. Injectable `session` for deterministic tests (a fake post() router).
 - A profiler controller + at-report snapshot source: at report, `stop()` the current segment, hand it back
-  as a `profile` snapshot, then `start()` the next. A rolling restart timer cuts the profile into chunks of at most 60 s, retained for the whole
+  as a `profile` snapshot, then `start()` the next. A rolling restart timer cuts the profile into chunks of at most 60 s (15 s on Bun), retained for the whole
   `maxRecordingTime` window under a memory backstop (retained samples and nodes; oldest chunk dropped first, never
   the newest); a report merges them into one profile and writes a top-level `bugsee` header (`timeOriginEpochMs`, the wall-clock anchor of the profile clock, always unless it is unusable; a backstop-truncated profile adds
   `truncated`, `reason`, `droppedChunks`, `droppedSamples` = all samples of the dropped chunks) and a top-level `debugIds` map
   (`callFrame.url` -> debug id, omitted when empty; a script no registration joined (`--enable-source-maps` maps the registration to the original file) is joined from the `//# debugId=` stamp read off the `file://` script itself, #649; Node urls scrubbed like crash frames, `positionTicks` dropped; bugsee/specs `bundle/profile.md`). The browser
   self-profiler (#568) does the same and also pauses while the tab is hidden; a gap between two chunks of over max(100 ms, 5 sampling intervals) is closed with one `(program)` sample one sampling interval after the earlier chunk's last, so the last stack before the pause is not charged for it.
-- Gated by `profiling` (default off). Wired in `node/launch.ts`. Bun: the Profiler works (benchmarked).
+- Gated by `profiling` (default off). Wired in `node/launch.ts`. Bun: the Profiler works (benchmarked), but its `Profiler.stop` is synchronous on the JS thread at ~25 us per collected sample (`Profiler.start` measured ~0.01 ms), so a 1 ms / 60 s chunk froze a saturated server ~0.85 s once a minute and held +36..125 MB. Bun therefore defaults to 10 ms and 15 s chunks (3-23 ms per roll, +5 MB; #736) through node's `RuntimeLaunchDefaults.profiling`; the application's `profilingSamplingIntervalMicros` still wins.
 
 ## Feature 2 — ANR / event-loop-block detection (Android-canonical hang)
 
