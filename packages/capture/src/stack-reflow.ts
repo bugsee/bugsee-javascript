@@ -317,35 +317,77 @@ const TOKEN =
   /^([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)/gi;
 
 /**
+ * A url tail from its first scheme character; the first url inside a path token and the last one (what comes before the scheme run: everything up to and
+ * including its anchor, then its leading digits and `+.-`; the first may start the token, the last has a character before it).
+ */
+const URL_FROM = /[a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*/iy;
+const URL_FIRST = /^(|[\s\S]*?[^a-z\d+.-])([\d+.-]*)[a-z][a-z\d+.-]*:(?:\\?\/){2}/i;
+const URL_LAST = /^([\s\S]*[^a-z\d+.-])([\d+.-]*)[a-z][a-z\d+.-]*:(?:\\?\/){2}/i;
+/** A token that is not searched for a url: a `data:` one is redacted whole, and the frame rules keep a `file:` / `webpack:` userinfo (which the path form they were read as does not). */
+const NO_URL_INSIDE = /^(?:file|webpack|data):/i;
+
+/** `whole` (a url or a path, `:line:col` at its end kept as written) scrubbed by the frame-path rules, as written when they leave it alone. */
+const scrubWhole = (whole: string): string => {
+  const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
+  // (`\\` and `\/` as JSON writes them)
+  const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
+  const scrubbed = redactHomePath(scrubFramePath(decoded));
+  return scrubbed === decoded ? whole : scrubbed + whole.slice(at);
+};
+
+/**
  * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
  * query values, app root, dependency cut), and a home directory redacted: the ONE pass over text that is not decoded into frames (the fail-closed pass, what
  * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to. A token the rules leave alone stays as written.
+ *
+ * A path token ends at a `,` or `;` where a url goes on, so a url that starts inside one (after any character that is not a scheme character, #747; the
+ * one-letter scheme `x://` is a drive too) is cut out of it and read as the url: the path before it is scrubbed as a path, the url as a url (but a url in the
+ * query or fragment of the path is a value of it: the two are one url then, if the rules read them so). The last such
+ * url, or else the first (two candidates keep the work linear), and only when the url rules change it (userinfo, a sensitive query value): `C://Users/bob`
+ * stays a drive path.
  */
-export const scrubTokens = (text: string): string =>
-  text.replace(
-    TOKEN,
-    (
-      _all,
-      leadAtStart: string | undefined,
-      urlAtStart: string | undefined,
-      delimiter: string | undefined,
-      token: string | undefined,
-      anchor: string | undefined,
-      leadAfter: string | undefined,
-      urlAfter: string | undefined,
-    ) => {
+export const scrubTokens = (text: string): string => {
+  let out = '';
+  let last = 0;
+  TOKEN.lastIndex = 0;
+  for (let m = TOKEN.exec(text); m !== null; m = TOKEN.exec(text)) {
+    const [, leadAtStart, urlAtStart, delimiter, token, anchor, leadAfter, urlAfter] = m;
+    let end = m.index + m[0].length;
+    let piece: string | undefined;
+    if (token !== undefined && !NO_URL_INSIDE.test(token)) {
+      for (const found of [URL_LAST.exec(token), URL_FIRST.exec(token)]) {
+        if (found === null) continue;
+        const cut = (found[1] as string).length;
+        const from = cut + (found[2] as string).length;
+        URL_FROM.lastIndex = m.index + (delimiter as string).length + from;
+        const url = URL_FROM.exec(text) as RegExpExecArray;
+        const scrubbed = NO_URL_INSIDE.test(url[0]) ? url[0] : scrubWhole(url[0]);
+        if (scrubbed === url[0]) continue;
+        const prefix = token.slice(0, cut);
+        end = URL_FROM.lastIndex;
+        const range = text.slice(m.index + (delimiter as string).length, end);
+        // a url in the query or fragment of what comes before it is a value of it: when the rules read the two as one url (and change it), they are one
+        const one = /[?#]/.test(prefix) ? scrubWhole(range) : range;
+        piece =
+          delimiter +
+          (one !== range
+            ? one
+            : (prefix.length > 1 ? scrubWhole(prefix) : prefix) +
+              token.slice(cut, from) +
+              scrubbed);
+        break;
+      }
+    }
+    if (piece === undefined) {
       const whole = (urlAtStart ?? token ?? urlAfter) as string;
-      const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
-      // (`\\` and `\/` as JSON writes them)
-      const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
-      const scrubbed = redactHomePath(scrubFramePath(decoded));
-      return (
-        (delimiter ?? anchor ?? '') +
-        (leadAtStart ?? leadAfter ?? '') +
-        (scrubbed === decoded ? whole : scrubbed + whole.slice(at))
-      );
-    },
-  );
+      piece = (delimiter ?? anchor ?? '') + (leadAtStart ?? leadAfter ?? '') + scrubWhole(whole);
+    }
+    out += text.slice(last, m.index) + piece;
+    last = end;
+    TOKEN.lastIndex = end;
+  }
+  return out + text.slice(last);
+};
 
 // --- entry ----------------------------------------------------------------------------------------------------------------------------------
 

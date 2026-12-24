@@ -1063,6 +1063,67 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
   });
 });
 
+describe('scrubTokens: a url after a delimiter that also starts a path token (#747)', () => {
+  it.each(['}', ' ', ',', ':', '/', '(', '\n', '\\n'])('sanitizes the url after %j', (c) => {
+    const out = scrubTokens(`${c}x://u:pw7@h/a,b?token=s3cr3t`);
+    expect(out).toBe(`${c}x://u:%3Credacted%3E@h/a,b?token=%3Credacted%3E`);
+  });
+
+  it('cuts the url out of a posix path, scrubs the path before it as a path, keeps leading digits', () => {
+    const out = scrubTokens('} /Users/bob/p/1x://u:pw7@h,b?token=s3cr3t end');
+    expect(out).not.toContain('bob');
+    expect(out).toContain('1x://u:%3Credacted%3E@h,b?token=%3Credacted%3E end');
+    expect(out.startsWith('} ')).toBe(true);
+  });
+
+  it('keeps a drive path, and a url the rules leave alone, as written or scrubbed as a path', () => {
+    expect(scrubTokens('} C://Users/bob/a.js,')).not.toContain('bob');
+    expect(scrubTokens('} x://h/a,b')).toBe('} x://h/a,b');
+  });
+
+  it('reads the last url inside a drive/path token, and the first when the last needs nothing', () => {
+    const last = scrubTokens('}G://a/b/x://u:pw7@h,x?token=s3cr3t');
+    expect(last).not.toContain('pw7');
+    expect(last).not.toContain('s3cr3t');
+    // the outer one has the userinfo, the inner one nothing to scrub
+    const first = scrubTokens('}G://u:pw7@h/a/y://k/z,w');
+    expect(first).not.toContain('pw7');
+  });
+
+  it('does not cut a file: / webpack: / data: url out of a token', () => {
+    expect(scrubTokens('} /a/file://u:pw7@h')).not.toContain('pw7');
+    expect(scrubTokens('} /a/webpack://u:pw7@h')).not.toContain('pw7');
+    expect(scrubTokens('} data:text/plain,x://u:pw7@h/a')).toBe('} data:%3Credacted%3E');
+  });
+
+  it('a url in the query of the path before it is one url with it', () => {
+    const out = scrubTokens('}/a:\\/\\/?token=s3cr3t:\\/\\/user:pw7@h');
+    expect(out).not.toContain('s3cr3t');
+    expect(out).not.toContain('pw7');
+  });
+
+  it('a url in the fragment of the path before it is one url with it too', () => {
+    const out = scrubTokens('}/a:\\/\\/#token=s3cr3t:\\/\\/user:pw7@h');
+    expect(out).not.toContain('s3cr3t');
+    expect(out).not.toContain('pw7');
+  });
+
+  it('a query before the url that no rule reads as one url with it leaves the url cut out', () => {
+    const out = scrubTokens('}/?1x://u:pw7@h,x?token=s3cr3t');
+    expect(out).toBe('}/?1x://u:%3Credacted%3E@h,x?token=%3Credacted%3E');
+  });
+
+  it('continues after the end of the url, not inside it', () => {
+    expect(scrubTokens('}x://u:pw7@h/a,;/b?t=1 ok')).toBe('}x://u:%3Credacted%3E@h/a,;/b?t=1 ok');
+  });
+
+  it('reads the text after the url again', () => {
+    const out = scrubTokens('} x://u:pw7@h/a, } /Users/bob/q.js');
+    expect(out).not.toContain('pw7');
+    expect(out).not.toContain('bob');
+  });
+});
+
 describe('scrubTokens: a url scheme run longer than 16 characters (#739)', () => {
   it.each([
     'a1111111111111111://user:pw7@h.ex/a?token=s3cr3t',

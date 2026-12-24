@@ -50,7 +50,7 @@ describe('scrubTokens (#739): same text as the unbounded-scheme reference', () =
       fc.property(
         fc.array(piece, { maxLength: 40 }).map((p) => p.join('')),
         (text) => {
-          expect(scrubTokens(text)).toBe(reference(text));
+          expectSameOrSafer(text);
         },
       ),
       { numRuns: 3000 },
@@ -70,10 +70,68 @@ describe('scrubTokens (#739): same text as the unbounded-scheme reference', () =
         fc.constantFrom('://', ':\\/\\/'),
         (r, lead, sep) => {
           const text = `${lead}${r}${sep}user:pw7@h.ex/a?token=s3cr3t`;
-          expect(scrubTokens(text)).toBe(reference(text));
+          expectSameOrSafer(text);
         },
       ),
       { numRuns: 3000 },
     );
+  });
+});
+
+const SECRETS = ['pw7', 's3cr3t'];
+const leaks = (s: string): boolean => SECRETS.some((x) => s.includes(x));
+const leaked = (s: string): number => SECRETS.reduce((n, x) => n + s.split(x).length - 1, 0);
+
+/** The reference reads a url after a delimiter as a drive/path (#747) and may leak; the real one gives the same text, or one that leaks less (plain text that only looks like a secret stays). */
+const expectSameOrSafer = (text: string): void => {
+  const out = scrubTokens(text);
+  const ref = reference(text);
+  if (out !== ref) expect(leaked(out), JSON.stringify(text)).toBeLessThanOrEqual(leaked(ref));
+};
+
+/** Every printable ASCII character, a tab and a newline (the start of the text is the empty string). */
+const ASCII = [...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), '\n', '\t'];
+
+describe('scrubTokens (#747): a url is sanitized whatever precedes it', () => {
+  it('for every ASCII character (and none) before a url with userinfo and a query secret', () => {
+    for (const c of ['', ...ASCII]) {
+      for (const url of [
+        'x://u:pw7@h/a,b?token=s3cr3t',
+        'x://u:pw7@h/a;b?token=s3cr3t',
+        'http://u:pw7@h.ex/a,b?token=s3cr3t',
+        'x:\\/\\/u:pw7@h/a,b?token=s3cr3t',
+      ]) {
+        expect(leaks(scrubTokens(`${c}${url}`)), JSON.stringify(c + url)).toBe(false);
+      }
+    }
+  });
+
+  it('for any ASCII prefix, an optional path before the url, and any tail', () => {
+    const ascii = fc.constantFrom(...ASCII);
+    // (a `:` earlier than the last character could make the prefix itself a url that holds the other one in its path: not a delimiter case)
+    const prefix = fc
+      .tuple(fc.array(fc.constantFrom(...ASCII.filter((c) => c !== ':')), { maxLength: 5 }), ascii)
+      .map(([head, tail]) => head.join('') + tail);
+    fc.assert(
+      fc.property(
+        prefix,
+        fc.constantFrom('', '/a/b/', 'C:\\p\\', '1', 'a1', '/'),
+        fc.constantFrom('x', 'c', 'http', 'https', 'a1'),
+        fc.constantFrom('://', ':\\/\\/'),
+        fc.constantFrom(',', ';', '/', '?', ''),
+        (pre, path, scheme, sep, mid) => {
+          const text = `${pre}${path}${scheme}${sep}u:pw7@h${mid}x?token=s3cr3t`;
+          // (the random prefix may spell a secret itself: that is plain text, not what is checked)
+          expect(leaked(scrubTokens(text)), JSON.stringify(text)).toBeLessThanOrEqual(leaked(pre));
+        },
+      ),
+      { numRuns: 3000 },
+    );
+  });
+
+  it('still scrubs a real drive path and a posix path as a path', () => {
+    expect(scrubTokens('at } C:\\Users\\bob\\a.js')).not.toContain('bob');
+    expect(scrubTokens('} /Users/bob/a.js,')).not.toContain('bob');
+    expect(scrubTokens('} C://Users/bob/a.js')).not.toContain('bob');
   });
 });
