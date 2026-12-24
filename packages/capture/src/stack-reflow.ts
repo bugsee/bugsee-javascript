@@ -317,11 +317,55 @@ const TOKEN =
   /^([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)/gi;
 
 /**
- * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
- * query values, app root, dependency cut), and a home directory redacted: the ONE pass over text that is not decoded into frames (the fail-closed pass, what
- * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to. A token the rules leave alone stays as written.
+ * A url (the scheme run anchored at its start by a character that is not a scheme character: no lookbehind; leading digits and `+.-` stay in front of the
+ * scheme) and what ends the segment of it that is read as one: a url end, a `?` / `#` (what follows is the query or fragment), or the anchor of the next url
+ * (not an `@`: what follows that is the host of the userinfo before it).
  */
-export const scrubTokens = (text: string): string =>
+const URL_START = /(^|[^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2})/gi;
+const URL_STOP = /[\s"'`<>)\]}?#]|[^a-z\d+.@-][\d+.-]*[a-z][a-z\d+.-]*:(?:\\?\/){2}/gi;
+const URL_END = /[\s"'`<>)\]}]/g;
+/** A url the frame rules read as a path (they keep a `file:` / `webpack:` userinfo): left to the path pass, as a `data:` one is redacted whole there. */
+const PATH_SCHEME = /^(?:file|webpack|data):/i;
+
+/** Where the url segment whose `://` ends at `from` ends: at the end of the url, or at the anchor of the next url if that comes before a `?` / `#` (a url after one is a value of the query). */
+const urlSegmentEnd = (text: string, from: number): number => {
+  URL_STOP.lastIndex = from;
+  const stop = URL_STOP.exec(text);
+  if (stop === null) return text.length;
+  if (stop[0] !== '?' && stop[0] !== '#') return stop.index;
+  URL_END.lastIndex = stop.index;
+  return URL_END.exec(text)?.index ?? text.length;
+};
+
+/**
+ * `text` with the userinfo password and the sensitive query values of every url in it redacted, whatever precedes the url (#747): the path pass below reads a
+ * url after a delimiter as a drive/path (`x://u:pw@h/a,b?token=s` after a `}`: `x:` is a drive) that ends at a `,` or `;`, where the url goes on. A url runs up to
+ * the next url (so one after a `,` is read as its own), each segment is read once: linear. Only the url rules run here: a path is left to the path pass.
+ */
+const redactUrlSecrets = (text: string): string => {
+  let out = '';
+  let last = 0;
+  URL_START.lastIndex = 0;
+  for (let m = URL_START.exec(text); m !== null; m = URL_START.exec(text)) {
+    const start = m.index + (m[1] as string).length + (m[2] as string).length;
+    const end = urlSegmentEnd(text, m.index + m[0].length);
+    const whole = text.slice(start, end);
+    const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
+    // (`\\` and `\/` as JSON writes them)
+    const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
+    const scrubbed = PATH_SCHEME.test(whole) ? decoded : scrubFramePath(decoded);
+    // Always written, even for a url that holds a url as a query value, which the path pass re-encodes (a value redacted twice is encoded twice: safe). Left to that
+    // pass instead, it would be read as a drive/path that ends at a `,` (the #747 leak).
+    if (scrubbed !== decoded) {
+      out += text.slice(last, start) + scrubbed + whole.slice(at);
+      last = end;
+    }
+    URL_START.lastIndex = end;
+  }
+  return out + text.slice(last);
+};
+
+const scrubTokenPaths = (text: string): string =>
   text.replace(
     TOKEN,
     (
@@ -346,6 +390,14 @@ export const scrubTokens = (text: string): string =>
       );
     },
   );
+
+/**
+ * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
+ * query values, app root, dependency cut), and a home directory redacted: the ONE pass over text that is not decoded into frames (the fail-closed pass, what
+ * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to. A token the rules leave alone stays as written.
+ * The url secrets first (#747), then the paths, and the urls once more as they always were.
+ */
+export const scrubTokens = (text: string): string => scrubTokenPaths(redactUrlSecrets(text));
 
 // --- entry ----------------------------------------------------------------------------------------------------------------------------------
 
