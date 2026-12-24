@@ -1,6 +1,6 @@
 import { SCRUB_INPUT_LIMIT, scrubStackTextBounded, setStackAppRoot } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { scrubStackLikeText, scrubStackLikeTextOverBound } from './stack-reflow';
+import { scrubStackLikeText, scrubStackLikeTextOverBound, scrubTokens } from './stack-reflow';
 
 const R = 'data:%3Credacted%3E';
 const SECRET_URL = 'https://user:pw123@h.example/app.js?token=QSECRET';
@@ -1060,6 +1060,56 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
 
   it('a text of the scrubber bound is read once', () => {
     expect(time(`x ${'at f (/a.js:1:2) '.repeat(SCRUB_INPUT_LIMIT / 40)}`)).toBeLessThan(5000);
+  });
+});
+
+describe('scrubTokens: a url scheme run longer than 16 characters (#739)', () => {
+  it.each([
+    'a1111111111111111://user:pw7@h.ex/a?token=s3cr3t',
+    'v1.0.0-1234567890123456://u:pw7@h.ex/x?token=s3cr3t',
+    'a1111111111111111:\\/\\/user:pw7@h.ex/a?token=s3cr3t',
+    'a111111111111file://user:pw7@host/x?token=s3cr3t',
+    'a111111111111webpack://user:pw7@host/x?token=s3cr3t',
+    `see ${'a1'.repeat(30)}://user:pw7@h.ex/a?token=s3cr3t`,
+    `${'1'.repeat(30)}a://user:pw7@h.ex/a?token=s3cr3t`,
+  ])('scrubs %s', (text) => {
+    const out = scrubTokens(text);
+    expect(out).not.toContain('pw7');
+    expect(out).not.toContain('s3cr3t');
+  });
+
+  it.each([
+    'c://h/a;b?token=s3cr3t',
+    'x://u:pw7@h/a,b?token=s3cr3t',
+    'a://(user:pw7@h.ex/a?token=s3cr3t',
+    '1.-c://h/a;b?token=s3cr3t',
+  ])('a url at the very start of the text is read as a url, not a drive path: %s', (text) => {
+    const out = scrubTokens(text);
+    expect(out).not.toContain('pw7');
+    expect(out).not.toContain('s3cr3t');
+  });
+
+  it('keeps the text before the scheme and leaves a run with no letter alone', () => {
+    expect(scrubTokens(`x 1.2-${'a'.repeat(20)}://h.ex/a`)).toBe(
+      `x 1.2-${'a'.repeat(20)}://h.ex/a`,
+    );
+    expect(scrubTokens('1234567890123456789://h.ex/a')).toBe('1234567890123456789://h.ex/a');
+  });
+
+  it('a long non-letter or letter run is read once (4x the input, about 4x the time)', () => {
+    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const t = (s: string) => {
+      const t0 = clock.now();
+      scrubTokens(s);
+      return clock.now() - t0;
+    };
+    for (const unit of ['1', 'a', '1a', '+', '.-', 'a1:', 'a1:/', '1://', ' a1']) {
+      const small = Math.max(t(unit.repeat(Math.ceil(50000 / unit.length))), 1);
+      const big = t(unit.repeat(Math.ceil(200000 / unit.length)));
+      expect(big / small).toBeLessThan(12);
+      expect(big).toBeLessThan(3000);
+    }
+    expect(t(`a${'1'.repeat(200000)}://u:p@h/x`)).toBeLessThan(3000);
   });
 });
 

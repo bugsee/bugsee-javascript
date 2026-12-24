@@ -307,26 +307,45 @@ const encode = (text: string, quote: string): string => {
 };
 
 /**
- * A url (after anything; its scheme is read up to 16 characters, so a long run of letters and digits is not rescanned from every start of it), or after a delimiter (a character that cannot continue a path; an escaped `\n` / `\t` / `\r` too, these regions are not decoded) a
- * `data:` url or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them; `\/` for a slash), `:line:col` included.
+ * A url (its scheme is the whole run of scheme characters before the `:`, anchored at the START of the run by a non-scheme character or the start of the text,
+ * so a long run is scanned once, not from every position of it; no lookbehind, an old WebView does not parse one; leading digits and `+.-` of the run, which
+ * cannot start a scheme, stay in front of it), or after a delimiter (a character that cannot continue a path; an escaped `\n` / `\t` / `\r` too, these regions
+ * are not decoded) a `data:` url or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them; `\/` for a slash),
+ * `:line:col` included. At the START of the text the url form is tried first (the path form's `^` would read `c://h/a;b?token=x` as a drive path that ends at the `;`); after a delimiter the path form is tried first, as it always was: a delimiter then `C://x` is a drive path.
  */
 const TOKEN =
-  /([a-z][a-z\d+.-]{0,15}:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)/gi;
+  /^([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)/gi;
 
 /**
  * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
  * query values, app root, dependency cut), and a home directory redacted: the ONE pass over text that is not decoded into frames (the fail-closed pass, what
  * lies around and past the literals), where no frame can be relied on to end where the scrubber reads it to. A token the rules leave alone stays as written.
  */
-const scrubTokens = (text: string): string =>
-  text.replace(TOKEN, (_all, url: string | undefined, before = '', token: string) => {
-    const whole = url ?? token;
-    const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
-    // (`\\` and `\/` as JSON writes them)
-    const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
-    const scrubbed = redactHomePath(scrubFramePath(decoded));
-    return before + (scrubbed === decoded ? whole : scrubbed + whole.slice(at));
-  });
+export const scrubTokens = (text: string): string =>
+  text.replace(
+    TOKEN,
+    (
+      _all,
+      leadAtStart: string | undefined,
+      urlAtStart: string | undefined,
+      delimiter: string | undefined,
+      token: string | undefined,
+      anchor: string | undefined,
+      leadAfter: string | undefined,
+      urlAfter: string | undefined,
+    ) => {
+      const whole = (urlAtStart ?? token ?? urlAfter) as string;
+      const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
+      // (`\\` and `\/` as JSON writes them)
+      const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
+      const scrubbed = redactHomePath(scrubFramePath(decoded));
+      return (
+        (delimiter ?? anchor ?? '') +
+        (leadAtStart ?? leadAfter ?? '') +
+        (scrubbed === decoded ? whole : scrubbed + whole.slice(at))
+      );
+    },
+  );
 
 // --- entry ----------------------------------------------------------------------------------------------------------------------------------
 
