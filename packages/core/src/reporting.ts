@@ -776,10 +776,32 @@ export function thrownValueOf(request: ReportingRequest): unknown {
 
 /**
  * A fresh report id, the kind {@link createReportingRequest} gives a request built without one.
+ *
+ * It is also the `idempotency_key` the collector deduplicates a create-issue on (#708), so a collision makes it drop a DIFFERENT
+ * report as a repeat. It is therefore `<ms timestamp>-<128 random bits as 32 lowercase hex>` from Web Crypto where there is one
+ * (about 42 characters: inside the spec's 1-64 of `[A-Za-z0-9._:-]`, a valid {@link isReportId} token, and never a `.`, the
+ * namespace the legacy marker keys live in). Only where no crypto answers does it fall back to the timestamp plus about 41 bits of
+ * `Math.random`. `crypto` is reached through `globalThis` (never `node:crypto`), so it stays runtime-portable.
  * @internal
  */
-export const generateReportId = (): string =>
-  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+export const generateReportId = (): string => {
+  const stamp = Date.now().toString(36);
+  try {
+    const webCrypto = (
+      globalThis as unknown as { crypto?: { getRandomValues?: (bytes: Uint8Array) => Uint8Array } }
+    ).crypto;
+    if (typeof webCrypto?.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      webCrypto.getRandomValues(bytes);
+      let hex = '';
+      for (let i = 0; i < 16; i++) hex += (bytes[i] as number).toString(16).padStart(2, '0');
+      return `${stamp}-${hex}`;
+    }
+  } catch {
+    // no usable entropy source: fall through to the weak scheme rather than lose the report
+  }
+  return `${stamp}-${Math.random().toString(36).slice(2, 10)}`;
+};
 const defaultGenerateId = generateReportId;
 
 const REPORT_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
