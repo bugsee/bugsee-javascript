@@ -81,6 +81,12 @@ export interface BundleAssemblyContext {
    * (the report reflects the request it fired in). Absent → global behavior unchanged.
    */
   requestContext?: RequestContext | RequestContextSnapshot;
+  /**
+   * The report's id (`reportIdOf`, or the recovery marker's key): becomes request.json `idempotency_key`, the stable id the collector
+   * deduplicates a repeated create-issue on (#708). Minted once per report and carried by its marker and staged bundle, so the live
+   * upload and every recovery send the SAME value. Sent only when it fits the wire contract (see {@link IDEMPOTENCY_KEY}).
+   */
+  idempotencyKey?: string;
   /** Clock for created_on + manifest time bounds. */
   clock: Clock;
   /** Bundle archive name; defaults to `<random20>.bundle.zip`. Injectable for tests. */
@@ -278,6 +284,9 @@ const SOURCE_TYPE_UNREAD = 'Report source type cannot be read';
 /** What {@link readableRequest} could not read of each request it made, told by {@link buildRequestJson}. */
 const readProblems = new WeakMap<object, readonly string[]>();
 
+/** What the collector accepts as `idempotency_key` (spec, bugsee/specs `sdk/reporting/api/issues.md`): 1-64 of `[A-Za-z0-9._:-]`. */
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,64}$/;
+
 /** request.json: metadata from the Report + the wire source mechanism + the environment. Shared by both assemblers. */
 export function buildRequestJson(
   request: ReportingRequest,
@@ -375,6 +384,10 @@ export function buildRequestJson(
     },
     created_on: new Date(now).toISOString(),
     environment: context.environment,
+    // A key that does not fit the contract is left out (the report then dedupes on nothing, as before): never a reason to lose it.
+    ...(context.idempotencyKey !== undefined && IDEMPOTENCY_KEY.test(context.idempotencyKey)
+      ? { idempotency_key: context.idempotencyKey }
+      : {}),
     ...(requestContext?.contextId !== undefined ? { context_id: requestContext.contextId } : {}),
     // The active trace → the cross-project join key on the report envelope.
     ...(requestContext?.trace !== undefined

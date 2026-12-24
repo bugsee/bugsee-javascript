@@ -1992,7 +1992,11 @@ describe('createClient — report identity is snapshotted at submit time', () =>
     const bundle = enqueue.mock.calls[0]?.[0] as IdentifiedBundle;
     expect(bundle.reportId).toBe(marker.request.id);
     expect(bundle.reportId).toBeTypeOf('string');
-    expect(JSON.stringify(bundle.request)).not.toContain(bundle.reportId); // never on the wire
+    // The id goes on the wire in ONE place (#708): as the `idempotency_key` the collector deduplicates a repeated create-issue on.
+    expect(bundle.request.idempotency_key).toBe(bundle.reportId);
+    expect(JSON.stringify({ ...bundle.request, idempotency_key: undefined })).not.toContain(
+      bundle.reportId as string,
+    );
   });
 
   it("keys the bundle and the marker by the SUBMISSION's own key: neither the request id nor the nested Report id", async () => {

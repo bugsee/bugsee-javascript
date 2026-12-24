@@ -180,6 +180,19 @@ describe('createBugseeApi — createIssue', () => {
     expect(bodyJson(issue?.options)).toEqual(requestJson);
   });
 
+  it('sends the report idempotency_key in the body, unchanged, on every attempt (#708)', async () => {
+    const { transport, calls } = recorder(route('tok-9'));
+    const a = api(transport);
+    await a.ensureSession(env);
+    const keyed = { ...requestJson, idempotency_key: 'lq3k9x-ab12cd34' };
+    await a.createIssue(keyed);
+    await a.createIssue(keyed);
+    const bodies = calls
+      .filter((c) => c.url.endsWith('/v2/issues'))
+      .map((c) => bodyJson(c.options) as { idempotency_key?: string });
+    expect(bodies.map((b) => b.idempotency_key)).toEqual(['lq3k9x-ab12cd34', 'lq3k9x-ab12cd34']);
+  });
+
   it('throws with the HTTP status as the error code on failure', async () => {
     const { transport } = recorder((url) =>
       url.endsWith('/v2/sessions') ? sessionOk() : { status: 401, headers: {}, body: enc({}) },

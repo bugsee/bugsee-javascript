@@ -59,6 +59,21 @@ function fakePipeline(result: UploadResult = { ok: true }) {
   return { pipeline: { enqueue, flush, drop } as UploadPipeline, enqueue, flush, drop };
 }
 
+// #708: a re-upload from the durable queue (recovery by another page or launch) is the SAME request, so it sends the key it was first built with.
+describe('a staged bundle keeps its idempotency_key across the durable frame', () => {
+  it('round-trips request.idempotency_key and reportId unchanged', () => {
+    const original = bundle();
+    const keyed = {
+      ...original,
+      request: { ...original.request, idempotency_key: 'lq3k9x-ab12cd34' },
+      reportId: 'lq3k9x-ab12cd34',
+    };
+    const restored = deserializeBundle(serializeBundle(keyed, 5));
+    expect(restored.request.idempotency_key).toBe('lq3k9x-ab12cd34');
+    expect(restored.reportId).toBe('lq3k9x-ab12cd34');
+  });
+});
+
 describe('serializeBundle with a BundleBody', () => {
   it('frames an in-memory body exactly as it frames the same raw bytes', () => {
     const raw = bundle();

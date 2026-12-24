@@ -174,6 +174,22 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
     expect(NETWORK_MECHANISMS).not.toContain('sendBeacon');
   });
 
+  it('declares the optional idempotency_key exactly as the collector spec words it (bugsee/specs#117)', () => {
+    const props = schema.definitions.requestJson.properties as {
+      idempotency_key: { type: string; pattern: string };
+    };
+    const required = (schema.definitions.requestJson as { required: string[] }).required;
+    expect(required).not.toContain('idempotency_key');
+    const pattern = new RegExp(props.idempotency_key.pattern);
+    expect(props.idempotency_key.type).toBe('string');
+    for (const ok of ['a', 'lq3k9x-ab12cd34', 'legacy.a.b.c:1_Z', 'a'.repeat(64)]) {
+      expect(pattern.test(ok), ok).toBe(true);
+    }
+    for (const bad of ['', 'a'.repeat(65), 'has space', 'a/b']) {
+      expect(pattern.test(bad), bad).toBe(false);
+    }
+  });
+
   it('rejects all-zero W3C ids, which are invalid per the spec', () => {
     const props = schema.definitions.requestJson.properties as {
       trace_id: { not: { const: string } };

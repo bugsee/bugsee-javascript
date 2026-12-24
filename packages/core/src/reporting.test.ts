@@ -409,10 +409,70 @@ describe('isReportId / generateReportId', () => {
   it('generates a fresh id each time, in the shape createReportingRequest gives', () => {
     const ids = new Set(Array.from({ length: 50 }, () => generateReportId()));
     expect(ids.size).toBe(50);
-    for (const id of ids) expect(id).toMatch(/^[0-9a-z]+-[0-9a-z]{1,8}$/);
+    for (const id of ids) expect(id).toMatch(/^[0-9a-z]+-[0-9a-f]{32}$/);
     expect(createReportingRequest({ source: { type: 'shake' } }).id).toMatch(
-      /^[0-9a-z]+-[0-9a-z]{1,8}$/,
+      /^[0-9a-z]+-[0-9a-f]{32}$/,
     );
+  });
+
+  // #708: the id is the collector's dedup key, so a collision silently drops a DIFFERENT report. It carries 128 bits from Web Crypto.
+  describe('entropy source', () => {
+    const withCrypto = <T>(webCrypto: unknown, run: () => T): T => {
+      const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+      Object.defineProperty(globalThis, 'crypto', { value: webCrypto, configurable: true });
+      try {
+        return run();
+      } finally {
+        if (original) Object.defineProperty(globalThis, 'crypto', original);
+        else delete (globalThis as { crypto?: unknown }).crypto;
+      }
+    };
+
+    it('takes 16 random bytes from crypto.getRandomValues, as lowercase hex after the timestamp', () => {
+      const requested: number[] = [];
+      const id = withCrypto(
+        {
+          getRandomValues(bytes: Uint8Array) {
+            requested.push(bytes.length);
+            bytes.forEach((_, i) => {
+              bytes[i] = i * 16 + 10;
+            });
+            return bytes;
+          },
+        },
+        () => generateReportId(),
+      );
+      expect(requested).toEqual([16]);
+      expect(id.split('-')[1]).toBe('0a1a2a3a4a5a6a7a8a9aaabacadaeafa');
+      expect(isReportId(id)).toBe(true);
+      expect(id).toMatch(/^[A-Za-z0-9_-][A-Za-z0-9-]{0,63}$/); // spec charset and length; never a `.`
+    });
+
+    it('does not read Math.random when crypto answers', () => {
+      const random = vi.spyOn(Math, 'random');
+      try {
+        withCrypto({ getRandomValues: (b: Uint8Array) => b }, () => generateReportId());
+        expect(random).not.toHaveBeenCalled();
+      } finally {
+        random.mockRestore();
+      }
+    });
+
+    it('falls back to the timestamp + Math.random scheme when there is no crypto, or it throws', () => {
+      for (const broken of [
+        undefined,
+        {},
+        {
+          getRandomValues: () => {
+            throw new Error('no entropy');
+          },
+        },
+      ]) {
+        const id = withCrypto(broken, () => generateReportId());
+        expect(id).toMatch(/^[0-9a-z]+-[0-9a-z]{1,8}$/);
+        expect(isReportId(id)).toBe(true);
+      }
+    });
   });
 });
 
