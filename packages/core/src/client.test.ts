@@ -8859,15 +8859,18 @@ describe('createClient — the DEFAULT scheduler paces a report (#738)', () => {
       client.captureAggregator.addEntry(new CaptureDataEntryBase('log', i, { msg: `m${i}` }));
     }
     const yielded = vi.spyOn(defaultScheduler, 'yield');
-    await client.logException(new Error('boom'));
-    expect(yielded).toHaveBeenCalled();
+    try {
+      await client.logException(new Error('boom'));
+      expect(yielded).toHaveBeenCalled();
+    } finally {
+      yielded.mockRestore();
+    }
     const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
     const files = unzipSync(bundle.body as Uint8Array);
     const logs = JSON.parse(strFromU8(files['logs.json'] as Uint8Array)) as Array<{
       msg?: string;
     }>;
     expect(logs.map((l) => l.msg)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5']); // every entry, in order, across the yields
-    yielded.mockRestore();
   });
 });
 

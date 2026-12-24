@@ -1184,8 +1184,8 @@ const REPORT_BLOCK_LINES = 60_000;
 /**
  * #738: how long a report holds the event loop. Captures a fixed volume of console output, then times a handled report
  * (`logException` + `flush`, upload included) against a loop probe and prints ONE `REPORT_BLOCK {json}` line: the longest gap
- * between two turns of the loop while the report ran, the report's wall time, and how many captured log lines the bundle's
- * collector received is asserted by the runner. `BLOCK_YIELD=off` hands the SDK a scheduler WITHOUT `yield` (the old behaviour,
+ * between two turns of the loop while the report ran, and the report's wall time. The runner counts the
+ * captured log lines in the uploaded bundle itself. `BLOCK_YIELD=off` hands the SDK a scheduler WITHOUT `yield` (the old behaviour,
  * the in-test baseline the runner compares against).
  */
 async function runReportBlockScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
