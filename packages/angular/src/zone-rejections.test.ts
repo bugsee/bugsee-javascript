@@ -1,7 +1,12 @@
 import type { Bugsee } from '@bugsee/browser';
+import { setCarrierPendingLaunch } from '@bugsee/core';
 import { ObjectAssign } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observeZoneUnhandledRejections, type ZoneRejectionOptions } from './zone-rejections';
+import {
+  observeZoneUnhandledRejections,
+  WINDOW_GRACE_MS,
+  type ZoneRejectionOptions,
+} from './zone-rejections';
 
 /** The node test environment has no window: say it is a browser unless a test is about the server. */
 const observe = (options: ZoneRejectionOptions = {}) =>
@@ -104,6 +109,284 @@ describe('observeZoneUnhandledRejections', () => {
       const zone: FakeZone = { [HANDLER]: prior };
       restore.push(observe({ getClient: () => client, zone }));
       expect(() => slotOf(zone).call(undefined, wrapped('x'))).toThrow('task.zone is undefined');
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // #690: in the wrapping mode Chromium and WebKit deliver a window `unhandledrejection` one task AFTER zone.js's own dispatch threw; core files
+  // it, and cannot dedupe a reason that is not the same Error object. So a wrapped non-Error reason waits for that event.
+  describe('a wrapped non-Error reason is not reported twice (the window may hear of it too)', () => {
+    type Listener = (event: { reason?: unknown }) => void;
+    const listeners = new Map<string, Set<Listener>>();
+    const fireWindow = (type: string, event: { reason?: unknown } = {}) => {
+      for (const l of [...(listeners.get(type) ?? [])]) l(event);
+    };
+    const count = (type: string) => listeners.get(type)?.size ?? 0;
+    const adds: string[] = [];
+    let pageHideCapture = false;
+    const docListeners = new Set<() => void>();
+    const docCapture: unknown[] = [];
+    const doc = {
+      visibilityState: 'visible',
+      addEventListener: (type: string, l: () => void, capture?: boolean) => {
+        if (type !== 'visibilitychange') return;
+        docCapture.push(capture);
+        docListeners.add(l);
+      },
+      removeEventListener: (type: string, l: () => void, capture?: boolean) => {
+        if (type === 'visibilitychange' && capture === true) docListeners.delete(l);
+      },
+    };
+    const fireVisibility = (state: string) => {
+      doc.visibilityState = state;
+      for (const l of [...docListeners]) l();
+    };
+    const installWindow = () => {
+      const g = globalThis as Record<string, unknown>;
+      adds.length = 0;
+      g.addEventListener = (type: string, l: Listener, capture?: boolean) => {
+        adds.push(type);
+        if (type === 'pagehide') pageHideCapture = capture === true;
+        listeners.set(type, (listeners.get(type) ?? new Set()).add(l));
+      };
+      g.removeEventListener = (type: string, l: Listener, capture?: boolean) => {
+        if (type === 'pagehide' && capture !== true) return; // a capture listener is removed with capture: true only
+        listeners.get(type)?.delete(l);
+      };
+      doc.visibilityState = 'visible';
+      docListeners.clear();
+      docCapture.length = 0;
+      g.document = doc;
+      vi.useFakeTimers();
+      restore.push(() => {
+        vi.useRealTimers();
+        listeners.clear();
+        delete g.addEventListener;
+        delete g.removeEventListener;
+        delete g.document;
+      });
+    };
+    const setup = (launchOptions: Record<string, unknown> = {}) => {
+      installWindow();
+      const { client, logException } = fakeClient();
+      (client as unknown as { getLaunchOptions: () => Record<string, unknown> }).getLaunchOptions =
+        () => launchOptions;
+      const zone: FakeZone = {};
+      restore.push(observe({ getClient: () => client, zone }));
+      return { zone, logException };
+    };
+
+    it('the window event for the SAME reason cancels the report (core files that one): exactly one report in all', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('twice'));
+      expect(logException).not.toHaveBeenCalled(); // held back
+      fireWindow('unhandledrejection', { reason: 'twice' });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled(); // the window path reports it; ours never does
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0); // listeners released
+    });
+
+    it('with no window event (Firefox) it is sent once the grace period ends, never lost', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('only once'));
+      vi.advanceTimersByTime(WINDOW_GRACE_MS - 1);
+      expect(logException).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe('only once');
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0);
+      fireWindow('unhandledrejection', { reason: 'only once' }); // a late event does nothing more
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a window event for ANOTHER reason does not cancel it', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('mine'));
+      fireWindow('unhandledrejection', { reason: 'someone else' });
+      fireWindow('unhandledrejection', {});
+      expect(count('unhandledrejection')).toBe(1); // still waiting
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a page going away sends it at once (the pending report is not lost with the page), and only once', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('leaving'));
+      fireWindow('pagehide');
+      expect(logException).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a DOM Event and a plain object reason are held back too (core cannot dedupe a described Event by identity)', () => {
+      const { zone, logException } = setup();
+      const event = new Event('x');
+      const object = { code: 1 };
+      slotOf(zone).call(undefined, wrapped(event));
+      slotOf(zone).call(undefined, wrapped(object));
+      expect(logException).not.toHaveBeenCalled();
+      fireWindow('unhandledrejection', { reason: event });
+      fireWindow('unhandledrejection', { reason: object });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled();
+    });
+
+    it('NaN is the same reason on both paths', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped(Number.NaN));
+      fireWindow('unhandledrejection', { reason: Number.NaN });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled();
+    });
+
+    it('one window event answers ONE held rejection: two equal reasons are filed once by the window, once by us', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped('same'));
+      slotOf(zone).call(undefined, wrapped('same'));
+      fireWindow('unhandledrejection', { reason: 'same' });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('a burst shares ONE pair of listeners, and releases them when the last one is settled', () => {
+      const { zone, logException } = setup();
+      for (let i = 0; i < 50; i++) slotOf(zone).call(undefined, wrapped(`burst ${i}`));
+      expect(count('unhandledrejection')).toBe(1);
+      expect(count('pagehide')).toBe(1);
+      expect(adds).toEqual(['unhandledrejection', 'pagehide']); // added once, not once per rejection
+      fireWindow('unhandledrejection', { reason: 'burst 3' });
+      expect(count('unhandledrejection')).toBe(1); // 49 still waiting
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(49);
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0);
+    });
+
+    it('a hostile reason cannot make the delayed report throw out of the timer', () => {
+      const onError = vi.fn();
+      installWindow();
+      const zone: FakeZone = {};
+      const { client } = fakeClient();
+      (client as unknown as { getLaunchOptions: () => object }).getLaunchOptions = () => ({});
+      restore.push(observe({ zone, onError, getClient: () => client }));
+      // an object that is fine while the observer decides to hold it back, and hostile by the time the report reads it
+      let armed = false;
+      const hostile = new Proxy(
+        {},
+        {
+          getPrototypeOf: () => {
+            if (armed) throw new Error('hostile reason');
+            return Object.prototype;
+          },
+          get: (_t, key) => {
+            if (armed) throw new Error('hostile reason');
+            return key === 'then' ? undefined : undefined;
+          },
+          has: () => {
+            if (armed) throw new Error('hostile reason');
+            return false;
+          },
+          ownKeys: () => {
+            if (armed) throw new Error('hostile reason');
+            return [];
+          },
+        },
+      );
+      slotOf(zone).call(undefined, wrapped(hostile));
+      expect(adds).toEqual(['unhandledrejection', 'pagehide']); // it IS held: the timer path below is the one under test
+      armed = true;
+      expect(() => vi.advanceTimersByTime(WINDOW_GRACE_MS)).not.toThrow();
+    });
+
+    it('every held rejection is sent when the page unloads, and the unload listener is a CAPTURE one (it runs before the SDK flushes)', () => {
+      const { zone, logException } = setup();
+      for (const r of ['a', 'b', 'c']) slotOf(zone).call(undefined, wrapped(r));
+      expect(pageHideCapture).toBe(true);
+      fireWindow('pagehide');
+      expect(logException.mock.calls.map((c) => c[0])).toEqual(['a', 'b', 'c']);
+      expect(count('unhandledrejection') + count('pagehide')).toBe(0);
+    });
+
+    it('every held rejection is sent when the page is HIDDEN (the SDK flushes then, once), not when it is shown again', () => {
+      const { zone, logException } = setup();
+      for (const r of ['x', 'y']) slotOf(zone).call(undefined, wrapped(r));
+      expect(docCapture).toEqual([true]); // one capture listener, so it runs before the SDK's own
+      fireVisibility('visible');
+      expect(logException).not.toHaveBeenCalled();
+      fireVisibility('hidden');
+      expect(logException.mock.calls.map((c) => c[0])).toEqual(['x', 'y']);
+      expect(docListeners.size).toBe(0); // released with the last one
+    });
+
+    it('a rejection that arrives while the page is already hidden is sent at once, without listening', () => {
+      const { zone, logException } = setup();
+      doc.visibilityState = 'hidden';
+      slotOf(zone).call(undefined, wrapped('already hidden'));
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(adds).toEqual([]);
+    });
+
+    it('without a document (a window only) the hold still works and nothing throws', () => {
+      const { zone, logException } = setup();
+      delete (globalThis as Record<string, unknown>).document;
+      slotOf(zone).call(undefined, wrapped('no document'));
+      vi.advanceTimersByTime(WINDOW_GRACE_MS);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('+0 and -0 are one reason', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped(0));
+      fireWindow('unhandledrejection', { reason: -0 });
+      vi.advanceTimersByTime(WINDOW_GRACE_MS * 10);
+      expect(logException).not.toHaveBeenCalled();
+    });
+
+    it('with detectCrashes OFF nothing files the window event, so the observer reports at once and never listens (no regression: one report)', () => {
+      const { zone, logException } = setup({ 'com.bugsee.option.detect.crash': false });
+      slotOf(zone).call(undefined, wrapped('no window path'));
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(adds).toEqual([]);
+      fireWindow('unhandledrejection', { reason: 'no window path' });
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('with no client yet the observer does not hold anything back (there is nothing to file the window event)', () => {
+      installWindow();
+      const zone: FakeZone = {};
+      restore.push(observe({ getClient: () => undefined, zone }));
+      slotOf(zone).call(undefined, wrapped('no client'));
+      expect(adds).toEqual([]);
+    });
+
+    it('while a launch is in flight (default resolver) it is held: the early buffer replays the window event', () => {
+      installWindow();
+      const zone: FakeZone = {};
+      const carrier = globalThis as unknown as object;
+      setCarrierPendingLaunch(new Promise<void>(() => {}), carrier);
+      restore.push(() => setCarrierPendingLaunch(undefined, carrier));
+      restore.push(observe({ zone }));
+      slotOf(zone).call(undefined, wrapped('during launch'));
+      expect(adds).toEqual(['unhandledrejection', 'pagehide']);
+    });
+
+    it('a wrapped Error is reported at once (core dedupes it by identity), without listening', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, wrapped(new Error('same object')));
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(count('unhandledrejection')).toBe(0);
+    });
+
+    it('a RAW (unwrapped) rejection is reported at once: the window never hears of it', () => {
+      const { zone, logException } = setup();
+      slotOf(zone).call(undefined, 'raw string');
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(count('unhandledrejection')).toBe(0);
+    });
+
+    it('a window without removeEventListener cannot hold anything back: sent at once', () => {
+      const { zone, logException } = setup();
+      delete (globalThis as Record<string, unknown>).removeEventListener;
+      slotOf(zone).call(undefined, wrapped('no remove'));
       expect(logException).toHaveBeenCalledTimes(1);
     });
   });

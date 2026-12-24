@@ -273,6 +273,9 @@ importers:
       '@bugsee/bundler-plugin-core':
         specifier: workspace:*
         version: link:../bundler-plugin-core
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
       '@bugsee/web-adapter':
         specifier: workspace:*
         version: link:../web-adapter
@@ -292,15 +295,15 @@ importers:
       '@bugsee/core':
         specifier: workspace:*
         version: link:../core
-      '@bugsee/util':
-        specifier: workspace:*
-        version: link:../util
       '@schematics/angular':
         specifier: 22.3.1
         version: 22.3.1(chokidar@6.0.1)
       '@types/node':
         specifier: ^22.20.8
         version: 22.20.8
+      zone.js:
+        specifier: 0.16.4
+        version: 0.16.4
 
   packages/astro:
     dependencies:
@@ -1712,6 +1715,9 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
+      '@bugsee/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util

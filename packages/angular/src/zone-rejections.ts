@@ -1,5 +1,7 @@
+import { ObjectIs } from '@bugsee/util';
 import {
   type AdapterClientOptions,
+  detectsWindowRejections,
   isErrorLike,
   neverThrow,
   plainRejectionValue,
@@ -30,9 +32,10 @@ import {
 // In the wrapping mode `e` is `{ rejection, promise, zone, task }`; the observer reports `e.rejection`. zone.js's own dispatch THROWS
 // in every engine there (0.16.3: `ZoneTask.invokeTask` is called with the event as the task: `task.zone is undefined`), yet Chromium
 // and WebKit still deliver a window `unhandledrejection` one task LATER (Firefox never does), so no synchronous probe can tell whether
-// the window will hear of it. The observer therefore always reports (never loses it on Firefox); an Error / object reason is the same
-// object on both paths, which core reports once; only a PRIMITIVE reason in the wrapping mode (zone.js before 0.14.2, so Angular 16, wraps by default; later versions only when asked) can be reported twice on
-// Chromium and WebKit. (A described DOM Event reason is a NEW object, so in the wrapping mode it no longer dedupes against the window path either.)
+// the window will hear of it. The observer therefore reports it (never loses it on Firefox), after a short wait in some cases (below). An Error is the same
+// object on both paths, which core reports once. Any other reason in the wrapping mode (zone.js before 0.14.2, so Angular 16, wraps by default; later versions only when asked) core cannot dedupe by
+// identity (a described DOM Event reason is a NEW object too), so it is held back for `WINDOW_GRACE_MS`: the window's own event for the same reason cancels it (core files that one),
+// else it is sent when the wait ends or the page unloads (#690, measured on Chromium and WebKit: ONE report; before: two).
 //
 // This observer chains onto that handler slot, reports what reaches it, then calls the previous handler. A
 // rejection handled inside NgZone never reaches the slot, so it is not reported twice. Structural peer: no
@@ -136,6 +139,88 @@ export function report(
   });
 }
 
+/** How long a wrapped, non-Error rejection waits for the window's own `unhandledrejection` (delivered one task later on Chromium and WebKit). */
+export const WINDOW_GRACE_MS = 100;
+
+interface Pending {
+  reason: unknown;
+  send: () => void;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+type WindowTarget = {
+  addEventListener?: (type: string, listener: (event: never) => void, capture?: boolean) => void;
+  removeEventListener?: (type: string, listener: (event: never) => void, capture?: boolean) => void;
+};
+
+/** Rejections waiting for the window's own event: ONE pair of listeners serves them all, so a burst costs no more than its size. */
+const pending: Pending[] = [];
+
+/** `Object.is` (NaN is the same reason on both paths) and `===` (+0 and -0 are one value for a rejection too). */
+const sameReason = (a: unknown, b: unknown): boolean => a === b || ObjectIs(a, b);
+
+function onWindowRejection(event: { reason?: unknown }): void {
+  // ONE window event answers ONE held rejection (two held rejections with equal reasons have two window events coming).
+  const index = pending.findIndex((entry) => sameReason(entry.reason, event.reason));
+  if (index >= 0) settle(pending[index] as Pending, false);
+}
+const onPageHide = (): void => {
+  for (const entry of [...pending]) settle(entry, true);
+};
+const isHidden = (): boolean =>
+  (globalThis as { document?: { visibilityState?: unknown } }).document?.visibilityState ===
+  'hidden';
+/** The SDK flushes once when the page is HIDDEN (and again on unload only if it was shown in between): a held report must be in flight by then. */
+const onVisibility = (): void => {
+  if (isHidden()) onPageHide();
+};
+type DocumentTarget = Pick<WindowTarget, 'addEventListener' | 'removeEventListener'>;
+const documentOf = (): DocumentTarget | undefined =>
+  (globalThis as unknown as { document?: DocumentTarget }).document;
+
+function settle(entry: Pending, send: boolean): void {
+  // Every path settles an entry once (its timer is cleared here, and it leaves the list), so it is always present.
+  pending.splice(pending.indexOf(entry), 1);
+  clearTimeout(entry.timer);
+  if (pending.length === 0) {
+    const g = globalThis as unknown as WindowTarget;
+    g.removeEventListener?.call(g, 'unhandledrejection', onWindowRejection as never);
+    g.removeEventListener?.call(g, 'pagehide', onPageHide, true);
+    const doc = documentOf();
+    doc?.removeEventListener?.call(doc, 'visibilitychange', onVisibility, true);
+  }
+  if (send) entry.send();
+}
+
+/**
+ * Run `send` unless the window reports the SAME reason itself (core then files it, so sending would double it), after at most
+ * `WINDOW_GRACE_MS` (Firefox never delivers it) or at once when the page is hidden or unloading (a pending report must not be lost with it).
+ * Without a window to listen on, send now. The caller holds only while the window path is live for its client (`detectsWindowRejections`:
+ * `detectCrashes` on), whose ignore / veto / flood policy is the one a report of ours would meet. Known limit: on Firefox a NATIVE rejection of an equal reason within the wait cancels
+ * the held one (core files only the native one).
+ */
+function sendUnlessWindowHears(reason: unknown, send: () => void): void {
+  const g = globalThis as unknown as WindowTarget;
+  if (
+    typeof g.addEventListener !== 'function' ||
+    typeof g.removeEventListener !== 'function' ||
+    isHidden() // no visibility event is coming to flush it, and a hidden page may be frozen before the timer fires
+  ) {
+    send();
+    return;
+  }
+  const entry: Pending = { reason, send, timer: undefined };
+  if (pending.length === 0) {
+    g.addEventListener('unhandledrejection', onWindowRejection as never);
+    // CAPTURE: at the window itself capture listeners run first, so this runs BEFORE the SDK's own unload flush (registered at launch, in
+    // the bubble phase) and the report we send is in flight when it flushes.
+    g.addEventListener('pagehide', onPageHide, true);
+    const doc = documentOf();
+    doc?.addEventListener?.call(doc, 'visibilitychange', onVisibility, true);
+  }
+  pending.push(entry);
+  entry.timer = setTimeout(() => settle(entry, true), WINDOW_GRACE_MS);
+}
+
 /** The options of the latest caller that still owns the observer; undefined when none does (pass-through). */
 function activeOptions(state: State): ZoneRejectionOptions | undefined {
   let latest: ZoneRejectionOptions | undefined;
@@ -152,10 +237,17 @@ function createState(zone: ZoneLike, slot: string): State {
       const options = activeOptions(state);
       if (options === undefined) return state.prior?.call(this, rejection); // every owner uninstalled: a pass-through
       // Contained: a hostile value (a Proxy whose traps throw) must never cost zone.js its own handler.
-      neverThrow(
-        () => report(isWrapper(rejection) ? rejection.rejection : rejection, options, state.hook),
-        options.onError,
-      );
+      neverThrow(() => {
+        const wrapper = isWrapper(rejection);
+        const reason = wrapper ? rejection.rejection : rejection;
+        const send = (): void =>
+          neverThrow(() => report(reason, options, state.hook), options.onError);
+        // Only the wrapping mode can be heard twice, and only for a reason core cannot dedupe by identity (an Error is the same object on
+        // both paths): wait for the window to hear of it too.
+        if (wrapper && !isErrorLike(reason) && detectsWindowRejections(options.getClient))
+          sendUnlessWindowHears(reason, send);
+        else send();
+      }, options.onError);
       return state.prior?.call(this, rejection);
     },
   };

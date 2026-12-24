@@ -2,6 +2,7 @@ import type { Bugsee } from '@bugsee/browser';
 import { BUGSEE_SDK_VERSION, setCarrierClient, setCarrierPendingLaunch } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  detectsWindowRejections,
   getPerformanceApi,
   hasClientOrPendingLaunch,
   isObtainableViewName,
@@ -857,5 +858,56 @@ describe('pre-launch buffering (issue #253)', () => {
     setCarrierClient(client, carrierOf());
     setCarrierPendingLaunch(undefined, carrierOf());
     expect(hasClientOrPendingLaunch()).toBe(true);
+  });
+});
+
+describe('detectsWindowRejections: will the window `unhandledrejection` path file a rejection for this client?', () => {
+  const KEY = 'com.bugsee.option.detect.crash';
+  const withOptions = (view: Record<string, unknown> | (() => never)) =>
+    ({
+      getLaunchOptions: typeof view === 'function' ? view : () => view,
+    }) as unknown as Bugsee;
+
+  it('yes by default and when detectCrashes is on', () => {
+    expect(detectsWindowRejections(() => withOptions({}))).toBe(true);
+    expect(detectsWindowRejections(() => withOptions({ [KEY]: true }))).toBe(true);
+  });
+
+  it('no when detectCrashes is off: nothing listens, so nothing would be filed', () => {
+    expect(detectsWindowRejections(() => withOptions({ [KEY]: false }))).toBe(false);
+  });
+
+  it('no when there is no client (nothing is launched to file it)', () => {
+    expect(detectsWindowRejections(() => undefined)).toBe(false);
+  });
+
+  it('no when the options cannot be read: the caller then reports itself (never lost)', () => {
+    expect(
+      detectsWindowRejections(() =>
+        withOptions(() => {
+          throw new Error('hostile');
+        }),
+      ),
+    ).toBe(false);
+    expect(detectsWindowRejections(() => ({}) as unknown as Bugsee)).toBe(false); // an older client without getLaunchOptions
+  });
+
+  it('yes while a launch is in flight on the default resolver (its early buffer replays the window event), no for an injected resolver', () => {
+    const pending = new Promise<void>(() => {});
+    setCarrierPendingLaunch(pending, globalThis as unknown as object);
+    try {
+      expect(detectsWindowRejections()).toBe(true);
+      expect(detectsWindowRejections(() => undefined)).toBe(false);
+    } finally {
+      setCarrierPendingLaunch(undefined, globalThis as unknown as object);
+    }
+    expect(detectsWindowRejections()).toBe(false);
+  });
+
+  it('uses the carrier client when no resolver is given', () => {
+    (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__ = {
+      [BUGSEE_SDK_VERSION]: { client: withOptions({ [KEY]: false }) },
+    };
+    expect(detectsWindowRejections()).toBe(false);
   });
 });

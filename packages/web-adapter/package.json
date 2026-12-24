@@ -31,6 +31,7 @@
     "@bugsee/browser": "workspace:*",
     "@bugsee/core": "workspace:*",
     "@bugsee/performance": "workspace:*",
+    "@bugsee/protocol": "workspace:*",
     "@bugsee/util": "workspace:*"
   },
   "publishConfig": {

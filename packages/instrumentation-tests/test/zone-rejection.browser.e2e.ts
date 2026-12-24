@@ -313,16 +313,15 @@ describe.each(ENGINES)('zone.js unhandled rejections - real $name', (engine) => 
     });
 
     // zone.js 0.16.3's own dispatch throws in every engine here; Chromium and WebKit still deliver the window event one task later, Firefox
-    // never does. So the observer always reports: an Error is the same object on both paths (reported once by core); a primitive may be
-    // reported twice on Chromium and WebKit, and never lost on Firefox.
-    it('an Error is reported ONCE, a primitive at least once (never lost)', () => {
+    // never does. An Error is the same object on both paths (core reports it once); a primitive is held back for a moment by the observer:
+    // the window's own event cancels it (Chromium, WebKit: ONE report), and without one it is sent (Firefox: ONE report, never lost). #690
+    it('an Error and a primitive are each reported exactly ONCE', () => {
       expect(sdkErrors).toEqual([]);
       expect(
         requestsOf(bundles, 'zr-wrapped').filter((r) => !r.summary.includes('-string')),
       ).toHaveLength(1);
       const primitive = requestsOf(bundles, 'zr-wrapped-string');
-      expect(primitive.length).toBeGreaterThanOrEqual(1);
-      expect(primitive.length).toBeLessThanOrEqual(2);
+      expect(primitive).toHaveLength(1);
       expect(new Set(primitive.map((r) => r.source?.mechanism))).toEqual(
         new Set(['unhandledrejection']),
       );
