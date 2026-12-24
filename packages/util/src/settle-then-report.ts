@@ -48,7 +48,6 @@ export function settleThenReport<T>(run: () => T, fileReport: (recovered: boolea
     settleOk = resolve;
     settleNo = reject;
   });
-  settled.catch(noop); // never an unhandled rejection when a chaining `then` result is returned instead
   try {
     const chained: unknown = ReflectApply(thenFn, result, [
       (value: unknown) => {
@@ -66,7 +65,9 @@ export function settleThenReport<T>(run: () => T, fileReport: (recovered: boolea
     ]);
     const chains =
       chained !== null && (typeof chained === 'object' || typeof chained === 'function');
-    return (chains ? chained : settled) as T;
+    if (!chains) return settled as T;
+    settled.then(noop, noop); // the chaining `then` result is returned instead: `settled` is internal, never an unhandled rejection
+    return chained as T;
   } catch {
     file(false);
     return result;

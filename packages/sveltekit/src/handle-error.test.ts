@@ -321,6 +321,23 @@ describe('handleErrorWithBugsee', () => {
     expect(client.logException).not.toHaveBeenCalled();
   });
 
+  it('Kit 3: reads `input.error` ONCE, so the status is classified from the very value that is reported', () => {
+    const client = fakeClient();
+    let reads = 0;
+    const first = { status: 500, message: 'first' };
+    const i = {
+      kind: 'app',
+      get error() {
+        reads++;
+        return reads === 1 ? first : { status: 404, message: 'later' };
+      },
+    } as unknown as SvelteKitServerErrorInput;
+    handleErrorWithBugsee(() => undefined, { getClient: () => client })(i);
+    expect(reads).toBe(1);
+    expect(client.logException).toHaveBeenCalledTimes(1);
+    expect((client.logException.mock.calls[0] as unknown[])[0]).toBe(first);
+  });
+
   it('a 4xx decided BEFORE the app handler stays skipped even if the handler rewrites the status to 500', () => {
     const client = fakeClient();
     const i = input({ status: 404 });

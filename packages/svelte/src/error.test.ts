@@ -69,6 +69,23 @@ describe('reportSvelteError', () => {
       expect(onError).toHaveBeenCalledTimes(1);
     });
 
+    it('Kit 3: reads `input.error` ONCE, so the status is classified from the very value that is reported', () => {
+      const { client, logException } = fakeClient();
+      let reads = 0;
+      const first = { status: 500, message: 'first' };
+      const input = {
+        kind: 'app',
+        get error() {
+          reads++;
+          return reads === 1 ? first : { status: 404, message: 'later' };
+        },
+      } as unknown as Parameters<ReturnType<typeof handleErrorWithBugsee>>[0];
+      handleErrorWithBugsee(() => undefined, { getClient: () => client })(input);
+      expect(reads).toBe(1);
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe(first);
+    });
+
     it('no app handler: UNHANDLED', () => {
       const { client, logException } = fakeClient();
       handleErrorWithBugsee(undefined, { getClient: () => client })({ error: new Error('x') });

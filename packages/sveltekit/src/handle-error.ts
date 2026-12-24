@@ -40,10 +40,10 @@ export interface SvelteKitServerErrorInput {
  *  (an `unknown` error is a thrown value that may carry an unrelated `status`, so it is never read; Kit treats
  *  it as a 500). Kit 2 (no `kind`): the top-level `status`. `kind` is checked FIRST because in Kit 3 dev the
  *  top-level `status` is a deprecated getter that logs a warning on every read. */
-function effectiveStatus(input: SvelteKitServerErrorInput): number | undefined {
+function effectiveStatus(input: SvelteKitServerErrorInput, error: unknown): number | undefined {
   if (input.kind === undefined) return typeof input.status === 'number' ? input.status : undefined;
   if (input.kind === 'unknown') return undefined;
-  const body = input.error as { status?: unknown } | null | undefined;
+  const body = error as { status?: unknown } | null | undefined;
   return typeof body?.status === 'number' ? body.status : undefined;
 }
 
@@ -68,13 +68,14 @@ interface ServerErrorSnapshot {
  *  validation: not a crash) or an unreadable input. Never throws. */
 function snapshotServerError(input: SvelteKitServerErrorInput): ServerErrorSnapshot | undefined {
   try {
-    const status = effectiveStatus(input);
+    const error = input.error; // ONE read: the status is classified from the very value that is reported
+    const status = effectiveStatus(input, error);
     if (status !== undefined && status < 500) return undefined;
     const routeId = input?.event?.route?.id;
     const method = input?.event?.request?.method;
     const path = input?.event?.url?.pathname;
     return {
-      error: input.error,
+      error,
       ...(method !== undefined ? { method } : {}),
       ...(path !== undefined ? { path } : {}),
       ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
