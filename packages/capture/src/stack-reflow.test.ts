@@ -637,14 +637,15 @@ describe('scrubStackLikeText: the end of an escaped string is found through esca
     );
   });
 
-  it('a string that never closes fails closed; text after a closed literal is not part of the stack', () => {
+  it('a string that never closes fails closed; text after a closed literal is scrubbed for tokens', () => {
     const frame = 'at f (https://h.example/a.js?token=SECRETN:1:2)';
     expect(scrubStackLikeText(`"Error: x\\n    ${frame}`)).not.toContain('SECRETN');
     const out = scrubStackLikeText(
       `"Error: x\\n    ${frame}","u":"https://h.example/?token=SECRETO"`,
     );
     expect(out).not.toContain('SECRETN');
-    expect(out?.endsWith(',"u":"https://h.example/?token=SECRETO"')).toBe(true);
+    expect(out).not.toContain('SECRETO');
+    expect(out?.endsWith(',"u":"https://h.example/?token=%3Credacted%3E"')).toBe(true);
   });
 
   it('an unterminated or unquoted escaped stack is one string to its end (the last frame is scrubbed)', () => {
@@ -1093,14 +1094,19 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
     ).toBe(J("Error: x\n    at f (./a.js:1:2)\n    at g (./it's/b.js:3:4)"));
   });
 
-  it('everything outside the literal stays byte-identical, a URL or data: after it included', () => {
+  it('text outside the literal is scrubbed for tokens only: a data: url is redacted, a plain url and the words stay as written', () => {
     for (const around of [
       (s: string) => `{"stack":${s},"url":"https://example.com/?a=1","src":"data:text/plain,x"}`,
       (s: string) => `[app] ERROR ${s} +3ms`,
       (s: string) => `${s},5]`,
     ]) {
       const out = scrubbedAs(around(J(st)));
-      expect(out).toBe(around(J('Error: boom\n    at f (./a.js:1:2)\n    at g (./b.js:3:4)')));
+      expect(out).toBe(
+        around(J('Error: boom\n    at f (./a.js:1:2)\n    at g (./b.js:3:4)')).replace(
+          'data:text/plain,x',
+          R,
+        ),
+      );
     }
   });
 
@@ -1170,11 +1176,9 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
     expect(out).toBe('"x \\q\\n    at f (./a.js:1:2) ./lib/b.js:3:4"');
   });
 
-  it('of two candidate literals the one that closes later is the string', () => {
-    // were the shorter one the string, the whole text would fail closed and the path after the literal would be rewritten too
-    const after = `,"p":"${ROOT}/z"`;
-    expect(scrubbedAs(`${J(`it's\n    at f (${ROOT}/a.js?x='y:1:2)`)}${after}`)).toBe(
-      `${J("it's\n    at f (./a.js?x='y:1:2)")}${after}`,
+  it('an apostrophe in a message and a later quote after a frame path keep the one valid literal as written', () => {
+    expect(scrubbedAs(`${J(`it's\n    at f (${ROOT}/a.js?x='y:1:2)`)},"p":"${ROOT}/z"`)).toBe(
+      `${J("it's\n    at f (./a.js?x='y:1:2)")},"p":"./z"`,
     );
   });
 
@@ -1232,5 +1236,32 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
     ]) {
       expect(scrubStackLikeText(text)).toBeUndefined();
     }
+  });
+
+  it('every un-decoded region gets the full token scrub: past the budget, before the first literal, after the last', () => {
+    const lit = (n: number) =>
+      J(`Error: x\n    at f (https://user:pw${n}@h.example/a.js?token=SEC${n}:1:2)`);
+    const out = scrubStackLikeText(
+      `[${Array.from({ length: 12 }, (_, n) => lit(n)).join(',')}]`,
+    ) as string;
+    expect(out).not.toMatch(/pw\d|SEC\d/);
+    const before = scrubStackLikeText(`[warn] at f (${SECRET_URL}:1:2) ${J(st)}`) as string;
+    leaks(before);
+    const after = scrubStackLikeText(
+      `${J(st)},"u":"https://user:pw9@h.example/?token=SEC9"`,
+    ) as string;
+    expect(after).not.toMatch(/pw9|SEC9/);
+  });
+
+  it('only a frame with a location makes the fail-closed pass rewrite a text; "at <word>" does not', () => {
+    expect(scrubStackLikeText('{"msg":"ok\\nat 5pm","err":"say \\"hi\\""}')).toBeUndefined();
+    expect(
+      scrubStackLikeText('{"msg":"ok\\nat 10:30:45 sharp","err":"say \\"hi\\""}'),
+    ).toBeUndefined();
+    expect(scrubStackLikeText('{"msg":"ok\\nat noon","err":"say \\"hi\\""}')).toBeUndefined();
+    const out = scrubbedAs(
+      '{"msg":"ok\\nat f (/Users/alice/proj/a.js:1:2) x","err":"say \\"hi\\""}',
+    );
+    expect(out).toContain('./a.js:1:2');
   });
 });
