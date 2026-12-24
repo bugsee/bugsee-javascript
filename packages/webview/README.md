@@ -48,7 +48,7 @@ Pass these to `BugseeWebView.launch(token, options)` (the host's bootstrap). Eac
 | Source | Launch option | Canonical key | FileTypes it controls |
 |---|---|---|---|
 | network | `captureNetwork` | `com.bugsee.option.capture.network` | `network` (fetch, XHR, sendBeacon, WebSocket, SSE, WebTransport) |
-| WebSocket | `captureWebSocket` | none: a launch option of this SDK, not a native key | the WebSocket part of `network`; a leaf UNDER `captureNetwork` (no effect while it is off). Only an explicit `false` turns it off, and then the page's `WebSocket` is never wrapped |
+| WebSocket | `captureWebSocket` | none: a launch option of this SDK, not a native key | the WebSocket part of `network`; a leaf UNDER `captureNetwork` (no effect while it is off). `false` turns it off, and so does any non-boolean value (reported through `onError`, like every capture switch); the page's `WebSocket` is then never wrapped |
 | logs | `captureLogs` (+ `captureLogsLevel`) | `com.bugsee.option.capture.logs` | `log` |
 | breadcrumbs | `captureBreadcrumbs` | `com.bugsee.option.capture.breadcrumbs` | `breadcrumbs` (the application's own `addBreadcrumb` calls and the SDK's `ui.*` trail). Default **true** (mobile hosts default to false): a host passes it explicitly |
 | errors | `detectCrashes` | `com.bugsee.option.detect.crash` | the page's uncaught-error detectors (window `error`, `unhandledrejection`), so the `crash` entries they stream. It does NOT suppress an explicit `logException()`, which still streams its `crash` entry. A host ANDs its global crash-detection option with the WebView's errors option into this one switch |

@@ -184,7 +184,7 @@ export interface BugseeWebViewLaunchOptions {
   captureNetwork?: boolean;
   /**
    * Capture WebSocket connections: a leaf switch UNDER `captureNetwork` (it has no effect while `captureNetwork` is off). Default true;
-   * only an explicit `false` turns it off, and then the page's `WebSocket` constructor is never wrapped. A launch option of this SDK, not a
+   * `false` turns it off (and so does any non-boolean value, reported through `onError`, like every capture switch: fail closed), and then the page's `WebSocket` constructor is never wrapped. A launch option of this SDK, not a
    * native option key: hosts map their per-source setting onto it.
    */
   captureWebSocket?: boolean;
@@ -877,11 +877,25 @@ export function launchWithSeams(
   client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
   const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
   const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
+  // A capture leaf, on by default: like every capture switch an INVALID value (not a boolean) fails closed (OFF) and is reported.
+  const webSocketSwitch: unknown = options.captureWebSocket;
+  const webSocketOn = webSocketSwitch === undefined || webSocketSwitch === true;
+  if (!webSocketOn && webSocketSwitch !== false) {
+    neverThrow(
+      () =>
+        options.onError?.(
+          new Error(
+            `captureWebSocket must be a boolean (got ${typeof webSocketSwitch}); using false`,
+          ),
+        ),
+      undefined,
+    );
+  }
   const network = installNetworkCapture({
     carrier,
     captureBodies,
     maxBodyBytes,
-    ...(options.captureWebSocket === false ? { captureWebSocket: false } : {}),
+    ...(webSocketOn ? {} : { captureWebSocket: false }),
   });
   client.addCaptureProvider(network.provider);
   // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.

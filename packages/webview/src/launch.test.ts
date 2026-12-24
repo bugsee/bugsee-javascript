@@ -2023,6 +2023,49 @@ describe('launch (webview)', () => {
       expect(leaves(carrier)).not.toContain('websocket');
     });
 
+    it.each([
+      [0],
+      [null],
+      ['false'],
+      ['true'],
+      [1],
+      [{}],
+    ])('a non-boolean value (%j) fails closed like every capture switch: no websocket leaf, one onError report', (value) => {
+      const carrier = {};
+      const errors: Error[] = [];
+      vi.stubGlobal('fetch', async () => new Response('x'));
+      track(
+        'tok',
+        baseOptions({
+          carrier,
+          captureNetwork: true,
+          captureWebSocket: value as boolean,
+          onError: (e: unknown) => errors.push(e as Error),
+        }),
+      );
+      expect(leaves(carrier)).not.toContain('websocket');
+      expect(
+        errors
+          .map((e) => e.message)
+          .filter((m) => m.startsWith('captureWebSocket must be a boolean')),
+      ).toHaveLength(1);
+    });
+
+    it('true and undefined are silent', () => {
+      const errors: unknown[] = [];
+      vi.stubGlobal('fetch', async () => new Response('x'));
+      track(
+        'tok',
+        baseOptions({
+          captureNetwork: true,
+          captureWebSocket: true,
+          onError: (e: unknown) => errors.push(e),
+        }),
+      );
+      track('tok', baseOptions({ captureNetwork: true, onError: (e: unknown) => errors.push(e) }));
+      expect(errors).toEqual([]);
+    });
+
     it('does not turn the network capture on: captureNetwork:false keeps it off whatever captureWebSocket says', () => {
       const carrier = {};
       const original = (globalThis as { WebSocket?: unknown }).WebSocket;
