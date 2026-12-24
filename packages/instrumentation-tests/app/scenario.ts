@@ -1178,11 +1178,72 @@ async function runProfileStampScenario(launch: LaunchFn, collectorUrl: string): 
   await client.stop(10_000);
 }
 
+/** The lines the `report-block` scenario captures before it reports (sized so a synchronous assembly is a visible stall). */
+const REPORT_BLOCK_LINES = 60_000;
+
+/**
+ * #738: how long a report holds the event loop. Captures a fixed volume of console output, then times a handled report
+ * (`logException` + `flush`, upload included) against a loop probe and prints ONE `REPORT_BLOCK {json}` line: the longest gap
+ * between two turns of the loop while the report ran, the report's wall time, and how many captured log lines the bundle's
+ * collector received is asserted by the runner. `BLOCK_YIELD=off` hands the SDK a scheduler WITHOUT `yield` (the old behaviour,
+ * the in-test baseline the runner compares against).
+ */
+async function runReportBlockScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const noYield = process.env.BLOCK_YIELD === 'off';
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    maxRecordingTime: 120,
+    onError: noteOnError,
+    ...(noYield
+      ? {
+          scheduler: {
+            setInterval: (callback: () => void, ms: number) => {
+              const handle = setInterval(callback, ms);
+              handle.unref();
+              return handle;
+            },
+            clearInterval: (handle: unknown) => clearInterval(handle as NodeJS.Timeout),
+          },
+        }
+      : {}),
+  });
+  for (let i = 0; i < REPORT_BLOCK_LINES; i += 1) {
+    console.log(`e2e report-block line ${i} ${'x'.repeat(90)} user=alice@example.com session=${i}`);
+    if (i % 1000 === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve)); // the capture keeps pace, as an app's own loop would let it
+    }
+  }
+  await sleep(300);
+  let longest = 0;
+  let previous = performance.now();
+  const probe = setInterval(() => {
+    const now = performance.now();
+    longest = Math.max(longest, now - previous - 2);
+    previous = now;
+  }, 2);
+  const started = performance.now();
+  previous = started;
+  await client.logException(new Error('e2e report-block'));
+  await client.flush(60_000);
+  const wallMs = performance.now() - started;
+  clearInterval(probe);
+  console.log(`REPORT_BLOCK ${JSON.stringify({ longestBlockMs: longest, wallMs, noYield })}`);
+  await client.stop(20_000);
+}
+
 /** Dispatch by the BUGSEE_E2E_SCENARIO the runner sets when spawning. */
 export async function runScenario(
   launch: LaunchFn,
   opts: { collectorUrl: string; scenario: string },
 ): Promise<void> {
+  if (opts.scenario === 'report-block') {
+    await runReportBlockScenario(launch, opts.collectorUrl);
+    return;
+  }
   if (opts.scenario === 'report-attributes') {
     await runReportAttributesScenario(launch, opts.collectorUrl);
     return;

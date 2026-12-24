@@ -13,6 +13,7 @@ import {
   asInternalClient,
   type BugseeClient,
   createClient,
+  defaultScheduler,
   type Scheduler,
   SchedulerToken,
 } from './client';
@@ -8806,6 +8807,63 @@ describe('createClient — round 14 D: the description is scrubbed like the cras
     expect((enqueue.mock.calls[0]?.[0] as Bundle).request.description).not.toContain(
       'SECRET-TOKEN',
     );
+  });
+});
+
+describe('defaultScheduler.yield (#738: a Node/Bun/Electron-main report must not block the loop)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves in a LATER task through setImmediate when the runtime has it', async () => {
+    const immediates: Array<() => void> = [];
+    const timers = vi.fn();
+    vi.stubGlobal('setImmediate', (callback: () => void) => immediates.push(callback));
+    vi.stubGlobal('setTimeout', timers);
+    let settled = false;
+    const turn = defaultScheduler.yield?.().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false); // not in this task
+    expect(immediates).toHaveLength(1);
+    expect(timers).not.toHaveBeenCalled();
+    immediates[0]?.();
+    await turn;
+    expect(settled).toBe(true);
+  });
+
+  it('is a no-op where there is no setImmediate (a hidden page would throttle a timer to a second per slice)', async () => {
+    vi.stubGlobal('setImmediate', undefined);
+    const timers = vi.fn();
+    vi.stubGlobal('setTimeout', timers);
+    await defaultScheduler.yield?.();
+    expect(timers).not.toHaveBeenCalled();
+  });
+});
+
+describe('createClient — the DEFAULT scheduler paces a report (#738)', () => {
+  it('a handled error read in slices yields to the loop through the default scheduler, and is still sent whole', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const store = createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY });
+    let now = 0;
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      captureStore: store,
+      clock: { wallNow: () => 1000, monotonicNow: () => (now += 20) }, // every reading is a whole slice
+      onError: vi.fn(),
+    });
+    for (let i = 0; i < 6; i += 1) {
+      client.captureAggregator.addEntry(new CaptureDataEntryBase('log', i, { msg: `m${i}` }));
+    }
+    const yielded = vi.spyOn(defaultScheduler, 'yield');
+    await client.logException(new Error('boom'));
+    expect(yielded).toHaveBeenCalled();
+    const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+    expect(Object.keys(unzipSync(bundle.body as Uint8Array))).toContain('logs.json');
+    yielded.mockRestore();
   });
 });
 

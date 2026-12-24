@@ -143,6 +143,7 @@ export function runScenarioProcess(
     | 'native-server-error'
     | 'concurrent-server'
     | 'once-handlers'
+    | 'report-block'
     | 'profile-stamp',
   extraEnv: Record<string, string> = {},
   /** Kill the child and report `timedOut` if it has not exited by then. Used by the process-lifecycle

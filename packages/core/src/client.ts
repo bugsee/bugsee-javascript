@@ -253,6 +253,20 @@ export const defaultScheduler: Scheduler = {
     return handle;
   },
   clearInterval: (handle) => globalTimers.clearInterval(handle),
+  // The next task (#738): a report read in slices (see `yieldToMain`) lets the host's own requests and timers run between them
+  // instead of holding the loop for the whole assembly. Only where the runtime has `setImmediate` (Node, Bun, Electron's main):
+  // anywhere else the yield is a no-op, because a timer is NOT a safe stand-in: a hidden page throttles it to a second, and a
+  // report that waits a second per slice may never leave before the page is gone. The browser brings its own (visibility-aware)
+  // yield. Read when called: a host or a test that swaps it is honoured.
+  yield: () =>
+    new Promise<void>((resolve) => {
+      const host = globalThis as unknown as { setImmediate?: (callback: () => void) => unknown };
+      if (typeof host.setImmediate === 'function') {
+        host.setImmediate(resolve);
+      } else {
+        resolve();
+      }
+    }),
 };
 
 // The scheduler's yield as the assembler's `yieldToMain`: `async`, so a synchronous throw of a custom scheduler becomes a rejection the
