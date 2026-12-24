@@ -518,6 +518,20 @@ describe('jsonSafeStringify', () => {
       expect(mapped.ids[MAX_STRINGIFY_ARRAY_ITEMS]).toBe('[Truncated]');
     });
 
+    it('an own key "100" is no marker: an object holding one is unchanged and still goes through mapValue', () => {
+      const seen: unknown[] = [];
+      const hook = (v: unknown): unknown => (seen.push(v), v);
+      expect(jsonSafeStringify({ o: { '100': 'x' } }, undefined, hook)).toBe('{"o":{"100":"x"}}');
+      expect(seen).toContain('x');
+      expect(jsonSafeStringify({ o: { '100': { deep: 1 } } })).toBe('{"o":{"100":{"deep":1}}}');
+      // a copied, too-wide object may hold the key too: it is an entry like any other
+      const wide: Record<string, unknown> = {};
+      for (let i = 0; i < MAX_STRINGIFY_KEYS + 5; i++) wide[`k${i}`] = i;
+      wide['100'] = 'kept?';
+      const out = JSON.parse(jsonSafeStringify({ wide })) as { wide: Record<string, unknown> };
+      expect(out.wide['100']).toBe('kept?');
+    });
+
     it('keeps the depth bound beneath a too-wide object (the copy carries the depth)', () => {
       const wide: Record<string, unknown> = { k0: nest(30) };
       for (let i = 1; i <= MAX_STRINGIFY_KEYS; i++) wide[`k${i}`] = i;

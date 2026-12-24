@@ -24,7 +24,12 @@ import {
  * - array items: a longer array keeps the first ones and ends with a `"[Truncated]"` element; the rest are never read.
  * - strings: no string value is longer than the string bound, and all of them together fit the character bound (see below).
  * - objects: after this many objects and arrays in total, every further one becomes `"[Truncated]"` and is not entered.
- * Not bounded: the length of a property NAME (a key is source text, not data; only a copied too-wide object is rewritten). Past the character bound each further string value still costs its quotes and comma (it prints as `""`), so the output is the character bound plus about 3 characters per such value, themselves bounded by the object and key bounds.
+ * Not bounded: the length of a property NAME (a key is source text, not data; only a copied too-wide object is rewritten).
+ *
+ * What is bounded, in total: the output is about the character bound (the string text, markers of a cut string included) plus small per-value constants that sit
+ * OUTSIDE that budget: a string past the bound prints as `""` (about 3 characters with its comma), the `"[Truncated]"` element of a cut array (about 14), the
+ * `"[Truncated]": true` entry of a copied object, and the `"[Object]"` / `"[Array]"` / `"[Truncated]"` placeholders. Each is paid at most once per value, and the
+ * number of values is itself bounded by the object bound (500 objects and arrays) and the key and item bounds (100 each).
  */
 export const MAX_STRINGIFY_DEPTH = 12;
 export const MAX_STRINGIFY_KEYS = 100;
