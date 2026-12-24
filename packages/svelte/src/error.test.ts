@@ -61,10 +61,12 @@ describe('reportSvelteError', () => {
         },
       } as unknown as Parameters<ReturnType<typeof handleErrorWithBugsee>>[0];
       const app = vi.fn(() => ({ message: 'rendered' }));
-      expect(handleErrorWithBugsee(app, { getClient: () => client })(hostile)).toEqual({
+      const onError = vi.fn();
+      expect(handleErrorWithBugsee(app, { getClient: () => client, onError })(hostile)).toEqual({
         message: 'rendered',
       });
       expect(logException).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
     });
 
     it('no app handler: UNHANDLED', () => {
