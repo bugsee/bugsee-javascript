@@ -38,10 +38,10 @@ export interface HandleErrorInput {
 
 /** True for an expected <500 condition (404, `error(4xx)`), which is not a crash. Kit 3 (`kind` present) keeps
  *  the status in the `error` body (never for `unknown`, a thrown value); Kit 2 has a top-level `status`. */
-function isExpectedStatus(input: HandleErrorInput): boolean {
+function isExpectedStatus(input: HandleErrorInput, error: unknown): boolean {
   let status: unknown;
   if (input.kind === undefined) status = input.status;
-  else if (input.kind !== 'unknown') status = (input.error as { status?: unknown } | null)?.status;
+  else if (input.kind !== 'unknown') status = (error as { status?: unknown } | null)?.status;
   return typeof status === 'number' && status < 500;
 }
 /** A SvelteKit `handleError` hook (returns the `App.Error` to render, or void). */
@@ -86,10 +86,16 @@ export function handleErrorWithBugsee(
     // ENTIRELY rather than merely losing its label. `router.ts` has always read its navigation this way;
     // the error seam did not.
     const routeId = neverThrow(() => input.event?.route?.id, options.onError);
+    // Read ONCE, BEFORE the app handler runs: it may mutate `input`, and a late report must not re-read it. An unreadable input
+    // (throwing getter) is not reported (as before), but never disrupts the app's handler.
+    const snapshot = neverThrow(() => {
+      const error = input.error; // ONE read: the status is classified from the very value that is reported
+      return { error, expected: isExpectedStatus(input, error) };
+    }, options.onError);
     const file = (recovered: boolean, callSiteStack?: string): void => {
       neverThrow(() => {
-        if (isExpectedStatus(input)) return;
-        reportSvelteError(input.error, {
+        if (snapshot === undefined || snapshot.expected) return;
+        reportSvelteError(snapshot.error, {
           // Handled only when the app's own `handleError` recovered (returned); SvelteKit's default error page is no recovery (#697).
           handled: recovered,
           callSiteBoundary: bugseeHandleError, // the outermost SDK frame

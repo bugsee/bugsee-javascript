@@ -40,19 +40,39 @@ export function settleThenReport<T>(run: () => T, fileReport: (recovered: boolea
     file(true);
     return result;
   }
+  // A thenable that does not chain (its `then` returns nothing) must still hand the framework the app's value or rejection, so the
+  // callbacks also settle this native promise, returned in place of such a `then` result.
+  let settleOk: (value: unknown) => void = noop;
+  let settleNo: (thrown: unknown) => void = noop;
+  const settled = new Promise<unknown>((resolve, reject) => {
+    settleOk = resolve;
+    settleNo = reject;
+  });
   try {
-    return ReflectApply(thenFn, result, [
+    const chained: unknown = ReflectApply(thenFn, result, [
       (value: unknown) => {
         file(true);
+        settleOk(value);
         return value;
       },
       (thrown: unknown) => {
         file(false);
-        throw thrown;
+        settleNo(thrown);
+        // Hand the rejection on as a rejected promise rather than throwing: a chaining `then` (a native promise) still rejects with it,
+        // while a non-chaining thenable has no chain to catch a throw and would leak it into its own scheduler.
+        return settled;
       },
-    ]) as T;
+    ]);
+    const chains =
+      chained !== null && (typeof chained === 'object' || typeof chained === 'function');
+    if (!chains) return settled as T;
+    settled.then(noop, noop); // the chaining `then` result is returned instead: `settled` is internal, never an unhandled rejection
+    return chained as T;
   } catch {
     file(false);
+    settled.then(noop, noop); // `then` rejected `settled` and then threw: `result` is returned, so `settled` stays internal
     return result;
   }
 }
+
+function noop(): void {}

@@ -28,6 +28,64 @@ describe('reportSvelteError', () => {
   });
 
   describe('handleErrorWithBugsee classification (#697): handled iff the app handleError recovered', () => {
+    it('reports the error and the <500 decision read BEFORE the app handler mutated its input', () => {
+      const { client, logException } = fakeClient();
+      const original = new Error('original');
+      handleErrorWithBugsee(
+        (inp) => {
+          inp.error = new Error('replaced');
+          inp.status = 404;
+          return undefined;
+        },
+        { getClient: () => client },
+      )({ error: original, status: 500 });
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe(original);
+
+      const skipped = fakeClient();
+      handleErrorWithBugsee(
+        (inp) => {
+          inp.status = 500;
+          return undefined;
+        },
+        { getClient: () => skipped.client },
+      )({ error: new Error('nf'), status: 404 });
+      expect(skipped.logException).not.toHaveBeenCalled();
+    });
+
+    it('an unreadable input (throwing getter) is not reported and the app handler still runs', () => {
+      const { client, logException } = fakeClient();
+      const hostile = {
+        get error(): never {
+          throw new Error('getter');
+        },
+      } as unknown as Parameters<ReturnType<typeof handleErrorWithBugsee>>[0];
+      const app = vi.fn(() => ({ message: 'rendered' }));
+      const onError = vi.fn();
+      expect(handleErrorWithBugsee(app, { getClient: () => client, onError })(hostile)).toEqual({
+        message: 'rendered',
+      });
+      expect(logException).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('Kit 3: reads `input.error` ONCE, so the status is classified from the very value that is reported', () => {
+      const { client, logException } = fakeClient();
+      let reads = 0;
+      const first = { status: 500, message: 'first' };
+      const input = {
+        kind: 'app',
+        get error() {
+          reads++;
+          return reads === 1 ? first : { status: 404, message: 'later' };
+        },
+      } as unknown as Parameters<ReturnType<typeof handleErrorWithBugsee>>[0];
+      handleErrorWithBugsee(() => undefined, { getClient: () => client })(input);
+      expect(reads).toBe(1);
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe(first);
+    });
+
     it('no app handler: UNHANDLED', () => {
       const { client, logException } = fakeClient();
       handleErrorWithBugsee(undefined, { getClient: () => client })({ error: new Error('x') });
