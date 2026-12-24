@@ -1098,15 +1098,20 @@ describe('scrubTokens: a url scheme run longer than 16 characters (#739)', () =>
 
   it('a long non-letter or letter run is read once (4x the input, about 4x the time)', () => {
     const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
-    const t = (s: string) => {
-      const t0 = clock.now();
-      scrubTokens(s);
-      return clock.now() - t0;
+    // the best of a few runs each: a shared CI runner's pause inflates one run, not all of them
+    const t = (s: string, runs = 1) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < runs; i++) {
+        const t0 = clock.now();
+        scrubTokens(s);
+        best = Math.min(best, clock.now() - t0);
+      }
+      return best;
     };
     for (const unit of ['1', 'a', '1a', '+', '.-', 'a1:', 'a1:/', '1://', ' a1']) {
-      const small = Math.max(t(unit.repeat(Math.ceil(50000 / unit.length))), 1);
-      const big = t(unit.repeat(Math.ceil(200000 / unit.length)));
-      expect(big / small).toBeLessThan(12);
+      const small = Math.max(t(unit.repeat(Math.ceil(50000 / unit.length)), 5), 1);
+      const big = t(unit.repeat(Math.ceil(200000 / unit.length)), 3);
+      expect(big / small).toBeLessThan(10);
       expect(big).toBeLessThan(3000);
     }
     expect(t(`a${'1'.repeat(200000)}://u:p@h/x`)).toBeLessThan(3000);
