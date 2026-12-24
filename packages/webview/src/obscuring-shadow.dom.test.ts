@@ -174,6 +174,9 @@ describe('focus moving inside ONE shadow tree', () => {
   ] as const)('re-posts when focus moves between two fields of a %s root', (mode) => {
     const root = host().attachShadow({ mode });
     html(root, '<input id="a" type="text" class="bugsee-hide"><input id="b" type="password">');
+    const rect = (top: number) => () => ({ top, left: 0, bottom: top + 5, right: 5 }) as DOMRect;
+    (root.getElementById('a') as HTMLElement).getBoundingClientRect = rect(10);
+    (root.getElementById('b') as HTMLElement).getBoundingClientRect = rect(20);
     const onChange = vi.fn<(a: SecureArea[]) => void>();
     const src = createObscuringSource({ document, window, onChange, shadow: tracker });
     src.start();
@@ -183,6 +186,7 @@ describe('focus moving inside ONE shadow tree', () => {
     expect(onChange).toHaveBeenCalled();
     const areas = onChange.mock.calls.at(-1)?.[0] ?? [];
     expect(areas.filter((a) => a.focused === true)).toHaveLength(1);
+    expect(areas.find((a) => a.focused === true)?.top).toBe(20); // WHICH field: `b`, the password input
     onChange.mockClear();
     (root.getElementById('b') as HTMLInputElement).blur();
     expect(onChange).toHaveBeenCalled();
@@ -213,6 +217,30 @@ describe('focus moving inside ONE shadow tree', () => {
     onChange.mockClear();
     root.dispatchEvent(new Event('focus'));
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('ONE focus change into nested roots is ONE recompute, not one per ancestor root plus the document', () => {
+    const outer = host().attachShadow({ mode: 'open' });
+    const inner = outer.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' });
+    html(inner, '<input id="in" type="password">');
+    // Settle jsdom's focus state: an earlier test's removed tree can leave a stale blur pending for the next focus().
+    const pre = document.body.appendChild(document.createElement('input'));
+    pre.focus();
+    pre.blur();
+    pre.remove();
+    const onChange = vi.fn<(a: SecureArea[]) => void>();
+    const src = createObscuringSource({ document, window, onChange, shadow: tracker });
+    src.start();
+    onChange.mockClear();
+    (inner.getElementById('in') as HTMLInputElement).focus();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    onChange.mockClear();
+    (inner.getElementById('in') as HTMLInputElement).blur();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    onChange.mockClear();
+    (inner.getElementById('in') as HTMLInputElement).focus(); // a NEW event is not deduped against the old one
+    expect(onChange).toHaveBeenCalledTimes(1);
+    src.stop();
   });
 
   it('a focus move on a root stop() could not sweep is gated', () => {
@@ -790,6 +818,28 @@ describe('createObscuringSource: layout-only freshness', () => {
     expect(() => src.stop()).not.toThrow();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(ro?.disconnected).toBe(true);
+  });
+
+  it('a layout gate that throws still posts (unknown is not unchanged), reports once per read, and never silences the path', () => {
+    const onError = vi.fn();
+    const src = make({
+      onError,
+      signature: () => {
+        throw new Error('iframe rect');
+      },
+    });
+    src.start();
+    onChange.mockClear();
+    rectTop = 200;
+    FakeResize.instances[0]?.cb();
+    vi.advanceTimersByTime(100);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]?.[0]?.[0]?.top).toBe(200);
+    expect(onError).toHaveBeenCalledTimes(1);
+    FakeResize.instances[0]?.cb();
+    vi.advanceTimersByTime(100);
+    expect(onChange).toHaveBeenCalledTimes(2); // can never prove "unchanged", so it keeps posting
+    src.stop();
   });
 
   it('a recompute that throws on the freshness path is reported, not thrown', () => {

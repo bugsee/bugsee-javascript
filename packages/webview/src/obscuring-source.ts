@@ -203,6 +203,7 @@ export function createObscuringSource(opts: {
   const areas = (): SecureArea[] => collectSecureAreas(document, { onError }, shadow);
   // The signature of the last set posted by `refresh`, so a freshness trigger that finds nothing moved is silent.
   let lastSig: string | undefined;
+  let unreadable = 0;
   // A recompute that throws used to be swallowed by the event-dispatch machinery, leaving the previous rects
   // in place — so the mask went STALE and silent. `areas()` already fails closed, so the emit that follows a
   // failure obscures the whole frame instead.
@@ -218,7 +219,16 @@ export function createObscuringSource(opts: {
   const refresh = (): void => {
     try {
       const next = areas();
-      const sig = JSONStringify(next) + (opts.signature?.() ?? '');
+      // A gate that cannot be read (a hostile or mid-teardown iframe rect) means "unknown", never "unchanged": post, and
+      // the composer's own fallback decides what the post says.
+      let layout: string;
+      try {
+        layout = opts.signature?.() ?? '';
+      } catch (error) {
+        onError?.(error);
+        layout = `?${unreadable++}`;
+      }
+      const sig = JSONStringify(next) + layout;
       if (sig !== lastSig) {
         lastSig = sig;
         onChange(next);
@@ -282,7 +292,16 @@ export function createObscuringSource(opts: {
   };
   // Focus moving between two fields of ONE shadow tree stops at the shadow boundary (the document sees no event), so a root
   // listens for it itself. The document already has its own focus / blur listeners, hence `withFocus`.
-  const onFocusMove = (): void => {
+  // One focus change into nested roots is ONE composed event that every ancestor root and the document each hear: recompute
+  // once per event, not once per listener.
+  let lastFocusEvent: unknown;
+  const onFocusMove = (event?: unknown): void => {
+    if (typeof event === 'object' && event !== null) {
+      if (event === lastFocusEvent) {
+        return;
+      }
+      lastFocusEvent = event;
+    }
     if (started) {
       recompute();
     }
@@ -295,7 +314,10 @@ export function createObscuringSource(opts: {
     }
     if (withFocus) {
       for (const type of DOCUMENT_EVENTS) {
-        target.addEventListener?.(type, onFocusMove, { capture: true, passive: true });
+        target.addEventListener?.(type, onFocusMove as () => void, {
+          capture: true,
+          passive: true,
+        });
       }
     }
   };
@@ -305,7 +327,10 @@ export function createObscuringSource(opts: {
     }
     if (withFocus) {
       for (const type of DOCUMENT_EVENTS) {
-        target.removeEventListener?.(type, onFocusMove, { capture: true, passive: true });
+        target.removeEventListener?.(type, onFocusMove as () => void, {
+          capture: true,
+          passive: true,
+        });
       }
     }
   };
@@ -399,8 +424,8 @@ export function createObscuringSource(opts: {
       }
     }
     for (const type of DOCUMENT_EVENTS) {
-      document.addEventListener(type, recompute, options);
-      detach.push(() => document.removeEventListener(type, recompute, options));
+      document.addEventListener(type, onFocusMove, options);
+      detach.push(() => document.removeEventListener(type, onFocusMove, options));
     }
     // Layout-only changes fire no mutation. Four triggers cover them, each coalesced and change-gated:
     // CSS motion (above), a ResizeObserver on <html>/<body>, the font set, and — only where ResizeObserver does not exist —

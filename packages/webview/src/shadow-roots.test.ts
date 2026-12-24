@@ -200,8 +200,70 @@ describe('attachShadow wrapper', () => {
     t.ensure();
     t.ensure();
     expect(Object.getOwnPropertyDescriptor(proto, 'attachShadow')?.get).toBe(get);
+    expect(get).toHaveBeenCalledTimes(1); // asked once, not on every read
     expect(onError).toHaveBeenCalledTimes(1); // told once: closed roots are invisible for the session
     expect(String((onError.mock.calls[0]?.[0] as Error).message)).toContain('closed shadow roots');
+  });
+
+  describe('an accessor attachShadow', () => {
+    const native = function (this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    it('is retried: a lazy polyfill that later becomes a function gets wrapped, and its roots are tracked', () => {
+      Object.defineProperty(proto, 'attachShadow', { configurable: true, get: () => native });
+      const onError = vi.fn();
+      const t = createShadowTracker({ proto, onError });
+      t.ensure();
+      t.roots();
+      expect(onError).toHaveBeenCalledTimes(1);
+      Object.defineProperty(proto, 'attachShadow', {
+        configurable: true,
+        writable: true,
+        value: native,
+      });
+      const root = attach('closed');
+      expect(t.roots()).toEqual([]); // the gap: created before the next ensure()
+      const later = attach('closed');
+      expect(t.roots()).toEqual([later]);
+      expect(proto.attachShadow).not.toBe(native);
+      expect(root).toBeDefined();
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('is reported once per distinct getter, not on every read', () => {
+      const onError = vi.fn();
+      const t = createShadowTracker({ proto, onError });
+      Object.defineProperty(proto, 'attachShadow', { configurable: true, get: () => native });
+      t.roots();
+      t.roots();
+      expect(onError).toHaveBeenCalledTimes(1);
+      Object.defineProperty(proto, 'attachShadow', { configurable: true, get: () => native });
+      t.roots();
+      expect(onError).toHaveBeenCalledTimes(2);
+    });
+
+    it('is NOT reported when the getter hands out our own wrapper (a page wrapped ours behind an accessor)', () => {
+      const onError = vi.fn();
+      const t = createShadowTracker({ proto, onError });
+      t.ensure();
+      const ours = proto.attachShadow;
+      Object.defineProperty(proto, 'attachShadow', { configurable: true, get: () => ours });
+      t.roots();
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('is reported when the getter throws, and a throwing getter does not break the read', () => {
+      const onError = vi.fn();
+      const t = createShadowTracker({ proto, onError });
+      Object.defineProperty(proto, 'attachShadow', {
+        configurable: true,
+        get: () => {
+          throw new Error('getter');
+        },
+      });
+      expect(() => t.roots()).not.toThrow();
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('leaves a non-function property alone', () => {
@@ -408,21 +470,26 @@ describe('discover()', () => {
 });
 
 describe('the shared tracker error sink', () => {
-  it('reports a failure of the shared tracker to the sink set by launch, and is silent without one', () => {
+  const hostile = {
+    get shadowRoot(): never {
+      throw new Error('hostile');
+    },
+  };
+  it('reports to the sink, holds failures that happen before one is set and replays them (at most 5)', () => {
     const t = getShadowTracker();
-    const hostile = {
-      get shadowRoot(): never {
-        throw new Error('hostile');
-      },
-    };
-    const seen: unknown[] = [];
-    t.discover(hostile); // no sink yet: silent
-    setShadowErrorSink((e) => seen.push(e));
-    t.discover(hostile);
-    expect(seen).toHaveLength(1);
     setShadowErrorSink(undefined);
+    const seen: unknown[] = [];
+    for (let i = 0; i < 8; i++) {
+      t.discover(hostile); // the bundle is evaluated and a page misbehaves before launch() names a sink
+    }
+    expect(seen).toHaveLength(0);
+    setShadowErrorSink((e) => seen.push(e));
+    expect(seen).toHaveLength(5); // replayed, bounded
     t.discover(hostile);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(6); // and live from then on
+    setShadowErrorSink(undefined);
+    setShadowErrorSink((e) => seen.push(e));
+    expect(seen).toHaveLength(6); // replayed once, not again
   });
 });
 

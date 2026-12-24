@@ -37,6 +37,7 @@ export interface RectElement {
   readonly shadowRoot?: QueryRoot | null;
 }
 const STRONG_CAP = 2000;
+const NONE = {};
 type RootListener = (root: QueryRoot) => void;
 interface Ref {
   deref(): QueryRoot | undefined;
@@ -64,6 +65,7 @@ export function createShadowTracker(opts: {
   const listeners = new Set<RootListener>();
   let wrapper: unknown;
   let installFailed = false;
+  let lastGetter: unknown = NONE;
 
   const safe = (fn: () => void): void => {
     try {
@@ -144,13 +146,27 @@ export function createShadowTracker(opts: {
         return; // no shadow DOM on this engine, or already ours
       }
       if (typeof d.value !== 'function') {
-        // A getter or a non-function: there is nothing to wrap, so closed roots stay invisible for the session. Say so, once.
-        installFailed = true;
-        onError?.(
-          new Error(
-            'Bugsee: attachShadow is not a plain function property; closed shadow roots cannot be observed',
-          ),
-        );
+        // A getter (or a non-function): there is nothing to wrap while it stays one. Keep looking — a lazy polyfill
+        // turns it into a plain function later — and say so ONCE per distinct getter, and only when it does not
+        // already hand out our own wrapper (a page that wrapped ours behind an accessor still lets roots through).
+        const key = d.get ?? d.value;
+        if (key !== lastGetter) {
+          lastGetter = key;
+          const handed = ((): unknown => {
+            try {
+              return d.get?.call(proto);
+            } catch {
+              return undefined;
+            }
+          })();
+          if (wrapper === undefined || handed !== wrapper) {
+            onError?.(
+              new Error(
+                'Bugsee: attachShadow is not a plain function property; closed shadow roots cannot be observed',
+              ),
+            );
+          }
+        }
         return;
       }
       try {
@@ -195,17 +211,33 @@ export function createShadowTracker(opts: {
 }
 
 let sink: ((error: unknown) => void) | undefined;
+// The tracker is installed when the bundle is evaluated, before `launch()` can name a sink: failures in that window are
+// kept (a few) and replayed when the sink is first set.
+const early: unknown[] = [];
 /** Where the per-realm tracker reports a failure (a wrapper that could not be installed, a hostile getter, a throwing
- *  subscriber). Set by `launch()`; without it the tracker is silent. */
+ *  subscriber). Set by `launch()`; before that the failures are held and replayed. */
 export function setShadowErrorSink(fn: ((error: unknown) => void) | undefined): void {
   sink = fn;
+  if (fn !== undefined) {
+    for (const error of early.splice(0)) {
+      fn(error);
+    }
+  }
 }
 
 let shared: ShadowTracker | undefined;
 /** The per-realm tracker over the real `Element.prototype`, installed on first use (idempotent). */
 export function getShadowTracker(): ShadowTracker {
   if (shared === undefined) {
-    shared = createShadowTracker({ onError: (error) => sink?.(error) });
+    shared = createShadowTracker({
+      onError: (error) => {
+        if (sink !== undefined) {
+          sink(error);
+        } else if (early.length < 5) {
+          early.push(error);
+        }
+      },
+    });
     shared.ensure();
   }
   return shared;
