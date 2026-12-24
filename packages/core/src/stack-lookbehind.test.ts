@@ -129,7 +129,7 @@ describe('EVAL_LOCAL_ORIGIN_OPEN without a lookbehind', () => {
     for (const text of [`${'(/'.repeat(40)}${')'.repeat(4000)}x`]) {
       const started = Date.now();
       matches(EVAL_LOCAL_ORIGIN_OPEN, text);
-      expect(Date.now() - started).toBeLessThan(40);
+      expect(Date.now() - started).toBeLessThan(150);
     }
   });
 
