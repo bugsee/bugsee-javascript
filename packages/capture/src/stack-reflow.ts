@@ -75,21 +75,36 @@ const cutLine = (
   from: number,
   to: number,
   first: number,
-  dataPossible: boolean,
+  nextData: (from: number) => number,
 ): Cut | undefined => {
+  const dataPossible = nextData(from) >= 0;
+  // The head after `head`; none when a `data:` opens in between: its body (which may hold anything, ` at x:1:2)` too) is one unit with the frame, to the line's end.
+  const successor = (head: number): number => {
+    const next = nextHead(text, head + 3, from, to);
+    if (next < 0 || !dataPossible) return next;
+    const data = nextData(head);
+    return data >= 0 && data < next ? -1 : next;
+  };
   const lineEndAt = skipBlanksBack(text, to, from);
   let heads = 0;
   let real = 0;
+  let opensData = false;
   for (let head = nextHead(text, first, from, to); head >= 0; ) {
-    const next = nextHead(text, head + 3, from, to);
+    const next = successor(head);
     const end = skipBlanksBack(text, next >= 0 ? next : lineEndAt, head);
     // A frame ends in `:line:col` or `:line:col)`; only the first line of a `data:` frame ends in anything else, and then the text holds a `data:`.
     const last = text.charCodeAt(end - 1);
     if (
       (dataPossible || last === CLOSE_PAREN || (last >= ZERO && last <= NINE)) &&
       isV8Frame(text, head, end)
-    )
+    ) {
       real++;
+      // a frame that opens a `data:` body is laid out even when it is the only one (its body is scrubbed as a whole, whatever stands before it)
+      if (dataPossible) {
+        const data = nextData(head);
+        if (data >= 0 && data < end) opensData = true;
+      }
+    }
     heads++;
     head = next;
   }
@@ -100,12 +115,12 @@ const cutLine = (
   // Flattened: two or more frames. Prefixed: one frame, text before it, set off by an indent (not a word space). Unindented: one frame that starts
   // the line (a stack a logger trimmed): the scrubber reads a frame line by its indent, so it is given one.
   const alone = prefixEnd > from ? lead.length >= 2 || lead.includes('\t') : lead === '';
-  if (real < 2 && !(heads === 1 && alone)) return undefined;
+  if (real < 2 && !(heads === 1 && alone) && !opensData) return undefined;
   const gaps: string[] = [];
   const frames: string[] = [];
   let floor = from;
   for (let head = firstHead; head >= 0; ) {
-    const next = nextHead(text, head + 3, from, to);
+    const next = successor(head);
     const segmentEnd = skipBlanksBack(text, next >= 0 ? next : lineEndAt, head);
     gaps.push(text.slice(skipBlanksBack(text, head, floor), head));
     frames.push(text.slice(head, segmentEnd));
@@ -120,7 +135,12 @@ const layOut = (text: string): Chunk[] | undefined => {
   let from = text.indexOf('at ');
   if (from < 0) return undefined;
   const chunks: Chunk[] = [];
-  const dataPossible = text.includes('data:');
+  // The first `data:` at or after the positions asked about (they only move forward, line by line): found again only once passed, so the search stays linear.
+  let dataAt = text.indexOf('data:');
+  const nextData = (at: number): number => {
+    if (dataAt >= 0 && at > dataAt) dataAt = text.indexOf('data:', at);
+    return dataAt;
+  };
   let pos = 0;
   while (from >= 0) {
     if (from > 0 && text.charCodeAt(from - 1) !== LF && !isBlank(text.charCodeAt(from - 1))) {
@@ -129,7 +149,7 @@ const layOut = (text: string): Chunk[] | undefined => {
     }
     const start = text.lastIndexOf('\n', from) + 1;
     const end = lineEnd(text, from);
-    const cut = cutLine(text, start, end, from, dataPossible);
+    const cut = cutLine(text, start, end, from, nextData);
     if (cut !== undefined) {
       if (start > pos) chunks.push(text.slice(pos, start - 1));
       chunks.push(cut);
@@ -201,7 +221,7 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
 
 /** What may follow the quote that closes a stack string: the end of the text, or a separator of the value around it (not a URL's `&token=…`). */
 const endsAString = (text: string, from: number): boolean =>
-  ',}]:+) \t\r\n'.includes(text.charAt(from));
+  ',}]:) \t\r\n'.includes(text.charAt(from));
 
 /**
  * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`), else

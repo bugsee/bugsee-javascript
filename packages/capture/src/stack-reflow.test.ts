@@ -254,6 +254,109 @@ describe('scrubStackLikeText: flattened onto one line', () => {
   });
 });
 
+// The work, not the clock (a loaded machine makes timings meaningless): the characters the native searches walk, summed over every `indexOf` /
+// `lastIndexOf` the scan makes. Linear means 4x the input walks about 4x as much; a quadratic scan would walk 16x.
+const searchWork = (text: string, scrub: (t: string) => unknown = scrubStackLikeText): number => {
+  const proto = String.prototype as unknown as Record<string, (...args: never[]) => number>;
+  const indexOf = proto.indexOf as (...args: never[]) => number;
+  const lastIndexOf = proto.lastIndexOf as (...args: never[]) => number;
+  let walked = 0;
+  proto.indexOf = function (this: string, needle: string, from = 0) {
+    const at = (indexOf as unknown as (...a: unknown[]) => number).call(this, needle, from);
+    walked += (at < 0 ? this.length : at) - from;
+    return at;
+  } as never;
+  proto.lastIndexOf = function (this: string, needle: string, from = this.length) {
+    const at = (lastIndexOf as unknown as (...a: unknown[]) => number).call(this, needle, from);
+    walked += at < 0 ? from : from - at;
+    return at;
+  } as never;
+  try {
+    scrub(text);
+  } finally {
+    proto.indexOf = indexOf;
+    proto.lastIndexOf = lastIndexOf;
+  }
+  return walked;
+};
+
+describe('scrubStackLikeText: a data: body is one unit (review of PR 727)', () => {
+  it('a frame-shaped run inside a data: body is not a frame of its own', () => {
+    for (const body of [
+      'const token="Q:1:2) at QSECRET (/p/a.js:1:2) x";throw 0;',
+      'x:1:2) at QSECRET',
+      'const token="QSECRET at y:1:2)";',
+    ]) {
+      const out = scrubStackLikeText(
+        `Error: boom\n    at boom (data:text/javascript,${body}:2:35)`,
+      );
+      expect(out).toBeDefined();
+      expect(out).not.toContain('QSECRET');
+    }
+  });
+
+  it('a lone data: frame behind prose is scrubbed whole', () => {
+    const out = scrubStackLikeText('note at f (data:text/javascript,QSECRET:1:2)');
+    expect(out).toBeDefined();
+    expect(out).not.toContain('QSECRET');
+  });
+
+  it('frames before a data: frame are kept, what follows it joins its body', () => {
+    const out = scrubStackLikeText(
+      'Error: x  at a (/a.js:1:2)  at b (data:text/javascript,QSECRET:3:4)  at c (/c.js:5:6)',
+    );
+    expect(out).toContain('at a (/a.js:1:2)');
+    expect(out).not.toContain('QSECRET');
+  });
+
+  it('a data: frame on an earlier line does not swallow the frames of a later flattened line', () => {
+    const out = scrubStackLikeText(
+      'Error: x\n    at a (data:text/javascript,Q:1:2)\nfoo  at f (https://u:SECRETPW@h.example/a.js:1:2)  at g (/b.js:3:4)',
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRETPW');
+    expect(out).toContain('  at g (/b.js:3:4)');
+  });
+
+  it('flattened frames before and after a data: line are still split (a data: elsewhere swallows nothing)', () => {
+    const flat = 'Error: x at a (https://u:SECRETPW@h.example/a.js:1:2) at b (/b.js:3:4)';
+    for (const text of [
+      `${flat}\n    at z (data:text/javascript,Q:1:2)`,
+      `    at z (data:text/javascript,Q:1:2)\n${flat}`,
+    ]) {
+      const out = scrubStackLikeText(text);
+      expect(out).toBeDefined();
+      expect(out).not.toContain('SECRETPW');
+    }
+  });
+
+  it('a data: before the frames (in the same line) swallows none of them', () => {
+    const out = scrubStackLikeText(
+      'see data: x at a (https://u:SECRETPW@h.example/a.js:1:2) at b (/b.js:3:4)',
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRETPW');
+  });
+
+  it('a data: on a later line does not make a single prose frame a stack', () => {
+    expect(scrubStackLikeText('see at f (/a.js:1:2)\ndata: x')).toBeUndefined();
+  });
+
+  it('a quote followed by a plus inside a URL does not close the string', () => {
+    const out = scrubStackLikeText(
+      '"Error: x\\n    at f (https://h.example/a.js?x=1:2:3\'+x&token=SECRET7:3:4)"',
+    );
+    expect(out).toBeDefined();
+    expect(out).not.toContain('SECRET7');
+  });
+
+  it('many flattened lines before one far data: stay linear', () => {
+    const line = 'x  at a (/a.js:1:2)  at b (/b.js:3:4)\n';
+    const work = (n: number) => searchWork(`${line.repeat(n)}at q (data:x:1:2)`);
+    expect(work(8000) / Math.max(work(2000), 1)).toBeLessThan(6);
+  });
+});
+
 describe('scrubStackLikeText: JSON-escaped line breaks', () => {
   const stack = ['Error: boom', `    ${f1}`, `    ${f2}`].join('\n');
   const escaped = JSON.stringify(stack).slice(1, -1);
@@ -604,32 +707,6 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
     for (const text of hostile) scrubStackLikeText(text);
     expect(Date.now() - t0).toBeLessThan(30000);
   });
-
-  // The work, not the clock (a loaded machine makes timings meaningless): the characters the native searches walk, summed over every `indexOf` /
-  // `lastIndexOf` the scan makes. Linear means 4x the input walks about 4x as much; a quadratic scan would walk 16x.
-  const searchWork = (text: string, scrub: (t: string) => unknown = scrubStackLikeText): number => {
-    const proto = String.prototype as unknown as Record<string, (...args: never[]) => number>;
-    const indexOf = proto.indexOf as (...args: never[]) => number;
-    const lastIndexOf = proto.lastIndexOf as (...args: never[]) => number;
-    let walked = 0;
-    proto.indexOf = function (this: string, needle: string, from = 0) {
-      const at = (indexOf as unknown as (...a: unknown[]) => number).call(this, needle, from);
-      walked += (at < 0 ? this.length : at) - from;
-      return at;
-    } as never;
-    proto.lastIndexOf = function (this: string, needle: string, from = this.length) {
-      const at = (lastIndexOf as unknown as (...a: unknown[]) => number).call(this, needle, from);
-      walked += at < 0 ? from : from - at;
-      return at;
-    } as never;
-    try {
-      scrub(text);
-    } finally {
-      proto.indexOf = indexOf;
-      proto.lastIndexOf = lastIndexOf;
-    }
-    return walked;
-  };
 
   it('4x the input walks about 4x as much (not quadratic)', () => {
     const unit = '[p]    at f (/a.js:1:2) at g (/b.js:3:4) x\\n';
