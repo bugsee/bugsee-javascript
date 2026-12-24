@@ -231,28 +231,26 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
   endsInLineCol(text, from, to) ||
   (text.charCodeAt(to - 1) === CLOSE_PAREN && endsInLineCol(text, from, to - 1));
 
-// What may follow the quote that closes a stack string: the end of the text, a closing bracket or blank; or a `,` / `:` and then the value around it (a key, a bracket, a blank), not URL content (`',&token=…`)
-const STRING_END = /^(?:[})\]\s]|[,:][\s"'{[}\]]|$)/;
+// What may follow the quote that closes a stack string: the end of the text, a closing bracket, a blank or `;`; or a `,` / `:` and then the value around it (a key, a
+// bracket, a blank, a number, `true` / `false` / `null`), not URL content (`',&token=…`). A quote followed by anything else (`+x`, `.`, `/`) is taken as part of the frame.
+const STRING_END = /^(?:[})\]\s;]|$|[,:](?:[\s"'{[}\]\dtfn]|$))/;
 
 const QUOTE = /["']/g;
-const POSITION = /:\d+:\d+/g;
 /**
  * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`) and stands at a
- * boundary of the enclosing value, else the last one after a position, else -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
+ * boundary of the enclosing value, else -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
  * with (`"}`, `","code":5}`): the scrubber reads a frame by the end of its line, so that text is set aside before the scrub and put back after it.
  */
 const closingQuote = (text: string, from: number): number => {
-  let last = -1;
   QUOTE.lastIndex = from;
   for (let quote = QUOTE.exec(text); quote; quote = QUOTE.exec(text)) {
-    if (!endsInPosition(text, from, quote.index)) continue;
-    if (STRING_END.test(text.slice(quote.index + 1, quote.index + 3))) return quote.index;
-    last = quote.index;
+    if (
+      endsInPosition(text, from, quote.index) &&
+      STRING_END.test(text.slice(quote.index + 1, quote.index + 3))
+    )
+      return quote.index;
   }
-  // none stands at a boundary (`",5]`, `";`): the last one after a position still ends the string, unless more of the stack follows it (a quote inside a
-  // `data:` body or a URL: that text must reach the scrubber with its frame)
-  POSITION.lastIndex = last;
-  return last >= 0 && !POSITION.test(text) ? last : -1;
+  return -1;
 };
 
 /** A text with its escaped breaks turned into real line breaks, and what followed the stack string it held (see {@link closingQuote}). */

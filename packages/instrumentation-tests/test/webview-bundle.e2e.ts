@@ -214,8 +214,8 @@ const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #711 entry below
 // the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
 // Raised again, on purpose, to 294 KiB raw (301,056 B) / 102 KiB gzip (104,448 B) under the owner's standing approval for the Web API audit
 // series (2026-12-24, #711): 296,398 B raw / 102,339 B gzip on main (after #709) plus #718's +374 / +152 gives 296,772 / 102,491, and this change measures
-// 301,002 B raw / 104,232 B gzip (+4,230 / +1,741 from it). The previous limits were 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; the raw
-// limit rises by exactly 4 KiB (293 KiB raw, 300,032 B, does not fit: 970 B short) and leaves 54 B of headroom, the gzip limit by 1 KiB (101 KiB would fail
+// 300,942 B raw / 104,206 B gzip (+4,170 / +1,715 from it). The previous limits were 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; the raw
+// limit rises by exactly 4 KiB (293 KiB raw, 300,032 B, does not fit: 910 B short) and leaves 114 B of headroom, the gzip limit by 1 KiB (101 KiB would fail
 // by 694 B) and leaves 330 B. The growth is the console
 // capture's stack text in other layouts (`capture/stack-reflow.ts`: the escaped-break pass with its closing-quote tail, the flattened / prefixed /
 // trimmed line layout and its write-back, the over-bound cut) and the nested Error's cause chain, AggregateError members and extras (`nestedScrub`,
