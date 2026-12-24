@@ -1113,6 +1113,15 @@ const clip = (text: string, fallback = '', oneLine = false): string => {
 };
 
 /**
+ * `tag` + `: ` + the message, clipped. The message is scrubbed BEFORE the tag is put in front of it (#688): the tag would take the
+ * leading whitespace a frame line needs to be recognised, and a message that IS a stack would keep its first frame's `data:` body.
+ */
+function tagged(tag: string, message: string): string {
+  const scrubbed = scrubStackTextBounded(message, CLIP_SCRUB_LIMIT);
+  return clip(scrubbed.trim() === '' ? tag : `${tag}: ${scrubbed}`, tag);
+}
+
+/**
  * A thrown value found BEHIND another error (a `cause`, a member of an AggregateError), for a report DESCRIPTION line: a primitive keeps
  * its text, an object is its class and message only. Never the object's JSON; see {@link renderLinkReason}.
  */
@@ -1120,7 +1129,7 @@ export function describeCauseValue(value: unknown): string {
   if (typeof value === 'object' && value !== null) {
     const tag = typeTag(value);
     const message = renderLinkReason(value, false);
-    return clip(message === '' ? tag : `${tag}: ${message}`, tag);
+    return tagged(tag, message);
   }
   return describeThrown(value);
 }
@@ -1165,7 +1174,7 @@ export function describeThrown(value: unknown): string {
     if (typeof value === 'object' && value !== null) {
       const reason = renderThrowable(value, false);
       const tag = typeTag(value);
-      return clip(reason === '' ? tag : `${tag}: ${reason}`, tag);
+      return tagged(tag, reason);
     }
     const text = String(value);
     return text.trim() === '' ? typeTag(value) : clip(text, typeTag(value)); // a blank string says nothing: its type does

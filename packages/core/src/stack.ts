@@ -635,7 +635,14 @@ export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): 
     // `fn@location` shape (`admin@example.com: …` in a message reads as one) is kept as the scrubber would write it, so a long message's title survives.
     if (AT_LINE.test(split) || split.includes('://')) lines.pop();
     else lines[lines.length - 1] = scrubbedSplit;
-  } else if (lines.length === 1 && HEADER_PATH_START.test(split)) lines[0] = scrubFramePath(split);
+  } else if (lines.length === 1 && HEADER_PATH_START.test(split)) {
+    // Only the first word, which is all a header path is when it holds no space: a message that merely starts with `/` keeps its text.
+    const space = split.search(/\s/);
+    lines[0] =
+      space < 0
+        ? scrubFramePath(split)
+        : scrubFramePath(split.slice(0, space)) + split.slice(space);
+  }
   const open = lines.findIndex(
     (line) => DATA_FRAME_LINE.test(line) || dataFrameSeparator(line) >= 0,
   );

@@ -3110,4 +3110,16 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
     const text = 'Error: x\n    at a (/app/a.js:1:2)\n    at g (/app/b.js:3:4)';
     expect(scrubStackTextBounded(text, text.length - 6)).toBe('Error: x\n    at a (/app/a.js:1:2)');
   });
+
+  it('past the bound, a slash-led message with a path inside keeps its words (only its first word is read as a path)', () => {
+    const text = `/srv/app/node_modules/x/y.js failed to load ${'z'.repeat(100)}`;
+    expect(scrubStackTextBounded(text, 60)).toBe(
+      `node_modules/x/y.js failed to load ${'z'.repeat(16)}`,
+    );
+  });
+
+  it('past the bound, a path later in a slash-led message does not cut the message down to it', () => {
+    const text = `/v1/orders failed in /srv/app/node_modules/x.js ${'z'.repeat(100)}`;
+    expect(scrubStackTextBounded(text, 70)).toBe(text.slice(0, 70));
+  });
 });

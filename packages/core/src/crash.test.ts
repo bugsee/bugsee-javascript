@@ -3606,6 +3606,21 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
     expect(describeThrown(long)).not.toBe('String');
   });
 
+  it('a message that IS an indented stack is scrubbed before the type tag takes its leading whitespace', () => {
+    const message = '    at f (data:text/javascript,SECRET\nSECRETBODY:1:2)\n    at g (/a.js:1:2)';
+    for (const value of [
+      { message },
+      new Error(message),
+      Object.assign(Object.create(null), { message }),
+    ]) {
+      for (const out of [describeThrown(value), describeCauseValue(value)]) {
+        expect(out).not.toContain('SECRET');
+        expect(out).toContain('data:%3Credacted%3E');
+        expect(out).toContain('at g (/a.js:1:2)');
+      }
+    }
+  });
+
   it('the clip bound is exactly 8 KiB: a text at it is scrubbed whole, one more character is cut and fail-closed', () => {
     const head = 'Error: x\n    at f (data:text/javascript,S:1:2)\n';
     const at = `${head}${'p'.repeat(8192 - head.length)}`;
