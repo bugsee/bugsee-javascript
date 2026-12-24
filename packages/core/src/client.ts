@@ -164,6 +164,7 @@ import {
   emailSettled,
   generateReportId,
   hasDefaultSeverity,
+  idempotencyKeyOf,
   MAX_REPORT_LIST,
   neutralizeRequest,
   parseSeverityName,
@@ -1318,7 +1319,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const reportIdOf = (request: ReportingRequest): string => {
     let key = submissionKeys.get(request);
     if (key === undefined) {
-      key = generateReportId();
+      key = idempotencyKeyOf(request) ?? generateReportId();
       submissionKeys.set(request, key);
     }
     return key;

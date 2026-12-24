@@ -121,7 +121,8 @@ export interface NativeCrashRecoveryResult {
  * that could collide. Where no digest exists (WebCrypto absent, unflagged Node 18) it answers `undefined`: the report then goes
  * without a key, as before, rather than with a guessable one.
  */
-async function nativeCrashKey(dumpName: string): Promise<string | undefined> {
+/** @internal One derivation for the recovery AND a live report that holds the same dump (#731); never restate it. */
+export async function nativeCrashKey(dumpName: string): Promise<string | undefined> {
   try {
     return `nc-${(await sha256Hex(dumpName)).slice(0, 40)}`;
   } catch {

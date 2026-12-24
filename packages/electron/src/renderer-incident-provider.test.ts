@@ -8,7 +8,9 @@ import {
   createReportingRequest,
   floodControlExemption,
   type HarvestedDump,
+  idempotencyKeyOf,
   isUrlFiltered,
+  nativeCrashKey,
   type ReportingRequest,
   type UploadPipeline,
   type UploadResult,
@@ -369,12 +371,21 @@ describe('RendererIncidentProvider — render-process-gone incidents', () => {
     ).toBeUndefined();
   });
 
-  it('attaches a claimed minidump as a report attachment', () => {
+  it('attaches a claimed minidump as a report attachment', async () => {
     const { provider, submitted } = started();
-    provider.submitGone({ reason: 'crashed', windowId: 1, dump: dump('r.dmp') });
+    await provider.submitGone({ reason: 'crashed', windowId: 1, dump: dump('r.dmp') });
     const attachments = (submitted[0]?.report as { attachments?: Array<{ name: string }> })
       .attachments;
     expect(attachments?.[0]?.name).toBe('r.dmp');
+  });
+
+  it('a report holding a dump asks to be keyed by the dump-derived nc- key; one without keeps the generated key (#731)', async () => {
+    const { provider, submitted } = started();
+    await provider.submitGone({ reason: 'crashed', windowId: 1, dump: dump('r.dmp') });
+    provider.submitGone({ reason: 'oom', windowId: 1 });
+    expect(idempotencyKeyOf(submitted[0] as ReportingRequest)).toBe(await nativeCrashKey('r.dmp'));
+    expect(idempotencyKeyOf(submitted[0] as ReportingRequest)).toMatch(/^nc-[0-9a-f]{40}$/);
+    expect(idempotencyKeyOf(submitted[1] as ReportingRequest)).toBeUndefined();
   });
 
   it('omits attachments entirely when no dump was claimed', () => {

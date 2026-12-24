@@ -39,6 +39,24 @@ function harness(
   return { handler, submitted, claimed, fallbacks, errors };
 }
 
+describe('createRendererGoneHandler — async submit (#731)', () => {
+  it('resolves only once an async submit has settled, so the report is filed before handle() returns', async () => {
+    let filed = false;
+    const { handler } = harness(
+      {
+        submit: async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+          filed = true;
+        },
+      },
+      [[], [dump('a.dmp')]],
+    );
+    await handler.handle(1, { reason: 'crashed' });
+    expect(filed).toBe(true);
+  });
+});
+
 describe('createRendererGoneHandler — reason gating', () => {
   it('IGNORES clean-exit — synthesising here would manufacture crashes that never happened', async () => {
     const h = harness();

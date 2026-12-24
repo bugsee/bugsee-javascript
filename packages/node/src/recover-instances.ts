@@ -38,8 +38,10 @@ import { claimSubtree, releaseClaim } from './recovery-claim';
 // enqueuing them through THIS instance's upload pipeline, then removes the subtree — but ONLY once it is
 // fully delivered (a failed upload leaves the subtree for a later launch to retry). The dead sibling's own
 // artifacts stay the ONE owner of each incident until it settles, so the pipeline must deliver without
-// re-staging: a durable queue copies the blob before uploading, and the collector cannot dedup the copies
-// (request.json carries no id it could key on). It reuses the existing per-incident recovery pipeline —
+// re-staging: a durable queue copies the blob before uploading, so the dead subtree's copy and the staged one would both
+// upload the same incident. Since #716 request.json carries the incident's `idempotency_key`, so a collector that honours
+// keys (bugsee-appserver#446) will drop the second, but that is a backstop, not a reason to upload twice.
+// It reuses the existing per-incident recovery pipeline —
 // only the per-sibling scan is new.
 // Both gates are now in place: the liveness skip (only DEAD siblings are touched) and the CLAIM
 // (`recovery-claim.ts`) that stops two simultaneous launches recovering — and re-uploading — the same

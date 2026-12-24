@@ -68,13 +68,14 @@ export interface RendererGoneHandlerOptions {
     exitCode?: number;
     windowId: number;
     dump?: HarvestedDump;
-  }) => void;
+  }) => unknown;
   /**
    * Called instead of a dump-bearing submit when claiming did not succeed for a dump-producing reason.
    *
    * The incident is still submitted (with capture but no dump). The dump is deliberately NOT claimed, so if
    * Crashpad writes it after our window the next-launch recovery still delivers it — at the cost of a
-   * possible second, dump-bearing incident for the same crash. Losing the crash entirely would be worse;
+   * possible second, dump-bearing incident for the same crash (no name was known to key this one by, so the collector cannot
+   * de-duplicate the pair; a dump that WAS claimed-or-seen shares its key, #731). Losing the crash entirely would be worse;
    * this seam exists so a host can observe how often it happens.
    */
   onFallback?: (reason: string) => void;
@@ -199,14 +200,15 @@ export function createRendererGoneHandler(
           return;
         }
         // Claim BEFORE submitting: the claim is what stops the next-launch recovery re-reporting this crash.
-        // If the claim throws we still submit — with the dump — and accept a possible duplicate from
-        // recovery rather than dropping a crash we already hold.
+        // If the claim throws we still submit — with the dump — rather than dropping a crash we already hold. Recovery may then
+        // report the same dump again; both carry the dump-derived `nc-` idempotency key (the provider's `submitGone`, #731), so
+        // the collector files one issue.
         try {
           source.claim(marker, dump.name);
         } catch (error) {
           onError(error);
         }
-        options.submit({ ...base, dump });
+        await options.submit({ ...base, dump });
       } catch (error) {
         onError(error);
       }

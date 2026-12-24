@@ -322,6 +322,7 @@ export {
   type HarvestedDumps,
   type NativeCrashRecoveryResult,
   type NativeCrashSource,
+  nativeCrashKey,
   type RecoverNativeCrashesOptions,
   recoverNativeCrashes,
 } from './native-crash-recovery';
@@ -393,6 +394,7 @@ export {
   emailSettled,
   generateReportId,
   hasDefaultSeverity,
+  idempotencyKeyOf,
   isReportId,
   MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH,
   MAX_WITHHELD_ATTRIBUTE_KEYS,
