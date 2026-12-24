@@ -307,11 +307,11 @@ const encode = (text: string, quote: string): string => {
 };
 
 /**
- * A url (after anything), or after a delimiter (a character that cannot continue a path; an escaped `\n` / `\t` / `\r` too, these regions are not decoded) a
+ * A url (after anything; its scheme is read up to 16 characters, so a long run of letters and digits is not rescanned from every start of it), or after a delimiter (a character that cannot continue a path; an escaped `\n` / `\t` / `\r` too, these regions are not decoded) a
  * `data:` url or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them; `\/` for a slash), `:line:col` included.
  */
 const TOKEN =
-  /([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)/gi;
+  /([a-z][a-z\d+.-]{0,15}:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)/gi;
 
 /**
  * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive

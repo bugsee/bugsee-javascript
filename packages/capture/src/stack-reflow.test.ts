@@ -1319,4 +1319,16 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
     const win = scrubbedAs(`${J(st)},"q":"D:\\\\srv\\\\app\\\\cfg\\\\k.js"`, 'D:\\srv\\app');
     expect(win).not.toContain('srv');
   });
+
+  it('the url pattern is linear on a long run of scheme characters (hex or base64 blobs around a stack)', () => {
+    const blob = 'a1'.repeat(100000);
+    const text = `{"blob":"${blob}","s":${J(st)}}`;
+    expect(scrubStackLikeText(text) ?? text).toContain(blob);
+    const after = `${J(st)},"blob":"${blob}"`;
+    expect(scrubStackLikeText(after) ?? after).toContain(blob);
+    // a scheme longer than the read window is still scrubbed from its last characters
+    expect(scrubStackLikeText(`${J(st)},"u":"${'x'.repeat(40)}://user:pw7@h.ex/a"`)).not.toContain(
+      'pw7',
+    );
+  }, 2000);
 });
