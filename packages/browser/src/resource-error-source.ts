@@ -8,7 +8,7 @@ import { ArrayIsArray } from '@bugsee/util';
 //
 // Destination: a `network` entry (the viewer's failed-request UI), fed to a network capture provider of its own
 // (same class as the umbrella's), so redaction (`sanitizeUrl`, the user's network filter, `captureNetwork`) is the ONE
-// existing seam — nothing here sanitizes on its own, and nothing bypasses it. Mechanism is `fetch` (the contract has
+// existing seam — the only thing done here is calling that same `sanitizeUrl` BEFORE the length clip (#700), and nothing bypasses it. Mechanism is `fetch` (the contract has
 // no resource-load value; a new one is a protocol change). It rides its OWN provider, never the umbrella: the HTTP-error
 // detector and APM spans treat a `fetch` entry as a real request.
 //

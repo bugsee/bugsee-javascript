@@ -680,6 +680,17 @@ describe('formatConsoleArgs: an Error argument is scrubbed like a crash stack (#
     expect(out.length).toBeLessThan(SCRUB_INPUT_LIMIT);
   });
 
+  it('reads only SCRUB_INPUT_LIMIT characters of the stack (the bound itself, not just the scrub)', () => {
+    const frame = '    at f (/app/a.js:1:1)';
+    const err = Object.assign(new Error('long'), {
+      stack: `Error: long\n${frame}\n${'    at g (/app/b.js:2:2)\n'.repeat(SCRUB_INPUT_LIMIT / 20)}    at BEYOND (/app/c.js:3:3)`,
+    });
+    const out = formatConsoleArgs([err]);
+    expect(out.startsWith(`Error: long\n${frame}`)).toBe(true);
+    expect(out.length).toBeLessThanOrEqual(SCRUB_INPUT_LIMIT);
+    expect(out).not.toContain('BEYOND');
+  });
+
   it('reaches the emitted log entry through the console wrapper', () => {
     const f = fake();
     const seen: LogEvent[] = [];
