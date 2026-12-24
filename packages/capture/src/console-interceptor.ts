@@ -1,4 +1,5 @@
 import {
+  aggregateMembersOf,
   formatStack,
   type Interceptor,
   InterceptorBase,
@@ -7,6 +8,7 @@ import {
   type LogEvent,
   markSdkWrapper,
   parseV8Stack,
+  readField,
   SCRUB_INPUT_LIMIT,
   type StackFrame,
   scrubStackTextBounded,
@@ -14,8 +16,8 @@ import {
   stringField,
 } from '@bugsee/core';
 import type { LogLevelName } from '@bugsee/types';
-import { jsonSafeStringify, ObjectEntries } from '@bugsee/util';
-import { looksLikeStackText } from './stack-shaped';
+import { jsonSafeStringify, ObjectEntries, ObjectKeys } from '@bugsee/util';
+import { scrubStackLikeText, scrubStackLikeTextOverBound } from './stack-reflow';
 
 // Cross-runtime console capture SOURCE: patches the global `console` methods, emits a
 // LogEvent to client.hubs.log on each call, and calls through to the original so the app's own
@@ -54,26 +56,109 @@ const DEFAULT_LEVELS: Record<string, LogLevelName> = {
   trace: 'verbose',
 };
 
-/** A stack-shaped string, scrubbed with the crash path's own bounded scrubber; any other text exactly as written (#707). */
-// A text longer than the scrubber's bound goes to it whole: the detector reads only that much, so it cannot vouch for what lies past it, and the
-// bounded scrub is fail-closed there (the same cut a long Error stack gets).
-const scrubIfStack = (text: string): string =>
-  text.length > SCRUB_INPUT_LIMIT || looksLikeStackText(text) ? scrubStackTextBounded(text) : text;
+/** A stack-shaped string, scrubbed with the crash path's own bounded scrubber; any other text exactly as written (#707, #711). */
+// Stack text in any layout (one frame per line, logger-prefixed, flattened onto one line, JSON-escaped) goes through the scrubber; see stack-reflow.ts.
+// A text longer than the scrubber's bound is read only up to it, fail-closed: its layout past the cut is unknowable (the detector reads only that much, so it cannot
+// vouch for what lies past it). A stack in any layout is cut back to its last frame boundary and scrubbed; any other text goes to the bounded scrubber whole
+// (the same cut a long Error stack gets). `other` answers for a text that is no stack in any layout: as written, or (an Error's own stack) the bounded scrubber's.
+const scrubStackString = (text: string, other: (text: string) => string): string =>
+  text.length > SCRUB_INPUT_LIMIT
+    ? (scrubStackLikeTextOverBound(text) ?? scrubStackTextBounded(text))
+    : (scrubStackLikeText(text) ?? other(text));
+
+const scrubIfStack = (text: string): string => scrubStackString(text, (as) => as);
+
+/** The stack of an Error: scrubbed in any layout (a message may hold a flattened stack), and by the bounded scrubber even when nothing reads as one. */
+const scrubErrorStack = (stack: string): string => scrubStackString(stack, scrubStackTextBounded);
+
+// What a NESTED Error keeps (#711): its scrubbed stack, its own enumerable extras (`code`, `status`), its `cause` chain and an AggregateError's members,
+// each scrubbed the same way. Bounded: a cause chain this deep, this many errors per console argument, this many extras per error.
+const MAX_ERROR_DEPTH = 4;
+const MAX_ERRORS = 32;
+const MAX_ERROR_EXTRAS = 16;
 
 /**
- * The value to serialize in place of one NESTED value of a logged object: a stack-shaped string (`{ stack }`, `{ trace: err.stack }`)
- * scrubbed, and a real Error (which JSON prints as `{}`, its message and stack being non-enumerable) as its scrubbed stack. The stack string
- * stands for the Error, as it does for a top-level Error argument; its own enumerable extras (`code`, `status`) are not kept alongside it. Everything else is returned as it is (#707).
+ * The `mapValue` hook of ONE console argument's serialization: a stack-shaped string value (`{ stack }`, `{ trace: err.stack }`) scrubbed, and a real
+ * Error (which JSON prints as `{}`, its message and stack being non-enumerable) as its scrubbed stack alone, or, when it carries more (extras, a
+ * `cause`, an AggregateError's members), as an object holding the scrubbed `stack` and those. Everything else is returned as it is (#707).
+ *
+ * The Errors an Error holds (cause, members, extras) are described HERE, whole, not left for the serializer to visit: the object returned for an Error is
+ * a new one per visit, so the serializer's own cycle guard (which remembers the objects it returned) would never meet `err.cause = err` twice. The path
+ * of Errors being described is the guard instead (a cycle becomes `"[Circular]"`, as the serializer writes one); the same Error twice as siblings is not a cycle.
  */
-const scrubNested = (value: unknown): unknown => {
-  if (typeof value === 'string') {
-    return scrubIfStack(value);
-  }
-  if (typeof value === 'object' && value !== null && isGenuineError(value)) {
-    const stack = stackOf(value);
-    return stack === undefined ? value : scrubStackTextBounded(stack);
-  }
-  return value;
+const nestedScrub = (): ((value: unknown) => unknown) => {
+  // Made at the first Error: most console objects hold none.
+  let active: WeakSet<object> | undefined;
+  let described = 0;
+
+  // The name and the message are the application's text and may hold a stack (`new Error(\`wrapped\n${inner.stack}\`)`): each is scrubbed, the serializer does not
+  // visit a string returned for an Error.
+  const plain = (error: object): string =>
+    `${scrubIfStack(stringField(error, 'name') || 'Error')}: ${scrubIfStack(stringField(error, 'message'))}`;
+
+  const member = (value: unknown, depth: number): unknown =>
+    typeof value === 'object' && value !== null && isGenuineError(value)
+      ? describe(value, depth)
+      : value;
+
+  const describe = (error: object, depth: number): unknown => {
+    active ??= new WeakSet();
+    if (active.has(error)) return '[Circular]';
+    // Past the bounds an Error is its name and message (no frames, so nothing to scrub)
+    if (depth > MAX_ERROR_DEPTH || ++described > MAX_ERRORS) return plain(error);
+    active.add(error);
+    try {
+      const out: Record<string, unknown> = {};
+      const stack = stackOf(error);
+      let hasMore = false;
+      if (stack !== undefined) {
+        out.stack = scrubErrorStack(stack);
+      } else {
+        // No frames to show: the name and message stand in when something else is shown beside them (alone, it stays what JSON made of it: `{}`).
+        out.message = plain(error);
+      }
+      let keys: string[] = [];
+      try {
+        keys = ObjectKeys(error).slice(0, MAX_ERROR_EXTRAS);
+      } catch {
+        // a proxy that refuses its keys has none to show
+      }
+      for (const key of keys) {
+        if (key === 'stack' || key === 'cause') continue;
+        const value = readField(error, key);
+        // `this.name = 'ValidationError'` (the usual custom-Error idiom) is already the stack's first line: no extra
+        if (
+          (key === 'name' || key === 'message') &&
+          typeof value === 'string' &&
+          stack?.includes(value)
+        )
+          continue;
+        out[key] = member(value, depth + 1);
+        hasMore = true;
+      }
+      const cause = readField(error, 'cause');
+      if (cause !== undefined) {
+        out.cause = member(cause, depth + 1);
+        hasMore = true;
+      }
+      const members = aggregateMembersOf(error);
+      if (members.length > 0) {
+        out.errors = members.map((m) => member(m, depth + 1));
+        hasMore = true;
+      }
+      if (!hasMore) return stack === undefined ? error : out.stack;
+      return out;
+    } finally {
+      active.delete(error);
+    }
+  };
+
+  return (value) => {
+    if (typeof value === 'string') return scrubIfStack(value);
+    return typeof value === 'object' && value !== null && isGenuineError(value)
+      ? describe(value, 0)
+      : value;
+  };
 };
 
 /**
@@ -90,11 +175,11 @@ const stringifyArg = (arg: unknown): string => {
     // bounded and fail-closed, BEFORE anything downstream can cut it (#700). The name/message fallback carries no frames.
     const stack = stackOf(arg);
     return stack !== undefined
-      ? scrubStackTextBounded(stack)
+      ? scrubErrorStack(stack)
       : `${stringField(arg, 'name') || 'Error'}: ${stringField(arg, 'message')}`;
   }
   if (typeof arg === 'object' && arg !== null) {
-    return jsonSafeStringify(arg, undefined, scrubNested);
+    return jsonSafeStringify(arg, undefined, nestedScrub());
   }
   return String(arg);
 };

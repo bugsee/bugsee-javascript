@@ -28,11 +28,11 @@ const OPEN_PAREN = 40;
 const ZERO = 48;
 const NINE = 57;
 
-const isBlank = (code: number): boolean => code === SPACE || code === TAB || code === CR;
+export const isBlank = (code: number): boolean => code === SPACE || code === TAB || code === CR;
 const isDigit = (code: number): boolean => code >= ZERO && code <= NINE;
 
 /** `text[start, end)` ends in `:digits:digits`: true when it does. */
-const endsInLineCol = (text: string, start: number, end: number): boolean => {
+export const endsInLineCol = (text: string, start: number, end: number): boolean => {
   let p = end;
   for (let part = 0; part < 2; part++) {
     const digitsEnd = p;
@@ -84,7 +84,7 @@ const hasDataLocation = (text: string, start: number, end: number): boolean => {
 };
 
 /** A V8 frame: `at <name> (<location>:line:col)` or `at <location>:line:col`, over the trimmed `text[start, end)` (which starts with `at `). */
-const isV8Frame = (text: string, start: number, end: number): boolean => {
+export const isV8Frame = (text: string, start: number, end: number): boolean => {
   const last = text.charCodeAt(end - 1);
   const bare = last !== CLOSE_PAREN;
   if (
@@ -113,7 +113,7 @@ const isAtFrame = (text: string, start: number, end: number): boolean => {
   );
 };
 
-const isFrameLine = (text: string, from: number, to: number): boolean => {
+export const isFrameLine = (text: string, from: number, to: number): boolean => {
   let start = from;
   let end = to;
   while (end > start && isBlank(text.charCodeAt(end - 1))) end--;
@@ -122,7 +122,7 @@ const isFrameLine = (text: string, from: number, to: number): boolean => {
 };
 
 /** The end of the line holding `from` (the index of its `\n`, or the end of the text). */
-const lineEnd = (text: string, from: number): number => {
+export const lineEnd = (text: string, from: number): number => {
   const nl = text.indexOf('\n', from);
   return nl < 0 ? text.length : nl;
 };

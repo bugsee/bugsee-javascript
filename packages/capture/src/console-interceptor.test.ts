@@ -893,3 +893,435 @@ describe('formatConsoleArgs: stack-shaped strings and nested errors are scrubbed
     i.stop();
   });
 });
+
+describe('formatConsoleArgs: stack text in other layouts is scrubbed (#711)', () => {
+  const url = 'https://user:pw123@h.example/app.js?token=QSECRET';
+  const stack = [
+    'Error: boom',
+    `    at boom (${url}:3:9)`,
+    '    at main (https://h.example/app.js:10:5)',
+  ].join('\n');
+  const clean = (out: string) => {
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+  };
+
+  it('a JSON-escaped stack (console.log(JSON.stringify(err.stack))), as a string and nested', () => {
+    const escaped = JSON.stringify(stack);
+    clean(formatConsoleArgs([escaped]));
+    expect(formatConsoleArgs([escaped]).startsWith('"Error: boom\\n    at boom (')).toBe(true);
+    clean(formatConsoleArgs([{ s: escaped }, [escaped]]));
+    clean(formatConsoleArgs([JSON.stringify({ stack })]));
+  });
+
+  it('a logger-prefixed stack and a flattened one', () => {
+    clean(formatConsoleArgs([`[ERROR] 12:00:01    at boom (${url}:3:9)`]));
+    clean(formatConsoleArgs([`Error: boom at boom (${url}:3:9) at main (/app/a.js:1:2)`]));
+    clean(formatConsoleArgs([{ line: `[ERROR] 12:00:01    at boom (${url}:3:9)` }]));
+  });
+
+  it('ordinary text with a literal `\\n`, an indent or `at` words stays byte-identical, string and nested', () => {
+    for (const text of [
+      'a\\nb\\nc',
+      '{"a":"x\\ny","at":"home","url":"https://h.example/a?token=abc"}',
+      'look at that, at the end, at 10:30:45',
+      '[app]    at the end of the day',
+      'stopped at f (/a.js:1:2)',
+    ]) {
+      expect(formatConsoleArgs([text])).toBe(text);
+      expect(formatConsoleArgs([{ text }])).toBe(JSON.stringify({ text }));
+    }
+  });
+});
+
+describe('formatConsoleArgs: stack text in other layouts past the scrubber bound (#711)', () => {
+  const url = 'https://user:pw123@h.example/app.js?token=QSECRET';
+  const pad = 'y'.repeat(SCRUB_INPUT_LIMIT + 100);
+  const clean = (out: string) => {
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+  };
+
+  it('a flattened, prefixed or escaped stack followed by more than the bound is cut and scrubbed', () => {
+    for (const text of [
+      `Error: x at f (${url}:1:2) at g (https://h.example/b.js:3:4)\n${pad}`,
+      `[app]    at f (${url}:1:2)\n[app]    at g (https://h.example/b.js:3:4)\n${pad}`,
+      `Error: x\\n    at f (${url}:1:2)\\n    at g (https://h.example/b.js:3:4)\\n${pad}`,
+    ]) {
+      for (const out of [formatConsoleArgs([text]), formatConsoleArgs([{ text }])]) {
+        clean(out);
+        expect(out.length).toBeLessThan(SCRUB_INPUT_LIMIT);
+        expect(out).toContain('h.example/b.js');
+      }
+    }
+  });
+
+  it('a frame the bound cuts through is dropped, not shipped as a prefix', () => {
+    const frames = ' at f (https://h.example/a.js:1:2) at g (https://h.example/b.js:3:4)';
+    const last = ' at h (https://user:pw123@h.example/c.js?token=QSECRET:5:6)';
+    // the bound falls inside `https://us|er:pw123`
+    const keep = last.indexOf('user') - 2;
+    const text = `${'m'.repeat(SCRUB_INPUT_LIMIT - frames.length - keep)}${frames}${last}`;
+    const out = formatConsoleArgs([text]);
+    expect(out).not.toContain('user');
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+    expect(out.endsWith('https://h.example/b.js:3:4)')).toBe(true);
+  });
+
+  it('plain text past the bound still takes the bounded scrubber (unchanged)', () => {
+    const text = `${'x'.repeat(SCRUB_INPUT_LIMIT + 10)}`;
+    expect(formatConsoleArgs([text]).length).toBe(SCRUB_INPUT_LIMIT);
+  });
+});
+
+describe('formatConsoleArgs: a nested Error keeps its cause, members and extras (#711)', () => {
+  const url = 'https://user:pw123@h.example/app.js?token=QSECRET';
+  const withStack = (message: string, extra: object = {}) =>
+    Object.assign(new Error(message), {
+      stack: `Error: ${message}\n    at f (${url}:3:9)`,
+      ...extra,
+    });
+  const clean = (out: string) => {
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+  };
+
+  it('an Error with nothing else stays its scrubbed stack string (the #707 shape)', () => {
+    const err = withStack('plain');
+    expect(JSON.parse(formatConsoleArgs([{ err }]))).toEqual({ err: formatConsoleArgs([err]) });
+  });
+
+  it('an own enumerable name / message the stack already shows is no extra (the custom-Error idiom stays the stack string)', () => {
+    const named = Object.assign(new Error('bad'), {
+      stack: 'ValidationError: bad\n    at f (/a.js:1:2)',
+    });
+    named.name = 'ValidationError';
+    Object.defineProperty(named, 'name', { value: 'ValidationError', enumerable: true });
+    Object.defineProperty(named, 'message', { value: 'bad', enumerable: true });
+    expect(JSON.parse(formatConsoleArgs([{ named }]))).toEqual({
+      named: 'ValidationError: bad\n    at f (/a.js:1:2)',
+    });
+  });
+
+  it('a name / message the stack does not show is kept as an extra', () => {
+    const odd = Object.assign(new Error('x'), {
+      stack: 'Error: x\n    at f (/a.js:1:2)',
+      name: 'Renamed',
+    });
+    Object.defineProperty(odd, 'message', { value: 'later', enumerable: true });
+    const shown = JSON.parse(formatConsoleArgs([{ odd }])).odd;
+    expect(shown.name).toBe('Renamed');
+    expect(shown.message).toBe('later');
+  });
+
+  it('a non-string name is kept as an extra (even when the stack text holds its digits)', () => {
+    const e = Object.assign(new Error('x'), {
+      stack: 'Error: x7\n    at f (/a.js:1:2)',
+      name: 7 as unknown as string,
+    });
+    expect(JSON.parse(formatConsoleArgs([{ e }])).e.name).toBe(7);
+  });
+
+  it('only name / message are folded into the stack: another extra the stack happens to hold stays', () => {
+    const e = Object.assign(new Error('boom'), {
+      stack: 'Error: boom\n    at f (/a.js:1:2)',
+      code: 'boom',
+    });
+    expect(JSON.parse(formatConsoleArgs([{ e }])).e.code).toBe('boom');
+  });
+
+  it('a stackless Error keeps its own enumerable name', () => {
+    const e = Object.assign(new Error('m'), { stack: undefined, name: 'Named' });
+    expect(JSON.parse(formatConsoleArgs([{ e }])).e.name).toBe('Named');
+  });
+
+  it('own enumerable extras are kept, scrubbed, next to the stack', () => {
+    const err = withStack('boom', { code: 'E_BOOM', status: 502, target: 'host-a' });
+    const out = formatConsoleArgs([{ err }]);
+    clean(out);
+    const shown = JSON.parse(out).err;
+    expect(shown.code).toBe('E_BOOM');
+    expect(shown.status).toBe(502);
+    expect(shown.stack).toBe(formatConsoleArgs([err]));
+    expect(Object.keys(shown)).toEqual(['stack', 'code', 'status', 'target']);
+  });
+
+  it('a stack-shaped extra is scrubbed too', () => {
+    const err = withStack('boom', { trace: `Error: y\n    at g (${url}:1:1)` });
+    clean(formatConsoleArgs([{ err }]));
+  });
+
+  it('keeps the cause chain, each stack scrubbed', () => {
+    const inner = withStack('inner', { code: 1 });
+    const mid = withStack('mid');
+    (mid as { cause?: unknown }).cause = inner;
+    const outer = new Error('outer', { cause: mid });
+    outer.stack = `Error: outer\n    at o (${url}:5:5)`;
+    const out = formatConsoleArgs([{ outer }]);
+    clean(out);
+    const shown = JSON.parse(out).outer;
+    expect(shown.stack).toContain('Error: outer');
+    expect(shown.cause.cause.code).toBe(1);
+    expect(shown.cause.cause.stack).toContain('Error: inner');
+    expect(shown.cause.stack).toContain('Error: mid');
+  });
+
+  it('a non-Error cause is kept, and a string cause that is a stack is scrubbed', () => {
+    const a = new Error('a', { cause: 'plain reason' });
+    const b = new Error('b', { cause: { why: `Error: z\n    at g (${url}:1:1)` } });
+    const c = new Error('c', { cause: 7 });
+    for (const e of [a, b, c]) e.stack = `Error: ${e.message}\n    at f (/a.js:1:1)`;
+    const out = formatConsoleArgs([[a, b, c]]);
+    clean(out);
+    const shown = JSON.parse(out);
+    expect(shown[0].cause).toBe('plain reason');
+    expect(shown[1].cause.why).toContain('Error: z');
+    expect(shown[2].cause).toBe(7);
+  });
+
+  it('an AggregateError keeps its members (bounded), Error or not', () => {
+    const members = Array.from({ length: 12 }, (_, i) => withStack(`m${i}`));
+    const agg = new AggregateError([...members, 'text'], 'many');
+    agg.stack = `AggregateError: many\n    at p (${url}:1:1)`;
+    const out = formatConsoleArgs([{ agg }]);
+    clean(out);
+    const shown = JSON.parse(out).agg;
+    expect(shown.errors).toHaveLength(10);
+    expect(shown.errors[0]).toContain('Error: m0');
+    const small = new AggregateError([new Error('x'), 'text', 4], 'few');
+    small.stack = 'AggregateError: few';
+    expect(JSON.parse(formatConsoleArgs([{ small }])).small.errors).toEqual([
+      expect.stringContaining('x'),
+      'text',
+      4,
+    ]);
+  });
+
+  it('`errors` on an ordinary Error is its own enumerable extra, listed as one', () => {
+    const err = withStack('v', { errors: ['a', 'b'] });
+    expect(JSON.parse(formatConsoleArgs([{ err }])).err.errors).toEqual(['a', 'b']);
+  });
+
+  it('a self-referencing cause, a cycle of causes and an error that holds itself', () => {
+    const self = withStack('self');
+    (self as { cause?: unknown }).cause = self;
+    expect(JSON.parse(formatConsoleArgs([{ self }])).self.cause).toBe('[Circular]');
+    const a = withStack('a');
+    const b = withStack('b');
+    (a as { cause?: unknown }).cause = b;
+    (b as { cause?: unknown }).cause = a;
+    const shown = JSON.parse(formatConsoleArgs([{ a }])).a;
+    expect(shown.cause.cause).toBe('[Circular]');
+    const holder = withStack('holder') as Error & { me?: unknown; ctx?: unknown };
+    holder.me = holder;
+    holder.ctx = { holder };
+    const shownHolder = JSON.parse(formatConsoleArgs([{ holder }])).holder;
+    expect(shownHolder.me).toBe('[Circular]');
+    expect(shownHolder.ctx.holder.me).toBe('[Circular]');
+    expect(shownHolder.ctx.holder.ctx).toBe('[Circular]');
+  });
+
+  it('the same Error twice as siblings is not a cycle', () => {
+    const err = withStack('twice');
+    const shown = JSON.parse(formatConsoleArgs([{ a: err, b: [err, err] }]));
+    expect(shown.a).toContain('Error: twice');
+    expect(shown.b).toEqual([shown.a, shown.a]);
+  });
+
+  it('bounds the cause depth: past it an error is its name and message, with no frames', () => {
+    let tail: Error = withStack('level0');
+    for (let i = 1; i <= 8; i++) {
+      const next = withStack(`level${i}`);
+      (next as { cause?: unknown }).cause = tail;
+      tail = next;
+    }
+    const out = formatConsoleArgs([{ tail }]);
+    clean(out);
+    let shown = JSON.parse(out).tail;
+    let depth = 0;
+    while (typeof shown === 'object') {
+      shown = shown.cause;
+      depth++;
+    }
+    expect(depth).toBe(5);
+    expect(shown).toMatch(/^Error: level\d$/);
+  });
+
+  it('bounds the errors described per argument', () => {
+    const many = Array.from({ length: 60 }, (_, i) => withStack(`e${i}`, { code: i }));
+    const out = formatConsoleArgs([{ many }]);
+    clean(out);
+    const shown = JSON.parse(out).many as unknown[];
+    expect(shown).toHaveLength(60);
+    expect(shown.filter((e) => typeof e === 'object')).toHaveLength(32);
+    expect(shown[59]).toBe('Error: e59');
+  });
+
+  it('an Error past the count bound, or past the depth bound, still has its message scrubbed (it may hold a stack)', () => {
+    const stackText = `Error\n    at f (${url}:1:2)`;
+    const many = Array.from({ length: 40 }, () => Object.assign(new Error(stackText), { code: 1 }));
+    for (const e of many) e.stack = `Error: m\n    at g (/a.js:1:2)`;
+    const out = formatConsoleArgs([{ many }]);
+    clean(out);
+    expect(JSON.parse(out).many[39]).toContain('Error: Error');
+    // past the depth bound
+    let tail: Error = withStack('level0');
+    for (let i = 1; i <= 8; i++) {
+      const next = withStack(`level${i}`);
+      (next as { cause?: unknown }).cause = tail;
+      tail = next;
+    }
+    (tail as { cause?: unknown }).cause = undefined;
+    const deep = withStack('deepest');
+    deep.message = stackText;
+    let wrapper: Error = deep;
+    for (let i = 0; i < 6; i++) {
+      const next = withStack(`w${i}`);
+      (next as { cause?: unknown }).cause = wrapper;
+      wrapper = next;
+    }
+    clean(formatConsoleArgs([{ wrapper }]));
+  });
+
+  it('the name of a stackless nested Error is scrubbed too when it is shown with its message', () => {
+    const bare = Object.assign(new Error('m'), { stack: undefined, code: 1 });
+    bare.name = `X\n    at f (${url}:1:2)`;
+    clean(formatConsoleArgs([{ bare }]));
+  });
+
+  it('an Error stack that reads as no stack in any layout still goes through the bounded scrubber', () => {
+    const err = new Error('odd');
+    err.stack = `Error: odd\n    at ${url}`;
+    clean(formatConsoleArgs([err]));
+    clean(formatConsoleArgs([{ err }]));
+  });
+
+  it('a message that holds a flattened stack is scrubbed in the Error stack too, alone and beside the same string', () => {
+    const flat = `wrapped: Error: x at f (${url}:1:2) at g (https://h.example/b.js?token=QSECRET:3:4)`;
+    const e = new Error(flat);
+    e.stack = `Error: ${flat}\n    at h (/a.js:1:1)`;
+    clean(formatConsoleArgs([e]));
+    clean(formatConsoleArgs([{ e }]));
+    clean(formatConsoleArgs([{ e, s: e.stack }]));
+    clean(formatConsoleArgs([{ s: e.stack, e }]));
+  });
+
+  it('bounds the extras per error', () => {
+    const extras = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, i]));
+    const shown = JSON.parse(formatConsoleArgs([{ err: withStack('wide', extras) }])).err;
+    expect(Object.keys(shown)).toHaveLength(1 + 16);
+    expect(shown.k15).toBe(15);
+    expect(shown.k16).toBeUndefined();
+  });
+
+  it('an Error that is an extra of another is described and scrubbed too', () => {
+    const err = withStack('outer', { inner: withStack('inner', { code: 2 }) });
+    const out = formatConsoleArgs([err, { err }]);
+    clean(out);
+    expect(JSON.parse(formatConsoleArgs([{ err }])).err.inner.code).toBe(2);
+  });
+
+  it('an Error with no stack: extras and cause are still shown; with nothing it is `{}` as before', () => {
+    const bare = Object.assign(new Error('bare', { cause: 'why' }), { stack: undefined, code: 9 });
+    expect(JSON.parse(formatConsoleArgs([{ bare }])).bare).toEqual({
+      message: 'Error: bare',
+      code: 9,
+      cause: 'why',
+    });
+    const nothing = Object.assign(new Error('n'), { stack: undefined });
+    expect(formatConsoleArgs([{ nothing }])).toBe('{"nothing":{}}');
+  });
+
+  it('a hostile Error (throwing getters, a proxy that refuses its keys) never throws out', () => {
+    const getter = withStack('g');
+    Object.defineProperty(getter, 'boom', {
+      enumerable: true,
+      get() {
+        throw new Error('x');
+      },
+    });
+    Object.defineProperty(getter, 'cause', {
+      get() {
+        throw new Error('y');
+      },
+    });
+    expect(JSON.parse(formatConsoleArgs([{ getter }])).getter.stack).toContain('Error: g');
+    const target = withStack('p');
+    const proxied = new Proxy(target, {
+      get: (t, key) => (t as unknown as Record<PropertyKey, unknown>)[key],
+      ownKeys() {
+        throw new Error('no keys');
+      },
+    });
+    expect(JSON.parse(formatConsoleArgs([{ proxied }])).proxied).toContain('Error: p');
+    // a revoked-style proxy that hides even its stack falls to the serializer's own totality
+    const hidden = new Proxy(withStack('h'), {
+      ownKeys() {
+        throw new Error('no keys');
+      },
+    });
+    expect(() => JSON.parse(formatConsoleArgs([{ hidden }]))).not.toThrow();
+  });
+
+  it('an enumerable `cause` and `stack` are not extras: the cause lands last, the stack is the scrubbed one', () => {
+    const err = withStack('order') as Error & { cause?: unknown; code?: number };
+    err.cause = 'because';
+    err.code = 3;
+    Object.defineProperty(err, 'stack', {
+      value: `Error: order\n    at f (${url}:3:9)`,
+      enumerable: true,
+      writable: true,
+    });
+    const out = formatConsoleArgs([{ err }]);
+    clean(out);
+    expect(Object.keys(JSON.parse(out).err)).toEqual(['stack', 'code', 'cause']);
+  });
+
+  it('an enumerable stack alone does not make an Error an object', () => {
+    const err = new Error('lone');
+    Object.defineProperty(err, 'stack', {
+      value: `Error: lone\n    at f (${url}:3:9)`,
+      enumerable: true,
+    });
+    const shown = JSON.parse(formatConsoleArgs([{ err }])).err;
+    expect(typeof shown).toBe('string');
+    clean(shown);
+  });
+
+  it.each(['extra', 'cause', 'member'])('bounds the depth of a chain held as %s alike', (via) => {
+    let tail: Error = withStack('level0');
+    for (let i = 1; i <= 8; i++) {
+      const next = withStack(`level${i}`);
+      if (via === 'extra') (next as unknown as { inner: unknown }).inner = tail;
+      else if (via === 'cause') (next as { cause?: unknown }).cause = tail;
+      else {
+        Object.defineProperty(next, 'name', { value: 'AggregateError' });
+        (next as unknown as { errors: unknown }).errors = [tail];
+      }
+      tail = next;
+    }
+    let shown = JSON.parse(formatConsoleArgs([{ tail }])).tail;
+    let depth = 0;
+    const key = via === 'extra' ? 'inner' : via === 'cause' ? 'cause' : 'errors';
+    while (typeof shown === 'object') {
+      shown = via === 'member' ? shown[key][0] : shown[key];
+      depth++;
+    }
+    expect(depth).toBe(5);
+    expect(shown).toMatch(/level\d$/);
+  });
+
+  it('the stack a nested Error shows is the one a top-level Error argument shows (scrubbing it again changes nothing)', () => {
+    const err = withStack('twice', { code: 1 });
+    expect(JSON.parse(formatConsoleArgs([{ err }])).err.stack).toBe(formatConsoleArgs([err]));
+  });
+
+  it('a top-level Error argument is unchanged (the stack string alone)', () => {
+    const err = withStack('top', { code: 1 });
+    const out = formatConsoleArgs([err]);
+    clean(out);
+    expect(out.startsWith('Error: top\n    at f (https://')).toBe(true);
+    expect(out).not.toContain('E_');
+  });
+});
