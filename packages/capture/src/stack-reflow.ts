@@ -256,11 +256,11 @@ interface Literal {
 /**
  * The string literal that holds the escaped break at `brk`, or `undefined` when that is not certain. The unescaped quotes of one kind alternate open / close
  * (`"` JSON, `'` `util.inspect`), so the break is inside a string of that kind when an odd number of them lie before it, and the string ends at the next one.
- * A message can hold the other kind (`it's`, `"hi"`), so each kind with an open string is a candidate and the one that closes last wins. It must close
- * right after a position: a quote inside the last frame (an apostrophe in its path) is none.
+ * A message can hold the other kind (`it's`, `"hi"`), so each kind with an open string is a candidate; it must close right after a position (a quote
+ * inside the last frame, an apostrophe in its path, is none). Exactly one candidate is the string: with none or two the text is ambiguous.
  */
 const literalAt = (text: string, brk: number): Literal | undefined => {
-  let found: Literal | undefined;
+  const found: Literal[] = [];
   for (const quote of `"'`) {
     const quotes: number[] = [];
     for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) {
@@ -268,10 +268,10 @@ const literalAt = (text: string, brk: number): Literal | undefined => {
     }
     const before = quotes.filter((at) => at < brk).length;
     const close = quotes[before] ?? -1;
-    if (before % 2 > 0 && close > (found?.close ?? -1))
-      found = { open: quotes[before - 1] as number, close, quote };
+    if (before % 2 > 0 && endsInPosition(text, (quotes[before - 1] as number) + 1, close))
+      found.push({ open: quotes[before - 1] as number, close, quote });
   }
-  return found && endsInPosition(text, found.open + 1, found.close) ? found : undefined;
+  return found.length === 1 ? found[0] : undefined;
 };
 
 /** The text a literal's body stands for (`JSON.parse` un-doubles every backslash), or `undefined` for a body that is no valid literal. */
@@ -364,17 +364,20 @@ const scrubEscaped = (text: string, budget: number): string => {
   const brk = firstStackBreak(text);
   if (brk < 0) return scrubLaidOut(text) ?? text;
   const literal = literalAt(text, brk);
-  const decoded = literal && decode(text.slice(literal.open + 1, literal.close), literal.quote);
+  const body = literal && text.slice(literal.open + 1, literal.close);
+  const decoded = literal && decode(body as string, literal.quote);
   if (literal && decoded !== undefined) {
+    const stack = scrubLaidOut(decoded) ?? scrubStackTextBounded(decoded);
     const after = text.slice(literal.close + 1);
     return (
       text.slice(0, literal.open + 1) +
-      encode(scrubLaidOut(decoded) ?? scrubStackTextBounded(decoded), literal.quote) +
+      (stack === decoded ? body : encode(stack, literal.quote)) +
       literal.quote +
       (budget > 0 ? scrubEscaped(after, budget - 1) : scrubPaths(after))
     );
   }
-  const lines = text.replace(/\\n/g, '\n');
+  // (`\\\\` and `\/` as well: a doubled backslash or an escaped slash would hide a path or a url from the scrubbers)
+  const lines = text.replace(/\\[\\n/]/g, (m) => (m === '\\n' ? '\n' : (m[1] as string)));
   return scrubPaths(scrubLaidOut(lines) ?? scrubStackTextBounded(lines)).replace(/\n/g, '\\n');
 };
 

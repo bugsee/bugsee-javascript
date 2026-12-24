@@ -1177,4 +1177,31 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
       `${J("it's\n    at f (./a.js?x='y:1:2)")}${after}`,
     );
   });
+
+  it('fail closed reads a doubled backslash and an escaped slash as the path they stand for', () => {
+    const win = scrubbedAs(
+      '\'{"stack":"Error: x\\n    at f (C:\\\\srv\\\\app\\\\src\\\\a.js:1:2)\\n    at h (C:\\\\sr\'',
+      'C:\\srv\\app',
+    );
+    expect(win).not.toContain('srv');
+    const url = scrubStackLikeText(
+      '{"stack":"Error: x\\n    at g (https:\\/\\/u:pw@x.com\\/b.js?token=SEC:3:4)\\n    at h (<anonymous>)"}',
+    ) as string;
+    expect(url).not.toContain('pw@');
+    expect(url).not.toContain('SEC');
+  });
+
+  it('two candidate strings (an apostrophe before the stack, another after a position later) are ambiguous: fail closed', () => {
+    const text = J({
+      stack: `Error: it's bad\n    at f (/srv/app/a.js:1:2)\n    at g (/srv/app/z.js:1:1)`,
+      n: "see /b.js:5:6'",
+    });
+    expect(scrubbedAs(text, '/srv/app')).not.toContain('/srv/app');
+  });
+
+  it('a literal with nothing to scrub is left byte-identical, its escapes included', () => {
+    expect(
+      scrubStackLikeText('{"stack":"Error: caf\\u00e9 \\/x\\n    at f (https://x.com/a.js:1:2)"}'),
+    ).toBeUndefined();
+  });
 });
