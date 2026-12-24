@@ -192,6 +192,9 @@ export function createObscuringComposer(opts: {
   };
 
   const onMessage = (event: unknown): void => {
+    if (stopped) {
+      return; // the listener could not be removed: a late bubble does no work
+    }
     const e = event as { data?: unknown; source?: unknown };
     const data = e.data as { [BUBBLE_KEY]?: unknown; areas?: unknown } | null | undefined;
     if (data == null || typeof data !== 'object') {
