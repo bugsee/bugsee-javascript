@@ -100,6 +100,11 @@ describe('redactHomePath', () => {
       expect(redactHomePath('/usr/lib/x.js', ['/home/alice'])).toBe('/usr/lib/x.js');
       expect(redactHomePath('/home/bob/x.js', [])).toBe('~/x.js');
     });
+    it('skips an unusable home (relative, root, bare drive) without dropping the homes after it', () => {
+      for (const bad of ['rel', '/', 'C:\\', '']) {
+        expect(redactHomePath('/real/alice/x.js', [bad, '/real/alice'])).toBe('~/x.js');
+      }
+    });
     it('ignores a bare drive as a home (it would rewrite every path on it)', () => {
       expect(redactHomePath('C:/x.js', 'C:\\')).toBe('C:/x.js');
       expect(redactHomePath('/C:/x.mjs', 'C:\\')).toBe('/C:/x.mjs');
