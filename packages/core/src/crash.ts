@@ -905,10 +905,9 @@ function markerFrame(value: unknown, reason: string): StackFrame {
   if (typeof value === 'string' && reason.trim() !== '') {
     return { function: clip(reason, typeTag(value), true) };
   }
-  // A blank string is the only primitive with no text of its own; every other primitive's text is short.
-  const text = collapseSpace(reason);
+  // A blank string is the only primitive with no text of its own. The text of a Symbol / BigInt is the application's: scrubbed before it is collapsed.
   return {
-    function: clip(`<thrown ${text === '' ? 'an empty string' : text}>`),
+    function: clip(`<thrown ${reason.trim() === '' ? 'an empty string' : reason}>`, '', true),
     file: UNLOCATED_FILE,
   };
 }

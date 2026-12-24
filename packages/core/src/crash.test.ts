@@ -3621,6 +3621,15 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
     }
   });
 
+  it('the marker frame of a thrown Symbol scrubs its description before collapsing it', () => {
+    const member =
+      buildCrashJson(Symbol('\n    at f (data:text/javascript,SECRET\nBODY:1:2)'))?.exception
+        .frames?.[0]?.data?.member ?? '';
+    expect(member).not.toContain('SECRET');
+    expect(member).toContain('data:%3Credacted%3E');
+    expect(member.startsWith('<thrown Symbol(')).toBe(true);
+  });
+
   it('the clip bound is exactly 8 KiB: a text at it is scrubbed whole, one more character is cut and fail-closed', () => {
     const head = 'Error: x\n    at f (data:text/javascript,S:1:2)\n';
     const at = `${head}${'p'.repeat(8192 - head.length)}`;

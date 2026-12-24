@@ -3132,4 +3132,19 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
       setStackAppRoot(undefined);
     }
   });
+
+  it.each([
+    ['POSIX', 'f@/Users/alice/proj/src/x.js:1:2', 'f@/Users/ali'],
+    ['Windows', 'f@C:\\Users\\alice\\proj\\x.js:1:2', 'f@C:\\Users\\al'],
+    ['file:', 'f@file:///Users/alice/x.js:1:2', 'f@file:///Users/al'],
+  ])('past the bound, a split fn@<local path> line (%s) is dropped: cut inside its root it would ship raw', (_n, line, kept) => {
+    setStackAppRoot('/Users/alice/proj');
+    try {
+      const text = `Error: boom\n    at a (/app/a.js:1:2)\n${line}`;
+      const out = scrubStackTextBounded(text, text.indexOf(line) + kept.length);
+      expect(out).toBe('Error: boom\n    at a (/app/a.js:1:2)');
+    } finally {
+      setStackAppRoot(undefined);
+    }
+  });
 });

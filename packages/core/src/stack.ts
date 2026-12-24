@@ -604,6 +604,9 @@ export function scrubStackText(text: string): string {
  */
 export const SCRUB_INPUT_LIMIT = 1024 * 1024;
 
+// An `fn@<local path>` location (POSIX or Windows drive; `file://` holds `://`): cut inside its root prefix it no longer matches the app root, so it would ship raw.
+const LOCAL_LOCATION = /@\s*(?:[\\/]|[A-Za-z]:[\\/])/;
+
 // A line that starts like Node's decorated header (a local path; only the first line of a stack can be one).
 const HEADER_PATH_START = /^(?:file:\/\/|\/|[A-Za-z]:[\\/])/;
 
@@ -633,7 +636,7 @@ export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): 
   if (scrubbedSplit !== undefined) {
     // A V8 frame or any line holding a URL is dropped (a cut inside `user:password` leaves a prefix no scrub can recognise). Another
     // `fn@location` shape (`admin@example.com: …` in a message reads as one) is kept as the scrubber would write it, so a long message's title survives.
-    if (AT_LINE.test(split) || split.includes('://')) lines.pop();
+    if (AT_LINE.test(split) || split.includes('://') || LOCAL_LOCATION.test(split)) lines.pop();
     else lines[lines.length - 1] = scrubbedSplit;
   } else if (lines.length === 1 && HEADER_PATH_START.test(split)) {
     // Only the first word, which is all a header path is when it holds no space: a message that merely starts with `/` keeps its text.
