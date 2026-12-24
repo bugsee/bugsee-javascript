@@ -1767,3 +1767,20 @@ describe('assembleBundleStream — time-sliced reading (#519)', () => {
     expect(Object.keys(members(await result.body.bytes()))).toContain('logs.json');
   });
 });
+
+describe('assembleBundleStream — idempotency_key (#708)', () => {
+  it('writes the context key into request.json, as the buffered assembler does', async () => {
+    const request = createReportingRequest({ source: { type: 'crash' }, id: 'r1' });
+    const streamed = await assembleBundleStream(
+      request,
+      from([]),
+      context({ idempotencyKey: 'key-1' }),
+    );
+    expect(streamed.request.idempotency_key).toBe('key-1');
+    const inZip = JSON.parse(
+      strFromU8(unzipSync(streamed.body.peek() as Uint8Array)['request.json'] as Uint8Array),
+    );
+    expect(inZip.idempotency_key).toBe('key-1');
+    expect(inZip).toEqual(streamed.request);
+  });
+});

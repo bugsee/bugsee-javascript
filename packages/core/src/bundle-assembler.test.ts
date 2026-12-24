@@ -929,6 +929,36 @@ describe('assembleBundle — request context merge (framework adapters)', () => 
       ...over,
     });
 
+  // #708: the id the report was created with rides in request.json (and so the create-issue body) as `idempotency_key`, so a repeat
+  // of one report (a recovery after a lost outcome) is one issue. Spec: bugsee/specs#117 (1-64 chars of [A-Za-z0-9._:-]).
+  describe('idempotency_key', () => {
+    const keyOf = (key: string | undefined): unknown =>
+      assembleBundle(errReq(), new Map(), context(key === undefined ? {} : { idempotencyKey: key }))
+        .request.idempotency_key;
+
+    it('is the context idempotencyKey, verbatim', () => {
+      expect(keyOf('lq3k9x-ab12cd34')).toBe('lq3k9x-ab12cd34');
+      expect(keyOf('legacy.a.b.c:1_Z')).toBe('legacy.a.b.c:1_Z');
+    });
+
+    it('is absent when the context has none (today’s behaviour)', () => {
+      const request = assembleBundle(errReq(), new Map(), context()).request;
+      expect('idempotency_key' in request).toBe(false);
+    });
+
+    it('is a 64-character key and no longer one; a key outside the spec alphabet is not sent', () => {
+      expect(keyOf('a'.repeat(64))).toBe('a'.repeat(64));
+      for (const bad of ['a'.repeat(65), '', 'has space', 'ü', 'a/b', '../x']) {
+        const request = assembleBundle(
+          errReq(),
+          new Map(),
+          context({ idempotencyKey: bad }),
+        ).request;
+        expect('idempotency_key' in request, JSON.stringify(bad)).toBe(false);
+      }
+    });
+  });
+
   it('emits context_id and prefers the request-context user + attributes over the global ones', () => {
     const bundle = assembleBundle(
       errReq(),

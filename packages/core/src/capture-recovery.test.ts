@@ -114,6 +114,28 @@ describe('recoverReports', () => {
     expect(await backend.listGenerations()).not.toContain(100); // recovered gen removed
   });
 
+  // #708: the recovered report is the SAME report as the one a page that left mid-upload may have delivered, so it must carry the
+  // marker's key (the report id) as its idempotency key: the collector then answers the original issue instead of creating a second.
+  it('stamps the marker key onto the recovered request as its idempotency key', async () => {
+    const storage = createInMemoryChunkStorage();
+    seedGen(storage, 100, [logRecord(1, { m: 'hello' })]);
+    const pipe = fakePipeline();
+    await recoverReports({
+      backend: readBackend(storage),
+      currentGeneration: 999,
+      markers: fakeMarkers([marker('lq3k9x-ab12cd34', 100)]),
+      context: baseContext,
+      uploadPipeline: pipe,
+    });
+    const bundle = pipe.bundles[0] as IdentifiedBundle;
+    expect(bundle.request.idempotency_key).toBe('lq3k9x-ab12cd34');
+    expect(bundle.reportId).toBe('lq3k9x-ab12cd34');
+    const inZip = JSON.parse(
+      strFromU8(unzipSync(bundle.body as Uint8Array)['request.json'] as Uint8Array),
+    );
+    expect(inZip.idempotency_key).toBe('lq3k9x-ab12cd34');
+  });
+
   it('rebuilds a binary user attachment from its base64 marker form', async () => {
     const storage = createInMemoryChunkStorage();
     seedGen(storage, 100, [logRecord(1, { m: 'x' })]);

@@ -1741,8 +1741,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       ) {
         rewriteMarker(request, identity, sent);
       }
-      // Stamp the incident's id onto the bundle (NOT onto `request.json` — this never goes on the wire).
-      // The durable queue writes it into its frame header, which is the only thing that later lets
+      // Stamp the incident's id onto the bundle (frame-local, for the durable queue) AND onto `request.json` as `idempotency_key`
+      // (#708: the collector deduplicates a repeated create-issue on it). The durable queue writes it into its frame header, which is the only thing that later lets
       // recovery tell "this staged blob IS the incident that marker is still holding open" from "this
       // staged blob is an incident nothing has uploaded yet". See IdentifiedBundle.
       // The email is the report's own (populated before `before` from the request-context user or the user identifier, see
@@ -1752,6 +1752,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         environment: getEnvironment(),
         attributes: identity.attributes,
         userIdentifier: null,
+        idempotencyKey: reportIdOf(request),
         clock,
         onError: onErrorSafe,
         defaultSeverities: { crash: crashPriority, error: errorPriority, bug: bugPriority },

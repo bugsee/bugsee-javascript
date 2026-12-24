@@ -111,6 +111,13 @@ export interface RequestJson {
   created_on: string; // ISO-8601 with Z
   environment: EnvironmentEnvelope;
   /**
+   * The report's stable id, generated once when it is created, persisted with its durable record and sent UNCHANGED on every upload
+   * attempt (the live one, a retry, a recovery by another page or process). The collector treats a repeat of the same key, within
+   * its window, as the same report and answers the original issue instead of creating a second (bugsee-javascript#708; spec:
+   * bugsee/specs `sdk/reporting/api/issues.md`, "idempotency_key"). 1-64 characters of `[A-Za-z0-9._:-]`. Omitted when there is none.
+   */
+  idempotency_key?: string;
+  /**
    * The id of the request/execution context this report fired in (framework adapters). Matches the `context_id` stamped on the capture entries recorded within that
    * context, so a viewer can focus the recording on this one request. Omitted when no context was active.
    */

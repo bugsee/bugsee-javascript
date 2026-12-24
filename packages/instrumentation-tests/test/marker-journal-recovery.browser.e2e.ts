@@ -151,6 +151,10 @@ describe.each(ENGINES)('report markers recovered exactly once - real $name', (en
   // Measured without the fix (round 21, WebKit): 18 of 96 incidents uploaded twice (6 runs of 16), so 8 runs passed without the fix
   // ~19 % of the time; at 16 runs (the floor here) ~4 %. Chromium and Firefox: 0 of 16 (they run nothing of a page that has left).
   // The deterministic case below fails every time without the fix.
+  // KNOWN REMAINDER, bugsee-javascript#708: on WebKit a request ALREADY sent when the page left can still reach the collector after
+  // the next page recovered the marker, and the collector creates a second issue (counts like `[1, 2, 1, ...]`). The SDK now sends
+  // the report id as `idempotency_key` on every attempt; this assertion stays as the real-bug signal until the collector honours it
+  // (bugsee/bugsee-appserver#446, spec bugsee/specs#117). The mock collector here does not dedupe on it, on purpose.
   it('a page that leaves mid-upload never uploads from beyond the grave: the incident uploads exactly once', async () => {
     const pages = await startPageServer(
       await bundleEntry(app('departed-page-browser-scenario.ts')),

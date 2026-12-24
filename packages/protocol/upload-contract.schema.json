@@ -171,6 +171,11 @@
         "environment": {
           "$ref": "#/definitions/environmentEnvelope"
         },
+        "idempotency_key": {
+          "description": "Stable per-report id, sent unchanged on every upload attempt; the collector treats a repeat as the same report (bugsee-javascript#708).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+        },
         "context_id": {
           "type": "string"
         },

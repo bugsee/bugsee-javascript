@@ -265,7 +265,15 @@ export async function recoverReports(options: RecoverReportsOptions): Promise<vo
                 decodeRequestFromMarker(marker.request, onError),
                 backend.snapshot(frozen),
                 entryFactory,
-                { ...base, onError: base.onError ?? onError, attributes, userIdentifier },
+                {
+                  ...base,
+                  onError: base.onError ?? onError,
+                  attributes,
+                  userIdentifier,
+                  // The marker's key is the id the incident was created with: the SAME key its live upload (possibly delivered by a
+                  // page that left) sent, so the collector answers the original issue instead of creating a second (#708).
+                  idempotencyKey: marker.request.id,
+                },
                 onError,
               )),
               // Keep the incident id on the rebuilt bundle: a durable pipeline re-stages it, and only the

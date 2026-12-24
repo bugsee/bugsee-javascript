@@ -29,7 +29,7 @@ import { QUEUE_OVERFLOW_CODE } from './upload-pipeline';
  * the still-pending report marker for the SAME incident (the process died between the durable `put` and
  * the upload settling), and the two must be reconciled per INCIDENT — not by any set-level proxy, which
  * cannot tell a redundant blob from one nothing has ever uploaded. So the id rides in the durable FRAME
- * HEADER (below), which is local storage, never the wire.
+ * HEADER (below), which is local storage. The same id also goes on the wire as request.json `idempotency_key` (#708), set by the assembler.
  *
  * Optional because a frame written by an older SDK has no id, and because bundles that never came from
  * `submitReport` (a synthesized native-crash report) have no marker to reconcile against. Absent ⇒ the
@@ -47,7 +47,7 @@ export interface IdentifiedBundle extends Bundle {
   /**
    * When the bundle was FIRST staged, for one moved from another queue (recovery of a dead sibling). Staged
    * under this stamp instead of "now", so a bundle that cannot be delivered still ages out by the TTL rather
-   * than hopping subtree to subtree for ever. Frame-local, like `reportId`: never sent.
+   * than hopping subtree to subtree for ever. Frame-local: never sent.
    */
   readonly firstSeenMs?: number;
 }
@@ -202,8 +202,8 @@ export function frameHeader(bundle: IdentifiedBundle, firstSeenMs?: number): Uin
       // BundleStore contract (which IndexedDB would have to fake anyway).
       ...(firstSeenMs !== undefined ? { firstSeenMs } : {}),
       // Which INCIDENT this blob is (see IdentifiedBundle): the only thing that lets recovery tell a blob
-      // already covered by a pending report marker from one nothing has ever uploaded. Frame-local — it is
-      // not part of `request`, so it never reaches the collector.
+      // already covered by a pending report marker from one nothing has ever uploaded. The assembler also
+      // writes it into `request` as `idempotency_key`, so a re-upload of this frame sends the same key as the original attempt.
       ...(bundle.reportId !== undefined ? { reportId: bundle.reportId } : {}),
     }),
   );
