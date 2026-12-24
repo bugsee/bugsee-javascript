@@ -108,43 +108,42 @@ describe('settleThenReport', () => {
     expect(file).toHaveBeenCalledTimes(4);
   });
 
-  it('files exactly once for a thenable that settles AND throws, or calls both callbacks', () => {
+  it('files exactly once, with the FIRST verdict, for a thenable that settles AND throws, or calls both callbacks', () => {
     const boom = new Error('x');
-    const cases: Array<{ then: (ok: (v: unknown) => void, no: (e: unknown) => void) => void }> = [
-      // biome-ignore lint/suspicious/noThenProperty: hostile thenables are the point of this case
-      {
-        then(ok) {
-          ok(1);
-          throw boom;
-        },
-      },
-      // biome-ignore lint/suspicious/noThenProperty: hostile thenables are the point of this case
-      {
-        then(_ok, no) {
-          try {
-            no(boom);
-          } catch {
-            // the rethrown rejection
-          }
-          throw boom;
-        },
-      },
-      // biome-ignore lint/suspicious/noThenProperty: hostile thenables are the point of this case
-      {
-        then(ok, no) {
-          ok(1);
-          try {
-            no(boom);
-          } catch {
-            // the rethrown rejection
-          }
-        },
-      },
-    ];
-    for (const thenable of cases) {
+    type Cb = { ok: (v: unknown) => void; no: (e: unknown) => void };
+    const swallow = (fn: () => void): void => {
+      try {
+        fn(); // the reject callback rethrows
+      } catch {
+        // swallowed
+      }
+    };
+    const run = (then: (cb: Cb) => void): boolean[] => {
       const file = vi.fn();
+      const thenable = {
+        // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the point of this case
+        then: (ok: (v: unknown) => void, no: (e: unknown) => void) => then({ ok, no }),
+      };
       settleThenReport(() => thenable, file);
-      expect(file).toHaveBeenCalledTimes(1);
-    }
+      return file.mock.calls.map((c) => c[0] as boolean);
+    };
+    expect(
+      run(({ ok }) => {
+        ok(1);
+        throw boom;
+      }),
+    ).toEqual([true]);
+    expect(
+      run(({ no }) => {
+        swallow(() => no(boom));
+        throw boom;
+      }),
+    ).toEqual([false]);
+    expect(
+      run(({ ok, no }) => {
+        ok(1);
+        swallow(() => no(boom));
+      }),
+    ).toEqual([true]);
   });
 });
