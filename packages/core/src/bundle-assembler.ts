@@ -118,8 +118,8 @@ export interface BundleAssemblyContext {
   /** Where the streaming assembler writes the zip as it is built. Default: memory (see {@link BundleSink}). */
   sink?: BundleSink;
   /**
-   * Gives the page its turn (the browser's `scheduler.yield()`): the STREAMING assembler awaits it between entries once a slice of
-   * its reading has run about 16 ms, so a large report is not one long task. Absent (every other runtime, and a crash) = never
+   * Gives the host its turn (the browser's `scheduler.yield()`, `setImmediate` on Node/Bun/Electron main, #738): the STREAMING assembler awaits it between entries once a slice of
+   * its reading has run about 16 ms, so a large report is not one long task. Absent (a runtime with no yield, and a crash) = never
    * yields. It must settle; a rejection is ignored.
    */
   yieldToMain?: () => Promise<void>;

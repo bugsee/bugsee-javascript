@@ -228,7 +228,7 @@ export interface Scheduler {
    */
   postBackground?(callback: () => void): void;
   /**
-   * OPTIONAL (the browser provides it, #519): resolves once the page has had its turn (`scheduler.yield()`). The report assembler
+   * OPTIONAL (the browser provides it, #519; the default scheduler does on runtimes with `setImmediate`, #738): resolves once the host has had its turn (`scheduler.yield()`). The report assembler
    * awaits it between slices of a long read. It MUST settle (a rejection or a throw is ignored; one that never settles would stall that report and those queued behind it).
    */
   yield?(): Promise<void>;
@@ -253,6 +253,20 @@ export const defaultScheduler: Scheduler = {
     return handle;
   },
   clearInterval: (handle) => globalTimers.clearInterval(handle),
+  // The next task (#738): a report read in slices (see `yieldToMain`) lets the host's own requests and timers run between them
+  // instead of holding the loop for the whole assembly. Only where the runtime has `setImmediate` (Node, Bun, Electron's main):
+  // anywhere else the yield is a no-op, because a timer is NOT a safe stand-in: a hidden page throttles it to a second, and a
+  // report that waits a second per slice may never leave before the page is gone. The browser brings its own (visibility-aware)
+  // yield. Read when called: a host or a test that swaps it is honoured.
+  yield: () =>
+    new Promise<void>((resolve) => {
+      const host = globalThis as unknown as { setImmediate?: (callback: () => void) => unknown };
+      if (typeof host.setImmediate === 'function') {
+        host.setImmediate(resolve);
+      } else {
+        resolve();
+      }
+    }),
 };
 
 // The scheduler's yield as the assembler's `yieldToMain`: `async`, so a synchronous throw of a custom scheduler becomes a rejection the
@@ -1759,7 +1773,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         ...(options.fileEncoders !== undefined ? { fileEncoders: options.fileEncoders } : {}),
         ...(options.streamEncoders !== undefined ? { streamEncoders: options.streamEncoders } : {}),
         ...(options.bundleSink !== undefined ? { sink: options.bundleSink } : {}),
-        // Page-friendly assembly (#519), for everything but a crash: a crash's report is the one the page may not outlive, so
+        // Host-friendly assembly (#519 the page, #738 the server's loop), for everything but a crash: a crash's report is the one the page may not outlive, so
         // its OWN assembly is never sliced (it still queues behind a report already assembling). The read yields only between entries, and the capture it reads is already frozen.
         ...(scheduler.yield !== undefined && sent.report.type !== 'crash'
           ? { yieldToMain: yieldOf(scheduler) }

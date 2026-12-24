@@ -34,6 +34,7 @@ import {
   createFileChunkBackend,
   createMemoryCaptureStore,
   createReportingRequest,
+  defaultScheduler,
   defineService,
   getCarrier,
   type HarvestedDump,
@@ -1585,6 +1586,96 @@ describe('launch', () => {
         expect(made).toEqual([]);
         expect(p.exit).not.toHaveBeenCalled();
         expect(p.written.join('')).toContain('warned'); // still printed, as node would
+      });
+
+      // #738: a handled report yields to the loop between slices of its read (the default scheduler's setImmediate), but the report
+      // of a rejection that is about to END the process is assembled without yielding: the flush that precedes the exit has a
+      // fixed deadline, and a busy loop would spend it on turns the dying process no longer owes anyone.
+      describe('pacing of a report assembled by the default scheduler (#738)', () => {
+        const slowClock = (): Clock => {
+          let now = 0;
+          return { wallNow: () => 1000, monotonicNow: () => (now += 20) }; // every reading is a whole slice
+        };
+
+        it('a handled report yields between slices', async () => {
+          const yielded = vi.spyOn(defaultScheduler, 'yield');
+          try {
+            const client = launch(
+              'tok',
+              baseOptions({
+                process: emitterProcess().proc,
+                captureStore: memStore(),
+                clock: slowClock(),
+              }),
+            );
+            client.captureAggregator.addEntry(new CaptureDataEntryBase('log', 1000, { msg: 'a' }));
+            client.captureAggregator.addEntry(new CaptureDataEntryBase('log', 1001, { msg: 'b' }));
+            await client.logException(new Error('handled'));
+            expect(yielded).toHaveBeenCalled();
+            await client.stop();
+          } finally {
+            yielded.mockRestore();
+          }
+        });
+
+        it('a handled report still being read when an uncaught exception ends the process stops yielding from then on', async () => {
+          const p = emitterProcess();
+          const real = defaultScheduler.yield as () => Promise<void>;
+          let calls = 0;
+          const yielded = vi.spyOn(defaultScheduler, 'yield').mockImplementation(() => {
+            calls += 1;
+            if (calls === 1) {
+              p.ee.emit('uncaughtException', new Error('fatal'), 'uncaughtException'); // mid-assembly
+            }
+            return real();
+          });
+          try {
+            const client = launch(
+              'tok',
+              baseOptions({
+                process: p.proc,
+                captureStore: memStore(),
+                clock: slowClock(),
+                shutdownTimeoutMs: FLUSH_MS,
+              }),
+            );
+            for (let i = 0; i < 4; i += 1) {
+              client.captureAggregator.addEntry(
+                new CaptureDataEntryBase('log', 1000 + i, { msg: `m${i}` }),
+              );
+            }
+            await client.logException(new Error('handled'));
+            await waitForExit(p.exit);
+            expect(calls).toBe(1); // the slices after the emit did not yield
+            await client.stop();
+          } finally {
+            yielded.mockRestore();
+          }
+        });
+
+        it('the report of a rejection that ends the process never yields', async () => {
+          const yielded = vi.spyOn(defaultScheduler, 'yield');
+          try {
+            const p = emitterProcess();
+            const client = launch(
+              'tok',
+              baseOptions({
+                process: p.proc,
+                captureStore: memStore(),
+                clock: slowClock(),
+                shutdownTimeoutMs: FLUSH_MS,
+              }),
+            );
+            client.captureAggregator.addEntry(new CaptureDataEntryBase('log', 1000, { msg: 'a' }));
+            client.captureAggregator.addEntry(new CaptureDataEntryBase('log', 1001, { msg: 'b' }));
+            p.ee.emit('unhandledRejection', new Error('fatal rejection'), Promise.resolve());
+            await waitForExit(p.exit);
+            expect(yielded).not.toHaveBeenCalled();
+            await client.stop();
+          } finally {
+            yielded.mockRestore();
+          }
+        });
       });
 
       it('a rejection nobody handles (preserve): flushed (bounded), then exit 1', async () => {

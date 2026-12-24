@@ -49,6 +49,7 @@ import {
   type DetectedReportLimitOptions,
   type DiskPressureState,
   DiskPressureToken,
+  defaultScheduler,
   defineService,
   getCarrierClient,
   getCarrierStatus,
@@ -1160,6 +1161,17 @@ function buildLaunch(
           ]),
     ]);
 
+    // Set by the paths that are about to END the process (below): its last reports are assembled without yielding (#738). The default
+    // scheduler's yield gives the host's loop a turn between slices of a report's read, and the flush that precedes an exit has a
+    // fixed deadline a busy loop would spend on those turns.
+    let processEnding = false;
+    const defaultPacing: Scheduler = {
+      ...defaultScheduler,
+      yield: () =>
+        processEnding
+          ? Promise.resolve()
+          : (defaultScheduler.yield as NonNullable<Scheduler['yield']>)(),
+    };
     const client = createClient({
       // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
       // relaunch, which builds a new client.
@@ -1202,7 +1214,7 @@ function buildLaunch(
         ? { bundleSink: createFileBundleSink(instanceLayout.exportDir) }
         : {}),
       ...(options.clock !== undefined ? { clock: options.clock } : {}),
-      ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+      scheduler: options.scheduler ?? defaultPacing,
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
     });
 
@@ -1586,6 +1598,7 @@ function buildLaunch(
       // with no durable copy (an in-memory launch, recover:false, a failed staging write) its own upload holds the process until it
       // settles, or it would be lost (round 25, core's upload pipeline).
       if (exitsOnUncaught()) {
+        processEnding = true;
         drainServerInstrumentation(true); // a held server report must be in the flush that precedes the exit
         void client.flush(shutdownTimeoutMs).finally(() => {
           proc.exit(1);
@@ -1620,6 +1633,7 @@ function buildLaunch(
       } catch {
         // a flush failure must never replace the rejection's own handling
       }
+      processEnding = true;
       drainServerInstrumentation(true);
       void client.flush(shutdownTimeoutMs).finally(() => {
         // `exitOnUncaught` is NOT consulted here: it is named for uncaught EXCEPTIONS, and `unhandledRejections`
