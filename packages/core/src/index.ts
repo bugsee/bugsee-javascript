@@ -446,9 +446,13 @@ export {
   isDataFrameFile,
   parseLocation,
   parseV8Stack,
+  /** @internal Cross-package seam, not public API (no README): the bound of `scrubStackTextBounded`, for cross-package tests. */
+  SCRUB_INPUT_LIMIT,
   type StackFrame,
   sanitizeQueryTail,
   scrubFramePath,
+  /** @internal Cross-package seam, not public API (no README): the console capture scrubs an Error argument's stack through it, bounded and fail-closed, before any length cap (#700). */
+  scrubStackTextBounded,
   setStackAppRoot,
 } from './stack';
 export {

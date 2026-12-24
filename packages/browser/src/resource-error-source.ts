@@ -1,5 +1,5 @@
 import { type Interceptor, InterceptorBase, neverThrow } from '@bugsee/core';
-import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { type NetworkEvent, type NetworkStage, sanitizeUrl } from '@bugsee/protocol';
 import { ArrayIsArray } from '@bugsee/util';
 
 // Browser RESOURCE-LOAD-FAILURE SOURCE (#492). A broken <img>, a 404 <script>/<link rel=stylesheet>, a media
@@ -40,6 +40,10 @@ export const RESOURCE_ERROR_THROTTLE_MS = 10_000;
 export const RESOURCE_ERROR_MAX_URLS = 200;
 /** Longest URL kept (a data: URI is cut to its header first, so this only bounds a pathological http URL). */
 const MAX_URL_LENGTH = 2048;
+
+/** The address as reported: sanitized WHOLE, then clipped (#700). A cut taken first can land inside a secret (a JWT, a long token) and leave a
+ *  partial the sanitizer's shape rules no longer match, so the head of the secret would ship. */
+const reportable = (raw: string): string => sanitizeUrl(raw).slice(0, MAX_URL_LENGTH);
 
 interface PerformanceLike {
   getEntriesByName(name: string, type?: string): ArrayLike<unknown>;
@@ -132,7 +136,7 @@ function urlOf(el: ElementLike): { url: string; key: string } | undefined {
     return { url: header, key: header };
   }
   // `key` is the FULL address: resource timing names entries by it, and two long URLs sharing a prefix are distinct failures.
-  return { url: raw.slice(0, MAX_URL_LENGTH), key: raw };
+  return { url: reportable(raw), key: raw };
 }
 
 /** HTTP failure status (>= 400) of the matching resource-timing entry (Chrome 109+, Firefox 129+); undefined elsewhere. */
@@ -310,7 +314,9 @@ function describeFontFailures(
     const style = fontText(face.style, 'normal');
     const weight = fontText(face.weight, 'normal');
     const font = `FontFace "${family}" style=${style} weight=${weight}`;
-    const url = resolved?.slice(0, MAX_URL_LENGTH) ?? `font-face:${safeEncode(family)}`;
+    const url =
+      (resolved === undefined ? undefined : reportable(resolved)) ??
+      `font-face:${safeEncode(family)}`;
     const key = resolved ?? `font-face:${family}|${style}|${weight}#${idOf(face)}`;
     const status = statusOf(perf, key);
     return { kind: 'font', url, key, at: now(), font, ...(status !== undefined ? { status } : {}) };

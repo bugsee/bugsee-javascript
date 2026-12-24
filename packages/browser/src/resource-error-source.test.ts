@@ -1,4 +1,4 @@
-import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { type NetworkEvent, type NetworkStage, sanitizeUrl } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import {
   bufferEarlyResourceErrors,
@@ -10,6 +10,8 @@ import {
 } from './resource-error-source';
 
 type Listener = (event: Event) => void;
+
+const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.c2lnbmF0dXJlc2lnbmF0dXJl';
 
 function setup(opts: { performance?: ResourceErrorEnv['performance']; now?: () => number } = {}) {
   const added: Array<{ type: string; listener: Listener; options: unknown }> = [];
@@ -465,6 +467,35 @@ describe('resource error source: URL handling', () => {
     expect(errors.every((e) => e.url.length === 2048 && e.status === 404)).toBe(true);
   });
 
+  // #700: the URL is sanitized WHOLE, then clipped. Cut first, a JWT the 2048-character cut lands inside is a partial token the shape
+  // rule no longer matches, and its head shipped.
+  const HEAD = 'eyJhbGciOiJIUzI1NiJ9';
+
+  it('sanitizes the whole URL BEFORE clipping it (a secret the cut would split is still redacted)', () => {
+    const { events, fire } = setup();
+    fire(el('IMG', { src: `https://x.test/${'a'.repeat(2000)}?v=${JWT}` }));
+    const url = events[1]?.[1].url as string;
+    expect(url).not.toContain(HEAD);
+    expect(url).not.toContain('eyJ');
+    expect(url).toBe(sanitizeUrl(`https://x.test/${'a'.repeat(2000)}?v=${JWT}`));
+  });
+
+  it('still clips the sanitized URL to the bound, and keeps the full raw address as the dedup key', () => {
+    const lookups: string[] = [];
+    const performance = {
+      getEntriesByName: (name: string) => {
+        lookups.push(name);
+        return [{ responseStatus: 404 }];
+      },
+    };
+    const { events, fire } = setup({ performance });
+    const raw = `https://x.test/${'a'.repeat(2100)}?v=${JWT}`;
+    fire(el('IMG', { src: raw }));
+    expect(events[1]?.[1].url).toHaveLength(2048);
+    expect(events[1]?.[1].url).not.toContain('eyJ');
+    expect(lookups).toEqual([raw]);
+  });
+
   it('bounds a pathological http URL', () => {
     const { events, fire } = setup();
     fire(el('IMG', { src: `https://x.test/${'a'.repeat(5000)}` }));
@@ -703,6 +734,15 @@ describe('resource error source: web fonts (#505)', () => {
       timestamp: 5,
       custom: { error: 'FontFace "Inter" style=italic weight=700' },
     });
+  });
+
+  it('sanitizes a font address BEFORE clipping it (#700)', () => {
+    const name = `https://f.test/${'a'.repeat(2000)}.woff2?v=${JWT}`;
+    const { events, fire } = fontSetup({ entries: [entry(name)] });
+    fire([face]);
+    const url = events[1]?.[1].url as string;
+    expect(url).not.toContain('eyJ');
+    expect(url).toBe(sanitizeUrl(name).slice(0, 2048));
   });
 
   it('never guesses an address: ambiguous candidates, several faces, none, or no timing API', () => {
