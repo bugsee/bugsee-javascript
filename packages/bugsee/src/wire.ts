@@ -350,6 +350,8 @@ export function wireUmbrella<C extends BugseeClient>(
     ...(internals.appVersion !== undefined ? { appVersion: internals.appVersion } : {}),
     ...(internals.appBuild !== undefined ? { appBuild: internals.appBuild } : {}),
     ...(internals.deviceId !== undefined ? { deviceId: internals.deviceId } : {}),
+    // Lazy: `api.sessionId` draws its random id on first read (memoized), so it is read when a transaction finishes, not when the extension is built.
+    sessionId: () => internals.api.sessionId,
     ...(internals.onError !== undefined ? { onError: internals.onError } : {}),
     ...(internals.activeSpanStore !== undefined
       ? { activeSpanStore: internals.activeSpanStore }

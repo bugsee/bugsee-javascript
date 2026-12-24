@@ -814,6 +814,54 @@ describe('bugsee umbrella launch', () => {
     expect(wire.attributes?.device_id).toBe(TEST_DEVICE_ID);
   });
 
+  it('stamps the SAME session id the collector session was created with onto uploaded spans (session.id)', async () => {
+    const { scheduler, fire } = fakeScheduler();
+    const sessionBodies: string[] = [];
+    const perf: string[] = [];
+    const otlp: string[] = [];
+    const transport = vi.fn<HttpTransport>(async (url: string, opts: HttpRequestOptions = {}) => {
+      if (url.endsWith('/v2/sessions')) {
+        sessionBodies.push(opts.body as string);
+        return { status: 200, headers: {}, body: jsonBody({ access_token: 'access-tok' }) };
+      }
+      if (url.endsWith('/v2/performance/transactions')) perf.push(opts.body as string);
+      if (url.endsWith('/v1/traces')) otlp.push(opts.body as string);
+      return { status: 200, headers: {}, body: new Uint8Array() };
+    });
+    const client = await track(
+      await launch(
+        'tok',
+        base({
+          carrier: {},
+          scheduler,
+          transport,
+          performanceFlushIntervalMs: 7777,
+          otelExportUrl: 'https://collector.test/v1/traces',
+        }),
+      ),
+    );
+    const txn = client.ext('performance').getActiveSpan() as Transaction;
+    txn.startChildSpan('http.client').finish();
+    txn.finish();
+    await fire(7777);
+    const sessionId = JSON.parse(sessionBodies[0] ?? '{}').session_id as string;
+    expect(sessionId).toMatch(/\S{8,}/);
+    const [wire] = JSON.parse(perf[0] ?? '{}').transactions;
+    expect(wire.attributes['session.id']).toBe(sessionId);
+    expect(wire.spans[0].attributes['session.id']).toBe(sessionId);
+    // The OTLP tee carries the same attribute on its spans (no resource entry: the id is span-level).
+    const otlpSpans = JSON.parse(otlp[0] ?? '{}').resourceSpans[0].scopeSpans[0].spans as {
+      attributes: { key: string; value: { stringValue?: string } }[];
+    }[];
+    expect(otlpSpans.length).toBeGreaterThanOrEqual(2); // the root and its child
+    for (const span of otlpSpans) {
+      expect(span.attributes).toContainEqual({
+        key: 'session.id',
+        value: { stringValue: sessionId },
+      });
+    }
+  });
+
   it('threads appVersion/appBuild from the launch onto the performance transaction wire', async () => {
     const client = await track(
       await launch('tok', base({ carrier: {}, appVersion: '1.2.3', appBuild: '99' })),

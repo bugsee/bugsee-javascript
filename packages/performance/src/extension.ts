@@ -13,6 +13,7 @@ import {
 } from './capture-provider';
 import { createPerformanceController, type PerformanceApi } from './controller';
 import { stampDeviceIdOnWire } from './device-id-attribute';
+import { stampSessionIdOnWire } from './session-id-attribute';
 import type { TransactionWire } from './span';
 import { applySpanFilter } from './span-filter';
 import {
@@ -41,6 +42,12 @@ export interface PerformanceExtensionOptions {
   appBuild?: string;
   /** Stamped as `device_id` on every transaction and span unless the caller already set one. */
   deviceId?: string;
+  /**
+   * The Bugsee session id, stamped as `session.id` on every transaction root and span (SDK-owned: it
+   * replaces an app-set value under that key). A getter, read at finish time: the id is drawn lazily (no random in global scope on
+   * edge runtimes). A throw or a non-string/empty result writes nothing and never loses the transaction.
+   */
+  sessionId?: () => string;
   /** Head sampling decision (built from performanceSampleRate by the launch). Default: sample all. */
   sampler?: () => boolean;
   /** Buffer capacity before FIFO eviction. Default 100. */
@@ -116,6 +123,20 @@ export function createPerformanceExtension(
     options.deviceId === undefined
       ? transaction
       : stampDeviceIdOnWire(transaction, options.deviceId);
+  // Stamped AFTER the span filter, not before: the default sanitizer redacts the key `session.id` (it
+  // normalizes to `sessionid`), which would turn the SDK's own correlation id into `<redacted>`.
+  const stampSessionId = (transaction: TransactionWire): TransactionWire => {
+    if (options.sessionId === undefined) return transaction;
+    let id: unknown;
+    try {
+      id = options.sessionId();
+    } catch {
+      return transaction;
+    }
+    return typeof id === 'string' && id !== ''
+      ? stampSessionIdOnWire(transaction, id)
+      : transaction;
+  };
   const filterTransaction = (transaction: TransactionWire): TransactionWire | null => {
     const filtered = applySpanFilter(
       // Bound every attribute FIRST (raw values on the SDK's own spans too), so the redaction walk and any
@@ -127,7 +148,7 @@ export function createPerformanceExtension(
     );
     // Redaction saw nested attributes as TREES; whatever survives is flattened to scalars / bounded JSON
     // strings here, the wire boundary, because the attribute model downstream reads scalar values.
-    return filtered === null ? null : flattenTransactionAttributes(filtered);
+    return filtered === null ? null : stampSessionId(flattenTransactionAttributes(filtered));
   };
   return {
     name: 'performance',
