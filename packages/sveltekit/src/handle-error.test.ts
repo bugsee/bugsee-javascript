@@ -266,9 +266,12 @@ describe('handleErrorWithBugsee', () => {
 
     it('a <500 error is delegated but never reported, whatever the handler does', async () => {
       const client = fakeClient();
-      await handleErrorWithBugsee(() => Promise.resolve(1), { getClient: () => client })(
+      const handler = vi.fn(() => Promise.resolve(1));
+      const out = await handleErrorWithBugsee(handler, { getClient: () => client })(
         input({ status: 404 }),
       );
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(out).toBe(1);
       expect(client.logException).not.toHaveBeenCalled();
     });
   });

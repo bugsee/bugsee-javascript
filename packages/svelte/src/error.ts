@@ -64,8 +64,9 @@ export function reportSvelteError(
   });
 }
 
-/** Build a SvelteKit `handleError` hook that reports the error (with the route id) and then DELEGATES to the
- *  app's own handler, forwarding its return. Wire it in `src/hooks.client.ts`:
+/** Build a SvelteKit `handleError` hook that DELEGATES to the app's own handler (forwarding its return, throw or
+ *  rejection) and reports the error (with the route id) once it settles: handled if it returned, unhandled if it threw
+ *  or rejected, unhandled with no handler (#697). Wire it in `src/hooks.client.ts`:
  *  `export const handleError = handleErrorWithBugsee(myHandler?)`. */
 export function handleErrorWithBugsee(
   appHandler?: HandleErrorHook,

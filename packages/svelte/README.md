@@ -38,7 +38,7 @@ import { handleErrorWithBugsee } from "@bugsee/svelte";
 export const handleError = handleErrorWithBugsee();
 ```
 
-`handleErrorWithBugsee(appHandler?)` reports the error with its route id, then calls your own handler if you pass one.
+`handleErrorWithBugsee(appHandler?)` calls your own handler if you pass one and reports the error (with its route id) once that handler settles: handled if it returned, unhandled if it threw or rejected (a handler that never settles files nothing). Without a handler the report is unhandled.
 
 ### Route naming (SvelteKit)
 

@@ -83,4 +83,28 @@ describe('settleThenReport', () => {
     expect(settleThenReport(() => null, file)).toBeNull();
     expect(file.mock.calls).toEqual([[true], [true]]);
   });
+
+  it('a non-function `then` is a plain value (recovered), never called', () => {
+    const file = vi.fn();
+    // biome-ignore lint/suspicious/noThenProperty: a non-function `then` is the point of this case
+    const value = { then: 1 };
+    expect(settleThenReport(() => value, file)).toBe(value);
+    expect(file.mock.calls).toEqual([[true]]);
+  });
+
+  it('a throwing `file` never replaces the value, the throw or the rejection', async () => {
+    const file = vi.fn(() => {
+      throw new Error('file failed');
+    });
+    expect(settleThenReport(() => 5, file)).toBe(5);
+    const boom = new Error('app');
+    expect(() =>
+      settleThenReport(() => {
+        throw boom;
+      }, file),
+    ).toThrow(boom);
+    await expect(settleThenReport(() => Promise.resolve(1), file)).resolves.toBe(1);
+    await expect(settleThenReport(() => Promise.reject(boom), file)).rejects.toBe(boom);
+    expect(file).toHaveBeenCalledTimes(4);
+  });
 });

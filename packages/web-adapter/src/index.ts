@@ -3,7 +3,7 @@ export type { Bugsee } from '@bugsee/browser';
 // The app-recovery-path seam (#697): the call-site stack is taken at the hook, the report filed once the app's handler settles.
 export { captureCallSiteStack } from '@bugsee/core';
 export type { PerformanceApi } from '@bugsee/performance';
-/** @internal shared by the adapters; not part of the public API. */
+// `settleThenReport` is @internal (shared by the adapters; not public API; see its definition in @bugsee/util).
 // Re-exported so every render-span integration (React Profiler / Vue mixin / Angular tracker / Svelte
 // init-span) resolves `performance.timeOrigin` through the ONE policy, instead of each restating its own
 // `?? 0` (which admits NaN and a same-clock-in-1970 timeOrigin, mis-anchoring a span nested inside a

@@ -79,7 +79,7 @@ registerClient(PUBLIC_BUGSEE_TOKEN);
 export const handleError = handleErrorWithBugsee();
 ```
 
-`registerClient` returns a Promise of the client. `handleErrorWithBugsee(appHandler?)` reports the error and then calls your own handler if you pass one.
+`registerClient` returns a Promise of the client. `handleErrorWithBugsee(appHandler?)` calls your own handler if you pass one and reports the error once that handler settles: handled if it returned, unhandled if it threw or rejected (a handler that never settles files nothing). Without a handler the report is unhandled. A SvelteKit server error is never a crash.
 
 ### Component names in minified builds (optional)
 
