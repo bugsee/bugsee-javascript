@@ -9,9 +9,9 @@ import {
 } from '@bugsee/web-adapter';
 
 // The @bugsee/svelte ERROR SEAM (the thin seam pattern shared by the frontend adapters, here for SvelteKit). Wraps
-// SvelteKit's `handleError` hook (the user exports it from `src/hooks.client.ts`): report the thrown error
-// to the launched Bugsee client, labeled with the navigation route id, then DELEGATE to the app's own
-// handleError and forward its return (the `App.Error` shape SvelteKit renders). A STRUCTURAL PEER over the
+// SvelteKit's `handleError` hook (the user exports it from `src/hooks.client.ts`): DELEGATE to the
+// app's own handleError (forwarding its return, throw or rejection: the `App.Error` shape SvelteKit renders), then report the thrown error
+// to the launched Bugsee client, labeled with the navigation route id, once that handler settles (#697). A STRUCTURAL PEER over the
 // SvelteKit hook input shape (no `@sveltejs/kit` import) → version-agnostic + unit-testable. v1 = error +
 // routing, client-side; the server `hooks.server.ts` path is a follow-up.
 

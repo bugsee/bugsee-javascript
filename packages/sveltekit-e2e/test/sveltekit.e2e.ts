@@ -141,6 +141,7 @@ describe('@bugsee/sveltekit — real SvelteKit boot e2e', () => {
       strFromU8((errorBundle as ParsedBundle).files['crash.json'] as Uint8Array),
     ) as { handled: boolean };
     expect(crash.handled).toBe(false);
+    expect((errorBundle as { request: { type?: string } }).request.type).toBe('error'); // an error, not a crash report
     expect(collector.sessions.length).toBeGreaterThan(0);
     expect(collector.issues.length).toBeGreaterThan(0);
   });

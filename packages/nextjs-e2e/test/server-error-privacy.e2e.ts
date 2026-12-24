@@ -161,6 +161,7 @@ export { onRequestError } from '@bugsee/nextjs';
       JSON.stringify(b.request).includes('next.request-error'),
     );
     expect(serverError, 'the server-error bundle').toBeDefined();
+    expect((serverError as (typeof bundles)[number]).request).toMatchObject({ type: 'error' }); // an error, not a crash report
     expect(
       readJson<{ handled: boolean }>(serverError as (typeof bundles)[number], 'crash.json').handled,
     ).toBe(false);
