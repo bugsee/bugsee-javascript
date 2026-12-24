@@ -435,17 +435,20 @@ describe('without WeakRef the strong list is bounded', () => {
         t.discover({ shadowRoot: { querySelectorAll: () => [], host: { isConnected: false } } });
       }
       const gone = { isConnected: false };
-      t.discover({ shadowRoot: { querySelectorAll: () => [], host: gone } });
+      const goneRoot = { querySelectorAll: () => [], host: gone } as unknown as QueryRoot;
+      t.discover({ shadowRoot: goneRoot });
       for (let i = 0; i < 2100; i++) {
         t.discover({ shadowRoot: { querySelectorAll: () => [], host: { isConnected: false } } });
       }
-      gone.isConnected = true; // reattached after the prune: documented degradation, the leak bound wins
+      gone.isConnected = true; // reattached after the prune
       const reattached = {
         querySelectorAll: () => [],
         host: { isConnected: true },
       } as unknown as QueryRoot;
       t.discover({ shadowRoot: reattached });
-      expect(t.roots()).toEqual([keeper, reattached]);
+      expect(t.roots()).toEqual([keeper, reattached]); // pruned: not tracked until it is found again
+      t.discover({ shadowRoot: goneRoot }); // the next scan / attachShadow sighting re-registers it
+      expect(t.roots()).toEqual([keeper, reattached, goneRoot]);
     } finally {
       (globalThis as { WeakRef?: unknown }).WeakRef = Original;
     }

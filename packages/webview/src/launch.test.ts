@@ -34,6 +34,7 @@ import {
   SDK_VERSION,
 } from './launch';
 import { SECURE_INPUT_SELECTOR } from './obscuring-source';
+import { getShadowTracker } from './shadow-roots';
 
 /** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
 type UnhandledHost = {
@@ -2788,6 +2789,29 @@ describe('launch (webview)', () => {
         expect(secures()).toBe(before + 1);
         control({ command: 'resume' });
         expect(JSON.parse(fake.global.__bugsee_bridge?.snapshot() ?? '[]')).toEqual(rects);
+      });
+
+      it('a page repeat launch() cannot redirect the shadow tracker error sink to its own onError', () => {
+        const hostSeen: unknown[] = [];
+        const pageSeen: unknown[] = [];
+        const { fake, carrier, dom } = setup({ onError: (e) => hostSeen.push(e) });
+        clients.push(
+          launch('tok', {
+            global: fake.global,
+            document: dom.document as unknown as Document,
+            carrier,
+            scheduler: inertScheduler,
+            captureNetwork: false,
+            onError: (e: unknown) => pageSeen.push(e),
+          } as BugseeWebViewLaunchOptions),
+        );
+        getShadowTracker().discover({
+          get shadowRoot(): never {
+            throw new Error('hostile');
+          },
+        });
+        expect(hostSeen.some((e) => (e as Error).message === 'hostile')).toBe(true);
+        expect(pageSeen.some((e) => (e as Error).message === 'hostile')).toBe(false);
       });
 
       it('a page that calls launch() again with captureObscuring:false changes nothing (the repeat is ignored)', () => {

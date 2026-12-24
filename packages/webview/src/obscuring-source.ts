@@ -57,7 +57,7 @@ const MOTION_ENDS = [
  *  `MOTION_CAP_MS` past the last start event, so a lost end event cannot keep a timer alive. */
 const SAMPLE_MS = 100;
 const MOTION_CAP_MS = 5000;
-/** Without ResizeObserver layout-only changes are caught by this poll (idle cost: one query per period). */
+/** Without ResizeObserver layout-only changes are caught by this poll (idle cost: one full-page shadow-root scan plus one query pair per period). */
 const BACKSTOP_MS = 1000;
 /** Form controls that raise a soft keyboard; a `.bugsee-hide` one is typed `text` (what the legacy script sent). */
 const TEXT_CONTROLS = ['input', 'textarea', 'select'];
@@ -241,6 +241,10 @@ export function createObscuringSource(opts: {
       if (!started) {
         return;
       }
+      if (needScan) {
+        needScan = false;
+        rediscover(); // once per coalesced tick, however many resizes asked
+      }
       refresh();
       if (Date.now() < until) {
         arm();
@@ -250,8 +254,9 @@ export function createObscuringSource(opts: {
     }, SAMPLE_MS);
     (timer as { unref?: () => void }).unref?.();
   };
-  /** Open roots that came with no mutation and no `attachShadow` call (a root made through a replaced `attachShadow`, on an element already in the page). O(page) so only the slow triggers run it, never the motion sampler. */
+  /** Open roots that came with no mutation and no `attachShadow` call (a root made through a replaced `attachShadow`, on an element already in the page). O(page): run at most once per coalesced tick for resize / fonts, once per poll period, never for motion sampling. */
   const rediscover = (): void => shadow.discover(document);
+  let needScan = false;
   const pulse = (ms: number): void => {
     until = MathMax(until, Date.now() + ms);
     arm();
@@ -387,7 +392,7 @@ export function createObscuringSource(opts: {
       opts.resizeObserver ?? (globalThis as { ResizeObserver?: ResizeObserverCtor }).ResizeObserver;
     if (Resize !== undefined) {
       const resize = new Resize(() => {
-        rediscover();
+        needScan = true;
         pulse(0);
       });
       for (const el of [document.documentElement, document.body]) {
@@ -406,7 +411,7 @@ export function createObscuringSource(opts: {
     }
     const fonts = document.fonts;
     const onFonts = (): void => {
-      rediscover();
+      needScan = true;
       pulse(0);
     };
     // `ready` settles once for the first load; `loadingdone` covers every later swap (a font that arrives after the first layout).

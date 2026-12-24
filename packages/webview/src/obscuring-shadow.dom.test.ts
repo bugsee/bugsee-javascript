@@ -435,6 +435,23 @@ describe('createObscuringSource: layout-only freshness', () => {
     }
   });
 
+  it('a burst of resizes triggers ONE page scan, in the coalesced tick, not one per callback', () => {
+    const discover = vi.fn(tracker.discover);
+    const src = make({ shadow: { ...tracker, discover } as never });
+    src.start();
+    discover.mockClear();
+    for (let i = 0; i < 40; i++) {
+      FakeResize.instances[0]?.cb();
+    }
+    expect(discover).not.toHaveBeenCalled(); // nothing synchronous in the observer callback
+    vi.advanceTimersByTime(1000);
+    expect(discover).toHaveBeenCalledTimes(1);
+    document.body.dispatchEvent(new Event('transitionrun', { bubbles: true })); // motion sampling never scans
+    vi.advanceTimersByTime(1000);
+    expect(discover).toHaveBeenCalledTimes(1);
+    src.stop();
+  });
+
   it('uses no poll when a ResizeObserver exists', () => {
     const src = make();
     src.start();

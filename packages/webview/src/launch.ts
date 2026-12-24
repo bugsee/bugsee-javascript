@@ -551,9 +551,6 @@ export function launchWithSeams(
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
   const options = withGuardedOnError(rawOptions);
-  if (options.onError !== undefined) {
-    setShadowErrorSink(options.onError);
-  }
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const carrier = options.carrier;
   const global = (options.global ?? globalThis) as { __bugsee_bridge?: unknown };
@@ -585,6 +582,10 @@ export function launchWithSeams(
       : inertClient(options.onError, carrier);
   }
 
+  // Only the FIRST launch names the sink: a page's repeat launch() (returned above) must not redirect the tracker's reports.
+  if (options.onError !== undefined) {
+    setShadowErrorSink(options.onError);
+  }
   const resolved = resolveLaunchOptions(
     options as unknown as Record<string, unknown>,
     WEBVIEW_OPTION_DEFINITIONS,

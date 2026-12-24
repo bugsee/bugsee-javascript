@@ -82,7 +82,14 @@ export function createShadowTracker(opts: {
     refs.push(WeakRefCtor !== undefined ? new WeakRefCtor(root) : { deref: () => root });
     if (WeakRefCtor === undefined && refs.length > STRONG_CAP) {
       // No WeakRef: nothing else ever lets a discarded component's root go. Forget the ones whose host is out of the document.
-      refs = refs.filter((r) => r.deref()?.host?.isConnected !== false);
+      refs = refs.filter((r) => {
+        const kept = r.deref();
+        const keep = kept?.host?.isConnected !== false;
+        if (!keep && kept !== undefined) {
+          known.delete(kept); // forgotten for good would mean a reattached host is never tracked again: let it re-register
+        }
+        return keep;
+      });
     }
     for (const fn of listeners) {
       safe(() => fn(root));
