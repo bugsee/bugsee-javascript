@@ -83,6 +83,7 @@ describe('installBugseeNitroEdge', () => {
     expect(second.logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(second.flush).toHaveBeenCalledTimes(1);
@@ -168,6 +169,7 @@ describe('installBugseeNitroEdge', () => {
     expect(client.logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(client.flush).toHaveBeenCalledTimes(1);
@@ -503,8 +505,10 @@ describe('installBugseeNitroEdge — a thrown string', () => {
     const options = (client.logException.mock.calls[0] as unknown as [unknown, unknown])[1] as {
       callSiteStack?: string;
       mechanism?: string;
+      unhandled?: boolean;
     };
     expect(options.mechanism).toBe('http-error');
+    expect(options.unhandled).toBe(true);
     expect(options.callSiteStack).toContain('nitroRequestHandler');
     expect(options.callSiteStack).not.toContain('onNitroError');
   });

@@ -237,6 +237,7 @@ describe('reportErrorOnce', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });

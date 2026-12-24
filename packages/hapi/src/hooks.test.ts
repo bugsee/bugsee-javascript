@@ -239,7 +239,7 @@ describe('setupHapi extensions', () => {
     cap.onPreResponse?.(r, h);
     expect(logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', unhandled: true }),
     );
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/{id}');
     expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 500);
@@ -275,7 +275,7 @@ describe('setupHapi extensions', () => {
     cap.onPreResponse?.(req({ response: err }), h);
     expect(logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', unhandled: true }),
     );
   });
 
@@ -432,7 +432,7 @@ describe('re-entrancy with the http-layer owner', () => {
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
     expect(logException).toHaveBeenCalledWith(
       expect.objectContaining({ isBoom: true }),
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', unhandled: true }),
     );
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
   });

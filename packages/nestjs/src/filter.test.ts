@@ -60,6 +60,7 @@ describe('BugseeExceptionFilter', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(superCatch).toHaveBeenCalledWith(err, h); // Nest still formats the response
@@ -109,7 +110,7 @@ describe('BugseeExceptionFilter', () => {
     filter.catch(httpErr, host(req()));
     expect(logException).toHaveBeenCalledWith(
       httpErr,
-      expect.objectContaining({ mechanism: 'http-error', detected: true }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true, unhandled: true }),
     );
   });
 
@@ -135,7 +136,7 @@ describe('BugseeExceptionFilter', () => {
 });
 
 describe('BugseeExceptionCaptured (decorator escape hatch)', () => {
-  it('wraps a filter catch to report first, then calls the original and returns its value', () => {
+  it('wraps a filter catch: calls the original, returns its value, files HANDLED (the filter returned)', () => {
     const logException = vi.fn(() => Promise.resolve());
     const original = vi.fn(() => 'original-return');
     const descriptor: PropertyDescriptor = { value: original };
@@ -158,6 +159,113 @@ describe('BugseeExceptionCaptured (decorator escape hatch)', () => {
     });
     expect(original).toHaveBeenCalledWith(err, h);
     expect(ret).toBe('original-return');
+  });
+
+  // The app's own filter is a recovery path the decorator can SEE (#689): the verdict is filed after it settles.
+  const decorate = (
+    original: (...args: never[]) => unknown,
+    logException: ReturnType<typeof vi.fn>,
+    over: { shouldReport?: (e: unknown) => boolean } = {},
+  ) => {
+    const descriptor: PropertyDescriptor = { value: original };
+    BugseeExceptionCaptured({ getClient: () => fakeClient({ logException }), ...over })(
+      {},
+      'catch',
+      descriptor,
+    );
+    return descriptor.value as (e: unknown, host: ArgumentsHost) => unknown;
+  };
+  const optionsOf = (logException: ReturnType<typeof vi.fn>, call = 0) =>
+    logException.mock.calls[call]?.[1] as { unhandled?: boolean; mechanism: string };
+
+  it('files UNHANDLED when the app filter throws, and rethrows that same error (one report)', () => {
+    const logException = vi.fn((_e?: unknown, _o?: unknown) => Promise.resolve());
+    const filterError = new Error('filter broke');
+    const wrapped = decorate(() => {
+      throw filterError;
+    }, logException);
+    const err = new Error('boom');
+    expect(() => wrapped(err, host(req()))).toThrow(filterError);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(err);
+    expect(optionsOf(logException)).toMatchObject({ mechanism: 'http-error', unhandled: true });
+  });
+
+  it('files HANDLED only AFTER an async app filter resolves, and returns its resolved value', async () => {
+    const logException = vi.fn((_e?: unknown, _o?: unknown) => Promise.resolve());
+    let release: (v: string) => void = () => {};
+    const wrapped = decorate(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+      logException,
+    );
+    const result = wrapped(new Error('boom'), host(req())) as Promise<string>;
+    expect(logException).not.toHaveBeenCalled(); // the app has not recovered yet
+    release('done');
+    await expect(result).resolves.toBe('done');
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect('unhandled' in optionsOf(logException)).toBe(false);
+  });
+
+  it('files UNHANDLED when an async app filter rejects, and propagates that rejection', async () => {
+    const logException = vi.fn((_e?: unknown, _o?: unknown) => Promise.resolve());
+    const filterError = new Error('async filter broke');
+    const wrapped = decorate(() => Promise.reject(filterError), logException);
+    await expect(wrapped(new Error('boom'), host(req())) as Promise<unknown>).rejects.toBe(
+      filterError,
+    );
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(optionsOf(logException).unhandled).toBe(true);
+  });
+
+  it('keeps the hook call site across the async wait (a thrown string has no stack of its own)', async () => {
+    const logException = vi.fn((_e?: unknown, _o?: unknown) => Promise.resolve());
+    const wrapped = decorate(async () => {
+      await Promise.resolve();
+    }, logException);
+    function nestExceptionsHandler(): Promise<unknown> {
+      return wrapped('thrown string', host(req())) as Promise<unknown>;
+    }
+    await nestExceptionsHandler();
+    const stack = (logException.mock.calls[0]?.[1] as { callSiteStack?: string }).callSiteStack;
+    expect(stack).toContain('nestExceptionsHandler');
+    expect(stack).not.toContain('bugseeCapturedCatch');
+  });
+
+  it('files UNHANDLED for a hostile `then` getter, and for a `then` that throws when called', () => {
+    const logException = vi.fn((_e?: unknown, _o?: unknown) => Promise.resolve());
+    const hostile = Object.defineProperty({}, 'then', {
+      get(): never {
+        throw new Error('getter');
+      },
+    });
+    const wrapped = decorate(() => hostile, logException);
+    expect(wrapped(new Error('a'), host(req()))).toBe(hostile);
+    const throwing = Object.defineProperty({}, 'then', {
+      value: () => {
+        throw new Error('then');
+      },
+    });
+    const wrapped2 = decorate(() => throwing, logException);
+    expect(wrapped2(new Error('b'), host(req()))).toBe(throwing);
+    expect(optionsOf(logException, 0).unhandled).toBe(true);
+    expect(optionsOf(logException, 1).unhandled).toBe(true);
+  });
+
+  it('treats a non-callable `then` as a plain return value (handled)', () => {
+    const logException = vi.fn((_e?: unknown, _o?: unknown) => Promise.resolve());
+    const wrapped = decorate(() => Object.defineProperty({}, 'then', { value: 1 }), logException);
+    wrapped(new Error('a'), host(req()));
+    expect('unhandled' in optionsOf(logException)).toBe(false);
+  });
+
+  it('keeps the shouldReport filter: a skipped 4xx files nothing even after the filter settles', async () => {
+    const logException = vi.fn((_e?: unknown, _o?: unknown) => Promise.resolve());
+    const wrapped = decorate(async () => {}, logException, { shouldReport: () => false });
+    await wrapped(new Error('boom'), host(req()));
+    expect(logException).not.toHaveBeenCalled();
   });
 
   it('calls the original even when no client is launched', () => {

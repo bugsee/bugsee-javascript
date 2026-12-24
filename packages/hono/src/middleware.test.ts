@@ -205,6 +205,7 @@ describe('bugseeHono', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
@@ -233,7 +234,7 @@ describe('bugseeHono', () => {
     );
     expect(logException).toHaveBeenCalledWith(
       httpErr,
-      expect.objectContaining({ mechanism: 'http-error', detected: true }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true, unhandled: true }),
     );
   });
 
@@ -246,6 +247,7 @@ describe('bugseeHono', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -371,6 +373,7 @@ describe('refactor: route fallback + re-entrancy', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op

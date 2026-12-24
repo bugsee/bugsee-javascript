@@ -25,6 +25,11 @@ export interface ReportServerErrorOptions {
   /** `logException` mechanism. Default `'http-error'`. */
   mechanism?: NonNullable<InternalLogExceptionOptions['mechanism']>;
   /**
+   * File the report as UNHANDLED (`handled: false`, never a crash: the server survives): the framework's hook saw the error and no app
+   * recovery path the SDK can see answered it (#689). Default `false` (handled), which the other adapters rely on.
+   */
+  unhandled?: boolean;
+  /**
    * The adapter's outermost function (its hook closure). For a value with no stack of its own (a thrown string), the report's location
    * is the framework's call into the application, with every frame up to and including this function dropped. Defaults to
    * {@link reportServerError}.
@@ -85,6 +90,7 @@ export function reportServerError(error: unknown, options: ReportServerErrorOpti
     void asInternalClient(client).logException(error, {
       mechanism: options.mechanism ?? 'http-error',
       detected: true, // a request error the adapter caught: flood-controlled like an HTTP error (the app's own logException is not)
+      ...(options.unhandled === true ? { unhandled: true } : {}),
       ...(options.attribution !== undefined
         ? {
             extraDescription: renderAttribution(

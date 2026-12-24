@@ -236,6 +236,7 @@ describe('onError hook', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(done).toHaveBeenCalledTimes(1);
@@ -477,6 +478,7 @@ describe('review-driven coverage', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -491,6 +493,7 @@ describe('review-driven coverage', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect('http.route' in ctx.attributes).toBe(false);

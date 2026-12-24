@@ -133,6 +133,7 @@ export {
   getActiveServerSpan,
   openServerContext,
   openServerRequest,
+  type ReportServerThrownOptions,
   reportServerThrown,
   runServerRequest,
   type ServerInstrumentOptions,

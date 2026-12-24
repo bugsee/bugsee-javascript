@@ -152,6 +152,7 @@ export function installBugseeNitro(
       callSiteBoundary: bugseeNuxtErrorHook,
       attribution: { name: 'nuxt.request-error', params: requestErrorParams(context) },
       mechanism: 'http-error',
+      unhandled: true, // Nitro's `error` hook is no recovery path: the response is Nitro's own error page (#689)
     });
   });
 

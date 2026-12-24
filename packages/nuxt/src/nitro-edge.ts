@@ -164,6 +164,7 @@ export function installBugseeNitroEdge(
           await asInternalClient(target).logException(error, {
             mechanism: 'http-error',
             detected: true, // a request error the hook caught: flood-controlled like an HTTP error
+            unhandled: true, // Nitro's `error` hook is no recovery path, and the isolate survives: `handled: false`, never a crash (#689)
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
           });
           // `undefined` (Infinity / 2^31-1 ms or more, see resolveFlushTimeout) is the unbounded form.

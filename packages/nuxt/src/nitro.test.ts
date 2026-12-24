@@ -132,7 +132,7 @@ describe('installBugseeNitro', () => {
 
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error', detected: true }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true, unhandled: true }),
     );
     expect(descriptionOf(client)).toBe(
       renderAttribution(NAME, { method: 'POST', path: '/api/x', tags: ['request'] }),
@@ -172,10 +172,11 @@ describe('installBugseeNitro', () => {
     expect(client.logException).toHaveBeenCalledTimes(1);
     const [reported, opts] = client.logException.mock.calls[0] as unknown as [
       unknown,
-      { mechanism?: string },
+      { mechanism?: string; unhandled?: boolean },
     ];
     expect(reported === err).toBe(true);
     expect(opts.mechanism).toBe('http-error');
+    expect(opts.unhandled).toBe(true);
   });
 
   it('does NOT report an expected H3 client error (statusCode < 500, e.g. 404/422)', () => {
@@ -225,7 +226,7 @@ describe('installBugseeNitro', () => {
 
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error', detected: true }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true, unhandled: true }),
     );
     expect(descriptionOf(client)).toBe(renderAttribution(NAME, { tags: ['unhandledRejection'] }));
   });
@@ -248,6 +249,7 @@ describe('installBugseeNitro', () => {
       expect.objectContaining({
         mechanism: 'http-error',
         detected: true,
+        unhandled: true,
         callSiteStack: expect.any(String),
       }),
     );

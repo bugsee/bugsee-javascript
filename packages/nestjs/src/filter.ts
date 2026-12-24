@@ -1,5 +1,6 @@
-import { readCallerOptions } from '@bugsee/core';
+import { captureCallSiteStack, readCallerOptions } from '@bugsee/core';
 import type { Bugsee } from '@bugsee/node';
+import { ReflectApply } from '@bugsee/util';
 import { type ArgumentsHost, Catch } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import {
@@ -64,8 +65,14 @@ export { BugseeExceptionFilter };
 
 /**
  * Method decorator for users who already have their OWN global exception filter (two catch-all filters
- * would collide). Apply it to your filter's `catch` method: it reports the exception to Bugsee, then runs
- * your original `catch` unchanged. This is the escape hatch instead of registering {@link BugseeExceptionFilter}.
+ * would collide). Apply it to your filter's `catch` method: it runs your original `catch` unchanged and reports the exception to
+ * Bugsee once that filter has settled. Your filter is the app's recovery path, so the report is HANDLED when it returns (or
+ * resolves) and UNHANDLED when it throws (or rejects): the error then escaped the app (#689). This is the escape hatch instead of
+ * registering {@link BugseeExceptionFilter}.
+ *
+ * With the default `interceptor` seam installed the interceptor has already filed the error (unhandled) before any filter runs,
+ * and the client keeps ONE report per error, so the interceptor's verdict stands; use `errorCapture: 'filter'` or the decorator alone
+ * for the filter's verdict to count.
  */
 export function BugseeExceptionCaptured(givenOptions: NestAdapterOptions = {}): MethodDecorator {
   // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw out of the class definition.
@@ -83,22 +90,64 @@ export function BugseeExceptionCaptured(givenOptions: NestAdapterOptions = {}): 
       host: ArgumentsHost,
       ...rest: unknown[]
     ) => unknown;
-    descriptor.value = function (
+    descriptor.value = function bugseeCapturedCatch(
       this: unknown,
       exception: unknown,
       host: ArgumentsHost,
       ...rest: unknown[]
     ): unknown {
-      try {
-        const client = getClient();
-        if (client !== undefined) {
-          const req = host.switchToHttp().getRequest<NestHttpRequest>();
-          reportErrorOnce(client, exception, { shouldReport, route: matchedRoute(req) });
+      // Taken NOW: a report filed after an async filter settles would see only microtask frames.
+      const callSiteStack = captureCallSiteStack(bugseeCapturedCatch);
+      const file = (recovered: boolean): void => {
+        try {
+          const client = getClient();
+          if (client !== undefined) {
+            const req = host.switchToHttp().getRequest<NestHttpRequest>();
+            reportErrorOnce(client, exception, {
+              shouldReport,
+              route: matchedRoute(req),
+              recovered,
+              ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+            });
+          }
+        } catch {
+          // never let reporting break the user's filter
         }
-      } catch {
-        // never let reporting break the user's filter
+      };
+      let result: unknown;
+      try {
+        result = original.apply(this, [exception, host, ...rest]);
+      } catch (thrown) {
+        file(false); // the app's filter itself failed: nobody recovered
+        throw thrown;
       }
-      return original.apply(this, [exception, host, ...rest]);
+      // `then` is read ONCE and called through that reference: a hostile getter or a throwing `then` proves no recovery.
+      let thenFn: unknown;
+      try {
+        thenFn = (result as { then?: unknown } | null | undefined)?.then;
+      } catch {
+        file(false);
+        return result;
+      }
+      if (typeof thenFn !== 'function') {
+        file(true);
+        return result;
+      }
+      try {
+        return ReflectApply(thenFn, result, [
+          (value: unknown) => {
+            file(true);
+            return value;
+          },
+          (thrown: unknown) => {
+            file(false);
+            throw thrown;
+          },
+        ]);
+      } catch {
+        file(false);
+        return result;
+      }
     };
     return descriptor;
   };

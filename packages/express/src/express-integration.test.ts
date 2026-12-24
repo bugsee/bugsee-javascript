@@ -92,12 +92,15 @@ function recordingTransport() {
 interface ParsedBundle {
   request: { email?: string; context_id?: string; type: string; source: { mechanism: string } };
   logs: Array<{ message: string; context_id?: string }>;
+  /** `crash.json`: a request error the app did not recover from is `handled: false`, never a crash (#689). */
+  crash: { handled: boolean };
 }
 const parseBundle = (zip: Uint8Array): ParsedBundle => {
   const files = unzipSync(zip) as Record<string, Uint8Array>;
   const logsFile = files['logs.json'];
   return {
     request: JSON.parse(strFromU8(files['request.json'] as Uint8Array)),
+    crash: JSON.parse(strFromU8(files['crash.json'] as Uint8Array)),
     logs: logsFile !== undefined ? JSON.parse(strFromU8(logsFile)) : [], // a route may log nothing
   };
 };
@@ -176,6 +179,7 @@ describe('express adapter — real-server concurrency isolation (e2e)', () => {
       // request's line — a leaked context would put the wrong user's line under the report's context_id.
       for (const p of parsed) {
         expect(p.request.source.mechanism).toBe('http-error');
+        expect(p.crash.handled).toBe(false);
         const ownLine = p.logs.find((l) => l.context_id === p.request.context_id);
         expect(ownLine?.message).toBe(`processing for ${p.request.email}`);
       }
@@ -227,6 +231,7 @@ describe('express adapter — real-server concurrency isolation (e2e)', () => {
       expect(bundles).toHaveLength(1);
       const bundle = parseBundle(bundles[0] as Uint8Array);
       expect(bundle.request.source.mechanism).toBe('http-error');
+      expect(bundle.crash.handled).toBe(false);
       expect(bundle.request.email).toBe('dave@x.com');
       expect(bundle.request.context_id).toBeDefined();
     } finally {
@@ -357,6 +362,7 @@ describe('express adapter — real-server concurrency isolation (e2e)', () => {
           expect(strFromU8(bytes).includes(SECRET), `${SECRET} in ${name}`).toBe(false);
         }
         expect(parseBundle(zip).request.source.mechanism).toBe('http-error');
+        expect(parseBundle(zip).crash.handled).toBe(false);
       }
       // Told once per broken result: the copy with a bad field and the in-place wrong types. A copy without its
       // attributes is not broken (round 14: attributes are optional; removing them sends none).
@@ -488,6 +494,7 @@ describe('express adapter — a broken context never costs the report (round 19)
       expect(await client.flush(5000)).toBe(true);
       expect(bundles).toHaveLength(1);
       expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+      expect(parseBundle(bundles[0] as Uint8Array).crash.handled).toBe(false);
     } finally {
       close();
     }
@@ -508,6 +515,7 @@ describe('express adapter — a broken context never costs the report (round 19)
       expect(await client.flush(5000)).toBe(true);
       expect(bundles).toHaveLength(1);
       expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+      expect(parseBundle(bundles[0] as Uint8Array).crash.handled).toBe(false);
     } finally {
       close();
     }

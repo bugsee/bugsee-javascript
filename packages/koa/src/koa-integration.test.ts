@@ -54,12 +54,15 @@ function recordingTransport() {
 interface ParsedBundle {
   request: { email?: string; context_id?: string; source: { mechanism: string } };
   logs: Array<{ message: string; context_id?: string }>;
+  /** `crash.json`: a request error the app did not recover from is `handled: false`, never a crash (#689). */
+  crash: { handled: boolean };
 }
 const parseBundle = (zip: Uint8Array): ParsedBundle => {
   const files = unzipSync(zip) as Record<string, Uint8Array>;
   const logsFile = files['logs.json'];
   return {
     request: JSON.parse(strFromU8(files['request.json'] as Uint8Array)),
+    crash: JSON.parse(strFromU8(files['crash.json'] as Uint8Array)),
     logs: logsFile !== undefined ? JSON.parse(strFromU8(logsFile)) : [],
   };
 };
@@ -149,6 +152,7 @@ describe('@bugsee/koa — real Koa server (e2e)', () => {
     expect(await client.flush(5000)).toBe(true);
     expect(bundles).toHaveLength(1); // only the genuine handler error
     expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+    expect(parseBundle(bundles[0] as Uint8Array).crash.handled).toBe(false);
   });
 
   it('preserves the original response (404 stays 404, ok stays ok)', async () => {

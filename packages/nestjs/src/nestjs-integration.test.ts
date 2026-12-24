@@ -10,6 +10,7 @@ import {
 import { strFromU8, unzipSync } from '@bugsee/util';
 import type { CanActivate, INestApplication } from '@nestjs/common';
 import {
+  Catch,
   Controller,
   ForbiddenException,
   Get,
@@ -22,7 +23,12 @@ import {
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterEach, describe, expect, it } from 'vitest';
-import { type SetupNestOptions, setupNest } from './index';
+import {
+  BugseeExceptionCaptured,
+  createBugseeMiddleware,
+  type SetupNestOptions,
+  setupNest,
+} from './index';
 
 /**
  * Wait for the expected number of bundles, rather than for `flush()` to return.
@@ -109,12 +115,15 @@ function recordingTransport() {
 interface ParsedBundle {
   request: { email?: string; context_id?: string; source: { mechanism: string } };
   logs: Array<{ message: string; context_id?: string }>;
+  /** `crash.json`: a request error the app did not recover from is `handled: false`, never a crash (#689). */
+  crash: { handled: boolean };
 }
 const parseBundle = (zip: Uint8Array): ParsedBundle => {
   const files = unzipSync(zip) as Record<string, Uint8Array>;
   const logsFile = files['logs.json'];
   return {
     request: JSON.parse(strFromU8(files['request.json'] as Uint8Array)),
+    crash: JSON.parse(strFromU8(files['crash.json'] as Uint8Array)),
     logs: logsFile !== undefined ? JSON.parse(strFromU8(logsFile)) : [],
   };
 };
@@ -221,6 +230,7 @@ async function boot(
   setup: SetupNestOptions,
   requestContextStore?: RequestContextStore,
   onError?: (error: unknown) => void,
+  wire?: (app: INestApplication) => void,
 ): Promise<{ url: string; bundles: Uint8Array[]; client: Bugsee }> {
   const { transport, bundles } = recordingTransport();
   const client = launch('tok', {
@@ -238,7 +248,8 @@ async function boot(
   activeClient = client;
   const app = await NestFactory.create(AppModule, { logger: false });
   apps.push(app);
-  setupNest(app, { user: (req) => hdr(req as never, 'x-user'), ...setup });
+  if (wire !== undefined) wire(app);
+  else setupNest(app, { user: (req) => hdr(req as never, 'x-user'), ...setup });
   await app.listen(0, '127.0.0.1');
   const url = (await app.getUrl()).replace('[::1]', '127.0.0.1');
   return { url, bundles, client };
@@ -256,6 +267,7 @@ describe('@bugsee/nestjs — real Nest app (e2e)', () => {
     expect(bundles).toHaveLength(2);
     for (const b of bundles.map(parseBundle)) {
       expect(b.request.source.mechanism).toBe('http-error');
+      expect(b.crash.handled).toBe(false);
     }
   });
 
@@ -273,6 +285,7 @@ describe('@bugsee/nestjs — real Nest app (e2e)', () => {
     await waitForBundles(bundles, 1);
     expect(bundles).toHaveLength(1);
     expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+    expect(parseBundle(bundles[0] as Uint8Array).crash.handled).toBe(false);
   });
 
   it("'both' captures guard + handler errors and reports a handler error ONCE (dedup)", async () => {
@@ -429,6 +442,7 @@ describe('@bugsee/nestjs — a broken context never costs the report (round 19)'
     await waitForBundles(bundles, 1);
     expect(bundles).toHaveLength(1);
     expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+    expect(parseBundle(bundles[0] as Uint8Array).crash.handled).toBe(false);
   };
 
   it.each(
@@ -499,5 +513,40 @@ describe('@bugsee/nestjs — a context field the app broke with an accessor neve
     expect(request.source.mechanism).toBe('http-error');
     expect(typeof request.context_id === 'string').toBe(hasId);
     expect(told.filter((t) => t.includes(text))).toHaveLength(1);
+  });
+});
+
+// #689: an exception filter the APP owns is a recovery path the SDK can see through `BugseeExceptionCaptured`: the report waits for
+// the filter's verdict. Wired by hand (no interceptor), because the interceptor files first and the client keeps one report per error.
+@Catch()
+class AppOwnedFilter {
+  @BugseeExceptionCaptured()
+  catch(
+    exception: unknown,
+    host: { switchToHttp(): { getResponse(): { status(n: number): { json(b: unknown): void } } } },
+  ): void {
+    host
+      .switchToHttp()
+      .getResponse()
+      .status(500)
+      .json({ recoveredBy: 'app-filter', message: (exception as Error).message });
+  }
+}
+
+describe('@bugsee/nestjs — app-owned ExceptionFilter (real Nest app, #689)', () => {
+  it('files HANDLED when the app filter answered the request, and the app response is untouched', async () => {
+    const { url, bundles, client } = await boot({}, undefined, undefined, (app) => {
+      app.use(createBugseeMiddleware({}));
+      app.useGlobalFilters(new AppOwnedFilter());
+    });
+    const res = await fetchWithDeadline(`${url}/handler-error`);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ recoveredBy: 'app-filter', message: 'handler boom' });
+    expect(await client.flush(5000)).toBe(true);
+    await waitForBundles(bundles, 1);
+    expect(bundles).toHaveLength(1);
+    const bundle = parseBundle(bundles[0] as Uint8Array);
+    expect(bundle.request.source.mechanism).toBe('http-error');
+    expect(bundle.crash.handled).toBe(true);
   });
 });
