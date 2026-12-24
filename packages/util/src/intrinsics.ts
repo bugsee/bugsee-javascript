@@ -60,6 +60,11 @@ export const NumberParseInt = Number.parseInt;
 export const NumberParseFloat = Number.parseFloat;
 export const MathMax = Math.max;
 export const MathMin = Math.min;
+// Brand checks: `.call(value)` throws unless `value` really is that wrapper (any realm), which `instanceof` cannot tell.
+export const NumberPrototypeValueOf = Number.prototype.valueOf;
+export const BooleanPrototypeValueOf = Boolean.prototype.valueOf;
+export const StringPrototypeValueOf = String.prototype.valueOf;
+export const BigIntPrototypeValueOf = BigInt.prototype.valueOf;
 export const MathFloor = Math.floor;
 export const MathCeil = Math.ceil;
 export const MathRound = Math.round;

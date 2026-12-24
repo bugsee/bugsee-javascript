@@ -231,7 +231,12 @@ const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry be
 // gzip (the lookbehind-free rules cost +246 / +107 on the PR's own base; the esbuild target itself costs 0 B). The limits do not move: 1,051 B raw /
 // 1,365 B gzip of headroom remain.
 // The sub-frame script (below) has its own, much smaller budget.
-const RAW_BUDGET = 272 * KB;
+// Raised again, on purpose, to 273 KiB raw (279,552 B), gzip unchanged (94 KiB, 96,256 B), under the owner's standing approval for the Web API audit
+// series (2026-12-25, #734, measured after rebasing onto #735 / #741 / #743 / #745): 277,025 B raw / 94,734 B gzip at the #735 measure to 278,703 B raw /
+// 95,463 B gzip with this change (the 272 KiB raw limit, 278,528 B, exceeded by 175 B). 849 B of raw headroom, 793 B on gzip. The growth is the serializer's
+// size / depth / string bounds in `@bugsee/util` `jsonSafeStringify` (`boundWidth`, the wrapper brand checks, the depth, object-count and string-length
+// tracking) that the console interceptor bundles. No structural fix: shared by every runtime.
+const RAW_BUDGET = 273 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 const FRAME_RAW_BUDGET = 10.5 * KB;
