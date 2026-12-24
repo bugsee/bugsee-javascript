@@ -159,6 +159,7 @@ import type { ReportMarkerStore } from './report-marker-store';
 import {
   attributesSettled,
   carryAttributeDecision,
+  carryIdempotencyKey,
   createReportingRequest,
   describeNonRequest,
   emailSettled,
@@ -2363,7 +2364,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     const result = filterReport(request, admit, prefillEmail, probe);
     if (result !== null) settleDecidedEmail(probe, result);
     // The handlers were shown the attributes (`populateAttributes` marked `request`): what is returned stands for them, a copy included.
-    if (result !== null) carryAttributeDecision(request, result);
+    if (result !== null) {
+      carryAttributeDecision(request, result);
+      carryIdempotencyKey(request, result); // and the key its producer named (#731)
+    }
     return result;
   };
   const filterReport = (

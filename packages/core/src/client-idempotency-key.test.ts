@@ -100,7 +100,7 @@ describe('idempotency_key: one report, one key, on every attempt', () => {
   });
 
   // #731: a provider that already knows the key (a Crashpad dump's `nc-` key) names it on the request.
-  it('a request built with an idempotencyKey sends exactly that key, and it is the report id the marker is stored under', async () => {
+  it('a request built with an idempotencyKey sends exactly that key, as wire key and bundle reportId', async () => {
     const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
     const client = createClient({
       uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
@@ -135,5 +135,93 @@ describe('idempotency_key: one report, one key, on every attempt', () => {
     const sent = (live.mock.calls[0]?.[0] as Bundle).request.idempotency_key;
     expect(sent).not.toBe(bad);
     expect(sent).toEqual(expect.any(String));
+  });
+
+  it.each([
+    ['a copy', (r: ReportingRequest): unknown => ({ ...r, report: { ...r.report } })],
+    ['the same object', (r: ReportingRequest): unknown => r],
+    [
+      'a copy failing the checks (neutralised)',
+      (r: ReportingRequest): unknown => ({ ...r, report: { ...r.report, labels: 5 } }),
+    ],
+  ])('keeps the named key when a `before` handler returns %s (#731)', async (_name, before) => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+      onError: () => {},
+    });
+    client.setReportHandler?.({ before: before as never });
+    const key = `nc-${'b'.repeat(40)}`;
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: key }),
+    );
+    expect((live.mock.calls[0]?.[0] as Bundle).request.idempotency_key).toBe(key);
+  });
+
+  it('a `before` result that names a key of its own keeps it (the carried key never overwrites)', async () => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+    });
+    const own = `nc-${'d'.repeat(40)}`;
+    client.setReportHandler?.({
+      before: (r) =>
+        createReportingRequest({
+          source: r.source,
+          idempotencyKey: own,
+        }) as ReportingRequest,
+    });
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: `nc-${'e'.repeat(40)}` }),
+    );
+    expect((live.mock.calls[0]?.[0] as Bundle).request.idempotency_key).toBe(own);
+  });
+
+  it('accepts a key of exactly 64 characters', async () => {
+    const live = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue: live, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+    });
+    const key = 'k'.repeat(64);
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: key }),
+    );
+    expect((live.mock.calls[0]?.[0] as Bundle).request.idempotency_key).toBe(key);
+  });
+
+  it('stores the marker under the named key', async () => {
+    const markers = new Map<string, ReportMarker>();
+    const store: ReportMarkerStore = {
+      put: (marker) => {
+        markers.set(marker.request.id, marker);
+      },
+      list: () => [...markers.values()],
+      remove: () => {},
+    };
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: vi.fn(async () => ({ ok: true })),
+        flush: vi.fn(async () => true),
+        drop: vi.fn(),
+      },
+      appToken: 'tok',
+      getEnvironment,
+      reportMarkers: { store, generation: 7 },
+    });
+    const key = `nc-${'c'.repeat(40)}`;
+    await submitVia(
+      client,
+      createReportingRequest({ source: { type: 'crash' }, idempotencyKey: key }),
+    );
+    expect([...markers.keys()]).toEqual([key]);
   });
 });

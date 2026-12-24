@@ -7,7 +7,6 @@ import {
   FLOOD_CONTROLLED_MECHANISMS,
   type HarvestedDump,
   markUrlFiltered,
-  nativeCrashKey,
   neutralizeRequest,
   type ReportingRequest,
   requestProblems,
@@ -67,6 +66,8 @@ export interface RendererGoneIncident {
   exitCode?: number;
   windowId: number;
   dump?: HarvestedDump;
+  /** The report key derived from the dump's name (core `nativeCrashKey`); absent without a dump or a digest. */
+  idempotencyKey?: string;
 }
 
 export class RendererIncidentProvider extends DetectionProviderBase {
@@ -191,24 +192,13 @@ export class RendererIncidentProvider extends DetectionProviderBase {
   /**
    * Submit an incident synthesised from `render-process-gone`.
    *
-   * One that holds a Crashpad dump is keyed by the SAME `nc-` key a later native recovery of that dump derives (#731; core
-   * `nativeCrashKey`, the one derivation), so the collector de-duplicates the two reports of one crash instead of filing two issues.
-   * The key comes from the dump's NAME, so it does not depend on the claim having succeeded: when claiming throws, the dump stays
-   * for recovery to report again, which is exactly when the shared key matters. Where no digest exists the report keeps its fresh
-   * key. A report with no dump (none appeared in time) has no name to derive from and keeps its fresh key. The submit is synchronous
-   * unless there is a dump to hash.
+   * `incident.idempotencyKey` (the `nc-` key of the dump it holds, which the handler derives BEFORE claiming the dump, #731) keys the
+   * report, so a later native recovery of the same dump sends the same key and the collector files one issue. Submitting stays
+   * synchronous: the claim that deletes the dump and the marker write that preserves the report are in one run.
    */
-  submitGone(incident: RendererGoneIncident): void | Promise<void> {
-    if (incident.dump === undefined) {
-      this.#submitGone(incident, undefined);
-      return;
-    }
-    // `nativeCrashKey` never rejects (no digest answers `undefined`) and `#submitGone` contains its own failures.
-    return nativeCrashKey(incident.dump.name).then((key) => this.#submitGone(incident, key));
-  }
-
-  #submitGone(incident: RendererGoneIncident, idempotencyKey: string | undefined): void {
+  submitGone(incident: RendererGoneIncident): void {
     try {
+      const idempotencyKey = incident.idempotencyKey;
       const request = this.createCrashReport({
         summary: `Renderer process gone: ${incident.reason}`,
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),

@@ -1,4 +1,9 @@
-import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
+import {
+  type CrashpadSessionMarker,
+  type HarvestedDump,
+  type HarvestedDumps,
+  nativeCrashKey,
+} from '@bugsee/core';
 import { NumberIsFinite } from '@bugsee/util';
 
 // Renderer killed before it could report anything
@@ -68,7 +73,9 @@ export interface RendererGoneHandlerOptions {
     exitCode?: number;
     windowId: number;
     dump?: HarvestedDump;
-  }) => unknown;
+    /** The `nc-` key of the dump (core `nativeCrashKey`), so a recovery of it sends the same key (#731). */
+    idempotencyKey?: string;
+  }) => void;
   /**
    * Called instead of a dump-bearing submit when claiming did not succeed for a dump-producing reason.
    *
@@ -199,6 +206,9 @@ export function createRendererGoneHandler(
           options.submit(base);
           return;
         }
+        // The key is derived from the dump's NAME BEFORE the claim (#731): the claim deletes the dump, and nothing may sit between
+        // that and the submit (which writes the recovery marker). It does not depend on the claim succeeding.
+        const idempotencyKey = await nativeCrashKey(dump.name);
         // Claim BEFORE submitting: the claim is what stops the next-launch recovery re-reporting this crash.
         // If the claim throws we still submit — with the dump — rather than dropping a crash we already hold. Recovery may then
         // report the same dump again; both carry the dump-derived `nc-` idempotency key (the provider's `submitGone`, #731), so
@@ -208,7 +218,11 @@ export function createRendererGoneHandler(
         } catch (error) {
           onError(error);
         }
-        await options.submit({ ...base, dump });
+        options.submit({
+          ...base,
+          dump,
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+        });
       } catch (error) {
         onError(error);
       }

@@ -763,6 +763,12 @@ export interface ReportingRequestInit {
 
 const idempotencyKeys = new WeakMap<ReportingRequest, string>();
 
+/** Carries the key `from` asked to be submitted under onto `to`, a copy it became (`before` returned one, #731). @internal */
+export function carryIdempotencyKey(from: ReportingRequest, to: ReportingRequest): void {
+  const key = idempotencyKeys.get(from);
+  if (key !== undefined && !idempotencyKeys.has(to)) idempotencyKeys.set(to, key);
+}
+
 /** The key `request` asked to be submitted under (`ReportingRequestInit.idempotencyKey`), when it is a usable one. @internal */
 export function idempotencyKeyOf(request: ReportingRequest): string | undefined {
   const key = idempotencyKeys.get(request);

@@ -1,4 +1,9 @@
-import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
+import {
+  type CrashpadSessionMarker,
+  type HarvestedDump,
+  type HarvestedDumps,
+  nativeCrashKey,
+} from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createRendererGoneHandler } from './renderer-gone';
 
@@ -39,21 +44,39 @@ function harness(
   return { handler, submitted, claimed, fallbacks, errors };
 }
 
-describe('createRendererGoneHandler — async submit (#731)', () => {
-  it('resolves only once an async submit has settled, so the report is filed before handle() returns', async () => {
-    let filed = false;
-    const { handler } = harness(
+describe('createRendererGoneHandler — idempotency key (#731)', () => {
+  it('derives the dump-name key BEFORE the claim and submits it with the dump, also when the claim throws', async () => {
+    const order: string[] = [];
+    const { handler, submitted, errors } = harness(
       {
-        submit: async () => {
-          await Promise.resolve();
-          await Promise.resolve();
-          filed = true;
+        source: {
+          harvest: (() => {
+            let n = 0;
+            return () => (n++ === 0 ? [] : [dump('a.dmp')]);
+          })(),
+          claim: () => {
+            order.push('claim');
+            throw new Error('EBUSY');
+          },
+        },
+        submit: (i) => {
+          order.push('submit');
+          submitted.push(i as never);
         },
       },
-      [[], [dump('a.dmp')]],
+      [[]],
     );
     await handler.handle(1, { reason: 'crashed' });
-    expect(filed).toBe(true);
+    expect(order).toEqual(['claim', 'submit']);
+    expect(errors).toHaveLength(1);
+    expect(submitted[0]?.idempotencyKey).toBe(await nativeCrashKey('a.dmp'));
+    expect(submitted[0]?.idempotencyKey).toMatch(/^nc-[0-9a-f]{40}$/);
+  });
+
+  it('a report with no dump carries no key', async () => {
+    const { handler, submitted } = harness();
+    await handler.handle(1, { reason: 'crashed' });
+    expect(submitted[0]).not.toHaveProperty('idempotencyKey');
   });
 });
 
