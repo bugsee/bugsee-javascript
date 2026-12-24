@@ -1,4 +1,4 @@
-import { scrubStackTextBounded } from '@bugsee/core';
+import { SCRUB_INPUT_LIMIT, scrubStackTextBounded } from '@bugsee/core';
 import {
   endsInLineCol,
   isBlank,
@@ -183,12 +183,35 @@ const endsInPosition = (text: string, from: number, to: number): boolean =>
   (text.charCodeAt(to - 1) === CLOSE_PAREN && endsInLineCol(text, from, to - 1));
 
 /**
+ * The index of the quote that closes a stack string: the first `"` or `'` in `text[from, …)` that comes right after a position (`:line:col`, `:line:col)`), else
+ * -1. The last frame of a logged string (`JSON.stringify(err.stack)`, a node-inspected `'Error: …'`) ends in that quote and whatever the enclosing value goes on
+ * with (`"}`, `","code":5}`): the scrubber reads a frame by the end of its line, so that text is set aside before the scrub and put back after it.
+ */
+const closingQuote = (text: string, from: number): number => {
+  let double = text.indexOf('"', from);
+  let single = text.indexOf("'", from);
+  while (double >= 0 || single >= 0) {
+    const at = single < 0 || (double >= 0 && double < single) ? double : single;
+    if (endsInPosition(text, from, at)) return at;
+    if (at === double) double = text.indexOf('"', at + 1);
+    else single = text.indexOf("'", at + 1);
+  }
+  return -1;
+};
+
+/** A text with its escaped breaks turned into real line breaks, and what followed the stack string it held (see {@link closingQuote}). */
+interface Unescaped {
+  readonly text: string;
+  readonly tail: string;
+}
+
+/**
  * `text` with its literal `\n` line breaks turned into real ones, or `undefined` when it has none to turn. Only a text with no real line break is read this
  * way (a logged `JSON.stringify` string), and a `\n` is a break only where a frame is on one side of it: the next part starts with `at `, the one before ends
  * in `:line:col`, or the next is an `fn@url` frame line. A `\\n` (the backslash itself escaped) and a path like `C:\new` are therefore left as they are.
  * One pass over the escapes, each part read twice at most; the unescaped text is built from slices, once.
  */
-const unescapeBreaks = (text: string): string | undefined => {
+const unescapeBreaks = (text: string): Unescaped | undefined => {
   let brk = text.indexOf('\\n');
   if (brk < 0 || text.indexOf('\n') >= 0) return undefined;
   const pieces: string[] = [];
@@ -211,8 +234,9 @@ const unescapeBreaks = (text: string): string | undefined => {
     brk = nextEscape;
   }
   if (pieces.length === 0) return undefined;
-  pieces.push(text.slice(copied));
-  return pieces.join('');
+  const quote = closingQuote(text, copied);
+  pieces.push(text.slice(copied, quote < 0 ? text.length : quote));
+  return { text: pieces.join(''), tail: quote < 0 ? '' : text.slice(quote) };
 };
 
 // --- entry ----------------------------------------------------------------------------------------------------------------------------------
@@ -232,6 +256,24 @@ const scrubLaidOut = (text: string): string | undefined => {
 export function scrubStackLikeText(text: string): string | undefined {
   const unescaped = unescapeBreaks(text);
   if (unescaped === undefined) return scrubLaidOut(text);
-  const scrubbed = scrubLaidOut(unescaped);
-  return scrubbed === undefined ? undefined : scrubbed.split('\n').join('\\n');
+  const scrubbed = scrubLaidOut(unescaped.text);
+  return scrubbed === undefined ? undefined : scrubbed.split('\n').join('\\n') + unescaped.tail;
+}
+
+/**
+ * {@link scrubStackLikeText} for a text longer than the scrubber's bound `limit` (default {@link SCRUB_INPUT_LIMIT}): only the first `limit` characters are read, and
+ * the unit the bound cuts (a frame, whose location may be cut inside a `user:password`) is dropped with everything after it, the way the bounded scrubber drops
+ * a frame line it splits: the text is cut back to the last place a frame can start (a line break, an escaped `\n`, a ` at `). `undefined` when that holds no stack text.
+ */
+export function scrubStackLikeTextOverBound(
+  text: string,
+  limit = SCRUB_INPUT_LIMIT,
+): string | undefined {
+  const head = text.slice(0, limit);
+  const boundary = Math.max(
+    head.lastIndexOf('\n'),
+    head.lastIndexOf('\\n'),
+    head.lastIndexOf(' at '),
+  );
+  return boundary <= 0 ? undefined : scrubStackLikeText(head.slice(0, boundary));
 }

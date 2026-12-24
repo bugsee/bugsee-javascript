@@ -17,7 +17,7 @@ import {
 } from '@bugsee/core';
 import type { LogLevelName } from '@bugsee/types';
 import { jsonSafeStringify, ObjectEntries, ObjectKeys } from '@bugsee/util';
-import { scrubStackLikeText } from './stack-reflow';
+import { scrubStackLikeText, scrubStackLikeTextOverBound } from './stack-reflow';
 
 // Cross-runtime console capture SOURCE: patches the global `console` methods, emits a
 // LogEvent to client.hubs.log on each call, and calls through to the original so the app's own
@@ -58,11 +58,12 @@ const DEFAULT_LEVELS: Record<string, LogLevelName> = {
 
 /** A stack-shaped string, scrubbed with the crash path's own bounded scrubber; any other text exactly as written (#707, #711). */
 // Stack text in any layout (one frame per line, logger-prefixed, flattened onto one line, JSON-escaped) goes through the scrubber; see stack-reflow.ts.
-// A text longer than the scrubber's bound goes to it whole: the detector reads only that much, so it cannot vouch for what lies past it, and the
-// bounded scrub is fail-closed there (the same cut a long Error stack gets).
+// A text longer than the scrubber's bound is read only up to it, fail-closed: its layout past the cut is unknowable (the detector reads only that much, so it cannot
+// vouch for what lies past it). A stack in any layout is cut back to its last frame boundary and scrubbed; any other text goes to the bounded scrubber whole
+// (the same cut a long Error stack gets).
 const scrubIfStack = (text: string): string =>
   text.length > SCRUB_INPUT_LIMIT
-    ? scrubStackTextBounded(text)
+    ? (scrubStackLikeTextOverBound(text) ?? scrubStackTextBounded(text))
     : (scrubStackLikeText(text) ?? text);
 
 // What a NESTED Error keeps (#711): its scrubbed stack, its own enumerable extras (`code`, `status`), its `cause` chain and an AggregateError's members,
@@ -110,6 +111,9 @@ const nestedScrub = (): ((value: unknown) => unknown) => {
         const scrubbed = scrubStackTextBounded(stack);
         done.add(scrubbed);
         out.stack = scrubbed;
+      } else {
+        // No frames to show: the name and message stand in when something else is shown beside them (alone, it stays what JSON made of it: `{}`).
+        out.message = plain(error);
       }
       let keys: string[] = [];
       try {

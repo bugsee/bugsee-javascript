@@ -934,6 +934,47 @@ describe('formatConsoleArgs: stack text in other layouts is scrubbed (#711)', ()
   });
 });
 
+describe('formatConsoleArgs: stack text in other layouts past the scrubber bound (#711)', () => {
+  const url = 'https://user:pw123@h.example/app.js?token=QSECRET';
+  const pad = 'y'.repeat(SCRUB_INPUT_LIMIT + 100);
+  const clean = (out: string) => {
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+  };
+
+  it('a flattened, prefixed or escaped stack followed by more than the bound is cut and scrubbed', () => {
+    for (const text of [
+      `Error: x at f (${url}:1:2) at g (https://h.example/b.js:3:4)\n${pad}`,
+      `[app]    at f (${url}:1:2)\n[app]    at g (https://h.example/b.js:3:4)\n${pad}`,
+      `Error: x\\n    at f (${url}:1:2)\\n    at g (https://h.example/b.js:3:4)\\n${pad}`,
+    ]) {
+      for (const out of [formatConsoleArgs([text]), formatConsoleArgs([{ text }])]) {
+        clean(out);
+        expect(out.length).toBeLessThan(SCRUB_INPUT_LIMIT);
+        expect(out).toContain('h.example/b.js');
+      }
+    }
+  });
+
+  it('a frame the bound cuts through is dropped, not shipped as a prefix', () => {
+    const frames = ' at f (https://h.example/a.js:1:2) at g (https://h.example/b.js:3:4)';
+    const last = ' at h (https://user:pw123@h.example/c.js?token=QSECRET:5:6)';
+    // the bound falls inside `https://us|er:pw123`
+    const keep = last.indexOf('user') - 2;
+    const text = `${'m'.repeat(SCRUB_INPUT_LIMIT - frames.length - keep)}${frames}${last}`;
+    const out = formatConsoleArgs([text]);
+    expect(out).not.toContain('user');
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('QSECRET');
+    expect(out.endsWith('https://h.example/b.js:3:4)')).toBe(true);
+  });
+
+  it('plain text past the bound still takes the bounded scrubber (unchanged)', () => {
+    const text = `${'x'.repeat(SCRUB_INPUT_LIMIT + 10)}`;
+    expect(formatConsoleArgs([text]).length).toBe(SCRUB_INPUT_LIMIT);
+  });
+});
+
 describe('formatConsoleArgs: a nested Error keeps its cause, members and extras (#711)', () => {
   const url = 'https://user:pw123@h.example/app.js?token=QSECRET';
   const withStack = (message: string, extra: object = {}) =>
@@ -1090,7 +1131,11 @@ describe('formatConsoleArgs: a nested Error keeps its cause, members and extras 
 
   it('an Error with no stack: extras and cause are still shown; with nothing it is `{}` as before', () => {
     const bare = Object.assign(new Error('bare', { cause: 'why' }), { stack: undefined, code: 9 });
-    expect(JSON.parse(formatConsoleArgs([{ bare }])).bare).toEqual({ code: 9, cause: 'why' });
+    expect(JSON.parse(formatConsoleArgs([{ bare }])).bare).toEqual({
+      message: 'Error: bare',
+      code: 9,
+      cause: 'why',
+    });
     const nothing = Object.assign(new Error('n'), { stack: undefined });
     expect(formatConsoleArgs([{ nothing }])).toBe('{"nothing":{}}');
   });

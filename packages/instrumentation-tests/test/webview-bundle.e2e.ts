@@ -168,7 +168,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 101 * KB; // raised from 100 KiB, see the #707 entry below
+const GZIP_BUDGET = 102 * KB; // raised from 101 KiB, see the #711 entry below
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -212,7 +212,14 @@ const GZIP_BUDGET = 101 * KB; // raised from 100 KiB, see the #707 entry below
 // would leave 61 B). The growth is the console capture's stack-shaped gate (`capture/stack-shaped.ts`: the anchor search and frame-line shape
 // rules, which keep ordinary log text away from the scrubber) and the nested scrub (`scrubNested`, the `mapValue` hook of `jsonSafeStringify`) in
 // the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
-const RAW_BUDGET = 290 * KB;
+// Raised again, on purpose, to 293 KiB raw (300,032 B) / 102 KiB gzip (104,448 B) under the owner's standing approval for the Web API audit
+// series (2026-12-24, #711): 296,398 B raw / 102,339 B gzip on main (after #709) to 299,638 B raw / 103,610 B gzip (+3,240 / +1,271; the previous
+// limits were 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; 292 KiB raw, 299,008 B, does not fit, and 101 KiB gzip would
+// fail by 186 B). The growth is the console capture's stack text in other layouts (`capture/stack-reflow.ts`: the escaped-break pass with its
+// closing-quote tail, the flattened / prefixed / trimmed line layout and its write-back, the over-bound cut) and the nested Error's cause chain,
+// AggregateError members and extras (`nestedScrub`, with its depth / count / cycle bounds) in the console interceptor the WebView bundles
+// (394 B of raw headroom, 838 B on gzip). No structural fix: the console interceptor is shared by every runtime, not browser-only code.
+const RAW_BUDGET = 293 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
