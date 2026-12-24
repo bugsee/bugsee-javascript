@@ -13,6 +13,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # `packages/nuxt4-legacy-e2e` is handled by its own entry below (it must stay on Nuxt < 4.6). Excluding it
+    # here keeps this entry from also proposing `nuxt` 4.6+ for it; every other workspace package stays covered.
+    exclude-paths:
+      - 'packages/nuxt4-legacy-e2e/**'
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -74,3 +78,18 @@ updates:
       # incompatible `@opentelemetry/api` ranges). A major bump of the 2.x dev copies would drop that coverage.
       - dependency-name: '@opentelemetry/sdk-trace'
         update-types: ['version-update:semver-major']
+  # The legacy-Nuxt e2e fixture exists to prove the pre-4.6 path (`hasPortableServerEntry` in
+  # packages/nuxt/src/module.ts: `nuxt/server` ships from 4.6.0, older Nuxt gets the legacy nitropack plugin).
+  # Bumping it to 4.6+ would silently turn it into a copy of the `nuxt` fixture (Dependabot PR #635), so hold
+  # `nuxt` below 4.6 here; 4.5.x patches and every other dependency still flow.
+  - package-ecosystem: npm
+    directory: /packages/nuxt4-legacy-e2e
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: 'nuxt'
+        versions: ['>=4.6.0']
