@@ -3585,6 +3585,27 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
     }
   });
 
+  it.each([
+    'Connection to user@db.internal:5432 refused',
+    'git@github.com:org/repo.git failed',
+    'mail admin@example.com: bad',
+    '/v1/orders returned 500: boom',
+    'C:\\Users\\a\\x failed: no',
+  ])('a short message (%s) keeps its exact text as a summary and as a marker frame', (message) => {
+    expect(describeThrown(message)).toBe(message);
+    const error = new Error(message);
+    error.stack = '';
+    for (const value of [message, error]) {
+      expect(buildCrashJson(value)?.exception.frames?.[0]?.data?.member).toBe(message);
+    }
+  });
+
+  it('a long thrown string that starts with a slash keeps its readable start at the 8 KiB bound', () => {
+    const long = `/v1/orders returned 500: ${'x'.repeat(9000)}`;
+    expect(describeThrown(long).startsWith('/v1/orders returned 500: xxx')).toBe(true);
+    expect(describeThrown(long)).not.toBe('String');
+  });
+
   it('the clip bound is exactly 8 KiB: a text at it is scrubbed whole, one more character is cut and fail-closed', () => {
     const head = 'Error: x\n    at f (data:text/javascript,S:1:2)\n';
     const at = `${head}${'p'.repeat(8192 - head.length)}`;
