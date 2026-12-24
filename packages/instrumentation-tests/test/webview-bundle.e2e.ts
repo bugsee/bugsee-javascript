@@ -232,8 +232,8 @@ const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry be
 // 1,365 B gzip of headroom remain.
 // The sub-frame script (below) has its own, much smaller budget.
 // Raised again, on purpose, to 273 KiB raw (279,552 B), gzip unchanged (94 KiB, 96,256 B), under the owner's standing approval for the Web API audit
-// series (2026-12-25, #734, measured after rebasing onto #735 / #741 / #743 / #745): 277,025 B raw / 94,734 B gzip at the #735 measure to 278,703 B raw /
-// 95,463 B gzip with this change (the 272 KiB raw limit, 278,528 B, exceeded by 175 B). 849 B of raw headroom, 793 B on gzip. The growth is the serializer's
+// series (2026-12-25, #734, measured after rebasing onto #735 / #741 / #743 / #745): 277,025 B raw / 94,734 B gzip at the #735 measure to 278,780 B raw /
+// 95,534 B gzip with this change (the 272 KiB raw limit, 278,528 B, exceeded by 252 B). 772 B of raw headroom, 722 B on gzip. The growth is the serializer's
 // size / depth / string bounds in `@bugsee/util` `jsonSafeStringify` (`boundWidth`, the wrapper brand checks, the depth, object-count and string-length
 // tracking) that the console interceptor bundles. No structural fix: shared by every runtime.
 const RAW_BUDGET = 273 * KB;

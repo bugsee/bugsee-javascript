@@ -505,6 +505,19 @@ describe('jsonSafeStringify', () => {
       expect(over.match(/\[Truncated\]/g)).toHaveLength(1);
     });
 
+    it('the marker of a truncated array is never cut or emptied by the string budget', () => {
+      const spent = Array.from({ length: 9 }, () => 'z'.repeat(MAX_STRINGIFY_STRING));
+      const ids = Array.from({ length: MAX_STRINGIFY_ARRAY_ITEMS + 50 }, (_, i) => String(i));
+      const out = JSON.parse(jsonSafeStringify({ logs: spent, ids })) as { ids: string[] };
+      expect(out.ids).toHaveLength(MAX_STRINGIFY_ARRAY_ITEMS + 1);
+      expect(out.ids[MAX_STRINGIFY_ARRAY_ITEMS]).toBe('[Truncated]');
+      // and a user mapValue does not see, or rewrite, the marker
+      const mapped = JSON.parse(
+        jsonSafeStringify({ ids }, undefined, (v) => (v === '[Truncated]' ? 'REWRITTEN' : v)),
+      ) as { ids: string[] };
+      expect(mapped.ids[MAX_STRINGIFY_ARRAY_ITEMS]).toBe('[Truncated]');
+    });
+
     it('keeps the depth bound beneath a too-wide object (the copy carries the depth)', () => {
       const wide: Record<string, unknown> = { k0: nest(30) };
       for (let i = 1; i <= MAX_STRINGIFY_KEYS; i++) wide[`k${i}`] = i;

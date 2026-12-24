@@ -35,6 +35,8 @@ export const MAX_STRINGIFY_STRING = 8192;
 export const MAX_STRINGIFY_CHARS = 65_536;
 const TRUNCATED = '[Truncated]';
 const CUT = `…${TRUNCATED}`;
+/** The index of the marker element in a truncated array (as a replacer key). */
+const ARRAY_MARKER_KEY = String(MAX_STRINGIFY_ARRAY_ITEMS);
 
 type Brand = (this: object) => unknown;
 /** Each brand check throws unless the value really is that kind of wrapper (in any realm), which `instanceof` cannot tell. */
@@ -94,6 +96,7 @@ function unboxed(value: object, brands: readonly Brand[]): unknown {
 /** `value` itself when it is within the key / item bound, else a copy of its first entries plus the marker (reading only the first bound entries). */
 function boundWidth(
   value: object,
+  truncatedArrays: WeakSet<object>,
   isNumberWrapper: (value: object) => boolean,
   bigintText: (value: object) => string | undefined,
 ): object | string {
@@ -106,6 +109,8 @@ function boundWidth(
       items.push(value[i]);
     }
     items.push(TRUNCATED);
+    // The replacer recognises the marker by its holder and index, so the string bounds (and a `mapValue`) never touch it
+    truncatedArrays.add(items);
     return items;
   }
   const source = value as Record<string, unknown>;
@@ -191,6 +196,7 @@ function stringify(
   let objects = 0;
   let chars = 0;
   let exhausted = false;
+  const truncatedArrays = new WeakSet<object>();
   const bigintText = (candidate: object): string | undefined => {
     const inner = unboxed(candidate, BIGINT_BRANDS);
     return inner === undefined ? undefined : (inner as bigint).toString();
@@ -217,7 +223,10 @@ function stringify(
   };
   const result = JSONStringify(
     value,
-    function (this: unknown, _key: string, mapped: unknown): unknown {
+    function (this: unknown, key: string, mapped: unknown): unknown {
+      if (key === ARRAY_MARKER_KEY && truncatedArrays.has(this as object)) {
+        return TRUNCATED;
+      }
       const val = mapValue === undefined ? mapped : mapValue(mapped);
       if (typeof val === 'bigint') {
         return boundString(val.toString());
@@ -258,7 +267,7 @@ function stringify(
         }
         objects++;
         seen.add(val);
-        const bounded = boundWidth(val, isNumberWrapper, bigintText);
+        const bounded = boundWidth(val, truncatedArrays, isNumberWrapper, bigintText);
         if (typeof bounded === 'string') {
           return boundString(bounded);
         }
