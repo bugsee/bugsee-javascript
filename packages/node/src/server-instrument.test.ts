@@ -136,7 +136,55 @@ describe('reportServerThrown', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
+    });
+  });
+
+  it('files UNHANDLED by default and HANDLED only when the caller saw the app recover (#689)', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ logException });
+    reportServerThrown(client, new Error('a'), reportServerThrown);
+    reportServerThrown(client, new Error('b'), reportServerThrown, { recovered: false });
+    reportServerThrown(client, new Error('c'), reportServerThrown, { recovered: true });
+    const flags = logException.mock.calls.map((c) => (c[1] as { unhandled?: boolean }).unhandled);
+    expect(flags).toEqual([true, true, undefined]);
+    expect(logException.mock.calls[2]?.[1]).toEqual({
+      mechanism: 'http-error',
+      detected: true,
+      callSiteStack: expect.any(String),
+    });
+  });
+
+  it('reads its options once and guarded: a hostile options object cannot throw out of the report', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ logException });
+    const hostile = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('hostile getter');
+        },
+        ownKeys() {
+          throw new Error('hostile keys');
+        },
+      },
+    );
+    expect(() =>
+      reportServerThrown(client, new Error('x'), reportServerThrown, hostile),
+    ).not.toThrow();
+    expect(logException.mock.calls[0]?.[1]).toMatchObject({ unhandled: true });
+  });
+
+  it('uses a call-site stack captured earlier instead of the live one', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ logException });
+    reportServerThrown(client, 'x', reportServerThrown, { callSiteStack: 'at earlier (a.js:1:1)' });
+    expect(logException.mock.calls[0]?.[1]).toEqual({
+      mechanism: 'http-error',
+      detected: true,
+      unhandled: true,
+      callSiteStack: 'at earlier (a.js:1:1)',
     });
   });
 
@@ -408,6 +456,7 @@ describe('openServerRequest', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
@@ -432,6 +481,7 @@ describe('openServerRequest', () => {
     expect(logException.mock.calls[1]?.[1]).toEqual({
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -844,6 +894,7 @@ describe('runServerRequest (run-scoped owner/refiner)', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     // owner finished OK (200); the refiner's finish(500) did NOT flip it to ERROR
@@ -887,6 +938,7 @@ describe('runServerRequest (run-scoped owner/refiner)', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     // the refiner's finish(503)/cancel() were true no-ops — the owner txn was never finished by it
@@ -1017,6 +1069,7 @@ describe('getActiveServerSpan', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });

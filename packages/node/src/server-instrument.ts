@@ -10,7 +10,7 @@ import {
 } from '@bugsee/core';
 import type { PerformanceApi, Transaction } from '@bugsee/performance';
 import { NAME_SOURCE_ATTRIBUTE, sanitizeUrl, sanitizeUrlPath } from '@bugsee/protocol';
-import { ObjectDefineProperty, ObjectFreeze, randomId } from '@bugsee/util';
+import { ObjectDefineProperty, ObjectFreeze, randomId, readCallerOptions } from '@bugsee/util';
 import { type RequestContextStore, RequestContextStoreToken } from './request-context-store';
 
 // Shared server-instrumentation core. Absorbed
@@ -247,18 +247,35 @@ function buildTraceResponseHeaders(
  * instead of grouping every such report under the same framework function. `boundary` is the adapter's outermost function: every
  * frame up to and including it is dropped. Taken for an Error too (round 17): one whose stack was stripped is located the same way,
  * instead of by this SDK function (an Error with frames of its own never reads it).
+ *
+ * The report is UNHANDLED (`handled: false`, never a crash: the server survives) unless the caller SAW the application's own recovery
+ * path produce a response (`recovered: true`). A framework's default 500 is not one (#689, the #663 rule).
  */
 export function reportServerThrown(
   client: BugseeClient,
   err: unknown,
   boundary: (...args: never[]) => unknown,
+  givenOptions: ReportServerThrownOptions = {},
 ): void {
-  const callSiteStack = captureCallSiteStack(boundary);
+  const options = readCallerOptions<ReportServerThrownOptions>('reportServerThrown', givenOptions, [
+    'recovered',
+    'callSiteStack',
+  ]);
+  const callSiteStack = options.callSiteStack ?? captureCallSiteStack(boundary);
   void asInternalClient(client).logException(err, {
     mechanism: 'http-error',
     detected: true, // a request error the adapter caught: flood-controlled like an HTTP error (the app's own logException is not)
+    ...(options.recovered === true ? {} : { unhandled: true }), // no app recovery path the SDK can see: `handled: false`, never a crash (#689)
     ...(callSiteStack !== undefined ? { callSiteStack } : {}),
   });
+}
+
+/** Options of {@link reportServerThrown}. */
+export interface ReportServerThrownOptions {
+  /** The application's own error handler produced a response for this error. Filed as HANDLED then. Default `false`. */
+  recovered?: boolean;
+  /** A call-site stack captured SYNCHRONOUSLY at the framework hook, for a report filed after an async app handler settles. Default: captured here. */
+  callSiteStack?: string;
 }
 
 /**

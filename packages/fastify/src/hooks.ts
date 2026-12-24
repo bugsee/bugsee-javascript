@@ -27,7 +27,8 @@ import { ArrayIsArray } from '@bugsee/util';
 //                    since the hook returns before the route handler) — or REFINE the node:http-layer
 //                    owner's span when that auto-instrument also runs (first-owner-wins re-entrancy; the
 //                    core handles it). The span is held per-request in a WeakMap.
-//   onError        — report an unhandled route error against the request's span, gated by `shouldReport`
+//   onError        — report a route error against the request's span (UNHANDLED unless the app installed its own `setErrorHandler`:
+//                    a recovery path), gated by `shouldReport`
 //                    (default: skip 4xx, incl. Fastify's own FST_ERR_VALIDATION schema-validation errors —
 //                    the same status-based default every other backend adapter uses).
 //   onResponse     — finish the transaction (route-parametrized name + status).
@@ -42,6 +43,8 @@ export interface FastifyRequest {
   headers: Record<string, string | string[] | undefined>;
   /** The matched route pattern (`/users/:id`), available once routing has run. */
   routeOptions?: { url?: string };
+  /** The (encapsulated) instance serving the route: its `errorHandler` is the one `setErrorHandler` installed, else Fastify's default. */
+  server?: { errorHandler?: unknown };
 }
 /** Minimal structural Fastify reply. */
 export interface FastifyReply {
@@ -165,6 +168,18 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
 
   const getClient = options.getClient ?? defaultGetClient;
   const shouldReport = options.shouldReport ?? defaultShouldReport;
+  // `setErrorHandler` stores the app's function as `func.bind(instance)` (Fastify 4 and 5), so its name always starts with `bound `, and
+  // that survives minification; Fastify's own default handler is never bound. Identifying the DEFAULT by its name would fail the other way
+  // under a minifier (every error filed handled), so the app's handler is the positive match. The app's handler is a recovery path (#689):
+  // it answers the error. Anything unreadable keeps the unhandled default, and so does a handler set on a single route (not exposed on the request).
+  const appHandlesErrors = (req: FastifyRequest): boolean => {
+    try {
+      const handler = req.server?.errorHandler;
+      return typeof handler === 'function' && handler.name.startsWith('bound ');
+    } catch {
+      return false;
+    }
+  };
   const onError = (
     req: FastifyRequest,
     _reply: FastifyReply,
@@ -188,7 +203,8 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
             // The route stamp is enrichment, not the report: a context that refuses it must not cost the report.
           }
         }
-        reportServerThrown(client, error, onError);
+        // `onError` runs BEFORE the app's handler (Fastify 5), so the verdict is the handler's EXISTENCE, not its outcome.
+        reportServerThrown(client, error, onError, { recovered: appHandlesErrors(req) });
       }
     } catch {
       // never break Fastify's error handling

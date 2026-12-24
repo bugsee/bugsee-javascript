@@ -277,6 +277,7 @@ describe('BugseeInterceptor', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(out.error).toBe(err); // the SAME error propagates downstream
@@ -327,7 +328,7 @@ describe('BugseeInterceptor', () => {
     );
     expect(logException).toHaveBeenCalledWith(
       httpErr,
-      expect.objectContaining({ mechanism: 'http-error', detected: true }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true, unhandled: true }),
     );
   });
 
@@ -344,6 +345,7 @@ describe('BugseeInterceptor', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(out.error).toBe(err);
@@ -530,6 +532,7 @@ describe('BugseeInterceptor', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     }); // reported directly
     expect(ownerSpan.captureError).not.toHaveBeenCalled(); // NOT via the span (keeps the both-mode dedup seam)

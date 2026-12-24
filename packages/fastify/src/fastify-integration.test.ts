@@ -10,7 +10,7 @@ import {
   RequestContextStoreToken,
 } from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setupFastify } from './index';
 
@@ -86,12 +86,15 @@ function recordingTransport() {
 interface ParsedBundle {
   request: { email?: string; context_id?: string; source: { mechanism: string } };
   logs: Array<{ message: string; context_id?: string }>;
+  /** `crash.json`: a request error the app did not recover from is `handled: false`, never a crash (#689). */
+  crash: { handled: boolean };
 }
 const parseBundle = (zip: Uint8Array): ParsedBundle => {
   const files = unzipSync(zip) as Record<string, Uint8Array>;
   const logsFile = files['logs.json'];
   return {
     request: JSON.parse(strFromU8(files['request.json'] as Uint8Array)),
+    crash: JSON.parse(strFromU8(files['crash.json'] as Uint8Array)),
     logs: logsFile !== undefined ? JSON.parse(strFromU8(logsFile)) : [],
   };
 };
@@ -155,6 +158,7 @@ describe('fastify adapter — real-server concurrency isolation (e2e)', () => {
       // The isolation proof: each report's own log line (matched by context_id) is THIS request's user.
       for (const p of parsed) {
         expect(p.request.source.mechanism).toBe('http-error');
+        expect(p.crash.handled).toBe(false);
         const ownLine = p.logs.find((l) => l.context_id === p.request.context_id);
         expect(ownLine?.message).toBe(`processing for ${p.request.email}`);
       }
@@ -217,6 +221,7 @@ describe('fastify adapter: shouldReport against REAL Fastify Ajv schema validati
       // ONLY the genuine throw produced an incident — the schema-validation 400 did not.
       expect(parsed).toHaveLength(1);
       expect(parsed[0]?.request.source.mechanism).toBe('http-error');
+      expect(parsed[0]?.crash.handled).toBe(false);
     } finally {
       await app.close();
     }
@@ -326,6 +331,7 @@ describe('fastify adapter — a broken context never costs the report (round 19)
       expect(await client.flush(5000)).toBe(true);
       expect(bundles).toHaveLength(1);
       expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+      expect(parseBundle(bundles[0] as Uint8Array).crash.handled).toBe(false);
     } finally {
       await app.close();
     }
@@ -413,5 +419,58 @@ describe('fastify adapter — a context field the app broke with an accessor nev
     } finally {
       await app.close();
     }
+  });
+});
+
+// #689: the app's own `setErrorHandler` is a recovery path the SDK can see through `request.server.errorHandler`, and the default is not.
+describe('fastify adapter: handled by recovery path (real Fastify, #689)', () => {
+  const run = async (install: (app: FastifyInstance) => void) => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+    });
+    clients.push(client);
+    const app = Fastify({ logger: false });
+    setupFastify(app);
+    install(app);
+    app.get('/boom', async () => {
+      throw new Error('route boom');
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const port = (app.server.address() as AddressInfo).port;
+      const res = await fetchWithDeadline(`http://127.0.0.1:${port}/boom`);
+      const body = await res.text();
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      return { status: res.status, body, bundle: parseBundle(bundles[0] as Uint8Array) };
+    } finally {
+      await app.close();
+    }
+  };
+
+  it("Fastify's default handler: UNHANDLED (handled:false, http-error)", async () => {
+    const { status, bundle } = await run(() => {});
+    expect(status).toBe(500);
+    expect(bundle.request.source.mechanism).toBe('http-error');
+    expect(bundle.crash.handled).toBe(false);
+  });
+
+  it("the app's own setErrorHandler answered: HANDLED, and its response is untouched", async () => {
+    const { status, body, bundle } = await run((app) => {
+      app.setErrorHandler((_error, _request, reply) => {
+        reply.status(503).send('app recovered');
+      });
+    });
+    expect(status).toBe(503);
+    expect(body).toBe('app recovered');
+    expect(bundle.request.source.mechanism).toBe('http-error');
+    expect(bundle.crash.handled).toBe(true);
   });
 });

@@ -4,7 +4,7 @@ import { bugseeHono, type HonoAdapterOptions, type HonoMiddleware } from './midd
 
 // One-call setup over the Bugsee Hono middleware. Call it once
 // at startup; the single middleware opens the per-request context, runs the APM transaction, and reports
-// handled errors (via c.error) without touching your `onError`.
+// the error Hono's compose caught (via c.error, filed unhandled) without touching your `onError`.
 
 /** The minimal Hono application surface setupHono needs. */
 export interface HonoApp {

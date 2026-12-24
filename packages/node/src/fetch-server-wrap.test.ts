@@ -733,6 +733,7 @@ describe('wrapFetchHandler', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 500);
@@ -754,6 +755,7 @@ describe('wrapFetchHandler', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(txn.finish).toHaveBeenCalledWith('ERROR');

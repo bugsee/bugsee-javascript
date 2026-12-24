@@ -60,6 +60,34 @@ function captureWaitUntil() {
   return { waitUntil, drain: () => captured };
 }
 
+describe('installBugseeNitroEdge: handled by provenance (#689)', () => {
+  it.each([
+    [['request'], true],
+    [['request', 'response'], true],
+    [['response'], true],
+    [['unhandledRejection'], true],
+    [['uncaughtException'], true],
+    [['ssr', 'error-page'], true],
+    [['plugin'], true],
+    [undefined, true], // Nitro 3 tags nothing for h3's request error: cannot be told from an app's own captureError
+    [[], true],
+    [['ssr', 'async-data'], false], // surfaced to the app through asyncData.error
+    [['cache'], false], // Nitro logs it and carries on
+  ] as const)('tags %j files unhandled=%s', async (tags, unhandled) => {
+    const client = fakeClient();
+    const { nitroApp, fireError } = fakeNitro();
+    const wu = captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => client as never });
+    fireError(new Error('x'), tags === undefined ? undefined : { tags: [...tags] });
+    await wu.drain();
+    const options = (client.logException.mock.calls[0] as unknown as [unknown, unknown])[1] as {
+      unhandled?: boolean;
+    };
+    expect(options.unhandled === true).toBe(unhandled);
+    expect('unhandled' in options).toBe(unhandled);
+  });
+});
+
 describe('installBugseeNitroEdge', () => {
   it('reports and flushes through the CURRENT carrier client after a relaunch', async () => {
     const carrier = {};
@@ -78,11 +106,12 @@ describe('installBugseeNitroEdge', () => {
     setCarrierClient(second, carrier); // what relaunch() does
 
     const err = new Error('after relaunch');
-    fireError(err);
+    fireError(err, { tags: ['request'] });
     await wu.drain();
     expect(second.logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(second.flush).toHaveBeenCalledTimes(1);
@@ -161,13 +190,14 @@ describe('installBugseeNitroEdge', () => {
     installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => client as never });
 
     const err = new Error('edge boom');
-    fireError(err);
+    fireError(err, { tags: ['request'] });
 
     expect(wu.waitUntil).toHaveBeenCalledTimes(1);
     await wu.drain(); // run the incident work the isolate was kept alive for
     expect(client.logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(client.flush).toHaveBeenCalledTimes(1);
@@ -496,15 +526,17 @@ describe('installBugseeNitroEdge — a thrown string', () => {
     const wu = captureWaitUntil();
     installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => client as never });
     function nitroRequestHandler(): void {
-      fireError('thrown string');
+      fireError('thrown string', { tags: ['request'] });
     }
     nitroRequestHandler();
     await wu.drain();
     const options = (client.logException.mock.calls[0] as unknown as [unknown, unknown])[1] as {
       callSiteStack?: string;
       mechanism?: string;
+      unhandled?: boolean;
     };
     expect(options.mechanism).toBe('http-error');
+    expect(options.unhandled).toBe(true);
     expect(options.callSiteStack).toContain('nitroRequestHandler');
     expect(options.callSiteStack).not.toContain('onNitroError');
   });

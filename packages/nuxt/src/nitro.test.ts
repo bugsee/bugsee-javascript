@@ -60,6 +60,34 @@ const descriptionOf = (client: ReturnType<typeof fakeClient>): string =>
   (client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }])[1]
     .extraDescription;
 
+describe('installBugseeNitro: handled by provenance (#689)', () => {
+  it.each([
+    [['request'], true],
+    [['request', 'response'], true],
+    [['response'], true],
+    [['unhandledRejection'], true],
+    [['uncaughtException'], true],
+    [['ssr', 'error-page'], true],
+    [['plugin'], true],
+    [undefined, true], // Nitro 3 tags nothing for h3's request error: cannot be told from an app's own captureError
+    [[], true],
+    [['ssr', 'async-data'], false], // surfaced to the app through asyncData.error
+    [['cache'], false], // Nitro logs it and carries on
+  ] as const)('tags %j files unhandled=%s', (tags, unhandled) => {
+    const client = fakeClient();
+    const { nitroApp, fireError } = fakeNitro();
+    installBugseeNitro(nitroApp, { appToken: 'tok', launch: () => client as never });
+    fireError(new Error('x'), tags === undefined ? undefined : { tags: [...tags] });
+    const options = (client.logException.mock.calls[0] as unknown as [unknown, unknown])[1] as {
+      mechanism?: string;
+      unhandled?: boolean;
+    };
+    expect(options.mechanism).toBe('http-error');
+    expect('unhandled' in options).toBe(unhandled);
+    expect(options.unhandled === true).toBe(unhandled);
+  });
+});
+
 describe('installBugseeNitro', () => {
   // `relaunch()` stops the launched client and starts another; the hooks installed ONCE at server start
   // must follow it, never keep reporting into the stopped one.
@@ -132,7 +160,7 @@ describe('installBugseeNitro', () => {
 
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error', detected: true }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true, unhandled: true }),
     );
     expect(descriptionOf(client)).toBe(
       renderAttribution(NAME, { method: 'POST', path: '/api/x', tags: ['request'] }),
@@ -172,10 +200,11 @@ describe('installBugseeNitro', () => {
     expect(client.logException).toHaveBeenCalledTimes(1);
     const [reported, opts] = client.logException.mock.calls[0] as unknown as [
       unknown,
-      { mechanism?: string },
+      { mechanism?: string; unhandled?: boolean },
     ];
     expect(reported === err).toBe(true);
     expect(opts.mechanism).toBe('http-error');
+    expect(opts.unhandled).toBe(true);
   });
 
   it('does NOT report an expected H3 client error (statusCode < 500, e.g. 404/422)', () => {
@@ -225,7 +254,7 @@ describe('installBugseeNitro', () => {
 
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error', detected: true }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true, unhandled: true }),
     );
     expect(descriptionOf(client)).toBe(renderAttribution(NAME, { tags: ['unhandledRejection'] }));
   });
@@ -242,12 +271,13 @@ describe('installBugseeNitro', () => {
 
     // The H3-status probe must tolerate anything Nitro hands it — `null?.statusCode` is the whole point of
     // the optional chain.
-    expect(() => fireError(thrown)).not.toThrow();
+    expect(() => fireError(thrown, { tags: ['request'] })).not.toThrow();
     expect(client.logException).toHaveBeenCalledWith(
       thrown,
       expect.objectContaining({
         mechanism: 'http-error',
         detected: true,
+        unhandled: true,
         callSiteStack: expect.any(String),
       }),
     );

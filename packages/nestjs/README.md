@@ -75,6 +75,8 @@ export class MyFilter extends BaseExceptionFilter {
 }
 ```
 
+Your filter is a recovery path the SDK can see through the decorator: the report is filed once your `catch` has settled, `handled: true` if it returned (or resolved) and `handled: false` if it threw (or rejected). That verdict only applies when no other seam filed the error first. The default `'interceptor'` runs before any filter, so with `setupNest(app)` an error thrown in a route handler, service or pipe is already filed as `handled: false` (never a crash) and the client keeps one report per error. A guard error never reaches the interceptor, so your filter's verdict does count for it. The report is filed after your filter settles, so a filter that never settles (or exits the process) files nothing. To have your filter's verdict count, wire `createBugseeMiddleware()` and your decorated filter yourself instead of `setupNest`.
+
 By default a Nest `HttpException` (4xx and 5xx, deliberate control flow) is not reported.
 
 ## Options

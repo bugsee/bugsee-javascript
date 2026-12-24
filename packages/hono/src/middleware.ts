@@ -14,7 +14,7 @@ import { randomId, readCallerOptions } from '@bugsee/util';
 //   - opens a per-request context + http.server transaction via `runServerRequest` (run-scoped) — or
 //     REFINES the node:http-layer owner's span when that auto-instrument also runs (first-owner-wins
 //     re-entrancy),
-//   - after next() resolves, REPORTS a handled error via `c.error` — Hono's compose catches a thrown
+//   - after next() resolves, REPORTS the error via `c.error`, filed unhandled (the SDK cannot tell the app's `onError` from Hono's default) — Hono's compose catches a thrown
 //     handler error and routes it to `app.onError`, so the error is observed via `c.error` (not a try/catch
 //     around next()). NOTE: Hono 4 only routes `instanceof Error` throws to `c.error` (a non-Error throw is
 //     invisible here); Hono 5 wraps a non-Error throw in an Error first, so it is observed. Either way we
@@ -36,7 +36,7 @@ export interface HonoContextLike {
   req: HonoRequestLike;
   /** The response (set once the handler/onError runs); `status` is final at the middleware's `finally`. */
   res?: { status: number; headers?: HeadersLike; body?: unknown };
-  /** A handled error, set by Hono's compose when a downstream handler throws. */
+  /** The error, set by Hono's compose when a downstream handler throws. */
   error?: unknown;
 }
 export type HonoNext = () => Promise<void>;

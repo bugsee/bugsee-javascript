@@ -167,6 +167,10 @@ export function reportErrorOnce(
     route?: string;
     /** Shared set for `both`-seam dedup; object errors already in it are skipped. Omit to disable dedup. */
     reported?: WeakSet<object>;
+    /** The app's own exception filter handled this error (it returned/resolved without throwing): filed HANDLED. Default: unhandled (#689). */
+    recovered?: boolean;
+    /** A call-site stack captured synchronously at the hook, for a report filed after an async app filter settles. */
+    callSiteStack?: string;
   },
 ): boolean {
   if (!options.shouldReport(err)) {
@@ -186,6 +190,9 @@ export function reportErrorOnce(
       // would make BOTH seams skip it: it must never cost the report.
     }
   }
-  reportServerThrown(client, err, reportErrorOnce);
+  reportServerThrown(client, err, reportErrorOnce, {
+    ...(options.recovered === true ? { recovered: true } : {}),
+    ...(options.callSiteStack !== undefined ? { callSiteStack: options.callSiteStack } : {}),
+  });
   return true;
 }

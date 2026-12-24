@@ -44,7 +44,7 @@ import { setupHono } from "@bugsee/hono";
 
 ## What it does
 
-`setupHono` registers one middleware. Call it before your routes. It opens a per-request context, continues an inbound W3C `traceparent`, starts an `http.server` transaction, and after `next()` reports a handled error read from `c.error`. Your `app.onError` handler is not touched. A Hono `HTTPException` is treated as control flow and is not reported.
+`setupHono` registers one middleware. Call it before your routes. It opens a per-request context, continues an inbound W3C `traceparent`, starts an `http.server` transaction, and after `next()` reports the error read from `c.error`, as `handled: false` (never a crash). The SDK cannot tell your own `app.onError` from Hono's default one, so a handler that answered is still filed unhandled. Your `app.onError` handler is not touched. A Hono `HTTPException` is treated as control flow and is not reported.
 
 ## Options
 

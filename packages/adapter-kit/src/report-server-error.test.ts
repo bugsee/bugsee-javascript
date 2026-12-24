@@ -5,6 +5,7 @@ import { renderAttribution, reportServerError } from './report-server-error';
 type Options = {
   mechanism?: string;
   detected?: boolean;
+  unhandled?: boolean;
   callSiteStack?: string;
   extraDescription?: string;
 };
@@ -36,6 +37,16 @@ describe('reportServerError', () => {
     expect(optionsOf(client).extraDescription).toBe(
       renderAttribution('svelte.request-error', { route: '/a/[id]', method: 'POST' }),
     );
+  });
+
+  it('files HANDLED by default (no `unhandled` key) and UNHANDLED when the adapter asks (#689)', () => {
+    const client = fakeClient();
+    reportServerError(new Error('a'), { getClient: () => client as never });
+    reportServerError(new Error('b'), { getClient: () => client as never, unhandled: false });
+    reportServerError(new Error('c'), { getClient: () => client as never, unhandled: true });
+    expect('unhandled' in optionsOf(client, 0)).toBe(false);
+    expect('unhandled' in optionsOf(client, 1)).toBe(false);
+    expect(optionsOf(client, 2).unhandled).toBe(true);
   });
 
   it('NEVER writes the application-owned `events.user` stream (`client.event`)', () => {

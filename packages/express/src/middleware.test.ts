@@ -362,6 +362,7 @@ describe('errorHandler', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(next).toHaveBeenCalledWith(err);
@@ -484,6 +485,7 @@ describe('errorHandler', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(next).toHaveBeenCalled();
@@ -515,6 +517,7 @@ describe('re-entrancy with the http-layer owner', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });

@@ -236,9 +236,43 @@ describe('onError hook', () => {
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  // #689: the app's own `setErrorHandler` is a recovery path. Fastify runs `onError` BEFORE it, so existence decides, not outcome.
+  const flagFor = (server: FastifyRequest['server']): boolean | undefined => {
+    const { client, logException } = fakeClient();
+    const app = fakeApp({ getClient: () => client });
+    app.onError(fakeReq({ server }), fakeReply(500), new Error('x'), vi.fn());
+    expect(logException).toHaveBeenCalledTimes(1);
+    return (logException.mock.calls[0]?.[1] as { unhandled?: boolean }).unhandled;
+  };
+
+  it('files UNHANDLED unless the handler is the BOUND function setErrorHandler stores (the default is never bound, whatever a minifier names it)', () => {
+    expect(flagFor({ errorHandler: function defaultErrorHandler() {} })).toBe(true);
+    expect(flagFor({ errorHandler: function a() {} })).toBe(true); // a minified default
+    expect(flagFor({ errorHandler: () => {} })).toBe(true); // not bound: not setErrorHandler's
+    expect(flagFor(undefined)).toBe(true);
+    expect(flagFor({})).toBe(true);
+    expect(flagFor({ errorHandler: 'not a function' })).toBe(true);
+  });
+
+  it('files HANDLED when the app installed its own error handler (Fastify stores it bound)', () => {
+    expect(flagFor({ errorHandler: (() => {}).bind(null) })).toBeUndefined();
+    expect(flagFor({ errorHandler: function appHandler() {}.bind(null) })).toBeUndefined();
+    expect(flagFor({ errorHandler: function a() {}.bind(null) })).toBeUndefined(); // minified app handler
+  });
+
+  it('files UNHANDLED when reading the error handler throws (never breaks the hook)', () => {
+    const server = Object.defineProperty({}, 'errorHandler', {
+      get(): never {
+        throw new Error('getter');
+      },
+    });
+    expect(flagFor(server)).toBe(true);
   });
 
   it('gives a thrown non-Error a call site without the adapter frames', () => {
@@ -477,6 +511,7 @@ describe('review-driven coverage', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -491,6 +526,7 @@ describe('review-driven coverage', () => {
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
       detected: true,
+      unhandled: true,
       callSiteStack: expect.any(String),
     });
     expect('http.route' in ctx.attributes).toBe(false);
