@@ -1264,4 +1264,44 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
     );
     expect(out).toContain('./a.js:1:2');
   });
+
+  it('the frame gate is linear: blank escaped lines before a long frame-like line', () => {
+    const hostile = `x:1:2${'\\n'.repeat(60000)}at a${'b'.repeat(120000)}`;
+    expect(scrubStackLikeText(hostile)).toBeUndefined();
+  });
+
+  it('a frame without a column, or with <anonymous>, still makes the fail-closed pass redact a home path', () => {
+    expect(
+      scrubStackLikeText(
+        'say "hi\\n    at f (/Users/alice/proj/a.js:5)\\n    at g (/Users/alice/proj/b.js:6)',
+      ),
+    ).not.toContain('alice');
+    expect(
+      scrubStackLikeText(
+        'q "x:1:2\\n    at Array.map (<anonymous>)\\n see /Users/alice/proj/secret',
+      ),
+    ).not.toContain('alice');
+  });
+
+  it('a token behind an escaped break or tab, or written with escaped slashes, is scrubbed in the regions outside the literal', () => {
+    for (const rest of [
+      '"m":"see\\nhttps://u:pw2@h.ex/?token=S2"',
+      '"m":"cwd\\n/Users/alice/x"',
+      '"m":"cwd\\t/Users/alice/x"',
+      '"u":"https:\\/\\/u:pw3@h.ex\\/?token=S3"',
+      'cwd:/Users/alice/x',
+      'f@/Users/alice/x',
+      '"m":"cwd\\r/Users/alice/x"',
+    ]) {
+      for (const text of [`${J(st)},${rest}`, `{${rest},"s":${J(st)}}`]) {
+        expect(scrubbedAs(text)).not.toMatch(/alice|pw\d|S\d/);
+      }
+    }
+  });
+
+  it('a bare frame path (no paren) in the fail-closed route still redacts the home path', () => {
+    expect(scrubStackLikeText('say "hi\\n    at /Users/alice/proj/a.js\\n see x')).not.toContain(
+      'alice',
+    );
+  });
 });

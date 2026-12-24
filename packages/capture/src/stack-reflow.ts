@@ -306,9 +306,9 @@ const encode = (text: string, quote: string): string => {
   return quote === '"' ? json : json.replace(/\\"|'/g, (m) => (m === "'" ? "\\'" : '"'));
 };
 
-/** After a delimiter: a `data:` url, a url, or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them), `:line:col` included. */
+/** After a delimiter (or an escaped `\n` / `\t` / `\r`: these regions are not decoded): a `data:` url, a url, or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them), `:line:col` included. */
 const TOKEN =
-  /(^|[\s"'`(=,;[{])(data:[^\s"'`)]*|[a-z][a-z\d+.-]*:\/\/[^\s"'`<>)\]}]*|(?:[A-Za-z]:[\\/]+|\/)[^\s"'`,;()<>[\]{}|]*)/gi;
+  /(^|[\s"'`(=,;[{:@]|\\[ntr])(data:[^\s"'`)]*|[a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*|(?:[A-Za-z]:[\\/]+|\/)[^\s"'`,;()<>[\]{}|]*)/gi;
 
 /**
  * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
@@ -319,7 +319,9 @@ const scrubTokens = (text: string): string =>
   text.replace(TOKEN, (_all, before: string, token: string) => {
     const position = /(?::\d+){1,2}$/.exec(token)?.index ?? token.length;
     return (
-      before + redactHomePath(scrubFramePath(token.slice(0, position))) + token.slice(position)
+      before +
+      redactHomePath(scrubFramePath(token.slice(0, position).replace(/\\\//g, '/'))) +
+      token.slice(position)
     );
   });
 
@@ -397,8 +399,8 @@ const scrubEscaped = (text: string, budget: number): string => {
   );
   const laid = scrubLaidOut(lines);
   const scrubbed = laid ?? scrubStackTextBounded(lines);
-  // No line is a frame with a location and the scrubber changed nothing: ordinary text that merely had a `:digits` before an escaped `\n`.
-  if (laid === undefined && scrubbed === lines && !/^\s*at [^\d\s].*:\d+:\d+/m.test(lines))
+  // No line looks like a frame (`at <name>` and a paren or a slash) and the scrubber changed nothing: ordinary text that merely had a `:digits` before an escaped `\n`.
+  if (laid === undefined && scrubbed === lines && !/^[ \t]*at [^\d\s][^\n]*[(/\\]/m.test(lines))
     return text;
   return scrubTokens(scrubbed).replace(/\n/g, '\\n');
 };
