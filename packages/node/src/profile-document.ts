@@ -162,9 +162,7 @@ export function buildProfileDocument(
   options: ProfileDocumentOptions,
 ): ProfileDocument {
   const toPath = options.fileUrlToPath ?? fileURLToPath;
-  const ownHomes = options.homeDir !== undefined ? [options.homeDir] : ownHomeDirs();
-  // At least one pass, so the well-known homes are redacted even when the host cannot name its own.
-  const homes: Array<string | undefined> = ownHomes.length === 0 ? [undefined] : ownHomes;
+  const homes = options.homeDir !== undefined ? [options.homeDir] : ownHomeDirs();
   const forms = new Map<string, { shown: string; alts: string[]; written: string }>();
   const owners = new Map<string, string | null>(); // written -> the raw url written with it (any scheme); null: several (ambiguous)
   const asked = new Set<string>();
@@ -182,7 +180,7 @@ export function buildProfileDocument(
       const parts = formsOf(url, toPath);
       form = {
         ...parts,
-        written: homes.reduce<string>((path, home) => redactHomePath(path, home), parts.shown),
+        written: redactHomePath(parts.shown, homes),
       };
       forms.set(url, form);
     }

@@ -441,6 +441,10 @@ describe('buildProfileDocument', () => {
     }
   });
 
+  // The default decoder is the host's `fileURLToPath`: the POSIX-path cases run on POSIX hosts only (the Windows spelling is
+  // exercised through the injected decoder).
+  const posixIt = it.skipIf(process.platform === 'win32');
+
   describe('home directories outside the application root (#713)', () => {
     const withIds = (ids: Record<string, string>, run: () => void): void => {
       const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
@@ -455,30 +459,33 @@ describe('buildProfileDocument', () => {
     };
     const stack = (file: string) => `Error\n    at <anonymous> (${file}:1:2)`;
 
-    it('writes a file:// url under a home directory outside the root as ~/…, and keeps the in-root and system paths', () => {
-      setStackAppRoot('/srv/app');
-      const doc = buildProfileDocument(
-        profile([
-          'file:///home/alice/tools/cli.js',
-          'file:///Users/bob/x/y.mjs',
-          'file:///root/job.js',
-          'file:///srv/app/src/a.js',
-          'file:///usr/lib/x.js',
-        ]),
-        { timeOriginEpochMs: 0, debugIds: () => undefined },
-      );
-      expect(frameUrls(doc)).toEqual([
-        '',
-        '~/tools/cli.js',
-        '~/x/y.mjs',
-        '~/job.js',
-        './src/a.js',
-        '/usr/lib/x.js',
-      ]);
-      expect(JSON.stringify(doc)).not.toMatch(/alice|bob/);
-    });
+    posixIt(
+      'writes a file:// url under a home directory outside the root as ~/…, and keeps the in-root and system paths',
+      () => {
+        setStackAppRoot('/srv/app');
+        const doc = buildProfileDocument(
+          profile([
+            'file:///home/alice/tools/cli.js',
+            'file:///Users/bob/x/y.mjs',
+            'file:///root/job.js',
+            'file:///srv/app/src/a.js',
+            'file:///usr/lib/x.js',
+          ]),
+          { timeOriginEpochMs: 0, debugIds: () => undefined },
+        );
+        expect(frameUrls(doc)).toEqual([
+          '',
+          '~/tools/cli.js',
+          '~/x/y.mjs',
+          '~/job.js',
+          './src/a.js',
+          '/usr/lib/x.js',
+        ]);
+        expect(JSON.stringify(doc)).not.toMatch(/alice|bob/);
+      },
+    );
 
-    it('redacts a plain (non file://) absolute path, as a vm.Script named by its path', () => {
+    posixIt('redacts a plain (non file://) absolute path, as a vm.Script named by its path', () => {
       const doc = buildProfileDocument(profile(['/home/alice/vm.js']), {
         timeOriginEpochMs: 0,
         debugIds: () => undefined,
@@ -499,7 +506,7 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc).slice(1)).toEqual(['~/tools/cli.mjs', '~\\tools\\cli.cjs']);
     });
 
-    it('treats the supplied home directory as a home too', () => {
+    posixIt('treats the supplied home directory as a home too', () => {
       const doc = buildProfileDocument(profile(['file:///srv/svc/tools/cli.js']), {
         timeOriginEpochMs: 0,
         debugIds: () => undefined,
@@ -508,7 +515,7 @@ describe('buildProfileDocument', () => {
       expect(frameUrls(doc)[1]).toBe('~/tools/cli.js');
     });
 
-    it("defaults the home directory to the process's own", () => {
+    posixIt("defaults the home directory to the process's own", () => {
       const spy = vi.spyOn(os, 'homedir').mockReturnValue('/srv/svc');
       try {
         const doc = buildProfileDocument(profile(['file:///srv/svc/x/y.js']), {
@@ -521,7 +528,7 @@ describe('buildProfileDocument', () => {
       }
     });
 
-    it('also redacts the real path of a symlinked home (module urls are realpaths)', () => {
+    posixIt('also redacts the real path of a symlinked home (module urls are realpaths)', () => {
       const home = vi.spyOn(os, 'homedir').mockReturnValue('/srv/link/alice');
       const real = vi.spyOn(fs.realpathSync, 'native').mockReturnValue('/srv/real/alice');
       try {
@@ -537,7 +544,25 @@ describe('buildProfileDocument', () => {
       }
     });
 
-    it('keeps the home itself when its real path cannot be resolved', () => {
+    posixIt(
+      'a home symlinked under another built-in layout is redacted by its realpath, whole (no user name left)',
+      () => {
+        const home = vi.spyOn(os, 'homedir').mockReturnValue('/home/alice');
+        const real = vi.spyOn(fs.realpathSync, 'native').mockReturnValue('/media/data/alice');
+        try {
+          const doc = buildProfileDocument(profile(['file:///media/data/alice/tools/cli.mjs']), {
+            timeOriginEpochMs: 0,
+            debugIds: () => undefined,
+          });
+          expect(frameUrls(doc)[1]).toBe('~/tools/cli.mjs');
+        } finally {
+          home.mockRestore();
+          real.mockRestore();
+        }
+      },
+    );
+
+    posixIt('keeps the home itself when its real path cannot be resolved', () => {
       const home = vi.spyOn(os, 'homedir').mockReturnValue('/srv/link/alice');
       const real = vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
         throw new Error('ENOENT');
@@ -554,45 +579,54 @@ describe('buildProfileDocument', () => {
       }
     });
 
-    it('does not let a failing home lookup cost the profile (the well-known homes are still redacted)', () => {
-      const spy = vi.spyOn(os, 'homedir').mockImplementation(() => {
-        throw new Error('no home');
-      });
-      try {
-        const doc = buildProfileDocument(profile(['file:///home/alice/x.js']), {
-          timeOriginEpochMs: 0,
-          debugIds: () => undefined,
+    posixIt(
+      'does not let a failing home lookup cost the profile (the well-known homes are still redacted)',
+      () => {
+        const spy = vi.spyOn(os, 'homedir').mockImplementation(() => {
+          throw new Error('no home');
         });
-        expect(frameUrls(doc)[1]).toBe('~/x.js');
-      } finally {
-        spy.mockRestore();
-      }
-    });
+        try {
+          const doc = buildProfileDocument(profile(['file:///home/alice/x.js']), {
+            timeOriginEpochMs: 0,
+            debugIds: () => undefined,
+          });
+          expect(frameUrls(doc)[1]).toBe('~/x.js');
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
 
-    it("joins the debugIds by the registration's own spelling and keys them by the REDACTED url the frame carries", () => {
-      withIds({ [stack('/home/alice/tools/cli.js')]: 'id-cli' }, () => {
-        const doc = buildProfileDocument(profile(['file:///home/alice/tools/cli.js']), {
-          timeOriginEpochMs: 0,
+    posixIt(
+      "joins the debugIds by the registration's own spelling and keys them by the REDACTED url the frame carries",
+      () => {
+        withIds({ [stack('/home/alice/tools/cli.js')]: 'id-cli' }, () => {
+          const doc = buildProfileDocument(profile(['file:///home/alice/tools/cli.js']), {
+            timeOriginEpochMs: 0,
+          });
+          expect(frameUrls(doc)[1]).toBe('~/tools/cli.js');
+          expect(doc.debugIds).toEqual({ '~/tools/cli.js': 'id-cli' });
+          expect(JSON.stringify(doc)).not.toContain('alice');
         });
-        expect(frameUrls(doc)[1]).toBe('~/tools/cli.js');
-        expect(doc.debugIds).toEqual({ '~/tools/cli.js': 'id-cli' });
-        expect(JSON.stringify(doc)).not.toContain('alice');
-      });
-    });
+      },
+    );
 
-    it('asks the resolver for the spellings crash registrations use, never the redacted one', () => {
-      const seen: string[][] = [];
-      buildProfileDocument(profile(['file:///home/alice/cli.js']), {
-        timeOriginEpochMs: 0,
-        debugIds: (urls) => {
-          seen.push(urls);
-          return undefined;
-        },
-      });
-      expect(seen).toEqual([['/home/alice/cli.js']]);
-    });
+    posixIt(
+      'asks the resolver for the spellings crash registrations use, never the redacted one',
+      () => {
+        const seen: string[][] = [];
+        buildProfileDocument(profile(['file:///home/alice/cli.js']), {
+          timeOriginEpochMs: 0,
+          debugIds: (urls) => {
+            seen.push(urls);
+            return undefined;
+          },
+        });
+        expect(seen).toEqual([['/home/alice/cli.js']]);
+      },
+    );
 
-    it('joins no id to a redacted key two different homes share, nor does a stamp', () => {
+    posixIt('joins no id to a redacted key two different homes share, nor does a stamp', () => {
       withIds(
         { [stack('/home/alice/cli.js')]: 'id-a', [stack('/home/bob/cli.js')]: 'id-b' },
         () => {
@@ -606,38 +640,44 @@ describe('buildProfileDocument', () => {
       );
     });
 
-    it('a conflicting registration (two ids) of a redacted path blocks the join, the stamp fallback included', () => {
-      const doc = buildProfileDocument(profile(['file:///home/alice/cli.js']), {
-        timeOriginEpochMs: 0,
-        debugIds: () => ({ '/home/alice/cli.js': null }),
-        stampedDebugId: () => 'id-stamp',
-      });
-      expect(doc.debugIds).toBeUndefined();
-    });
-
-    it('still joins one id to a written url several raw urls share when no redaction merged them (two copies of a dependency, two queries)', () => {
-      const doc = buildProfileDocument(
-        profile([
-          'file:///srv/app/node_modules/dep/i.js',
-          'file:///opt/g/node_modules/dep/i.js',
-          'file:///opt/a.mjs?token=1',
-          'file:///opt/a.mjs?token=2',
-        ]),
-        {
+    posixIt(
+      'a conflicting registration (two ids) of a redacted path blocks the join, the stamp fallback included',
+      () => {
+        const doc = buildProfileDocument(profile(['file:///home/alice/cli.js']), {
           timeOriginEpochMs: 0,
-          debugIds: () => ({
-            'node_modules/dep/i.js': 'id-dep',
-            '/opt/a.mjs?token=%3Credacted%3E': 'id-a',
-          }),
-        },
-      );
-      expect(doc.debugIds).toEqual({
-        'node_modules/dep/i.js': 'id-dep',
-        '/opt/a.mjs?token=%3Credacted%3E': 'id-a',
-      });
-    });
+          debugIds: () => ({ '/home/alice/cli.js': null }),
+          stampedDebugId: () => 'id-stamp',
+        });
+        expect(doc.debugIds).toBeUndefined();
+      },
+    );
 
-    it('the stamp fallback keys by the redacted url', () => {
+    posixIt(
+      'still joins one id to a written url several raw urls share when no redaction merged them (two copies of a dependency, two queries)',
+      () => {
+        const doc = buildProfileDocument(
+          profile([
+            'file:///srv/app/node_modules/dep/i.js',
+            'file:///opt/g/node_modules/dep/i.js',
+            'file:///opt/a.mjs?token=1',
+            'file:///opt/a.mjs?token=2',
+          ]),
+          {
+            timeOriginEpochMs: 0,
+            debugIds: () => ({
+              'node_modules/dep/i.js': 'id-dep',
+              '/opt/a.mjs?token=%3Credacted%3E': 'id-a',
+            }),
+          },
+        );
+        expect(doc.debugIds).toEqual({
+          'node_modules/dep/i.js': 'id-dep',
+          '/opt/a.mjs?token=%3Credacted%3E': 'id-a',
+        });
+      },
+    );
+
+    posixIt('the stamp fallback keys by the redacted url', () => {
       const doc = buildProfileDocument(profile(['file:///home/alice/cli.js']), {
         timeOriginEpochMs: 0,
         debugIds: () => undefined,
@@ -646,10 +686,6 @@ describe('buildProfileDocument', () => {
       expect(doc.debugIds).toEqual({ '~/cli.js': 'id-stamp' });
     });
   });
-
-  // The default decoder is the host's `fileURLToPath`: the POSIX-path cases run on POSIX hosts only (the Windows spelling is
-  // exercised through the injected decoder).
-  const posixIt = it.skipIf(process.platform === 'win32');
 
   describe('file:// urls (the profile carries the URL form, a CommonJS stack the decoded path)', () => {
     const stack = (file: string) => `Error\n    at <anonymous> (${file}:1:234)`;

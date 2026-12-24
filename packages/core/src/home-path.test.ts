@@ -81,6 +81,25 @@ describe('redactHomePath', () => {
       expect(redactHomePath('C:\\Users\\svc\\\u0130.js', 'C:\\Users\\svc')).toBe('~\\\u0130.js');
       expect(redactHomePath('C:\\svc\\\u0130.js', 'C:\\svc')).toBe('~\\\u0130.js');
     });
+    it('redacts a home containing ~ as a file url spells it (%7E), e.g. a Windows 8.3 short name', () => {
+      expect(redactHomePath('/D:/PROGRA%7E1/svc/a.mjs', 'D:\\PROGRA~1\\svc')).toBe('~/a.mjs');
+      expect(redactHomePath('/srv/%7Esvc/a.mjs', '/srv/~svc')).toBe('~/a.mjs');
+      expect(redactHomePath('/srv/~svc/a.js', '/srv/~svc')).toBe('~/a.js');
+    });
+    it('weighs several homes and the built-in layouts in one pass, the longest prefix winning', () => {
+      // a home symlinked onto another disk: the realpath is under `/media/<user>`, which alone would leave `alice` in
+      expect(
+        redactHomePath('/media/data/alice/tools/cli.mjs', ['/home/alice', '/media/data/alice']),
+      ).toBe('~/tools/cli.mjs');
+      expect(
+        redactHomePath('/media/data/alice/tools/cli.mjs', ['/media/data/alice', '/home/alice']),
+      ).toBe('~/tools/cli.mjs');
+      expect(redactHomePath('/home/alice/x.js', ['/home/alice', '/media/data/alice'])).toBe(
+        '~/x.js',
+      );
+      expect(redactHomePath('/usr/lib/x.js', ['/home/alice'])).toBe('/usr/lib/x.js');
+      expect(redactHomePath('/home/bob/x.js', [])).toBe('~/x.js');
+    });
     it('ignores a bare drive as a home (it would rewrite every path on it)', () => {
       expect(redactHomePath('C:/x.js', 'C:\\')).toBe('C:/x.js');
       expect(redactHomePath('/C:/x.mjs', 'C:\\')).toBe('/C:/x.mjs');
