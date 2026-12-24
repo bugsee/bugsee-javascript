@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { ENGINE_FLOOR, type EngineFloor } from './engine-floor';
 
 /** One shipped IIFE file, as the manifest lists it. */
 export interface ShippedFileInfo {
@@ -22,8 +23,8 @@ export interface WebViewManifest {
   protocol: number;
   sizeRaw: number;
   sizeGzip: number;
-  /** The oldest engines the scripts are proven to parse and run on; `null` until the engine floor is declared. */
-  engineFloor: null | { chromium: number; webkit: string };
+  /** The oldest engines the scripts are proven to parse and run on (`engine-floor.ts`). */
+  engineFloor: EngineFloor;
   files: { iife: ShippedFileInfo; frame: ShippedFileInfo };
 }
 
@@ -32,9 +33,6 @@ export const SHIPPED_SCRIPTS = {
   iife: 'bugsee-webview.iife.js',
   frame: 'bugsee-webview-frame.iife.js',
 } as const;
-
-/** The engine floor declared for the scripts. */
-export const ENGINE_FLOOR: WebViewManifest['engineFloor'] = null;
 
 /** Size and checksum of one built script. */
 export function describeFile(file: string, bytes: Uint8Array): ShippedFileInfo {
@@ -65,7 +63,7 @@ export function buildManifest(
   version: string,
   protocol: number,
   files: WebViewManifest['files'],
-  engineFloor: WebViewManifest['engineFloor'] = ENGINE_FLOOR,
+  engineFloor: EngineFloor = ENGINE_FLOOR,
 ): WebViewManifest {
   return {
     version,

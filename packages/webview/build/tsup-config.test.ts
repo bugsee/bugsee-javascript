@@ -1,6 +1,7 @@
 import type { Options } from 'tsup';
 import { describe, expect, it } from 'vitest';
 import config from '../tsup.config';
+import { ENGINE_FLOOR, esbuildTargets } from './engine-floor';
 import { SHIPPED_SCRIPTS } from './release-info';
 
 const configs = (Array.isArray(config) ? config : [config]) as Options[];
@@ -38,6 +39,10 @@ describe('the IIFE targets of tsup.config.ts', () => {
       '!*.metafile.json',
     ]);
     for (const c of iife) expect(c.clean).toBe(false);
+  });
+
+  it('is built for the engine floor, not for a language level', () => {
+    for (const c of iife) expect(c.target).toEqual(esbuildTargets(ENGINE_FLOOR));
   });
 
   it('bundles self-contained and browser-targeted, never external', () => {

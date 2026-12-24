@@ -32,7 +32,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup && tsx scripts/release-info.ts",
+    "build": "tsup && tsx scripts/release-info.ts && tsx scripts/scan-floor.ts",
     "size:report": "tsx scripts/size-report.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.build.json",
     "test": "vitest run",
@@ -47,6 +47,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "acorn": "^8.19.2",
     "tsx": "^4.23.16"
   },
   "publishConfig": {

@@ -1,5 +1,6 @@
 import { defineConfig, type Options } from 'tsup';
 import { baseConfig } from '../../tsup.config.base';
+import { ENGINE_FLOOR, esbuildTargets } from './build/engine-floor';
 import { leanCorePlugin } from './build/lean-core-plugin';
 import { metafilePlugin } from './build/metafile-plugin';
 
@@ -25,7 +26,8 @@ function iifeConfig(name: string, file: string, globalName: string): Options {
     format: ['iife'],
     globalName,
     platform: 'browser',
-    target: 'es2022',
+    // The engine floor (build/engine-floor.ts), not a language level: esbuild lowers whatever a floor engine cannot parse.
+    target: esbuildTargets(ENGINE_FLOOR),
     minify: true,
     treeshake: true,
     sourcemap: false,

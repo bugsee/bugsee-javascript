@@ -57,12 +57,17 @@ function decodeTolerant(raw: string): string {
 
 /** `encodeURIComponent` for any string: a lone surrogate (which makes it throw) is first replaced by U+FFFD, so the
  *  value stays ENCODED and the shape of the address survives. */
-const encodeSafe = (value: string): string =>
-  encodeURIComponent(
-    value.replace(
-      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
-      '\ufffd',
-    ),
+const encodeSafe = (value: string): string => encodeURIComponent(replaceLoneSurrogates(value));
+
+/**
+ * `value` with every LONE surrogate (a high one not followed by a low one, a low one not preceded by a high one) replaced by U+FFFD.
+ * No lookbehind (WebKit before 16.4 cannot parse one): a well-formed PAIR is matched first and kept as it is, so the low half of a
+ * pair is never read on its own. `nested-url.surrogates.test.ts` runs this against the lookbehind original on generated input.
+ * @internal Exported for that test only.
+ */
+export const replaceLoneSurrogates = (value: string): string =>
+  value.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, (half) =>
+    half.length === 2 ? half : '\ufffd',
   );
 
 /** Whether a (decoded) query value should be sanitized as an address. */

@@ -19,7 +19,7 @@ export {
   REQUEST_JSON_FILENAME,
   VIDEO_AUX_VERSION,
 } from './constants';
-export { EMAIL_ADDRESS, redactEmails } from './email';
+export { redactEmails } from './email';
 export {
   LogLevel,
   logLevelFromWire,
