@@ -1,7 +1,7 @@
 import { MAX_NESTED_DEPTH, sanitizeNestedQueryUrls as scanNested } from './nested-url';
 import { redactSensitiveFragmentPairs, redactSensitivePairs } from './pairs';
 import { normalizeKey, plainKey, REDACTED_URL_ENCODED } from './sensitive';
-import { redactShapes, type ShapeRedactionOptions } from './shapes';
+import { redactShapes, type ShapeRedactionOptions, unfinishedSecretStart } from './shapes';
 import { sanitizeUrlCore } from './url';
 
 // Sanitizer for the page's OWN address: the `url` system trace and the navigation breadcrumbs. It builds on
@@ -135,7 +135,12 @@ function sanitizeAddress(
   if (name !== undefined && OPAQUE_SCHEMES.has(name)) {
     return `${name}:${REDACTED_URL_ENCODED}`;
   }
-  const url = clipped ? normalised.replace(/%[0-9A-Fa-f]?$/, '') : normalised;
+  // And backs off before a secret the cut would leave half-written (#700): a partial token no longer matches the shape rules.
+  // The back-off can itself cut inside an escape (`%2AKIA…`: the `A` is both a hex digit and a shape start), so the partial-escape trim runs AFTER it.
+  const unfinished = clipped ? unfinishedSecretStart(normalised) : -1;
+  const url = clipped
+    ? (unfinished < 0 ? normalised : normalised.slice(0, unfinished)).replace(/%[0-9A-Fa-f]?$/, '')
+    : normalised;
   const result = sanitizeBounded(
     url,
     scheme === null ? undefined : scheme[0].length,

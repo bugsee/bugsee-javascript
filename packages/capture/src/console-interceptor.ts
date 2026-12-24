@@ -7,6 +7,7 @@ import {
   markSdkWrapper,
   parseV8Stack,
   type StackFrame,
+  scrubStackTextBounded,
   stackOf,
   stringField,
 } from '@bugsee/core';
@@ -50,14 +51,19 @@ const DEFAULT_LEVELS: Record<string, LogLevelName> = {
   trace: 'verbose',
 };
 
-/** Stringify one console argument: strings as-is, Errors as their stack, objects as JSON, else String. */
+/** Stringify one console argument: strings as-is, Errors as their SCRUBBED stack, objects as JSON, else String. */
 const stringifyArg = (arg: unknown): string => {
   if (typeof arg === 'string') {
     return arg;
   }
   if (isErrorLike(arg)) {
     // Any realm: an iframe/vm Error is not `instanceof Error` here and used to print as `{}`.
-    return stackOf(arg) ?? `${stringField(arg, 'name') || 'Error'}: ${stringField(arg, 'message')}`;
+    // The stack is scrubbed with the crash path's own scrubber (`data:` bodies, URL credentials, query secrets in frame locations),
+    // bounded and fail-closed, BEFORE anything downstream can cut it (#700). The name/message fallback carries no frames.
+    const stack = stackOf(arg);
+    return stack !== undefined
+      ? scrubStackTextBounded(stack)
+      : `${stringField(arg, 'name') || 'Error'}: ${stringField(arg, 'message')}`;
   }
   if (typeof arg === 'object' && arg !== null) {
     return jsonSafeStringify(arg);

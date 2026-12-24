@@ -542,6 +542,29 @@ describe('sanitizeLocationUrl: the rule table', () => {
       expect(out).not.toContain('SECRETTAIL');
       expect(out).not.toContain(body);
     });
+    it('a cut inside a secret shape backs off before it, so no readable head of the secret ships (#700)', () => {
+      const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.c2lnbmF0dXJlc2lnbmF0dXJl';
+      const prefix = `https://x.test/${'a'.repeat(8192 - 'https://x.test/'.length - 3 - 20)}?v=`;
+      const out = sanitizeLocationUrl(`${prefix}${JWT}`);
+      expect(out.endsWith(MARK)).toBe(true);
+      expect(out).not.toContain('eyJ');
+      expect(out.startsWith('https://x.test/aaaa')).toBe(true);
+    });
+    it('the back-off never leaves half a percent-escape glued to the marker (#700)', () => {
+      for (const tail of ['%2AKIA1234567890', '%AeyJabcdef', '%eyJabcdef']) {
+        // The cut lands 8 characters into the tail, past the shape start: the back-off runs and leaves `%2` / `%A` / `%`, which the trim removes.
+        const pad = 'a'.repeat(8192 - 'https://x.test/'.length - 8);
+        expect(sanitizeLocationUrl(`https://x.test/${pad}${tail}`)).toBe(
+          `https://x.test/${pad}${MARK}`,
+        );
+      }
+    });
+    it('an address within the cap is never backed off (only a CUT can leave a half secret)', () => {
+      const url = 'https://x.test/p?v=eyJhbGciOiJIUzI1NiJ9';
+      const out = sanitizeLocationUrl(url);
+      expect(out.endsWith(MARK)).toBe(false);
+      expect(out).toBe(url);
+    });
     it('a cut inside an escape in plain text drops the partial escape', () => {
       const out = sanitizeLocationUrl(`https://a.com/${'a'.repeat(8192 - 14 - 2)}%2Fzzz`);
       expect(out.endsWith(`a${MARK}`)).toBe(true);

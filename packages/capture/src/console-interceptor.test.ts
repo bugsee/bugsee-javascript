@@ -3,6 +3,7 @@ import {
   type CrashJson,
   type LogEvent,
   parseV8Stack,
+  SCRUB_INPUT_LIMIT,
   type StackFrame,
 } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -629,5 +630,89 @@ describe('createConsoleInterceptor: the wrapper is never the user frame', () => 
     expect(wrapper, shown).toBeGreaterThan(0); // never vacuous: the wrapper IS on the stack, under the original
     expect(frames[wrapper]?.user, shown).toBe(false);
     expect(frames.slice(wrapper).find((f) => f.user === true)?.data?.member, shown).toBe('appLogs');
+  });
+});
+
+describe('formatConsoleArgs: an Error argument is scrubbed like a crash stack (#700)', () => {
+  const R = 'data:%3Credacted%3E';
+  const dataStack = [
+    'Error: boom',
+    '    at boom (data:text/javascript,const token = "SECRET";',
+    "export function boom(){ throw new Error('boom') }:2:35)",
+    '    at main (/app/index.js:10:5)',
+  ].join('\n');
+
+  it('drops a data: module body from the stack of an Error', () => {
+    const err = new Error('boom');
+    err.stack = dataStack;
+    const out = formatConsoleArgs([err]);
+    expect(out).not.toContain('SECRET');
+    expect(out).toContain('at main (/app/index.js:10:5)');
+    expect(out).toContain(R);
+  });
+
+  it('redacts URL credentials and query secrets in frame locations', () => {
+    const err = Object.assign(new Error('x'), {
+      stack:
+        'Error: x\n    at f (https://user:pw123@cdn.example.com/a.js?token=SECRETVALUE&v=1:3:4)',
+    });
+    const out = formatConsoleArgs([err]);
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('SECRETVALUE');
+    expect(out).toContain('cdn.example.com');
+  });
+
+  it('scrubs an error-like of another realm too, and leaves plain strings untouched', () => {
+    const out = formatConsoleArgs([
+      'keep ?token=abc',
+      { message: 'm', stack: 'Error: m\n    at f (https://h.example/a.js?token=SECRETVALUE:1:1)' },
+    ]);
+    expect(out).not.toContain('SECRETVALUE');
+    expect(out.startsWith('keep ?token=abc ')).toBe(true);
+  });
+
+  it('is scrubbed before any cut and fails closed past the input bound', () => {
+    const err = Object.assign(new Error('big'), {
+      stack: `Error: big\n    at f (data:text/javascript,SECRET\n${'x'.repeat(SCRUB_INPUT_LIMIT)}`,
+    });
+    const out = formatConsoleArgs([err]);
+    expect(out).not.toContain('SECRET');
+    expect(out.length).toBeLessThan(SCRUB_INPUT_LIMIT);
+  });
+
+  it('reads only SCRUB_INPUT_LIMIT characters of the stack (the bound itself, not just the scrub)', () => {
+    const frame = '    at f (/app/a.js:1:1)';
+    const err = Object.assign(new Error('long'), {
+      stack: `Error: long\n${frame}\n${'    at g (/app/b.js:2:2)\n'.repeat(SCRUB_INPUT_LIMIT / 20)}    at BEYOND (/app/c.js:3:3)`,
+    });
+    const out = formatConsoleArgs([err]);
+    expect(out.startsWith(`Error: long\n${frame}`)).toBe(true);
+    expect(out.length).toBeLessThanOrEqual(SCRUB_INPUT_LIMIT);
+    expect(out).not.toContain('BEYOND');
+  });
+
+  it('scrubs a frame deep in a long stack, and keeps it (the whole stack is read, not a prefix)', () => {
+    const filler = '    at g (/app/b.js:2:2)\n'.repeat(300);
+    const err = Object.assign(new Error('deep'), {
+      stack: `Error: deep\n${filler}    at h (https://user:pw123@h.test/a.js?token=SECRETVALUE:1:1)`,
+    });
+    const out = formatConsoleArgs([err]);
+    expect(out).toContain('h.test');
+    expect(out).not.toContain('pw123');
+    expect(out).not.toContain('SECRETVALUE');
+    expect(out.length).toBeGreaterThan(5000);
+  });
+
+  it('reaches the emitted log entry through the console wrapper', () => {
+    const f = fake();
+    const seen: LogEvent[] = [];
+    const i = createConsoleInterceptor();
+    i.on('log', (e) => seen.push(e));
+    i.start();
+    const err = Object.assign(new Error('x'), { stack: dataStack });
+    con().error(err);
+    expect(seen[0]?.message).not.toContain('SECRET');
+    expect(f.calls[0]?.args[0]).toBe(err);
+    i.stop();
   });
 });
