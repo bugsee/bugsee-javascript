@@ -239,6 +239,27 @@ describe('wirePerformance', () => {
     expect(send).toHaveBeenCalledWith([wire]);
   });
 
+  it('threads sessionId down to the extension: delivered transactions carry session.id', async () => {
+    const { client } = fakeClient();
+    const send = vi.fn(async (_t: TransactionWire[]) => {});
+    const wired = wirePerformance(
+      base({ client, send, pageload: false, sessionId: () => 'sess-1' }),
+    );
+    wired?.recordTransaction({
+      traceId: 't',
+      spanId: 's0',
+      name: 'n',
+      operation: 'o',
+      status: 'OK',
+      sampled: true,
+      startTimestampMs: 1,
+      isSnapshot: false,
+      spans: [],
+    } as TransactionWire);
+    await wired?.flush();
+    expect(send.mock.calls[0]?.[0][0]?.attributes?.['session.id']).toBe('sess-1');
+  });
+
   it('registers ext(performance), starts a pageload transaction, and starts the uploader', () => {
     const { client, perf } = fakeClient();
     const { scheduler, scheduled } = fakeScheduler();

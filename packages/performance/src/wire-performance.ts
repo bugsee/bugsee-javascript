@@ -41,6 +41,8 @@ export interface WirePerformanceOptions {
   appBuild?: string;
   /** Stamped as `device_id` on every transaction and span unless the caller already set one. */
   deviceId?: string;
+  /** Stamped as `session.id` on every transaction and span (read lazily, at finish time). */
+  sessionId?: () => string;
   /** The network interceptor source for http spans (omitted → no http spans). */
   networkSource?: NetworkSource;
   /** The browser navigation source — drives `navigation` transactions per SPA route change. Omitted →
@@ -120,6 +122,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
     ...(options.appVersion !== undefined ? { appVersion: options.appVersion } : {}),
     ...(options.appBuild !== undefined ? { appBuild: options.appBuild } : {}),
     ...(options.deviceId !== undefined ? { deviceId: options.deviceId } : {}),
+    ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
     ...(options.activeSpanStore !== undefined ? { activeSpanStore: options.activeSpanStore } : {}),
     // Same sink the uploader uses below: a store breaking its must-not-throw contract is an internal
     // error, and reporting it is the whole point of the guard (R-3).

@@ -603,3 +603,92 @@ describe('createPerformanceExtension — sanitizeSpans is fail-on', () => {
     expect(String(statement)).not.toContain('a@b.com');
   });
 });
+
+describe('createPerformanceExtension — session.id correlation', () => {
+  const SESSION = '8f14e45f-ceea-4e67-a9b0-6f2a1b3c4d5e';
+
+  it('stamps session.id on a finished transaction and its child spans, in BOTH sinks, un-redacted (default sanitizer on)', () => {
+    const extension = createPerformanceExtension({ sessionId: () => SESSION });
+    const { client, ext, captured } = fakeClient();
+    extension.setup(client);
+    const txn = ext().startTransaction({ name: 'T', operation: 'op' });
+    txn.startChildSpan('http.client').finish();
+    txn.finish();
+    const [wire] = extension.store.drain();
+    expect(wire?.attributes?.['session.id']).toBe(SESSION);
+    expect(wire?.spans[0]?.attributes?.['session.id']).toBe(SESSION);
+    const entry = captured.find((e) => JSON.stringify(e).includes('http.client'));
+    expect(entry).toBeDefined();
+    const text = JSON.stringify(entry);
+    // The capture ring holds the same wire: the root and the child each carry it (two occurrences).
+    expect(text.split(`"session.id":"${SESSION}"`).length - 1).toBe(2);
+  });
+
+  it('stamps an externally recorded transaction too', () => {
+    const extension = createPerformanceExtension({ sessionId: () => SESSION });
+    const { client } = fakeClient();
+    extension.setup(client);
+    extension.recordExternal(externalWire());
+    expect(extension.store.drain()[0]?.attributes?.['session.id']).toBe(SESSION);
+  });
+
+  it('reads the id lazily, at finish time, not at construction', () => {
+    let id = 'first';
+    const extension = createPerformanceExtension({ sessionId: () => id });
+    const { client, ext } = fakeClient();
+    extension.setup(client);
+    const txn = ext().startTransaction({ name: 'T', operation: 'op' });
+    id = 'second'; // changed AFTER the transaction started: only a finish-time read sees it
+    txn.finish();
+    expect(extension.store.drain()[0]?.attributes?.['session.id']).toBe('second');
+  });
+
+  it('replaces an app-set session.id with the SDK one, even though the sanitizer would redact it', () => {
+    const extension = createPerformanceExtension({ sessionId: () => SESSION });
+    const { client } = fakeClient();
+    extension.setup(client);
+    extension.recordExternal(
+      externalWire({
+        attributes: { 'session.id': 'app-owned' },
+        spans: [
+          {
+            spanId: 'c1',
+            operation: 'x',
+            status: 'OK',
+            startTimestampMs: 1,
+            attributes: { 'session.id': 'app-child' },
+          },
+        ],
+      }),
+    );
+    const [wire] = extension.store.drain();
+    expect(wire?.attributes?.['session.id']).toBe(SESSION);
+    expect(wire?.spans[0]?.attributes?.['session.id']).toBe(SESSION);
+  });
+
+  it('writes no session.id when none is configured', () => {
+    const extension = createPerformanceExtension({});
+    const { client } = fakeClient();
+    extension.setup(client);
+    extension.recordExternal(externalWire());
+    expect(extension.store.drain()[0]?.attributes?.['session.id']).toBeUndefined();
+  });
+
+  it('a throwing or non-string provider never loses the transaction', () => {
+    for (const sessionId of [
+      () => {
+        throw new Error('boom');
+      },
+      () => '',
+      () => 5 as unknown as string,
+    ]) {
+      const extension = createPerformanceExtension({ sessionId });
+      const { client } = fakeClient();
+      extension.setup(client);
+      extension.recordExternal(externalWire());
+      const [wire] = extension.store.drain();
+      expect(wire).toBeDefined();
+      expect(wire?.attributes?.['session.id']).toBeUndefined();
+    }
+  });
+});
