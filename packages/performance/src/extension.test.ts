@@ -637,8 +637,9 @@ describe('createPerformanceExtension — session.id correlation', () => {
     const extension = createPerformanceExtension({ sessionId: () => id });
     const { client, ext } = fakeClient();
     extension.setup(client);
-    id = 'second';
-    ext().startTransaction({ name: 'T', operation: 'op' }).finish();
+    const txn = ext().startTransaction({ name: 'T', operation: 'op' });
+    id = 'second'; // changed AFTER the transaction started: only a finish-time read sees it
+    txn.finish();
     expect(extension.store.drain()[0]?.attributes?.['session.id']).toBe('second');
   });
 
