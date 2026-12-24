@@ -221,6 +221,29 @@ describe('settleThenReport', () => {
     }
   });
 
+  it('a rejection nobody observes never surfaces as an unhandled rejection (vitest fails the run on one)', async () => {
+    const boom = new Error('internal');
+    // rejects, then returns a non-adopted object (chaining but not adopting)
+    const nonAdopting = {
+      // biome-ignore lint/suspicious/noThenProperty: a non-adopting thenable is the point of this case
+      then(_ok: unknown, no: (e: unknown) => void): object {
+        no(boom);
+        return {};
+      },
+    };
+    settleThenReport(() => nonAdopting, vi.fn());
+    // rejects, then throws: the raw thenable is returned
+    const throwing = {
+      // biome-ignore lint/suspicious/noThenProperty: a throwing thenable is the point of this case
+      then(_ok: unknown, no: (e: unknown) => void): never {
+        no(boom);
+        throw new Error('then threw');
+      },
+    };
+    expect(settleThenReport(() => throwing, vi.fn())).toBe(throwing);
+    await Promise.resolve(); // an unobserved rejection is reported when the file finishes
+  });
+
   it('a `then` returning null is non-chaining too', async () => {
     const thenable = {
       // biome-ignore lint/suspicious/noThenProperty: a non-chaining thenable is the point of this case

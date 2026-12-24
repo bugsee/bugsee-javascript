@@ -70,6 +70,7 @@ export function settleThenReport<T>(run: () => T, fileReport: (recovered: boolea
     return chained as T;
   } catch {
     file(false);
+    settled.then(noop, noop); // `then` rejected `settled` and then threw: `result` is returned, so `settled` stays internal
     return result;
   }
 }
