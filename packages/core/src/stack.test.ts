@@ -3000,6 +3000,42 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
     );
   });
 
+  it.each([
+    '\u2028',
+    '\r',
+    '\t',
+    ' ',
+  ])('past the bound, an opener with %j between the paren and data: is found like the scrubber finds it', (space) => {
+    const text = `Error: x\n    at f (${space}data:text/javascript,SECRET\n${'y'.repeat(SCRUB_INPUT_LIMIT)}`;
+    expect(scrubStackTextBounded(text)).toBe('Error: x');
+  });
+
+  it('past the bound, a message line holding an e-mail address and a data: is no opener (it is not emptied)', () => {
+    const text = `Error: write to admin@example.com failed: data: invalid\n    at a (/app/a.js:1:2)\n${'y'.repeat(SCRUB_INPUT_LIMIT)}`;
+    expect(
+      scrubStackTextBounded(text).startsWith(
+        'Error: write to admin@example.com failed: data: invalid\n    at a (/app/a.js:1:2)\n',
+      ),
+    ).toBe(true);
+  });
+
+  it("a smaller bound is honoured: the same rule at the caller's limit", () => {
+    const text = [
+      'Error: x',
+      '    at a (/a.js:1:2)',
+      '    at f (data:text/javascript,S',
+      'y'.repeat(100),
+    ].join('\n');
+    expect(scrubStackTextBounded(text, 64)).toBe('Error: x\n    at a (/a.js:1:2)');
+    expect(scrubStackTextBounded(text, text.length)).toBe(scrubStackText(text));
+  });
+
+  it("a caller's limit cuts the text read: nothing past it is kept", () => {
+    expect(scrubStackTextBounded(`Error: x\n${'a'.repeat(100)}`, 20)).toBe(
+      `Error: x\n${'a'.repeat(11)}`,
+    );
+  });
+
   it('past the bound, the cut never splits a surrogate pair', () => {
     const out = scrubStackTextBounded(`${'a'.repeat(SCRUB_INPUT_LIMIT - 1)}😀${'b'.repeat(10)}`);
     expect(out).toBe('a'.repeat(SCRUB_INPUT_LIMIT - 1));

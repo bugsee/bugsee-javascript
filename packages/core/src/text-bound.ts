@@ -16,8 +16,9 @@ export function cutAt(text: string, end: number): string {
 
 /**
  * @internal `text` in at most `max` characters (round 20: an Error with a 50 MB message made a 100 MB request.json): one that is longer
- * is cut on a code point and ends in {@link TRUNCATED}. `transform` (the description's scrubber) runs on what is kept, never on the
- * whole text (round 21: scrubbing a 50 MB description whole was 36x slower).
+ * is cut on a code point and ends in {@link TRUNCATED}. `transform` runs on what is kept, never on the
+ * whole text (round 21: scrubbing a 50 MB description whole was 36x slower). A SCRUBBER does not belong in it: scrub first, then cut
+ * (#688), and give `transform` only what the cut itself needs (the description's `withoutPartialRedaction`).
  */
 export function bounded(
   text: string,

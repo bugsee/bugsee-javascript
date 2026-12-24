@@ -1019,10 +1019,11 @@ const isOpaque = (value: object): boolean =>
   value instanceof WeakMap;
 
 /** A bounded, never-throwing rendering of a thrown value for `exception.reason`. */
-function renderThrowable(value: unknown): string {
+function renderThrowable(value: unknown, cut = true): string {
   const text = renderThrowableUnbounded(value);
   if (text.trim() === '') return '';
-  return text.length > REASON_LIMIT ? `${cutAt(text, REASON_LIMIT - 1)}\u2026` : text;
+  // `cut: false`: the caller scrubs the text BEFORE it cuts it (#688), so the cut here would come first.
+  return cut && text.length > REASON_LIMIT ? `${cutAt(text, REASON_LIMIT - 1)}\u2026` : text;
 }
 
 const REASON_LIMIT = 1024;
@@ -1034,12 +1035,12 @@ const REASON_JSON_LIMITS = { nodes: 4096, chars: 64 * 1024 };
  * object found behind a wrapper's `cause` is request/response/config data and can hold credentials, and unlike the top-level thrown
  * value (the application's own choice to throw it) nobody chose to report it.
  */
-function renderLinkReason(value: unknown): string {
+function renderLinkReason(value: unknown, cut = true): string {
   if (typeof value === 'object' && value !== null) {
     const message = stringField(value, 'message');
-    return message.trim() === '' ? '' : renderThrowable({ message });
+    return message.trim() === '' ? '' : renderThrowable({ message }, cut);
   }
-  return renderThrowable(value);
+  return renderThrowable(value, cut);
 }
 
 function renderThrowableUnbounded(value: unknown): string {
@@ -1081,6 +1082,8 @@ function renderThrowableUnbounded(value: unknown): string {
 }
 
 const DESCRIBE_LIMIT = 256;
+/** What {@link clip} reads of a text before it scrubs and cuts it to {@link DESCRIBE_LIMIT}: 32x what it keeps (the scrub bound is fail-closed, #688). */
+const CLIP_SCRUB_LIMIT = 8 * 1024;
 
 /** One line, single spaces: the marker is a LOCATION (it becomes the title), and the raw text stays in `reason`. */
 const collapseSpace = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -1088,7 +1091,7 @@ const collapseSpace = (text: string): string => text.replace(/\s+/g, ' ').trim()
 // Scrubbed BEFORE the cut (#688): a thrown string can be a whole stack with a multi-line `data:` body, and a cut taken first can leave
 // body lines the later description scrub reads as frames. The cut never ends in half a redaction marker.
 const clip = (text: string): string => {
-  const scrubbed = scrubStackTextBounded(text);
+  const scrubbed = scrubStackTextBounded(text, CLIP_SCRUB_LIMIT);
   return scrubbed.length > DESCRIBE_LIMIT
     ? `${withoutPartialRedaction(cutAt(scrubbed, DESCRIBE_LIMIT - 1))}…`
     : scrubbed;
@@ -1101,7 +1104,7 @@ const clip = (text: string): string => {
 export function describeCauseValue(value: unknown): string {
   if (typeof value === 'object' && value !== null) {
     const tag = typeTag(value);
-    const message = renderLinkReason(value);
+    const message = renderLinkReason(value, false);
     return clip(message === '' ? tag : `${tag}: ${message}`);
   }
   return describeThrown(value);
@@ -1145,7 +1148,7 @@ export function describeThrown(value: unknown): string {
       return typeof name === 'string' && name !== '' ? `Function: ${clip(name)}` : 'Function';
     }
     if (typeof value === 'object' && value !== null) {
-      const reason = renderThrowable(value);
+      const reason = renderThrowable(value, false);
       const tag = typeTag(value);
       return clip(reason === '' ? tag : `${tag}: ${reason}`);
     }

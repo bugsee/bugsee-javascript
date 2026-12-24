@@ -605,19 +605,23 @@ export function scrubStackText(text: string): string {
 export const SCRUB_INPUT_LIMIT = 1024 * 1024;
 
 // A line that may OPEN a `data:` span: a frame (`    at …`, or `fn@…`) naming a `data:` location. Deliberately loose: over-matching only drops more.
-const DATA_FRAME_LINE = /^\s+at .*data:|^[^\n]*@[^\n]*data:/i;
+// (`[^\n]`, not `.`: a `\r` or U+2028 inside the line is whitespace the scrubber's own opener test accepts, e.g. `at f (\u2028data:`.)
+// The `fn@data:` form is the scrubber's own separator test, so a message line holding an `@` and a `data:` (an e-mail address) is none.
+const DATA_FRAME_LINE = /^\s+at [^\n]*data:/i;
 
 /**
  * {@link scrubStackText} for a text of any size, scrubbed BEFORE it is cut to a length cap (#688): a cut taken first can land inside a multi-line
  * `data:` body whose closer lies past it, and the body lines left at the cut are then read as the stack's own trailing frames.
- * A text within {@link SCRUB_INPUT_LIMIT} is scrubbed whole. A longer one is read only up to the bound, FAIL-CLOSED: its span structure
+ * A text within `limit` (default {@link SCRUB_INPUT_LIMIT}) is scrubbed whole. A longer one is read only up to the bound, FAIL-CLOSED: its span structure
  * is unknowable past the cut, so everything from the first line that may open a `data:` span is dropped (frames are lost, body text never ships;
  * the same rule as an unclosed span, #681).
  */
-export function scrubStackTextBounded(text: string): string {
-  if (text.length <= SCRUB_INPUT_LIMIT) return scrubStackText(text);
-  const lines = cutAt(text, SCRUB_INPUT_LIMIT).split('\n');
-  const open = lines.findIndex((line) => DATA_FRAME_LINE.test(line));
+export function scrubStackTextBounded(text: string, limit = SCRUB_INPUT_LIMIT): string {
+  if (text.length <= limit) return scrubStackText(text);
+  const lines = cutAt(text, limit).split('\n');
+  const open = lines.findIndex(
+    (line) => DATA_FRAME_LINE.test(line) || dataFrameSeparator(line) >= 0,
+  );
   return scrubStackText((open < 0 ? lines : lines.slice(0, open)).join('\n'));
 }
 

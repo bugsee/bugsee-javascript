@@ -3490,4 +3490,37 @@ describe('describeThrown / describeCauseValue scrub before they cut (#688)', () 
       expect(out.endsWith('…')).toBe(true);
     }
   });
+
+  // An object or an Error carries the same text in its `message`: it must not be cut to the 1 KiB reason before it is scrubbed.
+  const thrownCutAt = (cut: number) => {
+    const tail = ['y:1:2)', '    at LEAK_SECRET (s.js:3:4)'];
+    const head = ['Error: x', '    at f (data:text/javascript,const a="BODY_SECRET";'];
+    const fixed = [...head, '', ...tail].join('\n').length;
+    return [
+      ...head,
+      'p'.repeat(cut - fixed),
+      ...tail,
+      'more',
+      'z:5:6)',
+      '    at main (/app/i.js:1:2)',
+    ].join('\n');
+  };
+
+  it.each([
+    ['an object with a message', (text: string) => ({ message: text })],
+    ['an Error', (text: string) => new Error(text)],
+  ])('%s: the message is scrubbed before the 1 KiB reason cut', (_name, make) => {
+    const value = make(thrownCutAt(1023));
+    expect(describeThrown(value)).not.toContain('SECRET');
+    expect(describeCauseValue(value)).not.toContain('SECRET');
+  });
+
+  it('the scrub input of a clip is bounded (8 KiB): past it the first data: opener and all after are dropped', () => {
+    const huge = `Error: x\n    at f (data:text/javascript,S:1:2)\n${'    at a (/app/a.js:1:2)\n'.repeat(1000)}`;
+    expect(describeThrown(huge)).toBe('Error: x');
+    // within the bound, the same text is scrubbed whole, its redacted frame kept
+    const whole = describeThrown(huge.slice(0, 200));
+    expect(whole).toContain(R);
+    expect(whole).not.toContain('text/javascript');
+  });
 });
