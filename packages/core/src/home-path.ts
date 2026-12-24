@@ -30,6 +30,13 @@ function comparable(path: string): string {
   return DRIVE_PATH.test(path) ? unified.replace(/[A-Z]/g, (c) => c.toLowerCase()) : unified;
 }
 
+/** The text without its trailing `/`s (a loop: a `/\/+$/` regex is quadratic on a long run of slashes). */
+function trimTrailingSlashes(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 47) end -= 1;
+  return text.slice(0, end);
+}
+
 /** `home` as a file URL spells it: each segment percent-encoded (an ES module frame outside the application root keeps the encoded url). */
 function encodedForm(home: string): string {
   const encoded = encodeURI(home).replace(/[?#]/g, (c) => (c === '?' ? '%3F' : '%23'));
@@ -47,7 +54,7 @@ export function redactHomePath(path: string, homeDir?: string): string {
   if (homeDir !== undefined && ABSOLUTE.test(homeDir)) {
     const own = comparable(path);
     const lead = path.length - own.length; // a dropped leading `/`
-    const unified = comparable(homeDir).replace(/\/+$/, '');
+    const unified = trimTrailingSlashes(comparable(homeDir));
     // A bare drive (`C:\`) or nothing (`/`) is a root, not a home: it would rewrite every path.
     // The home as written, and as a file URL spells it (`John%20Smith`, `svc%23x`).
     for (const home of unified === '' || DRIVE_ONLY.test(unified)
