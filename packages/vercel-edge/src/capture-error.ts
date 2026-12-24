@@ -73,5 +73,6 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
  * reports after an async app handler settles). `boundary` is the hook function itself: frames above it are dropped (#684).
  */
 export function captureEdgeCallSite(boundary: (...args: never[]) => unknown): string | undefined {
-  return captureCallSiteStack(boundary);
+  // 2 SDK frames (this wrapper + captureCallSiteStack) for engines without Error.captureStackTrace; V8 drops everything above `boundary`.
+  return captureCallSiteStack(boundary, 2);
 }

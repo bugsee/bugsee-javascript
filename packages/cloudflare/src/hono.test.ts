@@ -383,6 +383,27 @@ describe('honoOnError recovery classification (#684)', () => {
     expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: true }]);
   });
 
+  it('reads then ONCE: a getter that works the first time and throws the second still files HANDLED', async () => {
+    let reads = 0;
+    const res = new Response('ok');
+    const flaky = Object.defineProperty({}, 'then', {
+      get() {
+        reads += 1;
+        if (reads > 1) throw new Error('second read');
+        return (onOk: (r: Response) => unknown) => Promise.resolve(onOk(res));
+      },
+    });
+    const { client, logException } = fakeClient();
+    const c = { text: vi.fn(), newResponse: vi.fn() };
+    const out = honoOnError({ client, handler: (() => flaky) as never })(
+      new Error('orig'),
+      c as never,
+    );
+    await out;
+    expect(reads).toBe(1);
+    expect(flagsOf(logException)).toEqual([{ msg: 'orig', unhandled: undefined }]);
+  });
+
   it('files UNHANDLED immediately when there is no app handler', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { client, logException } = fakeClient();
