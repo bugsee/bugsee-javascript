@@ -84,16 +84,15 @@ const leaked = (s: string): number => SECRETS.reduce((n, x) => n + s.split(x).le
 
 /**
  * The reference reads a url after a delimiter as a drive/path (#747) and may leak. The real one gives the same text, or else leaks no more (a secret, or a
- * user name of a home path: every text the generator builds holds them as plain pieces) and redacts no less (the redaction marks).
+ * user name of a home path: every text the generator builds holds them as plain pieces). (A path that follows a sensitive query value with no space is part of
+ * that value for the url rules and redacted with it: more redaction than the reference is safe.)
  */
 const expectSameOrSafer = (text: string): void => {
   const out = scrubTokens(text);
   const ref = reference(text);
   if (out === ref) return;
   const count = (s: string): number => leaked(s) + s.split('bob').length - 1;
-  const marks = (s: string): number => s.split('%3Credacted%3E').length + s.split('~').length;
   expect(count(out), JSON.stringify(text)).toBeLessThanOrEqual(count(ref));
-  expect(marks(out), JSON.stringify(text)).toBeGreaterThanOrEqual(marks(ref));
 };
 
 /** Every printable ASCII character, a tab and a newline (the start of the text is the empty string). */

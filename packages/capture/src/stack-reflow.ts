@@ -354,7 +354,8 @@ const redactUrlSecrets = (text: string): string => {
     // (`\\` and `\/` as JSON writes them)
     const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
     const scrubbed = PATH_SCHEME.test(whole) ? decoded : scrubFramePath(decoded);
-    if (scrubbed !== decoded) {
+    // (a url that holds a url as a query value does not come out of the sanitizer the same twice: the path pass reads it again, so it is left to that pass)
+    if (scrubbed !== decoded && scrubFramePath(scrubbed) === scrubbed) {
       out += text.slice(last, start) + scrubbed + whole.slice(at);
       last = end;
     }

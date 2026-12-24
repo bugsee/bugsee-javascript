@@ -1153,6 +1153,32 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
     expect(scrubTokens('}x://h/a#f,token=s3cr3t')).toBe('}x://h/a#f,token=%3Credacted%3E');
   });
 
+  it('leaves a url that holds a url as a query value to the path pass: one sanitizing, not two', () => {
+    expect(
+      scrubTokens(
+        'Error: GET https://auth.ex/authorize?redirect_uri=https://app.ex/cb?code=s3cr3t failed',
+      ),
+    ).toBe(
+      'Error: GET https://auth.ex/authorize?redirect_uri=https://app.ex/cb?code=%3Credacted%3E failed',
+    );
+    expect(scrubTokens('at https://h/a.js?next=https://u:pw7@h/x:1:2')).toBe(
+      'at https://h/a.js?next=https://u:%3Credacted%3E@h/x:1:2',
+    );
+  });
+
+  it.each([
+    '}x://h?a=1,y://k&token=s3cr3t',
+    '}x://h#a=1,y://k&token=s3cr3t',
+    'Es:\\/\\//http://u:pw7@filewebpack://httpa1',
+    '/a:\\/\\/DATA:1:2K:\\/\\/u:pw7@://datadataLO',
+    'C1://:\\/\\/v:\\/\\/_%du:pw7@',
+    '/j*data://://&token=s3cr3tS:///',
+    'x://L:\\/\\/x.x://C:\\u:pw7@Yn',
+    '/a:\\/\\//Users/bob/p@X2|?token=s3cr3tY@',
+  ])('leaks nothing of the odd mix %s', (text) => {
+    expect(scrubTokens(text)).not.toMatch(/pw7|s3cr3t|bob/);
+  });
+
   it('a hostile text of many comma / semicolon separated urls is read once (not quadratic)', () => {
     const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
     const t = (s: string) => {
