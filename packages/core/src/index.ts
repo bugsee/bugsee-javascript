@@ -295,6 +295,7 @@ export {
   runFilter,
   type SpanFilter,
 } from './filters';
+export { redactHomePath } from './home-path';
 export {
   type LaunchRecoveryOptions,
   type ReconcileOwnQueue,

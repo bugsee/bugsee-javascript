@@ -1,5 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { debugIdsForFiles, isDataFrameFile, sanitizeQueryTail, scrubFramePath } from '@bugsee/core';
+import {
+  debugIdsForFiles,
+  isDataFrameFile,
+  redactHomePath,
+  sanitizeQueryTail,
+  scrubFramePath,
+} from '@bugsee/core';
 import { NumberIsFinite, ObjectFromEntries } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
@@ -10,7 +18,10 @@ import type { CpuProfile } from './cpu-profiler';
 // Frame urls are scrubbed by the SAME rules as a crash frame's `file` (`file://` stripped, a dependency cut at its first
 // `node_modules/`, an application path relative to the app root), so the profile carries the same data class as a crash
 // report and the `debugIds` keys (the crash-frame registrations, scrubbed the same way, or a script's own stamp: #649) equal the urls the frames carry.
-// Whether to go further than crash frames is an open product question (bugsee-javascript#558, question 2). On a Windows host a file under the
+// Going further than crash frames, decided by the owner (#558 question 2, #713): an absolute path OUTSIDE the app root that sits in a home directory
+// (`/home/<user>/…`, `C:\Users\<user>\…`, or the process's own home) is written `~/…` (`redactHomePath`), so neither the home directory nor the
+// user name ships. That is applied HERE only, to the written url and so to the `debugIds` keys; the registrations are still looked up by their own
+// (crash-frame) spelling. A crash frame's `file` is unchanged (applying it there is a grouping decision, bugsee-javascript#713). On a Windows host a file under the
 // app root (outside `node_modules/`) is written relative with forward slashes, as an ES module crash frame is (bugsee-javascript#657); a dependency under the root is written here as `./node_modules\\…` (or, when its path holds `?`, `#` or `%`, as `./node_modules/…` with encoded segments) where its crash frame is cut to `node_modules/…`, and the join covers both spellings.
 
 /** The top-level `bugsee` key of `profile.json`. */
@@ -46,6 +57,8 @@ export interface ProfileDocumentOptions {
    * frame always names the generated script). Asked only for `file://` urls, once per distinct script.
    */
   stampedDebugId?: (fileUrl: string) => string | undefined;
+  /** The home directory whose paths outside the app root are written `~/…`; default the process's own (`os.homedir()`). Well-known `/home/<user>`, `/Users/<user>`, `C:\\Users\\<user>` homes are always redacted. */
+  homeDir?: string;
   /** `file://` url to local path; default `node:url`'s `fileURLToPath` (injectable so the Windows spelling is testable anywhere). */
   fileUrlToPath?: (url: string) => string;
   /** Told when the resolver throws (the map is then left out; the profile is kept). */
@@ -127,15 +140,34 @@ function formsOf(url: string, toPath: (url: string) => string): { shown: string;
   return { shown: scrubbed, alts: encoded === scrubbed ? [] : [encoded] };
 }
 
+/** The process's own home directory and its real path (module urls are realpaths); empty when the host cannot say (the well-known homes are redacted regardless). */
+function ownHomeDirs(): string[] {
+  let home: string;
+  try {
+    home = os.homedir();
+  } catch {
+    return [];
+  }
+  try {
+    const real = fs.realpathSync.native(home);
+    return real === home ? [home] : [home, real];
+  } catch {
+    return [home];
+  }
+}
+
 /** Build the document from a merged profile, WITHOUT touching it (a lone retained chunk comes back from the merge as is). */
 export function buildProfileDocument(
   profile: CpuProfile,
   options: ProfileDocumentOptions,
 ): ProfileDocument {
   const toPath = options.fileUrlToPath ?? fileURLToPath;
-  const forms = new Map<string, { shown: string; alts: string[] }>();
-  const owners = new Map<string, string | null>(); // shown -> the raw url written with it (any scheme); null: several (ambiguous)
+  const homes = options.homeDir !== undefined ? [options.homeDir] : ownHomeDirs();
+  const forms = new Map<string, { shown: string; alts: string[]; written: string }>();
+  const owners = new Map<string, string | null>(); // written -> the raw url written with it (any scheme); null: several (ambiguous)
   const asked = new Set<string>();
+  const shownOf = new Map<string, string>(); // written -> the spelling before redaction
+  const merged = new Set<string>(); // written urls that more than one shown spelling was redacted to
   const nodes = profile.nodes.map((raw) => {
     const node = raw as FrameNode;
     // `positionTicks` (per-line ticks, which a lone retained chunk still carries) is not part of the document (the merge drops it
@@ -145,7 +177,11 @@ export function buildProfileDocument(
     if (typeof url !== 'string') return rest;
     let form = forms.get(url);
     if (form === undefined) {
-      form = formsOf(url, toPath);
+      const parts = formsOf(url, toPath);
+      form = {
+        ...parts,
+        written: redactHomePath(parts.shown, homes),
+      };
       forms.set(url, form);
     }
     if (form.shown !== '') asked.add(form.shown);
@@ -153,10 +189,14 @@ export function buildProfileDocument(
     // Two different raw urls written with one key (copies of a dependency under different roots, one file imported with different secret
     // queries, a `file://` script and a `vm.Script` named like its scrubbed path) cannot both own its entry: no stamp is joined to an
     // ambiguous key, rather than one script's id to the other's frames.
-    const known = owners.get(form.shown);
-    if (known === undefined) owners.set(form.shown, url);
-    else if (known !== url) owners.set(form.shown, null);
-    return { ...rest, callFrame: { ...node.callFrame, url: form.shown } };
+    const known = owners.get(form.written);
+    if (known === undefined) owners.set(form.written, url);
+    else if (known !== url) owners.set(form.written, null);
+    // Redaction merged two DIFFERENT shown spellings into one written url (two homes -> `~/cli.js`): their registrations cannot be told apart.
+    const was = shownOf.get(form.written);
+    if (was === undefined) shownOf.set(form.written, form.shown);
+    else if (was !== form.shown) merged.add(form.written);
+    return { ...rest, callFrame: { ...node.callFrame, url: form.written } };
   });
   const doc: ProfileDocument = {
     ...profile,
@@ -193,17 +233,18 @@ export function buildProfileDocument(
       };
       // A written url several raw urls share is blocked as soon as ANY of them is conflicted (whatever the iteration order).
       const answered: Array<[string, string | undefined]> = [];
-      for (const { shown, alts } of forms.values()) {
+      for (const { shown, alts, written } of forms.values()) {
         const answers = [shown, ...alts].map(own);
-        if (answers.includes(null)) blocked.add(shown);
+        if (answers.includes(null)) blocked.add(written);
         else
           answered.push([
-            shown,
+            written,
             answers.find((candidate) => candidate !== undefined) as string | undefined,
           ]);
       }
       for (const [shown, id] of answered) {
-        if (id !== undefined && !blocked.has(shown)) found.set(shown, id);
+        // A written url several raw urls share (two homes redacted to one `~/cli.js`) has no registration joined either.
+        if (id !== undefined && !blocked.has(shown) && !merged.has(shown)) found.set(shown, id);
       }
     }
   } catch (error) {
@@ -213,18 +254,18 @@ export function buildProfileDocument(
   // keeps what was already joined.
   if (options.stampedDebugId !== undefined) {
     try {
-      for (const [shown, fileUrl] of owners) {
+      for (const [written, fileUrl] of owners) {
         if (
           fileUrl === null ||
           !fileUrl.startsWith('file://') ||
           // A data: script (Bun spells the eval inside one `file:///data:…`) has no file: its body must not be read as a path (#654).
-          isDataFrameFile(shown) ||
-          found.has(shown) ||
-          blocked.has(shown)
+          isDataFrameFile(written) ||
+          found.has(written) ||
+          blocked.has(written)
         )
           continue;
         const id = options.stampedDebugId(fileUrl);
-        if (typeof id === 'string') found.set(shown, id);
+        if (typeof id === 'string') found.set(written, id);
       }
     } catch (error) {
       report(error);
