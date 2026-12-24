@@ -1,0 +1,14 @@
+# Wire changelog (host-facing)
+
+What changes on the bridge between the injected scripts and the native host, per release: new message kinds, new `control` fields, new fields on existing messages, changed defaults, and removed behaviour. The schema is `bridge-protocol.schema.json`; the protocol number (`b`) is in `dist/manifest.json`. Releases not listed here changed nothing on the wire. Entries are added in the pull request that changes the wire, under the next release.
+
+## Next release
+
+- **`secure` areas carry `focused`** (#729). A `text` area of the secure field that has input focus carries `focused: true` (absent otherwise), on the `secure` message and on the `snapshot()` pull, so a host can keep hiding its soft keyboard in recorded frames. `bridge-protocol.schema.json` now validates every secure area (`type`, the four edges, optional `focused`), and rejects unknown fields.
+- **Masking is not switchable** (#729). No `control` message carries a masking or capture switch, and the `captureObscuring` launch option is deprecated and ignored (one `onError` report per launch). Nothing a host sent before changes on the wire.
+- **A second script, `bugsee-webview-frame.iife.js`** (#730). The masking-only script for sub-frames. It posts the same frame-to-parent secure message the full bundle's sub-frame path already posted (`__bugsee_secure_bubble`); no new kind, no new field.
+- **Defaults and sizes**: none changed on the wire. The full bundle got smaller (see `dist/manifest.json`).
+
+## 0.1.0-beta.10 and earlier
+
+Not tracked here. The protocol is version 1 throughout; the design notes (`docs/design/webview-bridge.md` in the repository) describe each message.

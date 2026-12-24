@@ -28,15 +28,11 @@
 // shipped one was already over it. The self-containment and loadability checks run on the shipped artifact too; the re-bundle is kept
 // only for its source inputs (the Electron exclusion).
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
-import { gzipSync } from 'node:zlib';
-import { build, type Options } from 'tsup';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import webviewTsupConfig from '../../webview/tsup.config';
 import { bundleEdgeEntry } from './edge-bundle';
 
 const KB = 1024;
@@ -168,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 105 * KB; // raised from 101 KiB, see the #711 entry below
+const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry below
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -225,74 +221,29 @@ const GZIP_BUDGET = 105 * KB; // raised from 101 KiB, see the #711 entry below
 // path and the bubble baseline reset. No structural fix: it is the in-WebView mask source.
 // Final measured head of #729: 301,341 B raw / 104,237 B gzip (739 B raw / 211 B gzip headroom). The 295 KiB raw (and 102 KiB gzip) limit is
 // owner-approved 2026-12-24, beyond the 4 KiB standing raise (#727 merges after and needs its own combined raise, about 299 / 104 KiB, already approved).
-// Raised again, on purpose, to 301 KiB raw (308,224 B) / 105 KiB gzip (107,520 B) under the owner's standing approval for the Web API audit
-// series (2026-12-24, #711; #727 merges last, after #729 / #732, and this is its combined raise, measured after merging main, #733 included): 301,341 B raw /
-// 104,237 B gzip on main (after #729) to 307,980 B raw / 107,073 B gzip with this change and #733 (+6,639 / +2,836, #733 core change included; the previous limits were 295 KiB raw, 302,080 B,
-// and 102 KiB gzip, 104,448 B, both exceeded by the merge result; 300 KiB raw, 307,200 B, does not fit: 780 B short, and 104 KiB gzip, 106,496 B, would fail by
-// 577 B). 244 B of raw headroom, 447 B on gzip. The growth is the console capture's stack text in other layouts (`capture/stack-reflow.ts`: the escaped literal
-// decoded, scrubbed and re-encoded with its fail-closed path pass, the flattened / prefixed / trimmed line layout and its write-back, the over-bound cut) and the
-// nested Error's cause chain, AggregateError members and extras (`nestedScrub`, with its depth / count / cycle bounds) in the console interceptor the WebView
-// bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
-const RAW_BUDGET = 301 * KB;
+// LOWERED, on purpose (2026-12-24, #730 size): the injectable bundle no longer carries the shared-core modules it never reaches (the zip
+// assemblers and fflate, the chunk capture store behind the default stores, bundle recovery: three modules swapped for loud stubs in the
+// IIFE build only, `packages/webview/build/lean-core-plugin.ts`; the shipped-boot e2e proves none is ever reached). Measured on the shipped
+// artifact, same code on main (after #727, the base of this change): 307,980 B raw / 107,073 B gzip to 277,025 B raw / 94,734 B gzip (-30,955 / -12,339). The limits
+// follow it down from the #711 raise (301 KiB raw / 105 KiB gzip): to 272 KiB raw (278,528 B; 1,503 B of headroom) and 94 KiB gzip (96,256 B; 1,522 B of
+// headroom). Re-measured 2026-12-24 after rebasing onto #727 (its console-capture growth of about +6.6 KB raw stays; only the unused core went). The headroom is deliberately small: freed space is not spendable by the next feature without a measured, dated raise here.
+// The sub-frame script (below) has its own, much smaller budget.
+const RAW_BUDGET = 272 * KB;
+// The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
+// frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
+const FRAME_RAW_BUDGET = 10.5 * KB;
+const FRAME_GZIP_BUDGET = 4.5 * KB;
 
-const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
-const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
-const SHIPPED_FILE = 'bugsee-webview.iife.js';
-
-interface Shipped {
-  code: string;
-  bytes: number;
-  gzipBytes: number;
-  /** Every module the shipped file still imports, from esbuild's metafile (see `edge-bundle.ts` for why not from the source). */
-  externalImports: string[];
-}
-
-/** The package's OWN IIFE target, unchanged but for where it writes and the metafile it keeps: what `pnpm build` ships. */
-async function buildShipped(outDir: string): Promise<Shipped> {
-  const configs = (
-    Array.isArray(webviewTsupConfig) ? webviewTsupConfig : [webviewTsupConfig]
-  ) as Options[];
-  const iife = configs.filter((config) => [config.format].flat().includes('iife'));
-  expect(iife).toHaveLength(1); // the shipped target is found, never guessed
-  const target = iife[0] as Options;
-  const entry = target.entry as Record<string, string>;
-  await build({
-    ...target,
-    // tsup resolves the entry and the tsconfig from the working directory: the package's own
-    entry: Object.fromEntries(
-      Object.entries(entry).map(([name, file]) => [name, join(WEBVIEW_DIR, file)]),
-    ),
-    tsconfig: join(WEBVIEW_DIR, 'tsconfig.json'),
-    outDir,
-    metafile: true,
-    silent: true,
-    config: false,
-  });
-  const code = readFileSync(join(outDir, SHIPPED_FILE), 'utf8');
-  const metafile = JSON.parse(readFileSync(join(outDir, 'metafile-iife.json'), 'utf8')) as {
-    outputs: Record<string, { imports?: Array<{ path: string }> }>;
-  };
-  const externalImports = [
-    ...new Set(
-      Object.values(metafile.outputs).flatMap((output) =>
-        (output.imports ?? []).map((i) => i.path),
-      ),
-    ),
-  ].sort();
-  return {
-    code,
-    bytes: Buffer.byteLength(code, 'utf8'),
-    gzipBytes: gzipSync(Buffer.from(code, 'utf8')).length,
-    externalImports,
-  };
-}
+import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 
 describe('@bugsee/webview injectable IIFE bundle guard', () => {
   let outDir = '';
   let shipped: Shipped;
+  let frame: Shipped;
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-iife-'));
     shipped = await buildShipped(outDir);
+    frame = await buildShipped(outDir, FRAME_NAME);
   }, 120_000);
   afterAll(() => {
     if (outDir) rmSync(outDir, { recursive: true, force: true });
@@ -333,5 +284,25 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
     const api = sandbox.BugseeWebView as { launch?: unknown; VERSION?: unknown };
     expect(typeof api.launch).toBe('function');
     expect(typeof api.VERSION).toBe('string');
+  });
+
+  it('the SHIPPED sub-frame script is self-contained, node-free and within its own size budget', () => {
+    expect(frame.externalImports).toEqual([]);
+    console.info(
+      `[webview frame iife, shipped] ${frame.bytes} B (${(frame.bytes / KB).toFixed(1)} KiB) raw / ${frame.gzipBytes} B (${(frame.gzipBytes / KB).toFixed(1)} KiB) gzip`,
+    );
+    expect(frame.bytes).toBeLessThan(FRAME_RAW_BUDGET);
+    expect(frame.gzipBytes).toBeLessThan(FRAME_GZIP_BUDGET);
+  });
+
+  it('the sub-frame script evaluates in a fresh isolate and exposes BugseeWebViewFrame.launch', () => {
+    const sandbox: Record<string, unknown> = { console };
+    sandbox.globalThis = sandbox;
+    createContext(sandbox);
+    runInContext(frame.code, sandbox);
+    const api = sandbox.BugseeWebViewFrame as { launch?: unknown; VERSION?: unknown };
+    expect(typeof api.launch).toBe('function');
+    expect(typeof api.VERSION).toBe('string');
+    expect(sandbox.BugseeWebView).toBeUndefined(); // one global per script: the two can be injected side by side
   });
 });

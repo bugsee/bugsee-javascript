@@ -1,8 +1,12 @@
 import {
+  ArrayIsArray,
+  MathMin,
   ObjectCreate,
   ObjectDefineProperty,
   ObjectGetOwnPropertyDescriptor,
   ReflectApply,
+  ReflectGet,
+  ReflectGetOwnPropertyDescriptor,
 } from '@bugsee/util';
 
 // Shadow-root tracking for the obscuring source.
@@ -12,6 +16,10 @@ import {
 // path, legible in the native recording. Open roots are reachable through `element.shadowRoot`; CLOSED roots
 // (and every root a page keeps to itself) are reachable only from the `attachShadow` call that made them.
 // Hence an observation-only wrapper on `Element.prototype.attachShadow`, installed at document start.
+//
+// (Several copies of this module in one realm share one wrapper chain through the `CHAIN` property of the wrapper: a page can
+// read it, and a page that forges it for its own replacement can stop us re-wrapping it. A page that can do that can also reach
+// the native `attachShadow` by other means, so this is stated, not defended.)
 //
 // The wrapper must be invisible to the page: it returns exactly what the original returns, passes `this` and
 // the arguments through untouched, throws what the original throws, and keeps the property's descriptor
@@ -44,6 +52,18 @@ export interface RectElement {
 const STRONG_CAP = 2000;
 const COMPACT_EVERY = 512;
 const NONE = {};
+/**
+ * The key under which an `attachShadow` wrapper of ours lists the trackers (by identity) that wrapped it, itself and everything
+ * it wraps. A realm can hold several copies of this module (the full bundle and the sub-frame script injected into the same
+ * frame, or one script evaluated twice), each with its own tracker, and each re-wraps when the current function is not its own:
+ * without a shared record they would wrap one another's wrapper on every read, a chain that grows until a call overflows the
+ * stack and the page's web components break. A registered symbol, so the copies agree on it.
+ */
+const CHAIN = Symbol.for('@bugsee/webview:attachShadow-chain');
+/** The most times ONE tracker re-wraps a replaced `attachShadow`: a bound, whatever a page does to defeat the chain check. */
+const MAX_WRAPS = 64;
+/** The deepest chain read: well past any real count of copies times wraps, and a bound on a forged `length`. */
+const MAX_CHAIN = 256;
 type RootListener = (root: QueryRoot) => void;
 interface Ref {
   deref(): QueryRoot | undefined;
@@ -73,6 +93,10 @@ export function createShadowTracker(opts: {
   const listeners = new Set<RootListener>();
   let wrapper: unknown;
   let installFailed = false;
+  let wraps = 0;
+  // original function -> the wrapper we made for it: a page that puts the SAME function back (a polyfill re-applied on every
+  // route change, hot reload) gets our existing wrapper back, and costs nothing against MAX_WRAPS.
+  const wrapped = new WeakMap<object, unknown>();
   let lastGetter: unknown = NONE;
 
   const safe = (fn: () => void): void => {
@@ -140,8 +164,46 @@ export function createShadowTracker(opts: {
     });
   }
 
+  // This tracker's identity in a wrapper chain (see CHAIN).
+  const me = {};
   const wrap = (original: (...args: unknown[]) => unknown): unknown => {
     return new Proxy(original, {
+      get(target, key, receiver): unknown {
+        if (key === CHAIN) {
+          // The chain is built with indexed reads and DEFINITIONS only (never `push`, a spread, or an assignment to a
+          // missing index, which would run a setter a page put on `Array.prototype`), and read at most MAX_CHAIN deep (a
+          // forged `length` must not make us loop): a page cannot make a membership test lie or hang. A function under us with a NON-CONFIGURABLE own
+          // property at the key cannot be answered differently (a Proxy invariant): hand it out as it is.
+          try {
+            if (ReflectGetOwnPropertyDescriptor(target, CHAIN)?.configurable === false) {
+              return ReflectGet(target, key, receiver);
+            }
+            const inner = (target as unknown as Record<symbol, unknown>)[CHAIN];
+            const out: unknown[] = [];
+            const put = (value: unknown): void => {
+              ObjectDefineProperty(out, out.length, {
+                value,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+              });
+            };
+            // OUR entry goes FIRST: it is always inside the window `inChain` reads, whatever a page put in the chain (junk
+            // entries are what gets cut, from the far end, never a tracker that wrapped later).
+            put(me);
+            if (ArrayIsArray(inner)) {
+              const n = MathMin(inner.length, MAX_CHAIN - 1);
+              for (let i = 0; i < n; i++) {
+                put(inner[i]);
+              }
+            }
+            return out;
+          } catch {
+            return [me]; // a hostile getter on what we wrap: its chain is unknown, ours still stands
+          }
+        }
+        return ReflectGet(target, key, receiver);
+      },
       apply(target, thisArg, args): unknown {
         const root = ReflectApply(target, thisArg, args) as unknown;
         if (typeof root === 'object' && root !== null) {
@@ -150,6 +212,27 @@ export function createShadowTracker(opts: {
         return root;
       },
     });
+  };
+
+  /** Whether `fn` is a wrapper chain that already contains this tracker. A hostile getter reads as "not in it". */
+  const inChain = (fn: unknown): boolean => {
+    if (typeof fn !== 'function') {
+      return false;
+    }
+    try {
+      const chain = (fn as unknown as Record<symbol, unknown>)[CHAIN];
+      if (ArrayIsArray(chain)) {
+        const n = MathMin(chain.length, MAX_CHAIN);
+        for (let i = 0; i < n; i++) {
+          if (chain[i] === me) {
+            return true;
+          }
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
   };
 
   const ensure = (): void => {
@@ -163,8 +246,8 @@ export function createShadowTracker(opts: {
         return;
       }
       const d = ObjectGetOwnPropertyDescriptor(proto, 'attachShadow');
-      if (d === undefined || (wrapper !== undefined && d.value === wrapper)) {
-        return; // no shadow DOM on this engine, or already ours
+      if (d === undefined || (wrapper !== undefined && d.value === wrapper) || inChain(d.value)) {
+        return; // no shadow DOM on this engine, or already ours (directly, or under another copy's wrapper)
       }
       if (typeof d.value !== 'function') {
         // A getter (or a non-function): there is nothing to wrap while it stays one. Keep looking — a lazy polyfill
@@ -191,11 +274,33 @@ export function createShadowTracker(opts: {
         }
         return;
       }
+      const again = wrapped.get(d.value as object);
+      if (again !== undefined) {
+        try {
+          ObjectDefineProperty(proto, 'attachShadow', { value: again });
+          wrapper = again;
+        } catch (error) {
+          installFailed = true;
+          onError?.(error);
+        }
+        return;
+      }
+      if (wraps >= MAX_WRAPS) {
+        installFailed = true; // something keeps replacing it (or hides our wrapper from the check): stop, bounded
+        onError?.(
+          new Error(
+            'Bugsee: attachShadow keeps being replaced; closed shadow roots are no longer observed',
+          ),
+        );
+        return;
+      }
       try {
+        wraps += 1;
         const next = wrap(d.value as (...args: unknown[]) => unknown);
         // A partial descriptor changes only the value: enumerable / writable / configurable stay the page's.
         ObjectDefineProperty(proto, 'attachShadow', { value: next });
         wrapper = next;
+        wrapped.set(d.value as object, next);
       } catch (error) {
         installFailed = true; // frozen prototype: give up quietly rather than retry on every read
         onError?.(error);
