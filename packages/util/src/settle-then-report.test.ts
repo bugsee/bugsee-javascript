@@ -107,4 +107,44 @@ describe('settleThenReport', () => {
     await expect(settleThenReport(() => Promise.reject(boom), file)).rejects.toBe(boom);
     expect(file).toHaveBeenCalledTimes(4);
   });
+
+  it('files exactly once for a thenable that settles AND throws, or calls both callbacks', () => {
+    const boom = new Error('x');
+    const cases: Array<{ then: (ok: (v: unknown) => void, no: (e: unknown) => void) => void }> = [
+      // biome-ignore lint/suspicious/noThenProperty: hostile thenables are the point of this case
+      {
+        then(ok) {
+          ok(1);
+          throw boom;
+        },
+      },
+      // biome-ignore lint/suspicious/noThenProperty: hostile thenables are the point of this case
+      {
+        then(_ok, no) {
+          try {
+            no(boom);
+          } catch {
+            // the rethrown rejection
+          }
+          throw boom;
+        },
+      },
+      // biome-ignore lint/suspicious/noThenProperty: hostile thenables are the point of this case
+      {
+        then(ok, no) {
+          ok(1);
+          try {
+            no(boom);
+          } catch {
+            // the rethrown rejection
+          }
+        },
+      },
+    ];
+    for (const thenable of cases) {
+      const file = vi.fn();
+      settleThenReport(() => thenable, file);
+      expect(file).toHaveBeenCalledTimes(1);
+    }
+  });
 });

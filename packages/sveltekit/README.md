@@ -38,6 +38,10 @@ export const handleError = handleErrorWithBugsee();
 
 Add your own handles to `sequence(...)` as usual.
 
+### Server error hook
+
+`handleErrorWithBugsee(appHandler?)` from `hooks.server.ts` files each unexpected server error (4xx are skipped) as an unhandled error, never a crash: the server survives. If you pass your own `appHandler`, it runs first and its return value (or throw, or rejection) reaches SvelteKit unchanged; the report is filed once it settles: handled if it returned, unhandled if it threw or rejected (a handler that never settles files nothing).
+
 ### Client hooks
 
 Launch the browser SDK in the client hooks file, which runs only in the browser, and wire the client error hook.
@@ -79,7 +83,7 @@ registerClient(PUBLIC_BUGSEE_TOKEN);
 export const handleError = handleErrorWithBugsee();
 ```
 
-`registerClient` returns a Promise of the client. `handleErrorWithBugsee(appHandler?)` calls your own handler if you pass one and reports the error once that handler settles: handled if it returned, unhandled if it threw or rejected (a handler that never settles files nothing). Without a handler the report is unhandled. A SvelteKit server error is never a crash.
+`registerClient` returns a Promise of the client. `handleErrorWithBugsee(appHandler?)` calls your own handler if you pass one and reports the error once that handler settles: handled if it returned, unhandled if it threw or rejected (a handler that never settles files nothing). Without a handler the report is unhandled.
 
 ### Component names in minified builds (optional)
 

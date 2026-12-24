@@ -12,7 +12,10 @@ import { ReflectApply } from './intrinsics';
  */
 export function settleThenReport<T>(run: () => T, fileReport: (recovered: boolean) => void): T {
   // A throwing `file` must never replace the app's own value or error.
+  let filed = false; // one report per run, even for a thenable that calls a callback AND throws
   const file = (recovered: boolean): void => {
+    if (filed) return;
+    filed = true;
     try {
       fileReport(recovered);
     } catch {
