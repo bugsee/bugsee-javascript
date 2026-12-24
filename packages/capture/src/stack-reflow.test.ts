@@ -1204,4 +1204,33 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
       scrubStackLikeText('{"stack":"Error: caf\\u00e9 \\/x\\n    at f (https://x.com/a.js:1:2)"}'),
     ).toBeUndefined();
   });
+
+  it('text before the literal is read for a flattened stack, as the text after it is', () => {
+    const flat = `at f (${SECRET_URL}:1:2) at g (${SECRET_URL}:3:4) at h (${SECRET_URL}:5:6)`;
+    leaks(scrubbedAs(`[warn] ${flat} ${J(st)}`));
+    expect(scrubbedAs(`[warn] ${flat} ${J(st)}`)).toContain(
+      J('Error: boom\n    at f (./a.js:1:2)\n    at g (./b.js:3:4)'),
+    );
+  });
+
+  it('fail closed decodes every JSON escape (a tab-indented stack, \\u002f), so the stack is read as lines', () => {
+    const out = scrubStackLikeText(
+      J(`Error\n\tat f (${SECRET_URL}:1:2)\n\tat g (/Users/bob/app/x.js:1:2) {\n  code: 1\n}`),
+    ) as string;
+    leaks(out);
+    const hex = scrubStackLikeText(
+      `"Error\\n    at f (https:\\u002f\\u002fuser:pw123@h.example/a.js?token=QSECRET:1:2) {"`,
+    ) as string;
+    leaks(hex);
+  });
+
+  it('ordinary JSON with a time before an escaped break is left as written (no frame, no rewrite)', () => {
+    for (const text of [
+      '{"msg":"Saved at 10:30:45\\nPath: C:\\\\Users\\\\bob\\\\doc.txt"}',
+      '{"msg":"Saved 10:30:45\\nok","file":"/Users/bob/notes.txt"}',
+      '{"msg":"at 10:30:45\\nok","url":"https:\\/\\/x.com\\/a"}',
+    ]) {
+      expect(scrubStackLikeText(text)).toBeUndefined();
+    }
+  });
 });

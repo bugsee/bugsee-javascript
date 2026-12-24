@@ -355,6 +355,18 @@ const firstStackBreak = (text: string): number => {
   return -1;
 };
 
+const UNESCAPED: Readonly<Record<string, string>> = {
+  n: '\n',
+  r: '\r',
+  t: '\t',
+  b: '\b',
+  f: '\f',
+  '\\': '\\',
+  '/': '/',
+  '"': '"',
+  "'": "'",
+};
+
 /**
  * An escaped stack is the string literal that holds it: decoded (so it is the real multi-line stack), scrubbed, encoded with the same quote, the text around
  * it left as it was; what follows it is read the same way, up to `budget` more literals (each read scans the rest of the text) and then as paths only. A literal
@@ -369,16 +381,24 @@ const scrubEscaped = (text: string, budget: number): string => {
   if (literal && decoded !== undefined) {
     const stack = scrubLaidOut(decoded) ?? scrubStackTextBounded(decoded);
     const after = text.slice(literal.close + 1);
+    const before = text.slice(0, literal.open);
     return (
-      text.slice(0, literal.open + 1) +
+      (scrubLaidOut(before) ?? before) +
+      literal.quote +
       (stack === decoded ? body : encode(stack, literal.quote)) +
       literal.quote +
       (budget > 0 ? scrubEscaped(after, budget - 1) : scrubPaths(after))
     );
   }
-  // (`\\\\` and `\/` as well: a doubled backslash or an escaped slash would hide a path or a url from the scrubbers)
-  const lines = text.replace(/\\[\\n/]/g, (m) => (m === '\\n' ? '\n' : (m[1] as string)));
-  return scrubPaths(scrubLaidOut(lines) ?? scrubStackTextBounded(lines)).replace(/\n/g, '\\n');
+  // Every JSON escape is decoded (`\\\\`, `\/`, `\t`, `\uXXXX` would hide a path, a url or an indent from the scrubbers); an unknown one stays as it is.
+  const lines = text.replace(/\\(u[\da-f]{4}|[\s\S])/gi, (m, e: string) =>
+    e.length > 1 ? String.fromCharCode(Number.parseInt(e.slice(1), 16)) : (UNESCAPED[e] ?? m),
+  );
+  const laid = scrubLaidOut(lines);
+  const scrubbed = laid ?? scrubStackTextBounded(lines);
+  // No line is a frame and the scrubber changed nothing: ordinary text that merely had a `:digits` before an escaped `\n`.
+  if (laid === undefined && scrubbed === lines && !/^\s*at \S/m.test(lines)) return text;
+  return scrubPaths(scrubbed).replace(/\n/g, '\\n');
 };
 
 /**

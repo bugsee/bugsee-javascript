@@ -214,9 +214,9 @@ const GZIP_BUDGET = 103 * KB; // raised from 101 KiB, see the #711 entry below
 // the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by every runtime, not browser-only code.
 // Raised again, on purpose, to 296 KiB raw (303,104 B) / 103 KiB gzip (105,472 B) under the owner's standing approval for the Web API audit
 // series (2026-12-24, #711): 296,398 B raw / 102,339 B gzip on main (after #709) plus #718's +374 / +152 gives 296,772 / 102,491, and this change measures
-// 302,691 B raw / 105,013 B gzip (+5,919 / +2,522 from it; re-measure when #727 is rebased last: #732 / #733 raise the same figures). The previous limits were
-// 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; the raw limit rises by exactly 5 KiB (295 KiB raw, 302,080 B, does not fit: 611 B short)
-// and leaves 413 B of headroom, the gzip limit by 2 KiB (102 KiB, 104,448 B, would fail by 565 B) and leaves 459 B. The growth is the console
+// 302,905 B raw / 105,142 B gzip (+6,133 / +2,651 from it; re-measure when #727 is rebased last: #732 / #733 raise the same figures). The previous limits were
+// 296,960 B raw and 103,424 B gzip, both exceeded by the merge result; the raw limit rises by exactly 5 KiB (295 KiB raw, 302,080 B, does not fit: 825 B short)
+// and leaves 199 B of headroom, the gzip limit by 2 KiB (102 KiB, 104,448 B, would fail by 694 B) and leaves 330 B. The growth is the console
 // capture's stack text in other layouts (`capture/stack-reflow.ts`: the escaped literal decoded, scrubbed and re-encoded with its fail-closed path pass, the
 // flattened / prefixed / trimmed line layout and its write-back, the over-bound cut) and the nested Error's cause chain, AggregateError members and extras
 // (`nestedScrub`, with its depth / count / cycle bounds) in the console interceptor the WebView bundles. No structural fix: the console interceptor is shared by
