@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createShadowTracker, getShadowTracker, type QueryRoot } from './shadow-roots';
+import {
+  createShadowTracker,
+  getShadowTracker,
+  type QueryRoot,
+  setShadowErrorSink,
+} from './shadow-roots';
 
 // A fresh prototype per test: the tracker wraps whatever `attachShadow` is on the object it is given, so
 // each case owns its prototype and the real `Element.prototype` is only touched by the singleton test.
@@ -98,28 +103,15 @@ describe('attachShadow wrapper', () => {
     expect(typeof d?.value).toBe('function');
   });
 
-  it('keeps name, length and answers toString with the ORIGINAL function text', () => {
+  it('keeps name and length, and calling the wrapper reaches the original', () => {
     const original = proto.attachShadow as (init: ShadowRootInit) => unknown;
     createShadowTracker({ proto }).ensure();
     const wrapped = proto.attachShadow as typeof original;
     expect(wrapped.name).toBe(original.name);
     expect(wrapped.length).toBe(original.length);
-    expect(wrapped.toString()).toBe(Function.prototype.toString.call(original));
-    expect(String(wrapped)).toBe(Function.prototype.toString.call(original));
-    expect(wrapped.toString()).toContain('nativeAttach.call');
-  });
-
-  it('answers toString with the original text when the original is the engine own', () => {
-    proto.attachShadow = nativeAttach;
-    createShadowTracker({ proto }).ensure();
-    expect(String(proto.attachShadow)).toBe(Function.prototype.toString.call(nativeAttach));
-  });
-
-  it('answers toString with an empty string when the original has no usable toString', () => {
-    const fn = Object.assign(() => undefined, { toString: 5 });
-    proto.attachShadow = fn;
-    createShadowTracker({ proto }).ensure();
-    expect((proto.attachShadow as { toString(): unknown }).toString()).toBe('');
+    expect(wrapped).not.toBe(original);
+    // Stated limit: a callable Proxy's text is not the original's (see the file header).
+    expect(typeof Function.prototype.toString.call(wrapped)).toBe('string');
   });
 
   it('forwards every other property read to the original', () => {
@@ -150,7 +142,19 @@ describe('attachShadow wrapper', () => {
     const root = attach('closed');
     expect(calls).toEqual(['page:closed']);
     expect(t.roots()).toEqual([root]);
-    expect(String(proto.attachShadow)).toContain('pageAttach');
+    expect((proto.attachShadow as { name: string }).name).toBe('pageAttach');
+  });
+
+  it('re-wrapping swaps the page function for a Proxy over it (documented identity change)', () => {
+    const t = createShadowTracker({ proto });
+    t.ensure();
+    const mine = function mine(this: Element, init: ShadowRootInit) {
+      return nativeAttach.call(this, init);
+    };
+    proto.attachShadow = mine;
+    t.roots();
+    expect(proto.attachShadow).not.toBe(mine);
+    expect((proto.attachShadow as { name: string }).name).toBe('mine');
   });
 
   it('re-wraps a page replacement made AFTER the bundle, from the next read of the roots', () => {
@@ -394,6 +398,57 @@ describe('discover()', () => {
         },
       }),
     ).not.toThrow();
+  });
+});
+
+describe('the shared tracker error sink', () => {
+  it('reports a failure of the shared tracker to the sink set by launch, and is silent without one', () => {
+    const t = getShadowTracker();
+    const hostile = {
+      get shadowRoot(): never {
+        throw new Error('hostile');
+      },
+    };
+    const seen: unknown[] = [];
+    t.discover(hostile); // no sink yet: silent
+    setShadowErrorSink((e) => seen.push(e));
+    t.discover(hostile);
+    expect(seen).toHaveLength(1);
+    setShadowErrorSink(undefined);
+    t.discover(hostile);
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe('without WeakRef the strong list is bounded', () => {
+  it('forgets roots whose host left the document once the list is large, keeps connected ones', () => {
+    const Original = (globalThis as { WeakRef?: unknown }).WeakRef;
+    (globalThis as { WeakRef?: unknown }).WeakRef = undefined;
+    try {
+      const t = createShadowTracker({ proto });
+      const keeper = {
+        querySelectorAll: () => [],
+        host: { isConnected: true },
+      } as unknown as QueryRoot;
+      t.discover({ shadowRoot: keeper });
+      for (let i = 0; i < 2100; i++) {
+        t.discover({ shadowRoot: { querySelectorAll: () => [], host: { isConnected: false } } });
+      }
+      const gone = { isConnected: false };
+      t.discover({ shadowRoot: { querySelectorAll: () => [], host: gone } });
+      for (let i = 0; i < 2100; i++) {
+        t.discover({ shadowRoot: { querySelectorAll: () => [], host: { isConnected: false } } });
+      }
+      gone.isConnected = true; // reattached after the prune: documented degradation, the leak bound wins
+      const reattached = {
+        querySelectorAll: () => [],
+        host: { isConnected: true },
+      } as unknown as QueryRoot;
+      t.discover({ shadowRoot: reattached });
+      expect(t.roots()).toEqual([keeper, reattached]);
+    } finally {
+      (globalThis as { WeakRef?: unknown }).WeakRef = Original;
+    }
   });
 });
 

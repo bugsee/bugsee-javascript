@@ -250,6 +250,8 @@ export function createObscuringSource(opts: {
     }, SAMPLE_MS);
     (timer as { unref?: () => void }).unref?.();
   };
+  /** Open roots that came with no mutation and no `attachShadow` call (a root made through a replaced `attachShadow`, on an element already in the page). O(page) so only the slow triggers run it, never the motion sampler. */
+  const rediscover = (): void => shadow.discover(document);
   const pulse = (ms: number): void => {
     until = MathMax(until, Date.now() + ms);
     arm();
@@ -384,7 +386,10 @@ export function createObscuringSource(opts: {
     const Resize =
       opts.resizeObserver ?? (globalThis as { ResizeObserver?: ResizeObserverCtor }).ResizeObserver;
     if (Resize !== undefined) {
-      const resize = new Resize(() => pulse(0));
+      const resize = new Resize(() => {
+        rediscover();
+        pulse(0);
+      });
       for (const el of [document.documentElement, document.body]) {
         if (el != null) {
           resize.observe(el);
@@ -392,12 +397,18 @@ export function createObscuringSource(opts: {
       }
       detach.push(() => resize.disconnect());
     } else {
-      const poll = setInterval(refresh, BACKSTOP_MS);
+      const poll = setInterval(() => {
+        rediscover();
+        refresh();
+      }, BACKSTOP_MS);
       (poll as { unref?: () => void }).unref?.();
       detach.push(() => clearInterval(poll));
     }
     const fonts = document.fonts;
-    const onFonts = (): void => pulse(0);
+    const onFonts = (): void => {
+      rediscover();
+      pulse(0);
+    };
     // `ready` settles once for the first load; `loadingdone` covers every later swap (a font that arrives after the first layout).
     fonts?.ready?.then(
       () => started && onFonts(),

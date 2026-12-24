@@ -389,6 +389,52 @@ describe('createObscuringSource: layout-only freshness', () => {
     }
   });
 
+  it('the slow triggers re-scan for an open root that arrived with no mutation (resize, poll, fonts)', () => {
+    const host1 = host();
+    const src = make();
+    src.start();
+    const root = nativeAttach.call(host1, { mode: 'open' }); // no attachShadow wrapper call, no childList mutation
+    html(root, '<input type="password">');
+    expect(collectSecureAreas(document)).toHaveLength(1); // only the light-DOM field: the tracker has not seen the root
+    onChange.mockClear();
+    FakeResize.instances[0]?.cb();
+    vi.advanceTimersByTime(100);
+    expect(onChange.mock.calls.at(-1)?.[0]).toHaveLength(2);
+    src.stop();
+  });
+
+  it('the poll re-scans too, and a late font swap does', () => {
+    const f = { listeners: new Map<string, () => void>() };
+    const fonts = {
+      addEventListener: (t: string, l: () => void) => f.listeners.set(t, l),
+      removeEventListener: () => undefined,
+    };
+    const src = createObscuringSource({
+      document: seam({ fonts }),
+      window,
+      onChange,
+      shadow: tracker,
+    });
+    const Original = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = undefined;
+    try {
+      src.start();
+      const root = nativeAttach.call(host(), { mode: 'open' });
+      html(root, '<input type="password">');
+      onChange.mockClear();
+      vi.advanceTimersByTime(1000); // poll
+      expect(onChange.mock.calls.at(-1)?.[0]).toHaveLength(2);
+      const root2 = nativeAttach.call(host(), { mode: 'open' });
+      html(root2, '<div class="bugsee-hide"></div>');
+      f.listeners.get('loadingdone')?.();
+      vi.advanceTimersByTime(100);
+      expect(onChange.mock.calls.at(-1)?.[0]).toHaveLength(3);
+      src.stop();
+    } finally {
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = Original;
+    }
+  });
+
   it('uses no poll when a ResizeObserver exists', () => {
     const src = make();
     src.start();

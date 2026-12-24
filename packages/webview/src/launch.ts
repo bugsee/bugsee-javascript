@@ -93,7 +93,7 @@ import {
 } from './obscuring-composer';
 import { blackoutMessage, byeMessage, encode, helloMessage } from './protocol';
 import { createRedactionProvenance } from './redaction-provenance';
-import { getShadowTracker } from './shadow-roots';
+import { getShadowTracker, setShadowErrorSink } from './shadow-roots';
 import { createWebViewReportPipeline } from './webview-report-pipeline';
 
 // @bugsee/webview launch — the WebView composition root. A WebView is a
@@ -551,6 +551,9 @@ export function launchWithSeams(
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
   const options = withGuardedOnError(rawOptions);
+  if (options.onError !== undefined) {
+    setShadowErrorSink(options.onError);
+  }
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const carrier = options.carrier;
   const global = (options.global ?? globalThis) as { __bugsee_bridge?: unknown };

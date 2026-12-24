@@ -1,9 +1,4 @@
-import {
-  ObjectDefineProperty,
-  ObjectGetOwnPropertyDescriptor,
-  ReflectApply,
-  ReflectGet,
-} from '@bugsee/util';
+import { ObjectDefineProperty, ObjectGetOwnPropertyDescriptor, ReflectApply } from '@bugsee/util';
 
 // Shadow-root tracking for the obscuring source.
 //
@@ -14,10 +9,13 @@ import {
 // Hence an observation-only wrapper on `Element.prototype.attachShadow`, installed at document start.
 //
 // The wrapper must be invisible to the page: it returns exactly what the original returns, passes `this` and
-// the arguments through untouched, throws what the original throws, keeps the property's descriptor
-// (enumerable / writable / configurable), and answers `toString()` with the original's text. It is a Proxy over the
-// original function for that reason: `name`, `length`, the prototype chain and own properties are the
-// original's. A page that REPLACES the property later (a polyfill assigning its own function) displaces it, so
+// the arguments through untouched, throws what the original throws, and keeps the property's descriptor
+// (enumerable / writable / configurable). It is a Proxy over the original function for that reason: `name`,
+// `length`, the prototype chain and own properties are the original's. Two things a page CAN see, stated rather
+// than hidden: `Function.prototype.toString` of any callable Proxy is `function () { [native code] }` (the
+// original's own text is not reproducible without patching `Function.prototype.toString`, which is a bigger
+// intrusion), and a replacement the page assigned later is swapped for a Proxy over it, so `proto.attachShadow
+// === theirFunction` is false from then on. A page that REPLACES the property later (a polyfill assigning its own function) displaces it, so
 // `ensure()` re-wraps whatever is there — it runs on every read of the roots. The residual hole, stated rather
 // than hidden: a closed root created through a page's own replacement, in the gap before the next `ensure()`,
 // is unobservable; so is a closed root created by declarative shadow DOM (`<template shadowrootmode>`),
@@ -37,6 +35,7 @@ export interface RectElement {
   readonly localName?: string;
   readonly shadowRoot?: QueryRoot | null;
 }
+const STRONG_CAP = 2000;
 type RootListener = (root: QueryRoot) => void;
 interface Ref {
   deref(): QueryRoot | undefined;
@@ -81,6 +80,10 @@ export function createShadowTracker(opts: {
     const WeakRefCtor = (globalThis as { WeakRef?: new (v: QueryRoot) => Ref }).WeakRef;
     // Without WeakRef a strong reference is the only option; `roots()` still drops disconnected hosts' roots from the answer.
     refs.push(WeakRefCtor !== undefined ? new WeakRefCtor(root) : { deref: () => root });
+    if (WeakRefCtor === undefined && refs.length > STRONG_CAP) {
+      // No WeakRef: nothing else ever lets a discarded component's root go. Forget the ones whose host is out of the document.
+      refs = refs.filter((r) => r.deref()?.host?.isConnected !== false);
+    }
     for (const fn of listeners) {
       safe(() => fn(root));
     }
@@ -107,11 +110,6 @@ export function createShadowTracker(opts: {
   }
 
   const wrap = (original: (...args: unknown[]) => unknown): unknown => {
-    const originalToString = (original as { toString?: unknown }).toString;
-    const toStringOfOriginal = (): unknown =>
-      typeof originalToString === 'function'
-        ? ReflectApply(originalToString as () => unknown, original, [])
-        : '';
     return new Proxy(original, {
       apply(target, thisArg, args): unknown {
         const root = ReflectApply(target, thisArg, args) as unknown;
@@ -119,9 +117,6 @@ export function createShadowTracker(opts: {
           safe(() => add(root as QueryRoot));
         }
         return root;
-      },
-      get(target, prop, receiver): unknown {
-        return prop === 'toString' ? toStringOfOriginal : ReflectGet(target, prop, receiver);
       },
     });
   };
@@ -181,11 +176,18 @@ export function createShadowTracker(opts: {
   };
 }
 
+let sink: ((error: unknown) => void) | undefined;
+/** Where the per-realm tracker reports a failure (a wrapper that could not be installed, a hostile getter, a throwing
+ *  subscriber). Set by `launch()`; without it the tracker is silent. */
+export function setShadowErrorSink(fn: ((error: unknown) => void) | undefined): void {
+  sink = fn;
+}
+
 let shared: ShadowTracker | undefined;
 /** The per-realm tracker over the real `Element.prototype`, installed on first use (idempotent). */
 export function getShadowTracker(): ShadowTracker {
   if (shared === undefined) {
-    shared = createShadowTracker({});
+    shared = createShadowTracker({ onError: (error) => sink?.(error) });
     shared.ensure();
   }
   return shared;

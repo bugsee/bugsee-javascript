@@ -2771,6 +2771,14 @@ describe('launch (webview)', () => {
         expect(secures()).toBe(before + 1);
       });
 
+      it("the one wire-driven end of masking is native's own authenticated stop, which ends the whole session (documented)", async () => {
+        const { fake, control } = setup();
+        control({ command: 'stop' });
+        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(fake.global.__bugsee_bridge?.snapshot()).toBe('[]'); // session over: nothing is captured or masked afterwards
+      });
+
       it('pause (a native backgrounding) does not pause masking: the pull and the snapshot command keep answering', () => {
         const { fake, secures, control } = setup();
         control({ command: 'pause' });
