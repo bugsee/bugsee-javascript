@@ -178,6 +178,7 @@ import {
   BrowserProfilingOption,
   DEFAULT_BROWSER_PROFILING_INTERVAL_MICROS,
 } from './self-profiler-options';
+import { watchSensitiveTypeFlips } from './sensitive-latch-watch';
 import { createServiceWorkerProvider, createServiceWorkerSource } from './service-worker-source';
 import {
   createBrowserReportErrorProvider,
@@ -1515,6 +1516,11 @@ async function buildLaunch(
         return undefined;
       }
     })();
+  // The show-password latch's flip watch, for the life of this client: `describeTarget` backs the viewtree, interaction
+  // crumbs, media health and origin reporting as well as the input / UI-breadcrumb sources, and those must not describe a
+  // revealed password as an ordinary input either (the sources start the same shared watch while they run).
+  const releaseFlipWatch =
+    domDocument !== undefined ? watchSensitiveTypeFlips({ target: domDocument }) : undefined;
   // View hierarchy: a DOM snapshot PULLED at report assembly → a `viewtree` entry (browser/DOM-only,
   // gated). The source self-noops where there is no DOM, so it is safe to register unconditionally when on.
   const captureViewtree = resolved.options.get(BugseeOption.CaptureViewHierarchy, true);
@@ -2572,6 +2578,8 @@ async function buildLaunch(
     terminationSentinel?.start();
     // A switched-off SDK (a collector KILL verdict) sends nothing more, and leaves no record that would file a report for it.
     asInternalClient(client).onKill(() => terminationSentinel?.disarm());
+    // KILL_SDK halts the SDK without the public stop wrapper below: the launch-owned flip watch is released here too (idempotent).
+    asInternalClient(client).onKill(() => releaseFlipWatch?.());
     let recoverySettled = false;
     let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
     const recoveryDone = runLaunchRecovery({
@@ -2693,6 +2701,7 @@ async function buildLaunch(
     // A stopped client must not start reading permissions or the GPU after the fact.
     const stopCore: typeof stopCoreRaw = (...args) => {
       envCollectionStopped = true;
+      releaseFlipWatch?.();
       return stopCoreRaw(...args);
     };
     // WHEN the lock is released: it follows the ONE shared real drain, not any single stop() call. Every
@@ -2895,6 +2904,7 @@ async function buildLaunch(
     return { client: publicClient, internals };
   } catch (error) {
     asyncOrigins?.stop();
+    releaseFlipWatch?.();
     throw error;
   }
 }

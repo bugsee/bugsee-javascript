@@ -16,6 +16,12 @@ import { ObjectFreeze } from '@bugsee/util';
 // These are STRINGS, not DOM calls, so the module stays runtime-portable (core imports no DOM lib).
 
 /**
+ * rrweb's own memory of a field whose `type` was flipped away from `password`. Named once: the matcher below is built from
+ * it and `@bugsee/replay` stamps it itself, for every sensitive type, before the snapshots it starts (rrweb stamps `password` only).
+ */
+export const PASSWORD_STAMP_ATTRIBUTE = 'data-rr-is-password';
+
+/**
  * The matchers, ATTRIBUTE-ONLY (no element name) so each consumer can shape them:
  * `@bugsee/replay` uses them bare (its masking walks any node), `@bugsee/webview`'s obscuring source
  * prefixes `input`, and the input source matches them against an event target.
@@ -26,6 +32,7 @@ import { ObjectFreeze } from '@bugsee/util';
  * WebAuthn-assisted OTP autofill) must match; `=` did not. `[data-rr-is-password]` is rrweb's own memory
  * of a field whose `type` was flipped away from `password` by a show-password toggle.
  */
+
 export const SENSITIVE_INPUT_MATCHERS: readonly string[] = ObjectFreeze([
   '[type="password" i]',
   '[type="tel" i]',
@@ -35,7 +42,7 @@ export const SENSITIVE_INPUT_MATCHERS: readonly string[] = ObjectFreeze([
   '[autocomplete*="password" i]',
   '[autocomplete*="cc-" i]',
   '[autocomplete~="one-time-code" i]',
-  '[data-rr-is-password]',
+  `[${PASSWORD_STAMP_ATTRIBUTE}]`,
 ]);
 
 /** The matchers as one positive selector (the form `Element.matches` / `querySelectorAll` want). */
@@ -69,18 +76,74 @@ interface MatchableNode {
 }
 
 /**
- * Does this node hold secret content?
+ * The show-password LATCH — the ONE place that remembers a field was secret once.
  *
- * FAIL-CLOSED: if `matches` throws (an exotic/instrumented DOM, a host object), the honest answer is
- * "assume it does". The alternative — reporting "not sensitive" when we could not look — would let a
- * password field's keystrokes into the report on exactly the hosts we understand least.
+ * Every consumer asks "is this element secret?" of its LIVE attributes, and a "show password" toggle flips
+ * `type` from `password` to `text`, so the live answer turns `false` while the plaintext is on screen. An
+ * element that was sensitive once therefore STAYS sensitive until `.bugsee-show` is set on it. The set is
+ * shared by `@bugsee/webview` (area + keyboard hide), `@bugsee/browser` (input stream, UI breadcrumbs, every
+ * `describeTarget` caller) and `@bugsee/replay` (stamp), so the three agree on a field they each observe being revealed. Replay does not read the set: it WRITES the latch as the stamp (below), for the flips it sees while recording; a field latched only by the browser or WebView sources is not stamped by it.
+ * Per realm (module instance); a WeakSet pins nothing and identity survives a detach / re-insert.
  *
- * A node with no `matches` and no sensitive `type` is a different case: nothing identifies it as a field
- * holding secrets (a text node, `null`, a plain object), so there is nothing to withhold.
+ * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher: replay can only stamp
+ * what it observes while it records, and once it has stamped a field `.bugsee-show` no longer releases it in the
+ * browser sources (fail closed; `.bugsee-show` releases it only where nothing stamped it).
  */
-export function isSensitiveInput(node: unknown): boolean {
-  const el = node as MatchableNode | null | undefined;
-  if (el == null) return false;
+const latched = new WeakSet<object>();
+
+/** The only opt-out of the latch: an element carrying it is released (and re-secured if the mark is removed). */
+const LATCH_OPT_OUT_SELECTOR = '.bugsee-show';
+
+const isObjectLike = (value: unknown): value is object =>
+  (typeof value === 'object' && value !== null) || typeof value === 'function';
+
+/** Remember `node` as a field that was secret. Anything that is not an object is ignored. */
+export function latchSensitiveInput(node: unknown): void {
+  if (isObjectLike(node)) latched.add(node);
+}
+
+/** Has `node` been latched (and not since opted out with `.bugsee-show`)? FAIL-CLOSED: an unreadable node counts as latched. */
+export function isLatchedSensitiveInput(node: unknown): boolean {
+  // `WeakSet#has` is `false` for a primitive, so no object-ness check is needed to read.
+  if (!latched.has(node as object)) return false;
+  const matches = (node as MatchableNode).matches;
+  if (typeof matches !== 'function') return true;
+  try {
+    return !matches.call(node, LATCH_OPT_OUT_SELECTOR);
+  } catch {
+    return true;
+  }
+}
+
+/** The part of a `MutationRecord` the latch reads (core has no DOM lib). */
+export interface TypeFlipRecord {
+  attributeName?: string | null;
+  oldValue?: string | null;
+  target?: unknown;
+}
+
+/**
+ * A `type` attribute mutation record: if the field WAS of a sensitive `type` before it, latch its target — the
+ * show-password toggle caught from a record, for a flip no one asked about between two reads. Returns whether
+ * it latched.
+ */
+export function latchSensitiveTypeFlip(record: TypeFlipRecord): boolean {
+  if (
+    record.attributeName !== 'type' ||
+    !isObjectLike(record.target) ||
+    !isSensitiveInputType(record.oldValue)
+  ) {
+    return false;
+  }
+  latched.add(record.target);
+  return true;
+}
+
+/**
+ * Does this node hold secret content RIGHT NOW (live attributes only)? Pure: {@link isSensitiveInput} latches a
+ * node this reports as sensitive.
+ */
+function isLiveSensitive(el: MatchableNode): boolean {
   // Structural first: it needs nothing but the property, so a `type="password"` field stays protected on
   // a DOM whose `matches` is missing, proxied or stubbed out. Selector matching alone was one absent
   // method away from reporting a password box as an ordinary input.
@@ -91,6 +154,28 @@ export function isSensitiveInput(node: unknown): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * Does this node hold secret content?
+ *
+ * FAIL-CLOSED: if `matches` throws (an exotic/instrumented DOM, a host object), the honest answer is
+ * "assume it does". The alternative — reporting "not sensitive" when we could not look — would let a
+ * password field's keystrokes into the report on exactly the hosts we understand least.
+ *
+ * A node with no `matches` and no sensitive `type` is a different case: nothing identifies it as a field
+ * holding secrets (a text node, `null`, a plain object), so there is nothing to withhold.
+ *
+ * LATCHED: a node that is sensitive now is remembered, and one that WAS sensitive stays so after a
+ * show-password toggle (see the latch above) until `.bugsee-show` is set on it.
+ */
+export function isSensitiveInput(node: unknown): boolean {
+  if (node == null) return false;
+  if (isLiveSensitive(node as MatchableNode)) {
+    latchSensitiveInput(node);
+    return true;
+  }
+  return isLatchedSensitiveInput(node);
 }
 
 /**

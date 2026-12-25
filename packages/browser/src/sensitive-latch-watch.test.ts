@@ -1,0 +1,181 @@
+import { isSensitiveInput } from '@bugsee/core';
+import { describe, expect, it, vi } from 'vitest';
+import { drainSensitiveTypeFlips, watchSensitiveTypeFlips } from './sensitive-latch-watch';
+
+type Rec = { attributeName: string; oldValue: string | null; target: unknown };
+
+/** A controllable MutationObserver: `deliver` is the microtask callback, `pending` what `takeRecords` hands over. */
+function fakeObserver() {
+  const instances: Array<{
+    observe: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    deliver(records: Rec[]): void;
+    pending: Rec[];
+  }> = [];
+  class Observer {
+    pending: Rec[] = [];
+    observe = vi.fn();
+    // like a real MutationObserver, disconnecting discards whatever is still queued
+    disconnect = vi.fn(() => {
+      this.pending = [];
+    });
+    constructor(readonly callback: (records: Rec[]) => void) {
+      instances.push(this as never);
+    }
+    deliver(records: Rec[]) {
+      this.callback(records);
+    }
+    takeRecords() {
+      const out = this.pending;
+      this.pending = [];
+      return out;
+    }
+  }
+  return { Observer, instances };
+}
+
+/** An element whose `matches` answers the shared selector from its CURRENT `type`, like the browser would. */
+const field = (type: string, show = false) => {
+  const node = {
+    type,
+    show,
+    matches(selector: string) {
+      if (selector === '.bugsee-show') return node.show;
+      return selector.split(',').some((m) => m === `[type="${node.type}" i]`);
+    },
+  };
+  return node;
+};
+
+describe('watchSensitiveTypeFlips', () => {
+  it('observes `type` only, subtree, with the old value, on the target', () => {
+    const { Observer, instances } = fakeObserver();
+    const target = {};
+    watchSensitiveTypeFlips({ target, observer: Observer as never });
+    expect(instances).toHaveLength(1);
+    expect(instances[0]?.observe).toHaveBeenCalledWith(target, {
+      attributes: true,
+      attributeFilter: ['type'],
+      attributeOldValue: true,
+      subtree: true,
+    });
+  });
+
+  it('latches a delivered password -> text flip, so the field stays sensitive', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const input = field('text'); // already flipped: nothing has asked about it
+    expect(isSensitiveInput(input)).toBe(false);
+    instances[0]?.deliver([{ attributeName: 'type', oldValue: 'password', target: input }]);
+    expect(isSensitiveInput(input)).toBe(true);
+    release();
+  });
+
+  it('does not latch a flip from a benign type', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const input = field('text');
+    instances[0]?.deliver([{ attributeName: 'type', oldValue: 'search', target: input }]);
+    expect(isSensitiveInput(input)).toBe(false);
+    release();
+  });
+
+  it('is shared per target and reference-counted: the last release disconnects, a repeat release is a no-op', () => {
+    const { Observer, instances } = fakeObserver();
+    const target = {};
+    const a = watchSensitiveTypeFlips({ target, observer: Observer as never });
+    const b = watchSensitiveTypeFlips({ target, observer: Observer as never });
+    expect(instances).toHaveLength(1);
+    a();
+    a(); // idempotent: must not take b's share
+    expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+    b();
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+    // a new watch after full release builds a fresh observer
+    watchSensitiveTypeFlips({ target, observer: Observer as never })();
+    expect(instances).toHaveLength(2);
+  });
+
+  it('drain latches records that were not delivered yet (a flip in the same task)', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const input = field('text');
+    instances[0]?.pending.push({ attributeName: 'type', oldValue: 'password', target: input });
+    drainSensitiveTypeFlips();
+    expect(isSensitiveInput(input)).toBe(true);
+    release();
+  });
+
+  it('the last release latches records still queued (a flip in the same task as stop) before it disconnects', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const input = field('text');
+    instances[0]?.pending.push({ attributeName: 'type', oldValue: 'password', target: input });
+    release();
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(isSensitiveInput(input)).toBe(true); // the record was not discarded with the observer
+  });
+
+  it('a release that cannot drain still disconnects', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    (instances[0] as unknown as { takeRecords: () => never }).takeRecords = () => {
+      throw new Error('host');
+    };
+    expect(() => release()).not.toThrow();
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('drain never throws when the observer cannot be drained', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const take = vi.fn(() => {
+      throw new Error('host');
+    });
+    (instances[0] as unknown as { takeRecords: () => never }).takeRecords = take;
+    expect(() => drainSensitiveTypeFlips()).not.toThrow();
+    expect(take).toHaveBeenCalledTimes(1);
+    release();
+  });
+
+  it('drain does nothing once released (it no longer reaches the disconnected observer)', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const take = vi.fn(() => []);
+    (instances[0] as unknown as { takeRecords: () => unknown[] }).takeRecords = take;
+    release(); // (the release itself drains once before it disconnects)
+    take.mockClear();
+    drainSensitiveTypeFlips();
+    expect(take).not.toHaveBeenCalled();
+  });
+
+  it('is inert (returns a no-op release) without a target or an observer', () => {
+    const { Observer } = fakeObserver();
+    expect(() => watchSensitiveTypeFlips({ observer: Observer as never })()).not.toThrow(); // node: no document
+    expect(() => watchSensitiveTypeFlips({ target: {} })()).not.toThrow(); // node: no MutationObserver
+  });
+
+  it('is inert when constructing or observing throws', () => {
+    class Boom {
+      constructor() {
+        throw new Error('no');
+      }
+    }
+    expect(() => watchSensitiveTypeFlips({ target: {}, observer: Boom as never })()).not.toThrow();
+    class NoObserve {
+      observe() {
+        throw new Error('no');
+      }
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    const target = {};
+    expect(() => watchSensitiveTypeFlips({ target, observer: NoObserve as never })()).not.toThrow();
+    // and a failed start left nothing registered: a working observer can still be installed on the same target
+    const { Observer, instances } = fakeObserver();
+    watchSensitiveTypeFlips({ target, observer: Observer as never })();
+    expect(instances).toHaveLength(1);
+  });
+});
