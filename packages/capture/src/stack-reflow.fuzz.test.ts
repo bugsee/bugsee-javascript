@@ -85,7 +85,7 @@ describe('scrubTokens (#739): same text as the unbounded-scheme reference', () =
   });
 });
 
-const SECRETS = ['pw7', 's3cr3t', 'c0de', 'b0dy'];
+const SECRETS = ['pw7', 'p)w7', 'p]w7', 'p}w7', 'p(w7', 's3cr3t', 'c0de', 'b0dy'];
 const leaks = (s: string): boolean => SECRETS.some((x) => s.includes(x));
 const leaked = (s: string): number => SECRETS.reduce((n, x) => n + s.split(x).length - 1, 0);
 
