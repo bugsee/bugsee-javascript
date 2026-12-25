@@ -7,9 +7,8 @@ import type { BrowserProbe } from './environment';
 import { describeTarget } from './input-source';
 import { type Bugsee, type BugseeLaunchOptions, launch } from './launch';
 
-// `notify()` end to end through the real browser composition root: it reaches the collector's
-// POST /v2/notifications through the SAME transport as the session and issue calls, authenticated by the
-// app token in the body (no session), and the friendly `notifyFlushDelay` option reaches the relay.
+// The show-password latch's flip watch, through the real browser composition root: it belongs to the client
+// (started at launch, released at stop or when launch fails), and is shared with the input / UI-breadcrumb sources.
 
 const probe: BrowserProbe = {
   userAgent: () =>
@@ -99,6 +98,46 @@ describe('launch() and the show-password latch', () => {
     }
     vi.stubGlobal('MutationObserver', Spy);
     const { client } = await start();
+    expect(watches).toHaveLength(1);
+    expect(watches[0]?.disconnect).not.toHaveBeenCalled();
+    await client.stop();
+    expect(watches[0]?.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  /** A spy MutationObserver recording each `type` watch on the launch document. */
+  const spyObserver = () => {
+    const watches: Array<{ disconnect: ReturnType<typeof vi.fn> }> = [];
+    class Spy {
+      disconnect = vi.fn();
+      takeRecords = () => [];
+      observe(target: unknown, options: { attributeFilter?: string[] }) {
+        if (target === document && options.attributeFilter?.join() === 'type') watches.push(this);
+      }
+    }
+    vi.stubGlobal('MutationObserver', Spy);
+    return watches;
+  };
+
+  it('releases the watch when launch fails after it started, so a later client is not left sharing a leaked one', async () => {
+    const watches = spyObserver();
+    const scheduler = {
+      setInterval: () => {
+        throw new Error('scheduler refused');
+      },
+      clearInterval: () => {},
+    };
+    await expect(start({ scheduler })).rejects.toThrow('scheduler refused');
+    expect(watches).toHaveLength(1);
+    expect(watches[0]?.disconnect).toHaveBeenCalledTimes(1);
+    const { client } = await start(); // a later client gets its OWN watch ...
+    expect(watches).toHaveLength(2);
+    await client.stop();
+    expect(watches[1]?.disconnect).toHaveBeenCalledTimes(1); // ... and its stop disconnects it
+  });
+
+  it('shares ONE observer with the input and breadcrumb sources, disconnected once on stop (captureInteractions:true)', async () => {
+    const watches = spyObserver();
+    const { client } = await start({ captureInteractions: true });
     expect(watches).toHaveLength(1);
     expect(watches[0]?.disconnect).not.toHaveBeenCalled();
     await client.stop();

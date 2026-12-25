@@ -2902,6 +2902,7 @@ async function buildLaunch(
     return { client: publicClient, internals };
   } catch (error) {
     asyncOrigins?.stop();
+    releaseFlipWatch?.();
     throw error;
   }
 }
