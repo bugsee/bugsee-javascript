@@ -801,9 +801,10 @@ describe('replacements already returned survive the cap for the window (#803 ite
     const adds = Array.from({ length: 4200 }, () => input({ type: 'text' }));
     latchSensitiveReplacements([removal(parent, secret()), addition(parent, ...adds)]);
     const out = latchSensitiveReplacements([]);
-    expect(out.length).toBeLessThanOrEqual(4096 + 64);
+    expect(out).toHaveLength(4096); // exactly the safety cap: the 64 newest adds are among the returned ones
     expect(out).toContain(adds[4199]);
-    expect(out).not.toContain(adds[0]); // the oldest of the returned set went, and the adds' own cap dropped it as well
+    expect(out).toContain(adds[104]); // the oldest kept
+    expect(out).not.toContain(adds[103]); // the newest evicted: 4200 - 4096 = 104 of the oldest went
     vi.advanceTimersByTime(1001);
     expect(latchSensitiveReplacements([])).toEqual([]);
   });
