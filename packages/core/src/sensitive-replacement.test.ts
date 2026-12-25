@@ -756,6 +756,45 @@ describe('replacements already returned survive the cap for the window (#803 ite
     for (const c of crowd) expect(replay).toContain(c);
   });
 
+  it('65 wrapped rows in the removal batch do not push out the earlier field (the input is inside a wrapper, not an add of its own)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    const rows = Array.from({ length: 65 }, () => div(input({ type: 'text' })));
+    const batch = [removal(parent, secret()), addition(parent, ...rows)];
+    for (let consumer = 0; consumer < 3; consumer += 1) {
+      expect(latchSensitiveReplacements(batch)).toContain(next);
+    }
+  });
+
+  it('200 direct inputs in the removal batch do not push out the earlier field, for any consumer', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    const crowd = Array.from({ length: 200 }, () => input({ type: 'text' }));
+    const batch = [removal(parent, secret()), addition(parent, ...crowd)];
+    for (let consumer = 0; consumer < 3; consumer += 1) {
+      const out = latchSensitiveReplacements(batch);
+      expect(out).toContain(next);
+      for (const c of crowd) expect(out).toContain(c);
+    }
+  });
+
+  it('at the window edge: the field added at t=0 is still handed to the second consumer of a batch at t=1000', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    vi.advanceTimersByTime(1000);
+    const batch = [
+      removal(parent, secret()),
+      addition(parent, div(...Array.from({ length: 64 }, () => input({ type: 'text' })))),
+    ];
+    expect(latchSensitiveReplacements(batch)).toContain(next);
+    vi.advanceTimersByTime(1);
+    expect(latchSensitiveReplacements(batch)).toContain(next);
+  });
+
   it('stays bounded: no more than the cap of the returned set plus the cap of the remembered adds survive a batch', () => {
     const parent = div();
     const adds = Array.from({ length: 300 }, () => input({ type: 'text' }));
