@@ -1691,10 +1691,14 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
     b.openPart(ref(5, 0), 1);
     for (let i = 0; i < 10; i++) b.appendEntry(ref(5, 0), rec(`r${i}`));
     const started = Date.now();
-    const collecting = collect(b.snapshot([{ ref: ref(5, 0), count: 10 }]));
+    let settledAt = Number.NaN;
+    const collecting = collect(b.snapshot([{ ref: ref(5, 0), count: 10 }])).then((records) => {
+      settledAt = Date.now(); // the virtual time at which the read actually finished
+      return records;
+    });
     await vi.advanceTimersByTimeAsync(3000);
     const got = await collecting;
-    expect(Date.now() - started).toBeGreaterThan(900); // far longer than stallMs: virtual time passed while it kept waiting
+    expect(settledAt - started).toBeGreaterThan(900); // far longer than stallMs: it waited for the slow writes (10 x 120 ms), it did not read at once
     expect(got).toEqual(Array.from({ length: 10 }, (_, i) => `r${i}`));
   });
 
