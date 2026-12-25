@@ -1221,6 +1221,8 @@ const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
 /** What a failing build leaves for the wrapper to release: the instance's locks and IndexedDB handles, from the moment they exist. */
 interface BuildGuard {
   coexistence?: { release(): unknown };
+  /** Stops the deferred permissions/GPU probe, armed before the failed-launch teardown opens. */
+  stopEnvCollection?: () => void;
   /** Set by the build's own failed-launch teardown, which releases in the right order after the providers stopped. */
   tornDown?: boolean;
 }
@@ -1235,10 +1237,10 @@ function quietlyReport(step: () => void, onError: BugseeLaunchOptions['onError']
 }
 
 // The build, with a guard around the span BEFORE its own failed-launch teardown opens (#804): the coexistence (instance lock +
-// IndexedDB handles) is created ~430 lines before that `try`. This guard releases ONLY the coexistence: no line between the two is
-// known to throw (each host read there is absorbed on its own), and the resources armed in that span (the deferred environment
-// probe, the capture store's cleanup scan, the flip watch, the origin hooks) are conditional and are taken down by the inner
-// teardown once the `try` is open. If a throwing line is ever found in the span, move the `try` above it rather than widen this guard.
+// IndexedDB handles) is created ~430 lines before that `try`, and a host-injected seam (`clock.wallNow()`) can throw in between.
+// This guard releases the coexistence and ends the deferred environment probe, the two things that span arms before a throw can
+// reach it. The later resources (the capture store's cleanup scan, the flip watch, the origin hooks) are only reached by lines
+// that do not throw (each host read there is absorbed on its own); if one is ever found, move the `try` above it.
 async function buildLaunch(
   appToken: string,
   options: BugseeLaunchOptions,
@@ -1251,6 +1253,7 @@ async function buildLaunch(
     return await buildLaunchGuarded(guard, appToken, options, sendThrough, early, earlyResources);
   } catch (error) {
     if (guard.tornDown !== true) {
+      quietlyReport(() => guard.stopEnvCollection?.(), options.onError);
       quietlyReport(() => guard.coexistence?.release(), options.onError);
     }
     throw error;
@@ -1403,6 +1406,9 @@ async function buildLaunchGuarded(
   // the GLOBAL navigator, and values from a different navigator would be merged into the wrong environment.
   let asyncEnv: AsyncEnvironment | undefined;
   let envCollectionStopped = false;
+  guard.stopEnvCollection = (): void => {
+    envCollectionStopped = true;
+  };
   const winNavigator = hostRead(
     () => (win as { navigator?: NavigatorLike }).navigator,
     options.onError,
