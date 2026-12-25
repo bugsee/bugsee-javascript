@@ -4986,6 +4986,55 @@ describe('launch', () => {
       }
     });
 
+    it('a throw past client.launch() stops the providers and releases the instance locks exactly once (#787)', async () => {
+      const p = pageWindow();
+      const doc = fakeWindow();
+      const held: string[] = [];
+      const released: string[] = [];
+      const locks: LockManagerLike = {
+        request(name, options, callback) {
+          if (options.ifAvailable) return Promise.resolve(callback({ name }));
+          held.push(name);
+          void Promise.resolve(callback({ name })).then(() => released.push(name));
+          return new Promise<never>(() => {});
+        },
+      };
+      // `whenReady` is read after client.launch() returned: the seam for a throw past it.
+      const map = new Map<string, Uint8Array>();
+      const bundleStore = {
+        put: (id: string, b: Uint8Array) => void map.set(id, b),
+        list: () => [...map.keys()],
+        read: (id: string) => map.get(id),
+        remove: (id: string) => void map.delete(id),
+      };
+      Object.defineProperty(bundleStore, 'whenReady', {
+        get() {
+          throw new Error('past launch');
+        },
+      });
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: p.win,
+            document: doc.win as unknown as Document,
+            captureInteractions: true,
+            persist: true,
+            indexedDB: new IDBFactory(),
+            locks,
+            bundleStore: bundleStore as BundleStore,
+          }),
+        ),
+      ).rejects.toThrow('past launch');
+      expect(['pointerdown', 'change', 'keydown'].map((t) => doc.count(t))).toEqual([0, 0, 0]);
+      await vi.waitFor(() => {
+        expect(released.length).toBeGreaterThan(0);
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(held.length).toBeGreaterThan(0);
+      expect([...released].sort()).toEqual([...held].sort());
+    });
+
     it('stays out when the window Promise was replaced by someone else', async () => {
       const w = fakeWindow();
       class Zone extends (Promise as unknown as new () => object) {}

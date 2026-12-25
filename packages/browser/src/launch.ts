@@ -1735,7 +1735,9 @@ async function buildLaunch(
   // A launch that throws after the hook went in must not leave the global wrapped (a later launch would then see our marker and stay out).
   let built: ReturnType<typeof createClient> | undefined;
   let releaseDiskFeed: (() => void) | undefined;
-  let launchReturned = false;
+  let armedSentinel: { disarm(): void } | undefined;
+  let armedPageHideFlush: (() => void) | undefined;
+  let armedRecovery: Promise<void> | undefined;
   try {
     const client = createClient({
       // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
@@ -2488,7 +2490,6 @@ async function buildLaunch(
         : undefined;
     releaseDiskFeed = stopDiskFeed;
     client.launch();
-    launchReturned = true;
 
     // Recovery on the next launch. Self's own namespaces are empty (a fresh instanceId per launch), so the
     // prior crashed session is just a DEAD SIBLING — ALL recovery is dead-sibling recovery, gated by each
@@ -2582,6 +2583,7 @@ async function buildLaunch(
           })
         : undefined;
     terminationSentinel?.start();
+    armedSentinel = terminationSentinel;
     // A switched-off SDK (a collector KILL verdict) sends nothing more, and leaves no record that would file a report for it.
     asInternalClient(client).onKill(() => terminationSentinel?.disarm());
     // KILL_SDK halts the SDK without the public stop wrapper below: the launch-owned flip watch is released here too (idempotent).
@@ -2675,6 +2677,7 @@ async function buildLaunch(
     }).finally(() => {
       recoverySettled = true;
     });
+    armedRecovery = recoveryDone;
 
     // Flush on page hide. The browser is the one runtime with no shutdown hook at all — no
     // `'exit'`, no signal — and a mobile browser kills a backgrounded tab with no further callbacks. Until
@@ -2702,6 +2705,7 @@ async function buildLaunch(
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       },
     );
+    armedPageHideFlush = uninstallPageHideFlush;
     // The public client. stop() clears the process Carrier slot so a later launch() starts fresh.
     const stopCoreRaw = client.stop;
     // A stopped client must not start reading permissions or the GPU after the fact.
@@ -2916,16 +2920,18 @@ async function buildLaunch(
     envCollectionStopped = true; // the deferred permissions/GPU probe must not run for a launch that failed
     releaseDiskFeed?.();
     selfProfiler?.stop();
-    // Then, in the order stop() uses: halt the providers, commit the capture store's queued writes, and ONLY THEN release the liveness locks +
-    // IndexedDB stores (closing them under a write queue loses its tail), so a dead launch stops reading as alive to sibling tabs.
+    // What the later arming steps put in place goes too, the way stop() takes it down: a sentinel left armed would keep writing its marker for a
+    // launch that failed, and a later tab kill would file a false crash report.
+    armedSentinel?.disarm();
+    armedPageHideFlush?.();
+    // Then, in the order stop() uses: halt the providers, commit the capture store's queued writes, let a started recovery settle, and ONLY
+    // THEN release the liveness locks + IndexedDB stores (closing them under a write queue or a scan loses its tail / leaks a reopened
+    // connection), so a dead launch stops reading as alive to sibling tabs.
     void (built?.stop() ?? Promise.resolve(true))
       .then(() => captureStore.flush?.())
+      .then(() => armedRecovery)
       .then(noop, noop)
-      .then(() => {
-        // Only for a throw INSIDE client.launch(): past it the termination sentinel, the page-hide flush and the launch recovery are armed
-        // (they are not reachable from here) and still use the stores and the lock, so the instance must keep reading as alive.
-        if (!launchReturned) coexistence.release();
-      });
+      .then(() => coexistence.release());
     throw error;
   }
 }
