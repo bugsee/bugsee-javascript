@@ -261,7 +261,6 @@ export function createObscuringComposer(opts: {
         result.push(...offset(areas, MathFloor(r.left), MathFloor(r.top)));
       }
     }
-    composeBroken = false; // composed fine: the next failure is a new episode
     if (wholeFrame) {
       result.push(wholeFocus ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA);
     }
@@ -333,7 +332,9 @@ export function createObscuringComposer(opts: {
   /** Compose, or answer with the whole-frame rect — never with silence. */
   const composeOrFailClosed = (): SecureArea[] => {
     try {
-      return compose();
+      const composed = compose();
+      composeBroken = false; // composed fine (whichever return it took): the next failure is a new episode
+      return composed;
     } catch (error) {
       reportCompose(error);
       return [failClosedArea()];
@@ -416,7 +417,7 @@ export function createObscuringComposer(opts: {
     ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
     ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
     ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
-    ...(onError !== undefined ? { onError } : {}),
+    onError: reportCompose, // the layout signature re-reads the same frames, so its failures share the episode
   });
 
   let detachMessage: (() => void) | undefined;
@@ -434,7 +435,9 @@ export function createObscuringComposer(opts: {
       try {
         ownAreas = source.snapshot(); // fresh own areas for the synchronous native pull
         const composed = compose();
-        return bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
+        const out = bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
+        composeBroken = false; // the whole pull worked: the next failure is a new episode
+        return out;
       } catch (error) {
         reportCompose(error);
         return [failClosedArea()];

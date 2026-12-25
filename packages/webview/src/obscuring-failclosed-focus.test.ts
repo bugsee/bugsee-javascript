@@ -30,10 +30,27 @@ const FOCUSED_CHILD: SecureArea = {
 const PLAIN_CHILD: SecureArea = { type: 'text', top: 1, left: 1, bottom: 2, right: 2 };
 
 /** A composer whose compose() can be made to throw LATER (a child's iframe rect read fails). */
-function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean } = {}) {
+function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: number } = {}) {
   const listeners = new Set<(e: unknown) => void>();
   const postMessage = vi.fn();
+  let scrollBroken = false;
+  let mutate: () => void = () => undefined;
+  class FakeMO {
+    constructor(cb: () => void) {
+      mutate = cb;
+    }
+    observe = () => undefined;
+    disconnect = () => undefined;
+  }
   const win = {
+    get scrollX(): number {
+      if (scrollBroken) throw new Error('scroll read failed');
+      return 0;
+    },
+    get scrollY(): number {
+      if (scrollBroken) throw new Error('scroll read failed');
+      return 0;
+    },
     parent: { postMessage },
     addEventListener: (t: string, l: (e: unknown) => void) => {
       if (t === 'message') listeners.add(l);
@@ -52,10 +69,13 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean } = {}) {
   const own = {
     getBoundingClientRect: () => ({ top: 50, left: 50, bottom: 60, right: 60 }),
   };
+  const manyOwn = Array.from({ length: opts.ownCount ?? 0 }, (_, i) => ({
+    getBoundingClientRect: () => ({ top: i, left: 0, bottom: i + 1, right: 1 }),
+  }));
   const doc = {
     querySelectorAll: (sel: string) => {
       if (sel === 'iframe') return [iframe] as never;
-      return (sel === SECURE_INPUT_SELECTOR ? [own] : []) as never;
+      return (sel === SECURE_INPUT_SELECTOR ? [own, ...manyOwn] : []) as never;
     },
     activeElement: opts.ownFocused ? own : null,
     addEventListener: () => undefined,
@@ -70,6 +90,7 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean } = {}) {
     isTopFrame: opts.isTopFrame ?? true,
     onCompose,
     onError,
+    mutationObserver: FakeMO as never,
   });
   c.start();
   const bubble = (areas: SecureArea[]) => {
@@ -86,6 +107,13 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean } = {}) {
     },
     fixCompose: () => {
       broken = false;
+    },
+    mutate: () => mutate(),
+    breakScroll: () => {
+      scrollBroken = true;
+    },
+    fixScroll: () => {
+      scrollBroken = false;
     },
   };
 }
@@ -257,6 +285,46 @@ describe('onError is reported once per failure episode (not on every freshness c
     s.c.refresh(); // composes fine again: the episode is over
     s.breakCompose();
     s.c.refresh();
+    expect(s.onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('the freshness-check path (mutation -> layout signature) is rate limited too, not just compose', () => {
+    const s = setup();
+    s.bubble([FOCUSED_CHILD]);
+    s.onError.mockClear();
+    s.breakCompose();
+    s.mutate();
+    s.mutate();
+    s.mutate();
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]); // and the answer keeps the signal
+  });
+
+  it('a compose that recovers through the over-cap path still ends the episode', () => {
+    const s = setup({ ownCount: 4096 }); // own areas alone are over the cap: compose returns early, whole-frame
+    s.bubble([PLAIN_CHILD]);
+    s.onError.mockClear();
+    s.breakCompose();
+    s.c.refresh();
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    s.fixCompose();
+    s.c.refresh(); // composes (through the over-cap return): the episode is over
+    s.breakCompose();
+    s.c.refresh();
+    expect(s.onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a scroll read that keeps throwing is reported once across pulls, and a good pull ends the episode', () => {
+    const s = setup();
+    s.onError.mockClear();
+    s.breakScroll();
+    expect(s.c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    expect(s.c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    s.fixScroll();
+    s.c.snapshot(); // a whole pull succeeded: the episode is over
+    s.breakScroll();
+    s.c.snapshot();
     expect(s.onError).toHaveBeenCalledTimes(2);
   });
 });

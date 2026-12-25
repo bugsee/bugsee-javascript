@@ -153,7 +153,7 @@ describe('createObscuringChannel — fail-closed snapshot', () => {
    * frame-capture time and masks exactly the rects it returns. So what a BROKEN page yields decides
    * between a fully covered frame and a fully legible one.
    *
-   * Nothing asserted the CONTENT of that answer. Replacing `[FAIL_CLOSED_FOCUSED_AREA]` with `[]` — the exact
+   * Nothing asserted the CONTENT of that answer. Replacing `[FAIL_CLOSED_AREA]` with `[]` — the exact
    * fail-OPEN the design exists to prevent — survived the whole suite, because every existing test drove
    * the happy path and only ever checked that `snapshot()` returned a string.
    *

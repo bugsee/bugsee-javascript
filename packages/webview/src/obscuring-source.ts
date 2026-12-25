@@ -155,7 +155,7 @@ export interface ObscuringErrorSink {
  *  scroll, and (for rects bubbled up from a sub-frame) the iframe's position — so the source itself stays a pure
  *  per-frame collector.
  *
- *  Never throws: any failure is reported and answered with {@link FAIL_CLOSED_AREA}. Both the query and the
+ *  Never throws: any failure is reported and answered with {@link FAIL_CLOSED_FOCUSED_AREA}. Both the query and the
  *  measurement are inside the guard — an element detached mid-measure, or a page that redefines
  *  `getBoundingClientRect`, fails the same way. */
 export function collectSecureAreas(
