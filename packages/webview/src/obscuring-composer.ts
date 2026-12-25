@@ -301,6 +301,9 @@ export function createObscuringComposer(opts: {
     } else {
       window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed) }, '*');
     }
+    if (composeOk) {
+      composeBroken = false; // the whole push worked (the scroll read and the post too): the next failure is a new episode
+    }
   };
 
   /** Is a soft keyboard (possibly) up for a field of THIS frame? From what is stored: own areas, every child's
@@ -320,8 +323,11 @@ export function createObscuringComposer(opts: {
   const failClosedArea = (): SecureArea =>
     storedFocus() ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA;
 
-  /** A compose that keeps throwing (a broken shadow root) is reported once per episode, not on every freshness check. */
+  /** A failure of the compose / push / pull path (a broken shadow root, a scroll read) is reported once per episode, not on
+   *  every freshness check; an episode ends when a whole push or pull works. The SOURCE's own failures (collector, attach,
+   *  teardown) are different failures and always reach `onError`. */
   let composeBroken = false;
+  let composeOk = true; // did the compose inside the current push succeed?
   const reportCompose = (error: unknown): void => {
     if (!composeBroken) {
       composeBroken = true;
@@ -333,9 +339,10 @@ export function createObscuringComposer(opts: {
   const composeOrFailClosed = (): SecureArea[] => {
     try {
       const composed = compose();
-      composeBroken = false; // composed fine (whichever return it took): the next failure is a new episode
+      composeOk = true;
       return composed;
     } catch (error) {
+      composeOk = false;
       reportCompose(error);
       return [failClosedArea()];
     }
@@ -391,7 +398,16 @@ export function createObscuringComposer(opts: {
   };
 
   /** The part of the composed output this frame's own rects do not capture: where each child frame sits now. */
+  let unreadable = 0;
   const layoutSignature = (): string => {
+    try {
+      return readLayout();
+    } catch (error) {
+      reportCompose(error); // the same frame reads that make compose() throw: one report per episode
+      return `!${unreadable++}`; // unknown is never "unchanged": a different value each time, so the set is re-posted
+    }
+  };
+  const readLayout = (): string => {
     const parts: Array<number | string> = [];
     const list = frames();
     for (const win of childAreas.keys()) {
@@ -417,7 +433,7 @@ export function createObscuringComposer(opts: {
     ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
     ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
     ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
-    onError: reportCompose, // the layout signature re-reads the same frames, so its failures share the episode
+    ...(onError !== undefined ? { onError } : {}),
   });
 
   let detachMessage: (() => void) | undefined;
@@ -458,7 +474,7 @@ export function createObscuringComposer(opts: {
         source.invalidate(); // this post is the new baseline for the change gate
         emit();
       } catch (error) {
-        onError?.(error);
+        reportCompose(error);
         failClosed();
       }
     },

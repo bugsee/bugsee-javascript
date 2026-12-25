@@ -34,6 +34,7 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
   const listeners = new Set<(e: unknown) => void>();
   const postMessage = vi.fn();
   let scrollBroken = false;
+  let collectorBroken = false;
   let mutate: () => void = () => undefined;
   class FakeMO {
     constructor(cb: () => void) {
@@ -75,6 +76,7 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
   const doc = {
     querySelectorAll: (sel: string) => {
       if (sel === 'iframe') return [iframe] as never;
+      if (collectorBroken && sel === SECURE_INPUT_SELECTOR) throw new Error('collector failed');
       return (sel === SECURE_INPUT_SELECTOR ? [own, ...manyOwn] : []) as never;
     },
     activeElement: opts.ownFocused ? own : null,
@@ -109,6 +111,9 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
       broken = false;
     },
     mutate: () => mutate(),
+    breakCollector: () => {
+      collectorBroken = true;
+    },
     breakScroll: () => {
       scrollBroken = true;
     },
@@ -326,5 +331,31 @@ describe('onError is reported once per failure episode (not on every freshness c
     s.breakScroll();
     s.c.snapshot();
     expect(s.onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('push and pull in turn (each push triggers a pull) report a failing scroll read once, not twice per check', () => {
+    const s = setup();
+    s.onError.mockClear();
+    s.breakScroll();
+    for (let i = 0; i < 3; i++) {
+      s.c.refresh();
+      s.c.snapshot();
+    }
+    expect(s.onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a collector failure is NOT hidden by an active compose episode (they are different failures)', () => {
+    const s = setup();
+    s.bubble([PLAIN_CHILD]);
+    s.onError.mockClear();
+    s.breakCompose();
+    s.c.refresh(); // the compose failure: reported, the episode is open
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    s.breakCollector();
+    s.c.refresh(); // the collector failure is a new, distinct report
+    expect(s.onError.mock.calls.map((c) => (c[0] as Error).message)).toEqual([
+      'iframe detached mid-compose',
+      'collector failed',
+    ]);
   });
 });
