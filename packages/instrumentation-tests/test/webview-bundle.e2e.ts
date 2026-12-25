@@ -246,7 +246,12 @@ const GZIP_BUDGET = 96 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // detection-provider gates, the relay source, the failed-stop retry and the detector report-sink guard) and the network umbrella's per-leaf switch in
 // `@bugsee/capture`. 1,088 B of raw headroom, 1,178 B on gzip (the 275 KiB raw / 94 KiB gzip limits no longer fit). No structural fix: the gates are the
 // feature, and every one of them is reached from the WebView launch.
-const RAW_BUDGET = 278 * KB;
+// Raised again, on purpose, to 279 KiB raw (285,696 B), gzip unchanged (96 KiB), under the owner's standing approval for the Web API audit series (2026-12-25, #759,
+// measured on the shipped artifact after rebasing onto #758): 283,584 B raw / 97,126 B gzip on main to 285,246 B raw / 97,730 B gzip with this change (+1,662 / +604; the
+// 278 KiB raw limit, 284,672 B, exceeded by 574 B); 450 B of raw headroom, 574 B on gzip. The growth is real feature code in the shared `scrubTokens` (the nested-url
+// rules, the bracketed host and the data: pre-pass of `stack-reflow.ts`, every runtime) and the `file:` / `webpack:` password rule of the shared `scrubFramePath`; no
+// structural alternative: the console interceptor bundles them.
+const RAW_BUDGET = 279 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 const FRAME_RAW_BUDGET = 10.5 * KB;

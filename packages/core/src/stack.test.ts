@@ -2651,6 +2651,35 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
   });
 });
 
+describe('scrubFramePath: the password of a file: / webpack: url (#759)', () => {
+  it.each([
+    ['file://u:pw7@h/a/b.js', 'u:%3Credacted%3E@h/a/b.js'],
+    ['file://u:p)w7@h/a?token=s3cr3t', 'u:%3Credacted%3E@h/a?token=%3Credacted%3E'],
+    ['file://u:p@w7@h/a', 'u:%3Credacted%3E@h/a'],
+    ['file://:pw7@h/a', ':%3Credacted%3E@h/a'],
+    ['file://u@x:pw7@h/a', 'u@x:%3Credacted%3E@h/a'],
+    ['file://a:b:pw7@h/x', 'a:%3Credacted%3E@h/x'],
+    ['webpack://u:pw7@h/./src/x.js', 'u:%3Credacted%3E@h/./src/x.js'],
+  ])('redacts the password of %s', (url, expected) => {
+    expect(scrubFramePath(url)).toBe(expected);
+  });
+
+  it.each([
+    'file:///a:b@c/x.js',
+    'file://h/a:b@c',
+    'file://h:80/a@b',
+    'webpack://@scope/app/./src/x.js',
+    'webpack://ns@1.0.0/./src/x.js',
+    'file://host/share/x.js',
+    'file://u:p?q=a@b',
+    'file://u:p w@h/a',
+    'file://u w:pw@h/a',
+    'HTTPS://file://u:pw@',
+  ])('leaves %s alone (the `@` is not the end of a userinfo with a password)', (url) => {
+    expect(scrubFramePath(url)).not.toContain('redacted');
+  });
+});
+
 describe('scrubFramePath (shared with profile.json frame urls)', () => {
   it('applies the crash-frame rules to one location', () => {
     setStackAppRoot('/Users/alice/app');
