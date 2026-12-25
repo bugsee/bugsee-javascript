@@ -287,6 +287,63 @@ describe('clockFrom / defaultClock — CPU time, so preemption is not charged to
     expect(clock()).toBe(4.5); // live, not a snapshot: µs → ms of BOTH user and system time
   });
 
+  it("prefers THIS THREAD's CPU time over the process-wide figure where the runtime has it (#788)", () => {
+    // `cpuUsage` is process-wide: under a worker_threads pool the OTHER test files run as sibling threads of the same
+    // process and their CPU accrues into it, so a measurement is inflated by neighbours it has nothing to do with.
+    let user = 1_000;
+    let system = 500;
+    const clock = clockFrom({
+      process: {
+        threadCpuUsage: () => ({ user, system }),
+        cpuUsage: () => ({ user: 777_000, system: 777_000 }), // present, and must NOT be preferred
+      },
+      performance: { now: () => 99_999 },
+    });
+    expect(clock()).toBe(1.5);
+    user += 2_000;
+    system += 1_000;
+    expect(clock()).toBe(4.5);
+    // a `process` whose threadCpuUsage is not a function (an older Node) falls through to the process-wide one
+    expect(
+      clockFrom({
+        process: { threadCpuUsage: undefined, cpuUsage: () => ({ user: 2_000, system: 0 }) },
+      })(),
+    ).toBe(2);
+  });
+
+  it('the default clock ignores CPU burned by a sibling worker thread of the SAME process (#788)', async () => {
+    // The in-process load the pool actually produces: a sibling thread burns CPU while this thread is blocked. The
+    // process-wide figure reads the sibling's burn; the default clock must not.
+    const wt = (await import(/* @vite-ignore */ ['node', 'worker_threads'].join(':'))) as {
+      Worker: new (
+        code: string,
+        options: { eval: true },
+      ) => {
+        terminate(): Promise<number>;
+        once(event: string, listener: () => void): void;
+      };
+    };
+    const burner = new wt.Worker('const t=Date.now();while(Date.now()-t<2500){}', { eval: true });
+    const host = globalThis as unknown as {
+      process: { cpuUsage(): { user: number; system: number } };
+    };
+    const processCpu = () => {
+      const { user, system } = host.process.cpuUsage();
+      return (user + system) / 1000;
+    };
+    await new Promise((resolve) => burner.once('online', () => resolve(undefined))); // the worker is running its script: it is burning from here on
+    const p0 = processCpu();
+    const blocked = measure(() => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    });
+    const processDelta = processCpu() - p0;
+    await burner.terminate();
+    expect(processDelta, 'the sibling really burned CPU into the process total').toBeGreaterThan(
+      40,
+    );
+    expect(blocked).toBeLessThan(processDelta / 2);
+  });
+
   it('falls back to the wall clock where there is no process CPU time (a browser, an edge runtime)', () => {
     let t = 7;
     const performance = {
@@ -304,12 +361,12 @@ describe('clockFrom / defaultClock — CPU time, so preemption is not charged to
     expect(clockFrom({ process: {}, performance })()).toBe(12);
   });
 
-  it('the default clock does NOT advance while this process is not running', () => {
+  it('the default clock does NOT advance while this thread is not running', () => {
     // The whole point of the switch: time spent BLOCKED (exactly what preemption on a loaded machine looks
     // like from inside the process) costs no CPU, so a measurement spanning it is not inflated. Judged
-    // against the wall time of the SAME span, with a wide margin: `cpuUsage` is process-wide, so GC, JIT
-    // and coverage threads do accrue CPU meanwhile, but they would need half of a 300 ms window to fail
-    // this. A wall clock in place of the CPU clock reads the whole span and fails it. One-sided on
+    // against the wall time of the SAME span, with a wide margin: the clock is THIS THREAD's CPU time, so
+    // other threads' work (sibling workers, background compiler/GC threads) does not accrue; the margin only absorbs this thread's own
+    // bookkeeping, which would need half of a 300 ms window to fail this. A wall clock in place of the CPU clock reads the whole span and fails it. One-sided on
     // purpose: no lower bound, because CPU time may legitimately read 0 for a blocked thread.
     const wallStart = Date.now();
     const blocked = measure(() => {
