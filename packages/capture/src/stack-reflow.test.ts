@@ -1677,17 +1677,45 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
 });
 
 describe('scrubTokens: the url forms of #759 stay linear', () => {
-  it('reads 200k characters of each shape once', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
-    const t = (s: string) => {
-      let best = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < 3; i++) {
-        const t0 = clock.now();
-        scrubTokens(s);
-        best = Math.min(best, clock.now() - t0);
-      }
-      return best;
+  // #788: machine-relative, not a wall-clock bound. A fixed "under 3 s" failed on a busy 4-vCPU runner (3.5-4.1 s for a shape that takes
+  // 0.14 s idle) while proving nothing about shape. Linear work makes 4x the input take ~4x the time and quadratic work ~16x, so the
+  // assertion is on that RATIO (a load that slows both sizes cancels out). Contention only ever ADDS time, so the fastest of several
+  // interleaved runs is the least-disturbed measurement of each size (a median still moved under a 6-way CPU oversubscription). The bound sits at the geometric midpoint of the two (sqrt(4 * 16) = 8).
+  const GROWTH = 4;
+  const MAX_RATIO = 8;
+  const RUNS = 4;
+  const host = globalThis as unknown as {
+    performance: { now(): number };
+    process?: { cpuUsage?(): { user: number; system: number } };
+  };
+  // CPU time of this process where the host has it (a descheduled process accrues none, so a busy machine does not inflate it), the
+  // wall clock (ms) otherwise. Microseconds vs ms: only ever compared with itself, as a ratio.
+  const now = (): number => {
+    const cpu = host.process?.cpuUsage?.();
+    return cpu === undefined ? host.performance.now() * 1000 : cpu.user + cpu.system;
+  };
+  /** Fastest time of `scrubTokens(build(n))` for n and GROWTH * n, runs interleaved so a load spike hits both sizes alike. */
+  const ratioOf = (build: (n: number) => string, n: number) => {
+    const small = build(n);
+    const large = build(n * GROWTH);
+    const time = (s: string) => {
+      const t0 = now();
+      scrubTokens(s);
+      return now() - t0;
     };
+    time(small); // warm up (JIT, regex compilation)
+    let fastSmall = Number.POSITIVE_INFINITY;
+    let fastLarge = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < RUNS; i++) {
+      fastSmall = Math.min(fastSmall, time(small));
+      fastLarge = Math.min(fastLarge, time(large));
+    }
+    // a floor: a sub-millisecond small run (the floor is 1 ms in microseconds) is timer noise, not a measurement
+    return fastLarge / Math.max(fastSmall, 1000);
+  };
+  const repeated = (unit: string) => (n: number) => unit.repeat(Math.ceil(n / unit.length));
+
+  it('reads each shape once: 4x the input costs about 4x the time, not 16x', () => {
     for (const unit of [
       'x://[',
       'x://[::1]',
@@ -1713,13 +1741,11 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
       'x://h/a?r=/Users/bob&',
       'x:///home/bob//',
     ]) {
-      expect(t(unit.repeat(Math.ceil(200000 / unit.length))), JSON.stringify(unit)).toBeLessThan(
-        3000,
-      );
+      expect(ratioOf(repeated(unit), 30000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
     }
-    expect(t(`x://${'['.repeat(200000)}`)).toBeLessThan(8000);
-    expect(t(`x://h/a?${',x://'.repeat(40000)}`)).toBeLessThan(8000);
-    expect(t(`x://h/a?a=${'a'.repeat(200000)};x://`)).toBeLessThan(8000);
+    expect(ratioOf((n) => `x://${'['.repeat(n)}`, 30000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 6000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 30000)).toBeLessThan(MAX_RATIO);
   }, 180_000);
 });
 
