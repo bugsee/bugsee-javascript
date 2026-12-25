@@ -2,6 +2,7 @@ import {
   ArrayFrom,
   ArrayIsArray,
   guardedSink,
+  MathAbs,
   MathCeil,
   MathFloor,
   MathMax,
@@ -68,6 +69,9 @@ interface ComposerElement {
     readonly bottom: number;
     readonly right: number;
   };
+  /** The UNtransformed, unzoomed border-box size (absent on a fake): compared with the bounding rect to detect a scale or zoom (#792). */
+  readonly offsetWidth?: number;
+  readonly offsetHeight?: number;
 }
 /** The document surface the composer needs — the source's, plus `querySelectorAll('iframe' | 'frame' | 'object')` returning elements
  *  that expose `contentWindow`. Assignable to {@link SecureDocument} (a superset), so the source shares it. */
@@ -91,6 +95,8 @@ export interface ComposerWindow {
         borderTopWidth?: string;
         paddingLeft?: string;
         paddingTop?: string;
+        transform?: string;
+        rotate?: string;
       }
     | undefined;
 }
@@ -215,6 +221,38 @@ export function createObscuringComposer(opts: {
       pixels(style?.borderTopWidth) + pixels(style?.paddingTop),
     ];
   };
+  /** Is the frame element placed by anything but a plain translation (a scale, zoom or rotation: its own or an ancestor's)? The bounding rect is
+   *  then transformed while the framed document's coordinates are not, so they cannot be placed by `rect.left/top` and the frame is masked whole.
+   *  A scale or zoom shows as a bounding size that differs from the untransformed `offsetWidth/Height` by more than rounding; a rotation that keeps
+   *  the size (90 degrees of a square) and a skew show in the computed `transform` / `rotate` (#792). */
+  const isTransformed = (
+    el: ComposerElement,
+    r: ReturnType<ComposerElement['getBoundingClientRect']>,
+  ): boolean => {
+    const { offsetWidth: ow, offsetHeight: oh } = el;
+    if (
+      (typeof ow === 'number' && MathAbs(r.right - r.left - ow) > 1) ||
+      (typeof oh === 'number' && MathAbs(r.bottom - r.top - oh) > 1)
+    ) {
+      return true;
+    }
+    const style = window?.getComputedStyle?.(el);
+    const rotate = style?.rotate;
+    if (rotate !== undefined && rotate !== '' && rotate !== 'none') {
+      return true;
+    }
+    const transform = style?.transform;
+    if (transform === undefined || transform === '' || transform === 'none') {
+      return false;
+    }
+    const m = /^matrix\(([^)]*)\)$/.exec(transform);
+    if (m === null) {
+      return true; // matrix3d, or anything else: not provably a translation
+    }
+    const v = (m[1] as string).split(',').map(NumberParseFloat);
+    // matrix(a, b, c, d, e, f): b and c are the rotation / skew terms (a and d, the scale, are covered by the size check)
+    return !(MathAbs(v[1] as number) <= 0.001 && MathAbs(v[2] as number) <= 0.001);
+  };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const isDirectChild = (win: unknown): boolean =>
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
@@ -254,11 +292,14 @@ export function createObscuringComposer(opts: {
       }
       // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
       // keyboard-hide signal then over-masks, never under-masks).
+      const rect = frame.getBoundingClientRect();
+      // a frame placed by a scale / zoom / rotation cannot place its child's coordinates: mask it whole, as a collapsed child (#792)
+      const unplaceable = areas.length > 0 && isTransformed(frame, rect);
       kids.push({
         areas,
-        rect: frame.getBoundingClientRect(),
-        collapsed: areas === COLLAPSED,
-        focus: areas === COLLAPSED,
+        rect,
+        collapsed: areas === COLLAPSED || unplaceable,
+        focus: areas === COLLAPSED || (unplaceable && areas.some((a) => a.focused === true)),
         inset: contentInset(frame),
       });
     }
@@ -521,7 +562,14 @@ export function createObscuringComposer(opts: {
       if (el !== undefined) {
         const r = el.getBoundingClientRect();
         // all four edges, raw (a collapsed child is published unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate; and the insets, so a border or padding change alone refreshes too
-        parts.push(r.left, r.top, r.right, r.bottom, ...contentInset(el));
+        parts.push(
+          r.left,
+          r.top,
+          r.right,
+          r.bottom,
+          ...contentInset(el),
+          isTransformed(el, r) ? 'x' : '',
+        );
       } else if (isOpenDirectChild(win)) {
         parts.push('u'); // not placed (yet) and masked whole; a closed window is dropped by the next compose, so it leaves the gate
       }

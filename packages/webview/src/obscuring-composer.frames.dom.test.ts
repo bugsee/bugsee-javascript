@@ -24,6 +24,9 @@ const withWindow = <T extends Element>(el: T): { el: T; win: object } => {
   Object.defineProperty(el, 'contentWindow', { value: win });
   // jsdom lays nothing out (a 0 x 0 rect), and a placed child's areas are clipped to the frame (#793): give it a real box
   el.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;
+  // ... and its untransformed layout size to match (jsdom answers 0, which a 100px bounding rect would read as a scale: #792)
+  Object.defineProperty(el, 'offsetWidth', { value: 100 });
+  Object.defineProperty(el, 'offsetHeight', { value: 100 });
   return { el, win };
 };
 
