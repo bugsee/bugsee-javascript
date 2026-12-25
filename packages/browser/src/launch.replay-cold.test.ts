@@ -1083,6 +1083,7 @@ describe('browser launch — a failed launch does not wait out the replay bound 
       });
       const held: string[] = [];
       const released: string[] = [];
+      const logged: Promise<unknown>[] = [];
       const locks: LockManagerLike = {
         request(name, options, callback) {
           if (options.ifAvailable) return Promise.resolve(callback({ name }));
@@ -1100,20 +1101,21 @@ describe('browser launch — a failed launch does not wait out the replay bound 
           if (String(type).endsWith('Launched')) {
             // Two: assembly is serial, so the second arms its OWN wait after the first is through, and only the departure latch spares it.
             for (const name of ['held', 'queued behind it']) {
-              void builtClients
-                .at(-1)
-                ?.logException(new Error(name))
-                .catch(() => undefined);
+              const report = builtClients.at(-1)?.logException(new Error(name));
+              if (report !== undefined) logged.push(report.catch(() => undefined));
             }
           }
         },
       } as Partial<BugseeLaunchOptions>);
       await expect(failed).rejects.toThrow('carrier refused');
       expect(held.length).toBeGreaterThan(0);
+      // The guard is only a guard if both reports really were logged on the half-built client (a listener that never fires would pass without the fix).
+      expect(logged).toHaveLength(2);
       // NOT vi.waitFor: under fake timers it advances them while it polls, which would fire the very bound this test
       // proves is never waited for. Plain macrotask hops let the release land (or not) with the timers untouched.
       for (let hop = 0; hop < 200 && released.length < held.length; hop++) await flush();
       expect(released).toHaveLength(held.length);
+      await Promise.all(logged); // and neither report was left waiting on the bound
     } finally {
       vi.useRealTimers();
     }
