@@ -456,6 +456,8 @@ export {
   isDataFrameFile,
   parseLocation,
   parseV8Stack,
+  /** @internal Cross-package seam, not public API (no README): the password of a `file://` / `webpack://` url, for the capture scrubber's url pass (#755). */
+  redactFileUrlPassword,
   /** @internal Cross-package seam, not public API (no README): the bound of `scrubStackTextBounded`, for cross-package tests. */
   SCRUB_INPUT_LIMIT,
   type StackFrame,

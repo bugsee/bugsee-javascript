@@ -1,6 +1,8 @@
 import {
+  redactFileUrlPassword,
   redactHomePath,
   SCRUB_INPUT_LIMIT,
+  sanitizeQueryTail,
   scrubFramePath,
   scrubStackTextBounded,
 } from '@bugsee/core';
@@ -316,8 +318,13 @@ const SLASHES = String.raw`(?:\\?\/){2}`;
 const USERINFO_SRC = String.raw`[^\s"'\x60<>/?#]*@`;
 /** A bracketed host (an IPv6 address, `[::1]`, `[fe80::1%25eth0]`): its `]` is no url end. Bounded by the `]`, a `/`, `?`, `#`, blank or quote. */
 const IPV6_SRC = String.raw`\[[^\s"'\x60<>/?#\]]*\]`;
-/** What a url may start with after its `://`: a userinfo, a bracketed host. */
-const AUTHORITY_SRC = String.raw`(?:${USERINFO_SRC})?(?:${IPV6_SRC})?`;
+/**
+ * The slashes after a url's `://` the WHATWG parser skips for a special scheme (`http:///u:pw@h/` is `http://u:pw@h/`). Read for every scheme: a password in what is
+ * a path for a generic one is redacted too (over-redaction of a path segment that holds an `@`, never a leak).
+ */
+const EXTRA_SLASHES_SRC = String.raw`(?:\\?\/)*`;
+/** What a url may start with after its `://`: extra slashes, a userinfo, a bracketed host. */
+const AUTHORITY_SRC = `${EXTRA_SLASHES_SRC}(?:${USERINFO_SRC})?(?:${IPV6_SRC})?`;
 /**
  * A url's scheme run, anchored at its start the way the url rules do: leading digits and `+.-` (which cannot start a scheme) stay in front of it, then `scheme://`
  * (`\/` as JSON writes one).
@@ -354,7 +361,12 @@ const TOKEN = new RegExp(
   String.raw`^([\d+.-]*)([a-z][a-z\d+.-]*:${SLASHES}${URL_REST})|${DELIMITER_SRC}(${DATA_SRC}|${PATH_SRC})|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:${SLASHES}${URL_REST})`,
   'gi',
 );
+/** A home path inside a url: after a delimiter. */
 const EMBEDDED_PATH = new RegExp(`${DELIMITER_SRC}(${PATH_IN_URL_SRC})`, 'gi');
+/** A drive path written with a backslash, after anything (`[aC:\\Users\\bob\\a.js]`: no url holds a `:\\`, so a word character before the drive is no reason to keep the user name). Read after {@link EMBEDDED_PATH}, which owns the escaped breaks (`error:\\n/Users/bob`). */
+const BARE_DRIVE = /[A-Za-z]:\\+[^\s"'\x60,;()<>[\]{}|@?#&=]*/g;
+/** The scheme of a url written inside a path token (anchored by a non-scheme character). */
+const URL_IN_TOKEN = /[^a-z\d+.-][a-z][a-z\d+.-]*:\/\//gi;
 const DATA_URL = new RegExp(`${DELIMITER_SRC}(${DATA_SRC})`, 'gi');
 const NESTED_URL = new RegExp(
   String.raw`([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:${SLASHES})`,
@@ -362,17 +374,42 @@ const NESTED_URL = new RegExp(
 );
 const NESTED_SCHEME_START = new RegExp(String.raw`(^|[^a-z\d+.-])(${SCHEME_SRC})`, 'gi');
 const USERINFO = new RegExp(USERINFO_SRC, 'y');
+const EXTRA_SLASHES = new RegExp(EXTRA_SLASHES_SRC, 'y');
+/**
+ * The extra slashes of a url that holds a userinfo right after them (`http:///u:pw@h/`): the sanitizer reads no userinfo behind them, the parser of a special scheme does. Every
+ * scheme but `file:` / `webpack:` (which the frame rules and the pre-pass read on their own; a `data:` url is gone by now), so a password is no path text for any of them.
+ */
+const SPECIAL_EXTRA_SLASHES = new RegExp(
+  String.raw`^(?!(?:file|webpack):)([a-z][a-z\d+.-]*:\/\/)\/+(?=${USERINFO_SRC})`,
+  'i',
+);
 const URL_HEAD = /^[a-z][a-z\d+.-]*:\/\//i;
 
 /**
  * A path token inside a url with its home directory redacted. The token may start with the slashes of an empty authority and a drive letter (`x:///home/bob/x`, a
  * nested `scheme:///path`): the home path is the single-slash path at the end of that run.
  */
-const redactHomeInUrl = (token: string): string => {
+const redactHomeInPiece = (token: string): string => {
   const home = redactHomePath(token);
   if (home !== token) return home;
   const run = /^(?:[A-Za-z]:)?\/{2,}/.exec(token)?.[0].length ?? 0;
   return run === 0 ? token : token.slice(0, run - 1) + redactHomePath(token.slice(run - 1));
+};
+
+/** A path token inside a url, with the url written inside it (`/x://C:/Users/bob/a.js`) cut out: each stretch between two `scheme://` is read on its own. One scan. */
+const redactHomeInUrl = (token: string): string => {
+  // A home directory goes first (`/Users/bob://x`: the user name is no scheme).
+  const path = redactHomePath(token);
+  let out = '';
+  let last = 0;
+  URL_IN_TOKEN.lastIndex = 0;
+  for (let m = URL_IN_TOKEN.exec(path); m !== null; m = URL_IN_TOKEN.exec(path)) {
+    const end = m.index + m[0].length;
+    out += redactHomeInPiece(path.slice(last, m.index + 1)) + path.slice(m.index + 1, end);
+    last = end;
+    URL_IN_TOKEN.lastIndex = end - 1;
+  }
+  return out + redactHomeInPiece(path.slice(last));
 };
 
 /**
@@ -389,6 +426,7 @@ const redactEmbedded = (url: string): string => {
     url
       .slice(head)
       .replace(EMBEDDED_PATH, (_all, lead: string, token: string) => lead + redactHomeInUrl(token))
+      .replace(BARE_DRIVE, redactHomeInUrl)
   );
 };
 
@@ -404,13 +442,16 @@ const redactNestedUserinfo = (url: string): string => {
   NESTED_SCHEME_START.lastIndex = 0;
   for (let m = NESTED_SCHEME_START.exec(rest); m !== null; m = NESTED_SCHEME_START.exec(rest)) {
     const at = m.index + m[0].length;
-    USERINFO.lastIndex = at;
+    EXTRA_SLASHES.lastIndex = at;
+    EXTRA_SLASHES.test(rest);
+    const from = EXTRA_SLASHES.lastIndex;
+    USERINFO.lastIndex = from;
     // The last character of what was read is also the anchor of a url right after it (the `/` of `ex://x://u:pw@h`, the `@` of `x://a@x://u:pw@h`).
     NESTED_SCHEME_START.lastIndex = at - 1;
     if (!USERINFO.test(rest)) continue;
     const end = USERINFO.lastIndex;
     // (the sanitizer reads the userinfo of a url: the name stays, the password goes)
-    out += rest.slice(last, at) + scrubFramePath(`x://${rest.slice(at, end)}h`).slice(4, -1);
+    out += rest.slice(last, from) + scrubFramePath(`x://${rest.slice(from, end)}h`).slice(4, -1);
     last = end;
     NESTED_SCHEME_START.lastIndex = end - 1;
   }
@@ -441,7 +482,27 @@ const sanitizeNestedUrls = (url: string): string => {
 
 /** A url scrubbed by the frame rules, with what they leave inside it redacted: the password and the query of a nested url, a home path. */
 const scrubUrl = (decoded: string): string =>
-  redactEmbedded(sanitizeNestedUrls(scrubFramePath(redactNestedUserinfo(decoded))));
+  redactEmbedded(
+    sanitizeNestedUrls(
+      scrubFramePath(
+        redactEmbedded(redactNestedUserinfo(decoded.replace(SPECIAL_EXTRA_SLASHES, '$1'))),
+      ),
+    ),
+  );
+
+/**
+ * A `file:` / `webpack:` url with its secrets redacted and its scheme KEPT (the frame rules strip it, and the path pass, which reads a path token up to a `,` or a `;`, strips
+ * it only when the url is the token's own start): the password of its userinfo and of every url written inside it, and the query tail (sanitized as the frame rules do, nested urls
+ * in it too). What is not a secret is left as it is, so a url without one is not written.
+ */
+const redactFileUrlSecrets = (decoded: string): string => {
+  // The home paths in the query go first: the sanitizer keeps a value that is a url re-encoded, and a path is then no path token (the path of the file itself is the path pass's).
+  // The password of a url written in the query goes before them (`?r=/Users/bob:https://u:pw@h`: a home path swallows the scheme with the user name).
+  const named = redactNestedUserinfo(redactFileUrlPassword(decoded));
+  const cut = named.search(/[?#]/);
+  const home = cut < 0 ? named : named.slice(0, cut) + redactEmbedded(named.slice(cut));
+  return sanitizeNestedUrls(sanitizeQueryTail(home));
+};
 
 /**
  * A url (the scheme run anchored at its start by a character that is not a scheme character: no lookbehind; leading digits and `+.-` stay in front of the
@@ -450,23 +511,63 @@ const scrubUrl = (decoded: string): string =>
  */
 const URL_START = /(^|[^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2})/gi;
 const URL_STOP = /[\s"'`<>)\]}?#]|[^a-z\d+.@-][\d+.-]*[a-z][a-z\d+.-]*:(?:\\?\/){2}/gi;
-/** A url the frame rules read as a path (they keep a `file:` / `webpack:` userinfo): left to the path pass, as a `data:` one is redacted whole there. */
+/** A url the frame rules read as a path (they keep a `file:` / `webpack:` userinfo and strip its scheme): the url pass redacts its secrets and keeps the scheme ({@link redactFileUrlSecrets}), the path pass strips it. */
 const PATH_SCHEME = /^(?:file|webpack|data):/i;
+/** A `data:` url: redacted whole by the frame rules, its body is no url. */
+const DATA_URL_SCHEME = /^data:/i;
+/** The extent of the `data:` url that starts at a position (the body runs on past what looks like a nested url). */
+const DATA_EXTENT = new RegExp(DATA_SRC, 'iy');
+
+/** The slashes of a nested url's `://`, to find the authority that may hide a closing bracket (`x://h/a@x://u:p)w7@h`, `x://h@x://[::1]/a`). */
+const NESTED_SLASHES = /(?:\\?\/){2,}/g;
+const NESTED_AUTHORITY = new RegExp(
+  String.raw`(?:${USERINFO_SRC}(?:${IPV6_SRC})?|${IPV6_SRC})`,
+  'y',
+);
+
+/**
+ * Where the authority of a url written in `text` between `from` and `stop` ends, when it covers `stop` (a `)` / `]` / `}` that is a part of a nested password or of a
+ * bracketed host: no stop), else -1. One scan of the window: each `//` is tried once, and an authority holds no `/`, so the tries do not overlap.
+ */
+const nestedAuthorityEnd = (text: string, from: number, stop: number): number => {
+  NESTED_SLASHES.lastIndex = from;
+  for (
+    let m = NESTED_SLASHES.exec(text);
+    m !== null && m.index < stop;
+    m = NESTED_SLASHES.exec(text)
+  ) {
+    NESTED_AUTHORITY.lastIndex = m.index + m[0].length;
+    if (NESTED_AUTHORITY.test(text) && NESTED_AUTHORITY.lastIndex > stop)
+      return NESTED_AUTHORITY.lastIndex;
+  }
+  return -1;
+};
 
 /**
  * Where the url segment whose `://` ends at `from` ends: at the end of the url, or at the anchor of the next url if that comes before a `?` / `#` (a url after one
- * is a value of the query: {@link sanitizeNestedUrls} reads the ones that start after a separator).
+ * is a value of the query: {@link sanitizeNestedUrls} reads the ones that start after a separator). A closing bracket is no end where it is a part of the userinfo
+ * or the bracketed host of a url written in the segment (the url pass and the token pass must read the same url, or the first one's cut leaves the rest to a path read).
  */
 const urlSegmentEnd = (text: string, from: number): number => {
   AUTHORITY.lastIndex = from;
   AUTHORITY.test(text);
-  URL_STOP.lastIndex = AUTHORITY.lastIndex;
-  const stop = URL_STOP.exec(text);
-  if (stop === null) return text.length;
-  if (stop[0] !== '?' && stop[0] !== '#') return stop.index;
-  URL_TAIL.lastIndex = stop.index;
-  URL_TAIL.test(text);
-  return URL_TAIL.lastIndex;
+  let at = AUTHORITY.lastIndex;
+  for (;;) {
+    URL_STOP.lastIndex = at;
+    const stop = URL_STOP.exec(text);
+    if (stop === null) return text.length;
+    if (stop[0] === ')' || stop[0] === ']' || stop[0] === '}') {
+      const end = nestedAuthorityEnd(text, at, stop.index);
+      if (end >= 0) {
+        at = end;
+        continue;
+      }
+    }
+    if (stop[0] !== '?' && stop[0] !== '#') return stop.index;
+    URL_TAIL.lastIndex = stop.index;
+    URL_TAIL.test(text);
+    return URL_TAIL.lastIndex;
+  }
 };
 
 /**
@@ -480,12 +581,22 @@ const redactUrlSecrets = (text: string): string => {
   URL_START.lastIndex = 0;
   for (let m = URL_START.exec(text); m !== null; m = URL_START.exec(text)) {
     const start = m.index + (m[1] as string).length + (m[2] as string).length;
-    const end = urlSegmentEnd(text, m.index + m[0].length);
+    let end = urlSegmentEnd(text, m.index + m[0].length);
+    if (DATA_URL_SCHEME.test(text.slice(start, start + 5))) {
+      // A data: url is one unit to the end of its token, like the first pass reads it: its body is no url, a nested scheme anchor is no end.
+      DATA_EXTENT.lastIndex = start;
+      DATA_EXTENT.test(text);
+      end = MathMax(end, DATA_EXTENT.lastIndex);
+    }
     const whole = text.slice(start, end);
     const at = /(?::\d+){1,2}$/.exec(whole)?.index ?? whole.length;
     // (`\\` and `\/` as JSON writes them)
     const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
-    const scrubbed = PATH_SCHEME.test(whole) ? decoded : scrubUrl(decoded);
+    const scrubbed = DATA_URL_SCHEME.test(whole)
+      ? scrubFramePath(decoded)
+      : PATH_SCHEME.test(whole)
+        ? redactFileUrlSecrets(decoded)
+        : scrubUrl(decoded);
     // Always written, even for a url that holds a url as a query value, which the path pass re-encodes (a value redacted twice is encoded twice: safe). Left to that
     // pass instead, it would be read as a drive/path that ends at a `,` (the #747 leak).
     if (scrubbed !== decoded) {
@@ -504,8 +615,37 @@ const redactUrlSecrets = (text: string): string => {
 const redactDataUrls = (text: string): string =>
   text.replace(DATA_URL, (_all, lead: string, body: string) => lead + scrubFramePath(body));
 
-const scrubTokenPaths = (text: string): string =>
-  text.replace(
+/**
+ * A path token (it ends at a `,` / `;` / bracket, and reads a `/` and a drive as its start) scrubbed as a path, except that a url written inside it
+ * (`/x/file:///Users/bob/a.js?v=2`, no blank in front of the scheme) is scrubbed as a url of its own: the path rules read no home path behind a `scheme://`.
+ */
+const scrubPathToken = (token: string): string => {
+  // A data: url is one unit (its body may hold a `scheme://`).
+  if (/^[/\\]*data:/i.test(token)) return redactHomePath(scrubFramePath(token));
+  NESTED_URL.lastIndex = 0;
+  const first = NESTED_URL.exec(token);
+  if (first === null) return redactHomePath(scrubFramePath(token));
+  // The url glued to a path is no frame path: the frame rules keep the name of a `file:` / `webpack:` userinfo (a namespace), here it may be a token (`/x/file://ghp_…@h/a`).
+  // Read before the home path goes (`/Users/bob:file://NM@h` is that path with the url swallowed in it), from the first url on (every url after it is read).
+  const firstAt = first.index + (first[1] as string).length + (first[2] as string).length;
+  const named =
+    token.slice(0, firstAt) + redactNestedUserinfo(`x://${token.slice(firstAt)}`).slice(4);
+  // A home directory goes first (the path is then cut at a url): `/Users/bob://x` is that path, the user name is no scheme.
+  const path = redactHomePath(named);
+  // A url the home path swallowed (`/Users/bob:file://u:p@h/a?x=y`: the name and the scheme are one user name there) leaves the rest to the frame rules, which read the token as the url it was.
+  if ((named.match(NESTED_URL)?.length ?? 0) > (path.match(NESTED_URL)?.length ?? 0))
+    return redactHomePath(scrubFramePath(named));
+  // (the scan of sanitizeNestedUrls below starts at the front)
+  NESTED_URL.lastIndex = 0;
+  // (a url is left in the path: no url was swallowed, and the token held one)
+  const m = NESTED_URL.exec(path) as RegExpExecArray;
+  const at = m.index + (m[1] as string).length + (m[2] as string).length;
+  NESTED_URL.lastIndex = 0;
+  return redactHomePath(scrubFramePath(path.slice(0, at))) + scrubTokenPaths(path.slice(at));
+};
+
+function scrubTokenPaths(text: string): string {
+  return text.replace(
     TOKEN,
     (
       _all,
@@ -522,9 +662,7 @@ const scrubTokenPaths = (text: string): string =>
       // (`\\` and `\/` as JSON writes them)
       const decoded = whole.slice(0, at).replace(/\\([\\/])/g, '$1');
       const scrubbed =
-        token === undefined
-          ? redactHomePath(scrubUrl(decoded))
-          : redactHomePath(scrubFramePath(decoded));
+        token === undefined ? redactHomePath(scrubUrl(decoded)) : scrubPathToken(decoded);
       return (
         (delimiter ?? anchor ?? '') +
         (leadAtStart ?? leadAfter ?? '') +
@@ -532,6 +670,7 @@ const scrubTokenPaths = (text: string): string =>
       );
     },
   );
+}
 
 /**
  * `text` with every `data:` url, url and absolute path in it scrubbed by the frame-path rules (the data redaction, the url sanitizer: userinfo and sensitive
