@@ -5,7 +5,7 @@ import type { SecureArea } from './protocol';
 
 // #783: a child's rects are relative to its CONTENT viewport, which starts inside the frame element's border and
 // padding. Translating by the border-box left/top alone leaves a strip of the sensitive field unmasked on the
-// border/padding side. The content origin is the border-box origin + border (`clientLeft/Top`) + padding.
+// border/padding side. The content origin is the border-box origin + computed border + padding (both fractional).
 
 type Style = {
   borderLeftWidth?: string;
