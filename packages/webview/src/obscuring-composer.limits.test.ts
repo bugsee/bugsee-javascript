@@ -325,6 +325,26 @@ describe('the composed total', () => {
   });
 });
 
+describe('a frame masked whole for its transform counts as ONE area toward the total (#792)', () => {
+  it('four full children plus a scaled one with 1,024 areas: only one child collapses', () => {
+    const wins = Array.from({ length: 5 }, () => ({}));
+    const els = wins.map((w, i) => ({
+      ...iframeEl(w, 0, 0),
+      // the last frame is scaled: its layout size is twice the bounding size
+      ...(i === 4 ? { offsetWidth: 200, offsetHeight: 200 } : {}),
+    }));
+    const doc = fakeDoc({ iframe: els });
+    const win = fakeWin();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true });
+    c.start();
+    for (let i = 0; i < 5; i++) {
+      win.fire('message', { data: bubble(many(MAX_CHILD_AREAS)), source: wins[i] });
+    }
+    // 4 x 1,024 + 1 (the scaled frame, whole) = 4,097 > 4,096: the first child collapses to its rect (1,023 fewer), nothing else does
+    expect(c.snapshot()).toHaveLength(4 * MAX_CHILD_AREAS + 1 - (MAX_CHILD_AREAS - 1));
+  });
+});
+
 describe('worst-case composed size stays under the native 1 MiB, after JSON escaping', () => {
   // The largest legal area: a focused `text` area (the longest keys + flag) with the longest finite doubles
   // (25 chars). `__bugsee_bridge.snapshot()` returns JSONStringify(areas); native receives THAT string

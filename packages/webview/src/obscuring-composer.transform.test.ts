@@ -8,7 +8,7 @@ import type { SecureArea } from './protocol';
 // Real engines (Chromium 1259, WebKit 2388, measured 2026-12-25): offsetWidth/Height are the UNtransformed, UNzoomed border-box size, so
 // bounding width/height != offsetWidth/Height under scale, zoom and non-square rotation; `transform`/`rotate` computed styles name the rest.
 
-type Style = { transform?: string; rotate?: string; scale?: string };
+type Style = { transform?: string; rotate?: string; scale?: string; offsetPath?: string };
 type FrameOpts = {
   top?: number;
   left?: number;
@@ -23,6 +23,12 @@ type FrameOpts = {
   ancestors?: Style[];
   /** the nearest ancestor is the HOST of a shadow root the frame sits in (no parentElement) */
   viaShadowHost?: boolean;
+  /** the nearest ancestor is reached through assignedSlot (a slotted frame), not parentElement */
+  viaSlot?: boolean;
+  /** the index of an ancestor that is an SVG element */
+  svgAt?: number;
+  /** the root node answers a DOCUMENT (nodeType 9) whose named-access `host` is a rotated element */
+  docHost?: boolean;
   styleThrows?: boolean;
 };
 
@@ -55,13 +61,23 @@ function setup(opts: FrameOpts) {
   (f.ancestors ?? []).forEach((style, i) => {
     const anc: Record<string, unknown> = {};
     styles.set(anc, style);
+    if (f.svgAt === i) {
+      anc.namespaceURI = 'http://www.w3.org/2000/svg';
+    }
     if (i === 0 && f.viaShadowHost) {
-      prev.getRootNode = () => ({ host: anc });
+      prev.getRootNode = () => ({ nodeType: 11, host: anc });
+    } else if (i === 0 && f.viaSlot) {
+      prev.assignedSlot = anc;
     } else {
       prev.parentElement = anc;
     }
     prev = anc;
   });
+  if (f.docHost) {
+    const bad: Record<string, unknown> = {};
+    styles.set(bad, { rotate: '90deg' });
+    prev.getRootNode = () => ({ nodeType: 9, host: bad });
+  }
   const win: Record<string, unknown> = {
     parent: { postMessage: vi.fn() },
     addEventListener: (t: string, l: (e: unknown) => void) => {
@@ -208,6 +224,9 @@ describe('a mirrored or turned frame is masked whole, whatever the size says (#7
     ['the scale property, a single negative factor', { scale: '-1' }],
     ['the scale property, an unparsable factor', { scale: 'x y' }],
     ['the scale property, zero', { scale: '0' }],
+    ['the scale property, a negative SECOND factor', { scale: '1 -1' }],
+    ['a small non-zero rotate', { rotate: '0.5deg' }],
+    ['a CSS motion path (offset-rotate turns the box)', { offsetPath: 'path("M0 0 L 10 10")' }],
   ] as const)('%s', (_label, style) => {
     const s = setup(frame({ ...same, style }));
     s.send([FIELD]);
@@ -222,6 +241,8 @@ describe('a mirrored or turned frame is masked whole, whatever the size says (#7
     ['rotate: 0deg (what Tailwind rotate-0 computes to)', { rotate: '0deg' }],
     ['rotate: 0.0rad', { rotate: '0.0rad' }],
     ['rotate: 0turn', { rotate: '0turn' }],
+    ['offset-path: none / empty', { offsetPath: 'none' }],
+    ['an empty offset-path', { offsetPath: '' }],
   ] as const)('%s keeps plain placement', (_label, style) => {
     const s = setup(frame({ ...same, style }));
     s.send([FIELD]);
@@ -258,6 +279,24 @@ describe('an ANCESTOR that turns or mirrors the frame is seen too (#792)', () =>
     const s = setup(frame({ ...same, ancestors: [{}, { transform: 'none' }, style] }));
     s.send([FIELD]);
     expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('a slotted frame is placed by its SLOT: a rotated wrapper in the shadow tree is seen', () => {
+    const s = setup(frame({ ...same, viaSlot: true, ancestors: [{ rotate: '180deg' }] }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('an SVG ancestor (WebKit reports none for its transform attribute) fails closed', () => {
+    const s = setup(frame({ ...same, ancestors: [{}, {}], svgAt: 1 }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('a document root with a named-access `host` is NOT a shadow host', () => {
+    const s = setup(frame({ ...same, docHost: true }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([plain]);
   });
 
   it('crosses a shadow root through its host', () => {

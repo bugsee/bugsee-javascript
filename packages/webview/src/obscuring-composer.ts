@@ -59,6 +59,9 @@ export const MAX_CHILD_AREAS = 1024;
 
 /** How many ancestors the transform walk looks at (a page nests far less than this; deeper is left to the size check). */
 const MAX_TRANSFORM_DEPTH = 64;
+/** The SVG namespace, and a shadow root's `nodeType` (11), for the transform walk. */
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const SHADOW_ROOT_NODE = 11;
 /** A computed `rotate` that turns nothing (`0deg`, `0rad`, ...): Tailwind's `rotate-0` computes to it. */
 const ZERO_ANGLE = /^0(\.0+)?(deg|rad|grad|turn)$/;
 
@@ -77,9 +80,12 @@ interface ComposerElement {
   /** The UNtransformed, unzoomed border-box size (absent on a fake): compared with the bounding rect to detect a scale or zoom (#792). */
   readonly offsetWidth?: number;
   readonly offsetHeight?: number;
-  /** The ancestor chain, for the transform walk (absent on a fake); `getRootNode().host` crosses a shadow root. */
+  /** The ancestor chain, for the transform walk (absent on a fake): `assignedSlot` for a slotted node (it is drawn under the shadow tree's wrapper), then
+   *  `parentElement`, then the host of the shadow root it sits in (`getRootNode()` of nodeType 11). `namespaceURI` names an SVG ancestor. */
   readonly parentElement?: ComposerElement | null;
-  getRootNode?(): { readonly host?: ComposerElement } | undefined;
+  readonly assignedSlot?: ComposerElement | null;
+  readonly namespaceURI?: string | null;
+  getRootNode?(): { readonly nodeType?: number; readonly host?: ComposerElement } | undefined;
 }
 /** The document surface the composer needs — the source's, plus `querySelectorAll('iframe' | 'frame' | 'object')` returning elements
  *  that expose `contentWindow`. Assignable to {@link SecureDocument} (a superset), so the source shares it. */
@@ -106,6 +112,7 @@ export interface ComposerWindow {
         transform?: string;
         rotate?: string;
         scale?: string;
+        offsetPath?: string;
       }
     | undefined;
 }
@@ -248,7 +255,8 @@ export function createObscuringComposer(opts: {
     // the element's own transform AND every ancestor's: an ancestor's rotation or flip moves the frame without changing its size
     let node: ComposerElement | undefined = el;
     for (let depth = 0; node !== undefined && depth < MAX_TRANSFORM_DEPTH; depth++) {
-      if (misplaces(window?.getComputedStyle?.(node))) {
+      // WebKit reports `none` for the computed transform of an SVG element carrying a `transform` attribute: any SVG ancestor is unreadable, fail closed
+      if (node.namespaceURI === SVG_NAMESPACE || misplaces(window?.getComputedStyle?.(node))) {
         return true;
       }
       node = parentOf(node);
@@ -259,6 +267,10 @@ export function createObscuringComposer(opts: {
   const misplaces = (
     style: ReturnType<NonNullable<ComposerWindow['getComputedStyle']>>,
   ): boolean => {
+    const offsetPath = style?.offsetPath; // a motion path turns the box with `offset-rotate`
+    if (offsetPath !== undefined && offsetPath !== '' && offsetPath !== 'none') {
+      return true;
+    }
     const rotate = style?.rotate;
     if (rotate !== undefined && rotate !== '' && rotate !== 'none' && !ZERO_ANGLE.test(rotate)) {
       return true;
@@ -289,8 +301,15 @@ export function createObscuringComposer(opts: {
     );
   };
   /** The element's parent for the transform walk: through a shadow root to its host. */
-  const parentOf = (el: ComposerElement): ComposerElement | undefined =>
-    el.parentElement ?? el.getRootNode?.()?.host;
+  const parentOf = (el: ComposerElement): ComposerElement | undefined => {
+    const up = el.assignedSlot ?? el.parentElement;
+    if (up != null) {
+      return up;
+    }
+    // only a shadow root has a host (`document.host` is named access to any `<form name=host>`)
+    const root = el.getRootNode?.();
+    return root?.nodeType === SHADOW_ROOT_NODE ? root.host : undefined;
+  };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const isDirectChild = (win: unknown): boolean =>
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
