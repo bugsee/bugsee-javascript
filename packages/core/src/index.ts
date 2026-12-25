@@ -441,11 +441,16 @@ export { isUrlFiltered, markUrlFiltered } from './script-url-filter';
 export {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
+  isLatchedSensitiveInput,
   isSensitiveInput,
   isSensitiveInputType,
+  latchSensitiveInput,
+  latchSensitiveTypeFlip,
+  PASSWORD_STAMP_ATTRIBUTE,
   RRWEB_MARKER_SELECTOR,
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
+  type TypeFlipRecord,
 } from './sensitive-input';
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {

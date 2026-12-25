@@ -11,6 +11,11 @@ import { componentNameFromElement } from './component-name';
 import { hostGlobal } from './host-global';
 import { androidKeyCode, androidMetaState } from './keycodes';
 import { penAngles } from './pen-angles';
+import {
+  drainSensitiveTypeFlips,
+  type SensitiveLatchWatchEnv,
+  watchSensitiveTypeFlips,
+} from './sensitive-latch-watch';
 
 // Browser INPUT SOURCE for @bugsee/capture's input provider (the DOM analog of the node lifecycle
 // source). A listenable InterceptorBase: on activate it attaches capture-phase, passive listeners and
@@ -182,6 +187,7 @@ const buildSelector = (tag: string, id: string | undefined, cls: string | undefi
 
 /** Describe an interaction's target as a PII-safe descriptor (or {} for a non-element). */
 export function describeTarget(node: unknown, maskSelector: string): TargetDescriptor {
+  drainSensitiveTypeFlips(); // a flip recorded in this very task still counts (see sensitive-latch-watch.ts)
   const el = (node ?? undefined) as ElementLike | undefined;
   const tag = typeof el?.tagName === 'string' ? el.tagName.toLowerCase() : undefined;
   if (el === undefined || tag === undefined) return {};
@@ -259,6 +265,8 @@ export interface BrowserInputEnv {
    * edges.
    */
   blackout?: BlackoutGate;
+  /** Where the show-password latch watches for `type` flips (default: the host document). Test seam. */
+  sensitiveWatch?: SensitiveLatchWatchEnv;
 }
 
 // Capture phase so we observe before the app's bubbling handlers; passive so the browser knows we never
@@ -481,6 +489,8 @@ class BrowserInputSource extends InterceptorBase<{ input: InputEventDetail }> {
   #blackout: BlackoutGate | undefined;
   #offBlackout: (() => void) | undefined;
   #activated = false;
+  readonly #sensitiveWatch: SensitiveLatchWatchEnv | undefined;
+  #unwatch: (() => void) | undefined;
 
   // Each handler is wrapped by #dispatch: it builds the entry (returning undefined to skip) inside a
   // try/catch, so a malformed/exotic event, an instrumented DOM target, or an invalid app-supplied
@@ -525,8 +535,10 @@ class BrowserInputSource extends InterceptorBase<{ input: InputEventDetail }> {
     now: () => number,
     scheduleFrame: (callback: () => void) => void,
     blackout?: BlackoutGate,
+    sensitiveWatch?: SensitiveLatchWatchEnv,
   ) {
     super();
+    this.#sensitiveWatch = sensitiveWatch;
     this.#blackout = blackout;
     this.#target = target;
     this.#mask = mask;
@@ -734,6 +746,8 @@ class BrowserInputSource extends InterceptorBase<{ input: InputEventDetail }> {
     }
     this.#target?.addEventListener('wheel', this.#onWheel, ADD_OPTIONS);
     this.#activated = true;
+    // A field flipped away from a sensitive `type` (show-password) stays withheld: see sensitive-latch-watch.ts.
+    this.#unwatch = watchSensitiveTypeFlips(this.#sensitiveWatch);
     this.#watchBlackout();
   }
 
@@ -785,6 +799,8 @@ class BrowserInputSource extends InterceptorBase<{ input: InputEventDetail }> {
     this.#wheelAccum = null;
     this.#offBlackout?.();
     this.#offBlackout = undefined;
+    this.#unwatch?.();
+    this.#unwatch = undefined;
     this.#activated = false;
   }
 }
@@ -812,5 +828,6 @@ export function createBrowserInputSource(
     env.now ?? (() => Date.now()),
     env.scheduleFrame ?? defaultScheduleFrame,
     env.blackout,
+    env.sensitiveWatch,
   );
 }

@@ -11,6 +11,7 @@ import { BugseeOption } from '@bugsee/protocol';
 import { MathMin, NumberIsFinite, ObjectAssign, ObjectKeys } from '@bugsee/util';
 import { hostGlobal, hostRead } from './host-global';
 import { describeTarget } from './input-source';
+import { type SensitiveLatchWatchEnv, watchSensitiveTypeFlips } from './sensitive-latch-watch';
 
 // Browser UI-BREADCRUMB SOURCE — the DOM analog of Android's gesture-to-breadcrumb producer
 // (`capture/providers/breadcrumbs/BreadcrumbInputGesture.java`).
@@ -77,6 +78,8 @@ export interface UiBreadcrumbEnv {
   now?: () => number;
   /** The `Event.timeStamp` epoch anchor; default `performance.timeOrigin` (absent → `now()` is used). */
   timeOrigin?: number;
+  /** Where the show-password latch watches for `type` flips (default: the host document). Test seam. */
+  sensitiveWatch?: SensitiveLatchWatchEnv;
 }
 
 /** A source of UI breadcrumbs — a listenable `breadcrumb` emitter. */
@@ -133,6 +136,8 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
   readonly #mask: string;
   readonly #now: () => number;
   readonly #timeOrigin: number | undefined;
+  readonly #sensitiveWatch: SensitiveLatchWatchEnv | undefined;
+  #unwatch: (() => void) | undefined;
 
   // Each handler is wrapped by #dispatch: the breadcrumb is built inside a try/catch, so a malformed
   // event, an instrumented DOM target, or an invalid app-supplied maskSelector (Element.closest throws)
@@ -160,8 +165,10 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
     now: () => number,
     origin?: number,
     supports: { dialog?: boolean; popover?: boolean } = {},
+    sensitiveWatch?: SensitiveLatchWatchEnv,
   ) {
     super();
+    this.#sensitiveWatch = sensitiveWatch;
     this.#target = target;
     this.#mask = mask;
     this.#now = now;
@@ -288,12 +295,16 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
   }
 
   protected onActivate(): void {
+    // A label of a field flipped away from a sensitive `type` (show-password) stays withheld: see sensitive-latch-watch.ts.
+    this.#unwatch = watchSensitiveTypeFlips(this.#sensitiveWatch);
     for (const type of ObjectKeys(this.#handlers) as DomSignal[]) {
       this.#target?.addEventListener(type, this.#handlers[type] as (e: Event) => void, ADD_OPTIONS);
     }
   }
 
   protected override onDeactivate(): void {
+    this.#unwatch?.();
+    this.#unwatch = undefined;
     for (const type of ObjectKeys(this.#handlers) as DomSignal[]) {
       this.#target?.removeEventListener(
         type,
@@ -351,6 +362,7 @@ export function createUiBreadcrumbSource(
     env.now ?? Date.now,
     origin,
     { ...detectSupport(), ...env.supports },
+    env.sensitiveWatch,
   );
 }
 

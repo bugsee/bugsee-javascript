@@ -608,3 +608,99 @@ describe('createUiBreadcrumbProvider', () => {
     }).not.toThrow();
   });
 });
+
+// ---- THE SHOW-PASSWORD LATCH (#770) ----
+describe('the show-password latch in the UI breadcrumb source', () => {
+  const toggleable = (type: string) => {
+    const node = {
+      tagName: 'INPUT',
+      id: 'pw',
+      type,
+      show: false,
+      getAttribute: (name: string) => (name === 'aria-label' ? 'Password' : null),
+      closest: () => null,
+      matches(selector: string) {
+        if (selector === '.bugsee-show') return node.show;
+        return selector.split(',').some((m) => m === `[type="${node.type}" i]`);
+      },
+    };
+    return node;
+  };
+
+  const seam = () => {
+    let callback: (records: unknown[]) => void = () => undefined;
+    const disconnect = vi.fn();
+    class Observer {
+      constructor(cb: (records: unknown[]) => void) {
+        callback = cb;
+      }
+      observe() {}
+      disconnect = disconnect;
+      takeRecords() {
+        return [];
+      }
+    }
+    return {
+      sensitiveWatch: { target: {}, observer: Observer as never },
+      deliver: (records: unknown[]) => callback(records),
+      disconnect,
+    };
+  };
+
+  it('keeps dropping breadcrumbs about a field after password -> text', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, ...seam() });
+    const field = toggleable('password');
+    target.emit('focusin', { target: field });
+    field.type = 'text';
+    target.emit('focusin', { target: field });
+    target.emit('change', { target: field });
+    expect(crumbs).toStrictEqual([]);
+  });
+
+  it('latches a flip nothing has read yet, from the delivered mutation record', () => {
+    const target = fakeTarget();
+    const s = seam();
+    const { crumbs } = activate({ target, maskSelector: MASK, ...s });
+    const field = toggleable('text');
+    s.deliver([{ attributeName: 'type', oldValue: 'password', target: field }]);
+    target.emit('change', { target: field });
+    expect(crumbs).toStrictEqual([]);
+  });
+
+  it('`.bugsee-show` releases the latch; removing it re-secures the field', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, ...seam() });
+    const field = toggleable('password');
+    target.emit('focusin', { target: field });
+    field.type = 'text';
+    field.show = true;
+    target.emit('focusin', { target: field });
+    expect(crumbs).toHaveLength(1);
+    expect(JSON.stringify(crumbs)).not.toContain('"Password"'); // no label leaks even once released: not read for inputs
+    field.show = false;
+    target.emit('focusin', { target: field });
+    expect(crumbs).toHaveLength(1);
+  });
+
+  it('survives text -> password -> text', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, ...seam() });
+    const field = toggleable('text');
+    target.emit('focusin', { target: field });
+    field.type = 'password';
+    target.emit('focusin', { target: field });
+    field.type = 'text';
+    target.emit('focusin', { target: field });
+    expect(crumbs).toHaveLength(1);
+  });
+
+  it('releases the watch on deactivate', () => {
+    const target = fakeTarget();
+    const s = seam();
+    const { off } = activate({ target, maskSelector: MASK, ...s });
+    expect(s.disconnect).not.toHaveBeenCalled();
+    off();
+    expect(s.disconnect).toHaveBeenCalledTimes(1);
+  });
+});

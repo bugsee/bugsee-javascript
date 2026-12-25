@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import type { CaptureProvider } from '@bugsee/core';
+import type { CaptureProvider, CaptureProviderInit } from '@bugsee/core';
 import { record } from '@bugsee/rrweb';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
-import { RECORDER_PERFORMANCE } from './recorder';
+import { createReplayCaptureProvider, RECORDER_PERFORMANCE } from './recorder';
 import { type ReplayClientLike, type ReplayFileEncoders, registerReplay } from './register';
 
 // The masking guarantees asserted against REAL rrweb over a REAL DOM.
@@ -219,12 +219,147 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
     expect(json).not.toContain('4111111111111111');
   });
 
-  // KNOWN RESIDUAL — the show-password toggle is only PARTLY closed, and deliberately has no test here.
-  // rrweb stamps `data-rr-is-password` when it OBSERVES the type flip, and the masking config now honours
-  // that stamp (asserted deterministically in masking.test.ts). But a full-snapshot checkout that lands
-  // before the mutation observer fires sees the field as plain `type=text` + `.bugsee-unmask` and serialises
-  // the value. An end-to-end test of this is inherently racy — a first draft of one failed ~40% of runs —
-  // and a flaky test is worse than an honest note. Closing it fully needs the fork to stamp synchronously.
+  // The show-password toggle, end to end (#770), against REAL rrweb through the provider. A toggle flips `type`
+  // away from a sensitive value, which the live selectors then stop matching. The vendored rrweb remembers only ONE
+  // such flip: it stamps `data-rr-is-password` when `type` leaves `password`, and it processes its pending records
+  // around the snapshots it takes, so a password flip its observer saw was already safe. A `tel` or `hidden` field flipped to `text` was never
+  // stamped, so a field marked `.bugsee-unmask` serialised its value at the next snapshot and in every later input
+  // event. The provider now stamps EVERY flip away from a type the shared definition calls sensitive
+  // (`sensitive-stamp.ts`). Only the `tel` / `hidden` rows DISCRIMINATE (the control below disables the stamp and
+  // leaks); the `password` rows are regression guards that pass with or without it.
+  describe('a revealed sensitive field (show-password toggle)', () => {
+    const DISABLED = {
+      target: {},
+      observer: class {
+        constructor() {
+          throw new Error('stamp disabled for the control');
+        }
+      } as never,
+    };
+
+    /** Toggle the field, then (optionally) type into it, then take a fresh snapshot: everything recorded after the toggle. */
+    const afterToggle = async (
+      markup: string,
+      opts: {
+        masking?: ReplayMaskingOptions;
+        stamp?: { target: object; observer: never };
+        sameTask?: boolean;
+        type?: string;
+      } = {},
+    ): Promise<string> => {
+      document.body.innerHTML = markup;
+      const entries: unknown[] = [];
+      const provider = createReplayCaptureProvider({
+        record: record as never,
+        masking: resolveReplayMaskingOptions(opts.masking),
+        ...(opts.stamp === undefined ? {} : { sensitiveStamp: opts.stamp }),
+      });
+      provider.init({
+        captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
+      } as unknown as CaptureProviderInit);
+      provider.start({} as never);
+      const field = document.querySelector('input') as HTMLInputElement;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const before = entries.length;
+      field.type = opts.type ?? 'text'; // the toggle
+      if (opts.sameTask !== true) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (opts.sameTask !== true) {
+        // (a keystroke is its own task in a browser; the same-task case below is the snapshot racing the toggle)
+        field.value += 'TYPEDSECRET';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      provider.checkout(); // a fresh opening snapshot of the page as it is now
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const json = JSON.stringify(entries.slice(before));
+      provider.stop();
+      expect(json.includes('"tagName"'), 'no snapshot emitted').toBe(true);
+      return json;
+    };
+    const FIELD = (type: string, value = 'PWSECRET') =>
+      `<input type="${type}" class="bugsee-unmask" value="${value}">`;
+
+    it.each([
+      'password',
+      'tel',
+      'hidden',
+    ])('does not record the value or typing of a %s field flipped to text, marked `.bugsee-unmask`', async (type) => {
+      const json = await afterToggle(FIELD(type));
+      expect(json).not.toContain('PWSECRET');
+      expect(json).not.toContain('TYPEDSECRET');
+    });
+
+    it('CONTROL: without the stamp a `tel` field flipped to text IS recorded (the gap is real)', async () => {
+      const json = await afterToggle(FIELD('tel'), { stamp: DISABLED });
+      expect(json).toContain('PWSECRET');
+    });
+
+    it.each([
+      'password',
+      'tel',
+      'hidden',
+    ])('holds for a %s flip and a snapshot in the same task, before any observer ran', async (type) => {
+      const json = await afterToggle(FIELD(type), { sameTask: true });
+      expect(json).not.toContain('PWSECRET');
+    });
+
+    it('holds at maskAllInputs:false', async () => {
+      const json = await afterToggle(FIELD('tel'), { masking: { maskAllInputs: false } });
+      expect(json).not.toContain('PWSECRET');
+      expect(json).not.toContain('TYPEDSECRET');
+    });
+
+    it('survives text -> tel -> text (a type rrweb never stamps)', async () => {
+      document.body.innerHTML = FIELD('text');
+      const field = document.querySelector('input') as HTMLInputElement;
+      const entries: unknown[] = [];
+      const provider = createReplayCaptureProvider({
+        record: record as never,
+        masking: resolveReplayMaskingOptions(),
+      });
+      provider.init({
+        captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
+      } as unknown as CaptureProviderInit);
+      provider.start({} as never);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const before = entries.length; // the opening snapshot legitimately holds the plain `text` field
+      field.type = 'tel';
+      field.type = 'text';
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      provider.checkout();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const json = JSON.stringify(entries.slice(before));
+      provider.stop();
+      expect(json).not.toContain('PWSECRET');
+    });
+
+    it("holds for rrweb's own static-interval checkout, taken right after an event emitted in the flip's task", async () => {
+      document.body.innerHTML = `${FIELD('tel')}`;
+      const entries: unknown[] = [];
+      const provider = createReplayCaptureProvider({
+        record: record as never,
+        masking: resolveReplayMaskingOptions(),
+        checkoutEveryNms: 1, // no adaptive option: rrweb itself decides when to checkout
+      });
+      provider.init({
+        captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
+      } as unknown as CaptureProviderInit);
+      provider.start({} as never);
+      const field = document.querySelector('input') as HTMLInputElement;
+      await new Promise((resolve) => setTimeout(resolve, 20)); // the interval has passed
+      const before = entries.length;
+      field.type = 'text'; // the toggle ...
+      field.focus(); // ... and, in the same task, an event rrweb emits synchronously: it checks the interval right after
+      const json = JSON.stringify(entries.slice(before));
+      provider.stop();
+      expect(json.includes('"tagName"'), 'rrweb took no checkout').toBe(true);
+      expect(json).not.toContain('PWSECRET');
+    });
+
+    it('still records a field that was never sensitive (the stamp is surgical)', async () => {
+      const json = await afterToggle(FIELD('search', 'VISIBLE_TEXT'), { type: 'text' });
+      expect(json).toContain('VISIBLE_TEXT');
+    });
+  });
 
   it('masks a multi-token `autocomplete="webauthn one-time-code"` marked `.bugsee-unmask`', async () => {
     // `autocomplete` is a TOKEN LIST. The matcher used `=` (exact value), so any OTP field that also
