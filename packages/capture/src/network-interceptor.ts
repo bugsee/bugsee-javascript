@@ -27,7 +27,7 @@ class NetworkInterceptor
   /** Sources the host switched off at runtime: not subscribed (so an idle leaf unpatches its runtime hook). */
   readonly #disabled = new Set<NetworkSource>();
   #active = false;
-  /** Moves on at every deactivation, so a subscription that was in flight across it is recognised and released. */
+  /** Moves on at every deactivation, so an activation loop that was running across one stops instead of subscribing more leaves. */
   #epoch = 0;
   /** Leaves whose subscription call has not returned yet. */
   readonly #subscribing = new Set<number>();
@@ -81,8 +81,8 @@ class NetworkInterceptor
 
   /**
    * Subscribe leaf `index` unless it is disabled, already subscribed, or being subscribed right now (a leaf that emits while it
-   * subscribes can switch leaves from inside its own listener). A handle that comes back after the umbrella was deactivated, or after
-   * its leaf was switched off meanwhile, is released instead of stored.
+   * subscribes can switch leaves from inside its own listener). A handle that comes back when nobody wants it any more is released
+   * instead of stored.
    */
   #ensure(index: number): void {
     const source = this.#sources[index] as NetworkSource;
@@ -93,7 +93,6 @@ class NetworkInterceptor
     ) {
       return;
     }
-    const epoch = this.#epoch;
     this.#subscribing.add(index);
     let off: () => void;
     try {
@@ -101,7 +100,10 @@ class NetworkInterceptor
     } finally {
       this.#subscribing.delete(index);
     }
-    if (epoch !== this.#epoch || this.#disabled.has(source)) {
+    // Released when nothing wants it any more: the umbrella went idle, or the leaf was switched off meanwhile. Otherwise it is
+    // adopted, also when the umbrella was deactivated and re-activated from inside this very subscribe (the re-activation skipped
+    // this leaf because it was in flight).
+    if (!this.#active || this.#disabled.has(source)) {
       off();
       return;
     }

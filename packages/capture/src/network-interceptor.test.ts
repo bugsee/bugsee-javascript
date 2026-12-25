@@ -452,4 +452,40 @@ describe('createNetworkInterceptor — a leaf that throws while the umbrella act
     off();
     expect([a.live, b.live]).toEqual([0, 0]);
   });
+
+  it('an umbrella deactivated and re-activated from inside a leaf subscribe callback keeps that leaf subscribed', () => {
+    let umbrella: ReturnType<typeof createNetworkInterceptor> | undefined;
+    let firstOnly = true;
+    const seen: string[] = [];
+    const a = tracked(() => {
+      if (!firstOnly) return;
+      firstOnly = false;
+      // the once() listener is consumed by this emit (the umbrella goes idle), then the app listens again (it re-activates)
+      a.source.emit('complete', netEvent({ id: 'during' }));
+      umbrella?.onAny((_s, e) => seen.push(e.id));
+    });
+    const b = tracked();
+    umbrella = createNetworkInterceptor(a.source, b.source);
+    umbrella.once('complete', () => undefined);
+    expect([a.live, b.live]).toEqual([1, 1]);
+    a.source.emit('complete', netEvent({ id: 'after-a' }));
+    b.source.emit('complete', netEvent({ id: 'after-b' }));
+    expect(seen).toEqual(['after-a', 'after-b']);
+  });
+
+  it('switching a leaf off and on while the umbrella is idle subscribes nothing; the next activation subscribes it once', () => {
+    const a = tracked();
+    const umbrella = createNetworkInterceptor(a.source);
+    const off = umbrella.onAny(() => undefined);
+    off();
+    expect(a.live).toBe(0);
+    umbrella.setSourceEnabled(a.source, false);
+    umbrella.setSourceEnabled(a.source, true);
+    expect(a.live).toBe(0); // idle: only the choice is recorded
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(a.live).toBe(1);
+    a.source.emit('complete', netEvent({ id: 'x' }));
+    expect(seen).toEqual(['x']);
+  });
 });
