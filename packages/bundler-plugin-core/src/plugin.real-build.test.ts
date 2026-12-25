@@ -662,6 +662,9 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
       fastest = Math.min(fastest, last.elapsed);
     }
     expect(fastest).toBeLessThan(baseline * 4 + 1000);
+    // The ratio cannot see a wait the plugin pays in the baseline too (a fixed per-build wait is in both, once and twice). So the FASTEST of the
+    // ROUNDS nested runs also has an absolute bound: a loaded machine slows a run, but not all of them to ten seconds (builds measured 0.3-4.5 s).
+    expect(fastest).toBeLessThan(10_000);
     return last as NonNullable<typeof last>;
   };
 
