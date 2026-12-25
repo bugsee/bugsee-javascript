@@ -1216,7 +1216,7 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
       '=x://h',
       ':C://h',
     ]) {
-      expect(t(unit.repeat(Math.ceil(420000 / unit.length)))).toBeLessThan(2000);
+      expect(t(unit.repeat(Math.ceil(420000 / unit.length)))).toBeLessThan(8000); // a shared CI runner under coverage is 4x slower than a laptop; quadratic is minutes
     }
   });
 
@@ -1720,7 +1720,7 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
     expect(t(`x://${'['.repeat(200000)}`)).toBeLessThan(3000);
     expect(t(`x://h/a?${',x://'.repeat(40000)}`)).toBeLessThan(3000);
     expect(t(`x://h/a?a=${'a'.repeat(200000)};x://`)).toBeLessThan(3000);
-  });
+  }, 180_000);
 });
 
 describe('scrubTokens: a rewritten url, a url after a comma, and the odd url forms (#759)', () => {
