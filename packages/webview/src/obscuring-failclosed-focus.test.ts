@@ -30,7 +30,15 @@ const FOCUSED_CHILD: SecureArea = {
 const PLAIN_CHILD: SecureArea = { type: 'text', top: 1, left: 1, bottom: 2, right: 2 };
 
 /** A composer whose compose() can be made to throw LATER (a child's iframe rect read fails). */
-function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: number } = {}) {
+function setup(
+  opts: {
+    ownFocused?: boolean;
+    isTopFrame?: boolean;
+    ownCount?: number;
+    onErrorThrows?: boolean;
+    sinkThrows?: boolean;
+  } = {},
+) {
   const listeners = new Set<(e: unknown) => void>();
   const postMessage = vi.fn();
   let scrollBroken = false;
@@ -85,8 +93,13 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
     removeEventListener: () => undefined,
     body: {},
   };
-  const onCompose = vi.fn();
-  const onError = vi.fn();
+  let sinkBroken = opts.sinkThrows ?? false;
+  const onCompose = vi.fn(() => {
+    if (sinkBroken) throw new Error('sink failed');
+  });
+  const onError = vi.fn((_e?: unknown) => {
+    if (opts.onErrorThrows) throw new Error('raw onError throws');
+  });
   const c = createObscuringComposer({
     document: doc as never,
     window: win as never,
@@ -112,6 +125,12 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
       broken = false;
     },
     mutate: () => mutate(),
+    fixSink: () => {
+      sinkBroken = false;
+    },
+    breakSink: () => {
+      sinkBroken = true;
+    },
     moveIframe: () => {
       iframeTop += 1;
     },
@@ -390,5 +409,60 @@ describe('onError is reported once per failure episode (not on every freshness c
     expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
     expect(() => s.bubble([FOCUSED_CHILD])).not.toThrow();
     expect(s.onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a raw onError that throws cannot stop the whole-frame push (refresh and bubble paths)', () => {
+    const s = setup({ onErrorThrows: true });
+    s.onCompose.mockClear();
+    s.breakScroll();
+    s.c.refresh(); // the refresh catch runs: onError threw out of emit
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_AREA]);
+  });
+
+  it('a raw onError that throws while COMPOSE fails: the refresh catch is what pushes the whole-frame rect', () => {
+    const s = setup({ onErrorThrows: true });
+    s.bubble([FOCUSED_CHILD]);
+    s.onCompose.mockClear();
+    s.breakCompose();
+    s.c.refresh(); // onError throws out of composeOrFailClosed: emit never pushes, the refresh catch does
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('the bubble path: a raw onError that throws still lets the whole-frame push go out first', () => {
+    const s = setup({ onErrorThrows: true });
+    s.onCompose.mockClear();
+    s.breakScroll();
+    try {
+      s.bubble([FOCUSED_CHILD]); // the host's throwing onError may escape the listener, but the push already happened
+    } catch {
+      // expected
+    }
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('after a scroll-only failure the real areas are re-pushed once it recovers (the gate was invalidated)', () => {
+    const s = setup();
+    s.bubble([PLAIN_CHILD]);
+    s.breakScroll();
+    s.moveIframe();
+    s.mutate(); // the push fails: the whole-frame rect goes out
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_AREA]);
+    s.fixScroll();
+    s.onCompose.mockClear();
+    s.mutate(); // nothing changed since, but the real set was never delivered
+    expect(s.onCompose).toHaveBeenCalledTimes(1);
+    expect(lastPush(s.onCompose)).not.toEqual([FAIL_CLOSED_AREA]);
+    expect(lastPush(s.onCompose)).toHaveLength(2); // own area + the child's
+  });
+
+  it('a push whose sink keeps throwing is reported once per episode, and again after a good push', () => {
+    const s = setup({ sinkThrows: true }); // start()'s own push already failed: that opened the episode
+    for (let i = 0; i < 3; i++) s.c.refresh();
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    s.fixSink();
+    s.c.refresh(); // the whole push worked: the episode is over
+    s.breakSink();
+    s.c.refresh();
+    expect(s.onError).toHaveBeenCalledTimes(2);
   });
 });

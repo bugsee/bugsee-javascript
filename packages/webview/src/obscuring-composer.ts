@@ -305,8 +305,9 @@ export function createObscuringComposer(opts: {
     } catch (error) {
       // the scroll read (or the post) failed on a freshness or bubble path: a push that never arrives leaves native's list
       // stale, so answer with the whole-frame rect instead of throwing into the page or the source
+      source.invalidate(); // the real set was not delivered: forget the baseline so the next check pushes it again
+      failClosed(); // first: a throwing host onError must not stop the whole-frame push
       reportCompose(error);
-      failClosed();
       return;
     }
     if (composeOk) {
@@ -368,7 +369,7 @@ export function createObscuringComposer(opts: {
         );
       }
     } catch (error) {
-      onError?.(error);
+      reportCompose(error); // a sink that keeps throwing is one episode too
     }
   };
 
@@ -482,10 +483,8 @@ export function createObscuringComposer(opts: {
         source.invalidate(); // this post is the new baseline for the change gate
         emit();
       } catch (error) {
-        /* v8 ignore start -- defence in depth: source.snapshot() and emit() contain every failure themselves, so nothing reaches here; kept so a future throw still fails closed */
-        reportCompose(error);
+        reportCompose(error); // reached when a raw host onError throws out of emit()
         failClosed();
-        /* v8 ignore stop */
       }
     },
     start(): void {
