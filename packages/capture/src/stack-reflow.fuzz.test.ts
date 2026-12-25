@@ -580,11 +580,14 @@ describe('scrubTokens: a home directory glued to a scheme, in every position (#7
             '://u:PWSEC@h/a?token=QSEC',
             ':///x?token=QSEC',
             '://usr:PWSEC@h://&token=QSEC',
+            '://h/b/file://NMSEC@h/a',
+            '://h/b/webpack://NMSEC@h/a',
           ])
             for (const wrap of WRAPS) {
               const text = wrap(`${home}${glue}${scheme}${tail}`);
               const out = scrubTokens(text);
-              for (const secret of ['HOMESEC', 'PWSEC']) expect(out, text).not.toContain(secret);
+              for (const secret of ['HOMESEC', 'PWSEC', 'NMSEC'])
+                expect(out, text).not.toContain(secret);
               if (!tail.includes('&token')) expect(out, text).not.toContain('QSEC');
             }
   });

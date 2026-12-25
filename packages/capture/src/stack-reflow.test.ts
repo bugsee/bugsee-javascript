@@ -2376,3 +2376,15 @@ describe('scrubTokens: the home-first split of a url query (#755, review of b19a
     expect(scrubTokens(text)).not.toContain(secret);
   });
 });
+
+describe('scrubTokens: the token goes to the frame rules with its userinfo names already redacted (#755)', () => {
+  it.each([
+    '/Users/bob:file://h/b/file://NMSEC@h/a',
+    '/Users/bob:webpack://h/b/file://NMSEC@h/a',
+    '/Users/bob:file://h/b/webpack://NMSEC@h/a',
+  ])('a bare name after the url the home path swallowed is redacted: %s', (text) => {
+    const out = scrubTokens(text);
+    expect(out).not.toContain('NMSEC');
+    expect(out).not.toContain('bob');
+  });
+});
