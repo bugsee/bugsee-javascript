@@ -218,7 +218,8 @@ jobs:
   # required `check` aggregator (listed in its `needs`), so no branch-protection change is needed.
   # `--concurrency=1` STAYS (#788). The stack-reflow linearity test that first starved here (3.5-4.1 s against a fixed 3 s bound, two
   # runs on 2026-12-25: #778) now compares the time of 4x the input with the time of 1x in CPU time, so its verdict no longer depends on this
-  # flag (its runtime, ~10 s of CPU, still does). But other suites still assert absolute wall-clock budgets (e.g. user-agent.test.ts 2 s, idb-chunk-backend.test.ts 2-3.5 s,
+  # flag (its runtime, ~10 s of CPU, still does). But stack-reflow.test.ts itself still has absolute bounds in its OTHER tests (1-8 s, 30 s),
+  # and other suites still assert absolute wall-clock budgets (e.g. user-agent.test.ts 2 s, idb-chunk-backend.test.ts 2-3.5 s,
   # vcs.test.ts 2 s, browser/launch.test.ts 3 s) that turbo's default of 10 parallel packages on the 4-vCPU runner could starve the same way,
   # and the lane has no measurement showing it green at default concurrency. Each package still uses every core. Dropping the flag
   # is a separate change that has to start with those suites (and ci-shards.test.ts, which pins the command; ci-local-drift.test.ts and

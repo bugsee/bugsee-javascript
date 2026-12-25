@@ -1681,7 +1681,9 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
   // #788: machine-relative, not a wall-clock bound. A fixed "under 3 s" failed on a busy 4-vCPU runner (3.5-4.1 s for a shape that takes
   // 0.14 s idle) while proving nothing about shape. Linear work makes 4x the input take ~4x the time and quadratic work ~16x, so the
   // assertion is on that RATIO (a load that slows both sizes cancels out). Contention only ever ADDS time, so the fastest of several
-  // interleaved runs is the least-disturbed measurement of each size (a median still moved under a 6-way CPU oversubscription). The bound sits at the geometric midpoint of the two (sqrt(4 * 16) = 8).
+  // interleaved runs is the least-disturbed measurement of each size. The bound sits at the geometric midpoint of the two (sqrt(4 * 16) = 8).
+  // The 1 ms floor below means a shape whose small run is under 1 ms (a few of the very fast ones) is checked as "the large run stays under
+  // 8 ms of CPU" instead: it cannot fail linear code, and a real quadratic costs far more than that at 120k characters.
   const GROWTH = 4;
   const MAX_RATIO = 8;
   const RUNS = 4;

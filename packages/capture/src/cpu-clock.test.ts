@@ -42,7 +42,13 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
   it('the default clock ignores CPU burned by a sibling worker thread of the SAME process', async () => {
     // The in-process load a worker_threads pool produces: the process-wide figure reads the sibling's burn, this thread's must not.
     const wt = (await import(/* @vite-ignore */ ['node', 'worker_threads'].join(':'))) as {
-      Worker: new (code: string, options: { eval: true }) => { terminate(): Promise<number> };
+      Worker: new (
+        code: string,
+        options: { eval: true },
+      ) => {
+        terminate(): Promise<number>;
+        once(event: string, listener: () => void): void;
+      };
     };
     const burner = new wt.Worker('const t=Date.now();while(Date.now()-t<2500){}', { eval: true });
     const host = globalThis as unknown as {
@@ -52,11 +58,7 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
       const { user, system } = host.process.cpuUsage();
       return user + system;
     };
-    await new Promise((resolve) =>
-      (
-        globalThis as unknown as { setTimeout(f: (v?: unknown) => void, ms: number): void }
-      ).setTimeout(resolve, 300),
-    ); // let the worker start and spin (it starts on its own thread; the pause only gives it time to spin up)
+    await new Promise((resolve) => burner.once('online', () => resolve(undefined))); // the worker is running its script: it is burning from here on
     const p0 = processCpu();
     const c0 = defaultCpuClock();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
