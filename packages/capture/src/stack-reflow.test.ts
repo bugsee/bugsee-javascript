@@ -2458,6 +2458,14 @@ describe('scrubTokens: a data: body after a path segment, a punctuated userinfo 
     for (const s of secrets) expect(out).not.toContain(s);
   });
 
+  it.each([
+    '/app//a,b@/Users/bob/x',
+    'at /app//a,b@/home/bob/x.js:1:2',
+    'x /a//(b@/Users/bob/c',
+  ])('a `//…@` that is no url authority does not swallow the home path behind it: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bob');
+  });
+
   it('leaves ordinary urls and paths alone', () => {
     for (const t of [
       'https://h/a/metadata:x/b',
