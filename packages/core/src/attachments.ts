@@ -312,7 +312,7 @@ function contentHash(data: unknown, max: number): string {
  * A cheap signature of what a report-handler can change and the recovery marker carries: the source (its type, mechanism and origin),
  * summary, description, email, severity, labels, attributes, signatures, the whole crash, and every attachment's name, type and
  * CONTENT (a length plus a 32-bit FNV-1a hash: an edit that keeps the size, such as redacting with `*` or zero-filling, is still a
- * change). Covers both the application's `userAttachments` and the SDK's own `attachments` (a `.dmp`), including their removal.
+ * change) up to the size the attachment is accepted at; one over that size is signed by its length alone, as it is dropped anyway (#806). Covers both the application's `userAttachments` and the SDK's own `attachments` (a `.dmp`), including their removal.
  * `undefined` when the request cannot be read (a hostile getter, a value JSON cannot hold), which callers treat as "changed" so the
  * marker is rewritten.
  */

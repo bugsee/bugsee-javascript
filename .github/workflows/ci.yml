@@ -218,9 +218,9 @@ jobs:
   # required `check` aggregator (listed in its `needs`), so no branch-protection change is needed.
   # Default turbo concurrency (#806; it was `--concurrency=1` since #788). Two things kept it serial: wall-clock bounds in the tests (converted to CPU time,
   # fake timers and ratios in #795) and heavy tests starving at default concurrency (CI run 51826973895: a 30 s timeout in core's attachment-hostile-data test,
-  # which hashed 4 + 64 MiB, and linearity/fuzz/real-build tests taking 30-88 s). #806 signs an over-limit report attachment by its length (no byte walk) and
-  # gives core, capture, protocol, node, browser-utils and bundler-plugin-core a 120 s hang-guard `testTimeout`. One wall-clock check remains on purpose: the nested-build test in
-  # bundler-plugin-core's plugin.real-build.test.ts (the fastest of three runs against a same-run baseline, plus an absolute 10 s bound on it).
+  # which hashed 4 + 64 MiB, and other heavy tests taking 30-88 s). #806 signs an over-limit report attachment by its length (no byte walk) and
+  # gives core, capture, protocol, node, browser-utils and bundler-plugin-core a 120 s hang-guard `testTimeout`. Wall-clock checks that remain are load-tolerant by design (same-run baselines, fastest-of-N): core's stack.test.ts, bundler-plugin-core's
+  # doctor.hardening and its nested-build test in plugin.real-build.test.ts (fastest of three against a baseline, plus an absolute 10 s bound).
   unit-node24:
     name: Unit tests · Node 24
     runs-on: ubuntu-latest
