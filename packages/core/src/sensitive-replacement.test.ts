@@ -991,27 +991,141 @@ describe('replacements already returned survive the cap for the window (#803 ite
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
-  it('R4b: an id set after the insertion, while the key is already lost, is caught by the next rescan (50 ms)', () => {
+  it('R4b: an id set after the insertion, while the key is already lost, is caught by the very next call (few adds)', () => {
     const next = input({ type: 'text' });
     latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
     latchSensitiveReplacements([addition(div(), next)]);
     next.attrs.id = 'pw';
     advance(10);
     latchSensitiveReplacements([]);
-    expect(isLatchedSensitiveInput(next)).toBe(false); // not due yet
-    advance(41);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('R4c: with a crowd the pass is rate-limited, and the pass a call skipped runs by timer', () => {
+    vi.useFakeTimers();
+    try {
+      const step = (ms: number): void => {
+        for (let i = 0; i < ms; i += 1) {
+          advance(1);
+          vi.advanceTimersByTime(1);
+        }
+      };
+      const next = input({ type: 'text' });
+      const crowd = Array.from({ length: 320 }, () => input({ type: 'text' })); // 320 / 16 = 20 ms between passes
+      latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
+      latchSensitiveReplacements([addition(div(), next, ...crowd)]);
+      next.attrs.id = 'pw';
+      step(5);
+      latchSensitiveReplacements([]); // 5 ms after the last pass: not due
+      expect(isLatchedSensitiveInput(next)).toBe(false);
+      step(14); // 19
+      expect(isLatchedSensitiveInput(next)).toBe(false);
+      step(2); // 21: the timer's pass
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a call due a pass runs it itself, and the pause is capped at 200 ms however many adds', () => {
+    const next = input({ type: 'text' });
+    const crowd = Array.from({ length: 4000 }, () => input({ type: 'text' })); // 4000 / 16 = 250: capped
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
+    latchSensitiveReplacements([addition(div(), next, ...crowd)]);
+    next.attrs.id = 'pw';
+    advance(199);
+    latchSensitiveReplacements([]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+    advance(1);
     latchSensitiveReplacements([]);
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
+  it('a rescan timer outlived by a forgotten memory does nothing', () => {
+    vi.useFakeTimers();
+    try {
+      const crowd = Array.from({ length: 300 }, () => input({ type: 'text' }));
+      latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
+      latchSensitiveReplacements([addition(div(), ...crowd)]);
+      latchSensitiveReplacements([]); // skipped: a timer is set
+      forgetRecentReplacements();
+      vi.advanceTimersByTime(500);
+      expect(rememberedReplacementCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a record with no target still matches an add with no target', () => {
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      { type: 'childList', target: undefined, removedNodes: [secret()], addedNodes: [next] },
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an input attached later inside the shadow root of a host added where the secret left is matched', () => {
+    const parent = div();
+    const root = div();
+    const host = under(div(), parent);
+    (root as unknown as { host: unknown }).host = host;
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, host)]);
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(root, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the empty count follows the expiry: expired empties do not push out a new one', () => {
+    latchSensitiveReplacements([addition(div(), ...empties(64))]);
+    advance(1100);
+    latchSensitiveReplacements([]);
+    const parent = div();
+    const fresh = div();
+    fresh.querySelector = (() => null) as never;
+    const scanned = vi.spyOn(fresh, 'querySelectorAll');
+    latchSensitiveReplacements([addition(parent, fresh)]);
+    latchSensitiveReplacements([addition(div(), div())]); // one more empty: 2 of 64, nobody is evicted
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(scanned).toHaveBeenCalled();
+  });
+
+  it('a host without setTimeout still works (nothing is scheduled)', () => {
+    vi.stubGlobal('setTimeout', undefined);
+    try {
+      const parent = div();
+      const next = input({ type: 'text' });
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+      advance(1100);
+      expect(latchSensitiveReplacements([])).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('the holder count follows the expiry: a crowd that expired does not make the next field look evicted', () => {
+    const crowd = Array.from({ length: 8192 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([addition(div(), ...crowd)]);
+    advance(1100);
+    latchSensitiveReplacements([]);
+    const parent = div();
+    const next = input({ type: 'text' }); // not under `parent` in the DOM: only the remembered add can find it
+    latchSensitiveReplacements([addition(parent, next)]);
+    latchSensitiveReplacements([
+      addition(div(), ...Array.from({ length: 100 }, () => input({ type: 'text' }))),
+    ]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
   it('an unrelated remembered add is not read again by the calls that follow a loss (per-call cost)', () => {
-    const other = Array.from({ length: 50 }, (_, i) => input({ type: 'tel', id: `f${i}` }));
+    const other = Array.from({ length: 320 }, (_, i) => input({ type: 'tel', id: `f${i}` })); // past RESCAN_FREE: 20 ms between passes
     const reads = other.map((o) => vi.spyOn(o, 'getAttribute'));
     latchSensitiveReplacements([addition(div(), ...other)]);
     advance(100); // a rescan would be due by now, were it not for the pass the loss itself makes
     latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'zz' }))]); // read once, at the loss
     const atLoss = reads.reduce((n, spy) => n + spy.mock.calls.length, 0);
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 15; i += 1) {
       advance(1);
       latchSensitiveReplacements([]);
     }

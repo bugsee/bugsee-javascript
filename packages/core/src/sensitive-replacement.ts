@@ -108,8 +108,14 @@ const MAX_REMEMBERED_ADDS = 64;
  */
 const MAX_REMEMBERED_INPUT_ADDS = 8192;
 const MAX_EVICTED_PARENTS = 256;
-/** While a key is lost, the remembered adds are read again at most this often (an `id` / `name` set after the node was inserted). */
-const RESCAN_MS = 50;
+/**
+ * While a key is lost, every call reads the remembered adds again (an `id` / `name` set after the node was inserted) as long as
+ * there are at most RESCAN_FREE of them; past that, at most every size / RESCAN_PER_MS milliseconds (200 at the most), with a timer
+ * for the pass a call skipped, so the cost of a crowd (a virtualized list) stays a small share of the frame.
+ */
+const RESCAN_FREE = 256;
+const RESCAN_PER_MS = 16;
+const RESCAN_MAX_MS = 200;
 /** How far up the parent chain of a node is followed looking for a parent a secret left (a guard against a cycle in a fake DOM). */
 const MAX_DEPTH = 512;
 
@@ -145,6 +151,7 @@ interface Memory {
   holderCount: number;
   lastScan: number;
   sweep?: unknown;
+  rescan?: unknown;
 }
 let memory: Memory | undefined;
 
@@ -196,7 +203,7 @@ const holdsInput = (node: unknown): boolean => {
 const parentOf = (mem: Memory, node: unknown): unknown => {
   try {
     const live = (node as { parentNode?: unknown } | null)?.parentNode;
-    return live ?? mem.adds.get(node)?.parent;
+    return live ?? (node as { host?: unknown } | null)?.host ?? mem.adds.get(node)?.parent; // a shadow root's parent is its host
   } catch {
     return undefined;
   }
@@ -332,14 +339,26 @@ const oldestEntry = (mem: Memory): number | undefined => {
  * Nothing expires until the next call, and a quiet page makes none: a timer (never keeping a process alive) lets go of the
  * remembered nodes, and with them the detached subtrees they pin, once the window has passed.
  */
-const scheduleSweep = (mem: Memory, delay: number = SWAP_WINDOW_MS + 50): void => {
+/** Start a timer that never keeps a process alive; `undefined` where the host has none. */
+const startTimer = (run: () => void, delay: number): unknown => {
   const timers = globalThis as unknown as {
     setTimeout?: (fn: () => void, ms: number) => { unref?: () => void } | number;
   };
-  if (mem.sweep !== undefined || typeof timers.setTimeout !== 'function') {
+  if (typeof timers.setTimeout !== 'function') {
+    return undefined;
+  }
+  const handle = timers.setTimeout(run, delay);
+  if (typeof handle === 'object' && typeof handle.unref === 'function') {
+    handle.unref();
+  }
+  return handle;
+};
+
+const scheduleSweep = (mem: Memory, delay: number = SWAP_WINDOW_MS + 50): void => {
+  if (mem.sweep !== undefined) {
     return;
   }
-  const handle = timers.setTimeout(() => {
+  mem.sweep = startTimer(() => {
     mem.sweep = undefined;
     if (memory !== mem) {
       return;
@@ -351,10 +370,32 @@ const scheduleSweep = (mem: Memory, delay: number = SWAP_WINDOW_MS + 50): void =
       scheduleSweep(mem, oldest + SWAP_WINDOW_MS + 50 - at); // when the oldest survivor expires, not a whole window on
     }
   }, delay);
-  mem.sweep = handle;
-  if (typeof handle === 'object' && typeof handle.unref === 'function') {
-    handle.unref();
+};
+
+/** Read every remembered add again (a loss, or the rescan while a key is lost). */
+const matchAll = (mem: Memory, now: number): void => {
+  for (const entry of mem.adds.values()) {
+    matchEntry(mem, entry, now);
   }
+  mem.lastScan = now;
+};
+
+/** The pass a call skipped (see RESCAN_FREE) runs when it is due. */
+const scheduleRescan = (mem: Memory, delay: number): void => {
+  if (mem.rescan !== undefined) {
+    return;
+  }
+  mem.rescan = startTimer(() => {
+    mem.rescan = undefined;
+    if (memory !== mem) {
+      return;
+    }
+    const at = clockNow();
+    expireAll(mem, at);
+    if (mem.lostKeys.size > 0) {
+      matchAll(mem, at);
+    }
+  }, delay);
 };
 
 /** Latch an input that replaces a secret one. */
@@ -383,7 +424,8 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   }
   const where =
     mem.lostParents.size > 0 &&
-    (chainReaches(mem, entry.parent, (node) => mem.lostParents.has(node)) ||
+    (mem.lostParents.has(entry.parent) ||
+      chainReaches(mem, entry.parent, (node) => mem.lostParents.has(node)) ||
       chainReaches(mem, parentOf(mem, entry.node), (node) => mem.lostParents.has(node)));
   let inputs: unknown[];
   try {
@@ -506,22 +548,21 @@ export function latchSensitiveReplacements(
   }
   if (lost) {
     // a loss: every remembered add is read once, and what the cap evicted is asked about by place
-    for (const entry of mem.adds.values()) {
-      matchEntry(mem, entry, now);
-    }
-    mem.lastScan = now;
+    matchAll(mem, now);
     for (const target of lossTargets) {
       latchEvictedUnder(mem, target, now);
     }
   } else if (mem.lostParents.size > 0 || mem.lostKeys.size > 0) {
-    if (mem.lostKeys.size > 0 && now - mem.lastScan >= RESCAN_MS) {
-      for (const entry of mem.adds.values()) {
-        matchEntry(mem, entry, now);
-      }
-      mem.lastScan = now;
+    const every =
+      mem.adds.size <= RESCAN_FREE ? 0 : Math.min(RESCAN_MAX_MS, mem.adds.size / RESCAN_PER_MS);
+    if (mem.lostKeys.size > 0 && now - mem.lastScan >= every) {
+      matchAll(mem, now);
     } else {
       for (const entry of fresh) {
         matchEntry(mem, entry, now);
+      }
+      if (mem.lostKeys.size > 0) {
+        scheduleRescan(mem, mem.lastScan + every - now);
       }
     }
   }
