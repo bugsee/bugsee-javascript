@@ -68,16 +68,12 @@ interface Added {
   parent: unknown;
   node: unknown;
   at: number;
-  /** The `version` of the losses this node was last matched against: it is matched again only when a new loss arrived. */
-  seen: number;
 }
 interface Memory {
   lostParents: Map<unknown, number>;
   lostKeys: Map<string, number>;
   /** By node: the same batch reaches this once per observer (browser, replay, webview), and a node seen again is matched again. */
   adds: Map<unknown, Added>;
-  /** Bumped when a parent or key is newly lost. */
-  version: number;
 }
 let memory: Memory | undefined;
 
@@ -120,7 +116,7 @@ const expire = <K>(map: Map<K, number>, now: number): void => {
 export function latchSensitiveReplacements(records: readonly ReplacementRecord[]): unknown[] {
   const now = Date.now();
   if (memory === undefined) {
-    memory = { lostParents: new Map(), lostKeys: new Map(), adds: new Map(), version: 0 };
+    memory = { lostParents: new Map(), lostKeys: new Map(), adds: new Map() };
   }
   const mem = memory;
   expire(mem.lostParents, now);
@@ -133,9 +129,6 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
   const childLists = ArrayFrom(records).filter((record) => record.type === 'childList');
   // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
   const lose = (parent: unknown): void => {
-    if (!mem.lostParents.has(parent)) {
-      mem.version += 1;
-    }
     mem.lostParents.set(parent, now);
   };
   for (const record of childLists) {
@@ -149,9 +142,6 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
           ) {
             lose(record.target);
             for (const key of keysOf(field)) {
-              if (!mem.lostKeys.has(key)) {
-                mem.version += 1;
-              }
               mem.lostKeys.set(key, now);
             }
           }
@@ -162,9 +152,9 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
     }
     for (const added of ArrayFrom(record.addedNodes ?? [])) {
       if (mayHoldInput(added)) {
-        // re-set (and moved to the newest end) when the same node arrives again: the shared latch may already hold it, yet this consumer still wants it back
+        // re-set (and moved to the newest end, its time renewed) when the same node arrives again
         mem.adds.delete(added);
-        mem.adds.set(added, { parent: record.target, node: added, at: now, seen: -1 });
+        mem.adds.set(added, { parent: record.target, node: added, at: now });
       }
     }
   }
@@ -182,10 +172,6 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
       }
     };
     for (const entry of mem.adds.values()) {
-      if (entry.seen === mem.version) {
-        continue; // matched against every loss there is: nothing new to find
-      }
-      entry.seen = mem.version;
       const inLostParent = mem.lostParents.has(entry.parent);
       let candidates: unknown[];
       try {

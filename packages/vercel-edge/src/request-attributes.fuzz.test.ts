@@ -118,6 +118,7 @@ describe('requestAttributes — the stamped URL cannot carry a query secret', ()
           // The stamp is the PATH, which the generator may have made equal to the credential by chance (seed -1945835872:
           // `http://a.aa/rgumen` with password `rgumen` stamps `/rgumen`, the userinfo correctly gone). So the credential is
           // only asserted absent when the path itself cannot hold it.
+          expect(stamped).not.toContain(`${user}:${password}@`); // the userinfo itself is gone in EVERY case
           if (!parsed.pathname.includes(password)) expect(stamped).not.toContain(password);
           if (!parsed.pathname.includes(`${user}:`)) expect(stamped).not.toContain(`${user}:`);
         },

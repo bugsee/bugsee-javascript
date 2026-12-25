@@ -483,20 +483,48 @@ describe('the window rolls, and the cap never cuts a batch', () => {
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
-  it('an unchanged memory is not re-scanned on every batch', () => {
+  it('every consumer of a later removal gets the earlier addition back (the add-first swap, browser then replay)', () => {
     const parent = div();
     const next = input({ type: 'text' });
-    const wrapper = div(next);
-    const query = vi.spyOn(wrapper, 'querySelectorAll');
-    latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
-    expect(query).toHaveBeenCalledTimes(1);
-    latchSensitiveReplacements([
-      { type: 'childList', target: div(), addedNodes: [], removedNodes: [] },
-    ]);
-    latchSensitiveReplacements([]);
-    expect(query).toHaveBeenCalledTimes(1);
-    latchSensitiveReplacements([removal(div(), secret())]); // a NEW loss: the remembered node is matched again
-    expect(query).toHaveBeenCalledTimes(2);
+    latchSensitiveReplacements([addition(parent, next)]);
+    const removed = [removal(parent, secret())];
+    expect(latchSensitiveReplacements(removed)).toEqual([next]); // the browser watch, first
+    expect(latchSensitiveReplacements(removed)).toEqual([next]); // replay's stamp, which needs it back to stamp
+  });
+
+  it('a loss renewed 900 ms later keeps the parent lost for a further second', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    vi.advanceTimersByTime(900);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    vi.advanceTimersByTime(600); // 1,500 ms after the first loss
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a key renewed 900 ms later keeps matching for a further second', () => {
+    vi.useFakeTimers();
+    const next = input({ type: 'text', id: 'pw' });
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
+    vi.advanceTimersByTime(900);
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
+    vi.advanceTimersByTime(600);
+    latchSensitiveReplacements([addition(div(), next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an addition that arrives again has its time renewed', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    vi.advanceTimersByTime(900);
+    latchSensitiveReplacements([addition(parent, next)]);
+    vi.advanceTimersByTime(600);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 });
 

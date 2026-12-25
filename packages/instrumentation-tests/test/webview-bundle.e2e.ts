@@ -280,8 +280,8 @@ const GZIP_BUDGET = 100 * KB; // LOWERED from 105 KiB to 94 (#730 size entry bel
 // exceeded by 1,058 B, and the 98 KiB gzip limit, 100,352 B, by 430 B). Real feature code in the shared composer: `isTransformed` (the bounding size against the untransformed offset size, and the
 // computed `transform` / `rotate` / `scale` / `offset-path` read on the frame and every ancestor through slots and shadow hosts, an SVG ancestor, a closed-root light child and an over-deep chain
 // failing closed), the whole-frame collapse of a scaled, zoomed, turned or mirrored frame, and its term in the layout signature. 898 B of raw headroom, 568 B of gzip left.
-// Raised again (2026-12-25, #773): 292,990 B raw / 100,808 B gzip on main to 294,874 B / 101,527 B at the final head (+1,884 / +719); the 287 KiB raw limit, 293,888 B, exceeded by 986 B (gzip is 12 B under its 99 KiB limit, so it is raised to 100 KiB, 102,400 B). The new `latchSensitiveReplacements` in `@bugsee/core` (a secret field removed in a mutation batch hands its latch to the input that replaces it) and its `childList` wiring in the obscuring source.
-// Raw to 289 KiB (295,936 B): 1,062 B of headroom. Includes the cross-batch memory of a swap (an animated swap lands in two batches) and the whole-subtree latch.
+// Raised again (2026-12-25, #773): 292,990 B raw / 100,808 B gzip on main to 294,737 B / 101,480 B at the final head (+1,747 / +672); the 287 KiB raw limit, 293,888 B, exceeded by 849 B (gzip is 12 B under its 99 KiB limit, so it is raised to 100 KiB, 102,400 B). The new `latchSensitiveReplacements` in `@bugsee/core` (a secret field removed in a mutation batch hands its latch to the input that replaces it) and its `childList` wiring in the obscuring source.
+// Raw to 289 KiB (295,936 B): 1,199 B of headroom. Includes the cross-batch memory of a swap (an animated swap lands in two batches) and the whole-subtree latch.
 const RAW_BUDGET = 289 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
@@ -296,8 +296,8 @@ const RAW_BUDGET = 289 * KB;
 // 291,666 B raw / 100,208 B gzip against 285 KiB / 98 KiB (174 B / 144 B left).
 // Raised again (2026-12-25, #792, same measure): the same composer code in the sub-frame script, 13,343 B raw / 5,477 B gzip on main to 14,584 B raw / 6,049 B gzip (+1,241 / +572; the 13.5 KiB raw
 // limit, 13,824 B, exceeded by 702 B, and the 5.5 KiB gzip limit, 5,632 B, by 383 B): raw to 14.5 KiB (14,848 B, 264 B left), gzip to 6 KiB (6,144 B, 95 B left).
-// Raised again (2026-12-25, #773, same measure): 14,584 B raw / 6,049 B gzip on main to 16,583 B / 6,764 B at the final head (+1,999 / +715): the shared latch helper `latchSensitiveReplacements` is in the sub-frame script too
-// (14.5 KiB, 14,848 B, exceeded by 1,735 B; 6 KiB gzip, 6,144 B, by 620 B). Raw to 17 KiB (17,408 B, 825 B of headroom), gzip to 6.75 KiB (6,912 B, 148 B of headroom).
+// Raised again (2026-12-25, #773, same measure): 14,584 B raw / 6,049 B gzip on main to 16,446 B / 6,710 B at the final head (+1,862 / +661): the shared latch helper `latchSensitiveReplacements` is in the sub-frame script too
+// (14.5 KiB, 14,848 B, exceeded by 1,598 B; 6 KiB gzip, 6,144 B, by 566 B). Raw to 17 KiB (17,408 B, 962 B of headroom), gzip to 6.75 KiB (6,912 B, 202 B of headroom).
 const FRAME_RAW_BUDGET = 17 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.

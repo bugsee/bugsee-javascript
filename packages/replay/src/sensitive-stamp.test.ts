@@ -151,6 +151,24 @@ describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
     stamp.stop();
   });
 
+  it('stamps an ADD-FIRST swap although the browser watch latched it in the removal batch (#773)', async () => {
+    const first = new MutationObserver((records) => latchSensitiveReplacements(records as never));
+    first.observe(document, { childList: true, subtree: true });
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password" id="old"></div>';
+    await settle();
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    row.append(swapped); // the animated swap: the new field is inserted first ...
+    await settle();
+    (document.getElementById('old') as Element).remove(); // ... and the old one leaves a task later
+    await settle();
+    first.disconnect();
+    expect(stamped(swapped)).toBe(true);
+    stamp.stop();
+  });
+
   it('does not stamp the replacement of a field that was never secret', async () => {
     const stamp = installSensitiveStamp();
     document.body.innerHTML = '<div id="row"><input type="text"></div>';
