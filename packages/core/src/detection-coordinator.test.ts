@@ -293,7 +293,7 @@ describe('createDetectionCoordinator — re-entrant reporters cannot corrupt a s
     co.start(client, enableAll, noReport);
     const errors = co.stop();
     expect(order).toEqual(['a-stop', 'b-stop']);
-    expect(errors).toHaveLength(1);
+    expect(errors.map((e) => (e as Error).message)).toEqual(['a stop failed']);
     expect(reported).toEqual([]);
     expect(co.stop()).toEqual([]);
   });

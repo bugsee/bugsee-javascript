@@ -1235,7 +1235,10 @@ function quietlyReport(step: () => void, onError: BugseeLaunchOptions['onError']
 }
 
 // The build, with a guard around the span BEFORE its own failed-launch teardown opens (#804): the coexistence (instance lock +
-// IndexedDB handles) is created ~430 lines before that `try`, and a throw in between (store, replay, profiler setup) must not leak them.
+// IndexedDB handles) is created ~430 lines before that `try`. This guard releases ONLY the coexistence: no line between the two is
+// known to throw (each host read there is absorbed on its own), and the resources armed in that span (the deferred environment
+// probe, the capture store's cleanup scan, the flip watch, the origin hooks) are conditional and are taken down by the inner
+// teardown once the `try` is open. If a throwing line is ever found in the span, move the `try` above it rather than widen this guard.
 async function buildLaunch(
   appToken: string,
   options: BugseeLaunchOptions,

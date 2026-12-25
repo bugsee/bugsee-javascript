@@ -351,7 +351,7 @@ describe('createCaptureCoordinator — re-entrant reporters cannot corrupt a ses
     co.start(options, enableAll);
     const errors = co.stop();
     expect(order).toEqual(['a-stop', 'b-stop']);
-    expect(errors).toHaveLength(1);
+    expect(errors.map((e) => (e as Error).message)).toEqual(['a stop failed']);
     expect(reported).toEqual([]);
     expect(co.stop()).toEqual([]); // idempotent: nothing left to fail
   });
