@@ -69,7 +69,10 @@ export const LINEAR_TOLERANCE = 4;
 export const LINEARITY_TEST_TIMEOUT_MS = 180_000;
 
 type ClockGlobals = {
-  process?: { cpuUsage?: () => { user: number; system: number } };
+  process?: {
+    threadCpuUsage?: () => { user: number; system: number };
+    cpuUsage?: () => { user: number; system: number };
+  };
   performance?: { now(): number };
 };
 
@@ -86,13 +89,23 @@ type ClockGlobals = {
  * all. What it cannot remove (a slower core, a colder cache) is what the reference, measured in the
  * same rounds, divides out.
  *
- * Vitest runs each file in its own forked worker by default, so "this process" is this file's work,
- * not its neighbours'. Taken from an injected globals object so both branches are testable; this tier
+ * It is THIS THREAD's CPU time (`process.threadCpuUsage`, Node >= 22.19 / 23.9) rather than the process-wide `cpuUsage` (#788): under
+ * a worker_threads pool the neighbouring test files run as sibling threads of the SAME process and their CPU accrues into the
+ * process total (a blocked-for-300-ms test read 288 ms of CPU). Where the runtime lacks it, the process-wide figure is the
+ * fallback (vitest's default forks pool keeps that to this file's own work). Taken from an injected globals object so both branches are testable; this tier
  * compiles with neither the DOM nor the Node libs, hence the structural type rather than `process`.
  */
 export const clockFrom = (globals: ClockGlobals): (() => number) => {
-  const cpuUsage = globals.process?.cpuUsage;
-  if (typeof cpuUsage === 'function') {
+  // THIS THREAD's CPU time first (#788), the process-wide figure second. `cpuUsage` also counts every sibling worker thread of the
+  // process, and a worker_threads pool runs the other test files exactly there. Both are called as methods of `process`.
+  const proc = globals.process;
+  const cpuUsage =
+    typeof proc?.threadCpuUsage === 'function'
+      ? () => (proc.threadCpuUsage as () => { user: number; system: number })()
+      : typeof proc?.cpuUsage === 'function'
+        ? () => (proc.cpuUsage as () => { user: number; system: number })()
+        : undefined;
+  if (cpuUsage !== undefined) {
     return () => {
       const { user, system } = cpuUsage();
       return (user + system) / 1000; // microseconds → milliseconds

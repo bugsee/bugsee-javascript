@@ -1,5 +1,6 @@
 import { SCRUB_INPUT_LIMIT, scrubStackTextBounded, setStackAppRoot } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defaultCpuClock } from './cpu-clock.test-helper';
 import { scrubStackLikeText, scrubStackLikeTextOverBound, scrubTokens } from './stack-reflow';
 
 const R = 'data:%3Credacted%3E';
@@ -1684,16 +1685,7 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
   const GROWTH = 4;
   const MAX_RATIO = 8;
   const RUNS = 4;
-  const host = globalThis as unknown as {
-    performance: { now(): number };
-    process?: { cpuUsage?(): { user: number; system: number } };
-  };
-  // CPU time of this process where the host has it (a descheduled process accrues none, so a busy machine does not inflate it), the
-  // wall clock otherwise (ms scaled to microseconds, so the 1 ms floor below holds on both paths).
-  const now = (): number => {
-    const cpu = host.process?.cpuUsage?.();
-    return cpu === undefined ? host.performance.now() * 1000 : cpu.user + cpu.system;
-  };
+  const now = defaultCpuClock; // this thread's CPU time (microseconds): neither a busy machine nor sibling test threads inflate it
   /** Fastest time of `scrubTokens(build(n))` for n and GROWTH * n, runs interleaved so a load spike hits both sizes alike. */
   const ratioOf = (build: (n: number) => string, n: number) => {
     const small = build(n);
