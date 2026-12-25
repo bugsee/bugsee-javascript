@@ -182,6 +182,13 @@ describe('the show-password latch', () => {
     expect(isSensitiveInput(field)).toBe(true);
   });
 
+  it('`.bugsee-show` never releases a field that is sensitive RIGHT NOW (only the latch has an opt-out)', () => {
+    const field = live('password', true);
+    expect(isSensitiveInput(field)).toBe(true);
+    field.type = 'tel';
+    expect(isSensitiveInput(field)).toBe(true);
+  });
+
   it('survives text -> password -> text', () => {
     const field = live('text');
     expect(isSensitiveInput(field)).toBe(false);

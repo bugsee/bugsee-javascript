@@ -1860,7 +1860,7 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
     calls.length = 0;
     emit?.(evt(1)); // starts the interval
     emit?.(evt(100_000)); // past it: the provider asks rrweb for a snapshot
-    expect(calls.slice(-2)).toEqual(['drain', 'takeFullSnapshot']); // (each emit drains too; the last two are the adapt step's)
+    expect(calls).toEqual(['drain', 'drain', 'takeFullSnapshot']); // the emit that asks for the snapshot drains first
   });
 
   it('disconnects on stop and installs a fresh one on the next start', () => {

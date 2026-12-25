@@ -47,6 +47,12 @@ describe('describeTarget over a revealed field (real DOM)', () => {
     expect(describeTarget(el, MASK)).toStrictEqual({ tag: 'input', masked: true });
   });
 
+  it('`.bugsee-show` does not release a field that is a password right now', () => {
+    release = watchSensitiveTypeFlips();
+    const el = field('<input type="password" class="bugsee-show" id="pw">');
+    expect(describeTarget(el, MASK)).toStrictEqual({ tag: 'input', masked: true });
+  });
+
   it('survives text -> password -> text', async () => {
     release = watchSensitiveTypeFlips();
     const el = field('<input type="text" id="x">');

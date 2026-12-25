@@ -548,8 +548,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#baseAt = timestamp;
     this.#snapshotStart ??= this.#now(); // timed from the request (see #begin)
     try {
-      this.#stamp?.drain();
-      this.#record.takeFullSnapshot?.(true);
+      this.#record.takeFullSnapshot?.(true); // (the emit that led here already drained the stamp)
     } catch (error) {
       try {
         this.#onError?.(error);

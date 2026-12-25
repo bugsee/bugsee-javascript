@@ -82,7 +82,7 @@ interface MatchableNode {
  * `type` from `password` to `text`, so the live answer turns `false` while the plaintext is on screen. An
  * element that was sensitive once therefore STAYS sensitive until `.bugsee-show` is set on it. The set is
  * shared by `@bugsee/webview` (area + keyboard hide), `@bugsee/browser` (input stream, UI breadcrumbs, every
- * `describeTarget` caller) and `@bugsee/replay` (stamp), so they agree on a field any of them has seen revealed. Replay does not read the set: it WRITES the latch as the stamp (below) for the flips it observes.
+ * `describeTarget` caller) and `@bugsee/replay` (stamp), so the three agree on a field they each observe being revealed. Replay does not read the set: it WRITES the latch as the stamp (below), for the flips it sees while recording; a field latched only by the browser or WebView sources is not stamped by it.
  * Per realm (module instance); a WeakSet pins nothing and identity survives a detach / re-insert.
  *
  * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher: replay can only stamp
@@ -140,8 +140,8 @@ export function latchSensitiveTypeFlip(record: TypeFlipRecord): boolean {
 }
 
 /**
- * Does this node hold secret content RIGHT NOW (live attributes only)? A sensitive node is latched as a side
- * effect (see {@link latchSensitiveInput}).
+ * Does this node hold secret content RIGHT NOW (live attributes only)? Pure: {@link isSensitiveInput} latches a
+ * node this reports as sensitive.
  */
 function isLiveSensitive(el: MatchableNode): boolean {
   // Structural first: it needs nothing but the property, so a `type="password"` field stays protected on

@@ -9,25 +9,28 @@ import { ArrayFrom } from '@bugsee/util';
 //
 // rrweb remembers that a field WAS sensitive by stamping `data-rr-is-password` when its own MutationObserver sees
 // the `type` flip, and the masking config honours that stamp (`SENSITIVE_INPUT_MATCHERS`). The vendored fork does
-// this ONLY when the old type was `password` (it also drains its own observer before every snapshot it takes, so a
-// password flip is already safe). A `tel` or `hidden` field flipped to `text` is never stamped by rrweb, so with
-// `.bugsee-unmask` on the field (or `maskAllInputs:false`) its value and every later keystroke were recorded.
-// The shared definition (`@bugsee/core`) calls all three types sensitive; this stamps the same attribute for every
-// one of them.
+// this ONLY when the old type was `password`, and it processes the pending records around the snapshots it takes
+// (so a password flip seen by its observer is already safe). A `tel` or `hidden` field flipped to `text` is never
+// stamped by rrweb, so with `.bugsee-unmask` on the field (or `maskAllInputs:false`) its value and every later
+// keystroke were recorded. The shared definition (`@bugsee/core`) calls all three types sensitive; this stamps
+// the same attribute for every one of them.
 //
 // The observer is created BEFORE rrweb's (observers are notified in creation order, so a record both receive is
 // stamped here first), and `drain()` stamps what is recorded but not yet delivered: the recorder calls it right
-// before every snapshot it starts (a restart, an adaptive checkout, a report flush) and on every event rrweb
-// emits, which is also where rrweb takes its own static-interval checkout. The latch itself (the WeakSet and its
-// one definition of "sensitive") is `@bugsee/core`'s; this only writes the mark replay's selectors already read.
-// Masking stays fail-closed and un-switchable: nothing here can be turned off, and `.bugsee-show` is not an input
-// opt-out in replay (an input is only ever un-masked by `.bugsee-unmask`, which the sensitive guard refuses).
+// before every recording it starts (a restart, a blackout's end), before a report-time flush, and on every event
+// rrweb emits, which is where rrweb takes both its static-interval checkout and the adaptive one the provider asks
+// for. The latch itself (the WeakSet and its one definition of "sensitive") is `@bugsee/core`'s; this only writes the
+// mark replay's selectors already read. Masking stays fail-closed and un-switchable: nothing here can be turned off,
+// and `.bugsee-show` is not an input opt-out in replay (an input is only ever un-masked by `.bugsee-unmask`, which the
+// sensitive guard refuses).
 //
-// KNOWN RESIDUALS (stated, not hidden), each a `tel` / `hidden` flip this observer never sees (rrweb itself stamps
-// a password flip in all of them): (1) it observes the DOCUMENT tree; a MutationObserver does not cross a shadow
-// root, so a flip inside an open shadow root is not stamped, nor one inside a same-origin iframe a caller opted
-// in with `.bugsee-show`. (2) It only sees flips while it runs: one made before the provider started (replay loads
-// lazily), or between a stop and the next start, is not stamped, whether or not another source latched the field.
+// KNOWN RESIDUALS (stated, not hidden): a flip this observer never sees is not stamped. (1) It observes the DOCUMENT
+// tree; a MutationObserver does not cross a shadow root, so a `tel` / `hidden` flip inside an open shadow root, or
+// inside a same-origin iframe a caller opted in with `.bugsee-show`, is not stamped (rrweb itself stamps a password
+// flip there). (2) It only sees flips while it runs: one made before the provider started (replay loads lazily), or
+// between a stop and the next start, is not stamped, for ANY sensitive type, `password` included (no rrweb observer
+// ran then either), whether or not another source latched the field. (3) A flip made while the element is detached
+// from the document produces no record for either observer, so the re-inserted field is serialised unstamped.
 
 /** The `MutationObserver` surface used. */
 interface StampObserver {

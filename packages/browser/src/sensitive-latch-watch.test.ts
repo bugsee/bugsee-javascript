@@ -103,15 +103,26 @@ describe('watchSensitiveTypeFlips', () => {
     release();
   });
 
-  it('drain never throws when the observer cannot be drained, and does nothing once released', () => {
+  it('drain never throws when the observer cannot be drained', () => {
     const { Observer, instances } = fakeObserver();
     const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
-    (instances[0] as unknown as { takeRecords: () => never }).takeRecords = () => {
+    const take = vi.fn(() => {
       throw new Error('host');
-    };
+    });
+    (instances[0] as unknown as { takeRecords: () => never }).takeRecords = take;
     expect(() => drainSensitiveTypeFlips()).not.toThrow();
+    expect(take).toHaveBeenCalledTimes(1);
     release();
-    expect(() => drainSensitiveTypeFlips()).not.toThrow();
+  });
+
+  it('drain does nothing once released (it no longer reaches the disconnected observer)', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const take = vi.fn(() => []);
+    (instances[0] as unknown as { takeRecords: () => unknown[] }).takeRecords = take;
+    release();
+    drainSensitiveTypeFlips();
+    expect(take).not.toHaveBeenCalled();
   });
 
   it('is inert (returns a no-op release) without a target or an observer', () => {

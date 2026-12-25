@@ -221,8 +221,8 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
 
   // The show-password toggle, end to end (#770), against REAL rrweb through the provider. A toggle flips `type`
   // away from a sensitive value, which the live selectors then stop matching. The vendored rrweb remembers only ONE
-  // such flip: it stamps `data-rr-is-password` when `type` leaves `password`, and it drains its own observer before
-  // every snapshot, so a password flip was already safe. A `tel` or `hidden` field flipped to `text` was never
+  // such flip: it stamps `data-rr-is-password` when `type` leaves `password`, and it processes its pending records
+  // around the snapshots it takes, so a password flip its observer saw was already safe. A `tel` or `hidden` field flipped to `text` was never
   // stamped, so a field marked `.bugsee-unmask` serialised its value at the next snapshot and in every later input
   // event. The provider now stamps EVERY flip away from a type the shared definition calls sensitive
   // (`sensitive-stamp.ts`). Only the `tel` / `hidden` rows DISCRIMINATE (the control below disables the stamp and
