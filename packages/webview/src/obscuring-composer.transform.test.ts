@@ -29,6 +29,8 @@ type FrameOpts = {
   slotHostKnown?: boolean;
   /** the nearest ancestor is the light-DOM host of a CLOSED shadow root: the child has no assignedSlot, and the tracker knows the host */
   closedHost?: boolean;
+  /** the same, for the ancestor at this index (a closed host further up the chain: `<closed-host><div><iframe>`) */
+  closedHostAt?: number;
   /** the index of an ancestor that is an SVG element */
   svgAt?: number;
   /** the root node answers a DOCUMENT (nodeType 9) whose named-access `host` is a rotated element */
@@ -79,7 +81,7 @@ function setup(opts: FrameOpts) {
         hostRoots.push({ host: lightHost, querySelectorAll: () => [] });
       }
       prev.parentElement = lightHost;
-    } else if (i === 0 && f.closedHost) {
+    } else if ((i === 0 && f.closedHost) || f.closedHostAt === i) {
       hostRoots.push({ host: anc, querySelectorAll: () => [] });
       prev.parentElement = anc;
     } else {
@@ -309,6 +311,12 @@ describe('an ANCESTOR that turns or mirrors the frame is seen too (#792)', () =>
 
   it('a slotted frame is placed by its SLOT: a rotated wrapper in the shadow tree is seen', () => {
     const s = setup(frame({ ...same, viaSlot: true, ancestors: [{ rotate: '180deg' }] }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('a closed host further UP the chain (its light child is an ancestor, not the frame) fails closed too', () => {
+    const s = setup(frame({ ...same, closedHostAt: 2, ancestors: [{}, {}, {}] }));
     s.send([FIELD]);
     expect(s.c.snapshot()).toEqual([whole()]);
   });
