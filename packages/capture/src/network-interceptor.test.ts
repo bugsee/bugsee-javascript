@@ -401,4 +401,55 @@ describe('createNetworkInterceptor — a leaf that throws while the umbrella act
     b.emit('complete', netEvent({ id: 'b' }));
     expect(seen).toEqual(['a']);
   });
+
+  // A leaf that counts its live subscriptions and runs `onSubscribe` after it subscribed (a custom leaf may emit right away).
+  const tracked = (onSubscribe?: () => void) => {
+    const source = mkSource();
+    const state = { live: 0, source };
+    const real = source.onAny.bind(source);
+    source.onAny = ((handler: never) => {
+      state.live++;
+      const off = real(handler);
+      onSubscribe?.();
+      return () => {
+        state.live--;
+        off();
+      };
+    }) as never;
+    return state;
+  };
+
+  it('switches made from inside subscribe callbacks during the reconcile of another switch still end in the requested state', () => {
+    let umbrella: ReturnType<typeof createNetworkInterceptor>;
+    const a = tracked();
+    const b = tracked(() => umbrella.setSourceEnabled(a.source, false));
+    const c = tracked(() => umbrella.setSourceEnabled(b.source, true));
+    umbrella = createNetworkInterceptor(a.source, b.source, c.source);
+    umbrella.setSourceEnabled(b.source, false);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect([a.live, b.live, c.live]).toEqual([0, 1, 1]);
+    a.source.emit('complete', netEvent({ id: 'a' }));
+    b.source.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['b']);
+  });
+
+  it('an umbrella deactivated from inside a leaf subscribe callback releases what was in flight and stays released', () => {
+    let emitting: MultiKeyEmitter<Record<NetworkStage, NetworkEvent>> | undefined;
+    // the leaf emits while it subscribes; the umbrella's only listener is a once(), so it is consumed and the umbrella deactivates
+    const a = tracked(() => emitting?.emit('complete', netEvent({ id: 'during' })));
+    const b = tracked();
+    emitting = a.source;
+    const umbrella = createNetworkInterceptor(a.source, b.source);
+    const seen: string[] = [];
+    umbrella.once('complete', (e) => seen.push(e.id));
+    expect(seen).toEqual(['during']);
+    expect([a.live, b.live]).toEqual([0, 0]);
+    // a later activation starts clean (nothing was leaked or overwritten)
+    emitting = undefined;
+    const off = umbrella.onAny(() => undefined);
+    expect([a.live, b.live]).toEqual([1, 1]);
+    off();
+    expect([a.live, b.live]).toEqual([0, 0]);
+  });
 });
