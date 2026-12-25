@@ -101,12 +101,17 @@ const SWAP_WINDOW_MS = 1000;
 const MAX_REMEMBERED_ADDS = 64;
 /**
  * Bound on the remembered added nodes that DO hold an input. The new field of a swap is one of them, so a crowd of other
- * input-bearing nodes must not push it out (a leak): the bound is generous (a virtualized list adds a few thousand in a second)
- * yet keeps the per-call work over the remembered set small. The already-returned replacements have no count bound, only the window.
+ * input-bearing nodes must not push it out: the bound is generous (a virtualized list adds a few thousand in a second) yet keeps the
+ * work of a loss (every remembered add is read once) small. An evicted holder is not forgotten silently: its parent is remembered
+ * (MAX_EVICTED_PARENTS of them, then a single "anything may have been evicted" mark), and a secret that leaves under it latches
+ * everything it holds. The already-returned replacements have no count bound, only the window.
  */
 const MAX_REMEMBERED_INPUT_ADDS = 8192;
-/** How far up through remembered adds a node's parent chain is followed to find a lost parent (a wrapper filled in a later batch). */
-const PARENT_HOPS = 4;
+const MAX_EVICTED_PARENTS = 256;
+/** While a key is lost, the remembered adds are read again at most this often (an `id` / `name` set after the node was inserted). */
+const RESCAN_MS = 50;
+/** How far up the parent chain of a node is followed looking for a parent a secret left (a guard against a cycle in a fake DOM). */
+const MAX_DEPTH = 512;
 
 interface Added {
   parent: unknown;
@@ -114,32 +119,31 @@ interface Added {
   at: number;
   /** Does the node hold an input? Decided when the cap first needs it; an entry about to be evicted as empty is asked again. */
   holds?: boolean;
-  /** The inputs under it and their keys: read once, the first time it is matched. `undefined` + `unreadable` when it cannot be read. */
-  inputs?: unknown[];
-  keys?: string[][];
-  unreadable?: boolean;
-  /** The `kv` (new lost keys) this was last matched by key against. */
-  seenKeys?: number;
-  /** Matched (by parent) and its inputs taken: the returned set holds them, so it is skipped from now on. */
+  /** Matched by its place (added where a secret left): its inputs are taken, nothing more to do for it. */
   done?: boolean;
 }
 interface Memory {
   lostParents: Map<unknown, number>;
   lostKeys: Map<string, number>;
   /**
-   * By node, in order of first sight (so the oldest are first and expiry stops at the first live one). The same batch reaches this
-   * once per observer (browser, replay, webview) and a consumer may be drained mid-batch (a focus, an rrweb emit), so the records are
-   * NOT always the same for every consumer: nothing here relies on that, the returned set carries what an earlier call took.
+   * By node, in order of first sight, renewed when seen again (so the oldest are first and expiry stops at the first live one). The
+   * same batch reaches this once per observer (browser, replay, webview) and a consumer may be drained mid-batch (a focus, an rrweb
+   * emit), so the records are NOT always the same for every consumer: nothing here relies on that, the returned set carries what an
+   * earlier call took.
    */
   adds: Map<unknown, Added>;
   /** The replacements taken so far in the window, in order of first take (oldest first): what EVERY call returns. */
   returned: Map<unknown, number>;
-  /** Bumped when a key is newly lost: an entry matched by key before it is matched again. */
-  kv: number;
+  /** `returned`'s keys as a list, rebuilt only when it changed. */
+  list?: unknown[];
+  /** Parents of the holders the cap evicted (oldest first), and the time of the first eviction past MAX_EVICTED_PARENTS. */
+  evicted: Map<unknown, number>;
+  evictedOverflow?: number;
   /** Adds not yet classified as holding an input or not. */
   unclassified: Added[];
   emptyCount: number;
   holderCount: number;
+  lastScan: number;
   sweep?: unknown;
 }
 let memory: Memory | undefined;
@@ -149,11 +153,16 @@ export function forgetRecentReplacements(): void {
   memory = undefined;
 }
 
-/** How many adds, returned inputs and losses are held right now (a test seam: the quiet-period sweep is observed through it). */
+/** How many adds, returned inputs, losses and evictions are held right now (a test seam: the quiet-period sweep is observed through it). */
 export function rememberedReplacementCount(): number {
   return memory === undefined
     ? 0
-    : memory.adds.size + memory.returned.size + memory.lostParents.size + memory.lostKeys.size;
+    : memory.adds.size +
+        memory.returned.size +
+        memory.lostParents.size +
+        memory.lostKeys.size +
+        memory.evicted.size +
+        (memory.evictedOverflow === undefined ? 0 : 1);
 }
 
 /** Can this added node hold an input? Text nodes and primitives cannot: they are not remembered. An unreadable node might. */
@@ -183,12 +192,35 @@ const holdsInput = (node: unknown): boolean => {
   }
 };
 
+/** The parent of a node as far as can be known: the live DOM first, the remembered add after (a detached wrapper). Never throws. */
+const parentOf = (mem: Memory, node: unknown): unknown => {
+  try {
+    const live = (node as { parentNode?: unknown } | null)?.parentNode;
+    return live ?? mem.adds.get(node)?.parent;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Is `start` or an ancestor of it a node `hit` accepts? (`parentOf` never throws; the depth guard ends a cycle in a fake DOM.) */
+const chainReaches = (mem: Memory, start: unknown, hit: (node: unknown) => boolean): boolean => {
+  let at = start;
+  for (let depth = 0; at !== undefined && at !== null && depth < MAX_DEPTH; depth += 1) {
+    if (hit(at)) {
+      return true;
+    }
+    at = parentOf(mem, at);
+  }
+  return false;
+};
+
 /**
  * Bring the remembered adds back to their bounds: the nodes holding no input to MAX_REMEMBERED_ADDS, the others to
  * MAX_REMEMBERED_INPUT_ADDS, oldest out. Classifies only what is new; an "empty" entry is asked again just before it is evicted
- * (an input appended to it since must keep it), so a stale answer cannot drop the new field of a swap.
+ * (an input appended to it since must keep it), so a stale answer cannot drop the new field of a swap. An evicted holder leaves its
+ * parent behind (see MAX_EVICTED_PARENTS).
  */
-const trim = (mem: Memory): void => {
+const trim = (mem: Memory, now: number): void => {
   for (const entry of mem.unclassified) {
     entry.holds = holdsInput(entry.node);
     if (entry.holds) {
@@ -198,11 +230,13 @@ const trim = (mem: Memory): void => {
     }
   }
   mem.unclassified = [];
-  if (mem.emptyCount <= MAX_REMEMBERED_ADDS && mem.holderCount <= MAX_REMEMBERED_INPUT_ADDS) {
+  const within = (): boolean =>
+    mem.emptyCount <= MAX_REMEMBERED_ADDS && mem.holderCount <= MAX_REMEMBERED_INPUT_ADDS;
+  if (within()) {
     return;
   }
-  for (const [node, entry] of [...mem.adds]) {
-    if (mem.emptyCount <= MAX_REMEMBERED_ADDS && mem.holderCount <= MAX_REMEMBERED_INPUT_ADDS) {
+  for (const [node, entry] of mem.adds) {
+    if (within()) {
       return;
     }
     if (entry.holds === false && mem.emptyCount > MAX_REMEMBERED_ADDS) {
@@ -217,6 +251,15 @@ const trim = (mem: Memory): void => {
     } else if (entry.holds === true && mem.holderCount > MAX_REMEMBERED_INPUT_ADDS) {
       mem.adds.delete(node);
       mem.holderCount -= 1;
+      if (mem.evictedOverflow === undefined) {
+        mem.evicted.set(entry.parent, now);
+        if (mem.evicted.size > MAX_EVICTED_PARENTS) {
+          mem.evicted.clear();
+          mem.evictedOverflow = now;
+        }
+      } else {
+        mem.evictedOverflow = now;
+      }
     }
   }
 };
@@ -239,10 +282,14 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
   }
 };
 
-/** Expire what is older than the window. `adds` and `returned` are in order of time, so they stop at the first live entry. */
+/** Expire what is older than the window. `adds`, `returned` and `evicted` are in order of time, so they stop at the first live entry. */
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
   expireMap(mem.lostKeys, now);
+  expireMap(mem.evicted, now);
+  if (mem.evictedOverflow !== undefined && now - mem.evictedOverflow > SWAP_WINDOW_MS) {
+    mem.evictedOverflow = undefined;
+  }
   for (const [node, entry] of mem.adds) {
     if (now - entry.at <= SWAP_WINDOW_MS) {
       break;
@@ -254,10 +301,11 @@ const expireAll = (mem: Memory, now: number): void => {
       break;
     }
     mem.returned.delete(node);
+    mem.list = undefined;
   }
 };
 
-/** The time of the oldest remembered entry, if any (`adds` and `returned` are in order; the loss maps are small). */
+/** The time of the oldest remembered entry, if any (`adds` and `returned` are in order; the other maps are small). */
 const oldestEntry = (mem: Memory): number | undefined => {
   let oldest: number | undefined;
   const consider = (at: number | undefined): void => {
@@ -267,10 +315,14 @@ const oldestEntry = (mem: Memory): number | undefined => {
   };
   consider(mem.adds.values().next().value?.at);
   consider(mem.returned.values().next().value);
+  consider(mem.evictedOverflow);
   for (const at of mem.lostParents.values()) {
     consider(at);
   }
   for (const at of mem.lostKeys.values()) {
+    consider(at);
+  }
+  for (const at of mem.evicted.values()) {
     consider(at);
   }
   return oldest;
@@ -305,21 +357,85 @@ const scheduleSweep = (mem: Memory, delay: number = SWAP_WINDOW_MS + 50): void =
   }
 };
 
+/** Latch an input that replaces a secret one. */
+const take = (mem: Memory, input: unknown, now: number): void => {
+  if (!mem.returned.has(input)) {
+    mem.returned.set(input, now);
+    mem.list = undefined;
+  }
+  try {
+    if (!isSensitiveInput(input)) {
+      latchSensitiveInput(input);
+    }
+  } catch {
+    latchSensitiveInput(input); // unreadable: latch it regardless
+  }
+};
+
+/**
+ * Latch what replaces a lost secret in one remembered add: every input it holds when it was added where a secret left (its parent,
+ * or any ancestor: a wrapper filled in a later batch, however deep), else those that share an id / name / autocomplete token with
+ * a lost one. Everything is read NOW, never cached: a wrapper is filled, an attribute is set after the insertion.
+ */
+const matchEntry = (mem: Memory, entry: Added, now: number): void => {
+  if (entry.done === true) {
+    return;
+  }
+  const where =
+    mem.lostParents.size > 0 &&
+    (chainReaches(mem, entry.parent, (node) => mem.lostParents.has(node)) ||
+      chainReaches(mem, parentOf(mem, entry.node), (node) => mem.lostParents.has(node)));
+  let inputs: unknown[];
+  try {
+    inputs = inputsIn(entry.node);
+  } catch {
+    if (where) {
+      take(mem, entry.node, now); // unreadable, added where a secret left: latch it
+      entry.done = true;
+    }
+    return;
+  }
+  if (where) {
+    for (const input of inputs) {
+      take(mem, input, now);
+    }
+    entry.done = true;
+    return;
+  }
+  if (mem.lostKeys.size === 0) {
+    return;
+  }
+  for (const input of inputs) {
+    let same: boolean;
+    try {
+      same = keysOf(input).some((key) => mem.lostKeys.has(key));
+    } catch {
+      same = true; // it may be the same field
+    }
+    if (same) {
+      take(mem, input, now);
+    }
+  }
+};
+
 /**
  * Latch the inputs that replace a secret field. A swap is a removal plus an addition: in ONE mutation batch, or in two batches
  * a moment apart (an animated swap inserts the new field first and removes the old one after the exit animation, or the reverse),
  * so the last second of removals and additions is remembered (a rolling window: each entry expires on its own). Returns every
  * input that replaced a secret one in the window, newly latched or not, for a consumer that also stamps them: the latch is shared,
- * so another observer may have latched it first, and the stamp is what replay masks by. Never throws: a node it cannot read counts
- * as a secret that was removed, or as an input that may match.
+ * so another observer may have latched it first, and the stamp is what replay masks by. The list is shared between calls: do not
+ * change it. Never throws: a node it cannot read counts as a secret that was removed, or as an input that may match.
  *
  * Fail closed: EVERY input under a node added to the parent the secret left is latched, however many there are. A swap of a whole
  * form component holds several, and over-masking one beside the swapped field costs a blanked area where a miss shows a password.
  *
- * COST: each remembered add is read (its inputs and their keys) once and matched against the losses cheaply on every call after
- * (a parent lookup, and a key lookup only when a key was lost since); once its replacements are taken it is skipped.
+ * COST: a node is matched when it is added (against the losses still live), when a loss arrives (against every remembered add, once)
+ * and, while a key is lost, every RESCAN_MS (an attribute set after insertion); a call that brings nothing new and is not due costs
+ * a few map reads.
  */
-export function latchSensitiveReplacements(records: readonly ReplacementRecord[]): unknown[] {
+export function latchSensitiveReplacements(
+  records: readonly ReplacementRecord[],
+): readonly unknown[] {
   const now = clockNow();
   if (memory === undefined) {
     memory = {
@@ -327,20 +443,23 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
       lostKeys: new Map(),
       adds: new Map(),
       returned: new Map(),
-      kv: 0,
+      evicted: new Map(),
       unclassified: [],
       emptyCount: 0,
       holderCount: 0,
+      lastScan: now,
     };
   }
   const mem = memory;
   expireAll(mem, now);
-  let added = false;
-  // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
+  const fresh: Added[] = [];
+  const lossTargets: unknown[] = [];
+  let lost = false;
   for (const record of ArrayFrom(records)) {
     if (record.type !== 'childList') {
       continue;
     }
+    // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
     for (const removed of ArrayFrom(record.removedNodes ?? [])) {
       try {
         for (const field of inputsIn(removed)) {
@@ -350,18 +469,20 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
             isSensitiveInput(field)
           ) {
             mem.lostParents.set(record.target, now);
+            lossTargets.push(record.target);
+            lost = true;
             for (const key of keysOf(field)) {
-              if (!mem.lostKeys.has(key)) {
-                mem.kv += 1;
-              }
               mem.lostKeys.set(key, now);
             }
           }
         }
       } catch {
         mem.lostParents.set(record.target, now); // unreadable: assume the worst
+        lossTargets.push(record.target);
+        lost = true;
       }
     }
+    // 2. what it added
     for (const node of ArrayFrom(record.addedNodes ?? [])) {
       if (!mayHoldInput(node)) {
         continue;
@@ -371,104 +492,65 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
         const entry: Added = { parent: record.target, node, at: now };
         mem.adds.set(node, entry);
         mem.unclassified.push(entry);
-        added = true;
+        fresh.push(entry);
       } else {
         // seen again (moved or re-inserted): the newest, under its new parent, and matched again
         mem.adds.delete(node);
         known.at = now;
-        if (known.parent !== record.target) {
-          known.parent = record.target;
-          known.done = false;
-        }
+        known.parent = record.target;
+        known.done = false;
         mem.adds.set(node, known);
+        fresh.push(known);
       }
     }
   }
-  if (mem.lostParents.size > 0 || mem.lostKeys.size > 0) {
-    matchAdds(mem, now);
+  if (lost) {
+    // a loss: every remembered add is read once, and what the cap evicted is asked about by place
+    for (const entry of mem.adds.values()) {
+      matchEntry(mem, entry, now);
+    }
+    mem.lastScan = now;
+    for (const target of lossTargets) {
+      latchEvictedUnder(mem, target, now);
+    }
+  } else if (mem.lostParents.size > 0 || mem.lostKeys.size > 0) {
+    if (mem.lostKeys.size > 0 && now - mem.lastScan >= RESCAN_MS) {
+      for (const entry of mem.adds.values()) {
+        matchEntry(mem, entry, now);
+      }
+      mem.lastScan = now;
+    } else {
+      for (const entry of fresh) {
+        matchEntry(mem, entry, now);
+      }
+    }
   }
-  if (added) {
-    trim(mem);
+  if (fresh.length > 0) {
+    trim(mem, now);
   }
-  if (mem.adds.size + mem.returned.size + mem.lostParents.size + mem.lostKeys.size > 0) {
+  if (rememberedReplacementCount() > 0) {
     scheduleSweep(mem);
   }
-  return [...mem.returned.keys()];
+  mem.list ??= [...mem.returned.keys()];
+  return mem.list;
 }
 
-/** Is `entry` added where a secret left: its parent, or a remembered add's parent up the chain (a wrapper filled in a later batch)? */
-const underLostParent = (mem: Memory, entry: Added): boolean => {
-  let parent = entry.parent;
-  for (let hop = 0; hop <= PARENT_HOPS; hop += 1) {
-    if (mem.lostParents.has(parent)) {
-      return true;
-    }
-    const up = mem.adds.get(parent);
-    if (up === undefined) {
-      return false;
-    }
-    parent = up.parent;
+/** A secret left `target`: if holders were evicted from under it (or too many places to say), everything it holds is latched. */
+const latchEvictedUnder = (mem: Memory, target: unknown, now: number): void => {
+  if (mem.evictedOverflow === undefined && mem.evicted.size === 0) {
+    return;
   }
-  return false;
-};
-
-/** Latch what replaces a lost secret: what was added where one left, or that shares its id / name / autocomplete. */
-const matchAdds = (mem: Memory, now: number): void => {
-  const take = (input: unknown): void => {
-    if (!mem.returned.has(input)) {
-      mem.returned.set(input, now);
+  const under =
+    mem.evictedOverflow !== undefined ||
+    [...mem.evicted.keys()].some((parent) => chainReaches(mem, parent, (node) => node === target));
+  if (!under) {
+    return;
+  }
+  try {
+    for (const input of inputsIn(target)) {
+      take(mem, input, now);
     }
-    try {
-      if (!isSensitiveInput(input)) {
-        latchSensitiveInput(input);
-      }
-    } catch {
-      latchSensitiveInput(input); // unreadable: latch it regardless
-    }
-  };
-  for (const entry of mem.adds.values()) {
-    if (entry.done === true) {
-      continue;
-    }
-    const inLostParent = underLostParent(mem, entry);
-    if (!inLostParent && mem.lostKeys.size === 0) {
-      continue;
-    }
-    if (entry.inputs === undefined && entry.unreadable !== true) {
-      try {
-        entry.inputs = inputsIn(entry.node);
-        entry.keys = entry.inputs.map((input) => {
-          try {
-            return keysOf(input);
-          } catch {
-            return ['\u0000unreadable']; // it may be the same field: matches below
-          }
-        });
-      } catch {
-        entry.unreadable = true;
-      }
-    }
-    if (entry.unreadable === true || entry.inputs === undefined) {
-      if (inLostParent) {
-        take(entry.node); // unreadable, added where a secret left: latch it
-        entry.done = true;
-      }
-      continue;
-    }
-    const keys = entry.keys ?? [];
-    if (inLostParent) {
-      for (const input of entry.inputs) {
-        take(input);
-      }
-      entry.done = true;
-    } else if (entry.seenKeys !== mem.kv) {
-      entry.seenKeys = mem.kv;
-      entry.inputs.forEach((input, index) => {
-        const mine = keys[index] ?? [];
-        if (mine.includes('\u0000unreadable') || mine.some((key) => mem.lostKeys.has(key))) {
-          take(input);
-        }
-      });
-    }
+  } catch {
+    take(mem, target, now);
   }
 };
