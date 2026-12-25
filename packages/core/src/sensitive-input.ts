@@ -16,6 +16,12 @@ import { ObjectFreeze } from '@bugsee/util';
 // These are STRINGS, not DOM calls, so the module stays runtime-portable (core imports no DOM lib).
 
 /**
+ * rrweb's own memory of a field whose `type` was flipped away from `password`. Named once: the matcher below is built from
+ * it and `@bugsee/replay` stamps it itself (synchronously) so a snapshot never sees a revealed field unmarked.
+ */
+export const PASSWORD_STAMP_ATTRIBUTE = 'data-rr-is-password';
+
+/**
  * The matchers, ATTRIBUTE-ONLY (no element name) so each consumer can shape them:
  * `@bugsee/replay` uses them bare (its masking walks any node), `@bugsee/webview`'s obscuring source
  * prefixes `input`, and the input source matches them against an event target.
@@ -26,11 +32,6 @@ import { ObjectFreeze } from '@bugsee/util';
  * WebAuthn-assisted OTP autofill) must match; `=` did not. `[data-rr-is-password]` is rrweb's own memory
  * of a field whose `type` was flipped away from `password` by a show-password toggle.
  */
-/**
- * rrweb's own memory of a field whose `type` was flipped away from `password`. Named once: the matcher below is built from
- * it and `@bugsee/replay` stamps it itself (synchronously) so a snapshot never sees a revealed field unmarked.
- */
-export const PASSWORD_STAMP_ATTRIBUTE = 'data-rr-is-password';
 
 export const SENSITIVE_INPUT_MATCHERS: readonly string[] = ObjectFreeze([
   '[type="password" i]',
@@ -81,8 +82,12 @@ interface MatchableNode {
  * `type` from `password` to `text`, so the live answer turns `false` while the plaintext is on screen. An
  * element that was sensitive once therefore STAYS sensitive until `.bugsee-show` is set on it. The set is
  * shared by `@bugsee/webview` (area + keyboard hide), `@bugsee/browser` (input stream, UI breadcrumbs, every
- * `describeTarget` caller) and `@bugsee/replay` (stamp), so the three cannot disagree about a revealed field.
+ * `describeTarget` caller) and `@bugsee/replay` (stamp), so they agree on a field any of them has seen revealed (replay through its stamp, see below).
  * Per realm (module instance); a WeakSet pins nothing and identity survives a detach / re-insert.
+ *
+ * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher: replay can only stamp
+ * what it observes while it records, and once it has stamped a field `.bugsee-show` no longer releases it in the
+ * browser sources (fail closed; `.bugsee-show` releases it only where nothing stamped it).
  */
 const latched = new WeakSet<object>();
 

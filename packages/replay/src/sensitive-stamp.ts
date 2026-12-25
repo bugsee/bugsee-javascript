@@ -19,6 +19,11 @@ import { ArrayFrom } from '@bugsee/util';
 // one definition of "sensitive") is `@bugsee/core`'s; this only writes the mark replay's selectors already read.
 // Masking stays fail-closed and un-switchable: nothing here can be turned off, and `.bugsee-show` is not an input
 // opt-out in replay (an input is only ever un-masked by `.bugsee-unmask`, which the sensitive guard refuses).
+//
+// KNOWN RESIDUALS (stated, not hidden): (1) it observes the DOCUMENT tree; a MutationObserver does not cross a shadow
+// root, so a `tel` / `hidden` field flipped to `text` inside an open shadow root is not stamped (rrweb itself stamps a
+// password flip there). (2) It can only stamp what it observes while a recording runs: a field latched earlier by
+// the browser sources and flipped before replay started (replay loads lazily) is not stamped by it.
 
 /** The `MutationObserver` surface used. */
 interface StampObserver {

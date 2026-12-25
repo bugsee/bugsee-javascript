@@ -1873,17 +1873,6 @@ describe('the show-password latch in the input source', () => {
     expect(events).toHaveLength(1);
   });
 
-  it('a re-inserted field is the same node, so it stays withheld', () => {
-    const target = fakeTarget();
-    const { events } = activate({ target, ...watchSeam() });
-    const field = toggleable('password');
-    keyAt(target, field);
-    field.type = 'text';
-    // (a detach + re-insert changes nothing about the node's identity: the latch is keyed on it)
-    keyAt(target, field);
-    expect(events).toStrictEqual([]);
-  });
-
   it('does not latch a field that was never sensitive', () => {
     const target = fakeTarget();
     const { events } = activate({ target, ...watchSeam() });

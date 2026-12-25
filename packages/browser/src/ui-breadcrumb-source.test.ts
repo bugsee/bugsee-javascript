@@ -683,7 +683,7 @@ describe('the show-password latch in the UI breadcrumb source', () => {
     expect(crumbs).toHaveLength(1);
   });
 
-  it('survives text -> password -> text and a re-insert (same node identity)', () => {
+  it('survives text -> password -> text', () => {
     const target = fakeTarget();
     const { crumbs } = activate({ target, maskSelector: MASK, ...seam() });
     const field = toggleable('text');

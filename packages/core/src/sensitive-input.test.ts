@@ -191,12 +191,12 @@ describe('the show-password latch', () => {
     expect(isSensitiveInput(field)).toBe(true);
   });
 
-  it('is a property of the element identity, so a detach and re-insert changes nothing', () => {
+  it('is keyed on the element object itself, so it does not depend on its position or attributes', () => {
     const field = live('password');
     latchSensitiveInput(field);
     field.type = 'text';
-    const reinserted = field; // same node, moved: nothing about it is looked up by position
-    expect(isLatchedSensitiveInput(reinserted)).toBe(true);
+    // (the real detach + re-insert, on a real DOM, is asserted in @bugsee/browser sensitive-latch.dom.test.ts)
+    expect(isLatchedSensitiveInput(field)).toBe(true);
   });
 
   it('latches from a type mutation record whose old value was sensitive', () => {

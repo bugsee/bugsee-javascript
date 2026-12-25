@@ -292,8 +292,12 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
       expect(json).toContain('PWSECRET');
     });
 
-    it('holds for a flip and a snapshot in the same task, before any observer ran', async () => {
-      const json = await afterToggle(FIELD('tel'), { sameTask: true });
+    it.each([
+      'password',
+      'tel',
+      'hidden',
+    ])('holds for a %s flip and a snapshot in the same task, before any observer ran', async (type) => {
+      const json = await afterToggle(FIELD(type), { sameTask: true });
       expect(json).not.toContain('PWSECRET');
     });
 
