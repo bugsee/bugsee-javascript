@@ -1239,8 +1239,9 @@ function quietlyReport(step: () => void, onError: BugseeLaunchOptions['onError']
 // The build, with a guard around the span BEFORE its own failed-launch teardown opens (#804): the coexistence (instance lock +
 // IndexedDB handles) is created ~430 lines before that `try`, and a host-injected seam (`clock.wallNow()`) can throw in between.
 // This guard releases the coexistence and ends the deferred environment probe, the two things that span arms before a throw can
-// reach it. The later resources (the capture store's cleanup scan, the flip watch, the origin hooks) are only reached by lines
-// that do not throw (each host read there is absorbed on its own); if one is ever found, move the `try` above it.
+// reach it. The later resources (the capture store's cleanup scan, the flip watch, the origin hooks) are NOT covered: nothing
+// between them and the `try` is known to throw a host error EXCEPT the page window's `Error` read inside installAsyncOrigins, which
+// predates this guard (flip watch left observing). If that is hardened or another throwing line is found, move the `try` above it.
 async function buildLaunch(
   appToken: string,
   options: BugseeLaunchOptions,

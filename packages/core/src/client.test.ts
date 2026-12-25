@@ -4402,6 +4402,38 @@ describe('createClient — capture-store tick timer', () => {
     expect(seen).toEqual([{ error: boom, status: BugseeStatus.Stopping }]);
   });
 
+  it('every halt failure is reported, in order: the cancel, then capture, then detection (#804)', async () => {
+    const { store } = tickStore();
+    const cancel = new Error('cancel refused');
+    const cap = new Error('capture stop refused');
+    const det = new Error('detection stop refused');
+    const told: unknown[] = [];
+    const client = createClient({
+      captureStore: store,
+      scheduler: {
+        setInterval: () => 'h',
+        clearInterval: () => {
+          throw cancel;
+        },
+      },
+      clock: fixedClock(1),
+      onError: (e) => told.push(e),
+    });
+    const capture = captureProvider('cap');
+    (capture.stop as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      throw cap;
+    });
+    const detection = detectionProvider('det');
+    (detection.stop as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      throw det;
+    });
+    client.addCaptureProvider(capture);
+    client.addDetectionProvider(detection);
+    client.launch();
+    await client.stop();
+    expect(told).toEqual([cancel, cap, det]);
+  });
+
   it('an onError that calls stop() from a failed clearInterval is handed the real drain, not an early true (#787)', async () => {
     const { store } = tickStore();
     const boom = new Error('clearInterval refused');
