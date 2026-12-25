@@ -343,8 +343,8 @@ const DELIMITER_SRC = String.raw`(^|\\[ntr]|[^\w.\\/~%+-])`;
 const DATA_SRC = String.raw`data:(?:${SLASHES}${USERINFO_SRC}|[^\s"'\x60)])*`;
 /** An absolute local path's start: a POSIX one, a drive one with any run of separators (JSON doubles them), `\/` for a slash. */
 const PATH_START_SRC = String.raw`(?:[A-Za-z]:[\\/]+|\\?\/)`;
-/** An absolute local path, to a blank, a quote or a bracket, a `,` or a `;`. */
-const PATH_SRC = String.raw`${PATH_START_SRC}[^\s"'\x60,;()<>[\]{}|]*`;
+/** An absolute local path, to a blank, a quote or a bracket, a `,` or a `;`, except that the userinfo of a url written in it (`/x/file://a,b@h`: the name may hold any of them) is part of it. */
+const PATH_SRC = String.raw`${PATH_START_SRC}(?::${SLASHES}${USERINFO_SRC}|[^\s"'\x60,;()<>[\]{}|])*`;
 /** The same, inside a url: it also ends at an `@`, a `?`, a `#`, a `&` or a `=` (a `://` there may be the scheme of a url, whose authority, query and fragment are no part of any path: a home path after one starts a path of its own). */
 const PATH_IN_URL_SRC = String.raw`${PATH_START_SRC}[^\s"'\x60,;()<>[\]{}|@?#&=]*`;
 const AUTHORITY = new RegExp(AUTHORITY_SRC, 'y');
@@ -367,7 +367,9 @@ const EMBEDDED_PATH = new RegExp(`${DELIMITER_SRC}(${PATH_IN_URL_SRC})`, 'gi');
 const BARE_DRIVE = /[A-Za-z]:\\+[^\s"'\x60,;()<>[\]{}|@?#&=]*/g;
 /** The scheme of a url written inside a path token (anchored by a non-scheme character). */
 const URL_IN_TOKEN = /[^a-z\d+.-][a-z][a-z\d+.-]*:\/\//gi;
-const DATA_URL = new RegExp(`${DELIMITER_SRC}(${DATA_SRC})`, 'gi');
+/** Where a `data:` url may open for the first pass: after a {@link DELIMITER_SRC} or right after a `/` or a `\\` (a drive path) that is not followed by a `data://` (a path segment `/x/data:text/plain,body`: its body is as unknowable as a top-level one; over-redacts a url path segment that starts with `data:`; a `data://` after a `/` is read as the url it is, with its authority). */
+const DATA_DELIMITER_SRC = String.raw`(^|\\[ntr]|[^\w.\\/~%+-]|[\\/](?=data:(?!${SLASHES})))`;
+const DATA_URL = new RegExp(`${DATA_DELIMITER_SRC}(${DATA_SRC})`, 'gi');
 const NESTED_URL = new RegExp(
   String.raw`([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:${SLASHES})`,
   'gi',
