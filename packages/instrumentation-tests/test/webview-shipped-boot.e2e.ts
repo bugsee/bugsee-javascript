@@ -248,7 +248,10 @@ describe.each([
     top.win.document.body.appendChild(iframe);
     // jsdom lays nothing out (a 0 x 0 box) and the top composer clips a child's areas to its frame box (#793): give the frame a real one.
     iframe.getBoundingClientRect = () =>
-      ({ top: 0, left: 0, bottom: 300, right: 300, width: 300, height: 150 }) as DOMRect;
+      ({ top: 0, left: 0, bottom: 300, right: 300, width: 300, height: 300 }) as DOMRect;
+    // ... with the matching untransformed layout size (jsdom answers 0, which a 300px rect would read as a scale: #792)
+    Object.defineProperty(iframe, 'offsetWidth', { value: 300 });
+    Object.defineProperty(iframe, 'offsetHeight', { value: 300 });
     const sub = (iframe as HTMLIFrameElement).contentWindow as unknown as BootedWindow & {
       BugseeWebViewFrame: {
         launch(options?: Record<string, unknown>): { active: boolean; stop(): void };

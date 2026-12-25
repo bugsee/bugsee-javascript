@@ -438,7 +438,10 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     // jsdom also applies the iframe UA border (2px), which the composer adds to the placement, so it is cleared here.
     iframe.style.border = '0';
     iframe.getBoundingClientRect = () =>
-      ({ top: 0, left: 0, bottom: 300, right: 300, width: 300, height: 150 }) as DOMRect;
+      ({ top: 0, left: 0, bottom: 300, right: 300, width: 300, height: 300 }) as DOMRect;
+    // ... with the matching untransformed layout size (jsdom answers 0, which a 300px rect would read as a scale: #792)
+    Object.defineProperty(iframe, 'offsetWidth', { value: 300 });
+    Object.defineProperty(iframe, 'offsetHeight', { value: 300 });
     // The sub-frame's SDK bubbles its (viewport) secure rects up; the top composer re-maps by the iframe offset
     // (zero here: the stub box sits at the origin with no border) + page scroll and folds them into the whole-page mask.
     window.dispatchEvent(

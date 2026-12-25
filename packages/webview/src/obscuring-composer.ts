@@ -2,6 +2,7 @@ import {
   ArrayFrom,
   ArrayIsArray,
   guardedSink,
+  MathAbs,
   MathCeil,
   MathFloor,
   MathMax,
@@ -56,6 +57,14 @@ export const MAX_SNAPSHOT_CHARS = 1_048_576;
 /** What one CHILD frame may contribute (a quarter of the total). Above it the child collapses to its own iframe rect. */
 export const MAX_CHILD_AREAS = 1024;
 
+/** How many nodes the transform walk reads (the frame is depth 0). A chain deeper than this fails CLOSED: a turn or mirror keeps the size, so nothing else would catch it. */
+const MAX_TRANSFORM_DEPTH = 64;
+/** The SVG namespace, and a shadow root's `nodeType` (11), for the transform walk. */
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const SHADOW_ROOT_NODE = 11;
+/** A computed `rotate` that turns nothing (`0deg`, `0rad`, ...): Tailwind's `rotate-0` computes to it. */
+const ZERO_ANGLE = /^0(\.0+)?(deg|rad|grad|turn)$/;
+
 /** A child that sent more than {@link MAX_CHILD_AREAS} areas: replaced, at compose time, by its iframe's own rect. */
 const COLLAPSED = ObjectFreeze([]) as readonly SecureArea[];
 
@@ -68,6 +77,15 @@ interface ComposerElement {
     readonly bottom: number;
     readonly right: number;
   };
+  /** The UNtransformed, unzoomed border-box size (absent on a fake): compared with the bounding rect to detect a scale or zoom (#792). */
+  readonly offsetWidth?: number;
+  readonly offsetHeight?: number;
+  /** The ancestor chain, for the transform walk (absent on a fake): `assignedSlot` for a slotted node (it is drawn under the shadow tree's wrapper), then
+   *  `parentElement`, then the host of the shadow root it sits in (`getRootNode()` of nodeType 11). `namespaceURI` names an SVG ancestor. */
+  readonly parentElement?: ComposerElement | null;
+  readonly assignedSlot?: ComposerElement | null;
+  readonly namespaceURI?: string | null;
+  getRootNode?(): { readonly nodeType?: number; readonly host?: ComposerElement } | undefined;
 }
 /** The document surface the composer needs — the source's, plus `querySelectorAll('iframe' | 'frame' | 'object')` returning elements
  *  that expose `contentWindow`. Assignable to {@link SecureDocument} (a superset), so the source shares it. */
@@ -91,6 +109,10 @@ export interface ComposerWindow {
         borderTopWidth?: string;
         paddingLeft?: string;
         paddingTop?: string;
+        transform?: string;
+        rotate?: string;
+        scale?: string;
+        offsetPath?: string;
       }
     | undefined;
 }
@@ -215,6 +237,94 @@ export function createObscuringComposer(opts: {
       pixels(style?.borderTopWidth) + pixels(style?.paddingTop),
     ];
   };
+  /** Is the frame element placed by anything but a plain translation (a scale, zoom or rotation: its own or an ancestor's)? The bounding rect is
+   *  then transformed while the framed document's coordinates are not, so they cannot be placed by `rect.left/top` and the frame is masked whole.
+   *  A scale or zoom shows as a bounding size that differs from the untransformed `offsetWidth/Height` by more than rounding; a rotation that keeps
+   *  the size (90 degrees of a square) and a skew show in the computed `transform` / `rotate` (#792). */
+  /** The hosts of every shadow root the tracker knows, built at most once per pass (a compose or a signature read), however many frames it checks. */
+  const lazyHosts = (): (() => Set<unknown>) => {
+    let hosts: Set<unknown> | undefined;
+    return () =>
+      (hosts ??= new Set((shadow.roots() as Array<{ host?: unknown }>).map((r) => r.host)));
+  };
+  const isTransformed = (
+    el: ComposerElement,
+    r: ReturnType<ComposerElement['getBoundingClientRect']>,
+    hosts: () => Set<unknown>,
+  ): boolean => {
+    const { offsetWidth: ow, offsetHeight: oh } = el;
+    if (
+      (typeof ow === 'number' && MathAbs(r.right - r.left - ow) > 1) ||
+      (typeof oh === 'number' && MathAbs(r.bottom - r.top - oh) > 1)
+    ) {
+      return true;
+    }
+    // the element's own transform AND every ancestor's: an ancestor's rotation or flip moves the frame without changing its size
+    let node: ComposerElement | undefined = el;
+    for (let depth = 0; node !== undefined && depth < MAX_TRANSFORM_DEPTH; depth++) {
+      // WebKit reports `none` for the computed transform of an SVG element carrying a `transform` attribute: any SVG ancestor is unreadable, fail closed
+      if (node.namespaceURI === SVG_NAMESPACE || misplaces(window?.getComputedStyle?.(node))) {
+        return true;
+      }
+      // a light child of a shadow host that reports no assigned slot sits in a CLOSED root (`assignedSlot` is null for one): the wrapper it is drawn
+      // under is out of reach, so fail closed (an unslotted child of an open host is not rendered at all)
+      const parent = node.parentElement;
+      if (node.assignedSlot == null && parent != null) {
+        if (hosts().has(parent)) {
+          return true;
+        }
+      }
+      node = parentOf(node);
+    }
+    return node !== undefined; // the depth cap was hit with ancestors left unread: fail closed
+  };
+  /** Does this computed style turn, skew or flip its box (the size check covers a positive scale)? */
+  const misplaces = (
+    style: ReturnType<NonNullable<ComposerWindow['getComputedStyle']>>,
+  ): boolean => {
+    const offsetPath = style?.offsetPath; // a motion path turns the box with `offset-rotate`
+    if (offsetPath !== undefined && offsetPath !== '' && offsetPath !== 'none') {
+      return true;
+    }
+    const rotate = style?.rotate;
+    if (rotate !== undefined && rotate !== '' && rotate !== 'none' && !ZERO_ANGLE.test(rotate)) {
+      return true;
+    }
+    const scale = style?.scale;
+    if (scale !== undefined && scale !== '' && scale !== 'none') {
+      // a negative or unparsable factor flips (or hides) the box
+      if (scale.split(' ').some((f) => !(NumberParseFloat(f) > 0))) {
+        return true;
+      }
+    }
+    const transform = style?.transform;
+    if (transform === undefined || transform === '' || transform === 'none') {
+      return false;
+    }
+    const m = /^matrix\(([^)]*)\)$/.exec(transform);
+    if (m === null) {
+      return true; // matrix3d, or anything else: not provably a translation or a scale
+    }
+    const v = (m[1] as string).split(',').map(NumberParseFloat);
+    // matrix(a, b, c, d, e, f): b and c are the rotation / skew terms; a and d must stay positive (a negative one mirrors the box,
+    // which keeps its size); the magnitude of a and d is the size check's
+    return !(
+      MathAbs(v[1] as number) <= 0.001 &&
+      MathAbs(v[2] as number) <= 0.001 &&
+      (v[0] as number) > 0 &&
+      (v[3] as number) > 0
+    );
+  };
+  /** The element's parent for the transform walk: through a shadow root to its host. */
+  const parentOf = (el: ComposerElement): ComposerElement | undefined => {
+    const up = el.assignedSlot ?? el.parentElement;
+    if (up != null) {
+      return up;
+    }
+    // only a shadow root has a host (`document.host` is named access to any `<form name=host>`)
+    const root = el.getRootNode?.();
+    return root?.nodeType === SHADOW_ROOT_NODE ? root.host : undefined;
+  };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const isDirectChild = (win: unknown): boolean =>
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
@@ -230,6 +340,7 @@ export function createObscuringComposer(opts: {
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   const compose = (): SecureArea[] => {
     const list = frames();
+    const hosts = lazyHosts();
     let wholeFrame = false;
     let wholeFocus = false; // an unplaced child held (or, never read, may have held) the focused field
     const kids: Array<{
@@ -254,11 +365,14 @@ export function createObscuringComposer(opts: {
       }
       // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
       // keyboard-hide signal then over-masks, never under-masks).
+      const rect = frame.getBoundingClientRect();
+      // a frame placed by a scale / zoom / rotation cannot place its child's coordinates: mask it whole, as a collapsed child (#792)
+      const unplaceable = areas.length > 0 && isTransformed(frame, rect, hosts);
       kids.push({
         areas,
-        rect: frame.getBoundingClientRect(),
-        collapsed: areas === COLLAPSED,
-        focus: areas === COLLAPSED,
+        rect,
+        collapsed: areas === COLLAPSED || unplaceable,
+        focus: areas === COLLAPSED || (unplaceable && areas.some((a) => a.focused === true)),
         inset: contentInset(frame),
       });
     }
@@ -516,12 +630,21 @@ export function createObscuringComposer(opts: {
   const readLayout = (): string => {
     const parts: Array<number | string> = [];
     const list = frames();
-    for (const win of childAreas.keys()) {
+    const hosts = lazyHosts();
+    for (const [win, areas] of childAreas) {
       const el = frameIn(list, win);
       if (el !== undefined) {
         const r = el.getBoundingClientRect();
         // all four edges, raw (a collapsed child is published unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate; and the insets, so a border or padding change alone refreshes too
-        parts.push(r.left, r.top, r.right, r.bottom, ...contentInset(el));
+        parts.push(
+          r.left,
+          r.top,
+          r.right,
+          r.bottom,
+          ...contentInset(el),
+          // only a frame with areas is ever masked whole for its transform (as in compose): the others pay no walk
+          areas.length > 0 && isTransformed(el, r, hosts) ? 'x' : '',
+        );
       } else if (isOpenDirectChild(win)) {
         parts.push('u'); // not placed (yet) and masked whole; a closed window is dropped by the next compose, so it leaves the gate
       }
