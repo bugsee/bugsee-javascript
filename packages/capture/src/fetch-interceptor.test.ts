@@ -1232,4 +1232,18 @@ describe('createFetchInterceptor — a page library that wrapped over ours (#757
       expect(h.target.get()).toBe(h.original);
     }
   });
+
+  it('when the page dropped every wrapper (the native fetch is installed again) the next activation puts ours back', async () => {
+    const h = harness(async () => okResponse());
+    const ic = createFetchInterceptor({ newId: () => 'r', target: h.target });
+    const off = ic.onAny(() => undefined);
+    pageWraps(h);
+    off();
+    h.target.set(h.original); // the page library removed its wrapper and ours with it
+    const events: string[] = [];
+    ic.onAny((stage) => events.push(stage));
+    expect(h.target.get()).not.toBe(h.original);
+    await h.call('https://api/x');
+    expect(events).toEqual(['before', 'complete']);
+  });
 });

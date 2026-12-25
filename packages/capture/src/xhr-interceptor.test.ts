@@ -673,4 +673,28 @@ describe('createXhrInterceptor — a page library that wrapped over ours (#757)'
     expect(xhr.opened.map((o) => o.url)).toEqual(['https://a.test/A', 'https://a.test/B']);
     expect(events).toEqual([]); // not a 'before' for A's URL and method
   });
+
+  it('a decorator header added on a send that is wrapped afresh goes through the NATIVE setRequestHeader, not a page wrapper over it', () => {
+    const Xhr = makeXhr();
+    const ic = createXhrInterceptor({ newId: () => 'x', now: () => 1, target: { get: () => Xhr } });
+    ic.addRequestDecorator(() => ({ 'x-added': '1' }));
+    const off = ic.onAny(() => undefined);
+    const proto = Xhr.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const ours = proto.setRequestHeader as (...a: unknown[]) => unknown;
+    const viaPage: string[] = [];
+    proto.setRequestHeader = function pageSetHeader(this: unknown, ...a: unknown[]) {
+      viaPage.push(String(a[0]));
+      return ours.apply(this, a);
+    };
+    const pageSetHeader = proto.setRequestHeader;
+    off(); // setRequestHeader stays (page wrapper over ours); open and send are restored
+    const off2 = ic.onAny(() => undefined); // open and send are wrapped afresh over the natives
+    expect(proto.setRequestHeader).toBe(pageSetHeader);
+    const xhr = new Xhr();
+    xhr.open('GET', 'https://a.test/x');
+    xhr.send();
+    expect(xhr.reqHeaders['x-added']).toBe('1'); // the decorator's header reached the request
+    expect(viaPage).toEqual([]); // via the native setRequestHeader, which neither the page nor the SDK records again
+    off2();
+  });
 });

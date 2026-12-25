@@ -31,7 +31,7 @@ import {
 // Cross-runtime fetch capture SOURCE: wraps `fetch` and emits NetworkEvents per stage
 // (before → complete | error). global `fetch` is universal (browser/workers/Node≥18/Bun/Deno/edge),
 // and wrapping it is the same technique everywhere, so this is shared. The wrap is installed only
-// while ACTIVE (subscriber-presence / explicit start, via InterceptorBase) and removed when idle.
+// while ACTIVE (subscriber-presence / explicit start, via InterceptorBase) and removed when idle (unless a page library wrapped over it: then it stays underneath, inert; see `OwnedHook`).
 //
 // Metadata-first: url / method / request+response headers / status / timing. Request/response BODIES
 // are deferred (body capture, size limits, content-type rules are a follow-up). Sanitization is the

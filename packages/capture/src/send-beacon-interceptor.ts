@@ -20,7 +20,7 @@ import { OwnedHook } from './owned-hook';
 // sendBeacon lives on `navigator` (browser / dedicated + shared workers), so the wrap installs only
 // when it exists — on node/edge/service-workers onActivate is a no-op, exactly like the XHR and
 // EventSource siblings. Wrapping is a swap of `navigator.sendBeacon`; the original is put back on
-// deactivate. Installed only while ACTIVE (subscriber-presence / start, via InterceptorBase).
+// deactivate unless a page library wrapped over ours (then ours stays underneath, inert; see `OwnedHook`). Installed only while ACTIVE (subscriber-presence / start, via InterceptorBase).
 //
 // Stages (for request/response transports): `before` → `complete`. sendBeacon
 // returns a boolean SYNCHRONOUSLY — the user agent queued the payload, or refused it — and has no
