@@ -247,14 +247,29 @@ function compileTargets(
   if (list === undefined) {
     return [];
   }
-  if (!ArrayIsArray(list)) {
+  let isList: boolean;
+  try {
+    isList = ArrayIsArray(list); // throws on a revoked Proxy
+  } catch {
+    isList = false;
+  }
+  if (!isList) {
     report(
       `tracePropagationTargets must be an array of strings / RegExps / URLPatterns (got ${describeValue(list)}); the trace is propagated to no cross-origin target`,
     );
     return [];
   }
   const targets: AllowTarget[] = [];
-  for (const entry of list as unknown[]) {
+  let entries: unknown[];
+  try {
+    entries = [...(list as unknown[])]; // a hostile array (throwing iterator / index getter) is read once, here
+  } catch {
+    report(
+      'tracePropagationTargets could not be read; the trace is propagated to no cross-origin target',
+    );
+    return [];
+  }
+  for (const entry of entries) {
     try {
       if (typeof entry === 'string') {
         if (entry !== '') {
@@ -311,11 +326,22 @@ export function createTraceparentDecorator(options: TraceparentDecoratorOptions)
 
   const isAllowed = (url: string): boolean => {
     // Same-origin (including relative URLs resolved against the app origin) is always allowed.
-    if (origin !== undefined && resolveOrigin(url, origin) === origin) {
-      return true;
+    try {
+      if (origin !== undefined && resolveOrigin(url, origin) === origin) {
+        return true;
+      }
+    } catch {
+      // a throwing resolver: not provably same-origin
     }
-    // Cross-origin / unparseable / unknown app origin → ONLY an explicit allowlist match (no silent leak).
-    return allowlist.some((matches) => matches(url));
+    // Cross-origin / unparseable / unknown app origin → ONLY an explicit allowlist match (no silent leak). A matcher that
+    // throws (a string target on a non-string URL) is "no match": capture must never break the host's request.
+    return allowlist.some((matches) => {
+      try {
+        return matches(url);
+      } catch {
+        return false;
+      }
+    });
   };
 
   return (request: OutgoingRequest) => {

@@ -631,6 +631,47 @@ describe('createTraceparentDecorator', () => {
       },
     );
 
+    it('a non-string request URL, or a throwing resolveOrigin, decorates nothing and never throws (string / RegExp targets too)', () => {
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => {
+          throw new Error('resolver');
+        },
+        allowlist: ['a.test', /a\.test/],
+      });
+      for (const url of [undefined, null, 42, {}]) {
+        expect(() => d(req(url as never))).not.toThrow();
+        expect(d(req(url as never))).toBeUndefined();
+      }
+      expect(d(req('https://a.test/x'))).toBeDefined();
+    });
+
+    it('an allowlist whose array is hostile (revoked proxy, throwing iterator) is reported and ignored, never thrown', () => {
+      const revoked = Proxy.revocable([], {});
+      revoked.revoke();
+      const throwingIterator = ['a.test'];
+      Object.defineProperty(throwingIterator, Symbol.iterator, {
+        value: () => {
+          throw new Error('iterator');
+        },
+      });
+      for (const allowlist of [revoked.proxy, throwingIterator]) {
+        const errors: unknown[] = [];
+        let d: ReturnType<typeof createTraceparentDecorator> | undefined;
+        expect(() => {
+          d = createTraceparentDecorator({
+            getActiveSpan: () => span(),
+            origin: 'https://app.test',
+            allowlist: allowlist as never,
+            onError: (e) => errors.push(e),
+          });
+        }).not.toThrow();
+        expect(errors).toHaveLength(1);
+        expect(d?.(req('https://a.test/x'))).toBeUndefined(); // sends to nobody
+      }
+    });
+
     it('only a strict boolean true from a custom matcher counts as a match', () => {
       const truthy = {
         test: () => 'yes',

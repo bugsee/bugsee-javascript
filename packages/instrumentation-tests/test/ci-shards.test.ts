@@ -238,6 +238,25 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(launching, 'no shard launches a browser: the scan reads nothing').toBeGreaterThan(1);
   });
 
+  // #772: the Node 24 lane is only worth anything while it really runs Node 24 and really runs the unit tests: dropping `node-version`
+  // would fall back to the setup action's Node 22 default and leave every check green, which is the blind spot the lane closes.
+  it('the unit-node24 lane runs every package unit test on Node 24, and no other job leaves the toolchain Node', () => {
+    const { jobs } = workflow();
+    const lane = jobs['unit-node24'] as Job;
+    const setup = lane.steps.find((step) => step.uses === './.github/actions/setup');
+    expect(setup?.with?.['node-version']).toBe('24');
+    expect(lane.steps.map((step) => step.run).filter(Boolean)).toEqual([
+      'pnpm exec turbo run test',
+    ]);
+    for (const [id, job] of Object.entries(jobs)) {
+      if (id === 'unit-node24') continue;
+      for (const step of job.steps) {
+        expect(step.with?.['node-version'], `${id}: a Node override`).toBeUndefined();
+      }
+    }
+    expect(read('.github/actions/setup/action.yml')).toContain("default: '>=22.23.4 <23'");
+  });
+
   it('the aggregators keep the required names and need every other job', () => {
     const { jobs } = workflow();
     expect(jobs.check?.name).toBe('Lint · Typecheck · Cycles · Coverage');
