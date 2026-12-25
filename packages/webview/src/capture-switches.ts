@@ -1,4 +1,5 @@
 import type {
+  CaptureAggregator,
   CaptureDataEntry,
   CaptureProvider,
   DetectionProvider,
@@ -100,30 +101,46 @@ interface Gate {
   /** The coordinator stopped it: ends it for good, whatever native sends next. */
   close(): void;
   readonly running: boolean;
-  /** Whether a report from the provider may still be accepted: its session is open AND native allows the source. */
-  readonly live: boolean;
+  /** Whether what the provider writes is still accepted: it runs, or its own stop() is in progress (it may flush there). */
+  readonly accepting: boolean;
 }
+
+/** Told to `begin`: whether the start it belongs to is still the current one (not superseded) and the provider still runs (not stopped, not switched off). */
+type IsCurrent = () => boolean;
 
 // One lifecycle for both provider kinds: a provider runs while (its session is open) AND (native allows its source).
 function createGate(
   switches: CaptureSwitches,
   name: CaptureSwitch,
   onError: ((error: unknown) => void) | undefined,
-  begin: () => void,
+  begin: (isCurrent: IsCurrent) => void,
   end: () => void,
 ): Gate {
   let open = false;
   let running = false;
+  // Which start is current: every begin() moves it on, so what an OLDER start handed to the provider (a report sink) goes dead once a
+  // newer start runs. A sink also goes dead whenever the provider is not running (stopped, switched off, or never started).
+  let generation = 0;
   // A stop() that threw left the provider half attached: it counts as stopped, but the release is retried (before the next start and
   // when the coordinator stops the provider) until it goes through.
   let cleanupPending = false;
+  const startProvider = (): void => {
+    const mine = ++generation;
+    begin(() => mine === generation && running);
+  };
+  let releasing = false;
   const release = (): void => {
     cleanupPending = true;
-    end();
+    releasing = true;
+    try {
+      end();
+    } finally {
+      releasing = false;
+    }
     cleanupPending = false;
   };
   const quietEnd = (): void => {
-    neverThrow(release, undefined); // a rollback that fails stays pending: it is retried like any failed stop
+    neverThrow(release, onError); // a rollback that fails stays pending (retried like any failed stop) and is reported
   };
   const sync = (): void => {
     const wanted = open && switches.allows(name);
@@ -138,7 +155,7 @@ function createGate(
       }
       running = true;
       try {
-        begin();
+        startProvider();
       } catch (error) {
         running = false;
         quietEnd(); // it may be half started: release whatever it attached
@@ -154,8 +171,8 @@ function createGate(
     get running() {
       return running;
     },
-    get live() {
-      return open && switches.allows(name);
+    get accepting() {
+      return running || releasing;
     },
     open(): void {
       open = true;
@@ -170,7 +187,7 @@ function createGate(
       // The coordinator's own start: a throw propagates to it (it reports and releases through close()), so `running` is set BEFORE.
       if (switches.allows(name)) {
         running = true;
-        begin();
+        startProvider();
       }
     },
     close(): void {
@@ -201,13 +218,24 @@ export function gateCaptureProvider(
     () => provider.start(options as OptionsContainer),
     () => provider.stop(),
   );
+  // What the provider writes is accepted only while it counts as running (or inside its own stop()): a provider whose stop() threw before it detached (so it
+  // may still be recording) cannot keep filing while native has the source off, or after the coordinator stopped it.
+  const shut = (aggregator: CaptureAggregator): CaptureAggregator => ({
+    addEntry: (entry) => {
+      if (gate.accepting) aggregator.addEntry(entry);
+    },
+    addEntries: (entries) => {
+      if (gate.accepting) aggregator.addEntries(entries);
+    },
+    clear: () => aggregator.clear(),
+  });
   const prepare = provider.prepareSnapshot?.bind(provider);
   return {
     name: provider.name,
     ...(provider.controllingOption !== undefined
       ? { controllingOption: provider.controllingOption }
       : {}),
-    init: (init) => provider.init(init),
+    init: (init) => provider.init({ ...init, captureAggregator: shut(init.captureAggregator) }),
     start(launchOptions): void {
       options = launchOptions;
       gate.open();
@@ -236,10 +264,11 @@ export function gateDetectionProvider(
     switches,
     name,
     onError,
-    () => {
+    (isCurrent) => {
       const [client, report] = args as Parameters<DetectionProvider['start']>;
-      // The sink is shut while native has the source off or the session is over, so a detector whose stop() failed cannot still file.
-      provider.start(client, (request) => (gate.live ? report(request) : undefined));
+      // The sink is shut while native has the source off, the session is over, or a later start superseded this one, so a detector
+      // whose stop() failed cannot still file (not even into the session of a previous launch).
+      provider.start(client, (request) => (isCurrent() ? report(request) : undefined));
     },
     () => provider.stop(),
   );

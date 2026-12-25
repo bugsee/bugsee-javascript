@@ -296,3 +296,38 @@ describe('createNetworkInterceptor — setSourceEnabled (a leaf switched at runt
     expect(releases).toBe(2);
   });
 });
+
+describe('createNetworkInterceptor — a leaf that throws while the umbrella activates', () => {
+  it('releases the leaves already subscribed, and a later attempt subscribes every leaf exactly once', () => {
+    const a = mkSource();
+    const b = mkSource();
+    let live = 0;
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      live++;
+      const off = real(handler);
+      return () => {
+        live--;
+        off();
+      };
+    }) as never;
+    let failing = true;
+    const realB = b.onAny.bind(b);
+    b.onAny = ((handler: never) => {
+      if (failing) {
+        throw new Error('subscribe failed');
+      }
+      return realB(handler);
+    }) as never;
+    const umbrella = createNetworkInterceptor(a, b);
+    const seen: string[] = [];
+    expect(() => umbrella.onAny((_s, e) => seen.push(e.id))).toThrow('subscribe failed');
+    expect(live).toBe(0); // the failed attempt did not leak the first leaf
+    failing = false;
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(live).toBe(1);
+    a.emit('complete', netEvent({ id: 'a' }));
+    b.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['a', 'b']);
+  });
+});

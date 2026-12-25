@@ -79,9 +79,11 @@ class NetworkInterceptor
   }
 
   protected onActivate(): void {
-    this.#offs = this.#sources.map((source) =>
-      this.#disabled.has(source) ? undefined : this.#subscribe(source),
-    );
+    // Recorded one by one: when a leaf throws, the base class's rollback (onDeactivate) releases the ones already subscribed.
+    this.#offs = [];
+    for (const source of this.#sources) {
+      this.#offs.push(this.#disabled.has(source) ? undefined : this.#subscribe(source));
+    }
   }
 
   protected override onDeactivate(): void {
