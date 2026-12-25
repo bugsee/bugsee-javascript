@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MAX_REPORT_ATTACHMENT_BYTES } from './attachment-data';
 import {
   addReportAttachment,
   decodeRequestFromMarker,
@@ -880,6 +881,62 @@ describe('reportChangeSignature', () => {
       data: 'abd',
     } as never;
     expect(reportChangeSignature(r)).not.toBe(before);
+  });
+
+  // #806: a signature walks every byte, which cost 0.9 s for the 68 MiB of one hostile-input case (and 16 s on a starved CI runner), including
+  // attachments that assembly then refuses for being over its limit. Over the limit an attachment is signed by its LENGTH only: the refusal does not
+  // depend on its content, so a same-length edit cannot change what the report sends.
+  describe('an attachment over the size it is accepted at is signed by its length, not walked (#806)', () => {
+    const withUser = (data: Uint8Array) => {
+      const r = request();
+      (r.report.userAttachments as unknown[])[0] = { name: 'a.bin', data };
+      return r;
+    };
+    const withSdk = (data: Uint8Array) => {
+      const r = request();
+      (r.report as { attachments?: unknown }).attachments = [{ name: 'a.dmp', data }];
+      return r;
+    };
+    const flipped = (size: number, index: number) => {
+      const bytes = new Uint8Array(size);
+      const before = reportChangeSignature(withUser(bytes));
+      bytes[index] = 1;
+      return [before, reportChangeSignature(withUser(bytes))] as const;
+    };
+
+    it('at the user limit a same-length edit anywhere still changes the signature', () => {
+      for (const index of [0, MAX_USER_ATTACHMENT_BYTES - 1]) {
+        const [before, after] = flipped(MAX_USER_ATTACHMENT_BYTES, index);
+        expect(after, `byte ${index}`).not.toBe(before);
+      }
+    });
+
+    it('one byte over the user limit, a same-length edit does not change it, but a length change does', () => {
+      const size = MAX_USER_ATTACHMENT_BYTES + 1;
+      const [before, after] = flipped(size, 0);
+      expect(after).toBe(before);
+      expect(reportChangeSignature(withUser(new Uint8Array(size + 1)))).not.toBe(before);
+    });
+
+    it('the SDK attachment list has its own, larger limit: 64 MiB is hashed, one byte more is not', () => {
+      const atLimit = new Uint8Array(MAX_REPORT_ATTACHMENT_BYTES);
+      const before = reportChangeSignature(withSdk(atLimit));
+      atLimit[0] = 1;
+      expect(reportChangeSignature(withSdk(atLimit))).not.toBe(before);
+      const over = new Uint8Array(MAX_REPORT_ATTACHMENT_BYTES + 1);
+      const overBefore = reportChangeSignature(withSdk(over));
+      over[0] = 1;
+      expect(reportChangeSignature(withSdk(over))).toBe(overBefore);
+    });
+
+    it('text over the limit is signed by its length too', () => {
+      const r = request();
+      const base = 'a'.repeat(MAX_USER_ATTACHMENT_BYTES + 1);
+      (r.report.userAttachments as unknown[])[0] = { name: 'a.txt', data: base };
+      const before = reportChangeSignature(r);
+      (r.report.userAttachments as unknown[])[0] = { name: 'a.txt', data: `b${base.slice(1)}` };
+      expect(reportChangeSignature(r)).toBe(before);
+    });
   });
 
   it('a look-alike of bytes (a length it would walk 2^53 times) is never walked: a signature, at once', () => {

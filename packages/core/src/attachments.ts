@@ -288,7 +288,10 @@ function crashFingerprint(crash: Report['crash']): unknown {
 // A 32-bit FNV-1a over the content plus its length: O(n), allocation-free, so a same-length rewrite (mask with
 // `*`, `fill(0)`) cannot hide behind an unchanged size. A collision needs an edit that keeps both the length
 // and the hash (about 1 in 4 billion); the cost of one is a marker that keeps the pre-edit attachment.
-function contentHash(data: unknown): string {
+//
+// Over `max` (the size the list's attachments are accepted at) the content is signed by its LENGTH only (#806): assembly refuses such an attachment
+// whatever it holds, so a same-length edit cannot change what the report sends, and walking it cost 0.9 s for 68 MiB (twice with an `after` handler).
+function contentHash(data: unknown, max: number): string {
   // Only real bytes or text are hashed (round 18): a look-alike (a Proxy answering `byteLength` 2^53) is never walked. Round 20: the
   // bytes are located by the intrinsic getters ({@link byteView}), so a real Uint8Array whose own `byteLength` lies is hashed by what
   // it holds, and an ArrayBuffer, a DataView or any typed array is hashed as the bytes it is sent as.
@@ -297,6 +300,7 @@ function contentHash(data: unknown): string {
   let hash = 0x811c9dc5;
   // `content` is a string or the SDK's own view: its `length` is the real one.
   const length = content.length;
+  if (length > max) return `${length}:over-limit`;
   for (let i = 0; i < length; i += 1) {
     const unit = typeof content === 'string' ? content.charCodeAt(i) : (content[i] as number);
     hash = MathImul(hash ^ unit, 0x01000193);
@@ -325,11 +329,14 @@ export function reportChangeSignature(request: ReportingRequest): string | undef
     };
     const attachments = listed(report.userAttachments).map((a) => [
       a.name,
-      contentHash(a.data),
+      contentHash(a.data, MAX_USER_ATTACHMENT_BYTES),
       a.mimeType,
       a.fileName,
     ]);
-    const sdkAttachments = listed(report.attachments).map((a) => [a.name, contentHash(a.data)]);
+    const sdkAttachments = listed(report.attachments).map((a) => [
+      a.name,
+      contentHash(a.data, MAX_REPORT_ATTACHMENT_BYTES),
+    ]);
     // In bounded work (`jsonTree`, round 15): a shared part of a crash or an attribute bag is re-expanded by JSON at every reference.
     // Over the budget throws: "changed", so the marker is rewritten (by `encodeRequestForMarker`, bounded too).
     return JSONStringify(
