@@ -312,8 +312,8 @@ export function createObscuringComposer(opts: {
     for (const win of childAreas.keys()) {
       const r = iframeFor(win)?.getBoundingClientRect();
       if (r !== undefined) {
-        // all four edges: a collapsed child is reported AS its iframe rect, so an iframe that only grows must change the gate
-        parts.push(MathFloor(r.left), MathFloor(r.top), MathFloor(r.right), MathFloor(r.bottom));
+        // all four edges (right/bottom unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate
+        parts.push(MathFloor(r.left), MathFloor(r.top), r.right, r.bottom);
       }
     }
     return parts.join(',');

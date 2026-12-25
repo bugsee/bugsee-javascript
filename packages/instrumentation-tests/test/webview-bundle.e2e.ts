@@ -262,14 +262,14 @@ const GZIP_BUDGET = 97 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // password seam of `scrubFramePath`; no structural alternative: the console interceptor bundles them. Re-measured after rebasing onto #776 (1bddd8e67): 288,064 B raw / 98,745 B gzip (704 B / 583 B of headroom, no further raise).
 // Raised again, on purpose, to 283 KiB raw (289,792 B), gzip unchanged (96 KiB), under the owner's standing approval for the Web API audit series (2026-12-25, #767,
 // the ONE raise for #767 and #768 together, as the coordinator asked; measured on the shipped artifact on top of main after #771): 285,532 B raw / 97,815 B gzip on main
-// (#771, 164 B of raw headroom under 279 KiB) to 286,335 B raw / 98,101 B gzip with #767 (+803 / +286; the 279 KiB limit, 285,696 B, exceeded by 639 B). The growth is real
+// (#771, 164 B of raw headroom under 279 KiB) to 286,327 B raw / 98,101 B gzip with #767 (+795 / +286; the 279 KiB limit, 285,696 B, exceeded by 631 B). The growth is real
 // feature code in the shared composer (`obscuring-composer.ts`: the per-child and total area caps, the collapse-to-iframe-rect pass and the non-finite bound), which both
-// the full bundle and the sub-frame script run. No structural alternative: the caps are the feature. The rest of the new headroom (3,457 B) is for #768's frame resolution.
+// the full bundle and the sub-frame script run. No structural alternative: the caps are the feature. The rest of the new headroom (3,465 B) is for #768's frame resolution.
 const RAW_BUDGET = 283 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /
-// 4,368 B gzip on main (#771) to 11,379 B raw / 4,647 B gzip with #767 (+785 / +279; the 10.5 KiB raw limit, 10,752 B, exceeded by 627 B, and the 4.5 KiB gzip limit, 4,608 B, by 39 B). Real feature code: the composer's caps. The rest of the new headroom is for #768.
+// 4,368 B gzip on main (#771) to 11,373 B raw / 4,645 B gzip with #767 (+779 / +277; the 10.5 KiB raw limit, 10,752 B, exceeded by 621 B, and the 4.5 KiB gzip limit, 4,608 B, by 37 B). Real feature code: the composer's caps. The rest of the new headroom is for #768.
 const FRAME_RAW_BUDGET = 12 * KB;
 const FRAME_GZIP_BUDGET = 5 * KB;
 

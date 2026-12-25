@@ -343,14 +343,17 @@ describe('worst-case composed size stays under the native 1 MiB, after JSON esca
 });
 
 describe('the layout signature and the whole-frame fallback keep the freshness and keyboard signals', () => {
-  it('growing a collapsed child iframe IN PLACE (same left/top) posts a fresh set', () => {
+  it.each([
+    'right',
+    'bottom',
+  ] as const)('growing a collapsed child iframe IN PLACE (same left/top), by a FRACTION of a pixel in %s, posts a fresh set', (edge) => {
     const w = {};
-    let bottom = 110;
+    const rect = { top: 10, left: 20, bottom: 110, right: 120 };
     const doc = fakeDoc({
       iframe: [
         {
           contentWindow: w,
-          getBoundingClientRect: () => ({ top: 10, left: 20, bottom, right: 120 }),
+          getBoundingClientRect: () => ({ ...rect }),
         },
       ],
     });
@@ -375,10 +378,10 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
     win.fire('message', { data: bubble(many(MAX_CHILD_AREAS + 1)), source: w });
     mutate(); // the freshness gate takes its baseline
     onCompose.mockClear();
-    bottom = 510; // the iframe grows; neither its left nor its top moved
+    rect[edge] += 0.9; // the iframe grows by under a pixel; neither its left nor its top moved
     mutate();
     expect(onCompose).toHaveBeenCalledTimes(1);
-    expect(onCompose.mock.calls[0]?.[0]?.[0]).toMatchObject({ bottom: 510 });
+    expect(onCompose.mock.calls[0]?.[0]?.[0]).toMatchObject({ [edge]: rect[edge] });
   });
 
   const fullOwn = () =>
@@ -407,6 +410,15 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
       isTopFrame: true,
     });
     expect(c.snapshot()).toEqual([{ ...FAIL_CLOSED_AREA, type: 'text', focused: true }]);
+  });
+
+  it('a 2-area child under pressure still collapses to its rect (not the whole frame)', () => {
+    const own = fullOwn().slice(0, MAX_COMPOSED_AREAS - 1); // 4095 own areas
+    const { c, send } = topWith(1, own);
+    send(0, [area(1), area(2)]); // 4097 in all: the only collapsible child has exactly 2 areas
+    const snap = c.snapshot();
+    expect(snap).toHaveLength(MAX_COMPOSED_AREAS);
+    expect(snap.at(-1)).toEqual({ type: 'hidden', top: 10, left: 20, bottom: 110, right: 120 });
   });
 
   it('the whole-frame fallback stays plain `hidden` when no focus is known or claimed', () => {
