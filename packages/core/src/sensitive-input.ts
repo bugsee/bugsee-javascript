@@ -52,6 +52,16 @@ const SENSITIVE_TYPES: ReadonlySet<string> = new Set(
   }),
 );
 
+/**
+ * Is this a `type` ATTRIBUTE VALUE that makes a field secret? Same derived set as {@link isSensitiveInput}'s
+ * structural check, exposed for a consumer that only has an OLD value (a MutationObserver record's `oldValue`)
+ * of an element that no longer matches — the show-password toggle flips `type` away from `password`.
+ * Non-strings (a missing attribute is `null`) are not sensitive.
+ */
+export function isSensitiveInputType(value: unknown): boolean {
+  return typeof value === 'string' && SENSITIVE_TYPES.has(value.toLowerCase());
+}
+
 /** The surface we duck-type — core carries no DOM lib, so the DOM is never named here. */
 interface MatchableNode {
   matches?: (selector: string) => boolean;
@@ -74,7 +84,7 @@ export function isSensitiveInput(node: unknown): boolean {
   // Structural first: it needs nothing but the property, so a `type="password"` field stays protected on
   // a DOM whose `matches` is missing, proxied or stubbed out. Selector matching alone was one absent
   // method away from reporting a password box as an ordinary input.
-  if (typeof el.type === 'string' && SENSITIVE_TYPES.has(el.type.toLowerCase())) return true;
+  if (isSensitiveInputType(el.type)) return true;
   if (typeof el.matches !== 'function') return false;
   try {
     return el.matches(SENSITIVE_INPUT_SELECTOR);

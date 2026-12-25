@@ -146,12 +146,45 @@ describe('createObscuringSource', () => {
       childList: true,
       subtree: true,
       attributes: true,
+      attributeOldValue: true,
       characterData: true, // a text-node change can move a secure element
     });
     mutate(); // a DOM change
     expect(onChange).toHaveBeenCalledWith([
       { type: 'hidden', top: 7, left: 8, bottom: 9, right: 10 },
     ]);
+  });
+
+  it('latches a type flip from a mutation record, and survives a malformed record (#766)', () => {
+    const flipped = el(5);
+    const doc = fakeDoc({ 'input:not(.bugsee-show)': [flipped] });
+    let mutate: (records: unknown[]) => void = () => {};
+    class MO {
+      constructor(cb: (r: unknown[]) => void) {
+        mutate = cb;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    const onChange = vi.fn();
+    const onError = vi.fn();
+    const src = createObscuringSource({
+      document: doc,
+      onChange,
+      onError,
+      mutationObserver: MO as never,
+    });
+    src.start();
+    // null target, a non-type attribute and a non-sensitive old value must not latch (and must not throw)
+    mutate([
+      { attributeName: 'type', oldValue: 'password', target: null },
+      { attributeName: 'class', oldValue: 'password', target: flipped },
+      { attributeName: 'type', oldValue: 'text', target: flipped },
+    ]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(src.snapshot()).toEqual([]);
+    mutate([{ attributeName: 'type', oldValue: 'password', target: flipped }]);
+    expect(src.snapshot()).toEqual([{ type: 'text', top: 5, left: 6, bottom: 7, right: 8 }]);
   });
 
   it('recomputes on window scroll/resize/orientation/load + document focus/blur, and stop() detaches', () => {

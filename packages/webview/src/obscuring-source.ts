@@ -1,4 +1,4 @@
-import { SENSITIVE_INPUT_MATCHERS } from '@bugsee/core';
+import { isSensitiveInputType, SENSITIVE_INPUT_MATCHERS } from '@bugsee/core';
 import { ArrayFrom, JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
 import type { SecureArea } from './protocol';
 import {
@@ -14,7 +14,8 @@ import {
 // `hidden-view` interceptor, but READ-ONLY: the legacy auto-added a `.bugsee-hide` class to password/cc inputs
 // (a DOM mutation); we instead just MATCH those inputs, never mutating the embedded app's DOM ("interceptors
 // must not alter app behavior"). Secured = secure INPUTS (`type=password` / `autocomplete*="cc-"` → `text`) +
-// explicitly `.bugsee-hide`-marked elements (`hidden`). Change-tracked via MutationObserver + window
+// explicitly `.bugsee-hide`-marked elements (`hidden`). A secure input is LATCHED once seen (below), so a
+// show-password toggle that flips its `type` does not unmask it. Change-tracked via MutationObserver + window
 // scroll/resize/orientation + document focus/blur; `snapshot()` reads the current set on demand (native calls it
 // synchronously at frame-capture time).
 
@@ -35,6 +36,20 @@ const SECURE_INPUT_MATCHERS = SENSITIVE_INPUT_MATCHERS.map((m) => `input${m}`);
 export const SECURE_INPUT_SELECTOR = SECURE_INPUT_MATCHERS.map(
   (m) => `${m}:not(.bugsee-show)`,
 ).join(', ');
+/** Inputs that are NOT opted out: the candidates for the latch (see below). */
+const LATCH_CANDIDATE_SELECTOR = 'input:not(.bugsee-show)';
+/**
+ * The show-password LATCH. The selector above matches LIVE attributes only, so a "show password" toggle that
+ * flips `type=password` to `text` made the field stop matching: its area and `focused` flag vanished and native
+ * unmasked it (and dropped the keyboard hide) while the plaintext was on screen. An input that has matched once
+ * therefore stays secure until `.bugsee-show` is set on it. Per realm (the full script and the sub-frame script
+ * each carry their own, as they do their own source); a WeakSet pins nothing, and identity survives a
+ * detach/re-insert.
+ */
+const latched = new WeakSet<object>();
+const latch = (element: object): void => {
+  latched.add(element);
+};
 /** Elements an app/integrator explicitly marks to mask. */
 const HIDE_SELECTOR = '.bugsee-hide';
 // The events that can move/add/remove a secure area. `load` (window) matters for COMPOSITION: when the frame
@@ -87,7 +102,14 @@ interface MutationObserverLike {
   disconnect(): void;
 }
 export type MutationObserverCtor = new (
-  callback: (records?: ArrayLike<{ addedNodes?: ArrayLike<unknown> }>) => void,
+  callback: (
+    records?: ArrayLike<{
+      addedNodes?: ArrayLike<unknown>;
+      target?: unknown;
+      attributeName?: string | null;
+      oldValue?: string | null;
+    }>,
+  ) => void,
 ) => MutationObserverLike;
 export type ResizeObserverCtor = new (callback: () => void) => MutationObserverLike;
 
@@ -159,7 +181,13 @@ export function collectSecureAreas(
     // a shadow boundary, so each tree is read on its own.
     for (const root of [document as QueryRoot, ...shadow.roots()]) {
       for (const element of ArrayFrom(root.querySelectorAll(SECURE_INPUT_SELECTOR))) {
+        latch(element);
         add(root, element, 'text');
+      }
+      for (const element of ArrayFrom(root.querySelectorAll(LATCH_CANDIDATE_SELECTOR))) {
+        if (latched.has(element)) {
+          add(root, element, 'text');
+        }
       }
       for (const element of ArrayFrom(root.querySelectorAll(HIDE_SELECTOR))) {
         add(root, element, TEXT_CONTROLS.includes(element.localName ?? '') ? 'text' : 'hidden');
@@ -401,6 +429,8 @@ export function createObscuringSource(opts: {
       childList: true,
       subtree: true,
       attributes: true,
+      // The old `type` of a field flipped between two collections: it no longer matches, so only the record knows.
+      attributeOldValue: true,
       characterData: true, // a text-node change can move/resize a secure element (legacy parity)
     };
     let observer: MutationObserverLike | undefined;
@@ -414,6 +444,14 @@ export function createObscuringSource(opts: {
       observer = new Observer((records) => {
         // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in).
         for (const record of ArrayFrom(records ?? [])) {
+          if (
+            record.attributeName === 'type' &&
+            typeof record.target === 'object' &&
+            record.target !== null &&
+            isSensitiveInputType(record.oldValue)
+          ) {
+            latch(record.target);
+          }
           for (const node of ArrayFrom(record.addedNodes ?? [])) {
             shadow.discover(node);
           }
