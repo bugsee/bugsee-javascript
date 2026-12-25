@@ -15,7 +15,10 @@ function fakeObserver() {
   class Observer {
     pending: Rec[] = [];
     observe = vi.fn();
-    disconnect = vi.fn();
+    // like a real MutationObserver, disconnecting discards whatever is still queued
+    disconnect = vi.fn(() => {
+      this.pending = [];
+    });
     constructor(readonly callback: (records: Rec[]) => void) {
       instances.push(this as never);
     }
