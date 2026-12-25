@@ -8852,4 +8852,113 @@ describe('failed launch teardown (#787)', () => {
     });
     expect(order[0]).toBe('recovery-open');
   });
+
+  it('a capture store whose flush rejects does not skip the recovery wait before the release', async () => {
+    const idb = new IDBFactory();
+    const order: string[] = [];
+    let gateOpen: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      gateOpen = r;
+    });
+    let probes = 0;
+    let phase: 'sibling' | 'failing' = 'sibling';
+    const locks: LockManagerLike = {
+      request(name, options, callback) {
+        if (options.ifAvailable) {
+          if (phase === 'sibling') return Promise.resolve(callback(null));
+          probes += 1; // the dead-sibling scan probing a lock: parked until the test opens the gate
+          return gate.then(() => callback(null));
+        }
+        if (phase === 'failing') {
+          void Promise.resolve(callback({ name })).then(() => order.push('release'));
+        } else {
+          void callback({ name });
+        }
+        return new Promise<never>(() => {});
+      },
+    };
+    const openDb = (name: string) =>
+      new Promise<IDBDatabase>((resolve, reject) => {
+        const r = idb.open(name);
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+    // 1) a sibling instance on the same database that stays alive and leaves a bundle queued (its upload fails).
+    const sibling = await launch(
+      'tok',
+      baseOptions({
+        window: fakeWindow().win as never,
+        transport: async () => ({ status: 503, headers: {}, body: new Uint8Array() }),
+        captureNetwork: false,
+        persist: true,
+        indexedDB: idb,
+        locks,
+      }),
+    );
+    void sibling.logException(new Error('left queued')).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 300));
+    delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__; // the failing launch is a different page: its own carrier slot
+    let siblingId = '';
+    let dbName = '';
+    for (const d of await idb.databases()) {
+      const db = await openDb(d.name as string);
+      if (db.objectStoreNames.contains('bundles')) dbName = d.name as string;
+      if (db.objectStoreNames.contains('markers')) {
+        const keys = await new Promise<unknown[]>((resolve) => {
+          const r = db.transaction('markers').objectStore('markers').getAllKeys();
+          r.onsuccess = () => resolve(r.result as unknown[]);
+        });
+        if (keys.length > 0) siblingId = String(keys[0]).split('/')[0] as string;
+      }
+      db.close();
+    }
+    expect(siblingId).not.toBe('');
+    expect(dbName).not.toBe('');
+    // A staged bundle under the sibling's id: the failing launch finds the sibling and probes its lock.
+    const db = await openDb(dbName);
+    const bundles = db.transaction('bundles', 'readwrite').objectStore('bundles');
+    await new Promise<void>((resolve, reject) => {
+      const r =
+        bundles.keyPath === null
+          ? bundles.put(new Uint8Array([1]), `${siblingId}/planted`)
+          : bundles.put({ key: `${siblingId}/planted`, value: new Uint8Array([1]) });
+      r.onsuccess = () => resolve();
+      r.onerror = () => reject(r.error);
+    });
+    db.close();
+    phase = 'failing';
+    // 2) the failing launch: a store whose flush rejects, default IndexedDB stores (the lock is taken), a throw past the recovery start.
+    const store = Object.assign(memStore(), {
+      flush: () => {
+        order.push('flush');
+        return Promise.reject(new Error('flush failed'));
+      },
+    });
+    await expect(
+      launch(
+        'tok',
+        baseOptions({
+          window: fakeWindow().win as never,
+          captureNetwork: false,
+          persist: true,
+          indexedDB: idb,
+          locks,
+          captureStore: store,
+          carrier: refusingCarrier(),
+        }),
+      ),
+    ).rejects.toThrow('carrier refused');
+    await vi.waitFor(() => {
+      expect(order).toContain('flush');
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(probes).toBeGreaterThan(0); // the recovery is really pending on the sibling probe
+    expect(order).not.toContain('release'); // a rejected flush must not let the release overtake it
+    gateOpen();
+    await vi.waitFor(() => {
+      expect(order).toContain('release');
+    });
+    void sibling.stop(1); // its queued upload retries on a 503: nothing here waits for it
+    delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+  });
 });
