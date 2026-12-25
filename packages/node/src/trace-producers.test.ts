@@ -595,9 +595,13 @@ describe('createNodeSystemTraceProducers', () => {
       },
     });
     for (const p of ps) p.start({ emit: (n, v) => void got.set(n, v) });
-    // let the real delay histogram take samples: an unsampled one is omitted by design, never reported as 0
-    await new Promise((r) => setTimeout(r, 120));
-    tick?.();
+    // The real delay histogram needs samples and the window a minimum length; an unsampled lag is omitted by design, never reported as 0. How long
+    // that takes depends on the machine (a heavily loaded one starved a fixed 120 ms sleep and the lag traces went missing, #795), so tick until the
+    // two traces that depend on it have arrived. The loop's only bound is the test's own timeout.
+    while (!(got.has('event_loop_lag_ms') && got.has('event_loop_utilization'))) {
+      await new Promise((r) => setTimeout(r, 25));
+      tick?.();
+    }
     for (const p of ps) p.stop();
     // `process_memory_limit` exists only inside a real cgroup cap, so it is checked for what the host can answer.
     // `ram_system_free` on macOS comes from an ASYNC vm_stat read, so the very first tick has no value yet.

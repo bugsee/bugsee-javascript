@@ -1642,9 +1642,8 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
     b.openPart(ref(5, 0), 1);
     b.appendEntry(ref(5, 0), rec('x'));
     const snap = b.snapshot([{ ref: ref(5, 0), count: 1 }]);
-    const t0 = Date.now();
+    // No wall-clock bound (#795): the message names the caller's 300 ms stall budget (the default is 5 s), which a load-dependent bound only echoed.
     await expect(snap.drainAll()).rejects.toThrow(/no progress for 300 ms/);
-    expect(Date.now() - t0).toBeLessThan(2000);
     expect(
       snap
         .inMemory?.()
@@ -1952,50 +1951,65 @@ describe('createIdbChunkBackend — the frozen in-memory copy', () => {
   });
 });
 
-describe('createIdbChunkCaptureStore — a slow but healthy IndexedDB recovers from degraded (real backend, real timers)', () => {
+describe('createIdbChunkCaptureStore — a slow but healthy IndexedDB recovers from degraded (real backend, fake timers)', () => {
   it('one failed read, then reads that take 5 s: the next report is short, the one after has every landed record', async () => {
-    const inner = keyed();
-    const state = { mode: 'ok' as 'ok' | 'fail' | 'slow' };
-    const store: AsyncKeyedStore = {
-      ...inner,
-      readPrefix: (prefix) => {
-        if (state.mode === 'fail') {
-          return Promise.reject(Object.assign(new Error('closing'), { name: 'InvalidStateError' }));
-        }
-        if (state.mode === 'slow') {
-          return new Promise((resolve) =>
-            setTimeout(() => resolve(inner.readPrefix(prefix)), 5000),
-          );
-        }
-        return inner.readPrefix(prefix);
-      },
-    };
-    const now = 10_000;
-    const s = createIdbChunkCaptureStore(store, {
-      clock: { wallNow: () => now, monotonicNow: () => now },
-      generation: 42,
-      cleanOtherGenerations: false,
-      diskPressure: createDiskPressure(),
-      onDiskReadError: () => {},
-    });
-    const report = async (): Promise<{ logs: string[]; ms: number }> => {
-      const t0 = Date.now();
-      const snap = s.snapshot();
-      const all = await snap.drainAll();
-      snap.release();
-      return { logs: (all.get('log') ?? []).map((r) => r.serialized), ms: Date.now() - t0 };
-    };
-    for (let i = 0; i < 4; i++) s.add(rec(`r${i}`, 'log', now));
-    await s.flush?.();
-    state.mode = 'fail';
-    expect((await report()).logs).toEqual([]);
-    state.mode = 'slow';
-    const second = await report(); // degraded: at most ~2 s, answered from memory
-    expect(second.ms).toBeLessThan(3500); // the 2 s deadline plus a generous margin for a loaded machine
-    expect(second.logs).toEqual([]);
-    await new Promise((r) => setTimeout(r, 4000)); // the background read finishes at ~5 s and ends the degraded state
-    const third = await report(); // full wait: it takes the 5 s and returns the data
-    expect(third.logs).toEqual(['r0', 'r1', 'r2', 'r3']);
+    // Fake timers from the start (#795): the store captures the global timer functions when it is created. The 2 s degraded deadline and the 5 s slow read
+    // are exact virtual times, so "degraded answers at its deadline, long before the read finishes" needs no wall-clock margin a loaded machine could eat.
+    vi.useFakeTimers();
+    try {
+      const inner = keyed();
+      const state = { mode: 'ok' as 'ok' | 'fail' | 'slow' };
+      const store: AsyncKeyedStore = {
+        ...inner,
+        readPrefix: (prefix) => {
+          if (state.mode === 'fail') {
+            return Promise.reject(
+              Object.assign(new Error('closing'), { name: 'InvalidStateError' }),
+            );
+          }
+          if (state.mode === 'slow') {
+            return new Promise((resolve) =>
+              setTimeout(() => resolve(inner.readPrefix(prefix)), 5000),
+            );
+          }
+          return inner.readPrefix(prefix);
+        },
+      };
+      const now = 10_000;
+      const s = createIdbChunkCaptureStore(store, {
+        clock: { wallNow: () => now, monotonicNow: () => now },
+        generation: 42,
+        cleanOtherGenerations: false,
+        diskPressure: createDiskPressure(),
+        onDiskReadError: () => {},
+      });
+      const report = async (): Promise<string[]> => {
+        const snap = s.snapshot();
+        const all = await snap.drainAll();
+        snap.release();
+        return (all.get('log') ?? []).map((r) => r.serialized);
+      };
+      for (let i = 0; i < 4; i++) s.add(rec(`r${i}`, 'log', now));
+      await Promise.all([s.flush?.(), vi.advanceTimersByTimeAsync(1000)]);
+      state.mode = 'fail';
+      const [failed] = await Promise.all([report(), vi.advanceTimersByTimeAsync(1000)]);
+      expect(failed).toEqual([]);
+      state.mode = 'slow';
+      {
+        const pending = Symbol('still pending');
+        const secondRun = report(); // degraded: answered from memory at the 2 s deadline
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(await Promise.race([secondRun, Promise.resolve(pending)])).toBe(pending); // not before its deadline
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await Promise.race([secondRun, Promise.resolve(pending)])).toEqual([]); // at it, long before the 5 s read finishes
+        await vi.advanceTimersByTimeAsync(4000); // the background read finishes at ~5 s and ends the degraded state
+        const thirdRun = report(); // full wait: it takes the 5 s and returns the data
+        await vi.advanceTimersByTimeAsync(6000); // the 5 s read, plus the queue poll that precedes it
+        expect(await thirdRun).toEqual(['r0', 'r1', 'r2', 'r3']);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   }, 30_000);
 });
 

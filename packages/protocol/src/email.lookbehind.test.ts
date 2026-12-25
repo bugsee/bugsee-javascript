@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMAIL_ADDRESS, ROUTE_EMAIL_ADDRESS, redactEmails, replaceRouteEmails } from './email';
+import { defaultClock } from './linear-time.test-helper';
 
 // The address rules used to look behind (`(?<![^…])`), which WebKit before 16.4 cannot parse. They consume the boundary character now
 // and give it back. The ORIGINAL regexes stay here as the reference and both run on generated input, so "the same redactions" is
@@ -141,9 +142,9 @@ describe('the address rules without a lookbehind', () => {
 
   it('stays linear on a long run of address characters', () => {
     const text = `${'a'.repeat(100_000)} x`;
-    const started = Date.now();
+    const started = defaultClock();
     redactEmails(text);
     replaceRouteEmails(text, '<r>');
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(defaultClock() - started).toBeLessThan(2000); // CPU time in ms
   });
 });

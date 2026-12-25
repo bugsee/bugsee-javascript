@@ -90,11 +90,16 @@ describe('launchRenderer — ReportHandler.after on the injected renderer pipeli
   });
   it('stop() before the handshake fails the held incident at once (real core drains pending reports first)', async () => {
     const { client, posted } = await launchReal();
-    const pending = client.logException(new Error('stop boom'));
-    const started = Date.now();
-    await client.stop();
-    expect(Date.now() - started).toBeLessThan(2000); // not the 10 s handshake timeout
-    expect(await pending).toEqual({ ok: false });
+    // Fake timers (#795): nothing advances them, so the 10 s handshake timeout can never be what releases the held incident. If stop() waited
+    // for it, this would hang to the test timeout instead of failing on a machine-load-dependent wall-clock bound.
+    vi.useFakeTimers();
+    try {
+      const pending = client.logException(new Error('stop boom'));
+      await client.stop();
+      expect(await pending).toEqual({ ok: false });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(posted.some((raw) => raw.includes('stop boom'))).toBe(false);
   });
 

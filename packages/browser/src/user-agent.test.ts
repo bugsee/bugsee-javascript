@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import {
   detectBrowser,
   detectOs,
@@ -349,10 +350,10 @@ describe('iosVersionFrom — the iOS rule, scanned in linear time', () => {
     // 200,000 repetitions: the single regex re-scans to the end from every token (tens of seconds);
     // a linear scan takes a few ms. The bound is generous: it only has to separate those two.
     const hostile = 'iPad'.repeat(200_000);
-    const started = performance.now();
+    const started = cpuNowMs();
     expect(iosVersionFrom(hostile)).toBeUndefined();
     expect(parseOsFromUserAgent(hostile)).toEqual({ type: '', version: '' });
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(cpuNowMs() - started).toBeLessThan(2_000);
   });
 });
 

@@ -17,6 +17,7 @@ import {
   stringifyAnyValue,
   TRUNCATION_MARKER,
 } from './attribute-value';
+import { cpuNowMs } from './cpu-clock.test-helper';
 
 // `JSONStringify` is captured from `@bugsee/util` at load, so swapping the live `JSON.stringify` no longer reaches the code under test;
 // the failure path is forced through the module boundary instead.
@@ -681,9 +682,9 @@ describe('arrays are copied, not aliased', () => {
         return Reflect.get(t, key, receiver);
       },
     });
-    const started = Date.now();
+    const started = cpuNowMs();
     const out = normalizeAttributeValue(growing);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(cpuNowMs() - started).toBeLessThan(2000);
     expect(Array.isArray(out)).toBe(true);
     expect(reads).toBeLessThan(10);
   });

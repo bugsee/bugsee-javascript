@@ -616,7 +616,6 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
       outExtension: { '.js': '.cjs' },
       logLevel: 'silent' as const,
     };
-    const t0 = Date.now();
     await esbuild({
       entryPoints: [app.entry],
       bundle: true,
@@ -642,15 +641,17 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
         },
       ],
     });
-    return { app, elapsed: Date.now() - t0 };
+    return { app };
   };
 
+  // "Does not stall" is a DEADLOCK guard (#795): a stalled nested build never finishes, so the verdict is that the build completes inside the
+  // test's own timeout. A fixed `elapsed < 10 s` bound measured the machine's load (two real esbuild builds) as much as the plugin.
   it('does not stall a build with no token (plugin effectively disabled)', async () => {
     const saved = process.env.BUGSEE_APP_TOKEN;
     delete process.env.BUGSEE_APP_TOKEN;
     try {
-      const { elapsed } = await nested('esbuild-nested-notoken', { appToken: undefined });
-      expect(elapsed).toBeLessThan(10_000);
+      const { app } = await nested('esbuild-nested-notoken', { appToken: undefined });
+      expect(readdirSync(app.out).filter((f) => f.endsWith('.mjs'))).not.toEqual([]); // the outer build completed
     } finally {
       if (saved !== undefined) {
         process.env.BUGSEE_APP_TOKEN = saved;
@@ -659,8 +660,7 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
   });
 
   it('does not stall an enabled plugin either, and uploads both outputs', async () => {
-    const { app, elapsed } = await nested('esbuild-nested-enabled', {});
-    expect(elapsed).toBeLessThan(10_000);
+    const { app } = await nested('esbuild-nested-enabled', {});
     expect(readdirSync(app.out).filter((f) => f.endsWith('.map'))).toEqual([]);
   });
 });

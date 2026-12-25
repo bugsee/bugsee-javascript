@@ -8,6 +8,7 @@ import {
   lenientJsonTree,
   OMIT,
 } from './bounded-json';
+import { cpuNowMs } from './cpu-clock.test-helper';
 
 /** A DAG of `depth` levels where every node holds the next one `fanOut` times: JSON of it is fanOut^depth nodes. */
 const fanned = (depth: number, fanOut: number): unknown => {
@@ -30,13 +31,13 @@ const generated = (): object => ({
 // ends, so a generous bound still tells the two apart. 200 ms flaked under the parallel coverage run (234 ms measured, round 15).
 const BOUNDED_MS = 2_000;
 const timed = (run: () => unknown): number => {
-  const started = Date.now();
+  const started = cpuNowMs();
   try {
     run();
   } catch {
     // the time is the point
   }
-  return Date.now() - started;
+  return cpuNowMs() - started;
 };
 
 describe('jsonTree (strict): what JSON.parse(JSON.stringify(value)) gives, or a throw, in bounded work', () => {

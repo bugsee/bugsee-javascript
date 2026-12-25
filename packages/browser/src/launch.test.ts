@@ -6665,9 +6665,9 @@ describe('launchCore — async environment values (UA-CH, permissions, GPU)', ()
         getHighEntropyValues: () => new Promise<never>(() => {}),
       },
     });
-    const started = Date.now();
+    // No wall-clock bound (#795): `launchReal()` returning at all IS the proof (a UA-CH wait with no cap never settles, so the test would run into its
+    // timeout), and the environment assertions below prove it carries the cap's fallback (no versions).
     const { internals } = await launchReal();
-    expect(Date.now() - started).toBeLessThan(3000);
     expect(internals?.getEnvironment().platform.version).toBe('10.15.7');
   });
 

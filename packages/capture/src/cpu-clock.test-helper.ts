@@ -34,3 +34,9 @@ export const cpuClockFrom = (globals: ClockGlobals): (() => number) => {
 };
 
 export const defaultCpuClock = cpuClockFrom(globalThis as unknown as ClockGlobals);
+
+/**
+ * {@link defaultCpuClock} in MILLISECONDS, for the "is this fast enough / does it stay linear" bounds that used to read `Date.now()` (#795).
+ * Same call shape (`const t0 = cpuNowMs(); ...; expect(cpuNowMs() - t0).toBeLessThan(N)`), but a loaded machine does not inflate it.
+ */
+export const cpuNowMs = (): number => defaultCpuClock() / 1000;

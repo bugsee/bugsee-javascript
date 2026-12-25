@@ -86,7 +86,7 @@ const CHECK_JOBS = ['lint', 'typecheck', 'coverage', 'harness-unit'] as const;
 /**
  * Jobs of the `check` aggregator that `scripts/ci-local.sh` deliberately does NOT run: a lane on ANOTHER Node major than the runner's 22
  * (`unit-node24`, #772). The script runs on whatever single Node the developer has, so it cannot be a second Node; it warns about a
- * differing major instead, and a developer reproduces the lane by running `pnpm exec turbo run test --concurrency=1` under Node 24.
+ * differing major instead, and a developer reproduces the lane by running `pnpm exec turbo run test` under Node 24.
  */
 const OTHER_NODE_LANES = ['unit-node24'] as const;
 

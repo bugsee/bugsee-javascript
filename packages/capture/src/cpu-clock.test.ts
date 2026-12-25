@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cpuClockFrom, defaultCpuClock } from './cpu-clock.test-helper';
+import { cpuClockFrom, cpuNowMs, defaultCpuClock } from './cpu-clock.test-helper';
 
 describe('cpuClockFrom (#788): the clock the linearity guards measure on', () => {
   it("prefers this thread's CPU time over the process-wide figure, in microseconds", () => {
@@ -37,6 +37,18 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
     t = 12.5;
     expect(clock()).toBe(12_500);
     expect(cpuClockFrom({ process: {}, performance })()).toBe(12_500);
+  });
+
+  it("cpuNowMs is the default CPU clock in milliseconds and advances with this thread's own work", () => {
+    const c0 = defaultCpuClock();
+    const m0 = cpuNowMs();
+    let sink = 0;
+    for (let i = 0; i < 3_000_000; i++) sink += i % 7; // CPU work on this thread
+    expect(sink).toBeGreaterThan(0);
+    const m1 = cpuNowMs();
+    expect(m0).toBeGreaterThanOrEqual(c0 / 1000);
+    expect(m1).toBeGreaterThan(m0);
+    expect(m1 - m0).toBeLessThan(60_000); // milliseconds, not microseconds: 3M iterations is nowhere near a minute of CPU
   });
 
   it('the default clock ignores CPU burned by a sibling worker thread of the SAME process', async () => {

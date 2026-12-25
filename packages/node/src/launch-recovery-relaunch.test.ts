@@ -50,6 +50,10 @@ const fakeProcess = (): NodeRuntime =>
     pid: process.pid,
   }) as unknown as NodeRuntime;
 
+// `vi.waitFor` gives up after 1 s by default: on a heavily loaded machine a real launch (fs stores, durable queue, recovery scan) takes longer than that
+// to reach these points, and the wait then failed with no defect in sight (#795). The condition is the verdict; the bound is only a hang guard.
+const WAIT = { timeout: 25_000, interval: 25 };
+
 const jsonBody = (obj: unknown): Uint8Array => new Uint8Array(Buffer.from(JSON.stringify(obj)));
 
 /** A collector that never answers until `online` is set, then records every delivered bundle's summary. */
@@ -135,7 +139,7 @@ describe('launch — dead-sibling recovery across offline relaunches', () => {
     // The incident: staged durably, then the upload hangs and the process dies.
     const seed = start();
     void seed.logException(new Error('the one incident'));
-    await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0), WAIT);
     await die(seed);
     const staged = [stagedBlobs(dataDir)];
 
@@ -143,7 +147,7 @@ describe('launch — dead-sibling recovery across offline relaunches', () => {
       const before = state.calls;
       const relaunch = start();
       // The scan has reached the incident once it tries to upload it.
-      await vi.waitFor(() => expect(state.calls).toBeGreaterThan(before));
+      await vi.waitFor(() => expect(state.calls).toBeGreaterThan(before), WAIT);
       await die(relaunch);
       staged.push(stagedBlobs(dataDir));
     }
@@ -152,7 +156,7 @@ describe('launch — dead-sibling recovery across offline relaunches', () => {
 
     state.online = true;
     const online = start();
-    await vi.waitFor(() => expect(state.delivered).toEqual(['the one incident']));
+    await vi.waitFor(() => expect(state.delivered).toEqual(['the one incident']), WAIT);
     await online.stop(); // the drain and the recovery scan both finish; nothing else is delivered
     expect(state.delivered).toEqual(['the one incident']);
     expect(stagedBlobs(dataDir)).toBe(0);

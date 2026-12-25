@@ -245,8 +245,10 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const lane = jobs['unit-node24'] as Job;
     const setup = lane.steps.find((step) => step.uses === './.github/actions/setup');
     expect(setup?.with?.['node-version']).toBe('24');
+    // Default turbo concurrency (#795): the wall-clock bounds that once forced `--concurrency=1` (#788) are now CPU-time, fake-timer or
+    // deadlock-only checks, so the lane no longer needs to serialise the packages. A re-pinned `--concurrency=1` would be a regression guard to remove, not keep.
     expect(lane.steps.map((step) => step.run).filter(Boolean)).toEqual([
-      'pnpm exec turbo run test --concurrency=1',
+      'pnpm exec turbo run test',
     ]);
     for (const [id, job] of Object.entries(jobs)) {
       if (id === 'unit-node24') continue;
