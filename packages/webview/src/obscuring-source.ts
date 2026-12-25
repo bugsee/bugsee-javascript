@@ -47,7 +47,7 @@ const LATCH_CANDIDATE_SELECTOR = 'input:not(.bugsee-show)';
 // `latchSensitiveTypeFlip`), shared with the browser input/breadcrumb sources and replay. The selector above
 // matches LIVE attributes only, so a "show password" toggle (`type=password` to `text`) made the field stop
 // matching; an input that has matched once stays secure (area and `focused` flag) until `.bugsee-show` is set.
-// Per realm: the full script and the sub-frame script each carry their own copy of the set, as of the source.
+// Per realm: the full script and the sub-frame script each carry their own copy of the set, as they do of the source.
 /** Elements an app/integrator explicitly marks to mask. */
 const HIDE_SELECTOR = '.bugsee-hide';
 // The events that can move/add/remove a secure area. `load` (window) matters for COMPOSITION: when the frame

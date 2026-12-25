@@ -1834,6 +1834,16 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
     expect(calls).toEqual(['drain', 'record']);
   });
 
+  it('drains on every event the recorder emits (rrweb takes its own static checkout right after its emit)', () => {
+    const { provider, calls, record } = watched();
+    provider.start(options());
+    const emit = (record as unknown as { mock: { calls: [{ emit: (e: unknown) => void }][] } }).mock
+      .calls[0]?.[0].emit;
+    calls.length = 0;
+    emit?.(evt(1));
+    expect(calls[0]).toBe('drain');
+  });
+
   it('drains before a report-time flush', () => {
     const { provider, calls } = watched();
     provider.start(options());
@@ -1850,7 +1860,7 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
     calls.length = 0;
     emit?.(evt(1)); // starts the interval
     emit?.(evt(100_000)); // past it: the provider asks rrweb for a snapshot
-    expect(calls).toEqual(['drain', 'takeFullSnapshot']);
+    expect(calls.slice(-2)).toEqual(['drain', 'takeFullSnapshot']); // (each emit drains too; the last two are the adapt step's)
   });
 
   it('disconnects on stop and installs a fresh one on the next start', () => {

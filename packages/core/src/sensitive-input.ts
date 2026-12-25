@@ -17,7 +17,7 @@ import { ObjectFreeze } from '@bugsee/util';
 
 /**
  * rrweb's own memory of a field whose `type` was flipped away from `password`. Named once: the matcher below is built from
- * it and `@bugsee/replay` stamps it itself (synchronously) so a snapshot never sees a revealed field unmarked.
+ * it and `@bugsee/replay` stamps it itself, for every sensitive type, before the snapshots it starts (rrweb stamps `password` only).
  */
 export const PASSWORD_STAMP_ATTRIBUTE = 'data-rr-is-password';
 
@@ -82,7 +82,7 @@ interface MatchableNode {
  * `type` from `password` to `text`, so the live answer turns `false` while the plaintext is on screen. An
  * element that was sensitive once therefore STAYS sensitive until `.bugsee-show` is set on it. The set is
  * shared by `@bugsee/webview` (area + keyboard hide), `@bugsee/browser` (input stream, UI breadcrumbs, every
- * `describeTarget` caller) and `@bugsee/replay` (stamp), so they agree on a field any of them has seen revealed (replay through its stamp, see below).
+ * `describeTarget` caller) and `@bugsee/replay` (stamp), so they agree on a field any of them has seen revealed. Replay does not read the set: it WRITES the latch as the stamp (below) for the flips it observes.
  * Per realm (module instance); a WeakSet pins nothing and identity survives a detach / re-insert.
  *
  * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher: replay can only stamp

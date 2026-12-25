@@ -7,23 +7,27 @@ import { ArrayFrom } from '@bugsee/util';
 
 // The SDK-side half of the show-password latch for replay (#770).
 //
-// rrweb remembers that a field WAS a password by stamping `data-rr-is-password` when its own MutationObserver
-// delivers the `type` flip, and the masking config honours that stamp (`SENSITIVE_INPUT_MATCHERS`). But the
-// stamp lands only when rrweb's callback runs, so a full snapshot taken before it (a checkout, a mutation
-// storm, a report-time restart) sees `type=text`, and with `.bugsee-unmask` on the field serialised the
-// plaintext. That was the KNOWN RESIDUAL in `masking.integration.test.ts`.
+// rrweb remembers that a field WAS sensitive by stamping `data-rr-is-password` when its own MutationObserver sees
+// the `type` flip, and the masking config honours that stamp (`SENSITIVE_INPUT_MATCHERS`). The vendored fork does
+// this ONLY when the old type was `password` (it also drains its own observer before every snapshot it takes, so a
+// password flip is already safe). A `tel` or `hidden` field flipped to `text` is never stamped by rrweb, so with
+// `.bugsee-unmask` on the field (or `maskAllInputs:false`) its value and every later keystroke were recorded.
+// The shared definition (`@bugsee/core`) calls all three types sensitive; this stamps the same attribute for every
+// one of them.
 //
-// This stamps the same attribute from an observer created BEFORE rrweb's (observers are notified in creation
-// order, so a record both receive is stamped here first), and `drain()` stamps what is recorded but not yet
-// delivered; the recorder calls it right before every snapshot it starts. The latch itself (the WeakSet and its
+// The observer is created BEFORE rrweb's (observers are notified in creation order, so a record both receive is
+// stamped here first), and `drain()` stamps what is recorded but not yet delivered: the recorder calls it right
+// before every snapshot it starts (a restart, an adaptive checkout, a report flush) and on every event rrweb
+// emits, which is also where rrweb takes its own static-interval checkout. The latch itself (the WeakSet and its
 // one definition of "sensitive") is `@bugsee/core`'s; this only writes the mark replay's selectors already read.
 // Masking stays fail-closed and un-switchable: nothing here can be turned off, and `.bugsee-show` is not an input
 // opt-out in replay (an input is only ever un-masked by `.bugsee-unmask`, which the sensitive guard refuses).
 //
-// KNOWN RESIDUALS (stated, not hidden): (1) it observes the DOCUMENT tree; a MutationObserver does not cross a shadow
-// root, so a `tel` / `hidden` field flipped to `text` inside an open shadow root is not stamped (rrweb itself stamps a
-// password flip there). (2) It can only stamp what it observes while a recording runs: a field latched earlier by
-// the browser sources and flipped before replay started (replay loads lazily) is not stamped by it.
+// KNOWN RESIDUALS (stated, not hidden), each a `tel` / `hidden` flip this observer never sees (rrweb itself stamps
+// a password flip in all of them): (1) it observes the DOCUMENT tree; a MutationObserver does not cross a shadow
+// root, so a flip inside an open shadow root is not stamped, nor one inside a same-origin iframe a caller opted
+// in with `.bugsee-show`. (2) It only sees flips while it runs: one made before the provider started (replay loads
+// lazily), or between a stop and the next start, is not stamped, whether or not another source latched the field.
 
 /** The `MutationObserver` surface used. */
 interface StampObserver {

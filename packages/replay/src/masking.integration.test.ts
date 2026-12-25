@@ -220,12 +220,13 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
   });
 
   // The show-password toggle, end to end (#770), against REAL rrweb through the provider. A toggle flips `type`
-  // away from a sensitive value, which the live selectors then stop matching. rrweb remembers only ONE such flip:
-  // it stamps `data-rr-is-password` when `type` leaves `password` (and only when its own observer runs). A `tel` or
-  // `hidden` field flipped to `text` was never stamped, so a field marked `.bugsee-unmask` serialised its value, at
-  // the next snapshot and in every later input event. The provider now stamps EVERY flip away from a type the shared
-  // definition calls sensitive (`sensitive-stamp.ts`), before it starts a snapshot. The control runs the same page
-  // with the stamp disabled, so a passing assertion cannot be vacuous.
+  // away from a sensitive value, which the live selectors then stop matching. The vendored rrweb remembers only ONE
+  // such flip: it stamps `data-rr-is-password` when `type` leaves `password`, and it drains its own observer before
+  // every snapshot, so a password flip was already safe. A `tel` or `hidden` field flipped to `text` was never
+  // stamped, so a field marked `.bugsee-unmask` serialised its value at the next snapshot and in every later input
+  // event. The provider now stamps EVERY flip away from a type the shared definition calls sensitive
+  // (`sensitive-stamp.ts`). Only the `tel` / `hidden` rows DISCRIMINATE (the control below disables the stamp and
+  // leaks); the `password` rows are regression guards that pass with or without it.
   describe('a revealed sensitive field (show-password toggle)', () => {
     const DISABLED = {
       target: {},
@@ -307,7 +308,7 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
       expect(json).not.toContain('TYPEDSECRET');
     });
 
-    it('survives text -> password -> text', async () => {
+    it('survives text -> tel -> text (a type rrweb never stamps)', async () => {
       document.body.innerHTML = FIELD('text');
       const field = document.querySelector('input') as HTMLInputElement;
       const entries: unknown[] = [];
@@ -321,13 +322,36 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
       provider.start({} as never);
       await new Promise((resolve) => setTimeout(resolve, 20));
       const before = entries.length; // the opening snapshot legitimately holds the plain `text` field
-      field.type = 'password';
+      field.type = 'tel';
       field.type = 'text';
       await new Promise((resolve) => setTimeout(resolve, 20));
       provider.checkout();
       await new Promise((resolve) => setTimeout(resolve, 20));
       const json = JSON.stringify(entries.slice(before));
       provider.stop();
+      expect(json).not.toContain('PWSECRET');
+    });
+
+    it("holds for rrweb's own static-interval checkout, taken right after an event emitted in the flip's task", async () => {
+      document.body.innerHTML = `${FIELD('tel')}`;
+      const entries: unknown[] = [];
+      const provider = createReplayCaptureProvider({
+        record: record as never,
+        masking: resolveReplayMaskingOptions(),
+        checkoutEveryNms: 1, // no adaptive option: rrweb itself decides when to checkout
+      });
+      provider.init({
+        captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
+      } as unknown as CaptureProviderInit);
+      provider.start({} as never);
+      const field = document.querySelector('input') as HTMLInputElement;
+      await new Promise((resolve) => setTimeout(resolve, 20)); // the interval has passed
+      const before = entries.length;
+      field.type = 'text'; // the toggle ...
+      field.focus(); // ... and, in the same task, an event rrweb emits synchronously: it checks the interval right after
+      const json = JSON.stringify(entries.slice(before));
+      provider.stop();
+      expect(json.includes('"tagName"'), 'rrweb took no checkout').toBe(true);
       expect(json).not.toContain('PWSECRET');
     });
 
