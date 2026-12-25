@@ -2031,7 +2031,7 @@ describe('createIdbChunkCaptureStore — a slow but healthy IndexedDB recovers f
         expect(await Promise.race([secondRun, Promise.resolve(pending)])).toEqual([]); // at it, long before the 5 s read finishes
         await vi.advanceTimersByTimeAsync(4000); // the background read finishes at ~5 s and ends the degraded state
         const thirdRun = report(); // full wait: it takes the 5 s and returns the data
-        await vi.advanceTimersByTimeAsync(6000); // the 5 s read, plus the queue poll that precedes it
+        await vi.advanceTimersByTimeAsync(6000); // the 5 s read, with slack
         expect(await thirdRun).toEqual(['r0', 'r1', 'r2', 'r3']);
       }
     } finally {

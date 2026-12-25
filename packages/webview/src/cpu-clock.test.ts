@@ -43,16 +43,16 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
     const m0 = cpuNowMs();
     const c0 = defaultCpuClock();
     let sink = 0;
-    for (let i = 0; i < 3_000_000; i++) sink += i % 7; // CPU work on this thread
+    for (let i = 0; i < 30_000_000; i++) sink += i % 7; // CPU work on this thread
     expect(sink).toBeGreaterThan(0);
     const c1 = defaultCpuClock();
     const m1 = cpuNowMs();
     expect(m1).toBeGreaterThan(m0);
     // The same interval on the microsecond clock, 1000x: a missing or doubled `/ 1000` lands far outside this window (the interval measured here
-    // is within a few percent of it; the slack covers the clock reads in between).
+    // brackets it, so it can only be a little longer; the slack covers the clock reads in between).
     const microseconds = c1 - c0;
     expect(microseconds).toBeGreaterThan(0);
-    expect(m1 - m0).toBeGreaterThanOrEqual(microseconds / 1000 / 2);
-    expect(m1 - m0).toBeLessThanOrEqual((microseconds / 1000) * 2 + 5);
+    expect(m1 - m0).toBeGreaterThanOrEqual(microseconds / 1000); // the ms reads bracket the us reads on a monotonic clock
+    expect(m1 - m0).toBeLessThanOrEqual((microseconds / 1000) * 1.25 + 5); // plus the cost of the clock reads in between
   });
 });
