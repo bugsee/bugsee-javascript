@@ -103,6 +103,26 @@ describe('watchSensitiveTypeFlips', () => {
     release();
   });
 
+  it('the last release latches records still queued (a flip in the same task as stop) before it disconnects', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const input = field('text');
+    instances[0]?.pending.push({ attributeName: 'type', oldValue: 'password', target: input });
+    release();
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(isSensitiveInput(input)).toBe(true); // the record was not discarded with the observer
+  });
+
+  it('a release that cannot drain still disconnects', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    (instances[0] as unknown as { takeRecords: () => never }).takeRecords = () => {
+      throw new Error('host');
+    };
+    expect(() => release()).not.toThrow();
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('drain never throws when the observer cannot be drained', () => {
     const { Observer, instances } = fakeObserver();
     const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
@@ -120,7 +140,8 @@ describe('watchSensitiveTypeFlips', () => {
     const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
     const take = vi.fn(() => []);
     (instances[0] as unknown as { takeRecords: () => unknown[] }).takeRecords = take;
-    release();
+    release(); // (the release itself drains once before it disconnects)
+    take.mockClear();
     drainSensitiveTypeFlips();
     expect(take).not.toHaveBeenCalled();
   });

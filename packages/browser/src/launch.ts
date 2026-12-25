@@ -2578,6 +2578,8 @@ async function buildLaunch(
     terminationSentinel?.start();
     // A switched-off SDK (a collector KILL verdict) sends nothing more, and leaves no record that would file a report for it.
     asInternalClient(client).onKill(() => terminationSentinel?.disarm());
+    // KILL_SDK halts the SDK without the public stop wrapper below: the launch-owned flip watch is released here too (idempotent).
+    asInternalClient(client).onKill(() => releaseFlipWatch?.());
     let recoverySettled = false;
     let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
     const recoveryDone = runLaunchRecovery({

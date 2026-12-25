@@ -143,4 +143,24 @@ describe('launch() and the show-password latch', () => {
     await client.stop();
     expect(watches[0]?.disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('releases the launch-owned watch on KILL_SDK too, which halts the SDK without the public stop wrapper', async () => {
+    const watches = spyObserver();
+    const kill = vi.fn<HttpTransport>(async (url: string): Promise<HttpResponse> => {
+      if (url.endsWith('/v2/sessions')) {
+        return { status: 200, headers: {}, body: json({ access_token: 'access' }) };
+      }
+      // 99099 KillSdk, as the collector sends it: HTTP 200 and the verdict in the envelope
+      return {
+        status: 200,
+        headers: {},
+        body: json({ ok: false, error: { type: 'KillSdk', message: 'off', code: 99099 } }),
+      };
+    });
+    const { client } = await start({}, kill);
+    expect(watches).toHaveLength(1);
+    expect(watches[0]?.disconnect).not.toHaveBeenCalled();
+    await client.logException(new Error('trips the kill verdict'));
+    expect(watches[0]?.disconnect).toHaveBeenCalledTimes(1);
+  });
 });

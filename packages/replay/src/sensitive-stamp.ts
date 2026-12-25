@@ -100,6 +100,12 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
       }
     },
     stop() {
+      // `disconnect()` discards queued records: stamp the ones still pending first.
+      try {
+        stampAll(observer.takeRecords());
+      } catch {
+        /* a host observer that cannot be drained still gets disconnected */
+      }
       observer.disconnect();
     },
   };

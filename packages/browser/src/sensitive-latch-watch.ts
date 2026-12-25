@@ -78,6 +78,12 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
     joined.count -= 1;
     if (joined.count === 0) {
       watches.delete(target);
+      // `disconnect()` discards queued records: latch the ones still pending first (a flip in the stop's own task).
+      try {
+        latchAll(joined.observer.takeRecords());
+      } catch {
+        /* a host observer that cannot be drained still gets disconnected */
+      }
       joined.observer.disconnect();
     }
   };

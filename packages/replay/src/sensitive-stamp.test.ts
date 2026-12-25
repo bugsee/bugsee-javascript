@@ -81,6 +81,28 @@ describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
     stamp.stop();
   });
 
+  it('stop stamps a flip recorded but not yet delivered, then disconnects (nothing is discarded with the observer)', () => {
+    const el = input('<input type="tel">');
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    stamp.stop();
+    expect(stamped(el)).toBe(true);
+  });
+
+  it('stop still disconnects when the observer cannot be drained', () => {
+    const disconnect = vi.fn();
+    class Stuck {
+      observe() {}
+      disconnect = disconnect;
+      takeRecords(): never {
+        throw new Error('host');
+      }
+    }
+    const s = installSensitiveStamp({ target: {}, observer: Stuck as never });
+    expect(() => s.stop()).not.toThrow();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('stop disconnects: a later flip is not stamped', async () => {
     const el = input('<input type="password">');
     const stamp = installSensitiveStamp();
