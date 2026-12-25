@@ -2033,13 +2033,23 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
 
   // Halt the live capture machinery (tick + capture/detection coordinators). Shared by stop() and the
   // kill-state; the caller decides whether to also drain pending uploads.
-  const haltCapture = (): void => {
+  // Returns the failure of a scheduler that could not cancel the tick (if any) instead of reporting it: the caller reports it once its own
+  // transition is complete, because a host `onError` may call launch() synchronously and that must meet a fully stopped client.
+  const haltCapture = (): { error: unknown } | undefined => {
+    let cancelFailure: { error: unknown } | undefined;
     if (tickTimer !== null) {
-      scheduler.clearInterval(tickTimer);
+      const handle = tickTimer;
       tickTimer = null;
+      try {
+        scheduler.clearInterval(handle);
+      } catch (error) {
+        // A host scheduler that cannot cancel must not keep the providers running: they are stopped below either way.
+        cancelFailure = { error };
+      }
     }
     captureCoordinator.stop();
     detectionCoordinator.stop();
+    return cancelFailure;
   };
 
   // Enter the permanent kill-state (collector KILL_SDK): fire onError ONCE, then halt capture/detection.
@@ -2061,11 +2071,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       generation += 1; // a transition like stop(): any drain started before it is stale
       launched = false;
       launching = false;
-      haltCapture();
+      const cancelFailure = haltCapture();
       stopping = true;
       lifecycle.emit(LifecycleEvents.Stopping);
       stopping = false;
       lifecycle.emit(LifecycleEvents.Stopped);
+      if (cancelFailure !== undefined) onErrorSafe(cancelFailure.error);
     }
   };
 
@@ -3913,6 +3924,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // up), and one that outlives this launch is dropped (the store is no longer ours to tick).
       let tickQueued = false;
       tickTimer = scheduler.setInterval(() => {
+        // A scheduler that could not cancel this interval at stop() still fires it: the store is no longer ours to tick.
+        if (mine !== generation) {
+          return;
+        }
         if (scheduler.postBackground === undefined) {
           runTick();
         } else if (!tickQueued) {
@@ -3966,7 +3981,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       launched = false;
       launching = false;
       stopped = true;
-      haltCapture(); // also valid mid-launch: a stop from the Launching listener has nothing started yet
+      const cancelFailure = haltCapture(); // also valid mid-launch: a stop from the Launching listener has nothing started yet
       stopping = true;
       lifecycle.emit(LifecycleEvents.Stopping);
       // The shared drain is UNBOUNDED: it is the one real drain every stop() answers for, so a first
@@ -3974,6 +3989,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // its own timeout only when racing it.
       const realDrain = startDrain();
       stopDrain = realDrain;
+      // Reported last: a host onError that relaunches now meets a fully stopped client, and ends this stop the documented way.
+      if (cancelFailure !== undefined) onErrorSafe(cancelFailure.error);
       // The stop relaunch() issues does NOT suspend: the process stays up, and nothing else would retry the old
       // client's uploads while it lives (its instance data belongs to a live pid that is not marked cleanly
       // stopped, so the new client's recovery leaves it alone). Its retries run on within their budget, as they
