@@ -19,6 +19,32 @@ function gatedScheduler() {
   return { state, scheduler, cleared };
 }
 
+describe('createDeferredTimers: the report-assembly yield (#749)', () => {
+  it('passes the base scheduler yield through (the wrapper used to drop it, so an edge report was one long task)', async () => {
+    const g = gatedScheduler();
+    const turn = vi.fn(() => Promise.resolve());
+    const t = createDeferredTimers({ ...g.scheduler, yield: turn });
+    expect(typeof t.scheduler.yield).toBe('function');
+    await t.scheduler.yield?.();
+    expect(turn).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the base yield per call, and returns what it returns', async () => {
+    const g = gatedScheduler();
+    const base: Scheduler = { ...g.scheduler, yield: () => Promise.resolve() };
+    const t = createDeferredTimers(base);
+    const later = vi.fn(() => Promise.resolve());
+    base.yield = later;
+    await t.scheduler.yield?.();
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+
+  it('a base without a yield gives none (no yield means no pacing, not a stub)', () => {
+    const g = gatedScheduler();
+    expect(createDeferredTimers(g.scheduler).scheduler.yield).toBeUndefined();
+  });
+});
+
 describe('createDeferredTimers', () => {
   it('starts the interval straight away when timers are allowed (a handler / non-workerd runtime)', () => {
     const g = gatedScheduler();

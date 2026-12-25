@@ -62,6 +62,7 @@ import {
 import { createEdgeAppIdentity, EDGE_APP_VERSION_HINT, warnToConsole } from './app-identity';
 import { createDeferredTimers, retryOnAdd } from './deferred-timers';
 import { createEdgeUnhandledRejectionProvider, type EdgeGlobalEvents } from './detection';
+import { edgeYield } from './edge-yield';
 import { buildEdgeEnvironment } from './environment';
 import {
   createEdgeRequestContextStore,
@@ -267,7 +268,10 @@ export interface BugseeEdgeLaunchOptions {
   transport?: HttpTransport;
   /** Time source. Default the system clock. */
   clock?: Clock;
-  /** Scheduler for the capture-store tick. Default global timers. */
+  /**
+   * Scheduler for the capture-store tick. Default global timers (held until the first handler in workerd's global scope), plus a
+   * `yield` that paces report assembly (#749). One you supply is used as given: it paces nothing unless it has a `yield` of its own.
+   */
   scheduler?: Scheduler;
   /** Capture store override. Default in-memory. */
   captureStore?: CaptureStore;
@@ -403,7 +407,7 @@ export function launchEdge(appToken: string, rawOptions: BugseeEdgeLaunchOptions
   // scheduler is the caller's and used as given.
   const deferred =
     options.scheduler === undefined
-      ? createDeferredTimers(defaultScheduler, undefined, options.onError)
+      ? createDeferredTimers({ ...defaultScheduler, yield: edgeYield }, undefined, options.onError)
       : undefined;
   const scheduler = deferred?.scheduler ?? options.scheduler;
   const memoryStoreOptions = {

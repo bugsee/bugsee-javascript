@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Ajv } from 'ajv';
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import schema from '../../webview/bridge-protocol.schema.json';
 import { scanFloor } from '../../webview/build/scan-floor';
@@ -63,6 +63,7 @@ function boot(floor = false): {
   const dom = new JSDOM('<!doctype html><body></body>', {
     runScripts: 'outside-only',
     url: 'https://example.test/',
+    virtualConsole: new VirtualConsole(), // the page's own console output is not echoed (a test may log 20,000 lines)
   });
   const win = dom.window as unknown as BootedWindow;
   const raw: string[] = [];
@@ -138,6 +139,40 @@ describe.each([
     // a clean session tells nothing at all (a stub error re-wrapped under another message would show here)
     expect(b.errors.map((e) => String((e as Error)?.message ?? e))).toEqual([]);
     b.close();
+  });
+
+  // #749: the WebView has no report-assembly long task to pace. A report crosses to native as ONE small message and the captured
+  // data was streamed as it happened (the zip assembler, whose sliced read the scheduler's `yield` paces on every other runtime, is a
+  // lean stub here and this file asserts it is never reached). So what a report posts is independent of how much was captured: a
+  // regression that re-sent the captured window, or assembled it, at report time would grow with the volume and fail here.
+  it('a report posts a small message, however much was captured before it (nothing to assemble, nothing to pace)', async () => {
+    const reportBytes = async (captured: number): Promise<number> => {
+      const b = boot(floor);
+      const client = b.launch();
+      b.control({ config: { reportTrigger: true }, session: 'native-session' });
+      for (let i = 0; i < captured; i += 1) {
+        b.win.console.log(`webview-pace-line ${i} ${'x'.repeat(90)} user=alice@example.com`);
+      }
+      const before = b.raw.reduce((sum, m) => sum + m.length, 0);
+      const count = b.raw.length;
+      await client.logException(new Error('webview-report-size'));
+      const posted = b.raw.slice(count);
+      expect(posted.some((m) => m.includes('webview-report-size'))).toBe(true);
+      expect(b.raw.slice(count).some((m) => m.includes('webview-pace-line'))).toBe(false); // the captured window is not re-sent
+      expect(posted).toHaveLength(3); // the secure-area refresh, the crash entry and the report: nothing per captured line
+      const delta = b.raw.reduce((sum, m) => sum + m.length, 0) - before;
+      expect(b.errors.map((e) => String((e as Error)?.message ?? e))).toEqual([]); // and no lean stub was reached
+      await client.stop();
+      b.close();
+      return delta;
+    };
+    const small = await reportBytes(10);
+    const large = await reportBytes(20_000);
+    expect(small).toBeGreaterThan(0);
+    // The same report: its size does not follow the 2,000x larger capture (20,000 lines are ~2.2 MB; the stack text and ids of the
+    // report differ by a few KB at most).
+    expect(large).toBeLessThan(small + 16 * 1024);
+    expect(large).toBeLessThan(64 * 1024);
   });
 
   it('detects window errors and unhandled rejections, captures network, and ends on the control stop, never reaching a lean stub', async () => {

@@ -1452,3 +1452,63 @@ describe('launchEdge — rejection origins (captureRejectionOrigins)', () => {
     expect(global.Promise).toBe(Promise);
   });
 });
+
+// #749: the default scheduler is wrapped by `createDeferredTimers`, which used to drop its `yield`: an edge report was one long task.
+describe('launchEdge: report assembly pacing (#749)', () => {
+  const slowClock = () => {
+    let now = 0;
+    return { wallNow: () => 1000, monotonicNow: () => (now += 20) }; // every reading is a whole slice
+  };
+  const spyImmediate = () => {
+    const real = (globalThis as unknown as { setImmediate: (cb: () => void) => unknown })
+      .setImmediate;
+    const spy = vi.fn((callback: () => void) => real(callback));
+    vi.stubGlobal('setImmediate', spy);
+    return spy;
+  };
+  const reportWith = async (scheduler?: Scheduler) => {
+    const transport = uploadTransport();
+    const { scheduler: _inert, ...rest } = baseOptions({
+      transport,
+      clock: slowClock(),
+      carrier: {},
+    });
+    const client = launchTracked('tok', {
+      ...rest,
+      ...(scheduler !== undefined ? { scheduler } : {}),
+    });
+    for (let i = 0; i < 6; i += 1) console.log(`edge-pace-line ${i}`);
+    await client.logException(new Error('paced'));
+    await client.flush();
+    return transport;
+  };
+
+  it('by default the assembly takes a turn of the loop between slices, and still ships every line', async () => {
+    const turns = spyImmediate();
+    const transport = await reportWith();
+    expect(turns.mock.calls.length).toBeGreaterThan(1);
+    const files = unzipSync((findPut(transport)?.[1] as HttpRequestOptions).body as Uint8Array);
+    const text = strFromU8(files['logs.json'] as Uint8Array);
+    for (let i = 0; i < 6; i += 1) expect(text).toContain(`edge-pace-line ${i}`);
+  });
+
+  it('without setImmediate (workerd without nodejs_compat) the turn is a 0 ms timer, which the core default would not take', async () => {
+    vi.stubGlobal('setImmediate', undefined);
+    const realTimeout = globalThis.setTimeout;
+    const zero = vi.fn();
+    vi.stubGlobal('setTimeout', ((callback: () => void, ms?: number) => {
+      if (ms === 0) zero();
+      return realTimeout(callback, ms);
+    }) as typeof setTimeout);
+    await reportWith(inertScheduler); // the baseline: the zero-delay timers the rest of the report path uses
+    const baseline = zero.mock.calls.length;
+    await reportWith();
+    expect(zero.mock.calls.length - baseline).toBeGreaterThan(baseline + 1);
+  });
+
+  it("an injected scheduler is the application's: with no yield of its own, no turn is taken", async () => {
+    const turns = spyImmediate();
+    await reportWith(inertScheduler);
+    expect(turns).not.toHaveBeenCalled();
+  });
+});

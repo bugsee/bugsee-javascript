@@ -49,6 +49,7 @@ import {
   createSystemClock,
   createUploadPipeline,
   type DetectedReportLimitOptions,
+  defaultScheduler,
   defineService,
   FAIL_CLOSED_BOOLEAN_OPTION,
   getCarrierClient,
@@ -263,7 +264,10 @@ export interface BugseeWorkerLaunchOptions {
   globalScope?: WindowEvents;
   /** Time source. Default the system clock. */
   clock?: Clock;
-  /** Scheduler for the capture-store tick. Default global timers. */
+  /**
+   * Scheduler for the capture-store tick. Default global timers, plus a `yield` that paces report assembly (a message task between
+   * slices of a long read, #749). One you supply paces nothing unless it has a `yield` of its own.
+   */
   scheduler?: Scheduler;
   /** Capture store override. Default in-memory. */
   captureStore?: CaptureStore;
@@ -494,7 +498,11 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
         : {}),
       // No contextProvider — a worker is stack-based (no ALS) and has no per-request model.
       ...(options.clock !== undefined ? { clock: options.clock } : {}),
-      ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+      // Report assembly yields between slices (#749): the next TASK (a message; a 0 ms timer only where MessageChannel is missing), not a timer by choice (throttled where the page is hidden) and
+      // not `scheduler.yield()` either: its continuation runs AHEAD of the worker's own queued timers and messages, so it would still
+      // starve them (measured: the longest timer gap in a worker was unchanged). A worker has no document, so there is no input to
+      // favour and no visibility to honour. The injected scheduler wins.
+      scheduler: options.scheduler ?? { ...defaultScheduler, yield: () => nextTask() },
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
     });
 
