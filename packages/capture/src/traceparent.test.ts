@@ -631,7 +631,7 @@ describe('createTraceparentDecorator', () => {
       },
     );
 
-    it('a non-string request URL, or a throwing resolveOrigin, decorates nothing and never throws (string / RegExp targets too)', () => {
+    it('with a throwing resolveOrigin, a non-string request URL matches no string / RegExp target and never throws', () => {
       const d = createTraceparentDecorator({
         getActiveSpan: () => span(),
         origin: 'https://app.test',
@@ -656,7 +656,10 @@ describe('createTraceparentDecorator', () => {
           throw new Error('iterator');
         },
       });
-      for (const allowlist of [revoked.proxy, throwingIterator]) {
+      for (const [allowlist, message] of [
+        [revoked.proxy, /must be an array/],
+        [throwingIterator, /could not be read/],
+      ] as const) {
         const errors: unknown[] = [];
         let d: ReturnType<typeof createTraceparentDecorator> | undefined;
         expect(() => {
@@ -668,6 +671,7 @@ describe('createTraceparentDecorator', () => {
           });
         }).not.toThrow();
         expect(errors).toHaveLength(1);
+        expect(String(errors[0])).toMatch(message);
         expect(d?.(req('https://a.test/x'))).toBeUndefined(); // sends to nobody
       }
     });
