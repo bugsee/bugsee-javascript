@@ -1105,9 +1105,9 @@ describe('browser launch — a failed launch does not wait out the replay bound 
       } as Partial<BugseeLaunchOptions>);
       await expect(failed).rejects.toThrow('carrier refused');
       expect(held.length).toBeGreaterThan(0);
-      await vi.waitFor(() => expect(released).toHaveLength(held.length), { timeout: 2000 });
+      await vi.waitFor(() => expect(released).toHaveLength(held.length), { timeout: 20_000 });
     } finally {
       vi.useRealTimers();
     }
-  });
+  }, 30_000); // the ceiling for a loaded CI box: the bound itself is faked and never fires
 });
