@@ -17,6 +17,11 @@ import type {
 import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
 import { createIframeGuard } from './iframe-guard';
 import type { ResolvedReplayMasking } from './masking';
+import {
+  installSensitiveStamp,
+  type SensitiveStamp,
+  type SensitiveStampEnv,
+} from './sensitive-stamp';
 import { scrubEventUrls } from './url-attributes';
 
 /**
@@ -180,6 +185,8 @@ export interface ReplayCaptureProviderOptions {
    * holds no base of the new recording. A throw is swallowed.
    */
   onRebase?: () => void;
+  /** Where the show-password stamp watches for `type` flips (default: the host document). Test seam; the stamp itself cannot be switched off. */
+  sensitiveStamp?: SensitiveStampEnv;
 }
 
 /** A capture provider that also exposes blackout controls (wired to the client `startBlackout`). */
@@ -279,6 +286,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   #onOpening: ((base: number | undefined) => void) | undefined;
   readonly #onOpeningCb: ((base: number | undefined) => void) | undefined;
   readonly #onRebase: (() => void) | undefined;
+  readonly #sensitiveStampEnv: SensitiveStampEnv | undefined;
+  /** Stamps a revealed password field synchronously (see sensitive-stamp.ts); alive from start to stop. */
+  #stamp: SensitiveStamp | undefined;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -296,6 +306,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#onOpening = options.onOpening;
     this.#onOpeningCb = options.onOpening;
     this.#onRebase = options.onRebase;
+    this.#sensitiveStampEnv = options.sensitiveStamp;
   }
 
   /** A new recording is about to open: tell the caller, whose store holds no base of it until `#opened`. */
@@ -320,6 +331,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
 
   protected onStart(): void {
     this.#started = true;
+    // BEFORE any recorder exists, so its observer is notified ahead of rrweb's own.
+    this.#stamp = installSensitiveStamp(this.#sensitiveStampEnv);
     if (this.#blackout !== undefined) {
       // Read the gate BEFORE recording: a blackout begun before the lazy replay chunk resolved must never
       // see even the opening snapshot.
@@ -394,6 +407,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
         }
       },
     });
+    // A show-password flip recorded but not yet delivered must be stamped before this snapshot reads the page.
+    this.#stamp?.drain();
     const stop = this.#record({
       ...this.#masking,
       // Opt-in canvas options (recordCanvas / sampling.canvas / dataURLOptions); nothing when DOM-only.
@@ -530,6 +545,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#baseAt = timestamp;
     this.#snapshotStart ??= this.#now(); // timed from the request (see #begin)
     try {
+      this.#stamp?.drain();
       this.#record.takeFullSnapshot?.(true);
     } catch (error) {
       try {
@@ -564,6 +580,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#started = false;
     this.#offBlackout?.();
     this.#offBlackout = undefined;
+    this.#stamp?.stop();
+    this.#stamp = undefined;
     this.#end();
   }
 
@@ -605,6 +623,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       return;
     }
     try {
+      this.#stamp?.drain();
       this.#record.flush?.();
     } catch (error) {
       try {

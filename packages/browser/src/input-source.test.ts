@@ -1775,3 +1775,159 @@ describe('createBrowserInputSource', () => {
     });
   });
 });
+
+// ---- THE SHOW-PASSWORD LATCH (#770) ----
+// A "show password" toggle flips `type` to `text`; the live selector then stopped matching and the revealed
+// field's keystrokes and descriptor were reported. The latch (core) keeps a field that was sensitive once
+// withheld until `.bugsee-show` is set; the watch catches a flip nobody has asked about yet.
+describe('the show-password latch in the input source', () => {
+  /** A field whose `type`/`.bugsee-show` can change, answering `matches` from its CURRENT state like a browser. */
+  const toggleable = (type: string) => {
+    const node = {
+      tagName: 'INPUT',
+      id: 'pw',
+      type,
+      show: false,
+      getAttribute: () => null,
+      closest: () => null,
+      matches(selector: string) {
+        if (selector === '.bugsee-show') return node.show;
+        return selector.split(',').some((m) => m === `[type="${node.type}" i]`);
+      },
+    };
+    return node;
+  };
+
+  /** A MutationObserver that delivers on demand, injected through the source's `sensitiveWatch` seam. */
+  const watchSeam = () => {
+    let callback: (records: unknown[]) => void = () => undefined;
+    class Observer {
+      constructor(cb: (records: unknown[]) => void) {
+        callback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    return {
+      sensitiveWatch: { target: {}, observer: Observer as never },
+      deliver: (records: unknown[]) => callback(records),
+    };
+  };
+
+  const keyAt = (target: ReturnType<typeof fakeTarget>, node: unknown) =>
+    target.emit('keydown', { target: node, key: 'Enter' });
+
+  it('keeps withholding keystrokes after password -> text', () => {
+    const target = fakeTarget();
+    const { events } = activate({ target, ...watchSeam() });
+    const field = toggleable('password');
+    keyAt(target, field);
+    field.type = 'text'; // the show-password toggle
+    keyAt(target, field);
+    expect(events).toStrictEqual([]);
+  });
+
+  it('collapses the descriptor of a revealed field to { masked }', () => {
+    const field = toggleable('password');
+    expect(describeTarget(field, MASK)).toStrictEqual({ tag: 'input', masked: true });
+    field.type = 'text';
+    expect(describeTarget(field, MASK)).toStrictEqual({ tag: 'input', masked: true });
+  });
+
+  it('latches a flip nothing has read yet, from the delivered mutation record', () => {
+    const target = fakeTarget();
+    const seam = watchSeam();
+    const { events } = activate({ target, ...seam });
+    const field = toggleable('text'); // flipped before any event touched it
+    seam.deliver([{ attributeName: 'type', oldValue: 'password', target: field }]);
+    keyAt(target, field);
+    expect(events).toStrictEqual([]);
+  });
+
+  it('`.bugsee-show` releases the latch; removing it re-secures the field', () => {
+    const target = fakeTarget();
+    const { events } = activate({ target, ...watchSeam() });
+    const field = toggleable('password');
+    keyAt(target, field);
+    field.type = 'text';
+    field.show = true;
+    keyAt(target, field);
+    expect(events).toHaveLength(1);
+    field.show = false;
+    keyAt(target, field);
+    expect(events).toHaveLength(1);
+  });
+
+  it('survives text -> password -> text', () => {
+    const target = fakeTarget();
+    const { events } = activate({ target, ...watchSeam() });
+    const field = toggleable('text');
+    keyAt(target, field); // benign: recorded
+    field.type = 'password';
+    keyAt(target, field);
+    field.type = 'text';
+    keyAt(target, field);
+    expect(events).toHaveLength(1);
+  });
+
+  it('a re-inserted field is the same node, so it stays withheld', () => {
+    const target = fakeTarget();
+    const { events } = activate({ target, ...watchSeam() });
+    const field = toggleable('password');
+    keyAt(target, field);
+    field.type = 'text';
+    // (a detach + re-insert changes nothing about the node's identity: the latch is keyed on it)
+    keyAt(target, field);
+    expect(events).toStrictEqual([]);
+  });
+
+  it('does not latch a field that was never sensitive', () => {
+    const target = fakeTarget();
+    const { events } = activate({ target, ...watchSeam() });
+    const field = toggleable('text');
+    keyAt(target, field);
+    keyAt(target, field);
+    expect(events).toHaveLength(2);
+  });
+
+  it('describeTarget drains an undelivered record, so a same-task flip still counts', () => {
+    const field = toggleable('text');
+    const pending = [{ attributeName: 'type', oldValue: 'password', target: field }];
+    class Observer {
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return pending;
+      }
+    }
+    const target = fakeTarget();
+    const { off } = activate({
+      target,
+      sensitiveWatch: { target: {}, observer: Observer as never },
+    });
+    expect(describeTarget(field, MASK)).toStrictEqual({ tag: 'input', masked: true });
+    off();
+  });
+
+  it('releases the watch on deactivate', () => {
+    const disconnect = vi.fn();
+    class Observer {
+      observe() {}
+      disconnect = disconnect;
+      takeRecords() {
+        return [];
+      }
+    }
+    const target = fakeTarget();
+    const { off } = activate({
+      target,
+      sensitiveWatch: { target: {}, observer: Observer as never },
+    });
+    expect(disconnect).not.toHaveBeenCalled();
+    off();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+});

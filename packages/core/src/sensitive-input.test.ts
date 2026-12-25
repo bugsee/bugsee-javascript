@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
+  isLatchedSensitiveInput,
   isSensitiveInput,
   isSensitiveInputType,
+  latchSensitiveInput,
+  latchSensitiveTypeFlip,
   RRWEB_MARKER_SELECTOR,
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
@@ -139,5 +142,106 @@ describe('isSensitiveInputType', () => {
     for (const t of ['password', 'tel', 'hidden', 'text']) {
       expect(isSensitiveInputType(t)).toBe(isSensitiveInput({ type: t }));
     }
+  });
+});
+
+/** A mutable element whose `matches` evaluates the shared selector against the CURRENT `type`, plus `.bugsee-show`. */
+const live = (type: string, show = false) => {
+  const node = {
+    type,
+    show,
+    matches(selector: string): boolean {
+      if (selector === '.bugsee-show') return node.show;
+      return selector.split(',').some((m) => m === `[type="${node.type}" i]`);
+    },
+  };
+  return node;
+};
+
+describe('the show-password latch', () => {
+  it('keeps a password field sensitive after its type flips to text', () => {
+    const field = live('password');
+    expect(isSensitiveInput(field)).toBe(true);
+    field.type = 'text';
+    expect(isSensitiveInput(field)).toBe(true);
+  });
+
+  it('does not latch a field that never was sensitive', () => {
+    const field = live('text');
+    expect(isSensitiveInput(field)).toBe(false);
+    expect(isLatchedSensitiveInput(field)).toBe(false);
+  });
+
+  it('`.bugsee-show` releases the latch, and removing it re-secures the field', () => {
+    const field = live('password');
+    isSensitiveInput(field);
+    field.type = 'text';
+    field.show = true;
+    expect(isSensitiveInput(field)).toBe(false);
+    field.show = false;
+    expect(isSensitiveInput(field)).toBe(true);
+  });
+
+  it('survives text -> password -> text', () => {
+    const field = live('text');
+    expect(isSensitiveInput(field)).toBe(false);
+    field.type = 'password';
+    expect(isSensitiveInput(field)).toBe(true);
+    field.type = 'text';
+    expect(isSensitiveInput(field)).toBe(true);
+  });
+
+  it('is a property of the element identity, so a detach and re-insert changes nothing', () => {
+    const field = live('password');
+    latchSensitiveInput(field);
+    field.type = 'text';
+    const reinserted = field; // same node, moved: nothing about it is looked up by position
+    expect(isLatchedSensitiveInput(reinserted)).toBe(true);
+  });
+
+  it('latches from a type mutation record whose old value was sensitive', () => {
+    const field = live('text');
+    expect(
+      latchSensitiveTypeFlip({ attributeName: 'type', oldValue: 'PASSWORD', target: field }),
+    ).toBe(true);
+    expect(isSensitiveInput(field)).toBe(true);
+  });
+
+  it.each([
+    ['another attribute', { attributeName: 'class', oldValue: 'password' }],
+    ['a benign old type', { attributeName: 'type', oldValue: 'text' }],
+    ['a missing old value', { attributeName: 'type', oldValue: null }],
+  ])('does not latch from a record with %s', (_n, rec) => {
+    const field = live('text');
+    expect(latchSensitiveTypeFlip({ ...rec, target: field })).toBe(false);
+    expect(isSensitiveInput(field)).toBe(false);
+  });
+
+  it.each([null, undefined, 'x', 5])('ignores a non-object target %s', (target) => {
+    expect(latchSensitiveTypeFlip({ attributeName: 'type', oldValue: 'password', target })).toBe(
+      false,
+    );
+    latchSensitiveInput(target);
+    expect(isLatchedSensitiveInput(target)).toBe(false);
+  });
+
+  it('fails closed when the opt-out check cannot run: a throwing or missing `matches` stays latched', () => {
+    const throwing = {
+      type: 'text',
+      matches: () => {
+        throw new Error('x');
+      },
+    };
+    latchSensitiveInput(throwing);
+    expect(isLatchedSensitiveInput(throwing)).toBe(true);
+    const bare = { type: 'text' };
+    latchSensitiveInput(bare);
+    expect(isSensitiveInput(bare)).toBe(true);
+  });
+
+  it('latches a function-valued host object too', () => {
+    const fn = Object.assign(() => undefined, { type: 'text' });
+    latchSensitiveInput(fn);
+    expect(isLatchedSensitiveInput(fn)).toBe(true);
   });
 });

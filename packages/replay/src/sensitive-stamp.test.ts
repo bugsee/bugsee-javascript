@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+
+import { PASSWORD_STAMP_ATTRIBUTE, SENSITIVE_INPUT_SELECTOR } from '@bugsee/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installSensitiveStamp } from './sensitive-stamp';
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+const input = (html: string): HTMLInputElement => {
+  document.body.innerHTML = html;
+  return document.querySelector('input') as HTMLInputElement;
+};
+const stamped = (el: Element) => el.hasAttribute(PASSWORD_STAMP_ATTRIBUTE);
+/** Let the microtask checkpoint deliver the observer's records. */
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
+  it('stamps a field flipped password -> text, which the shared selector then matches', async () => {
+    const el = input('<input type="password" value="x">');
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    expect(el.getAttribute(PASSWORD_STAMP_ATTRIBUTE)).toBe('true'); // the value rrweb itself writes
+    expect(el.matches(SENSITIVE_INPUT_SELECTOR)).toBe(true);
+    stamp.stop();
+  });
+
+  it('drain stamps a flip the observer has not delivered yet (the checkout race)', () => {
+    const el = input('<input type="password">');
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    expect(stamped(el)).toBe(false); // nothing delivered in this task
+    stamp.drain();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('survives text -> password -> text', async () => {
+    const el = input('<input type="text">');
+    const stamp = installSensitiveStamp();
+    el.type = 'password';
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('keeps the stamp on a detached and re-inserted element', async () => {
+    const el = input('<input type="password">');
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    await settle();
+    el.remove();
+    document.body.append(el);
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('stamps a revealed field even when it carries `.bugsee-show` (replay has no input opt-out: fail closed)', async () => {
+    const el = input('<input type="password" class="bugsee-show">');
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it.each([
+    ['a benign field', '<input type="text">', 'search'],
+    ['another attribute', '<input type="text" class="a">', null],
+  ])('does not stamp %s', async (_n, html, nextType) => {
+    const el = input(html);
+    const stamp = installSensitiveStamp();
+    if (nextType === null) el.className = 'b';
+    else el.type = nextType;
+    await settle();
+    expect(stamped(el)).toBe(false);
+    stamp.stop();
+  });
+
+  it('stop disconnects: a later flip is not stamped', async () => {
+    const el = input('<input type="password">');
+    const stamp = installSensitiveStamp();
+    stamp.stop();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(false);
+  });
+
+  it('a node whose setAttribute throws costs only its own stamp, never the batch', () => {
+    const bad = input('<input type="password">');
+    const good = document.createElement('input');
+    good.type = 'password';
+    document.body.append(good);
+    const stamp = installSensitiveStamp();
+    vi.spyOn(bad, 'setAttribute').mockImplementation(() => {
+      throw new Error('frozen');
+    });
+    bad.type = 'text';
+    good.type = 'text';
+    expect(() => stamp.drain()).not.toThrow();
+    expect(stamped(good)).toBe(true);
+    stamp.stop();
+  });
+});
+
+describe('installSensitiveStamp seams', () => {
+  it('is inert (never throws) without a document', () => {
+    vi.stubGlobal('document', undefined);
+    const s = installSensitiveStamp();
+    expect(() => {
+      s.drain();
+      s.stop();
+    }).not.toThrow();
+    vi.unstubAllGlobals();
+  });
+
+  it('is inert without a MutationObserver', () => {
+    vi.stubGlobal('MutationObserver', undefined);
+    const s = installSensitiveStamp();
+    expect(() => {
+      s.drain();
+      s.stop();
+    }).not.toThrow();
+    vi.unstubAllGlobals();
+  });
+
+  it('is inert when the observer cannot be built', () => {
+    class Boom {
+      constructor() {
+        throw new Error('no');
+      }
+    }
+    const s = installSensitiveStamp({ target: {}, observer: Boom as never });
+    expect(() => {
+      s.drain();
+      s.stop();
+    }).not.toThrow();
+  });
+
+  it('drain survives an observer that cannot be drained', () => {
+    class Stuck {
+      observe() {}
+      disconnect() {}
+      takeRecords(): never {
+        throw new Error('host');
+      }
+    }
+    const s = installSensitiveStamp({ target: {}, observer: Stuck as never });
+    expect(() => s.drain()).not.toThrow();
+  });
+});

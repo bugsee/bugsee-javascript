@@ -1,4 +1,9 @@
-import { isSensitiveInputType, SENSITIVE_INPUT_MATCHERS } from '@bugsee/core';
+import {
+  isLatchedSensitiveInput,
+  latchSensitiveInput,
+  latchSensitiveTypeFlip,
+  SENSITIVE_INPUT_MATCHERS,
+} from '@bugsee/core';
 import { ArrayFrom, JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
 import type { SecureArea } from './protocol';
 import {
@@ -38,18 +43,11 @@ export const SECURE_INPUT_SELECTOR = SECURE_INPUT_MATCHERS.map(
 ).join(', ');
 /** Inputs that are NOT opted out: the candidates for the latch (see below). */
 const LATCH_CANDIDATE_SELECTOR = 'input:not(.bugsee-show)';
-/**
- * The show-password LATCH. The selector above matches LIVE attributes only, so a "show password" toggle that
- * flips `type=password` to `text` made the field stop matching: its area and `focused` flag vanished and native
- * unmasked it (and dropped the keyboard hide) while the plaintext was on screen. An input that has matched once
- * therefore stays secure until `.bugsee-show` is set on it. Per realm (the full script and the sub-frame script
- * each carry their own, as they do their own source); a WeakSet pins nothing, and identity survives a
- * detach/re-insert.
- */
-const latched = new WeakSet<object>();
-const latch = (element: object): void => {
-  latched.add(element);
-};
+// The show-password LATCH itself lives in `@bugsee/core` (`latchSensitiveInput` / `isLatchedSensitiveInput` /
+// `latchSensitiveTypeFlip`), shared with the browser input/breadcrumb sources and replay. The selector above
+// matches LIVE attributes only, so a "show password" toggle (`type=password` to `text`) made the field stop
+// matching; an input that has matched once stays secure (area and `focused` flag) until `.bugsee-show` is set.
+// Per realm: the full script and the sub-frame script each carry their own copy of the set, as of the source.
 /** Elements an app/integrator explicitly marks to mask. */
 const HIDE_SELECTOR = '.bugsee-hide';
 // The events that can move/add/remove a secure area. `load` (window) matters for COMPOSITION: when the frame
@@ -192,11 +190,11 @@ export function collectSecureAreas(
     // a shadow boundary, so each tree is read on its own.
     for (const root of [document as QueryRoot, ...shadow.roots()]) {
       for (const element of ArrayFrom(root.querySelectorAll(SECURE_INPUT_SELECTOR))) {
-        latch(element);
+        latchSensitiveInput(element);
         add(root, element, 'text');
       }
       for (const element of ArrayFrom(root.querySelectorAll(LATCH_CANDIDATE_SELECTOR))) {
-        if (latched.has(element)) {
+        if (isLatchedSensitiveInput(element)) {
           add(root, element, 'text');
         }
       }
@@ -455,14 +453,7 @@ export function createObscuringSource(opts: {
       observer = new Observer((records) => {
         // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in).
         for (const record of ArrayFrom(records ?? [])) {
-          if (
-            record.attributeName === 'type' &&
-            typeof record.target === 'object' &&
-            record.target !== null &&
-            isSensitiveInputType(record.oldValue)
-          ) {
-            latch(record.target);
-          }
+          latchSensitiveTypeFlip(record);
           for (const node of ArrayFrom(record.addedNodes ?? [])) {
             shadow.discover(node);
           }

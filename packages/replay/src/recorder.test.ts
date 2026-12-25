@@ -1786,3 +1786,80 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     expect(take).not.toHaveBeenCalled();
   });
 });
+
+describe('createReplayCaptureProvider — the show-password stamp (#770)', () => {
+  /** An observer that logs its lifecycle, so the ORDER against `record()` / `takeFullSnapshot()` / `flush()` is visible. */
+  const watched = () => {
+    const calls: string[] = [];
+    class Observer {
+      observe() {
+        calls.push('observe');
+      }
+      disconnect() {
+        calls.push('disconnect');
+      }
+      takeRecords() {
+        calls.push('drain');
+        return [];
+      }
+    }
+    const record = Object.assign(
+      vi.fn((_o: unknown) => {
+        calls.push('record');
+        return () => undefined;
+      }),
+      {
+        takeFullSnapshot: vi.fn(() => calls.push('takeFullSnapshot')),
+        flush: vi.fn(() => calls.push('flush')),
+      },
+    ) as unknown as ReplayRecordFn;
+    const { init } = fakeInit();
+    const provider = createReplayCaptureProvider({
+      record,
+      masking: resolveReplayMaskingOptions(),
+      sensitiveStamp: { target: {}, observer: Observer as never },
+      adaptiveCheckout: { maxEveryNms: 500 },
+      checkoutEveryNms: 10,
+    });
+    provider.init(init);
+    return { provider, calls, record };
+  };
+
+  it('installs its observer before the recorder exists and drains before every snapshot the recorder starts', () => {
+    const { provider, calls } = watched();
+    provider.start(options());
+    expect(calls).toEqual(['observe', 'drain', 'record']);
+    calls.length = 0;
+    provider.checkout();
+    expect(calls).toEqual(['drain', 'record']);
+  });
+
+  it('drains before a report-time flush', () => {
+    const { provider, calls } = watched();
+    provider.start(options());
+    calls.length = 0;
+    provider.prepareSnapshot?.({ start: 0, end: 10 });
+    expect(calls).toEqual(['drain', 'flush']);
+  });
+
+  it('drains before an adaptive checkout takes its snapshot', () => {
+    const { provider, calls, record } = watched();
+    provider.start(options());
+    const emit = (record as unknown as { mock: { calls: [{ emit: (e: unknown) => void }][] } }).mock
+      .calls[0]?.[0].emit;
+    calls.length = 0;
+    emit?.(evt(1)); // starts the interval
+    emit?.(evt(100_000)); // past it: the provider asks rrweb for a snapshot
+    expect(calls).toEqual(['drain', 'takeFullSnapshot']);
+  });
+
+  it('disconnects on stop and installs a fresh one on the next start', () => {
+    const { provider, calls } = watched();
+    provider.start(options());
+    provider.stop();
+    expect(calls).toContain('disconnect');
+    calls.length = 0;
+    provider.start(options());
+    expect(calls[0]).toBe('observe');
+  });
+});
