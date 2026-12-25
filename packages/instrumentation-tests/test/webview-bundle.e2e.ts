@@ -236,7 +236,11 @@ const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry be
 // 95,534 B gzip with this change (the 272 KiB raw limit, 278,528 B, exceeded by 252 B). 772 B of raw headroom, 722 B on gzip. Re-measured after rebasing onto #748 / #751: 279,295 B raw / 95,751 B gzip, 257 B of raw headroom, 505 B on gzip (main's own growth; limits unchanged). The growth is the serializer's
 // size / depth / string bounds in `@bugsee/util` `jsonSafeStringify` (`boundWidth`, the wrapper brand checks, the depth, object-count and string-length
 // tracking) that the console interceptor bundles. No structural fix: shared by every runtime.
-const RAW_BUDGET = 273 * KB;
+// Raised again, on purpose, to 275 KiB raw (281,600 B), gzip unchanged (94 KiB, 96,256 B: 18 B of headroom left), under the owner's standing approval for the Web API audit series (2026-12-25,
+// #756, measured on the shipped artifact after rebasing onto #752 / #754): origin/main was already at 280,402 B raw / 96,120 B gzip (850 B over the 273 KiB raw limit,
+// from #752 and #754, whose own e2e runs did not complete), and this change adds +203 B raw / +118 B gzip: 280,605 B raw / 96,238 B gzip. The growth is real feature
+// code in the shared `scrubTokens` (the url userinfo and nested-url rules of `stack-reflow.ts`, every runtime), no structural alternative: the console interceptor bundles it.
+const RAW_BUDGET = 275 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 const FRAME_RAW_BUDGET = 10.5 * KB;

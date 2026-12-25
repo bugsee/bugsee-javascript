@@ -1553,3 +1553,125 @@ describe('scrubStackLikeText: the escaped literal is decoded, scrubbed and re-en
     );
   }, 2000);
 });
+
+describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
+  it.each([
+    [
+      'x://u:p(w7)@h/a?r=/cb?code=c0de',
+      'x://u:%3Credacted%3E@h/a?r=%2Fcb%3Fcode%3D%253Credacted%253E',
+    ],
+    ['(x://u:p)w7@h/a?code=c0de)', '(x://u:%3Credacted%3E@h/a?code=%3Credacted%3E)'],
+  ])('redacts the password and the query of %s', (text, expected) => {
+    const out = scrubTokens(text);
+    expect(out).not.toMatch(/w7|c0de/);
+    expect(out).toBe(expected);
+  });
+
+  it.each([
+    'u:p)w7',
+    'u:p]w7',
+    'u:p}w7',
+  ])('redacts the query of a file: url whose userinfo is %s', (userinfo) => {
+    const out = scrubTokens(`file://${userinfo}@h/a?token=s3cr3t`);
+    expect(out).not.toContain('s3cr3t');
+  });
+
+  it('still ends the url at the `)` that closes a frame (no `@` follows in the token)', () => {
+    expect(scrubTokens('at f (https://h/a.js:1:2) x@y')).toBe('at f (https://h/a.js:1:2) x@y');
+    expect(scrubTokens('at f (https://h/a.js:1:2)')).toBe('at f (https://h/a.js:1:2)');
+    expect(scrubTokens('(https://u:pw7@h/a.js:1:2)')).not.toContain('pw7');
+  });
+
+  it('the userinfo ends at the last `@` before the path, a `?` or `#` ends it earlier', () => {
+    expect(scrubTokens('x://a@b)c@h/a?token=s3cr3t')).toBe(
+      'x://%3Credacted%3E@h/a?token=%3Credacted%3E',
+    );
+    expect(scrubTokens('x://a@b)c@h/a?token=s3cr3t&r=x://u:p)w7@k/')).not.toMatch(/s3cr3t|w7|b\)c/);
+    expect(scrubTokens('(file://h?token=s3cr3t)@b')).toBe('(h?token=%3Credacted%3E)@b');
+    expect(scrubTokens('(file://h#token=s3cr3t)@b')).toBe('(h#token=%3Credacted%3E)@b');
+    // a blank ends the userinfo: the `@` of the next word is not its
+    expect(scrubTokens('at f (x://h:1:2) a@b')).toBe('at f (x://h:1:2) a@b');
+    // (what follows the blank is plain text, not the url: unchanged; a userinfo that crossed the blank would read it as the url's)
+    expect(scrubTokens('file://h) a@b/c?token=s3cr3t)')).toBe('h) a@b/c?token=s3cr3t)');
+    expect(scrubTokens('(x://h?token=s3cr3t)@b')).toBe('(x://h?token=%3Credacted%3E)@b');
+    expect(scrubTokens('(x://h#token=s3cr3t)@b')).toBe('(x://h#token=%3Credacted%3E)@b');
+  });
+
+  it.each([
+    ['[', ']'],
+    ['{', '}'],
+    ['(', ')'],
+  ])('a url in %s…%s ends at the closing bracket of its query', (open, close) => {
+    expect(scrubTokens(`${open}x://h/a?token=s3cr3t${close}@b`)).toBe(
+      `${open}x://h/a?token=%3Credacted%3E${close}@b`,
+    );
+  });
+
+  it('a `<` or `>` ends the userinfo scan', () => {
+    expect(scrubTokens('<https://h>a@b')).toBe('<https://h>a@b');
+    expect(scrubTokens('(x://h>a@b')).toBe('(x://h>a@b');
+  });
+
+  it.each([
+    ['"x://h:1:2","u:p@h"', '"x://h:1:2","u:p@h"'],
+    ['"x://h",a@b', '"x://h",a@b'],
+    ["'x://h',a@b", "'x://h',a@b"],
+    ['`x://h`,a@b', '`x://h`,a@b'],
+    ['x://h<a@b', 'x://h<a@b'],
+  ])('a quote, a backtick or a `<` ends the userinfo scan: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it.each(['<', '>', '`', '"', "'", ' ', '\t', '\n'])('a %j ends the query of a url', (c) => {
+    expect(scrubTokens(`x://h/a?token=s3cr3t${c}b`)).toBe(`x://h/a?token=%3Credacted%3E${c}b`);
+  });
+
+  it('a url after a blank in the query of the url before it is read on its own', () => {
+    const out = scrubTokens('x://h/a?token=s3cr3t x://u:pw7@k/a');
+    expect(out).toBe('x://h/a?token=%3Credacted%3E x://u:%3Credacted%3E@k/a');
+  });
+
+  it('a single `/` in a query does not start a nested userinfo', () => {
+    expect(scrubTokens('(x://h/a?token=s3cr3t/p)@b')).toBe('(x://h/a?token=%3Credacted%3E)@b');
+  });
+
+  it('a url with no path, closed by a bracket, then a `@` in the same token reads the bracket as userinfo (over-redaction, never a leak)', () => {
+    expect(scrubTokens('(https://a.com),joe@b.com')).toBe('(https://%3Credacted%3E@b.com');
+  });
+
+  it('a `@` after the first `/` is not the userinfo', () => {
+    expect(scrubTokens('(https://h/a)@b')).toBe('(https://h/a)@b');
+    expect(scrubTokens('at f (https://h/a.js:1:2)@')).toBe('at f (https://h/a.js:1:2)@');
+  });
+
+  it('reads a text of many unclosed `://` and brackets once (200k characters)', () => {
+    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const t = (s: string) => {
+      const t0 = clock.now();
+      scrubTokens(s);
+      return clock.now() - t0;
+    };
+    for (const unit of [
+      'x://)',
+      'x://a)',
+      'x://a)@',
+      'x://)@/',
+      'x://a]}@x',
+      ')',
+      'x://' + ')'.repeat(50),
+      '//a)',
+      '?//a//b)@',
+      'x://a//b//',
+      'x://a?//',
+      '//',
+      '//a@)',
+    ]) {
+      expect(t(unit.repeat(Math.ceil(200000 / unit.length)))).toBeLessThan(2000);
+    }
+    expect(t(`x://${')'.repeat(200000)}`)).toBeLessThan(2000);
+    expect(t(`x://${')'.repeat(200000)}@h/a?token=s3cr3t`)).toBeLessThan(2000);
+    expect(t(`x://h/a?${'//a'.repeat(70000)}`)).toBeLessThan(2000);
+    expect(t(`file://h/a?${'//a)'.repeat(50000)}`)).toBeLessThan(2000);
+    expect(t(`x://h/a?${'a'.repeat(200000)}`)).toBeLessThan(2000);
+  });
+});

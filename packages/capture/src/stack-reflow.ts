@@ -306,6 +306,24 @@ const encode = (text: string, quote: string): string => {
   return quote === '"' ? json : json.replace(/\\"|'/g, (m) => (m === "'" ? "\\'" : '"'));
 };
 
+/** The two slashes of a url's `://` (`\/` as JSON writes one). */
+const SLASHES = String.raw`(?:\\?\/){2}`;
+/**
+ * The userinfo of a url, up to its LAST `@` (as the WHATWG parser reads it): any character a host cannot hold and a url cannot end at, a `)` / `]` / `}` too (a
+ * password may hold one, #756), up to the first `/` / `?` / `#` / blank / quote. A `)` that closes a frame, `(https://h/a.js:1:2)`, comes after a `/`, so no `@`
+ * can follow it here. It cannot cross a `/` (so cannot cross the `://` of a later url): each scan is its own stretch of text, linear.
+ */
+const USERINFO_SRC = String.raw`[^\s"'\x60<>/?#]*@`;
+/**
+ * What a url holds after its userinfo: everything up to a blank, a quote, a `<` / `>` or a closing bracket, except that a bracket inside the userinfo of a url
+ * written inside it (`?r=x://u:p)w@h/`, `//u:p)w@h`: after any `//`) is part of it, so the nested password is read too, at every depth.
+ */
+const URL_TAIL_SRC = String.raw`(?:${SLASHES}${USERINFO_SRC}|[^\s"'\x60<>)\]}])*`;
+/** What follows the slashes of a url's `://`: its userinfo, then its {@link URL_TAIL_SRC}. */
+const URL_REST = String.raw`(?:${USERINFO_SRC})?${URL_TAIL_SRC}`;
+const USERINFO = new RegExp(USERINFO_SRC, 'y');
+const URL_TAIL = new RegExp(URL_TAIL_SRC, 'y');
+
 /**
  * A url (its scheme is the whole run of scheme characters before the `:`, anchored at the START of the run by a non-scheme character or the start of the text,
  * so a long run is scanned once, not from every position of it; no lookbehind, an old WebView does not parse one; leading digits and `+.-` of the run, which
@@ -313,8 +331,10 @@ const encode = (text: string, quote: string): string => {
  * are not decoded) a `data:` url or an absolute local path (a POSIX one, a drive one with any run of separators: JSON doubles them; `\/` for a slash),
  * `:line:col` included. At the START of the text the url form is tried first (the path form's `^` would read `c://h/a;b?token=x` as a drive path that ends at the `;`); after a delimiter the path form is tried first, as it always was: a delimiter then `C://x` is a drive path.
  */
-const TOKEN =
-  /^([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'`)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'`,;()<>[\]{}|]*)|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s"'`<>)\]}]*)/gi;
+const TOKEN = new RegExp(
+  String.raw`^([\d+.-]*)([a-z][a-z\d+.-]*:${SLASHES}${URL_REST})|(^|\\[ntr]|[^\w.\\/~%+-])(data:[^\s"'\x60)]*|(?:[A-Za-z]:[\\/]+|\\?\/)[^\s"'\x60,;()<>[\]{}|]*)|([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:${SLASHES}${URL_REST})`,
+  'gi',
+);
 
 /**
  * A url (the scheme run anchored at its start by a character that is not a scheme character: no lookbehind; leading digits and `+.-` stay in front of the
@@ -323,18 +343,20 @@ const TOKEN =
  */
 const URL_START = /(^|[^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:(?:\\?\/){2})/gi;
 const URL_STOP = /[\s"'`<>)\]}?#]|[^a-z\d+.@-][\d+.-]*[a-z][a-z\d+.-]*:(?:\\?\/){2}/gi;
-const URL_END = /[\s"'`<>)\]}]/g;
 /** A url the frame rules read as a path (they keep a `file:` / `webpack:` userinfo): left to the path pass, as a `data:` one is redacted whole there. */
 const PATH_SCHEME = /^(?:file|webpack|data):/i;
 
 /** Where the url segment whose `://` ends at `from` ends: at the end of the url, or at the anchor of the next url if that comes before a `?` / `#` (a url after one is a value of the query). */
 const urlSegmentEnd = (text: string, from: number): number => {
+  USERINFO.lastIndex = from;
+  if (USERINFO.test(text)) from = USERINFO.lastIndex;
   URL_STOP.lastIndex = from;
   const stop = URL_STOP.exec(text);
   if (stop === null) return text.length;
   if (stop[0] !== '?' && stop[0] !== '#') return stop.index;
-  URL_END.lastIndex = stop.index;
-  return URL_END.exec(text)?.index ?? text.length;
+  URL_TAIL.lastIndex = stop.index;
+  URL_TAIL.test(text);
+  return URL_TAIL.lastIndex;
 };
 
 /**

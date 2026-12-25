@@ -26,7 +26,10 @@ const piece = fc.oneof(
     arbitrary: fc.constantFrom('file', 'http', 'https', 'webpack', 'data', 'v1.0.0-', 'n', 'C'),
   },
   { weight: 3, arbitrary: fc.constantFrom(':', '://', ':\\/\\/', '//', '\\/', '/', ':/') },
-  { weight: 2, arbitrary: fc.constantFrom(' ', '\n', '\\n', '\\t', '\\', '"', "'", '(', ')', ',') },
+  {
+    weight: 2,
+    arbitrary: fc.constantFrom(' ', '\n', '\\n', '\\t', '\\', '"', "'", '(', ')', ']', '}', ','),
+  },
   {
     weight: 2,
     arbitrary: fc.constantFrom(
@@ -171,5 +174,116 @@ describe('scrubTokens (#747): a url whose query holds a url or a path is sanitiz
       const text = `${c}x://u:pw7;a@h/a?r=https://k/cb?code=c0de`;
       expect(leaked(scrubTokens(text)), JSON.stringify(text)).toBe(0);
     }
+  });
+});
+
+describe('scrubTokens (#756): a closing bracket inside a userinfo, in a generated mix', () => {
+  // A `data:` body right after a url (`x://u:pw@h&u=data:text/plain,b0dy`, with or without a bracket) is read as part of the url and kept: a gap that exists
+  // without any bracket (#759), so this mix holds no `data:` piece and checks the password and the query secrets absolutely.
+  const part = fc.constantFrom(
+    'x',
+    'C',
+    'https',
+    'file',
+    '://',
+    ':\\/\\/',
+    'u:p)w7@',
+    'u:p]w7}@',
+    'u:(w7)@',
+    'h.ex',
+    '/a',
+    ',',
+    ';',
+    '?token=s3cr3t',
+    '&r=x://u:p)w7@k/cb?code=c0de',
+    ')',
+    ']',
+    ' ',
+    '(',
+    ':1:2',
+    '#',
+  );
+  it('leaks no userinfo password after a scheme and `://`', () => {
+    fc.assert(
+      fc.property(
+        fc.array(part, { maxLength: 14 }).map((p) => p.join('')),
+        fc.constantFrom('x', 'C', 'https'),
+        fc.constantFrom('://', ':\\/\\/'),
+        fc.constantFrom('u:p)w7@', 'u:p]w7}@', 'u:(w7)@'),
+        (junk, scheme, sep, userinfo) => {
+          // (the junk may hold its own secrets as plain text, and may close the url early: only what follows the scheme directly is the url)
+          const text = `${scheme}${sep}${userinfo}h/a?token=s3cr3t${junk.replace(/w7|c0de|s3cr3t/g, '')}`;
+          expect(scrubTokens(text), JSON.stringify(text)).not.toMatch(/w7|s3cr3t/);
+        },
+      ),
+      { numRuns: 3000 },
+    );
+  });
+});
+
+describe('scrubTokens (#756): a closing bracket inside a userinfo does not end the url', () => {
+  // (`p(w7)` and `p,w7` are the same userinfo class: what is read is up to the `@`)
+  const USERINFO = ['u:p)w7', 'u:p(w7)', 'u:p]w7', 'u:p}w7', 'u:)w7', 'u:p)w7)', 'u:p)}]w7', ')w7'];
+  const querySecrets = (s: string): number =>
+    ['s3cr3t', 'c0de'].filter((x) => s.includes(x)).length;
+  const TAILS = [
+    '/a?r=/cb?code=c0de',
+    '/a?token=s3cr3t',
+    '/a,b?token=s3cr3t&u=https://k/cb?code=c0de',
+    // a url with such a userinfo as the VALUE of a query or a fragment
+    '/a?next=x://u:p)w7@k/cb?code=c0de',
+    '/a#next=https://u:p]w7@k/cb?code=c0de',
+    '/a?n=x:\\/\\/u:p}w7@k/&token=s3cr3t',
+  ];
+
+  it('after every ASCII character, for a one-letter, a drive, a multi-letter and a long scheme', () => {
+    for (const c of ['', ...ASCII, ' /']) {
+      for (const scheme of ['x', 'C', 'https', 'abc', 'v1.0-zz']) {
+        for (const userinfo of USERINFO) {
+          for (const tail of TAILS) {
+            for (const sep of ['://', ':\\/\\/']) {
+              const text = `${c}${scheme}${sep}${userinfo}@h${tail}`;
+              expect(leaked(scrubTokens(text)), JSON.stringify(text)).toBe(0);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  // A `file:` / `webpack:` url keeps its userinfo in the frame rules whatever it holds (`file://u:pw7@h/a` is left as `u:pw7@h/a`: not a bracket matter, tracked
+  // apart); what the bracket changed is that the url ended there and its QUERY was read as a path.
+  it('for the url forms the path pass reads (file, webpack): the query secrets', () => {
+    // (after a `/` or a path a `file:` url is read as a path token that ends at a `,` / `)`: #755, the same is true without any bracket)
+    for (const c of ['', ...ASCII.filter((x) => x !== '/')]) {
+      for (const scheme of ['file', 'webpack']) {
+        for (const userinfo of USERINFO) {
+          for (const tail of TAILS) {
+            const text = `${c}${scheme}://${userinfo}@h${tail}`;
+            expect(querySecrets(scrubTokens(text)), JSON.stringify(text)).toBe(0);
+          }
+        }
+      }
+    }
+  });
+
+  it('for any prefix and any generated mix of userinfo, host, path and query', () => {
+    const part = fc.constantFrom(...USERINFO);
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...ASCII),
+        fc.constantFrom('x', 'C', 'https'),
+        fc.constantFrom('://', ':\\/\\/'),
+        part,
+        fc.constantFrom('', ':80'),
+        fc.constantFrom(...TAILS),
+        fc.constantFrom('', ')', ' end', ':1:2)', ',', ';'),
+        (c, scheme, sep, userinfo, port, tail, after) => {
+          const text = `${c}${scheme}${sep}${userinfo}@h${port}${tail}${after}`;
+          expect(leaked(scrubTokens(text)), JSON.stringify(text)).toBe(0);
+        },
+      ),
+      { numRuns: 3000 },
+    );
   });
 });
