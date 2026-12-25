@@ -378,10 +378,10 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
 
   // 4096 one-area children cannot collapse (nothing is bigger than one area). They bubble while unplaced (cheap),
   // and their frame elements appear afterwards, so the one snapshot below composes them all.
-  const swarm = (extra: SecureArea[]) => {
+  const swarm = (extra: SecureArea[], count = 4096) => {
     const els: FakeFrame[] = [];
     const { c, send, win } = setup({ doc: els });
-    const wins = Array.from({ length: 4096 }, () => ({ parent: win }));
+    const wins = Array.from({ length: count }, () => ({ parent: win }));
     for (const w of wins) {
       send(w, [A]);
     }
@@ -391,6 +391,13 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
     });
     return c;
   };
+
+  it('exactly at the cap (4095 one-area children + the whole-frame rect = 4096) the list is kept, not collapsed to one rect', () => {
+    const out = swarm([A], 4095).snapshot();
+    expect(out).toHaveLength(4096);
+    expect(out.at(-1)).toEqual(FAIL_CLOSED_AREA);
+    expect(out[0]).toEqual(placed(0, 0));
+  });
 
   it('the total-cap fallback keeps it too (4096 one-area placed children + a focused unplaced one)', () => {
     expect(swarm([FOCUSED]).snapshot()).toEqual([WHOLE_FOCUSED]);
