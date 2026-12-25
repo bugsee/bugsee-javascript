@@ -1733,6 +1733,8 @@ async function buildLaunch(
   const originReporting =
     asyncOrigins === undefined ? undefined : createAsyncOriginReporting(asyncOrigins, parseStack);
   // A launch that throws after the hook went in must not leave the global wrapped (a later launch would then see our marker and stay out).
+  let built: ReturnType<typeof createClient> | undefined;
+  let releaseDiskFeed: (() => void) | undefined;
   try {
     const client = createClient({
       // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
@@ -1780,6 +1782,7 @@ async function buildLaunch(
       ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
     });
+    built = client;
 
     clientRef = client;
 
@@ -2482,6 +2485,7 @@ async function buildLaunch(
             ...(options.onError !== undefined ? { onError: options.onError } : {}),
           })
         : undefined;
+    releaseDiskFeed = stopDiskFeed;
     client.launch();
 
     // Recovery on the next launch. Self's own namespaces are empty (a fresh instanceId per launch), so the
@@ -2905,6 +2909,17 @@ async function buildLaunch(
   } catch (error) {
     asyncOrigins?.stop();
     releaseFlipWatch?.();
+    // The providers (input, UI breadcrumbs, ...) were started by `client.launch()` and hold DOM listeners and shared observers: stop the
+    // half-built client so a failed launch leaves none behind (#787). Best effort, and the launch's own error is the one thrown.
+    envCollectionStopped = true; // the deferred permissions/GPU probe must not run for a launch that failed
+    releaseDiskFeed?.();
+    selfProfiler?.stop();
+    // Then, in the order stop() uses: halt the providers, commit the capture store's queued writes, and ONLY THEN release the liveness locks +
+    // IndexedDB stores (closing them under a write queue loses its tail), so a dead launch stops reading as alive to sibling tabs.
+    void (built?.stop() ?? Promise.resolve(true))
+      .then(() => captureStore.flush?.())
+      .then(noop, noop)
+      .then(() => coexistence.release());
     throw error;
   }
 }

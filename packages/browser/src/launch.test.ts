@@ -2045,6 +2045,28 @@ describe('launch', () => {
       expect(profile.nodes[1]?.callFrame.url).not.toContain('SECRET123');
     });
 
+    it('a launch that throws after the profiler started stops it (#787)', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            transport: uploadTransport(),
+            captureStore: memStore(),
+            profiling: true,
+            scheduler,
+          }),
+        ),
+      ).rejects.toThrow('scheduler refused');
+      expect(made[0]?.stop).toHaveBeenCalledTimes(1);
+    });
+
     it('defaults to a 10 ms interval and stops the profiler with the client', async () => {
       vi.stubGlobal('Profiler', FakeProfiler);
       const client = await launchTracked(
@@ -4831,6 +4853,139 @@ describe('launch', () => {
       expect(p.win.Promise).toBe(Promise);
     });
 
+    it('a launch that throws after the providers started stops them: no document listener is left, and a later launch then stop leaves none (#787)', async () => {
+      const p = pageWindow();
+      const doc = fakeWindow();
+      const total = (): number =>
+        ['pointerdown', 'pointerup', 'change', 'submit', 'focusin', 'keydown', 'click'].reduce(
+          (n, type) => n + doc.count(type),
+          0,
+        );
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: p.win,
+            document: doc.win as unknown as Document,
+            captureStore: memStore(),
+            captureInteractions: true,
+            scheduler,
+          }),
+        ),
+      ).rejects.toThrow('scheduler refused');
+      expect(total()).toBe(0);
+      await launchTracked(
+        'tok',
+        baseOptions({
+          window: p.win,
+          document: doc.win as unknown as Document,
+          captureStore: memStore(),
+          captureInteractions: true,
+        }),
+      );
+      expect(total()).toBeGreaterThan(0);
+      await Promise.all(clientsStop());
+      expect(total()).toBe(0);
+    });
+
+    it('a launch that throws after the disk-space feed went in releases it (no visibilitychange listener left) (#787)', async () => {
+      vi.stubGlobal('navigator', {
+        language: 'en-US',
+        storage: { estimate: () => Promise.resolve({ usage: 1, quota: 10 * 1024 * 1024 }) },
+      });
+      const p = pageWindow();
+      const doc = fakeWindow();
+      const held: string[] = [];
+      const released: string[] = [];
+      const locks: LockManagerLike = {
+        request(name, options, callback) {
+          if (options.ifAvailable) return Promise.resolve(callback({ name }));
+          held.push(name);
+          void Promise.resolve(callback({ name })).then(() => released.push(name));
+          return new Promise<never>(() => {});
+        },
+      };
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      try {
+        await expect(
+          launch(
+            'tok',
+            baseOptions({
+              window: p.win,
+              document: doc.win as unknown as Document,
+              persist: true,
+              indexedDB: new IDBFactory(),
+              locks,
+              scheduler,
+            }),
+          ),
+        ).rejects.toThrow('scheduler refused');
+        expect(doc.count('visibilitychange')).toBe(0);
+        // the instance's liveness lock is let go too: a dead launch must not read as alive to sibling tabs
+        expect(held.length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+          expect(released).toEqual(held);
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('a failed launch commits the capture store before it releases the instance locks, and leaves no window listener (#787)', async () => {
+      const p = pageWindow();
+      const order: string[] = [];
+      const store = memStore();
+      const flush = (): Promise<void> => {
+        order.push('flush');
+        return Promise.resolve();
+      };
+      const locks: LockManagerLike = {
+        request(name, options, callback) {
+          if (options.ifAvailable) return Promise.resolve(callback({ name }));
+          void Promise.resolve(callback({ name })).then(() => order.push('release'));
+          return new Promise<never>(() => {});
+        },
+      };
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: p.win,
+            captureStore: Object.assign(store, { flush }),
+            persist: true,
+            indexedDB: new IDBFactory(),
+            locks,
+            scheduler,
+          }),
+        ),
+      ).rejects.toThrow('scheduler refused');
+      await vi.waitFor(() => {
+        expect(order).toContain('release');
+      });
+      expect(order.indexOf('flush')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('flush')).toBeLessThan(order.indexOf('release'));
+      for (const type of ['error', 'unhandledrejection', 'rejectionhandled']) {
+        expect(p.w.count(type)).toBe(0);
+      }
+    });
+
     it('stays out when the window Promise was replaced by someone else', async () => {
       const w = fakeWindow();
       class Zone extends (Promise as unknown as new () => object) {}
@@ -6478,6 +6633,33 @@ describe('launchCore — async environment values (UA-CH, permissions, GPU)', ()
     const { internals } = await launchReal({ capturePermissions: true });
     await vi.waitFor(() => expect(internals?.getEnvironment().app?.permissions).toBeDefined());
     expect(internals?.getEnvironment().hardware).not.toHaveProperty('gpu');
+  });
+
+  it('a launch that throws afterwards never runs the deferred permissions/GPU probe (#787)', async () => {
+    const query = vi.fn(async () => ({ state: 'granted' }));
+    stubBrowser({ ...richNavigator, permissions: { query } });
+    const idle: Array<() => void> = [];
+    const scheduler = {
+      setInterval: () => {
+        throw new Error('scheduler refused');
+      },
+      clearInterval: () => {},
+    };
+    await expect(
+      launchCore(
+        'tok',
+        baseOptions({
+          systemProbe: undefined,
+          window: withRequestIdle((cb) => idle.push(cb)),
+          capturePermissions: true,
+          scheduler,
+        }),
+      ),
+    ).rejects.toThrow('scheduler refused');
+    expect(idle).toHaveLength(1);
+    idle[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(query).not.toHaveBeenCalled();
   });
 
   it('reads only the GPU when only captureGpu is on', async () => {
