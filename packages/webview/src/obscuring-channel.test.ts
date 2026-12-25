@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createObscuringChannel } from './obscuring-channel';
-import { FAIL_CLOSED_AREA } from './obscuring-source';
+import { FAIL_CLOSED_FOCUSED_AREA } from './obscuring-source';
 import type { SecureMessage } from './protocol';
 
 const el = (top: number) => ({
@@ -185,8 +185,8 @@ describe('createObscuringChannel — fail-closed snapshot', () => {
     const parsed = JSON.parse(channel.snapshot()) as unknown[];
     // Not merely "non-empty": it must be the area that covers everything, or native masks a strip and
     // leaves the rest of the screen readable.
-    expect(parsed).toEqual([FAIL_CLOSED_AREA]);
-    expect(parsed[0]).toMatchObject({ type: 'hidden', top: 0, left: 0 });
+    expect(parsed).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    expect(parsed[0]).toMatchObject({ type: 'text', focused: true, top: 0, left: 0 });
     expect(errors.length).toBeGreaterThan(0);
   });
 });

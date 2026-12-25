@@ -7,7 +7,7 @@ import {
 } from './obscuring-composer';
 import {
   collectSecureAreas,
-  FAIL_CLOSED_AREA,
+  FAIL_CLOSED_FOCUSED_AREA,
   type MutationObserverCtor,
   type ResizeObserverCtor,
 } from './obscuring-source';
@@ -143,7 +143,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     stop: () => guard(() => composer.stop(), undefined),
     emit: () => guard(() => composer.refresh(), undefined), // the native `snapshot` command re-posts rects
     snapshot: () =>
-      guard(() => JSONStringify(composer.snapshot()), JSONStringify([FAIL_CLOSED_AREA])),
+      guard(() => JSONStringify(composer.snapshot()), JSONStringify([FAIL_CLOSED_FOCUSED_AREA])),
     probe: () =>
       guard(() => {
         collectSecureAreas(

@@ -462,7 +462,8 @@ describe('a frame scan that throws (a hostile or broken shadow root) cannot lose
     onCompose.mockClear();
     onError.mockClear();
     send({ parent: {} });
-    expect(onError).toHaveBeenCalledTimes(1); // the scan failure, reported once
+    send({ parent: {} });
+    expect(onError).toHaveBeenCalledTimes(1); // the scan failure, reported once per episode, not per message
     expect(onCompose).not.toHaveBeenCalled();
   });
 });

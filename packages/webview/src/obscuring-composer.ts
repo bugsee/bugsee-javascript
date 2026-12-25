@@ -1,7 +1,15 @@
-import { ArrayFrom, ArrayIsArray, MathFloor, NumberIsFinite, ObjectFreeze } from '@bugsee/util';
+import {
+  ArrayFrom,
+  ArrayIsArray,
+  guardedSink,
+  MathFloor,
+  NumberIsFinite,
+  ObjectFreeze,
+} from '@bugsee/util';
 import {
   createObscuringSource,
   FAIL_CLOSED_AREA,
+  FAIL_CLOSED_FOCUSED_AREA,
   type MutationObserverCtor,
   type ResizeObserverCtor,
   type SecureDocument,
@@ -102,7 +110,9 @@ export function createObscuringComposer(opts: {
   onError?: (error: unknown) => void;
 }): ObscuringComposer {
   const { document, window, isTopFrame, onCompose } = opts;
-  const onError = opts.onError;
+  // The host's sink, made safe ONCE: it is called from event handlers and catch blocks, where a throw would reach the page or
+  // stop a fail-closed push.
+  const onError = guardedSink(opts.onError);
   // Raw child-VIEWPORT areas keyed by the bubbling child window (re-mapped fresh at compose time).
   const childAreas = new Map<unknown, readonly SecureArea[]>(); // COLLAPSED marks an over-cap child
   let ownAreas: readonly SecureArea[] = [];
@@ -239,7 +249,7 @@ export function createObscuringComposer(opts: {
           kids.some((k) => k.focus || k.areas.some((a) => a.focused === true)) ||
           wholeFocus ||
           ownAreas.some((a) => a.focused === true);
-        return [focus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA];
+        return [focus ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA];
       }
       total -= biggest.areas.length - 1;
       biggest.collapsed = true;
@@ -261,9 +271,7 @@ export function createObscuringComposer(opts: {
       }
     }
     if (wholeFrame) {
-      result.push(
-        wholeFocus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA,
-      );
+      result.push(wholeFocus ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA);
     }
     return result;
   };
@@ -282,9 +290,7 @@ export function createObscuringComposer(opts: {
       ) {
         // keep the keyboard signal: a focused (or claimed-focused) area in the input survives the whole-frame answer
         return [
-          areas.some((x) => x.focused === true)
-            ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true }
-            : FAIL_CLOSED_AREA,
+          areas.some((x) => x.focused === true) ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA,
         ];
       }
     }
@@ -297,22 +303,66 @@ export function createObscuringComposer(opts: {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     const composed = composeOrFailClosed();
-    if (isTopFrame) {
-      onCompose?.(
-        bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
-      );
-    } else {
-      window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed) }, '*');
+    try {
+      if (isTopFrame) {
+        onCompose?.(
+          bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
+        );
+      } else {
+        window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed) }, '*');
+      }
+    } catch (error) {
+      // the scroll read (or the post) failed on a freshness or bubble path: a push that never arrives leaves native's list
+      // stale, so answer with the whole-frame rect instead of throwing into the page or the source
+      source.invalidate(); // the real set was not delivered: forget the baseline so the next check pushes it again
+      reportCompose(error); // the original error first (the sink failure of failClosed() is the same episode)
+      failClosed();
+      return;
+    }
+    if (composeOk) {
+      composeBroken = false; // the whole push worked (the scroll read and the post too): the next failure is a new episode
+    }
+  };
+
+  /** Is a soft keyboard (possibly) up for a field of THIS frame? From what is stored: own areas, every child's
+   *  areas, and a child that collapsed unread (its focus is unknown, so it is claimed). */
+  const storedFocus = (): boolean => {
+    if (ownAreas.some((a) => a.focused === true)) {
+      return true;
+    }
+    for (const areas of childAreas.values()) {
+      if (areas === COLLAPSED || areas.some((a) => a.focused === true)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  /** The whole-frame answer of every fail-closed path: it keeps the keyboard-hide signal (#775). */
+  const failClosedArea = (): SecureArea =>
+    storedFocus() ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA;
+
+  /** A failure of the compose / push / pull path (a broken shadow root, a scroll read) is reported once per episode, not on
+   *  every freshness check; an episode ends when a whole push or pull works. The SOURCE's own failures (collector, attach,
+   *  teardown) are different failures and always reach `onError`. */
+  let composeBroken = false;
+  let composeOk = true; // did the compose inside the current push succeed?
+  const reportCompose = (error: unknown): void => {
+    if (!composeBroken) {
+      composeBroken = true;
+      onError?.(error);
     }
   };
 
   /** Compose, or answer with the whole-frame rect — never with silence. */
   const composeOrFailClosed = (): SecureArea[] => {
     try {
-      return compose();
+      const composed = compose();
+      composeOk = true;
+      return composed;
     } catch (error) {
-      onError?.(error);
-      return [FAIL_CLOSED_AREA];
+      composeOk = false;
+      reportCompose(error);
+      return [failClosedArea()];
     }
   };
 
@@ -320,15 +370,15 @@ export function createObscuringComposer(opts: {
   const failClosed = (): void => {
     try {
       if (isTopFrame) {
-        onCompose?.([FAIL_CLOSED_AREA]);
+        onCompose?.([failClosedArea()]);
       } else {
         window?.parent?.postMessage(
-          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [FAIL_CLOSED_AREA] },
+          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [failClosedArea()] },
           '*',
         );
       }
     } catch (error) {
-      onError?.(error);
+      reportCompose(error); // a sink that keeps throwing is one episode too
     }
   };
 
@@ -351,7 +401,7 @@ export function createObscuringComposer(opts: {
     try {
       placed = frameIn(frames(true), e.source) !== undefined;
     } catch (error) {
-      onError?.(error); // a root that cannot be scanned: the direct-child check below decides
+      reportCompose(error); // a root that cannot be scanned: the direct-child check below decides
     }
     if (!placed && !isDirectChild(e.source)) {
       return;
@@ -366,7 +416,16 @@ export function createObscuringComposer(opts: {
   };
 
   /** The part of the composed output this frame's own rects do not capture: where each child frame sits now. */
+  let unreadable = 0;
   const layoutSignature = (): string => {
+    try {
+      return readLayout();
+    } catch (error) {
+      reportCompose(error); // the same frame reads that make compose() throw: one report per episode
+      return `!${unreadable++}`; // unknown is never "unchanged": a different value each time, so the set is re-posted
+    }
+  };
+  const readLayout = (): string => {
     const parts: Array<number | string> = [];
     const list = frames();
     for (const win of childAreas.keys()) {
@@ -410,10 +469,12 @@ export function createObscuringComposer(opts: {
       try {
         ownAreas = source.snapshot(); // fresh own areas for the synchronous native pull
         const composed = compose();
-        return bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
+        const out = bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
+        composeBroken = false; // the whole pull worked: the next failure is a new episode
+        return out;
       } catch (error) {
-        onError?.(error);
-        return [FAIL_CLOSED_AREA];
+        reportCompose(error);
+        return [failClosedArea()];
       }
     },
     refresh(): void {
@@ -426,14 +487,10 @@ export function createObscuringComposer(opts: {
       // current one (Android) discards the payload and treats the message purely as a freshness
       // signal that triggers `requestSnapshot` — so a push that never arrives is a pull that never
       // happens, and the mask goes stale either way.
-      try {
-        ownAreas = source.snapshot();
-        source.invalidate(); // this post is the new baseline for the change gate
-        emit();
-      } catch (error) {
-        onError?.(error);
-        failClosed();
-      }
+      // Nothing here can throw: the source answers a failed read with the whole-frame rect, and emit() guards every other step.
+      ownAreas = source.snapshot();
+      source.invalidate(); // this post is the new baseline for the change gate
+      emit();
     },
     start(): void {
       try {

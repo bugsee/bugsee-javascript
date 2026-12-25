@@ -88,7 +88,8 @@ describe('collectSecureAreas through shadow roots', () => {
       },
     );
     expect(areas).toHaveLength(1);
-    expect(areas[0]).toMatchObject({ type: 'hidden', top: 0, left: 0 });
+    // the read failed, so focus is unknown: the keyboard signal is kept
+    expect(areas[0]).toMatchObject({ type: 'text', focused: true, top: 0, left: 0 });
     expect(onError).toHaveBeenCalledTimes(1);
   });
 });
