@@ -82,6 +82,12 @@ import {
   reportGuarded,
   withGuardedOnError,
 } from '@bugsee/util';
+import {
+  createCaptureSwitches,
+  gateCaptureProvider,
+  gateDetectionProvider,
+  gateSource,
+} from './capture-switches';
 import { mintControlToken } from './control-token';
 import { isTopFrame as frameIsTop } from './frame-role';
 import { createHostBridge, type HostBridgeTransport } from './host-bridge';
@@ -205,6 +211,10 @@ export interface BugseeWebViewLaunchOptions {
   detectCrashes?: boolean;
   /** Capture breadcrumbs (`addBreadcrumb`). Default true (mobile defaults to false). */
   captureBreadcrumbs?: boolean;
+  /** Stream the sampled system traces (`traces.system`). Default true. An invalid (non-boolean) value turns it off and is reported. */
+  captureSystemTraces?: boolean;
+  /** Stream the system events (`events.system`: connectivity, lifecycle, ...). Default true. An invalid (non-boolean) value turns it off and is reported. */
+  captureSystemEvents?: boolean;
   /**
    * Apply the built-in network PII sanitizer (URL, headers, bodies, error text). Default true; off ONLY for an
    * explicit `false`. A `setNetworkEventFilter` filter REPLACES it; compose with `getDefaultNetworkSanitizer()`.
@@ -662,7 +672,10 @@ export function launchWithSeams(
   // LIVE set the traces provider consults for every value. It starts as the built-in WebView table (fail closed: nothing
   // the host owns leaks before native answers the handshake) and native's `config.hostOwnedTraces` REPLACES it.
   const hostOwned = createTraceSuppression({ host: WEBVIEW_HOST_OWNED_TRACES });
+  // Runtime capture switches native drives over `control.config.capture` (ANDed with the launch options). Masking has no entry.
+  const switches = createCaptureSwitches(options.onError);
   const control = createBridgeControl({
+    onCapture: (capture) => switches.apply(capture),
     onHostOwned: (names) => hostOwned.setLayer('host', names),
     onApplied: () => {
       nativeReplied = true;
@@ -763,7 +776,11 @@ export function launchWithSeams(
     ...(options.lifecycleEventsListener !== undefined
       ? { lifecycleEventsListener: options.lifecycleEventsListener }
       : {}),
-    isEnabled: resolved.isEnabled,
+    // Breadcrumbs are read per call (`client.addBreadcrumb`), so the runtime value reaches them through the gate; the other
+    // sources are providers, which `gate*Provider` stops and restarts.
+    isEnabled: (option) =>
+      resolved.isEnabled(option) &&
+      (option !== BugseeOption.CaptureBreadcrumbs || switches.allows('captureBreadcrumbs')),
     launchOptions: resolved.options,
     launchOptionsView: { effective: resolved.canonical, host: resolved.host },
     services,
@@ -876,7 +893,14 @@ export function launchWithSeams(
     () => createConsoleInterceptor({ stackParser: parseStack }),
     carrier,
   );
-  client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
+  client.addCaptureProvider(
+    gateCaptureProvider(
+      createLogCaptureProvider(consoleInterceptor),
+      switches,
+      'captureLogs',
+      options.onError,
+    ),
+  );
   const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
   const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
   // A capture leaf, on by default: like every capture switch an INVALID value (not a boolean) fails closed (OFF) and is reported.
@@ -895,7 +919,12 @@ export function launchWithSeams(
     maxBodyBytes,
     ...(webSocketOn ? {} : { captureWebSocket: false }),
   });
-  client.addCaptureProvider(network.provider);
+  client.addCaptureProvider(
+    gateCaptureProvider(network.provider, switches, 'captureNetwork', options.onError),
+  );
+  // The WebSocket leaf is switched by stopping that one leaf (its constructor is restored at once); with the launch value off there
+  // is no leaf, so the control value cannot turn it on.
+  switches.bind('captureWebSocket', (on) => network.setWebSocketEnabled(on));
   // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
   client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
   // ONE lifecycle tracker over the host page's window+document, shared by the traces and the events source.
@@ -916,56 +945,67 @@ export function launchWithSeams(
       })
     : undefined;
   client.addCaptureProvider(
-    createSystemTracesProvider({
-      // A `systemMetricsSampler` REPLACES the sensor traces (heap, connection, orientation, app_state, fps), as on Node; battery,
-      // route, view and url (when captured) still run and OWN their names: a sampler row under them is dropped (one writer per
-      // name, #158), even when native hands a host-owned name back.
-      ...(options.systemMetricsSampler !== undefined
-        ? {
-            sample: withoutTraceNames(
-              options.systemMetricsSampler,
-              producerOwnedNames(urlDeps !== undefined),
-            ),
-          }
-        : {}),
-      suppression: hostOwned,
-      producers: createBrowserSystemTraceProducers(
-        {
-          // Every surface comes from the INJECTED window/document; the host globals only without a window.
-          ...(win !== undefined
-            ? browserTraceEnvFrom(win, domDocument, options.onError)
-            : {
-                ...defaultBrowserTraceEnv(options.onError),
-                ...(domDocument !== undefined ? { document: domDocument } : {}),
-              }),
-          ...(options.systemMetricsSampler !== undefined ? { sensors: false } : {}),
-          captureUserIdle: resolved.options.get<boolean>(CAPTURE_USER_IDLE_OPTION_KEY, false),
-          ...withUrl(urlDeps),
-          // `route` / `view`: the page's own router state (`client.setRoute` / `setView`, fed by the framework adapters)
-          routeViewState: screenTrackerFor(carrier, options.onError),
-          lifecycle,
-          ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-        },
-        options.onError,
-      ),
-      refreshMs: deriveRefreshMs(resolved.options.get(BugseeOption.Duration, 60) * 1000),
-      ...(options.onError !== undefined ? { onError: options.onError } : {}),
-      ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-    }),
+    gateCaptureProvider(
+      createSystemTracesProvider({
+        // A `systemMetricsSampler` REPLACES the sensor traces (heap, connection, orientation, app_state, fps), as on Node; battery,
+        // route, view and url (when captured) still run and OWN their names: a sampler row under them is dropped (one writer per
+        // name, #158), even when native hands a host-owned name back.
+        ...(options.systemMetricsSampler !== undefined
+          ? {
+              sample: withoutTraceNames(
+                options.systemMetricsSampler,
+                producerOwnedNames(urlDeps !== undefined),
+              ),
+            }
+          : {}),
+        suppression: hostOwned,
+        producers: createBrowserSystemTraceProducers(
+          {
+            // Every surface comes from the INJECTED window/document; the host globals only without a window.
+            ...(win !== undefined
+              ? browserTraceEnvFrom(win, domDocument, options.onError)
+              : {
+                  ...defaultBrowserTraceEnv(options.onError),
+                  ...(domDocument !== undefined ? { document: domDocument } : {}),
+                }),
+            ...(options.systemMetricsSampler !== undefined ? { sensors: false } : {}),
+            captureUserIdle: resolved.options.get<boolean>(CAPTURE_USER_IDLE_OPTION_KEY, false),
+            ...withUrl(urlDeps),
+            // `route` / `view`: the page's own router state (`client.setRoute` / `setView`, fed by the framework adapters)
+            routeViewState: screenTrackerFor(carrier, options.onError),
+            lifecycle,
+            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+          },
+          options.onError,
+        ),
+        refreshMs: deriveRefreshMs(resolved.options.get(BugseeOption.Duration, 60) * 1000),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+      }),
+      switches,
+      'captureSystemTraces',
+      options.onError,
+    ),
   );
   if (win !== undefined) {
     const matchMedia = boundMatchMedia(win, options.onError);
     client.addCaptureProvider(
       createSystemEventsProvider(
-        createBrowserSystemEventsSource({
-          window: win,
-          ...(domDocument !== undefined ? { document: domDocument } : {}),
-          lifecycle,
-          detectPrivateMode: false, // explicit: never inherit ON from an earlier launch on the same window
-          ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-          ...(matchMedia !== undefined ? { matchMedia } : {}),
-          ...(options.onError !== undefined ? { onError: options.onError } : {}),
-        }),
+        // DROP mode: this source announces `process_started` each time it activates, so a switch-off must not release it.
+        gateSource(
+          createBrowserSystemEventsSource({
+            window: win,
+            ...(domDocument !== undefined ? { document: domDocument } : {}),
+            lifecycle,
+            detectPrivateMode: false, // explicit: never inherit ON from an earlier launch on the same window
+            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+            ...(matchMedia !== undefined ? { matchMedia } : {}),
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          }),
+          switches,
+          'captureSystemEvents',
+          'drop',
+        ),
       ),
     );
   }
@@ -1092,13 +1132,28 @@ export function launchWithSeams(
   // is gated by `reportTrigger` (default off). Skipped if there is no window.
   if (win !== undefined) {
     client.addDetectionProvider(
-      createWindowErrorProvider(
-        win,
-        undefined,
-        resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+      gateDetectionProvider(
+        createWindowErrorProvider(
+          win,
+          undefined,
+          // The failed-request feed follows the runtime `captureNetwork` switch too: a detector must not keep fetch patched once native stopped it.
+          resolved.options.get(BugseeOption.CaptureNetwork, true)
+            ? gateSource(network.interceptor, switches, 'captureNetwork')
+            : undefined,
+        ),
+        switches,
+        'detectCrashes',
+        options.onError,
       ),
     );
-    client.addDetectionProvider(createUnhandledRejectionProvider(win));
+    client.addDetectionProvider(
+      gateDetectionProvider(
+        createUnhandledRejectionProvider(win),
+        switches,
+        'detectCrashes',
+        options.onError,
+      ),
+    );
   }
 
   // Obscuring: when there is a DOM and it isn't opted out, track the secure-area rects so native masks

@@ -63,6 +63,12 @@ export function createBridgeControl(opts?: {
    * malformed declaration is ignored whole). The launch hands it to the system-traces provider's live suppression.
    */
   onHostOwned?: (names: readonly string[]) => void;
+  /**
+   * Called with the `config.capture` map of an ADMITTED control message: native switching capture sources off and on at runtime
+   * (see `capture-switches.ts`). The value is handed over as native sent it; the receiver validates it. A throw is contained and
+   * reported through `onError`.
+   */
+  onCapture?: (capture: unknown) => void;
   /** Reports a REJECTED control message, so a page-script hijack attempt is visible rather than silent. */
   onError?: (error: unknown) => void;
   /**
@@ -160,6 +166,10 @@ export function createBridgeControl(opts?: {
       const hostOwned = sanitizeTraceNames(msg.config?.hostOwnedTraces);
       if (hostOwned !== undefined) {
         neverThrow(() => opts?.onHostOwned?.(hostOwned), opts?.onError);
+      }
+      if (msg.config?.capture !== undefined) {
+        const capture = msg.config.capture;
+        neverThrow(() => opts?.onCapture?.(capture), opts?.onError);
       }
       if (msg.session !== undefined || msg.config !== undefined) {
         opts?.onApplied?.();

@@ -182,8 +182,19 @@ export interface ByeMessage {
 
 /** The config native pushes to the JS SDK via the control reply (slice 1 subset — grows in slice 3). */
 export interface ControlConfig {
-  /** The capture FileTypes native wants (others are suppressed). */
+  /**
+   * RESERVED, not applied: accepted by the schema and ignored by the SDK. To switch a source at runtime use {@link capture}, which is
+   * keyed like the launch options. (An earlier note here said the other types "are suppressed"; nothing reads this field.)
+   */
   readonly enabledTypes?: readonly FileType[];
+  /**
+   * Switch capture SOURCES off and on at runtime, keyed like the launch options: `captureNetwork`, `captureWebSocket`,
+   * `captureLogs`, `captureBreadcrumbs`, `captureSystemTraces`, `captureSystemEvents`, `detectCrashes`. The effective value is the
+   * AND of the launch value and this one (a source launched off cannot be turned on); a key not sent keeps its value (all on
+   * until set); an unknown key is ignored; a value that is not a boolean turns that source off and is reported; a map that is not
+   * an object is ignored whole. Masking (`secure`, `snapshot()`) has no key and cannot be switched by any control message.
+   */
+  readonly capture?: Readonly<Record<string, boolean>>;
   /** Whether the WebView may emit report triggers (default off). */
   readonly reportTrigger?: boolean;
   /** Native declares that it applies `blackout` messages to its own visual capture. */

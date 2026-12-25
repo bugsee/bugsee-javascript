@@ -4620,3 +4620,338 @@ describe('the capture switch of each FileType (the README table)', () => {
     expect(await typesWith({ 'com.bugsee.option.capture.logs': false } as never)).toContain('log');
   });
 });
+
+// native switches capture sources off and on AFTER launch, over `control.config.capture`: effective = launch AND control
+describe('runtime capture control (control.config.capture)', () => {
+  const liveScheduler = () => {
+    let next = 1;
+    const live = new Map<number, () => void>();
+    const scheduler: Scheduler = {
+      setInterval: ((cb: () => void) => {
+        live.set(next, cb);
+        return next++;
+      }) as never,
+      clearInterval: ((id: number) => {
+        live.delete(id);
+      }) as never,
+    };
+    return {
+      scheduler,
+      live,
+      tick: () => {
+        for (const cb of [...live.values()]) cb();
+      },
+    };
+  };
+
+  const session = (over: Partial<BugseeWebViewLaunchOptions> = {}) => {
+    const fake = fakeGlobal();
+    const win = fakeEventTarget();
+    const doc = fakeEventTarget();
+    const sched = liveScheduler();
+    const errors: Error[] = [];
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        window: win.target as unknown as WindowEvents,
+        document: doc.target as unknown as Document,
+        scheduler: sched.scheduler,
+        systemMetricsSampler: () => [{ name: 'wv_metric', value: 7 }],
+        onError: (e: unknown) => errors.push(e as Error),
+        ...over,
+      }),
+    );
+    return {
+      fake,
+      win,
+      client,
+      errors,
+      sched,
+      capture: (map: Record<string, unknown>) =>
+        sendControl(fake.global, { config: { capture: map } }),
+      count: (t: EntryMessage['t']) => entriesOfType(fake.msgs(), t).length,
+      // one burst of activity per source; returns the entries each produced
+      burst: () => {
+        const before = (t: EntryMessage['t']) => entriesOfType(fake.msgs(), t).length;
+        const b = {
+          log: before('log'),
+          breadcrumbs: before('breadcrumbs'),
+          crash: before('crash'),
+          events: before('events.system'),
+          traces: before('traces.system'),
+        };
+        console.log('a-log-line');
+        client.addBreadcrumb({ message: 'a-breadcrumb' } as never);
+        win.emit('error', {
+          message: 'e',
+          error: new Error('a-page-error'),
+          filename: 'a.js',
+          lineno: 1,
+          colno: 2,
+        });
+        win.emit('offline', {});
+        win.emit('online', {});
+        sched.tick();
+        return {
+          log: before('log') - b.log,
+          breadcrumbs: before('breadcrumbs') - b.breadcrumbs,
+          crash: before('crash') - b.crash,
+          events: before('events.system') - b.events,
+          traces: before('traces.system') - b.traces,
+        };
+      },
+    };
+  };
+
+  it('with no control message every source streams (control defaults ON)', () => {
+    const s = session();
+    const got = s.burst();
+    expect(got.log).toBeGreaterThan(0);
+    expect(got.breadcrumbs).toBeGreaterThan(0);
+    expect(got.crash).toBeGreaterThan(0);
+    expect(got.events).toBeGreaterThan(0);
+    expect(got.traces).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['captureLogs', 'log'],
+    ['captureBreadcrumbs', 'breadcrumbs'],
+    ['detectCrashes', 'crash'],
+    ['captureSystemEvents', 'events'],
+    ['captureSystemTraces', 'traces'],
+  ] as const)('%s: off stops ONLY %s from the next entry, and on resumes it', (name, key) => {
+    const s = session();
+    s.burst();
+    s.capture({ [name]: false });
+    const off = s.burst();
+    expect(off[key]).toBe(0);
+    for (const other of Object.keys(off) as Array<keyof typeof off>) {
+      if (other !== key) expect(off[other], `${other} was disturbed by ${name}`).toBeGreaterThan(0);
+    }
+    s.capture({ [name]: true });
+    expect(s.burst()[key]).toBeGreaterThan(0);
+    expect(s.errors).toEqual([]);
+  });
+
+  it('detectCrashes governs BOTH detectors: an unhandled rejection stops and resumes with the window error', () => {
+    const s = session();
+    const rejection = (tag: string) => {
+      const before = s.count('crash');
+      s.win.emit('unhandledrejection', { reason: new Error(tag), promise: Promise.resolve() });
+      return s.count('crash') - before;
+    };
+    expect(rejection('rej-on')).toBeGreaterThan(0);
+    s.capture({ detectCrashes: false });
+    expect(rejection('rej-off')).toBe(0);
+    s.capture({ detectCrashes: true });
+    expect(rejection('rej-back')).toBeGreaterThan(0);
+  });
+
+  it('a switch is idempotent and a partial map leaves the others alone', () => {
+    const s = session();
+    s.capture({ captureLogs: false });
+    s.capture({ captureLogs: false });
+    s.capture({ detectCrashes: false });
+    const off = s.burst();
+    expect([off.log, off.crash]).toEqual([0, 0]);
+    expect(off.breadcrumbs).toBeGreaterThan(0);
+    s.capture({ captureLogs: true });
+    const back = s.burst();
+    expect(back.log).toBeGreaterThan(0);
+    expect(back.crash).toBe(0);
+  });
+
+  it('AND with the launch value: a source launched OFF is never turned on by control', () => {
+    const s = session({
+      captureLogs: false,
+      captureBreadcrumbs: false,
+      detectCrashes: false,
+      captureSystemEvents: false,
+      captureSystemTraces: false,
+    });
+    s.capture({
+      captureLogs: true,
+      captureBreadcrumbs: true,
+      detectCrashes: true,
+      captureSystemEvents: true,
+      captureSystemTraces: true,
+    });
+    const got = s.burst();
+    expect(got).toEqual({ log: 0, breadcrumbs: 0, crash: 0, events: 0, traces: 0 });
+  });
+
+  it.each([
+    ['false'],
+    ['true'],
+    [0],
+    [1],
+    [null],
+  ])('a non-boolean value (%j) turns the source OFF and is reported once', (value) => {
+    const s = session();
+    s.capture({ captureLogs: value });
+    s.capture({ captureLogs: value });
+    expect(s.burst().log).toBe(0);
+    expect(
+      s.errors.filter((e) => e.message.startsWith('captureLogs must be a boolean')),
+    ).toHaveLength(1);
+  });
+
+  it('an unknown key and a malformed map change nothing and report nothing', () => {
+    const s = session();
+    s.capture({ captureTeleport: false });
+    sendControl(s.fake.global, { config: { capture: 'captureLogs' } });
+    sendControl(s.fake.global, { config: { capture: ['captureLogs'] } });
+    sendControl(s.fake.global, { config: { capture: null } });
+    const got = s.burst();
+    expect(Object.values(got).every((n) => n > 0)).toBe(true);
+    expect(s.errors).toEqual([]);
+  });
+
+  it('masking has no switch: secure/obscuring/snapshot keys are ignored and the secure pull still answers', () => {
+    const s = session();
+    s.capture({ secure: false, obscuring: false, captureObscuring: false, snapshot: false });
+    expect(s.errors).toEqual([]);
+    expect(typeof s.fake.global.__bugsee_bridge?.snapshot()).toBe('string');
+    expect(s.burst().log).toBeGreaterThan(0);
+  });
+
+  it('an UNAUTHENTICATED control message cannot switch a source (the native secret gates it)', () => {
+    const s = session({ controlNonce: 'native-secret' });
+    s.capture({ captureLogs: false });
+    expect(s.burst().log).toBeGreaterThan(0);
+    sendControl(s.fake.global, {
+      tok: 'native-secret',
+      config: { capture: { captureLogs: false } },
+    });
+    expect(s.burst().log).toBe(0);
+  });
+
+  it('after stop() the control channel is inert: a source switched off, then stop, then on, stays released (the gate itself is pinned in capture-switches.test.ts)', async () => {
+    const s = session();
+    s.capture({ captureLogs: false });
+    await s.client.stop();
+    const released = console.log;
+    s.capture({ captureLogs: true });
+    expect(console.log).toBe(released); // the console was NOT patched again
+    expect(s.sched.live.size).toBe(0);
+  });
+
+  it('off RELEASES what the source installed, on installs it again (not merely filtering)', () => {
+    const original = console.log;
+    const s = session();
+    const patched = console.log;
+    expect(patched).not.toBe(original);
+    const listeners = s.win.count('error');
+    expect(listeners).toBeGreaterThan(0);
+    const timers = s.sched.live.size;
+    expect(timers).toBeGreaterThan(0);
+
+    s.capture({ captureLogs: false });
+    const restored = console.log;
+    expect(restored).toBe(original); // the page's own console function is back
+    expect(restored).not.toBe(patched);
+    s.capture({ captureLogs: true });
+    expect(console.log).not.toBe(restored); // patched again
+
+    s.capture({ detectCrashes: false });
+    expect(s.win.count('error')).toBeLessThan(listeners);
+    s.capture({ detectCrashes: true });
+    expect(s.win.count('error')).toBe(listeners);
+
+    s.capture({ captureSystemTraces: false });
+    expect(s.sched.live.size).toBeLessThan(timers);
+    s.capture({ captureSystemTraces: true });
+    expect(s.sched.live.size).toBe(timers);
+  });
+
+  it('system events: off then on does NOT announce a second process_started, and online/offline resume', () => {
+    const s = session();
+    const named = (name: string): number =>
+      entriesOfType(s.fake.msgs(), 'events.system').filter((e) =>
+        JSON.stringify(e.p).includes(`"${name}"`),
+      ).length;
+    const started = named('process_started');
+    expect(started).toBe(1);
+    s.capture({ captureSystemEvents: false });
+    s.win.emit('offline', {});
+    expect(named('offline')).toBe(0);
+    s.capture({ captureSystemEvents: true });
+    expect(named('process_started')).toBe(started);
+    s.win.emit('offline', {});
+    expect(named('offline')).toBe(1);
+  });
+
+  describe('network: stopping the interceptor, not filtering it', () => {
+    class FakeWebSocket {
+      constructor(readonly url: string) {}
+    }
+    const g = globalThis as { WebSocket?: unknown; fetch?: unknown };
+    const realFetch = async () => new Response('x');
+
+    const withTransports = async (run: () => Promise<void> | void) => {
+      const originalWs = g.WebSocket;
+      const originalFetch = g.fetch;
+      g.WebSocket = FakeWebSocket;
+      g.fetch = realFetch;
+      try {
+        await run();
+      } finally {
+        // Stop the clients FIRST: their stop() restores what they patched, which must not overwrite the originals put back here.
+        await Promise.all(clients.splice(0).map((c) => c.stop()));
+        g.WebSocket = originalWs;
+        g.fetch = originalFetch;
+      }
+    };
+
+    it('captureNetwork: off restores fetch and WebSocket at once; on patches them again', async () => {
+      await withTransports(() => {
+        const s = session({ carrier: {}, captureNetwork: true });
+        expect(g.fetch).not.toBe(realFetch);
+        expect(g.WebSocket).not.toBe(FakeWebSocket);
+        s.capture({ captureNetwork: false });
+        expect(g.fetch).toBe(realFetch);
+        expect(g.WebSocket).toBe(FakeWebSocket);
+        s.capture({ captureNetwork: true });
+        expect(g.fetch).not.toBe(realFetch);
+        expect(g.WebSocket).not.toBe(FakeWebSocket);
+      });
+    });
+
+    it('detectHttpErrors is its own opt-in: with it on, captureNetwork:false keeps the network hooks installed (the detector listens), and records no network rows', async () => {
+      await withTransports(() => {
+        const s = session({ carrier: {}, captureNetwork: true, detectHttpErrors: true });
+        const before = s.count('network');
+        s.capture({ captureNetwork: false });
+        expect(g.fetch).not.toBe(realFetch); // documented: the HTTP-error detector still needs the feed
+        void (g.fetch as (u: string) => Promise<unknown>)('https://example.test/x');
+        expect(s.count('network')).toBe(before);
+      });
+    });
+
+    it('captureWebSocket: off restores ONLY the WebSocket constructor (fetch stays captured); on patches it again', async () => {
+      await withTransports(() => {
+        const s = session({ carrier: {}, captureNetwork: true });
+        s.capture({ captureWebSocket: false });
+        expect(g.WebSocket).toBe(FakeWebSocket);
+        expect(g.fetch).not.toBe(realFetch);
+        s.capture({ captureWebSocket: true });
+        expect(g.WebSocket).not.toBe(FakeWebSocket);
+        expect(s.errors).toEqual([]);
+      });
+    });
+
+    it('captureWebSocket launched OFF is not turned on by control; captureNetwork off then on keeps a WebSocket switched off, off', async () => {
+      await withTransports(() => {
+        const s = session({ carrier: {}, captureNetwork: true, captureWebSocket: false });
+        s.capture({ captureWebSocket: true });
+        expect(g.WebSocket).toBe(FakeWebSocket);
+        const t = session({ carrier: {}, captureNetwork: true });
+        t.capture({ captureWebSocket: false });
+        t.capture({ captureNetwork: false });
+        t.capture({ captureNetwork: true });
+        expect(g.WebSocket).toBe(FakeWebSocket);
+      });
+    });
+  });
+});

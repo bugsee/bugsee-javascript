@@ -23,7 +23,9 @@ class NetworkInterceptor
 {
   readonly name = 'network';
   readonly #sources: readonly NetworkSource[];
-  #offs: Array<() => void> = [];
+  #offs: Array<(() => void) | undefined> = [];
+  /** Sources the host switched off at runtime: not subscribed (so an idle leaf unpatches its runtime hook). */
+  readonly #disabled = new Set<NetworkSource>();
 
   constructor(sources: readonly NetworkSource[]) {
     super();
@@ -43,24 +45,69 @@ class NetworkInterceptor
     };
   }
 
+  /**
+   * Turn one leaf off or on while the umbrella is running. Off unsubscribes it: a leaf nobody listens to restores the runtime
+   * hook it patched (the interceptor STOPS, it is not merely filtered). Before activation it only records the choice. A source
+   * that is not one of this umbrella's is ignored.
+   */
+  setSourceEnabled(source: NetworkSource, enabled: boolean): void {
+    const index = this.#sources.indexOf(source);
+    if (index < 0) {
+      return;
+    }
+    if (enabled) {
+      this.#disabled.delete(source);
+    } else {
+      this.#disabled.add(source);
+    }
+    if (this.#offs.length === 0) {
+      return; // not active: onActivate reads the set
+    }
+    const live = this.#offs[index];
+    if (enabled && live === undefined) {
+      this.#offs[index] = this.#subscribe(source);
+    } else if (!enabled && live !== undefined) {
+      this.#offs[index] = undefined; // first: a release that throws must not leave a stale handle that blocks the next switch-on
+      live();
+    }
+  }
+
+  #subscribe(source: NetworkSource): () => void {
+    return source.onAny((stage, event) => {
+      this.emit(stage, event);
+    });
+  }
+
   protected onActivate(): void {
     this.#offs = this.#sources.map((source) =>
-      source.onAny((stage, event) => {
-        this.emit(stage, event);
-      }),
+      this.#disabled.has(source) ? undefined : this.#subscribe(source),
     );
   }
 
   protected override onDeactivate(): void {
-    for (const off of this.#offs) {
-      off();
-    }
+    // Release EVERY leaf even when one release throws (the others would keep their forwarders and runtime hooks), then rethrow the first.
+    const offs = this.#offs;
     this.#offs = [];
+    let failure: { error: unknown } | undefined;
+    for (const off of offs) {
+      try {
+        off?.();
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure !== undefined) {
+      throw failure.error;
+    }
   }
 }
 
+/** The umbrella, with per-leaf runtime switching (see {@link NetworkInterceptor.setSourceEnabled}). */
+export type SwitchableNetworkInterceptor = Interceptor<Record<NetworkStage, NetworkEvent>> &
+  RequestDecoratable & { setSourceEnabled(source: NetworkSource, enabled: boolean): void };
+
 export function createNetworkInterceptor(
   ...sources: NetworkSource[]
-): Interceptor<Record<NetworkStage, NetworkEvent>> & RequestDecoratable {
+): SwitchableNetworkInterceptor {
   return new NetworkInterceptor(sources);
 }

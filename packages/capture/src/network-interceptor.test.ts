@@ -125,3 +125,174 @@ describe('createNetworkInterceptor — request-decorator fan-out', () => {
     expect(() => off()).not.toThrow();
   });
 });
+
+describe('createNetworkInterceptor — setSourceEnabled (a leaf switched at runtime)', () => {
+  it("a source that is not one of the umbrella's changes nothing", () => {
+    const a = mkSource();
+    const stranger = mkSource();
+    const umbrella = createNetworkInterceptor(a);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    umbrella.setSourceEnabled(stranger, false);
+    umbrella.setSourceEnabled(stranger, true);
+    a.emit('complete', netEvent({ id: 'a' }));
+    stranger.emit('complete', netEvent({ id: 'stranger' })); // never adopted by a switch
+    expect(seen).toEqual(['a']);
+  });
+
+  it('an INACTIVE umbrella subscribes to nothing when a leaf is switched on (only the choice is recorded)', () => {
+    const a = mkSource();
+    let subscribed = 0;
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      subscribed++;
+      return real(handler);
+    }) as never;
+    const umbrella = createNetworkInterceptor(a);
+    umbrella.setSourceEnabled(a, true);
+    umbrella.setSourceEnabled(a, false);
+    umbrella.setSourceEnabled(a, true);
+    expect(subscribed).toBe(0);
+    const off = umbrella.onAny(() => undefined);
+    expect(subscribed).toBe(1);
+    off();
+  });
+
+  it('a leaf switched off BEFORE activation is not subscribed when the umbrella activates', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const umbrella = createNetworkInterceptor(a, b);
+    umbrella.setSourceEnabled(b, false);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    a.emit('complete', netEvent({ id: 'a' }));
+    b.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['a']);
+  });
+
+  it('off unsubscribes the leaf (it is stopped, not filtered); on resubscribes it; deactivation releases only what is live', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const count = (s: typeof a) => {
+      const real = s.onAny.bind(s);
+      let n = 0;
+      s.onAny = ((h: never) => {
+        n++;
+        const off = real(h);
+        let done = false;
+        return () => {
+          if (!done) {
+            done = true;
+            n--;
+          }
+          off();
+        };
+      }) as never;
+      return () => n;
+    };
+    const na = count(a);
+    const nb = count(b);
+    const umbrella = createNetworkInterceptor(a, b);
+    const seen: string[] = [];
+    const off = umbrella.onAny((_s, e) => seen.push(e.id));
+    expect([na(), nb()]).toEqual([1, 1]);
+    umbrella.setSourceEnabled(b, false);
+    expect([na(), nb()]).toEqual([1, 0]);
+    b.emit('complete', netEvent({ id: 'b-off' }));
+    umbrella.setSourceEnabled(b, false); // idempotent
+    expect([na(), nb()]).toEqual([1, 0]);
+    umbrella.setSourceEnabled(b, true);
+    umbrella.setSourceEnabled(b, true); // idempotent
+    expect([na(), nb()]).toEqual([1, 1]);
+    b.emit('complete', netEvent({ id: 'b-on' }));
+    umbrella.setSourceEnabled(a, false);
+    off(); // deactivate with a already released
+    expect([na(), nb()]).toEqual([0, 0]);
+    expect(seen).toEqual(['b-on']);
+  });
+
+  it('a leaf whose release throws does not stay recorded as subscribed: a later switch-on subscribes it again', () => {
+    const a = mkSource();
+    let subscribed = 0;
+    let throwOnRelease = true;
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      subscribed++;
+      const off = real(handler);
+      return () => {
+        off();
+        if (throwOnRelease) {
+          throwOnRelease = false;
+          throw new Error('restore failed');
+        }
+      };
+    }) as never;
+    const umbrella = createNetworkInterceptor(a);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(() => umbrella.setSourceEnabled(a, false)).toThrow('restore failed');
+    umbrella.setSourceEnabled(a, true);
+    expect(subscribed).toBe(2);
+    a.emit('complete', netEvent({ id: 'again' }));
+    expect(seen).toEqual(['again']);
+  });
+
+  it('deactivation releases EVERY leaf even when one release throws, then reports the failure', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const c = mkSource();
+    let live = 0;
+    const track = (src: typeof a, failing: boolean) => {
+      const real = src.onAny.bind(src);
+      src.onAny = ((handler: never) => {
+        live++;
+        const off = real(handler);
+        return () => {
+          live--;
+          off();
+          if (failing) throw new Error('restore failed');
+        };
+      }) as never;
+    };
+    track(a, false);
+    track(b, true);
+    track(c, false);
+    const umbrella = createNetworkInterceptor(a, b, c);
+    const off = umbrella.onAny(() => undefined);
+    expect(live).toBe(3);
+    expect(() => off()).toThrow('restore failed');
+    expect(live).toBe(0); // a and c were released although b threw in between
+    // and the umbrella reactivates cleanly afterwards
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    a.emit('complete', netEvent({ id: 'a' }));
+    expect(seen).toEqual(['a']);
+  });
+
+  it('deactivation rethrows the FIRST failure and leaves no stale handle behind', () => {
+    const a = mkSource();
+    const b = mkSource();
+    let releases = 0;
+    const failing = (src: typeof a, label: string) => {
+      const real = src.onAny.bind(src);
+      src.onAny = ((handler: never) => {
+        const off = real(handler);
+        return () => {
+          releases++;
+          off();
+          throw new Error(label);
+        };
+      }) as never;
+    };
+    failing(a, 'first');
+    failing(b, 'second');
+    const umbrella = createNetworkInterceptor(a, b);
+    const off = umbrella.onAny(() => undefined);
+    expect(() => off()).toThrow('first');
+    expect(releases).toBe(2);
+    // the slots were cleared: a later per-leaf switch must not release the stale handles again
+    umbrella.setSourceEnabled(a, false);
+    umbrella.setSourceEnabled(b, false);
+    expect(releases).toBe(2);
+  });
+});

@@ -512,6 +512,103 @@ describe('installNetworkCapture — the WebSocket leaf switch (captureWebSocket)
   });
 });
 
+describe('installNetworkCapture — the WebSocket leaf at runtime (setWebSocketEnabled)', () => {
+  class FakeWebSocket {
+    constructor(readonly url: string) {}
+  }
+  const ws = (): unknown => (globalThis as { WebSocket?: unknown }).WebSocket;
+  const withFakeWebSocket = (run: () => void): void => {
+    const original = ws();
+    (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
+    try {
+      run();
+    } finally {
+      (globalThis as { WebSocket?: unknown }).WebSocket = original;
+    }
+  };
+  const started = (opts: Parameters<typeof installNetworkCapture>[0] = {}) => {
+    const capture = installNetworkCapture({ carrier: {}, ...opts });
+    capture.provider.init(buildInit(mkStore()));
+    capture.provider.start(options);
+    return capture;
+  };
+
+  it('off: the constructor is restored at once (the interceptor stops), the other leaves stay patched; on: patched again', () => {
+    withFakeWebSocket(() => {
+      const { provider, setWebSocketEnabled } = started();
+      expect(ws()).not.toBe(FakeWebSocket);
+      setWebSocketEnabled(false);
+      expect(ws()).toBe(FakeWebSocket);
+      setWebSocketEnabled(true);
+      expect(ws()).not.toBe(FakeWebSocket);
+      provider.stop();
+      expect(ws()).toBe(FakeWebSocket);
+    });
+  });
+
+  it('a switch made BEFORE the provider starts holds: off means the constructor is never patched', () => {
+    withFakeWebSocket(() => {
+      const capture = installNetworkCapture({ carrier: {} });
+      capture.setWebSocketEnabled(false);
+      capture.provider.init(buildInit(mkStore()));
+      capture.provider.start(options);
+      expect(ws()).toBe(FakeWebSocket);
+      capture.setWebSocketEnabled(true);
+      expect(ws()).not.toBe(FakeWebSocket);
+      capture.provider.stop();
+    });
+  });
+
+  it('is idempotent in both directions', () => {
+    withFakeWebSocket(() => {
+      const { provider, setWebSocketEnabled } = started();
+      setWebSocketEnabled(true);
+      setWebSocketEnabled(false);
+      setWebSocketEnabled(false);
+      expect(ws()).toBe(FakeWebSocket);
+      setWebSocketEnabled(true);
+      setWebSocketEnabled(true);
+      provider.stop();
+      expect(ws()).toBe(FakeWebSocket);
+    });
+  });
+
+  it('with captureWebSocket:false at launch there is no leaf to turn on: the launch value wins (AND)', () => {
+    withFakeWebSocket(() => {
+      const { provider, setWebSocketEnabled } = started({ captureWebSocket: false });
+      setWebSocketEnabled(true);
+      expect(ws()).toBe(FakeWebSocket);
+      provider.stop();
+    });
+  });
+
+  it('an event a still-enabled leaf emits reaches the umbrella, and the disabled leaf is silent', () => {
+    withFakeWebSocket(() => {
+      const carrier = {};
+      const capture = installNetworkCapture({ carrier });
+      const seen: string[] = [];
+      const off = capture.interceptor.onAny((_stage, event) => {
+        seen.push(event.mechanism);
+      });
+      const leaves = getCarrier(carrier).interceptors;
+      const emitFrom = (name: string) =>
+        (leaves.get(name) as unknown as { emit(stage: string, e: unknown): void }).emit(
+          'request',
+          netEvent({ mechanism: name as never }),
+        );
+      emitFrom('sse');
+      emitFrom('websocket');
+      capture.setWebSocketEnabled(false);
+      emitFrom('sse');
+      emitFrom('websocket');
+      capture.setWebSocketEnabled(true);
+      emitFrom('websocket');
+      off();
+      expect(seen).toEqual(['sse', 'websocket', 'sse', 'websocket']);
+    });
+  });
+});
+
 describe('installNetworkCapture — carrier (process-global leaf singletons)', () => {
   const LEAF_NAMES = ['fetch', 'sendbeacon', 'sse', 'websocket', 'webtransport', 'xhr'];
 

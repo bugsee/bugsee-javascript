@@ -303,7 +303,22 @@
               "type": "array",
               "items": {
                 "$ref": "#/definitions/fileType"
-              }
+              },
+              "description": "RESERVED. Accepted and ignored by the SDK: it does not suppress any FileType. Use `capture` to switch a source at runtime."
+            },
+            "capture": {
+              "type": "object",
+              "description": "Switch capture SOURCES off and on at runtime, keyed like the launch options. The effective value is the AND of the launch value and this one: a source launched off cannot be turned on. A key not sent keeps its value (every source is on until set). The SDK ignores a key it does not know and ignores a non-object map whole; a value that is not a boolean turns that source off. Off STOPS the source from the next entry and, where the source owns a runtime hook (network, WebSocket, console), releases the hook; on resumes it. Masking (`secure`, `snapshot()`) has no key here and no message can switch it off.",
+              "properties": {
+                "captureNetwork": { "type": "boolean" },
+                "captureWebSocket": { "type": "boolean" },
+                "captureLogs": { "type": "boolean" },
+                "captureBreadcrumbs": { "type": "boolean" },
+                "captureSystemTraces": { "type": "boolean" },
+                "captureSystemEvents": { "type": "boolean" },
+                "detectCrashes": { "type": "boolean" }
+              },
+              "additionalProperties": false
             },
             "reportTrigger": {
               "type": "boolean"

@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry below
+const GZIP_BUDGET = 96 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -240,7 +240,13 @@ const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry be
 // #756, measured on the shipped artifact after rebasing onto #752 / #754): origin/main was already at 280,402 B raw / 96,120 B gzip (850 B over the 273 KiB raw limit,
 // from #752 and #754, whose own e2e runs did not complete), and this change adds +203 B raw / +118 B gzip: 280,605 B raw / 96,238 B gzip. The growth is real feature
 // code in the shared `scrubTokens` (the url userinfo and nested-url rules of `stack-reflow.ts`, every runtime), no structural alternative: the console interceptor bundles it.
-const RAW_BUDGET = 275 * KB;
+// Raised again, on purpose, to 278 KiB raw (284,672 B) and 96 KiB gzip (98,304 B) for #730 PR C2 (runtime capture control, 2026-12-25), measured with this
+// test on the shipped artifact after rebasing onto #760 (main's own limit there: 275 KiB raw, 94 KiB gzip). The feature adds about +3 KB raw / +1.0 KB gzip
+// on top of main (this PR measures 283,584 B raw / 97,126 B gzip): `@bugsee/webview` `capture-switches.ts` (the control values, the provider /
+// detection-provider gates, the relay source, the failed-stop retry and the detector report-sink guard) and the network umbrella's per-leaf switch in
+// `@bugsee/capture`. 1,088 B of raw headroom, 1,178 B on gzip (the 275 KiB raw / 94 KiB gzip limits no longer fit). No structural fix: the gates are the
+// feature, and every one of them is reached from the WebView launch.
+const RAW_BUDGET = 278 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 const FRAME_RAW_BUDGET = 10.5 * KB;

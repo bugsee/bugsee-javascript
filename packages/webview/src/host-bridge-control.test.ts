@@ -163,6 +163,58 @@ describe('createBridgeControl', () => {
     expect(onHostOwned).toHaveBeenCalledExactlyOnceWith([]);
   });
 
+  it('hands `config.capture` to onCapture as the native map, and counts as applied config', () => {
+    const onCapture = vi.fn();
+    const onApplied = vi.fn();
+    const bc = createBridgeControl({ onCapture, onApplied });
+    bc.control(reply({ config: { capture: { captureLogs: false, detectCrashes: true } } }));
+    expect(onCapture).toHaveBeenCalledExactlyOnceWith({ captureLogs: false, detectCrashes: true });
+    expect(onApplied).toHaveBeenCalledTimes(1);
+  });
+
+  it('a malformed `capture` (a string, an array) still reaches onCapture, which owns the validation; an absent one does not', () => {
+    const onCapture = vi.fn();
+    const bc = createBridgeControl({ onCapture });
+    bc.control(reply({ config: { reportTrigger: true } }));
+    expect(onCapture).not.toHaveBeenCalled();
+    bc.control(reply({ config: { capture: 'x' } } as never));
+    bc.control(reply({ config: { capture: [] } } as never));
+    expect(onCapture).toHaveBeenCalledTimes(2);
+    expect(onCapture.mock.calls.map((c) => c[0])).toEqual(['x', []]);
+  });
+
+  it('a throwing onCapture never escapes control(); the rest of the message still applies', () => {
+    const onError = vi.fn();
+    const bc = createBridgeControl({
+      onError,
+      onCapture: () => {
+        throw new Error('capture boom');
+      },
+    });
+    expect(() =>
+      bc.control(reply({ config: { capture: { captureLogs: false }, reportTrigger: true } })),
+    ).not.toThrow();
+    expect(bc.config.reportTrigger).toBe(true);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: 'capture boom' }),
+    );
+  });
+
+  it('an UNAUTHENTICATED control message cannot switch a capture source', () => {
+    const onCapture = vi.fn();
+    const bc = createBridgeControl({ onCapture, nativeSecret: 'from-native' });
+    bc.control(reply({ config: { capture: { captureLogs: false } } }));
+    expect(onCapture).not.toHaveBeenCalled();
+    bc.control(reply({ config: { capture: { captureLogs: false } }, tok: 'from-native' } as never));
+    expect(onCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('no wired onCapture is fine', () => {
+    expect(() =>
+      createBridgeControl().control(reply({ config: { capture: { captureLogs: false } } })),
+    ).not.toThrow();
+  });
+
   it('retains a previously-set session across a later config-only reply (no clobber)', () => {
     const bc = createBridgeControl();
     bc.control(reply({ session: 'native-1' }));
