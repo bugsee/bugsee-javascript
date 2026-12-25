@@ -112,6 +112,47 @@ describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
     expect(stamped(el)).toBe(false);
   });
 
+  it('stamps the input that REPLACES a secret one, so rrweb masks it too (#773)', async () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    await settle(); // the insertion batch itself carries no removal
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    expect(stamped(swapped)).toBe(true);
+    expect(swapped.matches(SENSITIVE_INPUT_SELECTOR)).toBe(true);
+    stamp.stop();
+  });
+
+  it('does not stamp the replacement of a field that was never secret', async () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="text"></div>';
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    expect(stamped(swapped)).toBe(false);
+    stamp.stop();
+  });
+
+  it('a replacement whose setAttribute throws costs only its own stamp', () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    vi.spyOn(swapped, 'setAttribute').mockImplementation(() => {
+      throw new Error('frozen');
+    });
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    expect(() => stamp.drain()).not.toThrow();
+    stamp.stop();
+  });
+
   it('a node whose setAttribute throws costs only its own stamp, never the batch', () => {
     const bad = input('<input type="password">');
     const good = document.createElement('input');

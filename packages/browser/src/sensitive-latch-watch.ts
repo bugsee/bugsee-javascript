@@ -1,4 +1,9 @@
-import { latchSensitiveTypeFlip, type TypeFlipRecord } from '@bugsee/core';
+import {
+  latchSensitiveReplacements,
+  latchSensitiveTypeFlip,
+  type ReplacementRecord,
+  type TypeFlipRecord,
+} from '@bugsee/core';
 import { ArrayFrom } from '@bugsee/util';
 import { hostGlobal, hostRead } from './host-global';
 
@@ -14,14 +19,13 @@ import { hostGlobal, hostRead } from './host-global';
 // a keystroke handled in the same task as a programmatic flip would otherwise still see the stale answer.
 
 /** The `MutationObserver` surface used (the DOM lib is not a dependency of the shared code paths). */
+type WatchRecord = TypeFlipRecord & ReplacementRecord;
 interface FlipObserver {
   observe(target: unknown, options: object): void;
   disconnect(): void;
-  takeRecords(): readonly TypeFlipRecord[];
+  takeRecords(): readonly WatchRecord[];
 }
-type FlipObserverCtor = new (
-  callback: (records: readonly TypeFlipRecord[]) => void,
-) => FlipObserver;
+type FlipObserverCtor = new (callback: (records: readonly WatchRecord[]) => void) => FlipObserver;
 
 /** Test seams: where to observe and with what. Default the host `document` and `MutationObserver`. */
 export interface SensitiveLatchWatchEnv {
@@ -37,14 +41,17 @@ interface Watch {
 const watches = new Map<object, Watch>();
 
 const OPTIONS = {
+  // `childList` too: a toggle that REPLACES the input is two records, one removal and one addition (#773)
+  childList: true,
   attributes: true,
   attributeFilter: ['type'],
   attributeOldValue: true,
   subtree: true,
 };
 
-const latchAll = (records: readonly TypeFlipRecord[]): void => {
+const latchAll = (records: readonly WatchRecord[]): void => {
   for (const record of ArrayFrom(records)) latchSensitiveTypeFlip(record);
+  latchSensitiveReplacements(ArrayFrom(records));
 };
 
 /**

@@ -181,6 +181,33 @@ describe('the secure-input latch (show-password toggle)', () => {
     src.stop();
   });
 
+  it('a toggle that REPLACES the input hands the latch to the new element (#773)', async () => {
+    document.body.innerHTML = '<div id="row"><input id="pw" type="password"></div>';
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    swapped.id = 'pw';
+    (row.firstElementChild as Element).remove(); // never read while it was a password
+    row.appendChild(swapped);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
+  it('a replacement of a field that was never secret stays unmasked (#773)', async () => {
+    document.body.innerHTML = '<div id="row"><input type="text"></div>';
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    const row = document.getElementById('row') as HTMLElement;
+    (row.firstElementChild as Element).remove();
+    row.appendChild(document.createElement('input'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toEqual([]);
+    src.stop();
+  });
+
   it('a field inside a shadow root is latched too', () => {
     getShadowTracker();
     document.body.innerHTML = '';
