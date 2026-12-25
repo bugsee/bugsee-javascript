@@ -57,6 +57,11 @@ export const MAX_SNAPSHOT_CHARS = 1_048_576;
 /** What one CHILD frame may contribute (a quarter of the total). Above it the child collapses to its own iframe rect. */
 export const MAX_CHILD_AREAS = 1024;
 
+/** How many ancestors the transform walk looks at (a page nests far less than this; deeper is left to the size check). */
+const MAX_TRANSFORM_DEPTH = 64;
+/** A computed `rotate` that turns nothing (`0deg`, `0rad`, ...): Tailwind's `rotate-0` computes to it. */
+const ZERO_ANGLE = /^0(\.0+)?(deg|rad|grad|turn)$/;
+
 /** A child that sent more than {@link MAX_CHILD_AREAS} areas: replaced, at compose time, by its iframe's own rect. */
 const COLLAPSED = ObjectFreeze([]) as readonly SecureArea[];
 
@@ -72,6 +77,9 @@ interface ComposerElement {
   /** The UNtransformed, unzoomed border-box size (absent on a fake): compared with the bounding rect to detect a scale or zoom (#792). */
   readonly offsetWidth?: number;
   readonly offsetHeight?: number;
+  /** The ancestor chain, for the transform walk (absent on a fake); `getRootNode().host` crosses a shadow root. */
+  readonly parentElement?: ComposerElement | null;
+  getRootNode?(): { readonly host?: ComposerElement } | undefined;
 }
 /** The document surface the composer needs — the source's, plus `querySelectorAll('iframe' | 'frame' | 'object')` returning elements
  *  that expose `contentWindow`. Assignable to {@link SecureDocument} (a superset), so the source shares it. */
@@ -97,6 +105,7 @@ export interface ComposerWindow {
         paddingTop?: string;
         transform?: string;
         rotate?: string;
+        scale?: string;
       }
     | undefined;
 }
@@ -236,10 +245,30 @@ export function createObscuringComposer(opts: {
     ) {
       return true;
     }
-    const style = window?.getComputedStyle?.(el);
+    // the element's own transform AND every ancestor's: an ancestor's rotation or flip moves the frame without changing its size
+    let node: ComposerElement | undefined = el;
+    for (let depth = 0; node !== undefined && depth < MAX_TRANSFORM_DEPTH; depth++) {
+      if (misplaces(window?.getComputedStyle?.(node))) {
+        return true;
+      }
+      node = parentOf(node);
+    }
+    return false;
+  };
+  /** Does this computed style turn, skew or flip its box (the size check covers a positive scale)? */
+  const misplaces = (
+    style: ReturnType<NonNullable<ComposerWindow['getComputedStyle']>>,
+  ): boolean => {
     const rotate = style?.rotate;
-    if (rotate !== undefined && rotate !== '' && rotate !== 'none') {
+    if (rotate !== undefined && rotate !== '' && rotate !== 'none' && !ZERO_ANGLE.test(rotate)) {
       return true;
+    }
+    const scale = style?.scale;
+    if (scale !== undefined && scale !== '' && scale !== 'none') {
+      // a negative or unparsable factor flips (or hides) the box
+      if (scale.split(' ').some((f) => !(NumberParseFloat(f) > 0))) {
+        return true;
+      }
     }
     const transform = style?.transform;
     if (transform === undefined || transform === '' || transform === 'none') {
@@ -247,12 +276,21 @@ export function createObscuringComposer(opts: {
     }
     const m = /^matrix\(([^)]*)\)$/.exec(transform);
     if (m === null) {
-      return true; // matrix3d, or anything else: not provably a translation
+      return true; // matrix3d, or anything else: not provably a translation or a scale
     }
     const v = (m[1] as string).split(',').map(NumberParseFloat);
-    // matrix(a, b, c, d, e, f): b and c are the rotation / skew terms (a and d, the scale, are covered by the size check)
-    return !(MathAbs(v[1] as number) <= 0.001 && MathAbs(v[2] as number) <= 0.001);
+    // matrix(a, b, c, d, e, f): b and c are the rotation / skew terms; a and d must stay positive (a negative one mirrors the box,
+    // which keeps its size); the magnitude of a and d is the size check's
+    return !(
+      MathAbs(v[1] as number) <= 0.001 &&
+      MathAbs(v[2] as number) <= 0.001 &&
+      (v[0] as number) > 0 &&
+      (v[3] as number) > 0
+    );
   };
+  /** The element's parent for the transform walk: through a shadow root to its host. */
+  const parentOf = (el: ComposerElement): ComposerElement | undefined =>
+    el.parentElement ?? el.getRootNode?.()?.host;
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const isDirectChild = (win: unknown): boolean =>
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does

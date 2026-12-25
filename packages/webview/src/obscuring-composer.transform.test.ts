@@ -8,6 +8,7 @@ import type { SecureArea } from './protocol';
 // Real engines (Chromium 1259, WebKit 2388, measured 2026-12-25): offsetWidth/Height are the UNtransformed, UNzoomed border-box size, so
 // bounding width/height != offsetWidth/Height under scale, zoom and non-square rotation; `transform`/`rotate` computed styles name the rest.
 
+type Style = { transform?: string; rotate?: string; scale?: string };
 type FrameOpts = {
   top?: number;
   left?: number;
@@ -17,7 +18,11 @@ type FrameOpts = {
   /** the layout (untransformed) size; undefined = the element exposes none (a fake) */
   ow?: number;
   oh?: number;
-  style?: { transform?: string; rotate?: string };
+  style?: Style;
+  /** the ancestors' computed styles, nearest first */
+  ancestors?: Style[];
+  /** the nearest ancestor is the HOST of a shadow root the frame sits in (no parentElement) */
+  viaShadowHost?: boolean;
   styleThrows?: boolean;
 };
 
@@ -45,15 +50,27 @@ function setup(opts: FrameOpts) {
   };
   Object.defineProperty(el, 'offsetWidth', { get: () => f.ow });
   Object.defineProperty(el, 'offsetHeight', { get: () => f.oh });
+  const styles = new Map<unknown, Style | undefined>([[el, undefined]]);
+  let prev: Record<string, unknown> = el;
+  (f.ancestors ?? []).forEach((style, i) => {
+    const anc: Record<string, unknown> = {};
+    styles.set(anc, style);
+    if (i === 0 && f.viaShadowHost) {
+      prev.getRootNode = () => ({ host: anc });
+    } else {
+      prev.parentElement = anc;
+    }
+    prev = anc;
+  });
   const win: Record<string, unknown> = {
     parent: { postMessage: vi.fn() },
     addEventListener: (t: string, l: (e: unknown) => void) => {
       if (t === 'message') listeners.add(l);
     },
     removeEventListener: () => undefined,
-    getComputedStyle: () => {
+    getComputedStyle: (e: unknown) => {
       if (f.styleThrows) throw new Error('style read failed');
-      return f.style ?? {};
+      return e === el ? (f.style ?? {}) : (styles.get(e) ?? {});
     },
   };
   const c = createObscuringComposer({
@@ -178,6 +195,106 @@ describe('a frame with its own transform that the size cannot reveal (#792)', ()
     const s = setup(frame({ ...same, styleThrows: true }));
     s.send([FIELD]);
     expect(s.c.snapshot()).toEqual([{ type: 'hidden', top: 0, left: 0, bottom: 1e7, right: 1e7 }]);
+  });
+});
+
+describe('a mirrored or turned frame is masked whole, whatever the size says (#792)', () => {
+  const same = { ow: 100, oh: 100 };
+  it.each([
+    ['scaleX(-1)', { transform: 'matrix(-1, 0, 0, 1, 0, 0)' }],
+    ['scaleY(-1)', { transform: 'matrix(1, 0, 0, -1, 0, 0)' }],
+    ['rotate(180deg) / scale(-1)', { transform: 'matrix(-1, 0, 0, -1, 0, 0)' }],
+    ['the scale property, one negative factor', { scale: '-1 1' }],
+    ['the scale property, a single negative factor', { scale: '-1' }],
+    ['the scale property, an unparsable factor', { scale: 'x y' }],
+    ['the scale property, zero', { scale: '0' }],
+  ] as const)('%s', (_label, style) => {
+    const s = setup(frame({ ...same, style }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it.each([
+    ['scale: none', { scale: 'none' }],
+    ['scale: 1', { scale: '1' }],
+    ['scale: 1 1', { scale: '1 1' }],
+    ['a positive matrix scale of the right size', { transform: 'matrix(1, 0, 0, 1, 0, 0)' }],
+    ['rotate: 0deg (what Tailwind rotate-0 computes to)', { rotate: '0deg' }],
+    ['rotate: 0.0rad', { rotate: '0.0rad' }],
+    ['rotate: 0turn', { rotate: '0turn' }],
+  ] as const)('%s keeps plain placement', (_label, style) => {
+    const s = setup(frame({ ...same, style }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([{ ...FIELD, top: 50, left: 110, bottom: 100, right: 160 }]);
+  });
+
+  it('a matrix just past the skew threshold is a skew, just inside is noise', () => {
+    const past = setup(frame({ ...same, style: { transform: 'matrix(1, 0.002, 0, 1, 0, 0)' } }));
+    past.send([FIELD]);
+    expect(past.c.snapshot()).toEqual([whole()]);
+    const past2 = setup(frame({ ...same, style: { transform: 'matrix(1, 0, -0.002, 1, 0, 0)' } }));
+    past2.send([FIELD]);
+    expect(past2.c.snapshot()).toEqual([whole()]);
+    const inside = setup(
+      frame({ ...same, style: { transform: 'matrix(1, 0.0009, -0.0009, 1, 0, 0)' } }),
+    );
+    inside.send([FIELD]);
+    expect(inside.c.snapshot()).toEqual([
+      { ...FIELD, top: 50, left: 110, bottom: 100, right: 160 },
+    ]);
+  });
+});
+
+describe('an ANCESTOR that turns or mirrors the frame is seen too (#792)', () => {
+  const same = { ow: 100, oh: 100 };
+  const plain = { ...FIELD, top: 50, left: 110, bottom: 100, right: 160 };
+
+  it.each([
+    ['a 90 degree turn', { transform: 'matrix(0, 1, -1, 0, 0, 0)' }],
+    ['a mirror', { transform: 'matrix(-1, 0, 0, 1, 0, 0)' }],
+    ['the rotate property', { rotate: '180deg' }],
+    ['the scale property, mirrored', { scale: '-1 1' }],
+  ] as const)('%s, three levels up', (_label, style) => {
+    const s = setup(frame({ ...same, ancestors: [{}, { transform: 'none' }, style] }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('crosses a shadow root through its host', () => {
+    const s = setup(frame({ ...same, viaShadowHost: true, ancestors: [{ rotate: '90deg' }] }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('benign ancestors (translate, identity, scale 1) keep plain placement', () => {
+    const s = setup(
+      frame({
+        ...same,
+        ancestors: [
+          { transform: 'matrix(1, 0, 0, 1, 30, 30)' },
+          { transform: 'none', scale: '1' },
+          {},
+        ],
+      }),
+    );
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([plain]);
+  });
+
+  it('stops at the document root', () => {
+    const s = setup(frame({ ...same, ancestors: [{}] }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([plain]);
+  });
+
+  it('only looks MAX_TRANSFORM_DEPTH (64) levels up', () => {
+    const deep = (n: number) => [...Array.from({ length: n }, () => ({})), { rotate: '90deg' }];
+    const within = setup(frame({ ...same, ancestors: deep(62) })); // the rotated one is the LAST node reached (depth 63; the frame is depth 0)
+    within.send([FIELD]);
+    expect(within.c.snapshot()).toEqual([whole()]);
+    const beyond = setup(frame({ ...same, ancestors: deep(63) })); // depth 64: the first out of reach
+    beyond.send([FIELD]);
+    expect(beyond.c.snapshot()).toEqual([plain]);
   });
 });
 
