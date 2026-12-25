@@ -1682,19 +1682,20 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
   // 0.14 s idle) while proving nothing about shape. Linear work makes GROWTH times the input take ~GROWTH times the time and quadratic
   // work ~GROWTH^2, so the assertion is on that RATIO (a load that slows both sizes cancels out). Contention only ever ADDS time, so the
   // fastest of several interleaved runs is the least-disturbed measurement of each size.
-  // GROWTH is 8, not 4: on the Node 24 CI lane a linear shape read 8.5 against a limit of 8 (4x input: linear 4, quadratic 16), i.e. the
-  // runner inflated a linear ratio about 2x (a 120k input falls out of a cache that a 30k one sits in; the protocol guard measured the same
-  // 2.1x, see linear-time.test-helper.ts). At 8x the outcomes are 8 and 64, and the bound sits near their geometric midpoint (sqrt(8 * 64)
-  // = 22.6) with room for that inflation on the linear side. A shape that reads over the bound is measured again (up to MAX_ATTEMPTS):
-  // noise only adds time, whereas a quadratic shape reads ~64 every time, so a retry cannot launder a real regression.
+  // GROWTH is 16, not 4: on the Node 24 CI lane a linear shape read 8.5 against a limit of 8 (4x input: linear 4, quadratic 16), i.e. the
+  // runner inflated a linear ratio about 2x (a large input falls out of a cache that a small one sits in; the protocol guard measured
+  // the same, see linear-time.test-helper.ts, and settled on the same 16x). At 16x the outcomes are 16 and 256 (measured linear shapes
+  // read up to ~20 here), and the bound sits at their geometric midpoint (sqrt(16 * 256) = 64): ~3x room for runner inflation on the
+  // linear side and ~4x for dilution on the quadratic side. A shape that reads over the bound is measured again (up to MAX_ATTEMPTS):
+  // noise only adds time, whereas a quadratic shape reads ~256 every time, so a retry cannot launder a real regression.
   // The 1 ms floor below means a shape whose small run is under 1 ms (a few of the very fast ones) is checked as "the large run stays
-  // under 24 ms of CPU" instead: it cannot fail linear code, and a real quadratic costs far more than that at 160k characters.
-  const GROWTH = 8;
-  const MAX_RATIO = 24;
+  // under 64 ms of CPU" instead: it cannot fail linear code, and a real quadratic costs far more than that at 160k characters.
+  const GROWTH = 16;
+  const MAX_RATIO = 64;
   const MAX_ATTEMPTS = 3;
   const RUNS = 4;
   const now = defaultCpuClock; // this thread's CPU time (microseconds): neither a busy machine nor sibling test threads inflate it
-  /** Fastest time of `scrubTokens(build(n))` for n and GROWTH * n, runs interleaved so a load spike hits both sizes alike. */
+  /** The ratio of the fastest times of `scrubTokens(build(n))` at GROWTH * n and at n, runs interleaved so a load spike hits both sizes alike. */
   const measureRatio = (build: (n: number) => string, n: number) => {
     const small = build(n);
     const large = build(n * GROWTH);
@@ -1723,7 +1724,7 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
   };
   const repeated = (unit: string) => (n: number) => unit.repeat(Math.ceil(n / unit.length));
 
-  it('reads each shape once: 8x the input costs about 8x the time, not 64x', () => {
+  it('reads each shape once: 16x the input costs about 16x the time, not 256x', () => {
     for (const unit of [
       'x://[',
       'x://[::1]',
@@ -1749,11 +1750,11 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
       'x://h/a?r=/Users/bob&',
       'x:///home/bob//',
     ]) {
-      expect(ratioOf(repeated(unit), 20000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
+      expect(ratioOf(repeated(unit), 10000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
     }
-    expect(ratioOf((n) => `x://${'['.repeat(n)}`, 20000)).toBeLessThan(MAX_RATIO);
-    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 20000)).toBeLessThan(MAX_RATIO);
-    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 20000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://${'['.repeat(n)}`, 10000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 10000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 10000)).toBeLessThan(MAX_RATIO);
   }, 180_000);
 });
 
