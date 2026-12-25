@@ -4,6 +4,7 @@ import {
   guardedSink,
   MathFloor,
   NumberIsFinite,
+  NumberParseFloat,
   ObjectFreeze,
 } from '@bugsee/util';
 import {
@@ -58,6 +59,9 @@ const COLLAPSED = ObjectFreeze([]) as readonly SecureArea[];
 interface ComposerElement {
   /** Present on frame elements (`<iframe>`, `<frame>`, `<object>`; null on an `<object>` with no document) — the framed window (matched against a bubble's `event.source`). */
   contentWindow?: unknown;
+  /** The border width on the left / top (absent on a fake or exotic element: 0). */
+  readonly clientLeft?: number;
+  readonly clientTop?: number;
   getBoundingClientRect(): {
     readonly top: number;
     readonly left: number;
@@ -80,6 +84,8 @@ export interface ComposerWindow {
   readonly scrollX?: number;
   readonly scrollY?: number;
   readonly parent?: { postMessage(message: unknown, targetOrigin: string): void };
+  /** The frame element's computed padding (the content origin sits inside border AND padding). */
+  getComputedStyle?(element: unknown): { paddingLeft?: string; paddingTop?: string } | undefined;
 }
 
 export interface ObscuringComposer {
@@ -183,6 +189,18 @@ export function createObscuringComposer(opts: {
     }
     return undefined;
   };
+  /** Where a frame's content viewport starts inside its border box: border width + computed padding, per axis (#783). */
+  const pixels = (value: unknown): number => {
+    const n = NumberParseFloat(value as string);
+    return NumberIsFinite(n) ? n : 0; // `auto`, empty or unresolved padding counts as 0
+  };
+  const contentInset = (el: ComposerElement): readonly [number, number] => {
+    const style = window?.getComputedStyle?.(el);
+    return [
+      (el.clientLeft ?? 0) + pixels(style?.paddingLeft),
+      (el.clientTop ?? 0) + pixels(style?.paddingTop),
+    ];
+  };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const isDirectChild = (win: unknown): boolean =>
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
@@ -206,6 +224,8 @@ export function createObscuringComposer(opts: {
       /** Collapsed to its iframe rect; `focus` is then whether that rect carries the soft-keyboard flag. */
       collapsed: boolean;
       focus: boolean;
+      /** Where the framed document's viewport starts inside the border box: border + padding (x, y). */
+      inset: readonly [number, number];
     }> = [];
     for (const [win, areas] of childAreas) {
       const frame = frameIn(list, win);
@@ -225,6 +245,7 @@ export function createObscuringComposer(opts: {
         rect: frame.getBoundingClientRect(),
         collapsed: areas === COLLAPSED,
         focus: areas === COLLAPSED,
+        inset: contentInset(frame),
       });
     }
     let total = ownAreas.length + (wholeFrame ? 1 : 0); // the whole-frame rect below is one more area
@@ -256,7 +277,7 @@ export function createObscuringComposer(opts: {
       biggest.focus = biggest.areas.some((a) => a.focused === true); // its `focused` field survives the collapse
     }
     const result = [...ownAreas];
-    for (const { areas, rect: r, collapsed, focus } of kids) {
+    for (const { areas, rect: r, collapsed, focus, inset } of kids) {
       if (collapsed) {
         result.push({
           type: focus ? 'text' : 'hidden',
@@ -267,7 +288,8 @@ export function createObscuringComposer(opts: {
           ...(focus ? { focused: true as const } : {}),
         });
       } else {
-        result.push(...offset(areas, MathFloor(r.left), MathFloor(r.top)));
+        // the child's rects are relative to its content viewport: from the content origin, not the border-box origin (#783)
+        result.push(...offset(areas, MathFloor(r.left + inset[0]), MathFloor(r.top + inset[1])));
       }
     }
     if (wholeFrame) {
@@ -361,6 +383,7 @@ export function createObscuringComposer(opts: {
       return composed;
     } catch (error) {
       composeOk = false;
+      source.invalidate(); // the real set was not delivered: the next unchanged check must push it (#789)
       reportCompose(error);
       return [failClosedArea()];
     }
@@ -368,6 +391,9 @@ export function createObscuringComposer(opts: {
 
   /** Push the whole-frame rect, so a failure obscures MORE rather than leaving native's list stale. */
   const failClosed = (): void => {
+    if (stopped) {
+      return; // an onError that stopped the composer (#789): no publication after stop() returns
+    }
     try {
       if (isTopFrame) {
         onCompose?.([failClosedArea()]);
@@ -429,10 +455,11 @@ export function createObscuringComposer(opts: {
     const parts: Array<number | string> = [];
     const list = frames();
     for (const win of childAreas.keys()) {
-      const r = frameIn(list, win)?.getBoundingClientRect();
-      if (r !== undefined) {
-        // all four edges, raw (a collapsed child is published unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate
-        parts.push(r.left, r.top, r.right, r.bottom);
+      const el = frameIn(list, win);
+      if (el !== undefined) {
+        const r = el.getBoundingClientRect();
+        // all four edges, raw (a collapsed child is published unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate; and the insets, so a border or padding change alone refreshes too
+        parts.push(r.left, r.top, r.right, r.bottom, ...contentInset(el));
       } else if (isOpenDirectChild(win)) {
         parts.push('u'); // not placed (yet) and masked whole; a closed window is dropped by the next compose, so it leaves the gate
       }
