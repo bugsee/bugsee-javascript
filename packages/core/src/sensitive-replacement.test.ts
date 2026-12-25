@@ -716,3 +716,121 @@ describe('the cap evicts nodes holding no input first (#773, review)', () => {
     expect(out[0]).toBe(hostile);
   });
 });
+
+describe('replacements already returned survive the cap for the window (#803 item 10, from CodeRabbit on #802)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('64 input-bearing adds in the removal batch cannot push an earlier replacement out of a second consumer', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]); // the new field, beside the password
+    const crowd = Array.from({ length: 64 }, () => input({ type: 'text' }));
+    const batch = [removal(parent, secret()), addition(div(), ...crowd)];
+    const browser = latchSensitiveReplacements(batch); // matches `next`, then trims it out of the adds
+    const replay = latchSensitiveReplacements(batch);
+    expect(browser).toContain(next);
+    expect(replay).toContain(next); // without the returned set the oldest of all-input nodes is gone by now
+  });
+
+  it('is renewed when taken again, and expires on its own', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next), removal(parent, secret())]);
+    vi.advanceTimersByTime(900);
+    expect(latchSensitiveReplacements([])).toContain(next); // still within the window
+    vi.advanceTimersByTime(1001);
+    expect(latchSensitiveReplacements([])).not.toContain(next);
+  });
+
+  it('a replacement taken again is the newest: the cap evicts the others first', () => {
+    const parent = div();
+    const first = Array.from({ length: 64 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, ...first)]);
+    latchSensitiveReplacements([addition(parent, first[0])]); // taken again, renewed
+    const extra = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, extra)]); // 65 returned: one must go
+    const out = latchSensitiveReplacements([]);
+    expect(out).toContain(first[0]);
+    expect(out).toContain(extra);
+    expect(out).not.toContain(first[1]);
+  });
+
+  it('keeps at most 64: the oldest go', () => {
+    const parent = div();
+    const adds = Array.from({ length: 70 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, ...adds)]);
+    const out = latchSensitiveReplacements([]);
+    expect(out).toHaveLength(64);
+    expect(out).toContain(adds[69]);
+    expect(out).not.toContain(adds[0]);
+  });
+});
+
+describe('autocomplete modifier tokens name no field (#803 item 5)', () => {
+  const swap = (oldAc: string, newAc: string): boolean => {
+    const next = input({ type: 'text', autocomplete: newAc });
+    latchSensitiveReplacements([
+      removal(div(), input({ type: 'password', autocomplete: oldAc })),
+      addition(div(), next),
+    ]);
+    return isLatchedSensitiveInput(next);
+  };
+
+  it.each([
+    'webauthn',
+    'shipping',
+    'billing',
+    'home',
+    'work',
+    'mobile',
+    'fax',
+    'pager',
+  ])('a shared `%s` alone does not match', (modifier) =>
+    expect(swap(`current-password ${modifier}`, `username ${modifier}`)).toBe(false));
+
+  it('the shared field token still matches, modifiers or not', () => {
+    expect(swap('current-password webauthn', 'current-password')).toBe(true);
+    expect(swap('new-password', 'billing new-password')).toBe(true);
+  });
+});
+
+describe('the window clock is monotonic where there is one (#803 item 6)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('reads performance.now, so a wall-clock step cannot move the window', () => {
+    const wall = vi.spyOn(Date, 'now');
+    let t = 5000;
+    vi.spyOn(
+      (globalThis as unknown as { performance: { now(): number } }).performance,
+      'now',
+    ).mockImplementation(() => t);
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    wall.mockReturnValue(1); // a correction back to 1970
+    t += 500;
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true); // still inside the window
+    t += 1001;
+    const late = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, late)]);
+    expect(isLatchedSensitiveInput(late)).toBe(false); // and expired by the monotonic clock
+  });
+
+  it('falls back to Date.now without a performance object', () => {
+    vi.stubGlobal('performance', undefined);
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    wall.mockReturnValue(10_500);
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    wall.mockReturnValue(12_000);
+    const late = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, late)]);
+    expect(isLatchedSensitiveInput(late)).toBe(false);
+    vi.unstubAllGlobals();
+  });
+});

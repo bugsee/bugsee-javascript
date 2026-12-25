@@ -81,7 +81,11 @@ function stampAll(records: readonly StampRecord[]): void {
   // the inputs that replaced a secret field in this batch (#773): latched, and stamped so rrweb masks them as well
   for (const replacement of latchSensitiveReplacements(ArrayFrom(records))) {
     try {
-      (replacement as Element).setAttribute(PASSWORD_STAMP_ATTRIBUTE, 'true');
+      // Already stamped: no write. Every write is an attribute record for the other observers (the WebView source refreshes on it),
+      // and a replacement is handed back on every call of its window.
+      if ((replacement as Element).getAttribute(PASSWORD_STAMP_ATTRIBUTE) !== 'true') {
+        (replacement as Element).setAttribute(PASSWORD_STAMP_ATTRIBUTE, 'true');
+      }
     } catch {
       /* the latch already holds the node; the stamp is rrweb-facing only */
     }
