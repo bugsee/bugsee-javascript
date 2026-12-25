@@ -8988,6 +8988,7 @@ describe('failed launch teardown (#787)', () => {
     db.close();
     phase = 'failing';
     // 2) the failing launch: a store whose flush rejects, default IndexedDB stores (the lock is taken), a throw past the recovery start.
+    const onError = vi.fn();
     const store = Object.assign(memStore(), {
       flush: () => {
         order.push('flush');
@@ -9005,6 +9006,7 @@ describe('failed launch teardown (#787)', () => {
           locks,
           captureStore: store,
           carrier: refusingCarrier(),
+          onError,
         }),
       ),
     ).rejects.toThrow('carrier refused');
@@ -9012,6 +9014,7 @@ describe('failed launch teardown (#787)', () => {
       expect(order).toContain('flush');
     });
     await new Promise((r) => setTimeout(r, 100));
+    expect(onError.mock.calls.some(([e]) => (e as Error).message === 'flush failed')).toBe(true); // told, not swallowed
     expect(probes).toBeGreaterThan(0); // the recovery is really pending on the sibling probe
     expect(order).not.toContain('release'); // a rejected flush must not let the release overtake it
     gateOpen();

@@ -2939,22 +2939,18 @@ async function buildLaunch(
     // Each step is absorbed on its own: a stop() or flush() that rejects must not skip the recovery wait, or the release would close the stores
     // under a scan that is still reading them.
     void (async (): Promise<void> => {
-      try {
-        await built?.stop();
-      } catch {
-        // best effort: the launch's own error is the one thrown
-      }
-      try {
-        await captureStore.flush?.();
-      } catch {
-        // best effort
-      }
-      try {
-        await armedRecovery;
-      } catch {
-        // the recovery reports its own failures
-      }
-      coexistence.release();
+      const attempt = async (step: () => unknown): Promise<void> => {
+        try {
+          await step();
+        } catch (stepError) {
+          reportGuarded(options.onError, stepError); // told, never thrown: the launch's own error is the one that propagates
+        }
+      };
+      await attempt(() => built?.stop());
+      await attempt(() => captureStore.flush?.());
+      await attempt(() => armedRecovery); // a recovery reports its own failures; a rejection is still told
+      // The last step too: a release() that throws must not become an unhandled rejection.
+      quietly(() => coexistence.release());
     })();
     throw error;
   }
