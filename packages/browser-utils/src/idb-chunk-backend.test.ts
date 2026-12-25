@@ -1980,7 +1980,7 @@ describe('createIdbChunkBackend — the frozen in-memory copy', () => {
 
 describe('createIdbChunkCaptureStore — a slow but healthy IndexedDB recovers from degraded (real backend, fake timers)', () => {
   it('one failed read, then reads that take 5 s: the next report is short, the one after has every landed record', async () => {
-    // Fake timers from the start (#795): the store captures the global timer functions when it is created. The 2 s degraded deadline and the 5 s slow read
+    // Fake timers from the start (#795): the store stamps its progress time (`Date.now()`) when it is created and used, and every timer it sets is read from the global then. The 2 s degraded deadline and the 5 s slow read
     // are exact virtual times, so "degraded answers at its deadline, long before the read finishes" needs no wall-clock margin a loaded machine could eat.
     vi.useFakeTimers();
     try {
