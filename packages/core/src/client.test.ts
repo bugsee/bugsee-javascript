@@ -4225,6 +4225,7 @@ describe('createClient — capture-store tick timer', () => {
     client.addDetectionProvider(detection);
     client.launch();
     await expect(client.stop()).resolves.toBeDefined();
+    expect(sched.calls).toHaveLength(1);
     sched.calls[0]?.cb(); // the interval the scheduler failed to cancel still fires: a stopped client must not tick its store
     expect(tick).not.toHaveBeenCalled();
     expect(capture.stop).toHaveBeenCalledTimes(1);
