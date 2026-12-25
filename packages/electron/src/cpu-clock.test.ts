@@ -40,14 +40,19 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
   });
 
   it("cpuNowMs is the default CPU clock in milliseconds and advances with this thread's own work", () => {
-    const c0 = defaultCpuClock();
     const m0 = cpuNowMs();
+    const c0 = defaultCpuClock();
     let sink = 0;
     for (let i = 0; i < 3_000_000; i++) sink += i % 7; // CPU work on this thread
     expect(sink).toBeGreaterThan(0);
+    const c1 = defaultCpuClock();
     const m1 = cpuNowMs();
-    expect(m0).toBeGreaterThanOrEqual(c0 / 1000);
     expect(m1).toBeGreaterThan(m0);
-    expect(m1 - m0).toBeLessThan(60_000); // milliseconds, not microseconds: 3M iterations is nowhere near a minute of CPU
+    // The same interval on the microsecond clock, 1000x: a missing or doubled `/ 1000` lands far outside this window (the interval measured here
+    // is within a few percent of it; the slack covers the clock reads in between).
+    const microseconds = c1 - c0;
+    expect(microseconds).toBeGreaterThan(0);
+    expect(m1 - m0).toBeGreaterThanOrEqual(microseconds / 1000 / 2);
+    expect(m1 - m0).toBeLessThanOrEqual((microseconds / 1000) * 2 + 5);
   });
 });

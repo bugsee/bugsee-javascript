@@ -581,7 +581,7 @@ describe('createNodeSystemTraceProducers', () => {
     expect(typeof got.get('process_memory_rss')).toBe('number');
   });
 
-  it('with real node readers and one tick it emits the full catalog, each a finite number', async () => {
+  it('with real node readers it emits the full catalog once the delay histogram has samples, each a finite number', async () => {
     const got = new Map<string, unknown>();
     let tick: (() => void) | undefined;
     const ps = createNodeSystemTraceProducers({
