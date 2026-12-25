@@ -411,33 +411,75 @@ describe('onError is reported once per failure episode (not on every freshness c
     expect(s.onError).toHaveBeenCalledTimes(1);
   });
 
-  it('a raw onError that throws cannot stop the whole-frame push (refresh and bubble paths)', () => {
-    const s = setup({ onErrorThrows: true });
-    s.onCompose.mockClear();
-    s.breakScroll();
-    s.c.refresh(); // the refresh catch runs: onError threw out of emit
-    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_AREA]);
+  // The host's onError is guarded ONCE at construction: whatever it throws, no path throws out and every failure still
+  // pushes the whole-frame rect.
+  describe('a raw onError that throws never escapes and never stops the whole-frame push', () => {
+    it('refresh path (scroll read fails)', () => {
+      const s = setup({ onErrorThrows: true });
+      s.onCompose.mockClear();
+      s.breakScroll();
+      expect(() => s.c.refresh()).not.toThrow();
+      expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_AREA]);
+    });
+
+    it('refresh path (compose fails)', () => {
+      const s = setup({ onErrorThrows: true });
+      s.bubble([FOCUSED_CHILD]);
+      s.onCompose.mockClear();
+      s.breakCompose();
+      expect(() => s.c.refresh()).not.toThrow();
+      expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    });
+
+    it('bubble path (scroll read fails)', () => {
+      const s = setup({ onErrorThrows: true });
+      s.onCompose.mockClear();
+      s.breakScroll();
+      expect(() => s.bubble([FOCUSED_CHILD])).not.toThrow();
+      expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    });
+
+    it('bubble path (the frame scan fails on a foreign window)', () => {
+      const s = setup({ onErrorThrows: true });
+      expect(() => s.bubble([FOCUSED_CHILD])).not.toThrow();
+    });
+
+    it('freshness path (compose fails, then the layout signature)', () => {
+      const s = setup({ onErrorThrows: true });
+      s.bubble([FOCUSED_CHILD]);
+      s.onCompose.mockClear();
+      s.breakCompose();
+      s.moveIframe();
+      expect(() => s.mutate()).not.toThrow();
+      expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    });
+
+    it('freshness path (scroll read fails)', () => {
+      const s = setup({ onErrorThrows: true });
+      s.bubble([FOCUSED_CHILD]);
+      s.onCompose.mockClear();
+      s.breakScroll();
+      s.moveIframe();
+      expect(() => s.mutate()).not.toThrow();
+      expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    });
+
+    it('pull path (snapshot) and a sink that throws', () => {
+      const s = setup({ onErrorThrows: true, sinkThrows: true });
+      s.bubble([FOCUSED_CHILD]);
+      s.breakCompose();
+      expect(() => s.c.snapshot()).not.toThrow();
+      expect(() => s.c.refresh()).not.toThrow();
+    });
   });
 
-  it('a raw onError that throws while COMPOSE fails: the refresh catch is what pushes the whole-frame rect', () => {
-    const s = setup({ onErrorThrows: true });
-    s.bubble([FOCUSED_CHILD]);
-    s.onCompose.mockClear();
-    s.breakCompose();
-    s.c.refresh(); // onError throws out of composeOrFailClosed: emit never pushes, the refresh catch does
-    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
-  });
-
-  it('the bubble path: a raw onError that throws still lets the whole-frame push go out first', () => {
-    const s = setup({ onErrorThrows: true });
-    s.onCompose.mockClear();
+  it('the original error is reported first when the scroll read AND the sink both fail', () => {
+    const s = setup();
+    s.onError.mockClear();
     s.breakScroll();
-    try {
-      s.bubble([FOCUSED_CHILD]); // the host's throwing onError may escape the listener, but the push already happened
-    } catch {
-      // expected
-    }
-    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    s.breakSink();
+    s.c.refresh();
+    expect((s.onError.mock.calls[0]?.[0] as Error).message).toBe('scroll read failed');
   });
 
   it('after a scroll-only failure the real areas are re-pushed once it recovers (the gate was invalidated)', () => {

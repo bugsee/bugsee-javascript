@@ -1,4 +1,11 @@
-import { ArrayFrom, ArrayIsArray, MathFloor, NumberIsFinite, ObjectFreeze } from '@bugsee/util';
+import {
+  ArrayFrom,
+  ArrayIsArray,
+  guardedSink,
+  MathFloor,
+  NumberIsFinite,
+  ObjectFreeze,
+} from '@bugsee/util';
 import {
   createObscuringSource,
   FAIL_CLOSED_AREA,
@@ -103,7 +110,9 @@ export function createObscuringComposer(opts: {
   onError?: (error: unknown) => void;
 }): ObscuringComposer {
   const { document, window, isTopFrame, onCompose } = opts;
-  const onError = opts.onError;
+  // The host's sink, made safe ONCE: it is called from event handlers and catch blocks, where a throw would reach the page or
+  // stop a fail-closed push.
+  const onError = guardedSink(opts.onError);
   // Raw child-VIEWPORT areas keyed by the bubbling child window (re-mapped fresh at compose time).
   const childAreas = new Map<unknown, readonly SecureArea[]>(); // COLLAPSED marks an over-cap child
   let ownAreas: readonly SecureArea[] = [];
@@ -306,8 +315,8 @@ export function createObscuringComposer(opts: {
       // the scroll read (or the post) failed on a freshness or bubble path: a push that never arrives leaves native's list
       // stale, so answer with the whole-frame rect instead of throwing into the page or the source
       source.invalidate(); // the real set was not delivered: forget the baseline so the next check pushes it again
-      failClosed(); // first: a throwing host onError must not stop the whole-frame push
-      reportCompose(error);
+      reportCompose(error); // the original error first (the sink failure of failClosed() is the same episode)
+      failClosed();
       return;
     }
     if (composeOk) {
@@ -478,14 +487,10 @@ export function createObscuringComposer(opts: {
       // current one (Android) discards the payload and treats the message purely as a freshness
       // signal that triggers `requestSnapshot` — so a push that never arrives is a pull that never
       // happens, and the mask goes stale either way.
-      try {
-        ownAreas = source.snapshot();
-        source.invalidate(); // this post is the new baseline for the change gate
-        emit();
-      } catch (error) {
-        reportCompose(error); // reached when a raw host onError throws out of emit()
-        failClosed();
-      }
+      // Nothing here can throw: the source answers a failed read with the whole-frame rect, and emit() guards every other step.
+      ownAreas = source.snapshot();
+      source.invalidate(); // this post is the new baseline for the change gate
+      emit();
     },
     start(): void {
       try {
