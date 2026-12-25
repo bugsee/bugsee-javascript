@@ -46,7 +46,7 @@ const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
  * The native limits a composed snapshot must stay under (Android and iOS alike): at most 4,096 areas, and at
  * most 1,048,576 chars for the `evaluateJavascript` result AS RECEIVED, i.e. the JSON-escaped string.
  *
- * The char limit follows from the area limit, and the bound (a test measures the longest REACHABLE case, the page's own areas, since placed child areas round to whole pixels): the longest legal area
+ * The char limit follows from the area limit, and the bound (a test measures the page's own areas, since placed child areas round to whole pixels; a collapsed child stays a raw iframe rect): the longest legal area
  * is a focused `text` one with four 25-char finite doubles (the longest a finite double prints as is 25, e.g. `-0.0000012345678901234567`),
  * 178 chars once escaped, so 4,096 of them (plus commas) come to about 733,000, under the limit with room to spare. `MAX_SNAPSHOT_CHARS` is exported so the
  * test measures against the number the README documents.
@@ -311,10 +311,17 @@ export function createObscuringComposer(opts: {
         const bottom = MathCeil(r.bottom);
         // a frame rect that is not finite or is inverted cannot clip anything: leave the areas as they are (an overflow then
         // fails closed in `bound`), never drop them
-        if (!NumberIsFinite(left + top + right + bottom) || r.right < r.left || r.bottom < r.top) {
+        if (
+          !NumberIsFinite(left + top + right + bottom) ||
+          r.right < r.left ||
+          r.bottom < r.top ||
+          right < left ||
+          bottom < top
+        ) {
           result.push(...placed);
           continue;
         }
+        let focusLost = false;
         for (const a of placed) {
           const l = MathMax(a.left, left);
           const t = MathMax(a.top, top);
@@ -322,7 +329,21 @@ export function createObscuringComposer(opts: {
           const bt = MathMin(a.bottom, bottom);
           if (rt > l && bt > t) {
             result.push({ ...a, left: l, top: t, right: rt, bottom: bt });
+          } else if (a.focused === true) {
+            focusLost = true;
           }
+        }
+        // a FOCUSED area clipped away (scrolled out, an off-screen hidden input, a 0 x 0 field) still owes the keyboard signal:
+        // claim it for the frame rect (over-masks, never under-masks)
+        if (focusLost) {
+          result.push({
+            type: 'text',
+            top: MathFloor(r.top),
+            left: MathFloor(r.left),
+            bottom,
+            right,
+            focused: true,
+          });
         }
       }
     }
