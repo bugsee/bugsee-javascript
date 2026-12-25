@@ -189,6 +189,7 @@ export function createObscuringComposer(opts: {
   const compose = (): SecureArea[] => {
     const list = frames();
     let wholeFrame = false;
+    let wholeFocus = false; // an unplaced child held (or, never read, may have held) the focused field
     const kids: Array<{
       areas: readonly SecureArea[];
       rect: ReturnType<ComposerElement['getBoundingClientRect']>;
@@ -201,6 +202,7 @@ export function createObscuringComposer(opts: {
       if (frame === undefined) {
         if (isOpenDirectChild(win)) {
           wholeFrame = true; // a frame we cannot place may hold secure fields: mask this frame whole
+          wholeFocus ||= areas === COLLAPSED || areas.some((a) => a.focused === true);
         } else {
           childAreas.delete(win); // the frame was removed — drop its stale rects
         }
@@ -235,6 +237,7 @@ export function createObscuringComposer(opts: {
         // when any area is (or, for a collapsed child never read, may be) the focused one
         const focus =
           kids.some((k) => k.focus || k.areas.some((a) => a.focused === true)) ||
+          wholeFocus ||
           ownAreas.some((a) => a.focused === true);
         return [focus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA];
       }
@@ -258,7 +261,9 @@ export function createObscuringComposer(opts: {
       }
     }
     if (wholeFrame) {
-      result.push(FAIL_CLOSED_AREA);
+      result.push(
+        wholeFocus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA,
+      );
     }
     return result;
   };

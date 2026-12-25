@@ -342,3 +342,61 @@ describe('a direct child that cannot be placed fails CLOSED', () => {
     expect(c.snapshot()).toEqual([]);
   });
 });
+
+describe('an unplaced direct child keeps the keyboard signal (#768, over-mask never under-mask)', () => {
+  const FOCUSED: SecureArea = { ...A, focused: true };
+  const WHOLE_FOCUSED = { ...FAIL_CLOSED_AREA, type: 'text', focused: true };
+
+  it('a focused area in an unplaced child: the whole-frame rect is `text` + focused', () => {
+    const { c, send, win } = setup({});
+    send({ parent: win }, [FOCUSED]);
+    expect(c.snapshot()).toEqual([WHOLE_FOCUSED]);
+  });
+
+  it('an unplaced child with no focused area stays plain `hidden`', () => {
+    const { c, send, win } = setup({});
+    send({ parent: win }, [A]);
+    expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+  });
+
+  it('an unplaced over-cap child was never read: its focus is CLAIMED', () => {
+    const { c, send, win } = setup({});
+    send(
+      { parent: win },
+      Array.from({ length: 1025 }, () => A),
+    );
+    expect(c.snapshot()).toEqual([WHOLE_FOCUSED]);
+  });
+
+  it('placed children keep their own flags next to the focused whole-frame rect', () => {
+    const ok = {};
+    const { c, send, win } = setup({ doc: [frameEl('iframe', ok, 10, 20)] });
+    send(ok, [A]);
+    send({ parent: win }, [FOCUSED]);
+    expect(c.snapshot()).toEqual([placed(10, 20), WHOLE_FOCUSED]);
+  });
+
+  // 4096 one-area children cannot collapse (nothing is bigger than one area). They bubble while unplaced (cheap),
+  // and their frame elements appear afterwards, so the one snapshot below composes them all.
+  const swarm = (extra: SecureArea[]) => {
+    const els: FakeFrame[] = [];
+    const { c, send, win } = setup({ doc: els });
+    const wins = Array.from({ length: 4096 }, () => ({ parent: win }));
+    for (const w of wins) {
+      send(w, [A]);
+    }
+    send({ parent: win }, extra); // never placed
+    wins.forEach((w, i) => {
+      els.push(frameEl('iframe', w, i, 0));
+    });
+    return c;
+  };
+
+  it('the total-cap fallback keeps it too (4096 one-area placed children + a focused unplaced one)', () => {
+    expect(swarm([FOCUSED]).snapshot()).toEqual([WHOLE_FOCUSED]);
+  });
+
+  it('the whole-frame rect counts toward the cap (4096 one-area children + a plain unplaced one -> one rect)', () => {
+    expect(swarm([A]).snapshot()).toEqual([FAIL_CLOSED_AREA]);
+  });
+});
