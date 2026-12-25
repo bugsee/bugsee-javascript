@@ -24,6 +24,8 @@ import { ArrayFrom } from '@bugsee/util';
 // and `.bugsee-show` is not an input opt-out in replay (an input is only ever un-masked by `.bugsee-unmask`, which the
 // sensitive guard refuses).
 //
+// The stamp is a permanent write to the host page's DOM (the attribute stays for the page's life, as rrweb's own does for a password, and now also appears on `tel` / `hidden` fields); it is never removed on stop because the field stays sensitive.
+//
 // KNOWN RESIDUALS (stated, not hidden): a flip this observer never sees is not stamped. (1) It observes the DOCUMENT
 // tree; a MutationObserver does not cross a shadow root, so a `tel` / `hidden` flip inside an open shadow root, or
 // inside a same-origin iframe a caller opted in with `.bugsee-show`, is not stamped (rrweb itself stamps a password
