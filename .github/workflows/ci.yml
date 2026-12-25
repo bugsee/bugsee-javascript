@@ -216,6 +216,9 @@ jobs:
   # the whole `turbo run test` is green on Node 24 (99 tasks, 3m47s on a loaded laptop), so the lane runs all of it rather than a
   # hand-picked list that would rot. `test`, not `test:coverage`: the Node 22 shards already hold the coverage gate. Part of the
   # required `check` aggregator (listed in its `needs`), so no branch-protection change is needed.
+  # `--concurrency=1`: some suites assert wall-clock bounds (stack-reflow.test.ts "stay linear": 3 s for 200 000 characters, ~0.15 s
+  # on an idle machine). Turbo's default of 10 parallel packages on the 4-vCPU runner starved them (that shape took 3.5-4.1 s, in two
+  # runs on 2026-12-25: #778), where the one-package-at-a-time coverage shards never do. Each package still uses every core.
   unit-node24:
     name: Unit tests · Node 24
     runs-on: ubuntu-latest
@@ -228,7 +231,7 @@ jobs:
           node-version: '24'
 
       - name: Unit tests on Node 24 (vitest)
-        run: pnpm exec turbo run test
+        run: pnpm exec turbo run test --concurrency=1
 
   # REQUIRED CHECK (branch protection on main requires this exact name). Do not rename it, and keep `needs`
   # listing every job above — ci-shards.test.ts fails when one is missing.

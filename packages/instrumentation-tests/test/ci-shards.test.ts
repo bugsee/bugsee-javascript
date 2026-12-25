@@ -246,7 +246,7 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const setup = lane.steps.find((step) => step.uses === './.github/actions/setup');
     expect(setup?.with?.['node-version']).toBe('24');
     expect(lane.steps.map((step) => step.run).filter(Boolean)).toEqual([
-      'pnpm exec turbo run test',
+      'pnpm exec turbo run test --concurrency=1',
     ]);
     for (const [id, job] of Object.entries(jobs)) {
       if (id === 'unit-node24') continue;
