@@ -97,4 +97,16 @@ describe('OwnedHook', () => {
     expect(s.box.value).not.toBe(first);
     expect(s.box.value).not.toBe(native);
   });
+
+  it('detach with nothing attached writes nothing (an absent hook is not "still ours")', () => {
+    const writes: Array<Fn | undefined> = [];
+    const hook = new OwnedHook<Fn>(
+      () => undefined,
+      (v) => writes.push(v),
+      isFn,
+    );
+    expect(hook.attach(wrapOf('a'))).toBe(false);
+    hook.detach();
+    expect(writes).toEqual([]);
+  });
 });

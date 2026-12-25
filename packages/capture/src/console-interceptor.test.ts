@@ -633,6 +633,38 @@ describe('createConsoleInterceptor: the wrapper is never the user frame', () => 
   });
 });
 
+describe('createConsoleInterceptor: an inert wrapper (released, left under a page library) keeps its frame registered (#757)', () => {
+  it('the first user frame of what the original throws is the page library, never the SDK wrapper', () => {
+    fake();
+    con().warn = function nativeWarn(): never {
+      throw new TypeError('Cannot convert a Symbol value to a string');
+    };
+    const ic = createConsoleInterceptor({ now: () => 1 });
+    const off = ic.on('log', () => undefined);
+    const ours = con().warn;
+    con().warn = function pageWarn(...args: unknown[]): void {
+      ours(...args);
+    };
+    off(); // released: the page library's wrapper stays installed over the inert one
+    let caught: unknown;
+    try {
+      con().warn('hostile');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TypeError);
+    const frames = (buildCrashJson(caught, { parseStack: parseV8Stack }) as CrashJson).exception
+      .frames;
+    const shown = JSON.stringify(frames);
+    const wrapper = frames.findIndex((f) => /console-interceptor\.ts/.test(f.trace));
+    expect(wrapper, shown).toBeGreaterThan(0); // never vacuous: the inert wrapper IS on the stack
+    expect(frames[wrapper]?.user, shown).toBe(false);
+    expect(frames.slice(wrapper).find((f) => f.user === true)?.data?.member, shown).toContain(
+      'pageWarn',
+    );
+  });
+});
+
 describe('formatConsoleArgs: an Error argument is scrubbed like a crash stack (#700)', () => {
   const R = 'data:%3Credacted%3E';
   const dataStack = [

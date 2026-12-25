@@ -170,9 +170,12 @@ class XhrInterceptor
   #wrapOpen(original: XhrMethods['open']): XhrMethods['open'] {
     const self = this;
     return function (this: XhrInstance, method: string, url: string, ...rest: unknown[]): unknown {
-      // Released while a page library wrapped over us: nothing is recorded, and the call goes through the one call site below (the
-      // one the activation probe registered as the SDK's own frame).
-      if (!self.inert) {
+      // Released while a page library wrapped over us: nothing is recorded (and what an earlier open() of this object recorded is
+      // dropped: the request is being re-opened), and the call goes through the one call site below (the one the activation probe
+      // registered as the SDK's own frame).
+      if (self.inert) {
+        self.#state.delete(this);
+      } else {
         self.#state.set(this, {
           method: String(method).toUpperCase(),
           url: String(url),

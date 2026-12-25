@@ -656,4 +656,21 @@ describe('createXhrInterceptor — a page library that wrapped over ours (#757)'
     live.fire('load');
     expect(events).toEqual([]);
   });
+
+  it('an XHR object that is re-opened while released is not captured with the URL of its earlier open()', () => {
+    const events: Array<[NetworkStage, NetworkEvent]> = [];
+    const Xhr = makeXhr();
+    const ic = createXhrInterceptor({ newId: () => 'x', now: () => 1, target: { get: () => Xhr } });
+    const listener = (stage: NetworkStage, e: NetworkEvent) => events.push([stage, e]);
+    const off = ic.onAny(listener);
+    const xhr = new Xhr();
+    xhr.open('GET', 'https://a.test/A'); // live: recorded
+    pageWraps(Xhr, []);
+    off();
+    xhr.open('POST', 'https://a.test/B'); // released: the request is re-opened, nothing is recorded for it
+    ic.onAny(listener);
+    xhr.send();
+    expect(xhr.opened.map((o) => o.url)).toEqual(['https://a.test/A', 'https://a.test/B']);
+    expect(events).toEqual([]); // not a 'before' for A's URL and method
+  });
 });
