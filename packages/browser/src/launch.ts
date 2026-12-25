@@ -2918,8 +2918,8 @@ async function buildLaunch(
     const quietly = (step: () => void): void => {
       try {
         step();
-      } catch {
-        // best effort
+      } catch (stepError) {
+        reportGuarded(options.onError, stepError); // told, never thrown: the launch's own error is the one that propagates
       }
     };
     quietly(() => asyncOrigins?.stop());

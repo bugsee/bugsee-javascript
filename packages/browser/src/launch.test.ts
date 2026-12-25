@@ -8871,8 +8871,41 @@ describe('failed launch teardown (#787)', () => {
       };
     }
     vi.stubGlobal('Profiler', ThrowingProfiler);
-    const { order, held, openQueue, options } = setup({ profiling: true });
+    const onError = vi.fn();
+    const { order, held, openQueue, options } = setup({ profiling: true, onError });
     await expect(launch('tok', options)).rejects.toThrow('carrier refused');
+    expect(onError.mock.calls.some(([e]) => (e as Error).message === 'profiler stop refused')).toBe(
+      true,
+    ); // told to onError, not swallowed
+    openQueue();
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+    expect(held.length).toBeGreaterThan(0);
+  });
+
+  it('a throwing flip-watch disconnect neither replaces the launch error nor skips the release', async () => {
+    let disconnects = 0;
+    vi.stubGlobal(
+      'MutationObserver',
+      class {
+        observe() {}
+        takeRecords() {
+          return [];
+        }
+        disconnect() {
+          disconnects += 1;
+          throw new Error('disconnect refused');
+        }
+      },
+    );
+    const onError = vi.fn();
+    const { order, held, openQueue, options } = setup({ captureInteractions: false, onError });
+    await expect(launch('tok', options)).rejects.toThrow('carrier refused');
+    expect(disconnects).toBe(1); // released once, and its disconnect threw
+    expect(onError.mock.calls.some(([e]) => (e as Error).message === 'disconnect refused')).toBe(
+      true,
+    );
     openQueue();
     await vi.waitFor(() => {
       expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
