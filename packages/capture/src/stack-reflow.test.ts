@@ -1,5 +1,6 @@
 import { SCRUB_INPUT_LIMIT, scrubStackTextBounded, setStackAppRoot } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defaultCpuClock } from './cpu-clock.test-helper';
 import { scrubStackLikeText, scrubStackLikeTextOverBound, scrubTokens } from './stack-reflow';
 
 const R = 'data:%3Credacted%3E';
@@ -1677,17 +1678,53 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
 });
 
 describe('scrubTokens: the url forms of #759 stay linear', () => {
-  it('reads 200k characters of each shape once', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
-    const t = (s: string) => {
-      let best = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < 3; i++) {
-        const t0 = clock.now();
-        scrubTokens(s);
-        best = Math.min(best, clock.now() - t0);
-      }
-      return best;
+  // #788: machine-relative, not a wall-clock bound. A fixed "under 3 s" failed on a busy 4-vCPU runner (3.5-4.1 s for a shape that takes
+  // 0.14 s idle) while proving nothing about shape. Linear work makes GROWTH times the input take ~GROWTH times the time and quadratic
+  // work ~GROWTH^2, so the assertion is on that RATIO (a load that slows both sizes cancels out). Contention only ever ADDS time, so the
+  // fastest of several interleaved runs is the least-disturbed measurement of each size.
+  // GROWTH is 16, not 4: on the Node 24 CI lane a linear shape read 8.5 against a limit of 8 (4x input: linear 4, quadratic 16), i.e. the
+  // runner inflated a linear ratio about 2x (a large input falls out of a cache that a small one sits in; the protocol guard measured
+  // the same, see linear-time.test-helper.ts, and settled on the same 16x). At 16x the outcomes are 16 and 256 (measured linear shapes
+  // read up to ~20 here), and the bound sits at their geometric midpoint (sqrt(16 * 256) = 64): ~3x room for runner inflation on the
+  // linear side and ~4x for dilution on the quadratic side. A shape that reads over the bound is measured again (up to MAX_ATTEMPTS):
+  // noise only adds time, whereas a quadratic shape reads ~256 every time, so a retry cannot launder a real regression.
+  // The 1 ms floor below means a shape whose small run is under 1 ms (a few of the very fast ones) is checked as "the large run stays
+  // under 64 ms of CPU" instead: it cannot fail linear code, and a real quadratic costs far more than that at 160k characters.
+  const GROWTH = 16;
+  const MAX_RATIO = 64;
+  const MAX_ATTEMPTS = 3;
+  const RUNS = 4;
+  const now = defaultCpuClock; // this thread's CPU time (microseconds): neither a busy machine nor sibling test threads inflate it
+  /** The ratio of the fastest times of `scrubTokens(build(n))` at GROWTH * n and at n, runs interleaved so a load spike hits both sizes alike. */
+  const measureRatio = (build: (n: number) => string, n: number) => {
+    const small = build(n);
+    const large = build(n * GROWTH);
+    const time = (s: string) => {
+      const t0 = now();
+      scrubTokens(s);
+      return now() - t0;
     };
+    time(small); // warm up (JIT, regex compilation)
+    let fastSmall = Number.POSITIVE_INFINITY;
+    let fastLarge = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < RUNS; i++) {
+      fastSmall = Math.min(fastSmall, time(small));
+      fastLarge = Math.min(fastLarge, time(large));
+    }
+    // a floor: a sub-millisecond small run (the floor is 1 ms in microseconds) is timer noise, not a measurement
+    return fastLarge / Math.max(fastSmall, 1000);
+  };
+  /** The lowest ratio of up to MAX_ATTEMPTS measurements, stopping at the first one under the bound. */
+  const ratioOf = (build: (n: number) => string, n: number) => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS && best >= MAX_RATIO; attempt++) {
+      best = Math.min(best, measureRatio(build, n));
+    }
+    return best;
+  };
+  const repeated = (unit: string) => (n: number) => unit.repeat(Math.ceil(n / unit.length));
+
+  it('reads each shape once: 16x the input costs about 16x the time, not 256x', () => {
     for (const unit of [
       'x://[',
       'x://[::1]',
@@ -1713,13 +1750,11 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
       'x://h/a?r=/Users/bob&',
       'x:///home/bob//',
     ]) {
-      expect(t(unit.repeat(Math.ceil(200000 / unit.length))), JSON.stringify(unit)).toBeLessThan(
-        3000,
-      );
+      expect(ratioOf(repeated(unit), 10000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
     }
-    expect(t(`x://${'['.repeat(200000)}`)).toBeLessThan(8000);
-    expect(t(`x://h/a?${',x://'.repeat(40000)}`)).toBeLessThan(8000);
-    expect(t(`x://h/a?a=${'a'.repeat(200000)};x://`)).toBeLessThan(8000);
+    expect(ratioOf((n) => `x://${'['.repeat(n)}`, 10000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 10000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 10000)).toBeLessThan(MAX_RATIO);
   }, 180_000);
 });
 
