@@ -334,7 +334,7 @@ export function createTraceparentDecorator(options: TraceparentDecoratorOptions)
       // a throwing resolver: not provably same-origin
     }
     // Cross-origin / unparseable / unknown app origin → ONLY an explicit allowlist match (no silent leak). A matcher that
-    // throws (a custom or cross-realm matcher) is "no match": capture must never break the host's request.
+    // throws (a string target's `includes` on a non-string URL) is "no match": capture must never break the host's request.
     return allowlist.some((matches) => {
       try {
         return matches(url);

@@ -255,6 +255,10 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       }
     }
     expect(read('.github/actions/setup/action.yml')).toContain("default: '>=22.23.4 <23'");
+    // ...and the action really hands that input to setup-node (a hardcoded version there would run every lane on Node 22)
+    const action = parse(read('.github/actions/setup/action.yml')) as { runs: { steps: Step[] } };
+    const node = action.runs.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+    expect(node?.with?.['node-version']).toBe('${{ inputs.node-version }}');
   });
 
   it('the aggregators keep the required names and need every other job', () => {
