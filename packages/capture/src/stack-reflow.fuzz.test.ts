@@ -287,3 +287,175 @@ describe('scrubTokens (#756): a closing bracket inside a userinfo does not end t
     );
   });
 });
+
+/** What must not survive any text of the #759 shapes below: a password, a query secret, a `data:` body, the user name of a home path. */
+const absent = (s: string): boolean => leaked(s) === 0 && !s.includes('bob');
+
+describe('scrubTokens (#759): nothing leaks from a rewritten url, a url after a comma, or an odd url form', () => {
+  const PREFIXES = ['', ...ASCII, ' /'];
+  const SCHEMES = ['x', 'C', 'https', 'abc'];
+  const SEPS = ['://', ':\\/\\/'];
+
+  it('a url whose userinfo the rewrite changes, then a data: body or a home path (one-letter and longer schemes)', () => {
+    for (const c of PREFIXES) {
+      for (const scheme of SCHEMES) {
+        for (const sep of SEPS) {
+          for (const userinfo of [',a', ';a', ',', 'a,b', 'u:pw7,x', 'u:pw7;x']) {
+            for (const tail of [
+              '@data:text/javascript,b0dy-',
+              '@/Users/bob/app/',
+              '@/Users/bob/app/\\/)',
+              '@C:\\Users\\bob\\a.js',
+              '@h/a,data:text/plain,b0dy',
+              '@h?x=1,/Users/bob/app',
+              '@h?x=1&u=data:text/plain,b0dy',
+            ]) {
+              const text = `${c}${scheme}${sep}${userinfo}${tail}`;
+              expect(absent(scrubTokens(text)), JSON.stringify(text)).toBe(true);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('a url after a comma or a semicolon in the query or the fragment of another', () => {
+    for (const c of PREFIXES) {
+      for (const scheme of SCHEMES) {
+        for (const inner of SCHEMES) {
+          for (const open of ['?id=1', '?a=1&b=2', '#frag', '?id=1#frag', '/p?q=']) {
+            for (const mid of [',', ';', ', ', ',,']) {
+              for (const url of [
+                `${inner}://u:pw7@b.com/x`,
+                `${inner}://b.com/x?token=s3cr3t`,
+                `${inner}://u:pw7@b.com/x?token=s3cr3t#f`,
+              ]) {
+                const text = `${c}${scheme}://h/p${open}${mid}${url}`;
+                expect(absent(scrubTokens(text)), JSON.stringify(text)).toBe(true);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('file: and webpack: urls with a password', () => {
+    for (const c of ['', ...ASCII.filter((x) => x !== '/'), ' /']) {
+      for (const scheme of ['file', 'webpack']) {
+        for (const userinfo of ['u:pw7', 'u:p)w7', 'u:p@w7']) {
+          const text = `${c}${scheme}://${userinfo}@h/a`;
+          expect(absent(scrubTokens(text)), JSON.stringify(text)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('a url right after the `://` of another', () => {
+    for (const c of PREFIXES) {
+      for (const outer of SCHEMES) {
+        for (const inner of SCHEMES) {
+          for (const sep of SEPS) {
+            const text = `${c}${outer}${sep}${inner}${sep}u:pw7@h/a?token=s3cr3t`;
+            expect(absent(scrubTokens(text)), JSON.stringify(text)).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('an IPv6 host, with and without userinfo', () => {
+    for (const c of PREFIXES) {
+      for (const scheme of SCHEMES) {
+        for (const host of ['[::1]', '[2001:db8::7]:8080', '[fe80::1%25eth0]']) {
+          for (const user of ['', 'u:pw7@']) {
+            const text = `${c}${scheme}://${user}${host}/a?code=c0de&token=s3cr3t`;
+            expect(absent(scrubTokens(text)), JSON.stringify(text)).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('a data: body right after a url, with no blank', () => {
+    for (const c of PREFIXES) {
+      for (const scheme of SCHEMES) {
+        for (const tail of [
+          'u:pw7@h&u=data:text/plain,b0dy',
+          'h/a?q=1,data:text/plain,b0dy',
+          'h/a,data:text/plain,b0dy',
+          'h/a;data:text/plain,b0dy',
+          'h?q=1&u=data:text/plain,b0dy',
+          'h#f=1,data:text/plain,b0dy',
+        ]) {
+          const text = `${c}${scheme}://${tail}`;
+          expect(absent(scrubTokens(text)), JSON.stringify(text)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('a home path or a password inside a nested url, after every ASCII character', () => {
+    for (const c of PREFIXES) {
+      for (const scheme of SCHEMES) {
+        for (const tail of [
+          '://h/a?p=1,https://h/a?p=/Users/bob/b',
+          '://h/a?r=x://h/b?p=/Users/bob/b',
+          '://h/a?r=x:///home/bob/x',
+          '://[::1]/a?r=/Users/bob/x',
+          '://h/a?p=/x&q=/Users/bob/b',
+          '://h/a#p=/Users/bob/b',
+          '://h/a?r=x://a@x://u:pw7@h/a',
+          '://x://u:pw7@h/a',
+        ]) {
+          const text = `${c}${scheme}${tail}`;
+          expect(absent(scrubTokens(text)), JSON.stringify(text)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('for a generated chain of these url forms', () => {
+    const url = fc.constantFrom(
+      'x://,a@data:text/javascript,b0dy- ',
+      'https://h/p?id=1,https://u:pw7@b.com/x',
+      'x://h/p#frag,C://u:pw7@k/',
+      'file://u:pw7@h/a',
+      'webpack://u:pw7@h/a',
+      'ex://x://u:pw7@h/a',
+      'x://u:pw7@[::1]/a?code=c0de',
+      'x://[::1]:80/a?token=s3cr3t',
+      'x://u:pw7@h&u=data:text/plain,b0dy ',
+      'x://h/a?q=1,data:text/plain,b0dy ',
+      'x://u:p)w7@h/a?r=/cb?code=c0de',
+      'x://h/a?q=1,data:text/plain,b0dy]x://u:p)w7@h/a?r=/cb?code=c0de ',
+      'https://h/a?r=x://a@x://u:pw7@h/a',
+    );
+    const glue = fc.constantFrom(
+      ' ',
+      ',',
+      ';',
+      '&',
+      '(',
+      ')',
+      '}',
+      '"',
+      '\\n',
+      '\\t',
+      '|',
+      '@',
+      '[',
+      '!',
+    );
+    fc.assert(
+      fc.property(fc.array(fc.tuple(glue, url), { minLength: 1, maxLength: 4 }), (parts) => {
+        const text = parts.map(([g, u]) => g + u).join('');
+        const out = scrubTokens(text);
+        // (no home-path item: in the VALUE of an earlier url's query the sanitizer keeps it percent-encoded, which is no path token; the matrices above hold it; no glue of scheme characters, which joins a secret to the scheme of the next url: `c0de1ex://`; no glue that makes a path token of what precedes a url, `/x/ex://…`: #755; no `=` glue: the sanitizer keeps a url that is a query VALUE re-encoded, a home path in it is encoded text, not a path token)
+        if (/[/]file:|[/]webpack:/.test(text)) return;
+        expect(absent(out), JSON.stringify(text)).toBe(true);
+      }),
+      { numRuns: 5000 },
+    );
+  });
+});

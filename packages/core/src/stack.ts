@@ -4,7 +4,7 @@
 // report-path steps (ignoreErrors / ignoreScriptUrls / shape-redaction on the message / errorMessageFilter) are
 // config-driven and belong to the report path, not this pure parser.
 
-import { sanitizeUrl } from '@bugsee/protocol';
+import { REDACTED_URL_ENCODED, sanitizeUrl } from '@bugsee/protocol';
 import { sharedRegistry } from './shared-registry';
 import { cutAt } from './text-bound';
 
@@ -334,6 +334,11 @@ function redactEvalDataOrigins(text: string, clipped: boolean): string {
   return lastRun < 0 ? head : head + text.substring(lastRun);
 }
 
+// The userinfo of a `file://` / `webpack://` url that holds a PASSWORD: `user:` then anything up to the last `@` before the path (a password may hold `@`, `)`, `,`).
+// The name is everything before the first `:` (it may hold an `@`). The name alone (`webpack://ns@1.0.0/…`, `webpack://@scope/app/…`) is a namespace, not a secret: it stays (it is the frame's grouping identity). No `/` can come
+// before the `@`, so `file:///a:b@c` (a path) is none. Anchored, one scan to the first `/`, `?` or `#`: linear.
+const PATH_URL_PASSWORD = /^((?:file|webpack):\/\/[^\s/?#:]*:)[^\s/?#]*@/;
+
 /**
  * Scrub ONE frame location (no `:line:col`) by the rules every crash frame goes through: a URL through the URL sanitizer,
  * `file://` stripped, a dependency cut at its first `node_modules/`, an application path relative to the app root.
@@ -360,7 +365,8 @@ export function scrubFramePath(path: string): string {
     const local = clipped ? `${rewritten}…` : rewritten;
     return local.includes('://') ? sanitizeFrameUrl(local) : local;
   }
-  let scrubbed = path;
+  // The password of the userinfo goes first: the frame rules keep a `file:` / `webpack:` url's authority, as a namespace or a host, and strip the scheme.
+  let scrubbed = path.replace(PATH_URL_PASSWORD, `$1${REDACTED_URL_ENCODED}@`);
   if (scrubbed.startsWith('file://')) {
     // Still a URL until the prefix goes: an ESM `file:///app/x.mjs?token=…` carries a query (and fragment) like any other script URL,
     // and once stripped nothing would read it as one. Only the tail from the first `?` / `#` is sanitized: the PATH of a file is the
