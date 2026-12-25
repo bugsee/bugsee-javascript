@@ -646,11 +646,11 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
     return { app, elapsed: Date.now() - t0 };
   };
 
-  // A stall is a FIXED wait (the 5 s retry idle cap, see ad7685fea) that every nested run pays, so it is judged against the same build without the
+  // A stall (a wait for something that never comes, as a fixed cap or a timer) is paid by every nested run, so it is judged against the same build without the
   // nested one, in the same run: a loaded machine slows both, where an absolute `< 10 s` bound only measured the load (#795). One sample of each
   // would let a load spike between them decide, so the fastest of ROUNDS interleaved runs of each is compared (the best-of-N rule of
   // `linear-time.test-helper`): a spike inflates a run, a stall inflates all of them. Two builds cost about 2x one, so 4x plus a second of slack
-  // separates them from a stall on any machine fast enough for the idle cap to matter.
+  // separates them from a multi-second stall while a build takes about a second or less; a slower machine makes the check weaker, not flaky.
   const ROUNDS = 3;
   const expectNoStall = async (name: string, options: object) => {
     let baseline = Number.POSITIVE_INFINITY;
