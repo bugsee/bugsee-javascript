@@ -40,6 +40,14 @@ export abstract class InterceptorBase<StageMap>
     return this.#silent > 0;
   }
 
+  /**
+   * True while the interceptor is NOT active. A wrapper that was left installed because the page wrapped over it (see the leaf
+   * interceptors' release) checks it and passes straight through: it captures nothing and alters nothing until it is re-adopted.
+   */
+  protected get inert(): boolean {
+    return !this.#active;
+  }
+
   override emit<K extends keyof StageMap>(name: K, payload: StageMap[K]): void {
     if (this.#silent > 0) return;
     super.emit(name, payload);

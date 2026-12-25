@@ -52,7 +52,7 @@ class NetworkInterceptor
 
   /**
    * Turn one leaf off or on while the umbrella is running. Off unsubscribes it: a leaf nobody listens to restores the runtime
-   * hook it patched (the interceptor STOPS, it is not merely filtered). Before activation it only records the choice. A source
+   * hook it patched, unless a page library wrapped over it since (the interceptor STOPS, it is not merely filtered; see `OwnedHook`). Before activation it only records the choice. A source
    * that is not one of this umbrella's is ignored.
    */
   setSourceEnabled(source: NetworkSource, enabled: boolean): void {

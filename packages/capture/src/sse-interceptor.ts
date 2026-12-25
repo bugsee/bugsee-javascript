@@ -1,5 +1,6 @@
 import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { OwnedHook } from './owned-hook';
 import { throwingBase } from './wrapper-probe';
 
 // Server-Sent Events (EventSource) capture SOURCE. EventSource is browser/Deno (and
@@ -46,7 +47,7 @@ class SseInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEvent>>
   readonly #now: () => number;
   readonly #newId: () => string;
   readonly #target: SseTarget;
-  #original: ESConstructor | null = null;
+  readonly #hook: OwnedHook<ESConstructor>;
   #counter = 0;
 
   constructor(options: SseInterceptorOptions = {}) {
@@ -59,15 +60,17 @@ class SseInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEvent>>
         return `s${this.#counter}`;
       });
     this.#target = options.target ?? globalSseTarget;
+    this.#hook = new OwnedHook<ESConstructor>(
+      () => this.#target.get(),
+      (ctor) => this.#target.set(ctor),
+      (value): value is ESConstructor => value !== undefined,
+    );
   }
 
   protected onActivate(): void {
-    const original = this.#target.get();
-    if (original === undefined) {
+    if (!this.#hook.attach((original) => this.#subclass(original))) {
       return;
     }
-    this.#original = original;
-    this.#target.set(this.#subclass(original));
     // The constructor's `super(...)` (a URL the browser refuses) and the close wrapper's call: the SDK's frames, never the grouping
     // location of what they throw for the application.
     this.silently(() => {
@@ -83,16 +86,15 @@ class SseInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEvent>>
     return class extends original {
       constructor(url: string, init?: unknown) {
         super(url, init);
-        self.#instrument(this, String(url));
+        if (!self.inert) {
+          self.#instrument(this, String(url)); // released but left installed by a page library: a plain subclass
+        }
       }
     };
   }
 
   protected override onDeactivate(): void {
-    if (this.#original !== null) {
-      this.#target.set(this.#original);
-      this.#original = null;
-    }
+    this.#hook.detach(); // only restores while our subclass is still the installed constructor (see OwnedHook)
   }
 
   #event(state: SseState, type: NetworkStage, extra: Partial<NetworkEvent> = {}): NetworkEvent {

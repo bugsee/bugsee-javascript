@@ -184,3 +184,76 @@ describe('the SDK wrappers register their frames: the caller is the first user f
     expect(firstUserMember(thrownBy(appOpensATransport))).toBe('appOpensATransport');
   });
 });
+
+// #757: a wrapper that a release left installed under a page library (it is inert: it captures nothing) is still on the application's
+// path. Its call of what it wraps must be the same registered call site as when it is active, so the first user frame of what that call
+// throws is the PAGE library's wrapper (the nearest non-SDK frame), never the SDK's.
+describe('an inert wrapper (released, left under a page library) keeps its frames registered', () => {
+  it('fetch', () => {
+    const target = slot<Fn | undefined>(NATIVE_THROWER);
+    const off = createFetchInterceptor({ target: target as never }).onAny(() => {});
+    const ours = target.get() as Fn;
+    target.set(function pageFetch(...args: unknown[]) {
+      return ours(...args);
+    });
+    off();
+    expect(firstUserMember(thrownBy(() => (target.get() as Fn)('{')))).toBe('pageFetch');
+  });
+
+  it('sendBeacon', () => {
+    const target = slot<Fn | undefined>(NATIVE_THROWER);
+    const off = createSendBeaconInterceptor({ target: target as never }).onAny(() => {});
+    const ours = target.get() as Fn;
+    target.set(function pageBeacon(...args: unknown[]) {
+      return ours(...args);
+    });
+    off();
+    expect(firstUserMember(thrownBy(() => (target.get() as Fn)('{')))).toBe('pageBeacon');
+  });
+
+  describe('XMLHttpRequest', () => {
+    const released = () => {
+      class Xhr {
+        addEventListener(): void {}
+      }
+      const proto = Xhr.prototype as unknown as Record<string, Fn>;
+      proto.open = NATIVE_THROWER;
+      proto.send = NATIVE_THROWER;
+      proto.setRequestHeader = NATIVE_THROWER;
+      const off = createXhrInterceptor({ target: { get: () => Xhr as never } }).onAny(() => {});
+      const ours = { ...proto };
+      proto.open = function pageOpen(this: unknown, ...args: unknown[]) {
+        return (ours.open as Fn).apply(this, args);
+      };
+      proto.send = function pageSend(this: unknown, ...args: unknown[]) {
+        return (ours.send as Fn).apply(this, args);
+      };
+      proto.setRequestHeader = function pageSetHeader(this: unknown, ...args: unknown[]) {
+        return (ours.setRequestHeader as Fn).apply(this, args);
+      };
+      off();
+      return new Xhr() as unknown as Record<string, Fn>;
+    };
+
+    it('open', () => {
+      const request = released();
+      expect(
+        firstUserMember(thrownBy(() => request.open?.call(request, '{', 'https://a.test/'))),
+      ).toContain('pageOpen');
+    });
+
+    it('setRequestHeader', () => {
+      const request = released();
+      expect(
+        firstUserMember(thrownBy(() => request.setRequestHeader?.call(request, '{', 'v'))),
+      ).toContain('pageSetHeader');
+    });
+
+    it('send', () => {
+      const request = released();
+      expect(firstUserMember(thrownBy(() => request.send?.call(request, '{')))).toContain(
+        'pageSend',
+      );
+    });
+  });
+});

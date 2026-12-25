@@ -25,6 +25,9 @@ class TestInterceptor extends InterceptorBase<Stages> {
   get isSilent(): boolean {
     return this.silent;
   }
+  get isInert(): boolean {
+    return this.inert;
+  }
 }
 
 describe('InterceptorBase — silently (a probe through its own wrapper reaches no listener)', () => {
@@ -385,5 +388,38 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
     });
     b.failures = 1;
     expect(() => b.on('tick', () => {})).not.toThrow();
+  });
+});
+
+describe('InterceptorBase — inert (a wrapper that stayed installed after its release)', () => {
+  it('is true until the interceptor activates, false while active (also during onActivate), true again after it deactivates', () => {
+    const states: boolean[] = [];
+    class Probe extends TestInterceptor {
+      protected override onActivate(): void {
+        states.push(this.isInert);
+      }
+    }
+    const ic = new Probe();
+    expect(ic.isInert).toBe(true);
+    ic.start();
+    expect(ic.isInert).toBe(false);
+    ic.stop();
+    expect(ic.isInert).toBe(true);
+    const off = ic.on('tick', () => undefined); // subscriber presence activates too
+    expect(ic.isInert).toBe(false);
+    off();
+    expect(ic.isInert).toBe(true);
+    expect(states).toEqual([false, false]);
+  });
+
+  it('is true after an activation that threw', () => {
+    class Failing extends TestInterceptor {
+      protected override onActivate(): void {
+        throw new Error('hook failed');
+      }
+    }
+    const ic = new Failing();
+    expect(() => ic.start()).toThrow('hook failed');
+    expect(ic.isInert).toBe(true);
   });
 });

@@ -61,7 +61,7 @@ export interface NetworkCapture {
   /** The network capture provider — register with the client to record `network` entries. */
   provider: CaptureProvider;
   /**
-   * Turn the WebSocket leaf off (the page's `WebSocket` constructor is restored at once) or back on, while the provider runs.
+   * Turn the WebSocket leaf off (the page's `WebSocket` constructor is restored at once, unless a page library has since subclassed it: then ours stays underneath, inert) or back on, while the provider runs.
    * Only a leaf that was built can be turned on: with `captureWebSocket: false` at install this does nothing, so the launch
    * value and the runtime value are ANDed. Safe to call before the provider starts.
    */

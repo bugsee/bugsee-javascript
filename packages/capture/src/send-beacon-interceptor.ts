@@ -8,6 +8,7 @@ import {
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { ObjectKeys } from '@bugsee/util';
 import { readSyncRequestBody } from './network-body';
+import { OwnedHook } from './owned-hook';
 
 // navigator.sendBeacon capture SOURCE. Its entries carry `mechanism: 'beacon'` — the upload contract's
 // name (NETWORK_MECHANISMS in @bugsee/protocol, pinned to upload-contract.schema.json); `'sendBeacon'` is a
@@ -19,7 +20,7 @@ import { readSyncRequestBody } from './network-body';
 // sendBeacon lives on `navigator` (browser / dedicated + shared workers), so the wrap installs only
 // when it exists — on node/edge/service-workers onActivate is a no-op, exactly like the XHR and
 // EventSource siblings. Wrapping is a swap of `navigator.sendBeacon`; the original is put back on
-// deactivate. Installed only while ACTIVE (subscriber-presence / start, via InterceptorBase).
+// deactivate unless a page library wrapped over ours (then ours stays underneath, inert; see `OwnedHook`). Installed only while ACTIVE (subscriber-presence / start, via InterceptorBase).
 //
 // Stages (for request/response transports): `before` → `complete`. sendBeacon
 // returns a boolean SYNCHRONOUSLY — the user agent queued the payload, or refused it — and has no
@@ -102,7 +103,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
   readonly #newId: () => string;
   readonly #isInternal: (url: string, headers: Record<string, string>) => boolean;
   readonly #target: SendBeaconTarget;
-  #original: SendBeaconFn | null = null;
+  readonly #hook: OwnedHook<SendBeaconFn>;
   #counter = 0;
 
   constructor(options: SendBeaconInterceptorOptions = {}) {
@@ -116,15 +117,17 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
       });
     this.#isInternal = options.isInternal ?? ((_url, headers) => hasInternalHeader(headers));
     this.#target = options.target ?? globalSendBeaconTarget;
+    this.#hook = new OwnedHook<SendBeaconFn>(
+      () => this.#target.get(),
+      (fn) => this.#target.set(fn),
+      (value): value is SendBeaconFn => typeof value === 'function',
+    );
   }
 
   protected onActivate(): void {
-    const original = this.#target.get();
-    if (typeof original !== 'function') {
+    if (!this.#hook.attach((original) => this.#wrap(original))) {
       return; // no navigator.sendBeacon in this runtime / target
     }
-    this.#original = original;
-    this.#target.set(this.#wrap(original));
     // The wrapper's call of the native sendBeacon (a URL it refuses): the SDK's frame, never the grouping location.
     this.silently(() =>
       markSdkWrapper((thrower) => this.#wrap(thrower as never).call(undefined, 'about:blank')),
@@ -132,10 +135,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
   }
 
   protected override onDeactivate(): void {
-    if (this.#original !== null) {
-      this.#target.set(this.#original);
-      this.#original = null;
-    }
+    this.#hook.detach(); // only restores while our wrapper is still the installed sendBeacon (see OwnedHook)
   }
 
   /**
@@ -158,9 +158,13 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
     const self = this;
     return function (this: unknown, url: unknown, data?: unknown): boolean {
       let state: BeaconState | undefined;
-      self.#safe(() => {
-        state = self.#emitBefore(url, data);
-      });
+      // Released while a page library wrapped over us: nothing is captured, and the beacon goes out through the one call site below
+      // (the one the activation probe registered as the SDK's own frame).
+      if (!self.inert) {
+        self.#safe(() => {
+          state = self.#emitBefore(url, data);
+        });
+      }
       let queued: boolean;
       try {
         // `apply(this, …)` keeps the receiver: a real `navigator.sendBeacon` throws "Illegal invocation"

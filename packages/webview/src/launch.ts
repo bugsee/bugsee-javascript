@@ -922,7 +922,7 @@ export function launchWithSeams(
   client.addCaptureProvider(
     gateCaptureProvider(network.provider, switches, 'captureNetwork', options.onError),
   );
-  // The WebSocket leaf is switched by stopping that one leaf (its constructor is restored at once); with the launch value off there
+  // The WebSocket leaf is switched by stopping that one leaf (its constructor is restored at once, unless a page library has subclassed it since: then ours stays underneath, inert); with the launch value off there
   // is no leaf, so the control value cannot turn it on.
   switches.bind('captureWebSocket', (on) => network.setWebSocketEnabled(on));
   // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.

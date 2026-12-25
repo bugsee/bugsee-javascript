@@ -389,3 +389,103 @@ describe('createSendBeaconInterceptor — the default (global navigator) target'
     expect(() => ic.onAny(() => {})).not.toThrow();
   });
 });
+
+describe('createSendBeaconInterceptor — a page library that wrapped over ours (#757)', () => {
+  const make = () => {
+    const received: string[] = [];
+    const nav = {
+      sendBeacon: ((url: unknown): boolean => {
+        received.push(String(url));
+        return true;
+      }) as BeaconFn,
+    };
+    const native = nav.sendBeacon;
+    const target: SendBeaconTarget = {
+      get: () => nav.sendBeacon,
+      set: (fn) => {
+        nav.sendBeacon = fn;
+      },
+    };
+    const work = { ids: 0 };
+    const ic = createSendBeaconInterceptor({
+      newId: () => {
+        work.ids++;
+        return 'b';
+      },
+      now: () => 1,
+      target,
+    });
+    const pageWraps = () => {
+      const ours = nav.sendBeacon;
+      const calls: string[] = [];
+      const page: BeaconFn = (url, data) => {
+        calls.push('page');
+        return ours(url, data);
+      };
+      nav.sendBeacon = page;
+      return { page, calls };
+    };
+    return { nav, native, ic, pageWraps, received, work };
+  };
+
+  it('a release leaves the page wrapper installed, and the page library keeps working', () => {
+    const { nav, ic, pageWraps, received } = make();
+    const off = ic.onAny(() => undefined);
+    const { page, calls } = pageWraps();
+    off();
+    expect(nav.sendBeacon).toBe(page);
+    expect(nav.sendBeacon('https://api/x')).toBe(true);
+    expect(calls).toEqual(['page']);
+    expect(received).toEqual(['https://api/x']);
+  });
+
+  it('what stays installed is inert: the beacon goes out untouched and nothing is captured after the next activation either', () => {
+    const { nav, ic, pageWraps, received, work } = make();
+    const events: string[] = [];
+    const off = ic.onAny((stage) => events.push(stage));
+    pageWraps();
+    off();
+    work.ids = 0;
+    expect(nav.sendBeacon('https://api/released')).toBe(true);
+    expect(received).toEqual(['https://api/released']);
+    expect(work.ids).toBe(0); // no id minted, no clock read: the capture work is skipped, not only the emit
+    expect(events).toEqual([]);
+  });
+
+  it('the next activation re-adopts: one beacon is captured once, the page wrapper stays installed', () => {
+    const { nav, ic, pageWraps } = make();
+    const off = ic.onAny(() => undefined);
+    const { page } = pageWraps();
+    off();
+    const events: string[] = [];
+    const off2 = ic.onAny((stage) => events.push(stage));
+    expect(nav.sendBeacon).toBe(page);
+    nav.sendBeacon('https://api/x');
+    expect(events).toEqual(['before', 'complete']);
+    off2();
+    expect(nav.sendBeacon).toBe(page);
+  });
+
+  it('a plain off/on/off cycle restores the native sendBeacon every time', () => {
+    const { nav, native, ic } = make();
+    for (let i = 0; i < 3; i++) {
+      const off = ic.onAny(() => undefined);
+      expect(nav.sendBeacon).not.toBe(native);
+      off();
+      expect(nav.sendBeacon).toBe(native);
+    }
+  });
+
+  it('when the page unwraps itself the next release restores the native sendBeacon', () => {
+    const { nav, native, ic, pageWraps } = make();
+    const off = ic.onAny(() => undefined);
+    const ours = nav.sendBeacon;
+    pageWraps();
+    off();
+    nav.sendBeacon = ours;
+    const off2 = ic.onAny(() => undefined);
+    expect(nav.sendBeacon).toBe(ours);
+    off2();
+    expect(nav.sendBeacon).toBe(native);
+  });
+});
