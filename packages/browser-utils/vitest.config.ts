@@ -12,7 +12,9 @@ export default defineConfig({
     // into red builds: three different packages timed out on three consecutive runs, none of them for a
     // reason related to the code under test. The e2e packages already set their own timeouts for exactly
     // this reason; this extends the same convention to the rest.
-    testTimeout: 30_000,
+    // 120 s, not 30 s (#806): a hang guard only. The Node 24 lane runs the packages in parallel, so the heavy-but-correct tests (CPU-bound linearity/fuzz
+    // guards, big buffers) can run far longer there than alone. Tests that need a tighter bound say so themselves.
+    testTimeout: 120_000,
     environment: 'node',
     include: ['src/**/*.test.ts'],
     coverage: {

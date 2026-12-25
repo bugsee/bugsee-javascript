@@ -5037,6 +5037,62 @@ describe('createClient — upload (manual report)', () => {
     expect(markers[0]?.request.report.summary).toBe('original'); // what was persisted FIRST
   });
 
+  it('a retained `before` swaps a sendable attachment for over-limit data and `after` edits it at the same length: the marker is still rewritten (#809)', async () => {
+    // The signature of an over-limit attachment is its length alone, so two different over-limit payloads of one length compare equal. The
+    // rewrite gate must not read that as "unchanged": the marker written at submit still holds the ORIGINAL sendable attachment, which the
+    // live report (assembly drops the over-limit data) does not send, so a crash-recovered report would replay what the live one excluded.
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const { store, put } = fakeMarkers();
+    const wires: string[] = [];
+    put.mockImplementation((marker) => {
+      wires.push(JSON.stringify(marker));
+    });
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      reportMarkers: { store, generation: 1 },
+    });
+    const over = (fill: number) => new Uint8Array(3 * 1024 * 1024 + 1).fill(fill);
+    client.setReportHandler({
+      before: (request) => {
+        // Kept: it edits the request after submit (the marker is already written), before assembly reads it.
+        void Promise.resolve().then(() => {
+          (request.report.userAttachments as Array<{ name: string; data: unknown }>)[0] = {
+            name: 'orig.bin',
+            data: over(1),
+          };
+        });
+        return request;
+      },
+      after: (request) => {
+        (request.report.userAttachments as Array<{ name: string; data: unknown }>)[0] = {
+          name: 'orig.bin',
+          data: over(2),
+        };
+      },
+    });
+    await client.upload({
+      summary: 's',
+      attachments: [{ name: 'orig.bin', data: new Uint8Array([1, 2, 3]) }],
+    });
+
+    const markers = wires.map((w) => JSON.parse(w) as ReportMarker);
+    expect(
+      decodeRequestFromMarker(
+        (markers[0] as ReportMarker).request,
+        vi.fn(),
+      ).report.userAttachments?.map((a) => a.name),
+    ).toEqual(['orig.bin']); // submit time: the sendable original
+    expect(markers).toHaveLength(2); // rewritten
+    const recovered = decodeRequestFromMarker((markers[1] as ReportMarker).request, vi.fn());
+    expect(recovered.report.userAttachments ?? []).toEqual([]); // the original is gone: nothing a recovery could replay
+    const live = unzipSync(
+      ((enqueue.mock.calls[0]?.[0] as Bundle).body ?? new Uint8Array()) as Uint8Array,
+    );
+    expect(Object.keys(live).some((k) => k.includes('orig'))).toBe(false); // and the live report did not send it either
+  });
+
   it('does not rewrite the marker when there is no `after` handler, or the write throws', async () => {
     const { uploadPipeline } = fakeUpload();
     const { store, put } = fakeMarkers();
