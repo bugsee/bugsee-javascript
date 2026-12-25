@@ -14,8 +14,8 @@ export default defineConfig({
     // into red builds: three different packages timed out on three consecutive runs, none of them for a
     // reason related to the code under test. The e2e packages already set their own timeouts for exactly
     // this reason; this extends the same convention to the rest.
-    // 120 s, not 30 s (#806): this package's linearity/fuzz guards are CPU-bound by design (up to 23 s alone), and on the Node 24 lane's runner they took 4-12x
-    // longer in a run that shared it with other packages. The timeout is only a hang guard here; the guards measure CPU time and ratios, not wall time.
+    // 120 s, not 30 s (#806): a hang guard only. This package has CPU-bound linearity/fuzz/real-build tests (up to 23 s alone) that took 4-12x longer on the
+    // Node 24 lane's runner when it shared it with other packages. Tests that need a tighter bound say so themselves.
     testTimeout: 120_000,
     environment: 'node',
     include: ['src/**/*.test.ts'],

@@ -918,15 +918,18 @@ describe('reportChangeSignature', () => {
       expect(reportChangeSignature(withUser(new Uint8Array(size + 1)))).not.toBe(before);
     });
 
-    it('the SDK attachment list has its own, larger limit: 64 MiB is hashed, one byte more is not', () => {
-      const atLimit = new Uint8Array(MAX_REPORT_ATTACHMENT_BYTES);
-      const before = reportChangeSignature(withSdk(atLimit));
-      atLimit[0] = 1;
-      expect(reportChangeSignature(withSdk(atLimit))).not.toBe(before);
-      const over = new Uint8Array(MAX_REPORT_ATTACHMENT_BYTES + 1);
+    it("the SDK attachment list has its own, larger limit: 4 MiB (over the user's) is still hashed, one byte over 64 MiB is not", () => {
+      const four = new Uint8Array(MAX_USER_ATTACHMENT_BYTES + 1);
+      const fourBefore = reportChangeSignature(withSdk(four));
+      four[0] = 1;
+      expect(reportChangeSignature(withSdk(four))).not.toBe(fourBefore);
+      const over = new Uint8Array(MAX_REPORT_ATTACHMENT_BYTES + 1); // zero pages are never touched: signing it is by length
       const overBefore = reportChangeSignature(withSdk(over));
       over[0] = 1;
       expect(reportChangeSignature(withSdk(over))).toBe(overBefore);
+      expect(
+        reportChangeSignature(withSdk(new Uint8Array(MAX_REPORT_ATTACHMENT_BYTES + 2))),
+      ).not.toBe(overBefore);
     });
 
     it('text over the limit is signed by its length too', () => {
