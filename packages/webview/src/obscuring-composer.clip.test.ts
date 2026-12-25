@@ -147,11 +147,54 @@ describe('a placed child area is clipped to its frame rectangle (#793)', () => {
   });
 
   it('a zero-size frame (display:none) drops its areas, but a FOCUSED one still owes the keyboard signal as the (empty) frame rect', () => {
-    const s = setup({ frame: { left: 100, top: 40, w: 0, h: 0 } });
+    // a hidden frame keeps its UA default 2px border at a 0 x 0 rect: the content box is inverted (left 102 > right 100)
+    const s = setup({
+      frame: {
+        left: 100,
+        top: 40,
+        w: 0,
+        h: 0,
+        style: { borderLeftWidth: '2px', borderTopWidth: '2px' },
+      },
+    });
     s.send([area(0, 0, 1e7, 1e7), area(0, 0, 5, 5)]);
-    expect(s.c.snapshot()).toEqual([]);
+    expect(s.c.snapshot()).toEqual([]); // no whole-page area (#793's symptom)
     s.send([area(0, 0, 5, 5, true)]);
     expect(s.c.snapshot()).toEqual([area(40, 100, 40, 100, true)]);
+  });
+
+  it('a hidden frame (0 x 0, 2px border) never lets a nested fail-closed area mask the page', () => {
+    const s = setup({
+      frame: {
+        left: 0,
+        top: 0,
+        w: 0,
+        h: 0,
+        style: { borderLeftWidth: '2px', borderTopWidth: '2px' },
+      },
+    });
+    s.send([area(0, 0, 1e7, 1e7, true)]);
+    for (const a of s.c.snapshot()) {
+      expect(a.right - a.left).toBeLessThanOrEqual(0);
+      expect(a.bottom - a.top).toBeLessThanOrEqual(0);
+    }
+  });
+
+  it('a focused area clipped away on a frame WITH border and padding claims the BORDER box, not the content box', () => {
+    const s = setup({
+      frame: {
+        left: 100,
+        top: 40,
+        style: {
+          borderLeftWidth: '2px',
+          borderTopWidth: '3px',
+          paddingLeft: '5px',
+          paddingTop: '7px',
+        },
+      },
+    });
+    s.send([area(-300, 10, -250, 60, true)]);
+    expect(s.c.snapshot()).toEqual([area(40, 100, 140, 200, true)]);
   });
 
   it('a focused area scrolled out of the child viewport keeps the keyboard signal on the frame rect', () => {
@@ -179,12 +222,23 @@ describe('a placed child area is clipped to its frame rectangle (#793)', () => {
   });
 
   it.each([
-    ['left', { borderLeftWidth: '60px' }, area(40, 160, 1e7 + 40, 1e7 + 160)],
-    ['top', { borderTopWidth: '60px' }, area(100, 100, 1e7 + 100, 1e7 + 100)],
-  ] as const)('a %s border + padding larger than the rect (an inverted content box) cannot clip: the areas are kept', (_axis, style, expected) => {
+    ['left', { borderLeftWidth: '60px' }, area(40, 100, 90, 150)],
+    ['top', { borderTopWidth: '60px' }, area(40, 100, 90, 150)],
+  ] as const)('a %s border + padding larger than the rect (an inverted content box) clips to the BORDER box instead', (_axis, style, expected) => {
     const s = setup({ frame: { left: 100, top: 40, w: 50, h: 50, style } });
-    s.send([area(0, 0, 1e7, 1e7)]);
+    s.send([area(-100, -100, 1e7, 1e7)]);
     expect(s.c.snapshot()).toEqual([expected]);
+  });
+
+  it.each([
+    ['left', { borderLeftWidth: '50px' }],
+    ['top', { borderTopWidth: '50px' }],
+  ] as const)('a %s content box that is exactly empty (border = size) is not inverted: nothing is visible, so the areas are dropped', (_axis, style) => {
+    const s = setup({
+      frame: { left: 100, top: 40, w: 50, h: 50, style },
+    });
+    s.send([area(-100, -100, 1e7, 1e7)]);
+    expect(s.c.snapshot()).toEqual([]);
   });
 
   it('a frame rect that is NOT finite cannot clip: the areas are kept (never silently dropped) and an overflow fails closed', () => {

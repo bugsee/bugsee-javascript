@@ -305,22 +305,26 @@ export function createObscuringComposer(opts: {
         // the child's rects are relative to its content viewport: from the content origin, not the border-box origin (#783),
         // and clipped to the frame (a nested fail-closed 1e7 area must mask the iframe, not the whole page; #793)
         const placed = offset(areas, r.left + inset[0], r.top + inset[1], true);
-        const left = MathFloor(r.left + inset[0]);
-        const top = MathFloor(r.top + inset[1]);
+        const boxLeft = MathFloor(r.left);
+        const boxTop = MathFloor(r.top);
         const right = MathCeil(r.right);
         const bottom = MathCeil(r.bottom);
         // a frame rect that is not finite or is inverted cannot clip anything: leave the areas as they are (an overflow then
         // fails closed in `bound`), never drop them
         if (
-          !NumberIsFinite(left + top + right + bottom) ||
+          !NumberIsFinite(boxLeft + boxTop + right + bottom) ||
           r.right < r.left ||
-          r.bottom < r.top ||
-          right < left ||
-          bottom < top
+          r.bottom < r.top
         ) {
           result.push(...placed);
           continue;
         }
+        // the content box (border + padding in); when they exceed the rect (a hidden frame keeps its UA border at 0 x 0) the content
+        // box is inverted: clip to the border box instead, never keep a child's whole-page fail-closed area
+        const contentLeft = MathFloor(r.left + inset[0]);
+        const contentTop = MathFloor(r.top + inset[1]);
+        const left = contentLeft > right ? boxLeft : contentLeft;
+        const top = contentTop > bottom ? boxTop : contentTop;
         let focusLost = false;
         for (const a of placed) {
           const l = MathMax(a.left, left);
@@ -338,8 +342,8 @@ export function createObscuringComposer(opts: {
         if (focusLost) {
           result.push({
             type: 'text',
-            top: MathFloor(r.top),
-            left: MathFloor(r.left),
+            top: boxTop,
+            left: boxLeft,
             bottom,
             right,
             focused: true,
