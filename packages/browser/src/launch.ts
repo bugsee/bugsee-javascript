@@ -1735,6 +1735,7 @@ async function buildLaunch(
   // A launch that throws after the hook went in must not leave the global wrapped (a later launch would then see our marker and stay out).
   let built: ReturnType<typeof createClient> | undefined;
   let releaseDiskFeed: (() => void) | undefined;
+  let launchReturned = false;
   try {
     const client = createClient({
       // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
@@ -2487,6 +2488,7 @@ async function buildLaunch(
         : undefined;
     releaseDiskFeed = stopDiskFeed;
     client.launch();
+    launchReturned = true;
 
     // Recovery on the next launch. Self's own namespaces are empty (a fresh instanceId per launch), so the
     // prior crashed session is just a DEAD SIBLING — ALL recovery is dead-sibling recovery, gated by each
@@ -2919,7 +2921,11 @@ async function buildLaunch(
     void (built?.stop() ?? Promise.resolve(true))
       .then(() => captureStore.flush?.())
       .then(noop, noop)
-      .then(() => coexistence.release());
+      .then(() => {
+        // Only for a throw INSIDE client.launch(): past it the termination sentinel, the page-hide flush and the launch recovery are armed
+        // (they are not reachable from here) and still use the stores and the lock, so the instance must keep reading as alive.
+        if (!launchReturned) coexistence.release();
+      });
     throw error;
   }
 }
