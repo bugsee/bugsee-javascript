@@ -276,10 +276,10 @@ const GZIP_BUDGET = 99 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // the browser input / breadcrumb sources use the SAME latch, plus `@bugsee/browser`'s new `sensitive-latch-watch.ts` (the full IIFE bundles the browser input and breadcrumb sources; the
 // frame script does not). No structural alternative: the WebView needs the latch, and one definition is the rule.
 // Raised again, on purpose, raw to 287 KiB (293,888 B) and gzip to 99 KiB (101,376 B), under the owner's standing approval for the Web API audit series (2026-12-25, #792, measured on the shipped
-// artifact on main at 7ed479f06, the #794 merge): 291,666 B raw / 100,208 B gzip on main to 292,898 B raw / 100,782 B gzip with this change (+1,232 / +574; the 285 KiB raw limit, 291,840 B,
+// artifact on main at 7ed479f06, the #794 merge): 291,666 B raw / 100,208 B gzip on main to 292,990 B raw / 100,808 B gzip with this change (+1,324 / +600; the 285 KiB raw limit, 291,840 B,
 // exceeded by 1,058 B, and the 98 KiB gzip limit, 100,352 B, by 430 B). Real feature code in the shared composer: `isTransformed` (the bounding size against the untransformed offset size, and the
 // computed `transform` / `rotate` / `scale` / `offset-path` read on the frame and every ancestor through slots and shadow hosts, an SVG ancestor, a closed-root light child and an over-deep chain
-// failing closed), the whole-frame collapse of a scaled, zoomed, turned or mirrored frame, and its term in the layout signature. 990 B of raw headroom, 594 B of gzip left.
+// failing closed), the whole-frame collapse of a scaled, zoomed, turned or mirrored frame, and its term in the layout signature. 898 B of raw headroom, 568 B of gzip left.
 const RAW_BUDGET = 287 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
@@ -292,8 +292,8 @@ const RAW_BUDGET = 287 * KB;
 // (13,824 B, 481 B left), gzip to 5.5 KiB (5,632 B, 155 B left). Real feature code in the shared composer (`obscuring-composer.ts`): the content-origin inset (computed border + padding) read
 // per child and carried in the layout signature, outward rounding, the clip to the frame rect with its focus-keeping, and the stop() / compose-failure guards. The full IIFE needed no raise:
 // 291,666 B raw / 100,208 B gzip against 285 KiB / 98 KiB (174 B / 144 B left).
-// Raised again (2026-12-25, #792, same measure): the same composer code in the sub-frame script, 13,343 B raw / 5,477 B gzip on main to 14,526 B raw / 6,015 B gzip (+1,183 / +538; the 13.5 KiB raw
-// limit, 13,824 B, exceeded by 702 B, and the 5.5 KiB gzip limit, 5,632 B, by 383 B): raw to 14.5 KiB (14,848 B, 322 B left), gzip to 6 KiB (6,144 B, 129 B left).
+// Raised again (2026-12-25, #792, same measure): the same composer code in the sub-frame script, 13,343 B raw / 5,477 B gzip on main to 14,584 B raw / 6,049 B gzip (+1,241 / +572; the 13.5 KiB raw
+// limit, 13,824 B, exceeded by 702 B, and the 5.5 KiB gzip limit, 5,632 B, by 383 B): raw to 14.5 KiB (14,848 B, 264 B left), gzip to 6 KiB (6,144 B, 95 B left).
 const FRAME_RAW_BUDGET = 14.5 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
