@@ -490,6 +490,56 @@ describe('the transform walk is cheap on the sampling path (#792)', () => {
   });
 });
 
+describe('the host set is fresh on every pass (#792)', () => {
+  it('a closed host attached BETWEEN two passes masks the frame whole on the second', () => {
+    const lightHost = { lightHost: true };
+    const hostRoots: Array<{ host: unknown; querySelectorAll(): unknown[] }> = [];
+    const childWin = {};
+    const el: Record<string, unknown> = {
+      contentWindow: childWin,
+      parentElement: lightHost, // no assignedSlot: the child of a host
+      offsetWidth: 100,
+      offsetHeight: 100,
+      getBoundingClientRect: () => ({ top: 40, left: 100, bottom: 140, right: 200 }),
+    };
+    const listeners = new Set<(e: unknown) => void>();
+    const c = createObscuringComposer({
+      document: {
+        querySelectorAll: (sel: string) => (sel === 'iframe' ? [el] : []) as never,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        body: {},
+      } as never,
+      window: {
+        parent: { postMessage: vi.fn() },
+        addEventListener: (t: string, l: (e: unknown) => void) => {
+          if (t === 'message') listeners.add(l);
+        },
+        removeEventListener: () => undefined,
+        getComputedStyle: () => ({}),
+      } as never,
+      isTopFrame: true,
+      shadow: {
+        roots: () => hostRoots,
+        all: () => hostRoots,
+        subscribe: () => () => undefined,
+        discover: () => undefined,
+        ensure: () => undefined,
+      } as never,
+      mutationObserver: undefined,
+    });
+    c.start();
+    for (const l of listeners) {
+      l({ data: { __bugsee_secure_bubble: 1, areas: [FIELD] }, source: childWin });
+    }
+    // first pass: no closed root yet, the frame is placed normally
+    expect(c.snapshot()).toEqual([{ ...FIELD, top: 50, left: 110, bottom: 100, right: 160 }]);
+    // a closed root is attached to the child's light host
+    hostRoots.push({ host: lightHost, querySelectorAll: () => [] });
+    expect(c.snapshot()).toEqual([whole()]);
+  });
+});
+
 describe('a frame with no areas is not walked for the signature either (#792)', () => {
   it('a transform change on a frame that holds nothing to mask does not re-post', () => {
     const s = setup(frame({ ow: 100, oh: 100 }));
