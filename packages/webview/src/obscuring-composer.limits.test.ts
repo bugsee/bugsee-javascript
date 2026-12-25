@@ -442,6 +442,26 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
     expect(c.snapshot()).toEqual([{ ...FAIL_CLOSED_AREA, type: 'text', focused: true }]);
   });
 
+  it('a non-finite coordinate keeps the keyboard signal when the ONLY focused area is in the middle of the list', () => {
+    const w = {};
+    const doc = fakeDoc({
+      iframe: [
+        {
+          contentWindow: w,
+          getBoundingClientRect: () => ({ top: Number.NaN, left: 0, bottom: 0, right: 0 }),
+        },
+      ],
+    });
+    const win = fakeWin();
+    const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true });
+    c.start();
+    win.fire('message', {
+      data: bubble([area(1), { ...area(2), focused: true }, area(3)]),
+      source: w,
+    });
+    expect(c.snapshot()).toEqual([{ ...FAIL_CLOSED_AREA, type: 'text', focused: true }]);
+  });
+
   const fullOwn = () =>
     Array.from({ length: MAX_COMPOSED_AREAS }, () => ({
       getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 1, right: 1 }),
