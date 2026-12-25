@@ -3919,6 +3919,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // up), and one that outlives this launch is dropped (the store is no longer ours to tick).
       let tickQueued = false;
       tickTimer = scheduler.setInterval(() => {
+        // A scheduler that could not cancel this interval at stop() still fires it: the store is no longer ours to tick.
+        if (mine !== generation) {
+          return;
+        }
         if (scheduler.postBackground === undefined) {
           runTick();
         } else if (!tickQueued) {

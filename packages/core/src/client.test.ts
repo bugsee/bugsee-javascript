@@ -4203,7 +4203,7 @@ describe('createClient — capture-store tick timer', () => {
   });
 
   it('a scheduler whose clearInterval throws still stops every provider, and the failure goes to onError (#787)', async () => {
-    const { store } = tickStore();
+    const { store, tick } = tickStore();
     const boom = new Error('clearInterval refused');
     const sched = fakeScheduler();
     const scheduler: Scheduler = {
@@ -4225,6 +4225,8 @@ describe('createClient — capture-store tick timer', () => {
     client.addDetectionProvider(detection);
     client.launch();
     await expect(client.stop()).resolves.toBeDefined();
+    sched.calls[0]?.cb(); // the interval the scheduler failed to cancel still fires: a stopped client must not tick its store
+    expect(tick).not.toHaveBeenCalled();
     expect(capture.stop).toHaveBeenCalledTimes(1);
     expect(detection.stop).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(boom);
