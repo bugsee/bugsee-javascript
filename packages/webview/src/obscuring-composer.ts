@@ -57,7 +57,7 @@ export const MAX_SNAPSHOT_CHARS = 1_048_576;
 /** What one CHILD frame may contribute (a quarter of the total). Above it the child collapses to its own iframe rect. */
 export const MAX_CHILD_AREAS = 1024;
 
-/** How many ancestors the transform walk looks at (a page nests far less than this; deeper is left to the size check). */
+/** How many nodes the transform walk reads (the frame is depth 0). A chain deeper than this fails CLOSED: a turn or mirror keeps the size, so nothing else would catch it. */
 const MAX_TRANSFORM_DEPTH = 64;
 /** The SVG namespace, and a shadow root's `nodeType` (11), for the transform walk. */
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
@@ -254,14 +254,24 @@ export function createObscuringComposer(opts: {
     }
     // the element's own transform AND every ancestor's: an ancestor's rotation or flip moves the frame without changing its size
     let node: ComposerElement | undefined = el;
+    let hostSet: Set<unknown> | undefined;
     for (let depth = 0; node !== undefined && depth < MAX_TRANSFORM_DEPTH; depth++) {
       // WebKit reports `none` for the computed transform of an SVG element carrying a `transform` attribute: any SVG ancestor is unreadable, fail closed
       if (node.namespaceURI === SVG_NAMESPACE || misplaces(window?.getComputedStyle?.(node))) {
         return true;
       }
+      // a light child of a shadow host that reports no assigned slot sits in a CLOSED root (`assignedSlot` is null for one): the wrapper it is drawn
+      // under is out of reach, so fail closed (an unslotted child of an open host is not rendered at all)
+      const parent = node.parentElement;
+      if (node.assignedSlot == null && parent != null) {
+        hostSet ??= new Set((shadow.roots() as Array<{ host?: unknown }>).map((r) => r.host));
+        if (hostSet.has(parent)) {
+          return true;
+        }
+      }
       node = parentOf(node);
     }
-    return false;
+    return node !== undefined; // the depth cap was hit with ancestors left unread: fail closed
   };
   /** Does this computed style turn, skew or flip its box (the size check covers a positive scale)? */
   const misplaces = (

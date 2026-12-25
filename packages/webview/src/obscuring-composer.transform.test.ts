@@ -25,6 +25,10 @@ type FrameOpts = {
   viaShadowHost?: boolean;
   /** the nearest ancestor is reached through assignedSlot (a slotted frame), not parentElement */
   viaSlot?: boolean;
+  /** ... and that light host is a known (open) shadow host: a slotted child is NOT a closed-root child */
+  slotHostKnown?: boolean;
+  /** the nearest ancestor is the light-DOM host of a CLOSED shadow root: the child has no assignedSlot, and the tracker knows the host */
+  closedHost?: boolean;
   /** the index of an ancestor that is an SVG element */
   svgAt?: number;
   /** the root node answers a DOCUMENT (nodeType 9) whose named-access `host` is a rotated element */
@@ -56,6 +60,7 @@ function setup(opts: FrameOpts) {
   };
   Object.defineProperty(el, 'offsetWidth', { get: () => f.ow });
   Object.defineProperty(el, 'offsetHeight', { get: () => f.oh });
+  const hostRoots: Array<{ host: unknown; querySelectorAll(): unknown[] }> = [];
   const styles = new Map<unknown, Style | undefined>([[el, undefined]]);
   let prev: Record<string, unknown> = el;
   (f.ancestors ?? []).forEach((style, i) => {
@@ -67,7 +72,16 @@ function setup(opts: FrameOpts) {
     if (i === 0 && f.viaShadowHost) {
       prev.getRootNode = () => ({ nodeType: 11, host: anc });
     } else if (i === 0 && f.viaSlot) {
+      // a real slotted node has BOTH: the slot, and the light-DOM host as its parentElement
       prev.assignedSlot = anc;
+      const lightHost = { lightHost: true };
+      if (f.slotHostKnown) {
+        hostRoots.push({ host: lightHost, querySelectorAll: () => [] });
+      }
+      prev.parentElement = lightHost;
+    } else if (i === 0 && f.closedHost) {
+      hostRoots.push({ host: anc, querySelectorAll: () => [] });
+      prev.parentElement = anc;
     } else {
       prev.parentElement = anc;
     }
@@ -98,6 +112,13 @@ function setup(opts: FrameOpts) {
     } as never,
     window: win as never,
     isTopFrame: true,
+    shadow: {
+      roots: () => hostRoots,
+      all: () => hostRoots,
+      subscribe: () => () => undefined,
+      discover: () => undefined,
+      ensure: () => undefined,
+    } as never,
     onCompose,
     mutationObserver: FakeMO as never,
   });
@@ -226,6 +247,11 @@ describe('a mirrored or turned frame is masked whole, whatever the size says (#7
     ['the scale property, zero', { scale: '0' }],
     ['the scale property, a negative SECOND factor', { scale: '1 -1' }],
     ['a small non-zero rotate', { rotate: '0.5deg' }],
+    ['a rotate that merely STARTS with a zero angle', { rotate: '0deg 5deg' }],
+    ['a zero first factor in the matrix', { transform: 'matrix(0, 0, 0, 1, 0, 0)' }],
+    ['a zero last factor in the matrix', { transform: 'matrix(1, 0, 0, 0, 0, 0)' }],
+    ['a skew just past the threshold (0.0015)', { transform: 'matrix(1, 0.0015, 0, 1, 0, 0)' }],
+    ['the other skew term just past the threshold', { transform: 'matrix(1, 0, 0.0015, 1, 0, 0)' }],
     ['a CSS motion path (offset-rotate turns the box)', { offsetPath: 'path("M0 0 L 10 10")' }],
   ] as const)('%s', (_label, style) => {
     const s = setup(frame({ ...same, style }));
@@ -287,6 +313,12 @@ describe('an ANCESTOR that turns or mirrors the frame is seen too (#792)', () =>
     expect(s.c.snapshot()).toEqual([whole()]);
   });
 
+  it('a slotted frame whose light host is a KNOWN (open) shadow host is placed by its slot, not failed closed', () => {
+    const s = setup(frame({ ...same, viaSlot: true, slotHostKnown: true, ancestors: [{}] }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([plain]);
+  });
+
   it('an SVG ancestor (WebKit reports none for its transform attribute) fails closed', () => {
     const s = setup(frame({ ...same, ancestors: [{}, {}], svgAt: 1 }));
     s.send([FIELD]);
@@ -326,14 +358,29 @@ describe('an ANCESTOR that turns or mirrors the frame is seen too (#792)', () =>
     expect(s.c.snapshot()).toEqual([plain]);
   });
 
-  it('only looks MAX_TRANSFORM_DEPTH (64) levels up', () => {
-    const deep = (n: number) => [...Array.from({ length: n }, () => ({})), { rotate: '90deg' }];
-    const within = setup(frame({ ...same, ancestors: deep(62) })); // the rotated one is the LAST node reached (depth 63; the frame is depth 0)
-    within.send([FIELD]);
-    expect(within.c.snapshot()).toEqual([whole()]);
-    const beyond = setup(frame({ ...same, ancestors: deep(63) })); // depth 64: the first out of reach
-    beyond.send([FIELD]);
-    expect(beyond.c.snapshot()).toEqual([plain]);
+  it('reads MAX_TRANSFORM_DEPTH (64) nodes: the rotated one at depth 63 is seen', () => {
+    const chain = [...Array.from({ length: 62 }, () => ({})), { rotate: '90deg' }];
+    const s = setup(frame({ ...same, ancestors: chain }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('a plain chain that ends within the cap (frame + 63 ancestors) is placed normally', () => {
+    const s = setup(frame({ ...same, ancestors: Array.from({ length: 63 }, () => ({})) }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([plain]);
+  });
+
+  it('a chain deeper than the cap fails CLOSED (a turn beyond it could not be seen)', () => {
+    const s = setup(frame({ ...same, ancestors: Array.from({ length: 64 }, () => ({})) }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
+  });
+
+  it('a frame in the light DOM of a CLOSED shadow root (no assignedSlot) fails closed', () => {
+    const s = setup(frame({ ...same, closedHost: true, ancestors: [{}] }));
+    s.send([FIELD]);
+    expect(s.c.snapshot()).toEqual([whole()]);
   });
 });
 
