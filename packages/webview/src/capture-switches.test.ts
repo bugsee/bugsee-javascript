@@ -334,6 +334,25 @@ describe('gateCaptureProvider: a stop that fails, and what the provider writes',
   };
   const opts = { get: (_k: string, f: unknown) => f, has: () => false };
 
+  it('forwards every other init field to the provider unchanged', () => {
+    const s = createCaptureSwitches();
+    const operations = {};
+    const seen: unknown[] = [];
+    const gated = gateCaptureProvider(
+      {
+        name: 'p',
+        init: (init) => seen.push(init.operations),
+        start: () => undefined,
+        stop: () => undefined,
+      },
+      s,
+      'captureLogs',
+    );
+    gated.init({ operations, captureAggregator: {} } as never);
+    expect(seen).toEqual([operations]);
+    expect(seen[0]).toBe(operations);
+  });
+
   it('hands the provider an aggregator that forwards while it runs, and shuts once it is stopped', () => {
     const { s, gated, added, write, writer } = build(0);
     gated.start(opts as never);
