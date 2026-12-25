@@ -582,7 +582,8 @@ describe('createNodeSystemTraceProducers', () => {
   });
 
   it('with real node readers it emits the full catalog once the delay histogram has samples, each a finite number', async () => {
-    const got = new Map<string, unknown>();
+    // What ONE tick emitted: each tick fills a fresh map, so the catalog below is a single tick's output, as the test's name says.
+    let got = new Map<string, unknown>();
     let tick: (() => void) | undefined;
     const ps = createNodeSystemTraceProducers({
       key: {},
@@ -598,10 +599,11 @@ describe('createNodeSystemTraceProducers', () => {
     // The real delay histogram needs samples and the window a minimum length; an unsampled lag is omitted by design, never reported as 0. How long
     // that takes depends on the machine (a heavily loaded one starved a fixed 120 ms sleep and the lag traces went missing, #795), so tick until the
     // two traces that depend on it have arrived. The loop's only bound is the test's own timeout.
-    while (!(got.has('event_loop_lag_ms') && got.has('event_loop_utilization'))) {
+    do {
       await new Promise((r) => setTimeout(r, 25));
+      got = new Map();
       tick?.();
-    }
+    } while (!(got.has('event_loop_lag_ms') && got.has('event_loop_utilization')));
     for (const p of ps) p.stop();
     // `process_memory_limit` exists only inside a real cgroup cap, so it is checked for what the host can answer.
     // `ram_system_free` on macOS comes from an ASYNC vm_stat read, so the very first tick has no value yet.

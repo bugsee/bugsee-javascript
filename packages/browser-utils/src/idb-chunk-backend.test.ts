@@ -1672,6 +1672,9 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
   });
 
   it('keeps waiting while the queue IS progressing, however long that takes (a slow healthy device must not be mistaken for a dead one)', async () => {
+    // Fake timers (#795), installed before the backend exists: each write takes a virtual 120 ms against `stallMs: 300`, so a real event-loop stall
+    // on a loaded machine cannot make a healthy queue look dead.
+    vi.useFakeTimers();
     const inner = keyed();
     const store: AsyncKeyedStore = {
       ...inner,
@@ -1688,8 +1691,10 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
     b.openPart(ref(5, 0), 1);
     for (let i = 0; i < 10; i++) b.appendEntry(ref(5, 0), rec(`r${i}`));
     const started = Date.now();
-    const got = await collect(b.snapshot([{ ref: ref(5, 0), count: 10 }]));
-    expect(Date.now() - started).toBeGreaterThan(900); // far longer than stallMs
+    const collecting = collect(b.snapshot([{ ref: ref(5, 0), count: 10 }]));
+    await vi.advanceTimersByTimeAsync(3000);
+    const got = await collecting;
+    expect(Date.now() - started).toBeGreaterThan(900); // far longer than stallMs: virtual time passed while it kept waiting
     expect(got).toEqual(Array.from({ length: 10 }, (_, i) => `r${i}`));
   });
 
