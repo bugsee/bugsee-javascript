@@ -330,4 +330,44 @@ describe('createNetworkInterceptor — a leaf that throws while the umbrella act
     b.emit('complete', netEvent({ id: 'b' }));
     expect(seen).toEqual(['a', 'b']);
   });
+
+  it('a leaf that emits while it is being subscribed cannot make a reentrant switch subscribe it twice', () => {
+    const a = mkSource();
+    const b = mkSource();
+    let live = 0;
+    const realB = b.onAny.bind(b);
+    let umbrella: ReturnType<typeof createNetworkInterceptor>;
+    b.onAny = ((handler: never) => {
+      live++;
+      const off = realB(handler);
+      b.emit('complete', netEvent({ id: 'during' })); // emits synchronously while subscribing
+      return () => {
+        live--;
+        off();
+      };
+    }) as never;
+    umbrella = createNetworkInterceptor(a, b);
+    umbrella.onAny(() => umbrella.setSourceEnabled(b, true));
+    expect(live).toBe(1);
+    umbrella.setSourceEnabled(b, false);
+    expect(live).toBe(0);
+  });
+
+  it('a release that throws while rolling back a failed activation does not hide the activation failure', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      const off = real(handler);
+      return () => {
+        off();
+        throw new Error('release failed');
+      };
+    }) as never;
+    b.onAny = (() => {
+      throw new Error('subscribe failed');
+    }) as never;
+    const umbrella = createNetworkInterceptor(a, b);
+    expect(() => umbrella.onAny(() => undefined)).toThrow('subscribe failed');
+  });
 });

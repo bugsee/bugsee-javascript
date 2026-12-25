@@ -79,11 +79,25 @@ class NetworkInterceptor
   }
 
   protected onActivate(): void {
-    // Recorded one by one: when a leaf throws, the base class's rollback (onDeactivate) releases the ones already subscribed.
-    this.#offs = [];
-    for (const source of this.#sources) {
-      this.#offs.push(this.#disabled.has(source) ? undefined : this.#subscribe(source));
+    // Published only once every leaf is subscribed (a reentrant `setSourceEnabled` from a leaf that emits while subscribing sees an
+    // inactive umbrella and cannot double-subscribe). When a leaf throws, the ones already subscribed are released here, since the
+    // base class's rollback only sees the published list.
+    const offs: Array<(() => void) | undefined> = [];
+    try {
+      for (const source of this.#sources) {
+        offs.push(this.#disabled.has(source) ? undefined : this.#subscribe(source));
+      }
+    } catch (error) {
+      for (const off of offs) {
+        try {
+          off?.();
+        } catch {
+          // the activation failure is the one reported
+        }
+      }
+      throw error;
     }
+    this.#offs = offs;
   }
 
   protected override onDeactivate(): void {
