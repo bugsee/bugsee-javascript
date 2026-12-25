@@ -67,8 +67,8 @@ class NetworkInterceptor
     if (enabled && live === undefined) {
       this.#offs[index] = this.#subscribe(source);
     } else if (!enabled && live !== undefined) {
+      this.#offs[index] = undefined; // first: a release that throws must not leave a stale handle that blocks the next switch-on
       live();
-      this.#offs[index] = undefined;
     }
   }
 

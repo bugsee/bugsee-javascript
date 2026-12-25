@@ -210,4 +210,30 @@ describe('createNetworkInterceptor — setSourceEnabled (a leaf switched at runt
     expect([na(), nb()]).toEqual([0, 0]);
     expect(seen).toEqual(['b-on']);
   });
+
+  it('a leaf whose release throws does not stay recorded as subscribed: a later switch-on subscribes it again', () => {
+    const a = mkSource();
+    let subscribed = 0;
+    let throwOnRelease = true;
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      subscribed++;
+      const off = real(handler);
+      return () => {
+        off();
+        if (throwOnRelease) {
+          throwOnRelease = false;
+          throw new Error('restore failed');
+        }
+      };
+    }) as never;
+    const umbrella = createNetworkInterceptor(a);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(() => umbrella.setSourceEnabled(a, false)).toThrow('restore failed');
+    umbrella.setSourceEnabled(a, true);
+    expect(subscribed).toBe(2);
+    a.emit('complete', netEvent({ id: 'again' }));
+    expect(seen).toEqual(['again']);
+  });
 });

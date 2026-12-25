@@ -100,6 +100,8 @@ interface Gate {
   /** The coordinator stopped it: ends it for good, whatever native sends next. */
   close(): void;
   readonly running: boolean;
+  /** Whether a report from the provider may still be accepted: its session is open AND native allows the source. */
+  readonly live: boolean;
 }
 
 // One lifecycle for both provider kinds: a provider runs while (its session is open) AND (native allows its source).
@@ -112,12 +114,28 @@ function createGate(
 ): Gate {
   let open = false;
   let running = false;
+  // A stop() that threw left the provider half attached: it counts as stopped, but the release is retried (before the next start and
+  // when the coordinator stops the provider) until it goes through.
+  let cleanupPending = false;
+  const release = (): void => {
+    cleanupPending = true;
+    end();
+    cleanupPending = false;
+  };
   const quietEnd = (): void => {
     neverThrow(end, undefined);
   };
   const sync = (): void => {
     const wanted = open && switches.allows(name);
     if (wanted && !running) {
+      if (cleanupPending) {
+        try {
+          release();
+        } catch (error) {
+          neverThrow(() => onError?.(error), undefined);
+          return; // still attached: do not start a second copy on top of it
+        }
+      }
       running = true;
       try {
         begin();
@@ -128,13 +146,16 @@ function createGate(
       }
     } else if (!wanted && running) {
       running = false;
-      end(); // a throw is reported by the listener guard in `notify`, and the provider already counts as stopped
+      release(); // a throw is reported by the listener guard in `notify`; the provider already counts as stopped
     }
   };
   switches.bind(name, sync);
   return {
     get running() {
       return running;
+    },
+    get live() {
+      return open && switches.allows(name);
     },
     open(): void {
       open = true;
@@ -146,9 +167,9 @@ function createGate(
     },
     close(): void {
       open = false;
-      if (running) {
+      if (running || cleanupPending) {
         running = false;
-        end();
+        release();
       }
     },
   };
@@ -207,7 +228,11 @@ export function gateDetectionProvider(
     switches,
     name,
     onError,
-    () => provider.start(...(args as Parameters<DetectionProvider['start']>)),
+    () => {
+      const [client, report] = args as Parameters<DetectionProvider['start']>;
+      // The sink is shut while native has the source off or the session is over, so a detector whose stop() failed cannot still file.
+      provider.start(client, (request) => (gate.live ? report(request) : undefined));
+    },
     () => provider.stop(),
   );
   return {

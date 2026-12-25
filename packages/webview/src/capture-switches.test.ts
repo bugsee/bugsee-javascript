@@ -326,12 +326,16 @@ describe('gateDetectionProvider', () => {
   it('off stops detection; on resumes it with the SAME client and report sink', () => {
     const { s, gated, calls, reports } = setup();
     const client = {} as never;
-    const sink = () => undefined;
+    const sink = vi.fn(() => 'filed');
     gated.start(client, sink);
     s.apply({ detectCrashes: false });
     s.apply({ detectCrashes: true });
     expect(calls).toEqual(['start', 'stop', 'start']);
-    expect(reports).toEqual([sink, sink]);
+    // each start hands the detector a sink that forwards to the SAME coordinator sink
+    for (const handed of reports as Array<(r: unknown) => unknown>) {
+      expect(handed({ k: 1 })).toBe('filed');
+    }
+    expect(sink).toHaveBeenCalledTimes(2);
     gated.stop();
     s.apply({ detectCrashes: false });
     s.apply({ detectCrashes: true });
@@ -372,6 +376,85 @@ describe('gateDetectionProvider', () => {
     s.apply({ detectCrashes: true });
     expect((onError.mock.calls[0]?.[0] as Error).message).toBe('resume-boom');
     expect(calls).toEqual(['start', 'stop', 'start', 'stop']);
+  });
+});
+
+describe('gateDetectionProvider: a stop that fails, and the report sink', () => {
+  const build = (stopFailures: number, onError?: (e: unknown) => void) => {
+    const s = createCaptureSwitches(onError);
+    const sinks: Array<(r: never) => unknown> = [];
+    const calls: string[] = [];
+    let failures = stopFailures;
+    const gated = gateDetectionProvider(
+      {
+        name: 'd',
+        start: (_c, report) => {
+          calls.push('start');
+          sinks.push(report as never);
+        },
+        stop: () => {
+          calls.push('stop');
+          if (failures-- > 0) throw new Error('stop failed');
+        },
+      },
+      s,
+      'detectCrashes',
+      onError,
+    );
+    return { s, gated, sinks, calls };
+  };
+
+  it('the report sink handed to the detector is shut while native has the source off (a detector whose stop failed cannot still file)', () => {
+    const { s, gated, sinks } = build(0);
+    const real = vi.fn(() => 'filed');
+    gated.start({} as never, real);
+    const sink = sinks[0] as (r: never) => unknown;
+    expect(sink({} as never)).toBe('filed');
+    s.apply({ detectCrashes: false });
+    expect(sink({} as never)).toBeUndefined();
+    expect(real).toHaveBeenCalledTimes(1);
+    s.apply({ detectCrashes: true });
+    expect((sinks[1] as (r: never) => unknown)({} as never)).toBe('filed');
+  });
+
+  it('the report sink is shut once the coordinator stopped the provider, whatever native sends', () => {
+    const { s, gated, sinks } = build(0);
+    const real = vi.fn();
+    gated.start({} as never, real);
+    gated.stop();
+    s.apply({ detectCrashes: true });
+    (sinks[0] as (r: never) => unknown)({} as never);
+    expect(real).not.toHaveBeenCalled();
+  });
+
+  it('a stop that failed on switch-off is retried when the coordinator stops the provider', () => {
+    const onError = vi.fn();
+    const { s, gated, calls } = build(1, onError);
+    gated.start({} as never, () => undefined);
+    s.apply({ detectCrashes: false });
+    expect(onError).toHaveBeenCalledTimes(1);
+    gated.stop();
+    expect(calls).toEqual(['start', 'stop', 'stop']);
+    gated.stop();
+    expect(calls).toEqual(['start', 'stop', 'stop']); // done: no third attempt
+  });
+
+  it('a stop that failed on switch-off is retried before the next start', () => {
+    const { s, gated, calls } = build(1);
+    gated.start({} as never, () => undefined);
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    expect(calls).toEqual(['start', 'stop', 'stop', 'start']);
+  });
+
+  it('a retry that fails again keeps the provider stopped and is reported', () => {
+    const onError = vi.fn();
+    const { s, gated, calls } = build(2, onError);
+    gated.start({} as never, () => undefined);
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    expect(calls).toEqual(['start', 'stop', 'stop']);
+    expect(onError).toHaveBeenCalledTimes(2);
   });
 });
 
