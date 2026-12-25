@@ -2045,6 +2045,28 @@ describe('launch', () => {
       expect(profile.nodes[1]?.callFrame.url).not.toContain('SECRET123');
     });
 
+    it('a launch that throws after the profiler started stops it (#787)', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            transport: uploadTransport(),
+            captureStore: memStore(),
+            profiling: true,
+            scheduler,
+          }),
+        ),
+      ).rejects.toThrow('scheduler refused');
+      expect(made[0]?.stop).toHaveBeenCalledTimes(1);
+    });
+
     it('defaults to a 10 ms interval and stops the profiler with the client', async () => {
       vi.stubGlobal('Profiler', FakeProfiler);
       const client = await launchTracked(
@@ -4831,6 +4853,199 @@ describe('launch', () => {
       expect(p.win.Promise).toBe(Promise);
     });
 
+    it('a launch that throws after the providers started stops them: no document listener is left, and a later launch then stop leaves none (#787)', async () => {
+      const p = pageWindow();
+      const doc = fakeWindow();
+      const total = (): number =>
+        ['pointerdown', 'pointerup', 'change', 'submit', 'focusin', 'keydown', 'click'].reduce(
+          (n, type) => n + doc.count(type),
+          0,
+        );
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: p.win,
+            document: doc.win as unknown as Document,
+            captureStore: memStore(),
+            captureInteractions: true,
+            scheduler,
+          }),
+        ),
+      ).rejects.toThrow('scheduler refused');
+      expect(total()).toBe(0);
+      await launchTracked(
+        'tok',
+        baseOptions({
+          window: p.win,
+          document: doc.win as unknown as Document,
+          captureStore: memStore(),
+          captureInteractions: true,
+        }),
+      );
+      expect(total()).toBeGreaterThan(0);
+      await Promise.all(clientsStop());
+      expect(total()).toBe(0);
+    });
+
+    it('a launch that throws after the disk-space feed went in releases it (no visibilitychange listener left) (#787)', async () => {
+      vi.stubGlobal('navigator', {
+        language: 'en-US',
+        storage: { estimate: () => Promise.resolve({ usage: 1, quota: 10 * 1024 * 1024 }) },
+      });
+      const p = pageWindow();
+      const doc = fakeWindow();
+      const held: string[] = [];
+      const released: string[] = [];
+      const locks: LockManagerLike = {
+        request(name, options, callback) {
+          if (options.ifAvailable) return Promise.resolve(callback({ name }));
+          held.push(name);
+          void Promise.resolve(callback({ name })).then(() => released.push(name));
+          return new Promise<never>(() => {});
+        },
+      };
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      try {
+        await expect(
+          launch(
+            'tok',
+            baseOptions({
+              window: p.win,
+              document: doc.win as unknown as Document,
+              persist: true,
+              indexedDB: new IDBFactory(),
+              locks,
+              scheduler,
+            }),
+          ),
+        ).rejects.toThrow('scheduler refused');
+        expect(doc.count('visibilitychange')).toBe(0);
+        // the instance's liveness lock is let go too: a dead launch must not read as alive to sibling tabs
+        expect(held.length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+          expect(released).toEqual(held);
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('a failed launch commits the capture store before it releases the instance locks, and leaves no window listener (#787)', async () => {
+      const p = pageWindow();
+      const order: string[] = [];
+      const store = memStore();
+      let finishFlush: () => void = () => {};
+      const flush = (): Promise<void> => {
+        order.push('flush');
+        return new Promise<void>((resolve) => {
+          finishFlush = () => {
+            order.push('flush-done');
+            resolve();
+          };
+        });
+      };
+      const locks: LockManagerLike = {
+        request(name, options, callback) {
+          if (options.ifAvailable) return Promise.resolve(callback({ name }));
+          void Promise.resolve(callback({ name })).then(() => order.push('release'));
+          return new Promise<never>(() => {});
+        },
+      };
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: p.win,
+            captureStore: Object.assign(store, { flush }),
+            persist: true,
+            indexedDB: new IDBFactory(),
+            locks,
+            scheduler,
+          }),
+        ),
+      ).rejects.toThrow('scheduler refused');
+      await vi.waitFor(() => {
+        expect(order).toContain('flush');
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(order).toEqual(['flush']); // the commit is still pending: nothing is released under it
+      finishFlush();
+      await vi.waitFor(() => {
+        expect(order).toContain('release');
+      });
+      expect(order).toEqual(['flush', 'flush-done', 'release']);
+      for (const type of ['error', 'unhandledrejection', 'rejectionhandled']) {
+        expect(p.w.count(type)).toBe(0);
+      }
+    });
+
+    it('a throw past client.launch() stops the providers and releases the instance locks exactly once (#787)', async () => {
+      const p = pageWindow();
+      const doc = fakeWindow();
+      const held: string[] = [];
+      const released: string[] = [];
+      const locks: LockManagerLike = {
+        request(name, options, callback) {
+          if (options.ifAvailable) return Promise.resolve(callback({ name }));
+          held.push(name);
+          void Promise.resolve(callback({ name })).then(() => released.push(name));
+          return new Promise<never>(() => {});
+        },
+      };
+      // `whenReady` is read after client.launch() returned: the seam for a throw past it.
+      const map = new Map<string, Uint8Array>();
+      const bundleStore = {
+        put: (id: string, b: Uint8Array) => void map.set(id, b),
+        list: () => [...map.keys()],
+        read: (id: string) => map.get(id),
+        remove: (id: string) => void map.delete(id),
+      };
+      Object.defineProperty(bundleStore, 'whenReady', {
+        get() {
+          throw new Error('past launch');
+        },
+      });
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: p.win,
+            document: doc.win as unknown as Document,
+            captureInteractions: true,
+            persist: true,
+            indexedDB: new IDBFactory(),
+            locks,
+            bundleStore: bundleStore as BundleStore,
+          }),
+        ),
+      ).rejects.toThrow('past launch');
+      expect(['pointerdown', 'change', 'keydown'].map((t) => doc.count(t))).toEqual([0, 0, 0]);
+      await vi.waitFor(() => {
+        expect(released.length).toBeGreaterThan(0);
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(held.length).toBeGreaterThan(0);
+      expect([...released].sort()).toEqual([...held].sort());
+    });
+
     it('stays out when the window Promise was replaced by someone else', async () => {
       const w = fakeWindow();
       class Zone extends (Promise as unknown as new () => object) {}
@@ -6478,6 +6693,33 @@ describe('launchCore — async environment values (UA-CH, permissions, GPU)', ()
     const { internals } = await launchReal({ capturePermissions: true });
     await vi.waitFor(() => expect(internals?.getEnvironment().app?.permissions).toBeDefined());
     expect(internals?.getEnvironment().hardware).not.toHaveProperty('gpu');
+  });
+
+  it('a launch that throws afterwards never runs the deferred permissions/GPU probe (#787)', async () => {
+    const query = vi.fn(async () => ({ state: 'granted' }));
+    stubBrowser({ ...richNavigator, permissions: { query } });
+    const idle: Array<() => void> = [];
+    const scheduler = {
+      setInterval: () => {
+        throw new Error('scheduler refused');
+      },
+      clearInterval: () => {},
+    };
+    await expect(
+      launchCore(
+        'tok',
+        baseOptions({
+          systemProbe: undefined,
+          window: withRequestIdle((cb) => idle.push(cb)),
+          capturePermissions: true,
+          scheduler,
+        }),
+      ),
+    ).rejects.toThrow('scheduler refused');
+    expect(idle).toHaveLength(1);
+    idle[0]?.();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(query).not.toHaveBeenCalled();
   });
 
   it('reads only the GPU when only captureGpu is on', async () => {
@@ -8517,5 +8759,269 @@ describe('launch — abnormal termination', () => {
     expect(text).toContain('exit_probable');
     expect(text).not.toContain('exit_route');
     expect(text).not.toContain('shop.test');
+  });
+});
+
+// A failed launch past the point where the termination sentinel, the page-hide flush and the launch recovery are armed (#787).
+describe('failed launch teardown (#787)', () => {
+  const memLocalStorage = () => {
+    const m = new Map<string, string>();
+    return {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, String(v)),
+      removeItem: (k: string) => void m.delete(k),
+      key: (i: number) => [...m.keys()][i] ?? null,
+      get length() {
+        return m.size;
+      },
+      clear: () => m.clear(),
+    };
+  };
+  /** A carrier whose version slot refuses a defined client: setCarrierClient throws just before launch returns. */
+  const refusingCarrier = () => {
+    const slots = new Map<string, Record<string, unknown>>();
+    const registry = new Proxy(Object.create(null) as Record<string, unknown>, {
+      get(_t, key) {
+        if (typeof key !== 'string') return undefined;
+        let slot = slots.get(key);
+        if (slot === undefined) {
+          let client: unknown;
+          slot = { version: key, interceptors: new Map() };
+          Object.defineProperty(slot, 'client', {
+            get: () => client,
+            set: (v: unknown) => {
+              if (v !== undefined) throw new Error('carrier refused');
+              client = v;
+            },
+            enumerable: true,
+          });
+          slots.set(key, slot);
+        }
+        return slot;
+      },
+    });
+    return { __BUGSEE__: registry };
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const setup = (over: Partial<BugseeLaunchOptions> = {}) => {
+    vi.stubGlobal('localStorage', memLocalStorage()); // the marker journal: the sentinel is armed
+    const page = fakeWindow();
+    const doc = fakeWindow();
+    (doc.win as unknown as { visibilityState: string }).visibilityState = 'visible';
+    const order: string[] = [];
+    const held: string[] = [];
+    const locks: LockManagerLike = {
+      request(name, options, callback) {
+        if (options.ifAvailable) return Promise.resolve(callback({ name }));
+        held.push(name);
+        void Promise.resolve(callback({ name })).then(() => order.push('release'));
+        return new Promise<never>(() => {});
+      },
+    };
+    let openQueue!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      openQueue = () => {
+        order.push('recovery-open');
+        resolve();
+      };
+    });
+    const map = new Map<string, Uint8Array>();
+    const bundleStore = {
+      put: (id: string, b: Uint8Array) => void map.set(id, b),
+      list: () => [...map.keys()],
+      read: (id: string) => map.get(id),
+      remove: (id: string) => void map.delete(id),
+      whenReady: ready, // recovery waits on it: stays pending until the test lets it go
+    };
+    const options = baseOptions({
+      window: page.win as never,
+      document: doc.win as unknown as Document,
+      carrier: refusingCarrier(),
+      persist: true,
+      indexedDB: new IDBFactory(),
+      locks,
+      bundleStore: bundleStore as BundleStore,
+      ...over,
+    });
+    return { page, order, held, openQueue, options };
+  };
+
+  it('tears down the sentinel and the page-hide flush, and releases the locks only after the recovery settled', async () => {
+    const { page, order, held, openQueue, options } = setup();
+    await expect(launch('tok', options)).rejects.toThrow('carrier refused');
+    expect(page.count('pageshow')).toBe(0); // only the sentinel listens to it
+    expect(page.count('pagehide')).toBe(0); // the page-hide flush is out as well
+    await new Promise((r) => setTimeout(r, 40));
+    expect(held.length).toBeGreaterThan(0);
+    expect(order).toEqual([]); // the recovery is still pending: nothing is released under it
+    openQueue();
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+    expect(order[0]).toBe('recovery-open');
+  });
+
+  it('a teardown step that throws (the profiler stop) neither skips the lock release nor replaces the launch error', async () => {
+    class ThrowingProfiler {
+      stop = (): Promise<never> => {
+        throw new Error('profiler stop refused');
+      };
+    }
+    vi.stubGlobal('Profiler', ThrowingProfiler);
+    const onError = vi.fn();
+    const { order, held, openQueue, options } = setup({ profiling: true, onError });
+    await expect(launch('tok', options)).rejects.toThrow('carrier refused');
+    expect(onError.mock.calls.some(([e]) => (e as Error).message === 'profiler stop refused')).toBe(
+      true,
+    ); // told to onError, not swallowed
+    openQueue();
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+    expect(held.length).toBeGreaterThan(0);
+  });
+
+  it('a throwing flip-watch disconnect neither replaces the launch error nor skips the release', async () => {
+    let disconnects = 0;
+    vi.stubGlobal(
+      'MutationObserver',
+      class {
+        observe() {}
+        takeRecords() {
+          return [];
+        }
+        disconnect() {
+          disconnects += 1;
+          throw new Error('disconnect refused');
+        }
+      },
+    );
+    const onError = vi.fn();
+    const { order, held, openQueue, options } = setup({ captureInteractions: false, onError });
+    await expect(launch('tok', options)).rejects.toThrow('carrier refused');
+    expect(disconnects).toBe(1); // released once, and its disconnect threw
+    expect(onError.mock.calls.some(([e]) => (e as Error).message === 'disconnect refused')).toBe(
+      true,
+    );
+    openQueue();
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+    expect(held.length).toBeGreaterThan(0);
+  });
+
+  it('a capture store whose flush rejects does not skip the recovery wait before the release', async () => {
+    const idb = new IDBFactory();
+    const order: string[] = [];
+    let gateOpen: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      gateOpen = r;
+    });
+    let probes = 0;
+    let phase: 'sibling' | 'failing' = 'sibling';
+    const locks: LockManagerLike = {
+      request(name, options, callback) {
+        if (options.ifAvailable) {
+          if (phase === 'sibling') return Promise.resolve(callback(null));
+          probes += 1; // the dead-sibling scan probing a lock: parked until the test opens the gate
+          return gate.then(() => callback(null));
+        }
+        if (phase === 'failing') {
+          void Promise.resolve(callback({ name })).then(() => order.push('release'));
+        } else {
+          void callback({ name });
+        }
+        return new Promise<never>(() => {});
+      },
+    };
+    const openDb = (name: string) =>
+      new Promise<IDBDatabase>((resolve, reject) => {
+        const r = idb.open(name);
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+    // 1) a sibling instance on the same database that stays alive and leaves a bundle queued (its upload fails).
+    const sibling = await launch(
+      'tok',
+      baseOptions({
+        window: fakeWindow().win as never,
+        transport: async () => ({ status: 503, headers: {}, body: new Uint8Array() }),
+        captureNetwork: false,
+        persist: true,
+        indexedDB: idb,
+        locks,
+      }),
+    );
+    void sibling.logException(new Error('left queued')).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 300));
+    delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__; // the failing launch is a different page: its own carrier slot
+    let siblingId = '';
+    let dbName = '';
+    for (const d of await idb.databases()) {
+      const db = await openDb(d.name as string);
+      if (db.objectStoreNames.contains('bundles')) dbName = d.name as string;
+      if (db.objectStoreNames.contains('markers')) {
+        const keys = await new Promise<unknown[]>((resolve) => {
+          const r = db.transaction('markers').objectStore('markers').getAllKeys();
+          r.onsuccess = () => resolve(r.result as unknown[]);
+        });
+        if (keys.length > 0) siblingId = String(keys[0]).split('/')[0] as string;
+      }
+      db.close();
+    }
+    expect(siblingId).not.toBe('');
+    expect(dbName).not.toBe('');
+    // A staged bundle under the sibling's id: the failing launch finds the sibling and probes its lock.
+    const db = await openDb(dbName);
+    const bundles = db.transaction('bundles', 'readwrite').objectStore('bundles');
+    await new Promise<void>((resolve, reject) => {
+      const r =
+        bundles.keyPath === null
+          ? bundles.put(new Uint8Array([1]), `${siblingId}/planted`)
+          : bundles.put({ key: `${siblingId}/planted`, value: new Uint8Array([1]) });
+      r.onsuccess = () => resolve();
+      r.onerror = () => reject(r.error);
+    });
+    db.close();
+    phase = 'failing';
+    // 2) the failing launch: a store whose flush rejects, default IndexedDB stores (the lock is taken), a throw past the recovery start.
+    const onError = vi.fn();
+    const store = Object.assign(memStore(), {
+      flush: () => {
+        order.push('flush');
+        return Promise.reject(new Error('flush failed'));
+      },
+    });
+    await expect(
+      launch(
+        'tok',
+        baseOptions({
+          window: fakeWindow().win as never,
+          captureNetwork: false,
+          persist: true,
+          indexedDB: idb,
+          locks,
+          captureStore: store,
+          carrier: refusingCarrier(),
+          onError,
+        }),
+      ),
+    ).rejects.toThrow('carrier refused');
+    await vi.waitFor(() => {
+      expect(order).toContain('flush');
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(onError.mock.calls.some(([e]) => (e as Error).message === 'flush failed')).toBe(true); // told, not swallowed
+    expect(probes).toBeGreaterThan(0); // the recovery is really pending on the sibling probe
+    expect(order).not.toContain('release'); // a rejected flush must not let the release overtake it
+    gateOpen();
+    await vi.waitFor(() => {
+      expect(order).toContain('release');
+    });
+    void sibling.stop(1); // its queued upload retries on a 503: nothing here waits for it
+    delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
   });
 });

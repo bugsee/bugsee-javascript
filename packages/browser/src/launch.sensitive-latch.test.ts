@@ -135,6 +135,26 @@ describe('launch() and the show-password latch', () => {
     expect(watches[1]?.disconnect).toHaveBeenCalledTimes(1); // ... and its stop disconnects it
   });
 
+  it('leaves 0 live observers after a failed launch with captureInteractions:true, and a later launch then stop leaves 0 too (#787)', async () => {
+    const watches = spyObserver();
+    const scheduler = {
+      setInterval: () => {
+        throw new Error('scheduler refused');
+      },
+      clearInterval: () => {},
+    };
+    await expect(start({ captureInteractions: true, scheduler })).rejects.toThrow(
+      'scheduler refused',
+    );
+    // the launch-owned watch AND the share the input / UI-breadcrumb sources took are one observer: disconnected, not leaked
+    expect(watches.length).toBeGreaterThan(0);
+    expect(watches.filter((w) => w.disconnect.mock.calls.length === 0)).toHaveLength(0);
+    const { client } = await start({ captureInteractions: true });
+    expect(watches.filter((w) => w.disconnect.mock.calls.length === 0)).toHaveLength(1);
+    await client.stop();
+    expect(watches.filter((w) => w.disconnect.mock.calls.length === 0)).toHaveLength(0);
+  });
+
   it('shares ONE observer with the input and breadcrumb sources, disconnected once on stop (captureInteractions:true)', async () => {
     const watches = spyObserver();
     const { client } = await start({ captureInteractions: true });
