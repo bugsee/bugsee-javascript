@@ -556,3 +556,30 @@ describe('the remembered additions', () => {
     expect(isLatchedSensitiveInput(elsewhere)).toBe(true);
   });
 });
+
+describe('hostile and non-node values', () => {
+  it('a primitive or null among the removed nodes is skipped', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      { type: 'childList', target: parent, removedNodes: [5, null, secret()], addedNodes: [next] },
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an added node whose properties throw on read is still remembered (it might hold an input)', () => {
+    const parent = div();
+    const hostile = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('revoked');
+        },
+      },
+    );
+    latchSensitiveReplacements([addition(parent, hostile)]);
+    const out = latchSensitiveReplacements([removal(parent, secret())]);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toBe(hostile);
+  });
+});
