@@ -14,7 +14,7 @@
 # Kept in lockstep with .github/workflows/ci.yml, and CHECKED: packages/instrumentation-tests/test/ci-local-drift.test.ts (part of
 # the gate) compares the steps below, in order and with their environment, with the run steps of the workflow's `check` jobs
 # (`lint`, `typecheck`, `coverage`, `harness-unit`; NOT the Node 24 lane `unit-node24`, which needs a second Node: run
-# `pnpm exec turbo run test` under Node 24 to reproduce it) and its install with .github/actions/setup; and the e2e part's commands and
+# `pnpm exec turbo run test --concurrency=1` under Node 24 to reproduce it) and its install with .github/actions/setup; and the e2e part's commands and
 # browsers with the `e2e-suite` shards. A step added there fails until it is added here.
 # The workflow runs each gate as several PARALLEL jobs (two aggregator jobs carry the required check names); this
 # script runs the same commands serially, job by job in the workflow's order, and unsharded: the coverage and e2e

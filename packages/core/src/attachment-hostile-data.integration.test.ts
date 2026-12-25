@@ -232,8 +232,9 @@ describe('attachment data that only claims to be bytes (round 20)', () => {
         // The recovery marker the report wrote is JSON (no hang encoding it) and holds no part of the hostile data.
         expect(markers.length).toBeGreaterThan(0);
         expect(() => JSON.stringify(markers)).not.toThrow();
-        // Two of the shapes really allocate 4 MiB + 64 MiB. Alone that is about a second; the Node 24 lane runs the packages in parallel (#795) and on a
-        // starved runner it exceeded the 30 s default once (CI run 51826973895), with no defect in sight. The bound is only a hang guard.
+        // The `LyingByteLength` shape really holds 4 MiB + 64 MiB, and with an `after` handler set the client hashes every attachment byte twice (the report
+        // change signature, `contentHash`): about 0.9 s alone, 16 s then more than 30 s on a Node 24 CI runner that ran the packages in parallel (#795, CI run
+        // 51826973895). The bound is only a hang guard; hashing a size-bounded attachment by length is a product change, not made here.
       }, 120_000);
 });
 

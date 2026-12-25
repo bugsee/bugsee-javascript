@@ -606,7 +606,7 @@ describe('createNodeSystemTraceProducers', () => {
     } while (!(got.has('event_loop_lag_ms') && got.has('event_loop_utilization')));
     for (const p of ps) p.stop();
     // `process_memory_limit` exists only inside a real cgroup cap, so it is checked for what the host can answer.
-    // `ram_system_free` on macOS comes from an ASYNC vm_stat read, so the very first tick has no value yet.
+    // `ram_system_free` on macOS comes from an ASYNC vm_stat read, so a tick may have no value for it yet.
     const optional = ['process_memory_limit', 'ram_system_free'];
     expect([...got.keys()].filter((k) => !optional.includes(k)).sort()).toEqual([
       'cpu_usage_process',
@@ -635,7 +635,7 @@ describe('createNodeSystemTraceProducers', () => {
       expect(Number(got.get('ram_system_free'))).toBeLessThanOrEqual(
         Number(got.get('ram_system_total')),
       );
-    } else expect(process.platform).toBe('darwin'); // only macOS may lack it on the first tick
+    } else expect(process.platform).toBe('darwin'); // only macOS may lack it on a tick
     expect(Number(got.get('v8_heap_size_limit'))).toBeGreaterThan(0);
     for (const v of got.values()) expect(Number.isFinite(v)).toBe(true);
   });

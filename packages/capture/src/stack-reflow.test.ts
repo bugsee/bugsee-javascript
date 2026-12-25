@@ -1023,7 +1023,7 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
       'x\tat y '.repeat(50000),
     ];
     for (const text of hostile) scrubStackLikeText(text);
-    expect(cpuNowMs() - t0).toBeLessThan(30000);
+    expect(cpuNowMs() - t0).toBeLessThan(5000); // CPU ms: ~0.1 s when linear, minutes when quadratic. Under the 30 s test timeout, so it can fail first.
   });
 
   it('4x the input walks about 4x as much (not quadratic)', () => {

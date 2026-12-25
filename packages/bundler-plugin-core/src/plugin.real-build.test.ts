@@ -676,12 +676,12 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
         process.env.BUGSEE_APP_TOKEN = saved;
       }
     }
-  });
+  }, 120_000); // six real esbuild builds (ROUNDS x baseline + nested): about 20 s of the 30 s default on a loaded runner
 
   it('does not stall an enabled plugin either, and uploads both outputs', async () => {
     const { app } = await expectNoStall('esbuild-nested-enabled', {});
     expect(readdirSync(app.out).filter((f) => f.endsWith('.map'))).toEqual([]);
-  });
+  }, 120_000);
 });
 
 describeReal('builds that emit stylesheet maps (.css.map)', () => {
