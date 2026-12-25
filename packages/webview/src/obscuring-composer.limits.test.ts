@@ -384,6 +384,64 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
     expect(onCompose.mock.calls[0]?.[0]?.[0]).toMatchObject({ [edge]: rect[edge] });
   });
 
+  it.each([
+    'left',
+    'top',
+  ] as const)('moving a collapsed child iframe by a FRACTION of a pixel in %s (same integer) posts a fresh set', (edge) => {
+    const w = {};
+    const rect = { top: 10.7, left: 20.7, bottom: 110.7, right: 120.7 };
+    const doc = fakeDoc({
+      iframe: [{ contentWindow: w, getBoundingClientRect: () => ({ ...rect }) }],
+    });
+    const win = fakeWin();
+    const onCompose = vi.fn();
+    let mutate: () => void = () => undefined;
+    class MO {
+      constructor(cb: () => void) {
+        mutate = cb;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    const c = createObscuringComposer({
+      document: doc,
+      window: win,
+      isTopFrame: true,
+      onCompose,
+      mutationObserver: MO as never,
+    });
+    c.start();
+    win.fire('message', { data: bubble(many(MAX_CHILD_AREAS + 1)), source: w });
+    mutate(); // baseline
+    onCompose.mockClear();
+    rect[edge] -= 0.6; // 20.7 -> 20.1 / 10.7 -> 10.1: the same floor
+    mutate();
+    expect(onCompose).toHaveBeenCalledTimes(1);
+    expect(onCompose.mock.calls[0]?.[0]?.[0]).toMatchObject({ [edge]: rect[edge] });
+  });
+
+  it('a non-finite coordinate keeps the keyboard signal when an input area held the focus', () => {
+    const w = {};
+    const field = { getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 1, right: 1 }) };
+    const doc = {
+      ...fakeDoc({
+        [SECURE_INPUT_SELECTOR]: [field],
+        iframe: [
+          {
+            contentWindow: w,
+            getBoundingClientRect: () => ({ top: Number.NaN, left: 0, bottom: 0, right: 0 }),
+          },
+        ],
+      }),
+      activeElement: field,
+    };
+    const win = fakeWin();
+    const c = createObscuringComposer({ document: doc as never, window: win, isTopFrame: true });
+    c.start();
+    win.fire('message', { data: bubble(many(MAX_CHILD_AREAS + 1)), source: w });
+    expect(c.snapshot()).toEqual([{ ...FAIL_CLOSED_AREA, type: 'text', focused: true }]);
+  });
+
   const fullOwn = () =>
     Array.from({ length: MAX_COMPOSED_AREAS }, () => ({
       getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 1, right: 1 }),

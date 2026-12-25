@@ -235,7 +235,12 @@ export function createObscuringComposer(opts: {
           NumberIsFinite(a.right)
         )
       ) {
-        return [FAIL_CLOSED_AREA];
+        // keep the keyboard signal: a focused (or claimed-focused) area in the input survives the whole-frame answer
+        return [
+          areas.some((x) => x.focused === true)
+            ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true }
+            : FAIL_CLOSED_AREA,
+        ];
       }
     }
     return areas;
@@ -312,8 +317,8 @@ export function createObscuringComposer(opts: {
     for (const win of childAreas.keys()) {
       const r = iframeFor(win)?.getBoundingClientRect();
       if (r !== undefined) {
-        // all four edges (right/bottom unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate
-        parts.push(MathFloor(r.left), MathFloor(r.top), r.right, r.bottom);
+        // all four edges, raw (a collapsed child is published unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate
+        parts.push(r.left, r.top, r.right, r.bottom);
       }
     }
     return parts.join(',');
