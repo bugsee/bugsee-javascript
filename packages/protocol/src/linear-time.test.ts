@@ -365,7 +365,7 @@ describe('clockFrom / defaultClock — CPU time, so preemption is not charged to
     // The whole point of the switch: time spent BLOCKED (exactly what preemption on a loaded machine looks
     // like from inside the process) costs no CPU, so a measurement spanning it is not inflated. Judged
     // against the wall time of the SAME span, with a wide margin: the clock is THIS THREAD's CPU time, so
-    // other threads' work (GC, JIT, coverage, sibling workers) does not accrue; the margin only absorbs this thread's own
+    // other threads' work (sibling workers, background compiler/GC threads) does not accrue; the margin only absorbs this thread's own
     // bookkeeping, which would need half of a 300 ms window to fail this. A wall clock in place of the CPU clock reads the whole span and fails it. One-sided on
     // purpose: no lower bound, because CPU time may legitimately read 0 for a blocked thread.
     const wallStart = Date.now();
