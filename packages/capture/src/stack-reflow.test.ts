@@ -1591,6 +1591,8 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
     expect(scrubTokens('(file://h#token=s3cr3t)@b')).toBe('(h#token=%3Credacted%3E)@b');
     // a blank ends the userinfo: the `@` of the next word is not its
     expect(scrubTokens('at f (x://h:1:2) a@b')).toBe('at f (x://h:1:2) a@b');
+    // (what follows the blank is plain text, not the url: unchanged; a userinfo that crossed the blank would read it as the url's)
+    expect(scrubTokens('file://h) a@b/c?token=s3cr3t)')).toBe('h) a@b/c?token=s3cr3t)');
     expect(scrubTokens('(x://h?token=s3cr3t)@b')).toBe('(x://h?token=%3Credacted%3E)@b');
     expect(scrubTokens('(x://h#token=s3cr3t)@b')).toBe('(x://h#token=%3Credacted%3E)@b');
   });
@@ -1620,8 +1622,13 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
     expect(scrubTokens(text)).toBe(expected);
   });
 
-  it.each(['<', '>', '`', '"', "'"])('a %s ends the query of a url', (c) => {
+  it.each(['<', '>', '`', '"', "'", ' ', '\t', '\n'])('a %j ends the query of a url', (c) => {
     expect(scrubTokens(`x://h/a?token=s3cr3t${c}b`)).toBe(`x://h/a?token=%3Credacted%3E${c}b`);
+  });
+
+  it('a url after a blank in the query of the url before it is read on its own', () => {
+    const out = scrubTokens('x://h/a?token=s3cr3t x://u:pw7@k/a');
+    expect(out).toBe('x://h/a?token=%3Credacted%3E x://u:%3Credacted%3E@k/a');
   });
 
   it('a single `/` in a query does not start a nested userinfo', () => {
