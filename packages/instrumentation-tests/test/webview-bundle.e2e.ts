@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 96 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry
+const GZIP_BUDGET = 97 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -255,7 +255,12 @@ const GZIP_BUDGET = 96 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // measured on the shipped artifact after rebasing onto #771): 285,532 B raw / 97,815 B gzip on main (164 B under the 279 KiB limit) to 286,051 B raw / 97,997 B gzip with
 // this change (+519 / +182; 355 B over the old raw limit); 669 B of raw headroom, 307 B on gzip. The growth is real feature code: the generation-tagged detector sink, the
 // shut aggregator of `gateCaptureProvider` and the rollback report in `capture-switches.ts`, and the reentrancy-safe per-leaf slots of the network umbrella; no structural alternative.
-const RAW_BUDGET = 280 * KB;
+// Raised again, on purpose, to 282 KiB raw (288,768 B) and to 97 KiB gzip (99,328 B), under the owner's standing approval for the Web API audit series (2026-12-25, #755,
+// measured on the shipped artifact after rebasing onto #765): 287,602 B raw / 98,556 B gzip with this change on main at 5752fa9d6 (the 280 KiB raw limit, 286,720 B, exceeded by 882 B, the
+// 96 KiB gzip limit, 98,304 B, by 252 B); 1,166 B of raw headroom, 772 B on gzip; +2 KiB raw and +1 KiB gzip for this PR in all. The growth is real feature code in the shared `scrubTokens` (the
+// file: / webpack: pre-pass, the nested-authority skip of the url segment, the extra slashes, the path-token split, the glued-userinfo name, the data:// extent) and the `file:` / `webpack:`
+// password seam of `scrubFramePath`; no structural alternative: the console interceptor bundles them. Re-measured after rebasing onto #776 (1bddd8e67): 288,064 B raw / 98,745 B gzip (704 B / 583 B of headroom, no further raise).
+const RAW_BUDGET = 282 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 const FRAME_RAW_BUDGET = 10.5 * KB;

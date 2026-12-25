@@ -8,6 +8,7 @@ import {
   isDataFrameFile,
   parseLocation,
   parseV8Stack,
+  redactFileUrlPassword,
   SCRUB_INPUT_LIMIT,
   type StackFrame,
   scrubFramePath,
@@ -3175,5 +3176,26 @@ describe('scrubStackTextBounded / withoutPartialRedaction (#688)', () => {
     } finally {
       setStackAppRoot(undefined);
     }
+  });
+});
+
+describe('redactFileUrlPassword (#755)', () => {
+  it.each([
+    ['file://u:pw7@h/a', 'file://u:%3Credacted%3E@h/a'],
+    ['webpack://u:p)w7@h/a?x=1', 'webpack://u:%3Credacted%3E@h/a?x=1'],
+    ['file://u:p@w7@h/a', 'file://u:%3Credacted%3E@h/a'],
+  ])('redacts the password and keeps the scheme and the name: %s', (text, expected) => {
+    expect(redactFileUrlPassword(text)).toBe(expected);
+  });
+
+  it.each([
+    'file:///a:b@c/x',
+    'webpack://ns@1.0.0/src/a.js',
+    'webpack://@scope/app/a.js',
+    'https://u:pw7@h/a',
+    'x file://u:pw7@h/a',
+    'file://u:p?q=a@b',
+  ])('leaves a text that holds no such password as it was: %s', (text) => {
+    expect(redactFileUrlPassword(text)).toBe(text);
   });
 });

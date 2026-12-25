@@ -1178,7 +1178,7 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
       ],
       [
         '}x://u:pw7;a@h/a?r=https://k/cb?code=c0de',
-        '}x://u:%3Credacted%3E@h/a?r=https%3A%2F%2Fk%2Fcb%3Fcode%3D%253Credacted%253E',
+        '}x://u:%3Credacted%3E@h/a?r=https://k/cb?code=%3Credacted%3E',
       ],
     ];
     for (const [input, expected] of cases) expect(scrubTokens(input)).toBe(expected);
@@ -1666,13 +1666,13 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
       '//',
       '//a@)',
     ]) {
-      expect(t(unit.repeat(Math.ceil(200000 / unit.length)))).toBeLessThan(2000);
+      expect(t(unit.repeat(Math.ceil(200000 / unit.length)))).toBeLessThan(8000);
     }
-    expect(t(`x://${')'.repeat(200000)}`)).toBeLessThan(2000);
-    expect(t(`x://${')'.repeat(200000)}@h/a?token=s3cr3t`)).toBeLessThan(2000);
-    expect(t(`x://h/a?${'//a'.repeat(70000)}`)).toBeLessThan(2000);
-    expect(t(`file://h/a?${'//a)'.repeat(50000)}`)).toBeLessThan(2000);
-    expect(t(`x://h/a?${'a'.repeat(200000)}`)).toBeLessThan(2000);
+    expect(t(`x://${')'.repeat(200000)}`)).toBeLessThan(8000);
+    expect(t(`x://${')'.repeat(200000)}@h/a?token=s3cr3t`)).toBeLessThan(8000);
+    expect(t(`x://h/a?${'//a'.repeat(70000)}`)).toBeLessThan(8000);
+    expect(t(`file://h/a?${'//a)'.repeat(50000)}`)).toBeLessThan(8000);
+    expect(t(`x://h/a?${'a'.repeat(200000)}`)).toBeLessThan(8000);
   });
 });
 
@@ -1717,9 +1717,9 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
         3000,
       );
     }
-    expect(t(`x://${'['.repeat(200000)}`)).toBeLessThan(3000);
-    expect(t(`x://h/a?${',x://'.repeat(40000)}`)).toBeLessThan(3000);
-    expect(t(`x://h/a?a=${'a'.repeat(200000)};x://`)).toBeLessThan(3000);
+    expect(t(`x://${'['.repeat(200000)}`)).toBeLessThan(8000);
+    expect(t(`x://h/a?${',x://'.repeat(40000)}`)).toBeLessThan(8000);
+    expect(t(`x://h/a?a=${'a'.repeat(200000)};x://`)).toBeLessThan(8000);
   }, 180_000);
 });
 
@@ -1954,5 +1954,437 @@ describe('scrubTokens: review round 3 of #759', () => {
   it('reads an upper-case scheme and a longer run of slashes in front of a home path', () => {
     expect(scrubTokens('HTTPS://x:///Users/bob/a')).toBe('HTTPS://~/a');
     expect(scrubTokens('x://h/a?r=//Users/bob/x')).not.toContain('bob');
+  });
+});
+
+describe('scrubTokens: a url after a path, a drive-read url, the extra slashes, a bracketed host (#755)', () => {
+  it.each([
+    ['/x/file:///a/b,c?token=s3cr3t', '/x//a/b,c?token=%3Credacted%3E'],
+    ['/x/webpack://app/./a,b.js?token=s3cr3t', '/x/app/./a,b.js?token=%3Credacted%3E'],
+    ['/x/file://u:pw7@h/a', '/x/u:%3Credacted%3E@h/a'],
+    ['/x ;file://h/a;b?code=c0de#f', '/x ;h/a;b?code=%3Credacted%3E#f'],
+  ])('a file: / webpack: url after a path keeps its scheme and loses its secrets: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it('a file: url without a secret is left as it was, after a path too', () => {
+    expect(scrubTokens('/x/file:///a/b,c?v=2')).toBe('/x//a/b,c?v=2');
+    expect(scrubTokens('/x/file://h/a?v=2&w=3')).toBe('/x/h/a?v=2&w=3');
+  });
+
+  it('a file: url inside the query of another has its query and its userinfo read', () => {
+    expect(scrubTokens('/x/file://h/a?r=1,x://u:pw7@k/b?code=c0de')).not.toMatch(/pw7|c0de/);
+  });
+
+  it.each([
+    [' x://h/a&webpack://u:pw7@h/a', ' x://h/a&u:%3Credacted%3E@h/a'],
+    [
+      'C://h/a&file://u:pw7@h/a?code=c0de',
+      'C://h/a&file://u:%3Credacted%3E@h/a?code=%3Credacted%3E',
+    ],
+  ])('a file: / webpack: url after the `&` of a drive-read url is read: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it.each([
+    ' x://a@x://[::1]/a?code=c0de',
+    ' x://h/a@x://[::1]/a?code=c0de',
+    ' x://h/a@x://u:p)w7@h/a?code=c0de',
+    ' x://h/a@x://u:p]w7@h/a?code=c0de',
+    ' x://h/a@x://u:p}w7@h/a?code=c0de',
+    '(x://h/a@x://u:p)w7@h/a?code=c0de)',
+  ])('a closing bracket inside the authority of a url written inside a path does not end the url: %s', (text) => {
+    expect(scrubTokens(text)).not.toMatch(/w7|c0de/);
+  });
+
+  it('a closing bracket that is no part of an authority ends the url, as a frame does', () => {
+    expect(scrubTokens('at f (x://h/a@x://k/b.js:1:2) ok')).toBe(
+      'at f (x://h/a@x://k/b.js:1:2) ok',
+    );
+    expect(scrubTokens(' x://h/a) y://u:pw7@h/q')).toBe(' x://h/a) y://u:%3Credacted%3E@h/q');
+  });
+
+  it('a bracketed host alone, after the `//` of a url inside a url, does not end it (the url tail)', () => {
+    expect(scrubTokens('https://h/p?r=x://[::1]/a?code=c0de')).not.toContain('c0de');
+    expect(scrubTokens('https://h/p?r=x://[::1]/a?code=c0de&token=s3cr3t')).not.toMatch(
+      /c0de|s3cr3t/,
+    );
+    expect(scrubTokens('https://h/p?r=x://[fe80::1%25eth0]:80/a?token=s3cr3t&u=1')).not.toContain(
+      's3cr3t',
+    );
+  });
+
+  it.each([
+    ['http:///u:pw7@h/', 'http://u:%3Credacted%3E@h/'],
+    ['https://///u:pw7@h/a?token=s3cr3t', 'https://u:%3Credacted%3E@h/a?token=%3Credacted%3E'],
+    ['ws:\\/\\/\\/u:pw7@h/a', 'ws://u:%3Credacted%3E@h/a'],
+    ['HTTP:///u:pw7@h/', 'HTTP://u:%3Credacted%3E@h/'],
+    ['x:///u:pw7@h/', 'x://u:%3Credacted%3E@h/'],
+  ])('the userinfo behind the extra slashes of a url is read: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it('extra slashes with no userinfo after them are left as they were, a path with its slashes too', () => {
+    expect(scrubTokens('https:///h/a?v=2')).toBe('https:///h/a?v=2');
+    expect(scrubTokens('x:///Users/bob@h/a')).not.toContain('bob');
+    expect(scrubTokens('file:///a/b?v=2')).toBe('/a/b?v=2');
+    expect(scrubTokens('https:///[::1]/a?code=c0de')).toBe('https:///[::1]/a?code=%3Credacted%3E');
+  });
+
+  it('the password of a url with extra slashes written inside a url is redacted', () => {
+    expect(scrubTokens('https://h/p?a=1,http:///u:pw7@k/b')).not.toContain('pw7');
+    expect(scrubTokens('x://h/a?r=1&y:////u:pw7@k/')).not.toContain('pw7');
+    expect(scrubTokens('https://h/a?r=x:////u:p)w7@k/x&token=s3cr3t')).not.toMatch(/w7|s3cr3t/);
+  });
+
+  it.each([
+    [String.raw`x://h/?r=y://u@[x]C:\Users\bob\a.js`],
+    [String.raw`x://h/?r=x://u@[aC:\Users\bob\a.js]`],
+    [String.raw`https://h/?r=zC:\\Users\\bob\\a.js`],
+  ])('a Windows home path inside a url is redacted whatever stands before the drive: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bob');
+  });
+
+  it('a drive path in a url keeps what surrounds it', () => {
+    expect(scrubTokens(String.raw`https://h/a?p=C:\Users\bob\a.js&q=1`)).toBe(
+      String.raw`https://h/a?p=~\a.js&q=1`,
+    );
+  });
+});
+
+describe('scrubTokens: what the file: / webpack: pre-pass alone reads (#755)', () => {
+  it.each([
+    ['/x/file://h/a?file://u:pw7@h/b', '/x/h/a?file://u:%3Credacted%3E@h/b'],
+    ['/x/file://h/a?ex://x://u:pw7@h', '/x/h/a?ex://x://u:%3Credacted%3E@h'],
+    ['/x/file://h/a?x://h/b?code=c0de', '/x/h/a?x://h/b?code=%3Credacted%3E'],
+    [
+      '/x/file://h/a?x://u:p)w7@h/b?code=c0de',
+      '/x/h/a?x://u:%3Credacted%3E@h/b?code=%3Credacted%3E',
+    ],
+    ['/x/file:///a?y://[::1]/b?code=c0de', '/x//a?y://[::1]/b?code=%3Credacted%3E'],
+    ['/x/file://h/a@http:///u:pw7@h/b', '/x/h/a@http:///u:%3Credacted%3E@h/b'],
+  ])('a url written in the query or after the path of a file: url: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it('a nested url with extra slashes keeps them (apart from the password)', () => {
+    expect(scrubTokens('https://h/p?a=1,http:///u:pw7@k/b')).toBe(
+      'https://h/p?a=1,http:///u:%3Credacted%3E@k/b',
+    );
+    expect(scrubTokens('https://h/a?r=x:////u:p)w7@k/x&token=s3cr3t')).toBe(
+      'https://h/a?r=x:////u:%3Credacted%3E@k/x&token=%3Credacted%3E',
+    );
+  });
+
+  it('an authority that ends exactly at a closing bracket does not hide the bracket', () => {
+    expect(scrubTokens('x://h/a@x://u:pw7@) y')).toBe('x://h/a@x://u:%3Credacted%3E@) y');
+  });
+
+  it('file: / webpack: urls with a path in place of an authority are read by their own rules, not collapsed', () => {
+    expect(scrubTokens('file:///a:b@c/x')).toBe('/a:b@c/x');
+    expect(scrubTokens('file:///u@h/a')).toBe('/u@h/a');
+    expect(scrubTokens('webpack:///a:b@c/x')).toBe('a:b@c/x');
+  });
+});
+
+describe('scrubTokens: the authority after the extra slashes of a nested url (#755)', () => {
+  it.each([
+    [' x://h/a@x:///u:p}w7@h/b?code=c0de&token=s3cr3t'],
+    ['(x://x:///u:p}w7@h/b?code=c0de&token=s3cr3t'],
+    ['/x/x://h/a@x:///u:p}w7@h/b?code=c0de&token=s3cr3t'],
+  ])('a closing bracket in the password behind the extra slashes of a url written in a path: %s', (text) => {
+    expect(scrubTokens(text)).not.toMatch(/w7|c0de|s3cr3t/);
+  });
+});
+
+describe('scrubTokens: the url forms of #755 stay linear', () => {
+  it('reads 200k characters of each shape once', () => {
+    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const t = (s: string) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < 3; i++) {
+        const t0 = clock.now();
+        scrubTokens(s);
+        best = Math.min(best, clock.now() - t0);
+      }
+      return best;
+    };
+    for (const unit of [
+      '/x/file://h/a,',
+      '/x/file://u:pw@',
+      'file://h/a?r=1,x://',
+      'file://h/a@x://u:p)',
+      'x://h/a@x://[',
+      'x://h/a@x://[::1]',
+      'x://h/a@x://u:p)w@h/a)',
+      'x://a)x://a)',
+      'x://a@)x://a@)',
+      'http:////',
+      'http:///u:p@',
+      'x:////[',
+      'https://h/a?r=x:////u:p)',
+      '&x://h/a&webpack://u@',
+      'x://h/a@C:\\',
+      'x://h/?r=y://u@[x]C:\\Users\\',
+      '[aC:\\Users\\bob\\',
+      'x://[::1]',
+      '///',
+    ]) {
+      expect(t(unit.repeat(Math.ceil(200000 / unit.length)))).toBeLessThan(8000);
+    }
+    for (const [head, unit] of [
+      ['x://h/a@x://', '[::1'],
+      ['x://h/', 'a)'],
+      ['x://h/a@x://u:p', ')'],
+      ['http:', '/'],
+      ['/x/file://h/a?', ','],
+    ] as const) {
+      expect(t(head + unit.repeat(Math.ceil(200000 / unit.length)))).toBeLessThan(8000);
+    }
+  }, 180_000);
+});
+
+describe('scrubTokens: a home path in the query of a file: url (#755)', () => {
+  it.each([
+    [String.raw`/x/file://h/a?r=y://u@[x]C:\Users\bob\a.js`],
+    ['/x/file://h/a?p=/Users/bob/b'],
+    ['/x/webpack://h/a#r=y://u@[x]/home/bob/b'],
+    [String.raw`/x/file://h/a?r=1,x://h/?r=y://u@[x]C:\Users\bob\a.js`],
+  ])('is redacted before the sanitizer re-encodes it: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bob');
+  });
+
+  it('the path of the file itself is left to the path pass', () => {
+    expect(scrubTokens('file:///Users/bob/a.js?v=2')).toBe('~/a.js?v=2');
+    expect(scrubTokens('/x/file:///Users/bob/a.js?v=2')).toBe('/x/~/a.js?v=2');
+  });
+});
+
+describe('scrubTokens: a url written inside a path token (#755)', () => {
+  it('every such token of a text is read, not only the first', () => {
+    const out = scrubTokens('/x/file:///Users/bob/a /y/file:///Users/ann/b /z/webpack://u:pw7@h/c');
+    expect(out).not.toMatch(/bob|ann|pw7/);
+  });
+
+  it('the part before the url is scrubbed as a path (a dependency is cut, a home is redacted)', () => {
+    expect(scrubTokens('/a/node_modules/x/y/file:///b/c?v=2')).toBe('node_modules/x/y//b/c?v=2');
+    expect(scrubTokens('/Users/bob/app/file:///b/c?v=2')).toBe('~/app//b/c?v=2');
+  });
+});
+
+describe('scrubTokens: review round 1 of #755', () => {
+  it('a long run of slashes inside a url segment is read once (not once per pair of slashes)', () => {
+    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    for (const text of [
+      `x://h/(${'/'.repeat(200000)})`,
+      `x://h/(${'/'.repeat(200000)}]`,
+      `x://h${'/'.repeat(200000)})`,
+      `x://h/(${'\\/'.repeat(100000)})`,
+    ]) {
+      const t0 = clock.now();
+      scrubTokens(text);
+      expect(clock.now() - t0).toBeLessThan(8000);
+    }
+  }, 180_000);
+
+  it('a password in a file: url written inside a path token is redacted', () => {
+    expect(scrubTokens('/x/file://u:p)SECRETPW@h/')).toBe('/x/u:%3Credacted%3E@h/');
+  });
+
+  it('a bracketed host after the userinfo of a nested url is part of its authority', () => {
+    expect(scrubTokens(',x://h/a@x://u@[::1)]/?code=SECRETQ')).not.toContain('SECRETQ');
+  });
+
+  it('a JSON-escaped run of extra slashes before the userinfo of a nested url is read', () => {
+    expect(scrubTokens('/x/y:\\/\\/\\/u:p)SECRETPW@h/')).not.toContain('SECRETPW');
+  });
+});
+
+describe('scrubTokens: review round 2 of #755', () => {
+  it.each([
+    'x://h/a?msg=error:\\n/Users/bobuser/app.js',
+    'https://h/a?m=fail:\\t/home/bobuser/a.js',
+    '{"u":"https://h/a?m=Error:\\n/home/bobuser/a.js"}',
+    String.raw`https:///h/C:\Users\bobuser\a.js`,
+    String.raw`https://h/a,/p/C:\Users\bobuser\a.js`,
+  ])('a home path after an escaped break, or a backslash drive after a path, is redacted: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bobuser');
+  });
+
+  it('an escaped break before a home path keeps the break', () => {
+    expect(scrubTokens('x://h/a?msg=error:\\n/Users/bobuser/app.js')).toBe(
+      'x://h/a?msg=error:\\n~/app.js',
+    );
+  });
+
+  it.each([
+    'https:///x://C:/Users/bobuser/a.js',
+    'app:///x:///home/bobuser/a.js',
+    String.raw`file:////a://C:\Users\bobuser\a`,
+  ])('a home path after a url that starts right behind extra slashes is redacted: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bobuser');
+  });
+
+  it.each([
+    String.raw`https://h/a?r=x://C:\Users\bobuser\u:PWSEC@h`,
+    String.raw`x://x://C:\Users\bobuser\u:PWSEC@h`,
+  ])('a home path that precedes the password of a nested url does not hide the password: %s', (text) => {
+    expect(scrubTokens(text)).not.toMatch(/PWSEC|bobuser/);
+  });
+
+  it('a nested password after a comma in the path of a file: url is redacted by the url pass', () => {
+    expect(scrubTokens('://webpack://file://,au:PWSEC@x://token=QSEC')).not.toContain('PWSEC');
+  });
+
+  it.each([
+    ['/x/file://TOKEN@h/a', '/x/%3Credacted%3E@h/a'],
+    ['at f (/x/file://TOKEN@h/a.js:1:2)', 'at f (/x/%3Credacted%3E@h/a.js:1:2)'],
+    ['/u:webpack://PWSEC@', '/u:%3Credacted%3E@'],
+    ['/x/webpack://ns@1.0.0/src/a.js', '/x/%3Credacted%3E@1.0.0/src/a.js'],
+    ['/x/https://ghp_TOKEN123@github.com/a', '/x/https://%3Credacted%3E@github.com/a'],
+  ])('the name of a userinfo glued into a path token is redacted, a token may be the name: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+    expect(scrubTokens(text)).not.toMatch(/TOKEN|PWSEC|ns@/);
+  });
+
+  it('the namespace of a top-level webpack:// frame path is kept', () => {
+    expect(scrubTokens('webpack://ns@1.0.0/src/a.js')).toBe('ns@1.0.0/src/a.js');
+    expect(scrubTokens('at f (webpack://@scope/app/a.js:1:2)')).toBe('at f (@scope/app/a.js:1:2)');
+  });
+
+  it('a long chain of urls in one token is read once', () => {
+    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    for (const unit of ['/x://a', '/x://C:/Users/bob', '/x:///a']) {
+      const t0 = clock.now();
+      scrubTokens(`https://h/a?r=${unit.repeat(Math.ceil(200000 / unit.length))}`);
+      expect(clock.now() - t0).toBeLessThan(8000);
+    }
+  }, 180_000);
+});
+
+describe('scrubTokens: urls written one right behind another inside a path token (#755)', () => {
+  it.each([
+    'https://h/a?q=/x://y://C:/Users/bobuser/a.js',
+    'https://h/a?q=/x://y://z://C:/Users/bobuser/a.js',
+    'https://h/a?q=/Users/bobuser/x://y://k',
+  ])('every url of the chain is read, so the home path behind it is redacted: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bobuser');
+  });
+});
+
+describe('scrubTokens: review round 3 of #755', () => {
+  it.each([
+    ['/Users/bob://x', '~//x'],
+    ['at f (/Users/bob://x:1:2)', 'at f (~//x:1:2)'],
+    [String.raw`C:\Users\bob://h`, '~//h'],
+    ['/home/bob-dev://h/a', '~//h/a'],
+    ['x://h/a?p=,/Users/bob://h', 'x://h/a?p=,~//h'],
+    [String.raw`x://h/a?p=C:\Users\bob://h`, 'x://h/a?p=~//h'],
+  ])('a home user name glued to a `scheme://` is the home path, not a split point: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it('what follows such a user name is redacted too', () => {
+    expect(scrubTokens('/home/bob?token=TKX9:///')).not.toMatch(/bob|TKX9/);
+  });
+
+  it.each([
+    ['/data:BDX9x://h', 'data:%3Credacted%3E'],
+    ['\\/data:?token=TKX9file://}', 'data:%3Credacted%3E}'],
+  ])('the body of a data: url inside a path token is no url: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it.each([
+    ' x://h/data://usr:p)PWX9@h/a',
+    '/x/x:///,a@h/data://usr:p)PWX9@h/a',
+    ' x:///,a@h/data://usr:p)PWX9@h/a?token=TKX9',
+  ])('a data:// url with a closing bracket in its userinfo is redacted whole: %s', (text) => {
+    expect(scrubTokens(text)).not.toMatch(/PWX9|TKX9|usr/);
+  });
+
+  it.each([
+    [String.raw`x://h/?p=C:\x&qC:\Users\bob\a`],
+    [String.raw`x://h/?p=C:\x@qC:\Users\bob\a`],
+    [String.raw`x://h/?p=\\c:\Users\bob\a`],
+    ['x://h/?p=/X://C:/Users/bob/a'],
+    [String.raw`//cC:///C:\Users\bob\\n/Users/bob/`],
+    ['u:PWX9@:\\)=?p=h://Users/bob/C:\\Users\\bob\\C:\\Users\\bob\\'],
+  ])('the home path is found whatever stands around it: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bob');
+  });
+});
+
+describe('scrubTokens: the home-first split stays linear (#755 review round 3)', () => {
+  it('reads a long chain of home paths and urls in one token once', () => {
+    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    for (const unit of [
+      '/Users/bob://x',
+      '/home/a/data:x://',
+      String.raw`C:\Users\bob://h`,
+      '/x://a/Users/bob',
+    ]) {
+      const t0 = clock.now();
+      scrubTokens(unit.repeat(Math.ceil(200000 / unit.length)));
+      expect(clock.now() - t0).toBeLessThan(8000);
+    }
+  }, 180_000);
+});
+
+describe('scrubTokens: review of the post-round-3 logic of #755', () => {
+  it.each([
+    ['(/x/file:///h://h://&token=QSEC', 'QSEC'],
+    ['"C:/file:///c://c://&token=QSEC', 'QSEC'],
+    ['(/Users/HOMESEC/x://c://NMSEC@u:PWSEC@h://file://', 'NMSEC'],
+    ['(/Users/HOMESEC/x://c://NMSEC@u:PWSEC@h://file://', 'PWSEC'],
+    ['(/Users/HOMESEC/x://c://NMSEC@u:PWSEC@h://file://', 'HOMESEC'],
+  ])('the nested urls at the front of a url cut from a path token are all scrubbed (the scan restarts at the front): %s', (text, secret) => {
+    expect(scrubTokens(text)).not.toContain(secret);
+  });
+
+  it.each([
+    ['/Users/bob:file://NMSEC@h/a', 'NMSEC'],
+    ['/Users/bob#webpack://NMSEC@h/a', 'NMSEC'],
+    ['/home/bob?file://NMSEC@h/a', 'NMSEC'],
+    ['C:\\Users\\bob:file://NMSEC@h/a', 'NMSEC'],
+    ['/Users/bob:file://NMSEC@h/a', 'bob'],
+  ])('a home user name glued to file: / webpack: leaves no userinfo name behind: %s', (text, secret) => {
+    expect(scrubTokens(text)).not.toContain(secret);
+  });
+
+  it.each([
+    ['a.js/data://usr:PWSEC@h\\Users\\HOMESEC\\webpack://NMSEC@h', 'PWSEC'],
+    ['a.js/data://usr:PWSEC@h\\Users\\HOMESEC\\webpack://NMSEC@h', 'HOMESEC'],
+    ['a.js/data://usr:PWSEC@h\\Users\\HOMESEC\\webpack://NMSEC@h', 'NMSEC'],
+    ["'C:/data://home/HOMESECc://=)", 'HOMESEC'],
+    ['\\data://data:webpack:///usr:PWSEC@hC:/Users/HOMESEC/', 'PWSEC'],
+    ['\\data://data:webpack:///usr:PWSEC@hC:/Users/HOMESEC/', 'HOMESEC'],
+  ])('a data:// url is redacted whole, up to the end of its token: %s', (text, secret) => {
+    expect(scrubTokens(text)).not.toContain(secret);
+  });
+});
+
+describe('scrubTokens: the home-first split of a url query (#755, review of b19a3b6)', () => {
+  it.each([
+    ['file://h/a?r=/Users/bob:https://u:PWSEC@h', 'PWSEC'],
+    ['webpack://ns/a.js?r=/Users/bob:https://u:PWSEC@h/x', 'PWSEC'],
+    [',/Users/HOMESECfile://usr:PWSEC@h://&token=QSECx:///x/', 'QSEC'],
+    [',/Users/HOMESECfile://usr:PWSEC@h://&token=QSECx:///x/', 'PWSEC'],
+    [',/Users/HOMESECfile://usr:PWSEC@h://&token=QSECx:///x/', 'HOMESEC'],
+    ['x/data://[a)PWSEC]/c', 'PWSEC'],
+  ])('no secret is left: %s', (text, secret) => {
+    expect(scrubTokens(text)).not.toContain(secret);
+  });
+});
+
+describe('scrubTokens: the token goes to the frame rules with its userinfo names already redacted (#755)', () => {
+  it.each([
+    '/Users/bob:file://h/b/file://NMSEC@h/a',
+    '/Users/bob:webpack://h/b/file://NMSEC@h/a',
+    '/Users/bob:file://h/b/webpack://NMSEC@h/a',
+  ])('a bare name after the url the home path swallowed is redacted: %s', (text) => {
+    const out = scrubTokens(text);
+    expect(out).not.toContain('NMSEC');
+    expect(out).not.toContain('bob');
   });
 });

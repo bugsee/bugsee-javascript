@@ -339,6 +339,11 @@ function redactEvalDataOrigins(text: string, clipped: boolean): string {
 // before the `@`, so `file:///a:b@c` (a path) is none. Anchored, one scan to the first `/`, `?` or `#`: linear.
 const PATH_URL_PASSWORD = /^((?:file|webpack):\/\/[^\s/?#:]*:)[^\s/?#]*@/;
 
+/** `path` with the password of a `file://` / `webpack://` userinfo redacted (the scheme and the name stay), or `path` itself when it holds none. */
+export function redactFileUrlPassword(path: string): string {
+  return path.replace(PATH_URL_PASSWORD, `$1${REDACTED_URL_ENCODED}@`);
+}
+
 /**
  * Scrub ONE frame location (no `:line:col`) by the rules every crash frame goes through: a URL through the URL sanitizer,
  * `file://` stripped, a dependency cut at its first `node_modules/`, an application path relative to the app root.
@@ -366,7 +371,7 @@ export function scrubFramePath(path: string): string {
     return local.includes('://') ? sanitizeFrameUrl(local) : local;
   }
   // The password of the userinfo goes first: the frame rules keep a `file:` / `webpack:` url's authority, as a namespace or a host, and strip the scheme.
-  let scrubbed = path.replace(PATH_URL_PASSWORD, `$1${REDACTED_URL_ENCODED}@`);
+  let scrubbed = redactFileUrlPassword(path);
   if (scrubbed.startsWith('file://')) {
     // Still a URL until the prefix goes: an ESM `file:///app/x.mjs?token=…` carries a query (and fragment) like any other script URL,
     // and once stripped nothing would read it as one. Only the tail from the first `?` / `#` is sanitized: the PATH of a file is the
