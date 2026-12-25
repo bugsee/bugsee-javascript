@@ -447,6 +447,31 @@ describe('gateDetectionProvider: a stop that fails, and the report sink', () => 
     expect(calls).toEqual(['start', 'stop', 'stop', 'start']);
   });
 
+  it('a relaunch (stop, then start) retries a failed stop first, and refuses to start on top of a provider that is still attached', () => {
+    const onError = vi.fn();
+    const { s, gated, calls } = build(2, onError); // the stop fails on switch-off AND in the coordinator's stop
+    gated.start({} as never, () => undefined);
+    s.apply({ detectCrashes: false });
+    expect(() => gated.stop()).toThrow('stop failed');
+    expect(calls).toEqual(['start', 'stop', 'stop']);
+    s.apply({ detectCrashes: true }); // session closed: nothing happens yet
+    // third stop attempt succeeds: the relaunch releases it, then starts exactly once
+    gated.start({} as never, () => undefined);
+    expect(calls).toEqual(['start', 'stop', 'stop', 'stop', 'start']);
+  });
+
+  it('a relaunch whose retry still fails does not start a second copy, and reports it', () => {
+    const onError = vi.fn();
+    const { s, gated, calls } = build(3, onError);
+    gated.start({} as never, () => undefined);
+    s.apply({ detectCrashes: false });
+    expect(() => gated.stop()).toThrow('stop failed');
+    s.apply({ detectCrashes: true });
+    expect(() => gated.start({} as never, () => undefined)).not.toThrow();
+    expect(calls).toEqual(['start', 'stop', 'stop', 'stop']); // no second start
+    expect(onError).toHaveBeenCalledTimes(2); // the switch-off failure and the refused relaunch
+  });
+
   it('a retry that fails again keeps the provider stopped and is reported', () => {
     const onError = vi.fn();
     const { s, gated, calls } = build(2, onError);

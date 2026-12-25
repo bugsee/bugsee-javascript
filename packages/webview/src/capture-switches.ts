@@ -159,6 +159,14 @@ function createGate(
     },
     open(): void {
       open = true;
+      if (cleanupPending) {
+        try {
+          release();
+        } catch (error) {
+          neverThrow(() => onError?.(error), undefined);
+          return; // still attached from before: do not start a second copy on top of it
+        }
+      }
       // The coordinator's own start: a throw propagates to it (it reports and releases through close()), so `running` is set BEFORE.
       if (switches.allows(name)) {
         running = true;
