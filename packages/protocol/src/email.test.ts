@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMAIL_ADDRESS, redactEmails, replaceRouteEmails } from './email';
+import { defaultClock } from './linear-time.test-helper';
 import { REDACTED } from './sensitive';
 
 describe('redactEmails', () => {
@@ -74,12 +75,12 @@ describe('redactEmails', () => {
   });
 
   it('is linear on a long run with no address', () => {
-    const started = Date.now();
+    const started = defaultClock();
     redactEmails('a'.repeat(200_000));
     redactEmails('a@'.repeat(50_000));
     redactEmails('a'.repeat(100_000) + '://x');
     redactEmails('a://'.repeat(50_000));
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(defaultClock() - started).toBeLessThan(2000); // CPU time in ms
   });
 
   it('returns REDACTED as the default marker', () => {

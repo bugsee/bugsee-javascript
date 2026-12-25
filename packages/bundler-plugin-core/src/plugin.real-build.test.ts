@@ -603,7 +603,8 @@ describeReal('failOnError with an esbuild build that emitted no maps', () => {
 });
 
 describeReal('a build nested inside another into the same outdir (worker bundling)', () => {
-  const nested = async (name: string, options: object) => {
+  // `subBuild: false` is the same outer build without the nested one: the yardstick a stall is measured against (#795).
+  const nested = async (name: string, options: object, subBuild = true) => {
     const app = makeApp(name);
     writeFileSync(join(app.dir, 'worker.js'), "console.log('worker');\n");
     const plugin = bugseeEsbuildPlugin({ ...pluginOptions, endpoint, ...options });
@@ -633,7 +634,7 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
           setup: (b) => {
             let done = false;
             b.onStart(async () => {
-              if (!done) {
+              if (subBuild && !done) {
                 done = true;
                 await esbuild({ ...inner, plugins: [plugin] });
               }
@@ -645,24 +646,45 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
     return { app, elapsed: Date.now() - t0 };
   };
 
+  // A stall (a wait for something that never comes, as a fixed cap or a timer) is paid by every nested run, so it is judged against the same build without the
+  // nested one, in the same run: a loaded machine slows both, where an absolute `< 10 s` bound on ONE sample only measured the load (#795; the fastest of ROUNDS runs does get an absolute bound below). One sample of each
+  // would let a load spike between them decide, so the fastest of ROUNDS interleaved runs of each is compared (the best-of-N rule of
+  // `linear-time.test-helper`): a spike inflates a run, a stall inflates all of them. Two builds cost about 2x one, so 4x plus a second of slack
+  // separates them from a multi-second stall while a build takes about a second or less; a slower machine makes the check weaker, not flaky.
+  const ROUNDS = 3;
+  const expectNoStall = async (name: string, options: object) => {
+    let baseline = Number.POSITIVE_INFINITY;
+    let fastest = Number.POSITIVE_INFINITY;
+    let last: Awaited<ReturnType<typeof nested>> | undefined;
+    for (let i = 0; i < ROUNDS; i++) {
+      baseline = Math.min(baseline, (await nested(`${name}-base${i}`, options, false)).elapsed);
+      last = await nested(`${name}${i}`, options);
+      fastest = Math.min(fastest, last.elapsed);
+    }
+    expect(fastest).toBeLessThan(baseline * 4 + 1000);
+    // The ratio cannot see a wait the plugin pays in the baseline too (a fixed per-build wait is in both, once and twice). So the FASTEST of the
+    // ROUNDS nested runs also has an absolute bound: a loaded machine slows a run, but not all of them to ten seconds (builds measured 0.3-4.5 s).
+    expect(fastest).toBeLessThan(10_000);
+    return last as NonNullable<typeof last>;
+  };
+
   it('does not stall a build with no token (plugin effectively disabled)', async () => {
     const saved = process.env.BUGSEE_APP_TOKEN;
     delete process.env.BUGSEE_APP_TOKEN;
     try {
-      const { elapsed } = await nested('esbuild-nested-notoken', { appToken: undefined });
-      expect(elapsed).toBeLessThan(10_000);
+      const { app } = await expectNoStall('esbuild-nested-notoken', { appToken: undefined });
+      expect(readdirSync(app.out).filter((f) => f.endsWith('.mjs'))).not.toEqual([]); // the outer build completed
     } finally {
       if (saved !== undefined) {
         process.env.BUGSEE_APP_TOKEN = saved;
       }
     }
-  });
+  }, 120_000); // nine real esbuild builds (ROUNDS x (one baseline + an outer and a nested one)): a hang guard that leaves room on a loaded runner
 
   it('does not stall an enabled plugin either, and uploads both outputs', async () => {
-    const { app, elapsed } = await nested('esbuild-nested-enabled', {});
-    expect(elapsed).toBeLessThan(10_000);
+    const { app } = await expectNoStall('esbuild-nested-enabled', {});
     expect(readdirSync(app.out).filter((f) => f.endsWith('.map'))).toEqual([]);
-  });
+  }, 120_000);
 });
 
 describeReal('builds that emit stylesheet maps (.css.map)', () => {

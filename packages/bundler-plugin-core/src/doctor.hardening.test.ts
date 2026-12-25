@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, sep, win32 } from 'node:path';
 import { parse } from 'acorn';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import {
   batchEnd,
   boundedMemo,
@@ -140,9 +141,9 @@ describe('a directory with very many files', () => {
       const id = `${(i + 1).toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`;
       put(`assets/c${i}.js`, `${i}${stamp(id)}`);
     }
-    const started = Date.now();
+    const started = cpuNowMs();
     const report = await run();
-    expect(Date.now() - started).toBeLessThan(60_000);
+    expect(cpuNowMs() - started).toBeLessThan(60_000);
     expect(report.summary).toMatchObject({ bundles: 20_000, errors: 0, warnings: 0 });
   }, 120_000);
 });
@@ -1426,9 +1427,9 @@ describe('big outputs stay readable (round 4)', () => {
   it('a page of pathological unterminated tags does not stall the doctor', async () => {
     put('a.js', `a${stamp(ID_A)}`);
     put('index.html', '<script '.repeat(400_000 / 8));
-    const started = Date.now();
+    const started = cpuNowMs();
     const report = await run();
-    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(cpuNowMs() - started).toBeLessThan(5_000);
     expect(ids(report)).not.toContain('doctor.internal-error');
   });
 });
@@ -2090,9 +2091,13 @@ describe('round 13 review findings', () => {
   it('hasOriginalPosition answers from the first usable segment without scanning (or splitting) the whole string', () => {
     const big = `AAAA${',AAAA'.repeat(5_000_000)}`; // ~25 MB: splitting it into 5M strings takes hundreds of ms
     big.charAt(big.length - 1); // V8 builds the string lazily: flatten it first, so only the scan is timed
-    const started = performance.now();
+    // Relative, not absolute (#795): the cost of the whole-string split this must not do, measured here in CPU time, is the yardstick.
+    const splitStarted = cpuNowMs();
+    expect(big.split(',').length).toBeGreaterThan(5_000_000);
+    const splitCost = cpuNowMs() - splitStarted;
+    const started = cpuNowMs();
     expect(hasOriginalPosition(big)).toBe(true);
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(cpuNowMs() - started).toBeLessThan(splitCost / 10);
     // and the answer is the same when the usable segment is the last one
     expect(hasOriginalPosition(`${';'.repeat(1000)}AAA,AAAA`)).toBe(true);
     expect(hasOriginalPosition(`${'AAA;'.repeat(1000)}AAA`)).toBe(false);

@@ -1,6 +1,6 @@
 import { SCRUB_INPUT_LIMIT, scrubStackTextBounded, setStackAppRoot } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultCpuClock } from './cpu-clock.test-helper';
+import { cpuNowMs, defaultCpuClock } from './cpu-clock.test-helper';
 import { scrubStackLikeText, scrubStackLikeTextOverBound, scrubTokens } from './stack-reflow';
 
 const R = 'data:%3Credacted%3E';
@@ -999,13 +999,13 @@ describe('scrubStackLikeTextOverBound', () => {
 
 describe('scrubStackLikeText: hostile input stays linear', () => {
   const time = (text: string): number => {
-    const t0 = Date.now();
+    const t0 = cpuNowMs();
     scrubStackLikeText(text);
-    return Date.now() - t0;
+    return cpuNowMs() - t0;
   };
 
   it('many heads, escapes, blanks, parens and lines', () => {
-    const t0 = Date.now();
+    const t0 = cpuNowMs();
     const hostile = [
       'at '.repeat(100000),
       ' at '.repeat(100000),
@@ -1023,7 +1023,7 @@ describe('scrubStackLikeText: hostile input stays linear', () => {
       'x\tat y '.repeat(50000),
     ];
     for (const text of hostile) scrubStackLikeText(text);
-    expect(Date.now() - t0).toBeLessThan(30000);
+    expect(cpuNowMs() - t0).toBeLessThan(5000); // CPU ms: ~0.1 s when linear, minutes when quadratic. Under the 30 s test timeout, so it can fail first.
   });
 
   it('4x the input walks about 4x as much (not quadratic)', () => {
@@ -1199,7 +1199,7 @@ describe('scrubTokens: a url after a delimiter that also starts a path token (#7
   });
 
   it('a hostile text of many comma / semicolon separated urls is read once (not quadratic)', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
     const t = (s: string) => {
       const t0 = clock.now();
       scrubTokens(s);
@@ -1266,7 +1266,7 @@ describe('scrubTokens: a url scheme run longer than 16 characters (#739)', () =>
   });
 
   it('a long non-letter or letter run is read once (200k characters: well under a second, not quadratic)', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
     // the best of a few runs each: a shared CI runner's pause inflates one run, not all of them
     const t = (s: string, runs = 1) => {
       let best = Number.POSITIVE_INFINITY;
@@ -1646,7 +1646,7 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
   });
 
   it('reads a text of many unclosed `://` and brackets once (200k characters)', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
     const t = (s: string) => {
       const t0 = clock.now();
       scrubTokens(s);
@@ -2139,7 +2139,7 @@ describe('scrubTokens: the authority after the extra slashes of a nested url (#7
 
 describe('scrubTokens: the url forms of #755 stay linear', () => {
   it('reads 200k characters of each shape once', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
     const t = (s: string) => {
       let best = Number.POSITIVE_INFINITY;
       for (let i = 0; i < 3; i++) {
@@ -2214,7 +2214,7 @@ describe('scrubTokens: a url written inside a path token (#755)', () => {
 
 describe('scrubTokens: review round 1 of #755', () => {
   it('a long run of slashes inside a url segment is read once (not once per pair of slashes)', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
     for (const text of [
       `x://h/(${'/'.repeat(200000)})`,
       `x://h/(${'/'.repeat(200000)}]`,
@@ -2293,7 +2293,7 @@ describe('scrubTokens: review round 2 of #755', () => {
   });
 
   it('a long chain of urls in one token is read once', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
     for (const unit of ['/x://a', '/x://C:/Users/bob', '/x:///a']) {
       const t0 = clock.now();
       scrubTokens(`https://h/a?r=${unit.repeat(Math.ceil(200000 / unit.length))}`);
@@ -2358,7 +2358,7 @@ describe('scrubTokens: review round 3 of #755', () => {
 
 describe('scrubTokens: the home-first split stays linear (#755 review round 3)', () => {
   it('reads a long chain of home paths and urls in one token once', () => {
-    const clock = (globalThis as unknown as { performance: { now(): number } }).performance;
+    const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
     for (const unit of [
       '/Users/bob://x',
       '/home/a/data:x://',

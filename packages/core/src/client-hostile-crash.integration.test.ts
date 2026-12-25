@@ -2,6 +2,7 @@ import { strFromU8, unzipSync } from '@bugsee/util';
 import { describe, expect, it } from 'vitest';
 import { encodeRequestForMarker, reportChangeSignature } from './attachments';
 import { createClient } from './client';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import { buildCrashJson, type CrashJson } from './crash';
 import { detectedReportSignature } from './detected-report-limiter';
 import { createReportingRequest, type ReportingRequest } from './reporting';
@@ -146,11 +147,11 @@ describe.each([
           ({ before: async (request: ReportingRequest) => handler(request) } as never)
         : { [hook]: handler },
     );
-    const started = Date.now();
+    const started = cpuNowMs();
     await client.logException(new Error('hostile'));
     // The SDK's whole report (every walk, assembly, zip), with no test work in it. BOUNDED_MS is generous on purpose: unbounded was
     // 2^64 visits or a heap out of memory, never seconds.
-    expect(Date.now() - started).toBeLessThan(BOUNDED_MS);
+    expect(cpuNowMs() - started).toBeLessThan(BOUNDED_MS);
     expect(sent).toHaveLength(1);
     const crash = JSON.parse(files()['crash.json'] as string);
     expect(crash.exception.name).toBe('Error');
@@ -189,9 +190,9 @@ describe('an async `before` that leaves a hostile field', () => {
         return request;
       }) as never,
     });
-    const started = Date.now();
+    const started = cpuNowMs();
     await client.logException(new Error('hostile field'));
-    expect(Date.now() - started).toBeLessThan(BOUNDED_MS);
+    expect(cpuNowMs() - started).toBeLessThan(BOUNDED_MS);
     expect(sent).toHaveLength(1);
     expect(JSON.parse(files()['request.json'] as string).summary).toContain('hostile field');
   });
@@ -216,9 +217,9 @@ describe('every other walk of a hostile request is bounded', () => {
   };
 
   const timed = <T>(run: () => T): T => {
-    const started = Date.now();
+    const started = cpuNowMs();
     const out = run();
-    expect(Date.now() - started).toBeLessThan(BOUNDED_MS);
+    expect(cpuNowMs() - started).toBeLessThan(BOUNDED_MS);
     return out;
   };
 

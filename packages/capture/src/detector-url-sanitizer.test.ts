@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import { sanitizeDetectorUrl, templatePathSegment } from './detector-url-sanitizer';
 
 describe('sanitizeDetectorUrl (Android DetectorUrlSanitizer parity)', () => {
@@ -301,30 +302,30 @@ describe('no ReDoS: adversarial 1,000,000-character inputs finish in bounded tim
   ];
 
   it.each(shapes)('segment: %s', (_name, input) => {
-    const started = Date.now();
+    const started = cpuNowMs();
     templatePathSegment(input);
     // A generous bound: linear work is ~tens of ms; a catastrophic regex would be minutes.
-    expect(Date.now() - started).toBeLessThan(3000);
+    expect(cpuNowMs() - started).toBeLessThan(3000);
   });
 
   it('a whole URL with a huge authority, huge userinfo and a huge path', () => {
-    const started = Date.now();
+    const started = cpuNowMs();
     sanitizeDetectorUrl(`https://${'a'.repeat(BIG)}/x`);
     sanitizeDetectorUrl(`https://${'a:'.repeat(BIG / 2)}@h.test/${'/'.repeat(1000)}`);
     sanitizeDetectorUrl(`${'a'.repeat(BIG)}://x`);
     sanitizeDetectorUrl(`/${'1/'.repeat(BIG / 2)}`);
-    expect(Date.now() - started).toBeLessThan(6000);
+    expect(cpuNowMs() - started).toBeLessThan(6000);
   });
 
   it('an authority run followed by a path the old `(.*)$` tail could not match (CodeQL ReDoS shape)', () => {
     // `a://` + many `.` + `/\n`: the line break failed the old regex's tail, and it then retried every
     // authority/path split, each rescanning the path — quadratic (~16 s here at this size). Linear is a
     // few ms; the bound only has to separate the two.
-    const started = Date.now();
+    const started = cpuNowMs();
     expect(sanitizeDetectorUrl(`a://${'.'.repeat(200_000)}/\n`)).toBe(
       `a://${'.'.repeat(200_000)}/\n`,
     );
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(cpuNowMs() - started).toBeLessThan(2000);
   });
 
   it('a segment past any plausible identifier length is never echoed into a summary', () => {
@@ -419,11 +420,11 @@ describe('rules stay linear: 1,000,000-character adversarial inputs', () => {
     ['mixed token run', `${'aB1'.repeat(BIG / 3)}`],
     ['digit runs split by dash', `${'a1-'.repeat(BIG / 3)}`],
   ])('%s', (_name, input) => {
-    const started = Date.now();
+    const started = cpuNowMs();
     templatePathSegment(input);
     templatePathSegment(input.slice(0, 22));
     templatePathSegment(input.slice(0, 200));
-    expect(Date.now() - started).toBeLessThan(3000);
+    expect(cpuNowMs() - started).toBeLessThan(3000);
   });
 });
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import {
   jsonSafeStringify,
   MAX_STRINGIFY_ARRAY_ITEMS,
@@ -335,10 +336,10 @@ describe('jsonSafeStringify', () => {
       });
 
       it('a huge String wrapper is never expanded into its index keys', () => {
-        const start = Date.now();
+        const start = cpuNowMs();
         const out = jsonSafeStringify({ s: new String('q'.repeat(20_000_000)) });
         // Object.keys of 20M indices takes seconds and over a gigabyte
-        expect(Date.now() - start).toBeLessThan(1500);
+        expect(cpuNowMs() - start).toBeLessThan(1500);
         expect(JSON.parse(out).s).toBe(`${'q'.repeat(MAX_STRINGIFY_STRING)}…[Truncated]`);
       });
 

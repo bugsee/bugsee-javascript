@@ -1,5 +1,6 @@
 import { sanitizeUrl } from '@bugsee/protocol';
 import { describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import { EVAL_LOCAL_ORIGIN_OPEN, EVAL_WRAPPED_URL, openUrlStart, sanitizeFreeUrls } from './stack';
 
 // The stack scrubbers used to carry four regex literals with lookbehind, which WebKit before 16.4 cannot even PARSE (the whole
@@ -117,9 +118,9 @@ describe('EVAL_WRAPPED_URL without a lookbehind', () => {
 
   it('stays linear on a long run of `)`', () => {
     const text = `(https://x.com/${')'.repeat(100_000)} x`;
-    const started = Date.now();
+    const started = cpuNowMs();
     matches(EVAL_WRAPPED_URL, text);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(cpuNowMs() - started).toBeLessThan(2000);
   });
 });
 
@@ -127,9 +128,9 @@ describe('EVAL_LOCAL_ORIGIN_OPEN without a lookbehind', () => {
   it('stays linear on a long run of `)` (the closing paren must not follow another one)', () => {
     // Without that rule every `(/` start scans its whole `)` run before failing: 40 starts over 4000 `)` take about 400 ms against about 1 ms.
     for (const text of [`${'(/'.repeat(40)}${')'.repeat(4000)}x`]) {
-      const started = Date.now();
+      const started = cpuNowMs();
       matches(EVAL_LOCAL_ORIGIN_OPEN, text);
-      expect(Date.now() - started).toBeLessThan(150);
+      expect(cpuNowMs() - started).toBeLessThan(150);
     }
   });
 

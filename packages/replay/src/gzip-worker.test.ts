@@ -603,7 +603,8 @@ describe('createGzipWorker across a stop and restart', () => {
 
   it('a report that spans a stop and a restart fails at once (it never reaches the new worker) and leaves the new worker alone', async () => {
     const onError = vi.fn();
-    const { h, made } = host();
+    // The 5 s timeout is a timer this host NEVER fires (#795): a rejection can only come from the stop/restart itself, so no wall-clock bound is needed.
+    const { h, made } = host({ setTimeout: () => 0, clearTimeout: () => {} });
     const worker = createGzipWorker({ host: h, onError, timeoutMs: 5000 });
     worker.start();
     dropAfterTerminate(made[0] as FakeWorker);
@@ -614,9 +615,7 @@ describe('createGzipWorker across a stop and restart', () => {
     worker.start();
     dropAfterTerminate(made[1] as FakeWorker);
     await ready();
-    const t0 = Date.now();
     await expect(job?.finish()).rejects.toThrow();
-    expect(Date.now() - t0).toBeLessThan(2000); // not the 5 s timeout
     expect(onError).not.toHaveBeenCalled();
     expect(made[1]?.terminated).toBe(false);
     const next = worker.begin();
@@ -752,15 +751,14 @@ describe('createGzipWorker when a replaced worker refuses a message', () => {
 describe('createGzipWorker when the worker fails a job early', () => {
   it('a failure told before finish() is kept: finish rejects at once with it, no timeout, ONE onError', async () => {
     const onError = vi.fn();
-    const { h, made } = host();
+    // The 5 s timeout is a timer this host never fires (#795): only the kept failure can reject, whatever the machine load.
+    const { h, made } = host({ setTimeout: () => 0, clearTimeout: () => {} });
     const worker = createGzipWorker({ host: h, onError, timeoutMs: 5000 });
     worker.start();
     await ready();
     const job = worker.begin();
     made[0]?.onmessage?.({ data: { op: 'fail', job: 0, error: 'cannot begin' } });
-    const t0 = Date.now();
     await expect(job?.finish()).rejects.toThrow('cannot begin');
-    expect(Date.now() - t0).toBeLessThan(2000);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(worker.begin()).toBeUndefined();
   });

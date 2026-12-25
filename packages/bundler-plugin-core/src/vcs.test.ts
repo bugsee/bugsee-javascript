@@ -1172,11 +1172,19 @@ describe('readHeadSha / listChangedFiles', () => {
     expect(await readHeadSha('/r', ok('HEAD\n'))).toBeUndefined();
     expect(await readHeadSha('/r', boom)).toBeUndefined();
     const hung: SpawnFn = () => new Promise(() => {});
-    const t0 = Date.now();
-    expect(await readHeadSha('/r', hung, 5)).toBeUndefined();
-    expect(await listChangedFiles('/r', hung, 5)).toBeUndefined();
-    // The CALLER's budget is honoured (the default is 10 s), not silently replaced.
-    expect(Date.now() - t0).toBeLessThan(2000);
+    // The CALLER's budget is honoured (the default is 10 s), not silently replaced. Fake timers (#795): advancing exactly the 5 ms
+    // budget settles both calls; a wall-clock bound would measure the machine's load as much as the budget.
+    vi.useFakeTimers();
+    try {
+      const pending = Symbol('still pending');
+      const head = readHeadSha('/r', hung, 5);
+      const changed = listChangedFiles('/r', hung, 5);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(await Promise.race([head, Promise.resolve(pending)])).toBeUndefined();
+      expect(await Promise.race([changed, Promise.resolve(pending)])).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

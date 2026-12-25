@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import type { CrashJson } from './crash';
 import {
   createReportIgnorer,
@@ -291,9 +292,9 @@ describe('createReportIgnorer', () => {
       false,
     );
     // A catastrophic pattern on a huge message costs nothing.
-    const start = Date.now();
+    const start = cpuNowMs();
     ignorerFor([{ source: '(a+)+b', flags: '' }])(request({ summary: 'a'.repeat(5_000_000) }));
-    expect(Date.now() - start).toBeLessThan(2000);
+    expect(cpuNowMs() - start).toBeLessThan(2000);
   });
 
   it('a sticky rule keeps its meaning (matches at the start only), not widened to a search', () => {

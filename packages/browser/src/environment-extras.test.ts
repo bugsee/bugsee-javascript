@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import {
   architectureOf,
   collectAsyncEnvironment,
@@ -428,9 +429,9 @@ describe('collectAsyncEnvironment', () => {
 
   it('trims trailing .0 segments in linear time, even for a hostile value', () => {
     const hostile = `${'.0'.repeat(200_000)}x`;
-    const started = Date.now();
+    const started = cpuNowMs();
     expect(preciseOsVersion('macos', hostile, '1')).toBe(hostile);
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(cpuNowMs() - started).toBeLessThan(500);
     expect(preciseOsVersion('macos', '1.0.0.0.0', '1')).toBe('1');
     expect(preciseOsVersion('macos', '.0', '1')).toBe('');
     expect(preciseOsVersion('macos', '10.0.5.0', '1')).toBe('10.0.5');
