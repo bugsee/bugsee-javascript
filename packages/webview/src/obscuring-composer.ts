@@ -8,7 +8,7 @@ import {
   type SecureWindow,
 } from './obscuring-source';
 import type { SecureArea } from './protocol';
-import type { ShadowTracker } from './shadow-roots';
+import { getShadowTracker, type QueryRoot, type ShadowTracker } from './shadow-roots';
 
 // Sub-frame secure-rect COMPOSITION.
 // A WebView can host (cross-origin) sub-frames, each injected with its own SDK. The native mask is composed over
@@ -16,16 +16,19 @@ import type { ShadowTracker } from './shadow-roots';
 // coordinates) — otherwise sub-frame fields go unmasked. Ported from the legacy `VIEWS_BUBBLE` mechanism:
 //   - each frame's obscuring SOURCE produces VIEWPORT-relative rects for that frame;
 //   - a CHILD frame `postMessage`s its composed rects up to `window.parent` (cross-origin-safe — see below);
-//   - a frame RECEIVES a child's bubble, re-maps it by that child's `<iframe>` offset (read FRESH each compose,
+//   - a frame RECEIVES a child's bubble, re-maps it by that child's frame-element offset (read FRESH each compose,
 //     so an intermediate-frame scroll never goes stale) into its own viewport space, and folds it in;
 //   - the TOP frame adds the page scroll → DOCUMENT-ABSOLUTE → posts the `secure` message to native.
 // SECURITY: the bubble carries only NON-PII rect coordinates, so `targetOrigin:'*'` (required cross-origin) is
-// safe; a bubble is accepted ONLY from a window verified to be one of this frame's `<iframe>.contentWindow`
-// (foreign messages ignored). Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak.
+// safe; a bubble is accepted ONLY from a window verified to be the `contentWindow` of one of this frame's
+// `<iframe>` / `<frame>` / `<object>` elements, or a DIRECT child that cannot be placed (masked whole). Other
+// windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak.
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
 const BUBBLE_KEY = '__bugsee_secure_bubble';
 const BUBBLE_VERSION = 1;
+/** Every element that frames a window: `<iframe>`, `<frame>` inside a frameset, and `<object>` holding a document (queried one tag at a time). */
+const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
 
 /**
  * The native limits a composed snapshot must stay under (Android and iOS alike): at most 4,096 areas, and at
@@ -45,7 +48,7 @@ export const MAX_CHILD_AREAS = 1024;
 const COLLAPSED = ObjectFreeze([]) as readonly SecureArea[];
 
 interface ComposerElement {
-  /** Present on `<iframe>` elements — the framed window (matched against a bubble's `event.source`). */
+  /** Present on frame elements (`<iframe>`, `<frame>`, `<object>`; null on an `<object>` with no document) — the framed window (matched against a bubble's `event.source`). */
   contentWindow?: unknown;
   getBoundingClientRect(): {
     readonly top: number;
@@ -54,7 +57,7 @@ interface ComposerElement {
     readonly right: number;
   };
 }
-/** The document surface the composer needs — the source's, plus `querySelectorAll('iframe')` returning elements
+/** The document surface the composer needs — the source's, plus `querySelectorAll('iframe' | 'frame' | 'object')` returning elements
  *  that expose `contentWindow`. Assignable to {@link SecureDocument} (a superset), so the source shares it. */
 export interface ComposerDocument {
   querySelectorAll(selectors: string): ArrayLike<ComposerElement>;
@@ -142,20 +145,51 @@ export function createObscuringComposer(opts: {
     return out;
   };
 
-  /** Find the `<iframe>` whose `contentWindow` is `win` (a verified child frame), or undefined. */
-  const iframeFor = (win: unknown): ComposerElement | undefined => {
-    for (const el of ArrayFrom(document.querySelectorAll('iframe'))) {
+  const shadow = opts.shadow ?? getShadowTracker();
+  /** Every frame element this frame can hold: `<iframe>`, `<frame>` (a frameset page) and `<object>`, in the document AND in every
+   *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). */
+  const frames = (force = false): ComposerElement[] => {
+    const out: ComposerElement[] = [];
+    if (!force && childAreas.size === 0) {
+      return out; // the common page: no child has bubbled, so nothing to place (and no queries to pay for)
+    }
+    const roots = [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])];
+    for (const root of roots) {
+      for (const tag of FRAME_TAGS) {
+        out.push(...(ArrayFrom(root.querySelectorAll(tag)) as unknown as ComposerElement[]));
+      }
+    }
+    return out;
+  };
+  /** The frame element (in a list from {@link frames}) whose `contentWindow` is `win` (a verified child frame), or undefined. */
+  const frameIn = (list: readonly ComposerElement[], win: unknown): ComposerElement | undefined => {
+    if (win == null) {
+      return undefined; // a source-less message matches nothing (an `<object>` with no document has a null window)
+    }
+    for (const el of list) {
       if (el.contentWindow === win) {
         return el;
       }
     }
     return undefined;
   };
+  /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
+  const isDirectChild = (win: unknown): boolean =>
+    // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
+    win != null && win !== window && (win as { parent?: unknown }).parent === window;
+  /** A direct child whose window is still open: if it has no frame element now (not found yet, moved out of sight, an
+   *  `<embed>`), it may still hold secure fields, so this frame is masked WHOLE until it is found or the window closes. */
+  const isOpenDirectChild = (win: unknown): boolean =>
+    isDirectChild(win) && (win as { closed?: unknown }).closed !== true;
 
-  /** Compose own areas + every child's (re-mapped by its iframe's CURRENT offset); a removed iframe is GC'd.
+  /** Compose own areas + every child's (re-mapped by its frame element's CURRENT offset); a removed frame is GC'd.
+   *  A direct child that has no frame element yet is masked WHOLE (fail closed) until it is placed or its window closes.
    *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   const compose = (): SecureArea[] => {
+    const list = frames();
+    let wholeFrame = false;
+    let wholeFocus = false; // an unplaced child held (or, never read, may have held) the focused field
     const kids: Array<{
       areas: readonly SecureArea[];
       rect: ReturnType<ComposerElement['getBoundingClientRect']>;
@@ -164,21 +198,26 @@ export function createObscuringComposer(opts: {
       focus: boolean;
     }> = [];
     for (const [win, areas] of childAreas) {
-      const iframe = iframeFor(win);
-      if (iframe === undefined) {
-        childAreas.delete(win); // the iframe was removed — drop its stale rects
+      const frame = frameIn(list, win);
+      if (frame === undefined) {
+        if (isOpenDirectChild(win)) {
+          wholeFrame = true; // a frame we cannot place may hold secure fields: mask this frame whole
+          wholeFocus ||= areas === COLLAPSED || areas.some((a) => a.focused === true);
+        } else {
+          childAreas.delete(win); // the frame was removed — drop its stale rects
+        }
         continue;
       }
       // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
       // keyboard-hide signal then over-masks, never under-masks).
       kids.push({
         areas,
-        rect: iframe.getBoundingClientRect(),
+        rect: frame.getBoundingClientRect(),
         collapsed: areas === COLLAPSED,
         focus: areas === COLLAPSED,
       });
     }
-    let total = ownAreas.length;
+    let total = ownAreas.length + (wholeFrame ? 1 : 0); // the whole-frame rect below is one more area
     for (const k of kids) {
       total += k.collapsed ? 1 : k.areas.length;
     }
@@ -198,6 +237,7 @@ export function createObscuringComposer(opts: {
         // when any area is (or, for a collapsed child never read, may be) the focused one
         const focus =
           kids.some((k) => k.focus || k.areas.some((a) => a.focused === true)) ||
+          wholeFocus ||
           ownAreas.some((a) => a.focused === true);
         return [focus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA];
       }
@@ -219,6 +259,11 @@ export function createObscuringComposer(opts: {
       } else {
         result.push(...offset(areas, MathFloor(r.left), MathFloor(r.top)));
       }
+    }
+    if (wholeFrame) {
+      result.push(
+        wholeFocus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA,
+      );
     }
     return result;
   };
@@ -299,8 +344,17 @@ export function createObscuringComposer(opts: {
     if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
       return; // not a current-version Bugsee bubble
     }
-    if (iframeFor(e.source) === undefined) {
-      return; // SECURITY: only accept bubbles from a verified child iframe of THIS frame
+    // SECURITY: only a verified child frame of THIS frame is accepted. A DIRECT child we cannot place on any frame
+    // element (a late-inserted one, an exotic tree, a scan that threw) must not be dropped: its fields would go
+    // unmasked. It is masked whole until it resolves. Any other window is foreign and ignored.
+    let placed = false;
+    try {
+      placed = frameIn(frames(true), e.source) !== undefined;
+    } catch (error) {
+      onError?.(error); // a root that cannot be scanned: the direct-child check below decides
+    }
+    if (!placed && !isDirectChild(e.source)) {
+      return;
     }
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
     childAreas.set(
@@ -311,14 +365,17 @@ export function createObscuringComposer(opts: {
     emit();
   };
 
-  /** The part of the composed output this frame's own rects do not capture: where each child iframe sits now. */
+  /** The part of the composed output this frame's own rects do not capture: where each child frame sits now. */
   const layoutSignature = (): string => {
-    const parts: number[] = [];
+    const parts: Array<number | string> = [];
+    const list = frames();
     for (const win of childAreas.keys()) {
-      const r = iframeFor(win)?.getBoundingClientRect();
+      const r = frameIn(list, win)?.getBoundingClientRect();
       if (r !== undefined) {
         // all four edges, raw (a collapsed child is published unfloored): a collapsed child is reported AS its iframe rect, raw, so an iframe that only grows, even by a fraction, must change the gate
         parts.push(r.left, r.top, r.right, r.bottom);
+      } else if (isOpenDirectChild(win)) {
+        parts.push('u'); // not placed (yet) and masked whole; a closed window is dropped by the next compose, so it leaves the gate
       }
     }
     return parts.join(',');
@@ -348,7 +405,7 @@ export function createObscuringComposer(opts: {
   return {
     snapshot(): SecureArea[] {
       // The synchronous native pull, at frame-capture time. `source.snapshot()` already fails closed, but
-      // compose() reads every child iframe's live rect and documentAbsolute() reads window scroll — either
+      // compose() reads every child frame element's live rect and documentAbsolute() reads window scroll — either
       // can throw on a hostile or mid-teardown page, and native has already stood its own masking down.
       try {
         ownAreas = source.snapshot(); // fresh own areas for the synchronous native pull
