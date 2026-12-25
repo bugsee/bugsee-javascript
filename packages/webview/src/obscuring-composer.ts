@@ -2,6 +2,7 @@ import { ArrayFrom, ArrayIsArray, MathFloor, NumberIsFinite, ObjectFreeze } from
 import {
   createObscuringSource,
   FAIL_CLOSED_AREA,
+  FAIL_CLOSED_FOCUSED_AREA,
   type MutationObserverCtor,
   type ResizeObserverCtor,
   type SecureDocument,
@@ -239,7 +240,7 @@ export function createObscuringComposer(opts: {
           kids.some((k) => k.focus || k.areas.some((a) => a.focused === true)) ||
           wholeFocus ||
           ownAreas.some((a) => a.focused === true);
-        return [focus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA];
+        return [focus ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA];
       }
       total -= biggest.areas.length - 1;
       biggest.collapsed = true;
@@ -260,10 +261,9 @@ export function createObscuringComposer(opts: {
         result.push(...offset(areas, MathFloor(r.left), MathFloor(r.top)));
       }
     }
+    composeBroken = false; // composed fine: the next failure is a new episode
     if (wholeFrame) {
-      result.push(
-        wholeFocus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA,
-      );
+      result.push(wholeFocus ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA);
     }
     return result;
   };
@@ -282,9 +282,7 @@ export function createObscuringComposer(opts: {
       ) {
         // keep the keyboard signal: a focused (or claimed-focused) area in the input survives the whole-frame answer
         return [
-          areas.some((x) => x.focused === true)
-            ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true }
-            : FAIL_CLOSED_AREA,
+          areas.some((x) => x.focused === true) ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA,
         ];
       }
     }
@@ -306,13 +304,39 @@ export function createObscuringComposer(opts: {
     }
   };
 
+  /** Is a soft keyboard (possibly) up for a field of THIS frame? From what is stored: own areas, every child's
+   *  areas, and a child that collapsed unread (its focus is unknown, so it is claimed). */
+  const storedFocus = (): boolean => {
+    if (ownAreas.some((a) => a.focused === true)) {
+      return true;
+    }
+    for (const areas of childAreas.values()) {
+      if (areas === COLLAPSED || areas.some((a) => a.focused === true)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  /** The whole-frame answer of every fail-closed path: it keeps the keyboard-hide signal (#775). */
+  const failClosedArea = (): SecureArea =>
+    storedFocus() ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA;
+
+  /** A compose that keeps throwing (a broken shadow root) is reported once per episode, not on every freshness check. */
+  let composeBroken = false;
+  const reportCompose = (error: unknown): void => {
+    if (!composeBroken) {
+      composeBroken = true;
+      onError?.(error);
+    }
+  };
+
   /** Compose, or answer with the whole-frame rect — never with silence. */
   const composeOrFailClosed = (): SecureArea[] => {
     try {
       return compose();
     } catch (error) {
-      onError?.(error);
-      return [FAIL_CLOSED_AREA];
+      reportCompose(error);
+      return [failClosedArea()];
     }
   };
 
@@ -320,10 +344,10 @@ export function createObscuringComposer(opts: {
   const failClosed = (): void => {
     try {
       if (isTopFrame) {
-        onCompose?.([FAIL_CLOSED_AREA]);
+        onCompose?.([failClosedArea()]);
       } else {
         window?.parent?.postMessage(
-          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [FAIL_CLOSED_AREA] },
+          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [failClosedArea()] },
           '*',
         );
       }
@@ -351,7 +375,7 @@ export function createObscuringComposer(opts: {
     try {
       placed = frameIn(frames(true), e.source) !== undefined;
     } catch (error) {
-      onError?.(error); // a root that cannot be scanned: the direct-child check below decides
+      reportCompose(error); // a root that cannot be scanned: the direct-child check below decides
     }
     if (!placed && !isDirectChild(e.source)) {
       return;
@@ -412,8 +436,8 @@ export function createObscuringComposer(opts: {
         const composed = compose();
         return bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
       } catch (error) {
-        onError?.(error);
-        return [FAIL_CLOSED_AREA];
+        reportCompose(error);
+        return [failClosedArea()];
       }
     },
     refresh(): void {

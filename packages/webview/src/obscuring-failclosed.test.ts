@@ -5,6 +5,7 @@ import {
   collectSecureAreas,
   createObscuringSource,
   FAIL_CLOSED_AREA,
+  FAIL_CLOSED_FOCUSED_AREA,
   type SecureDocument,
 } from './obscuring-source';
 
@@ -44,7 +45,7 @@ describe('collectSecureAreas — the collection itself', () => {
   it('reports the failure and returns a full-viewport rect when the DOM throws', () => {
     const onError = vi.fn();
     const areas = collectSecureAreas(throwingDoc(), { onError });
-    expect(areas).toEqual([FAIL_CLOSED_AREA]);
+    expect(areas).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
@@ -62,7 +63,7 @@ describe('collectSecureAreas — the collection itself', () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     } as unknown as SecureDocument;
-    expect(collectSecureAreas(doc, { onError })).toEqual([FAIL_CLOSED_AREA]);
+    expect(collectSecureAreas(doc, { onError })).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
@@ -86,7 +87,7 @@ describe('the source never lets a failure through, on any path', () => {
   it('fails closed on the synchronous snapshot', () => {
     const onError = vi.fn();
     const source = createObscuringSource({ document: throwingDoc(), onChange: () => {}, onError });
-    expect(source.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    expect(source.snapshot()).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
     expect(onError).toHaveBeenCalled();
   });
 
@@ -121,7 +122,7 @@ describe('the source never lets a failure through, on any path', () => {
     source.start();
     broken = true;
     fire();
-    expect(emitted).toEqual([[FAIL_CLOSED_AREA]]);
+    expect(emitted).toEqual([[FAIL_CLOSED_FOCUSED_AREA]]);
   });
 
   it('contains a throwing consumer so it cannot escape into the event machinery', () => {
@@ -197,7 +198,7 @@ describe('the channel — the boundary native actually calls', () => {
     const onError = vi.fn();
     const snapshot = channel(throwingDoc(), onError).snapshot();
     expect(() => JSON.parse(snapshot)).not.toThrow();
-    expect(JSON.parse(snapshot)).toEqual([FAIL_CLOSED_AREA]);
+    expect(JSON.parse(snapshot)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
     expect(onError).toHaveBeenCalled();
   });
 
@@ -230,7 +231,7 @@ describe('the composer fails closed too', () => {
       isTopFrame: true,
       onError,
     });
-    expect(composer.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    expect(composer.snapshot()).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
     expect(onError).toHaveBeenCalled();
   });
 

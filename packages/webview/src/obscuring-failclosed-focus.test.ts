@@ -1,0 +1,262 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createObscuringComposer } from './obscuring-composer';
+import {
+  FAIL_CLOSED_AREA,
+  FAIL_CLOSED_FOCUSED_AREA,
+  SECURE_INPUT_SELECTOR,
+} from './obscuring-source';
+import type { SecureArea } from './protocol';
+
+// #775: a whole-frame fail-closed answer must NEVER lose the soft-keyboard signal. The page stays masked either
+// way, but a `hidden` rect tells native "no keyboard", and a password is being typed. Focus comes from what is
+// STORED (own areas, every child's areas, a collapsed child that was never read); when the read itself failed
+// it is unknown, and unknown is answered with focused (over-mask, never under-mask).
+
+describe('the whole-frame constants', () => {
+  it('FAIL_CLOSED_FOCUSED_AREA covers exactly the same rect as FAIL_CLOSED_AREA, as a focused text area', () => {
+    expect(FAIL_CLOSED_FOCUSED_AREA).toEqual({ ...FAIL_CLOSED_AREA, type: 'text', focused: true });
+    expect(Object.isFrozen(FAIL_CLOSED_FOCUSED_AREA)).toBe(true);
+  });
+});
+
+const FOCUSED_CHILD: SecureArea = {
+  type: 'text',
+  top: 1,
+  left: 1,
+  bottom: 2,
+  right: 2,
+  focused: true,
+};
+const PLAIN_CHILD: SecureArea = { type: 'text', top: 1, left: 1, bottom: 2, right: 2 };
+
+/** A composer whose compose() can be made to throw LATER (a child's iframe rect read fails). */
+function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean } = {}) {
+  const listeners = new Set<(e: unknown) => void>();
+  const postMessage = vi.fn();
+  const win = {
+    parent: { postMessage },
+    addEventListener: (t: string, l: (e: unknown) => void) => {
+      if (t === 'message') listeners.add(l);
+    },
+    removeEventListener: () => undefined,
+  };
+  const childWin = {};
+  let broken = false;
+  const iframe = {
+    contentWindow: childWin,
+    getBoundingClientRect: () => {
+      if (broken) throw new Error('iframe detached mid-compose');
+      return { top: 10, left: 10, bottom: 110, right: 110 };
+    },
+  };
+  const own = {
+    getBoundingClientRect: () => ({ top: 50, left: 50, bottom: 60, right: 60 }),
+  };
+  const doc = {
+    querySelectorAll: (sel: string) => {
+      if (sel === 'iframe') return [iframe] as never;
+      return (sel === SECURE_INPUT_SELECTOR ? [own] : []) as never;
+    },
+    activeElement: opts.ownFocused ? own : null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    body: {},
+  };
+  const onCompose = vi.fn();
+  const onError = vi.fn();
+  const c = createObscuringComposer({
+    document: doc as never,
+    window: win as never,
+    isTopFrame: opts.isTopFrame ?? true,
+    onCompose,
+    onError,
+  });
+  c.start();
+  const bubble = (areas: SecureArea[]) => {
+    for (const l of listeners) l({ data: { __bugsee_secure_bubble: 1, areas }, source: childWin });
+  };
+  return {
+    c,
+    bubble,
+    onCompose,
+    onError,
+    postMessage,
+    breakCompose: () => {
+      broken = true;
+    },
+    fixCompose: () => {
+      broken = false;
+    },
+  };
+}
+
+const lastPush = (m: ReturnType<typeof vi.fn>) => m.mock.calls.at(-1)?.[0];
+
+describe('compose() throws: the push, the pull and the sub-frame bubble keep the keyboard signal', () => {
+  it('push (refresh): a stored focused child area -> focused whole-frame rect', () => {
+    const s = setup();
+    s.bubble([FOCUSED_CHILD]);
+    s.breakCompose();
+    s.c.refresh();
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('pull (snapshot): a stored focused child area -> focused whole-frame rect', () => {
+    const s = setup();
+    s.bubble([FOCUSED_CHILD]);
+    s.breakCompose();
+    expect(s.c.snapshot()).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('a stored child with NO focused area stays plain hidden', () => {
+    const s = setup();
+    s.bubble([PLAIN_CHILD]);
+    s.breakCompose();
+    expect(s.c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    s.c.refresh();
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_AREA]);
+  });
+
+  it('a collapsed (over-cap, never read) child claims focus', () => {
+    const s = setup();
+    s.bubble(Array.from({ length: 1025 }, () => PLAIN_CHILD));
+    s.breakCompose();
+    expect(s.c.snapshot()).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('the frame own focused field counts too', () => {
+    const s = setup({ ownFocused: true });
+    s.bubble([PLAIN_CHILD]);
+    s.breakCompose();
+    expect(s.c.snapshot()).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('a SUB-frame bubbles the focused whole-frame rect to its parent', () => {
+    const s = setup({ isTopFrame: false });
+    s.bubble([FOCUSED_CHILD]);
+    s.breakCompose();
+    s.c.refresh();
+    expect(lastPush(s.postMessage)).toEqual({
+      __bugsee_secure_bubble: 1,
+      areas: [FAIL_CLOSED_FOCUSED_AREA],
+    });
+  });
+});
+
+describe('failClosed() (the refresh/start catches) keeps the signal too', () => {
+  const throwingScroll = (broken: () => boolean) =>
+    ({
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      get scrollX(): number {
+        if (broken()) throw new Error('scroll read failed');
+        return 0;
+      },
+      get scrollY(): number {
+        if (broken()) throw new Error('scroll read failed');
+        return 0;
+      },
+    }) as never;
+  const docWith = (focused: boolean) => {
+    const el = { getBoundingClientRect: () => ({ top: 1, left: 1, bottom: 2, right: 2 }) };
+    return {
+      querySelectorAll: (sel: string) => (sel === SECURE_INPUT_SELECTOR ? [el] : []) as never,
+      activeElement: focused ? el : null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      body: {},
+    } as never;
+  };
+
+  it('refresh() failing while the own field is focused pushes the focused rect', () => {
+    let broken = false;
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: docWith(true),
+      window: throwingScroll(() => broken),
+      isTopFrame: true,
+      onCompose,
+      onError: () => undefined,
+    });
+    c.start();
+    broken = true;
+    c.refresh();
+    expect(lastPush(onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('refresh() failing with nothing focused pushes the plain rect', () => {
+    let broken = false;
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: docWith(false),
+      window: throwingScroll(() => broken),
+      isTopFrame: true,
+      onCompose,
+      onError: () => undefined,
+    });
+    c.start();
+    broken = true;
+    c.refresh();
+    expect(lastPush(onCompose)).toEqual([FAIL_CLOSED_AREA]);
+  });
+
+  it('start() failing while the own field is focused pushes the focused rect', () => {
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: docWith(true),
+      window: {
+        addEventListener: () => {
+          throw new Error('hostile page replaced addEventListener');
+        },
+        removeEventListener: () => undefined,
+        scrollX: 0,
+        scrollY: 0,
+      } as never,
+      isTopFrame: true,
+      onCompose,
+      onError: () => undefined,
+    });
+    c.start();
+    expect(lastPush(onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+  });
+
+  it('a sub-frame whose start() fails bubbles the focused rect when its own field is focused', () => {
+    const postMessage = vi.fn();
+    const c = createObscuringComposer({
+      document: docWith(true),
+      window: {
+        addEventListener: () => {
+          throw new Error('hostile page');
+        },
+        removeEventListener: () => undefined,
+        parent: { postMessage },
+      } as never,
+      isTopFrame: false,
+      onError: () => undefined,
+    });
+    c.start();
+    expect(lastPush(postMessage)).toEqual({
+      __bugsee_secure_bubble: 1,
+      areas: [FAIL_CLOSED_FOCUSED_AREA],
+    });
+  });
+});
+
+describe('onError is reported once per failure episode (not on every freshness check)', () => {
+  it('a compose that keeps throwing reports once; it reports again after it recovered and failed anew', () => {
+    const s = setup();
+    s.bubble([PLAIN_CHILD]);
+    s.onError.mockClear();
+    s.breakCompose();
+    s.c.refresh();
+    s.c.refresh();
+    s.c.refresh();
+    expect(s.c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    s.fixCompose();
+    s.c.refresh(); // composes fine again: the episode is over
+    s.breakCompose();
+    s.c.refresh();
+    expect(s.onError).toHaveBeenCalledTimes(2);
+  });
+});

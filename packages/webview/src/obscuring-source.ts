@@ -134,6 +134,17 @@ export const FAIL_CLOSED_AREA: SecureArea = ObjectFreeze({
   right: 1e7,
 });
 
+/**
+ * {@link FAIL_CLOSED_AREA} as a focused `text` area: the same whole-frame rect, but it keeps the soft-keyboard
+ * signal. Used wherever focus is unknown (the read itself failed) or known to be on a field of this frame: a
+ * `hidden` rect tells native "no keyboard" while a password is being typed. Over-masks the keyboard, never under.
+ */
+export const FAIL_CLOSED_FOCUSED_AREA: SecureArea = ObjectFreeze({
+  ...FAIL_CLOSED_AREA,
+  type: 'text',
+  focused: true,
+});
+
 /** Optional wiring shared by the collector and the source. */
 export interface ObscuringErrorSink {
   onError?: (error: unknown) => void;
@@ -196,7 +207,7 @@ export function collectSecureAreas(
     return areas;
   } catch (error) {
     sink.onError?.(error);
-    return [FAIL_CLOSED_AREA];
+    return [FAIL_CLOSED_FOCUSED_AREA]; // the read failed, so focus is unknown: prefer the keyboard signal
   }
 }
 
