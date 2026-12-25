@@ -210,12 +210,32 @@ jobs:
           # RUN here. With this set, a too-old Node fails that suite instead of skipping it silently.
           BUGSEE_REQUIRE_OTEL3: '1'
 
+  # EVERY package's unit tests on Node 24 (#772). The toolchain (and every job above) is Node 22, so a behaviour that differs on the
+  # newer Node was invisible: Node 24 ships a global native `URLPattern` (Node 22 has none), and a test that passed
+  # `new URLPattern(undefined)` (which Node 24 rejects) failed on every Node 24 machine while CI stayed green. Measured 2026-12-25:
+  # the whole `turbo run test` is green on Node 24 (99 tasks, 3m47s on a loaded laptop), so the lane runs all of it rather than a
+  # hand-picked list that would rot. `test`, not `test:coverage`: the Node 22 shards already hold the coverage gate. Part of the
+  # required `check` aggregator (listed in its `needs`), so no branch-protection change is needed.
+  unit-node24:
+    name: Unit tests · Node 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          node-version: '24'
+
+      - name: Unit tests on Node 24 (vitest)
+        run: pnpm exec turbo run test
+
   # REQUIRED CHECK (branch protection on main requires this exact name). Do not rename it, and keep `needs`
   # listing every job above — ci-shards.test.ts fails when one is missing.
   check:
     name: Lint · Typecheck · Cycles · Coverage
     if: always()
-    needs: [lint, typecheck, coverage, harness-unit]
+    needs: [lint, typecheck, coverage, harness-unit, unit-node24]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

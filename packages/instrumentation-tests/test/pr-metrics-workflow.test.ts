@@ -161,7 +161,16 @@ describe('CI ↔ pr-metrics artifact contract', () => {
 
   it("the uploads never become a gate: they are not part of an aggregator's `needs` and add no job", () => {
     expect(Object.keys(ci.jobs).sort()).toEqual(
-      ['check', 'coverage', 'e2e', 'e2e-suite', 'harness-unit', 'lint', 'typecheck'].sort(),
+      [
+        'check',
+        'coverage',
+        'e2e',
+        'e2e-suite',
+        'harness-unit',
+        'lint',
+        'typecheck',
+        'unit-node24',
+      ].sort(),
     );
   });
 });

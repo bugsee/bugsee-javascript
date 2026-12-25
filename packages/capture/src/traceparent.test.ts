@@ -570,7 +570,10 @@ describe('createTraceparentDecorator', () => {
           { hostname: '{*.}?internal.test', pathname: '/api/*' },
           { baseURL: 'https://a.test' },
         ];
-        const errors = errorsFor([...wild, ...scoped].map((i) => new Ctor(i)));
+        // `new URLPattern(undefined)` throws on Node 24 ("Input must be an object or a string"; Node 26 / Bun accept it): the
+        // argument-less form is the portable spelling of "no init".
+        const build = (i?: object) => (i === undefined ? new Ctor() : new Ctor(i));
+        const errors = errorsFor([...wild, ...scoped].map((i) => build(i)));
         expect(errors).toHaveLength(wild.length);
         // the same entries as init dictionaries behave identically
         const initWild = wild.filter(
@@ -578,6 +581,31 @@ describe('createTraceparentDecorator', () => {
             i !== undefined && !Object.values(i).includes(undefined as never),
         );
         expect(errorsFor([...initWild, ...scoped])).toHaveLength(initWild.length);
+      },
+    );
+
+    it.runIf(nativeHas)(
+      'native: a kept pattern never throws out of the decorator, whatever the request URL is',
+      () => {
+        const Ctor = (
+          globalThis as unknown as { URLPattern: new (i?: unknown) => PropagationTarget }
+        ).URLPattern;
+        const errors: unknown[] = [];
+        const d = createTraceparentDecorator({
+          getActiveSpan: () => span(),
+          origin: 'https://app.test',
+          resolveOrigin: () => undefined, // a relative URL is not same-origin here: only the patterns decide
+          allowlist: [new Ctor({ hostname: 'a.test' }), { hostname: 'b.test' }],
+          onError: (e) => errors.push(e),
+        });
+        expect(errors).toHaveLength(0);
+        for (const url of ['/relative', '::::', '', 'https://', undefined, null, 42, {}]) {
+          expect(() => d(req(url as never))).not.toThrow();
+          expect(d(req(url as never))).toBeUndefined();
+        }
+        expect(d(req('https://a.test/x'))).toBeDefined();
+        expect(d(req('https://b.test/x'))).toBeDefined();
+        expect(d(req('https://c.test/x'))).toBeUndefined();
       },
     );
 
