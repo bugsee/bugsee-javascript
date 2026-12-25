@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 97 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry
+const GZIP_BUDGET = 97 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -260,11 +260,18 @@ const GZIP_BUDGET = 97 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // 96 KiB gzip limit, 98,304 B, by 252 B); 1,166 B of raw headroom, 772 B on gzip; +2 KiB raw and +1 KiB gzip for this PR in all. The growth is real feature code in the shared `scrubTokens` (the
 // file: / webpack: pre-pass, the nested-authority skip of the url segment, the extra slashes, the path-token split, the glued-userinfo name, the data:// extent) and the `file:` / `webpack:`
 // password seam of `scrubFramePath`; no structural alternative: the console interceptor bundles them. Re-measured after rebasing onto #776 (1bddd8e67): 288,064 B raw / 98,745 B gzip (704 B / 583 B of headroom, no further raise).
-const RAW_BUDGET = 282 * KB;
+// Raised again, on purpose, to 283 KiB raw (289,792 B), gzip unchanged (97 KiB, 99,328 B), under the owner's standing approval for the Web API audit series (2026-12-25, #767,
+// the raise #768 shares; measured on the shipped artifact after rebasing onto #769, 1e27d94f4): 288,064 B raw / 98,745 B gzip on main to 288,912 B raw / 99,040 B gzip with
+// #767 (+848 / +295; the 282 KiB raw limit, 288,768 B, exceeded by 144 B). The growth is real feature code in the shared composer (`obscuring-composer.ts`: the per-child and
+// total area caps, the collapse-to-iframe-rect pass, the focus-preserving fallbacks and the non-finite bound), which both the full bundle and the sub-frame script run. No
+// structural alternative: the caps are the feature. Headroom left for #768's frame resolution: 880 B raw, 288 B gzip.
+const RAW_BUDGET = 283 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
-const FRAME_RAW_BUDGET = 10.5 * KB;
-const FRAME_GZIP_BUDGET = 4.5 * KB;
+// Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /
+// 4,368 B gzip on main (#771) to 11,427 B raw / 4,646 B gzip with #767 (+833 / +278; the 10.5 KiB raw limit, 10,752 B, exceeded by 675 B, and the 4.5 KiB gzip limit, 4,608 B, by 38 B). Real feature code: the composer's caps. The rest of the new headroom is for #768.
+const FRAME_RAW_BUDGET = 12 * KB;
+const FRAME_GZIP_BUDGET = 5 * KB;
 
 import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 
