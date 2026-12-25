@@ -4918,6 +4918,17 @@ describe('runtime capture control (control.config.capture)', () => {
       });
     });
 
+    it('detectHttpErrors is its own opt-in: with it on, captureNetwork:false keeps the network hooks installed (the detector listens), and records no network rows', async () => {
+      await withTransports(() => {
+        const s = session({ carrier: {}, captureNetwork: true, detectHttpErrors: true });
+        const before = s.count('network');
+        s.capture({ captureNetwork: false });
+        expect(g.fetch).not.toBe(realFetch); // documented: the HTTP-error detector still needs the feed
+        void (g.fetch as (u: string) => Promise<unknown>)('https://example.test/x');
+        expect(s.count('network')).toBe(before);
+      });
+    });
+
     it('captureWebSocket: off restores ONLY the WebSocket constructor (fetch stays captured); on patches it again', async () => {
       await withTransports(() => {
         const s = session({ carrier: {}, captureNetwork: true });

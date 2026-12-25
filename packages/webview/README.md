@@ -47,7 +47,7 @@ Pass these to `BugseeWebView.launch(token, options)` (the host's bootstrap). Eac
 
 | Source | Launch option | Canonical key | FileTypes it controls |
 |---|---|---|---|
-| network | `captureNetwork` | `com.bugsee.option.capture.network` | `network` (fetch, XHR, sendBeacon, WebSocket, SSE, WebTransport) |
+| network | `captureNetwork` | `com.bugsee.option.capture.network` | `network` (fetch, XHR, sendBeacon, WebSocket, SSE, WebTransport). `detectHttpErrors` (default off) is a separate option that listens to the same feed: with it on, switching `captureNetwork` off at runtime stops the `network` rows but not the 5xx `error` reports or the hooks they need |
 | WebSocket | `captureWebSocket` | none: a launch option of this SDK, not a native key | the WebSocket part of `network`; a leaf UNDER `captureNetwork` (no effect while it is off). `false` turns it off, and so does any non-boolean value (reported through `onError`, like every capture switch); the page's `WebSocket` is then never wrapped |
 | logs | `captureLogs` (+ `captureLogsLevel`) | `com.bugsee.option.capture.logs` | `log` for the page's console output. The application's own `client.log()` is not gated by `captureLogs` (only by `captureLogsLevel`) and still streams |
 | breadcrumbs | `captureBreadcrumbs` | `com.bugsee.option.capture.breadcrumbs` | `breadcrumbs` (the application's own `addBreadcrumb` calls and the SDK's `ui.*` trail). Default **true** (mobile hosts default to false): a host passes it explicitly |
