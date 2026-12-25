@@ -7,6 +7,7 @@ import {
   readSyncRequestBody,
   type SyncBodyRead,
 } from './network-body';
+import { OwnedHook } from './owned-hook';
 import {
   createRequestDecoratorRegistry,
   type RequestDecoratable,
@@ -99,7 +100,7 @@ class XhrInterceptor
   readonly #captureBodies: boolean;
   readonly #maxBodyBytes: number;
   readonly #state = new WeakMap<object, XhrState>();
-  #originals: XhrMethods | null = null;
+  readonly #hooks: { [K in keyof XhrMethods]: OwnedHook<XhrMethods[K]> };
   #counter = 0;
 
   constructor(options: XhrInterceptorOptions = {}) {
@@ -113,6 +114,21 @@ class XhrInterceptor
       });
     this.#isInternal = options.isInternal ?? ((_url, headers) => hasInternalHeader(headers));
     this.#target = options.target ?? globalXhrTarget;
+    // One hook per prototype method: a page library may wrap any subset of them, and each is released (or left) on its own.
+    const hook = <K extends keyof XhrMethods>(name: K): OwnedHook<XhrMethods[K]> =>
+      new OwnedHook<XhrMethods[K]>(
+        () => this.#target.get()?.prototype[name],
+        (fn) => {
+          // only reached while the constructor exists: attach checked it, and detach writes only after reading our wrapper from it
+          (this.#target.get() as XhrConstructor).prototype[name] = fn;
+        },
+        (value): value is XhrMethods[K] => value !== undefined,
+      );
+    this.#hooks = {
+      open: hook('open'),
+      setRequestHeader: hook('setRequestHeader'),
+      send: hook('send'),
+    };
     this.#captureBodies = options.captureBodies ?? true;
     this.#maxBodyBytes = options.maxBodyBytes ?? 20480;
   }
@@ -124,19 +140,15 @@ class XhrInterceptor
   }
 
   protected onActivate(): void {
-    const ctor = this.#target.get();
-    if (ctor === undefined) {
+    const { open, setRequestHeader, send } = this.#hooks;
+    if (this.#target.get() === undefined) {
       return; // no XMLHttpRequest in this runtime / target
     }
-    const proto = ctor.prototype;
-    this.#originals = {
-      open: proto.open,
-      send: proto.send,
-      setRequestHeader: proto.setRequestHeader,
-    };
-    proto.open = this.#wrapOpen(this.#originals.open);
-    proto.setRequestHeader = this.#wrapSetHeader(this.#originals.setRequestHeader);
-    proto.send = this.#wrapSend(this.#originals.send, this.#originals.setRequestHeader);
+    open.attach((original) => this.#wrapOpen(original));
+    setRequestHeader.attach((original) => this.#wrapSetHeader(original));
+    send.attach((original) =>
+      this.#wrapSend(original, setRequestHeader.original as XhrMethods['setRequestHeader']),
+    );
     // Each wrapper's call of the native method is the top frame of what that method throws for the application (an invalid
     // method, a send before open): the SDK's, never the grouping location. Probed on throwaway receivers, which no listener ever
     // hears of (a receiver without an `open` of record is never captured, so nothing is emitted).
@@ -149,18 +161,18 @@ class XhrInterceptor
   }
 
   protected override onDeactivate(): void {
-    const ctor = this.#target.get();
-    if (ctor !== undefined && this.#originals !== null) {
-      ctor.prototype.open = this.#originals.open;
-      ctor.prototype.send = this.#originals.send;
-      ctor.prototype.setRequestHeader = this.#originals.setRequestHeader;
-    }
-    this.#originals = null;
+    // Each method is restored only while our wrapper is still the installed one (a page library may have wrapped any of them).
+    this.#hooks.open.detach();
+    this.#hooks.setRequestHeader.detach();
+    this.#hooks.send.detach();
   }
 
   #wrapOpen(original: XhrMethods['open']): XhrMethods['open'] {
     const self = this;
     return function (this: XhrInstance, method: string, url: string, ...rest: unknown[]): unknown {
+      if (self.inert) {
+        return original.apply(this, [method, url, ...rest]); // released while a page library wrapped over us: touch nothing
+      }
       self.#state.set(this, {
         method: String(method).toUpperCase(),
         url: String(url),
@@ -175,6 +187,9 @@ class XhrInterceptor
   #wrapSetHeader(original: XhrMethods['setRequestHeader']): XhrMethods['setRequestHeader'] {
     const self = this;
     return function (this: XhrInstance, name: string, value: string): unknown {
+      if (self.inert) {
+        return original.apply(this, [name, value]);
+      }
       const state = self.#state.get(this);
       if (state !== undefined) {
         // Coerced, as the fetch and node:http interceptors already do. XHR was the outlier: it stored the
@@ -193,6 +208,9 @@ class XhrInterceptor
   ): XhrMethods['send'] {
     const self = this;
     return function (this: XhrInstance, body?: unknown): unknown {
+      if (self.inert) {
+        return original.apply(this, [body]);
+      }
       const state = self.#state.get(this);
       if (state !== undefined && !self.#isInternal(state.url, state.headers)) {
         const id = self.#newId();

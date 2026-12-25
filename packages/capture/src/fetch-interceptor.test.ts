@@ -1146,3 +1146,90 @@ describe('createFetchInterceptor — request decorators (the transformer seam)',
     expect(received()?.init).toEqual({ headers: { traceparent: 'X' } });
   });
 });
+
+describe('createFetchInterceptor — a page library that wrapped over ours (#757)', () => {
+  // A page library (Sentry, an analytics SDK, a mock) wraps the installed fetch AFTER the SDK did.
+  const pageWraps = (h: ReturnType<typeof harness>) => {
+    const ours = h.target.get() as FetchFn;
+    const calls: string[] = [];
+    const page: FetchFn = (input, init) => {
+      calls.push('page');
+      return ours(input, init);
+    };
+    h.target.set(page);
+    return { page, calls };
+  };
+
+  it('a release leaves the page wrapper installed (it is not overwritten with the native fetch)', async () => {
+    const h = harness(async () => okResponse());
+    const ic = createFetchInterceptor({ newId: () => 'r', target: h.target });
+    const off = ic.onAny(() => undefined);
+    const { page, calls } = pageWraps(h);
+    off();
+    expect(h.target.get()).toBe(page);
+    await h.call('https://api/x');
+    expect(calls).toEqual(['page']); // the page library still works, and still reaches the native fetch
+  });
+
+  it('what stays installed is an inert pass-through: nothing is captured and no decorator runs while released', async () => {
+    const seen: string[] = [];
+    const h = harness(async (_i, init) => {
+      seen.push(JSON.stringify(init ?? null));
+      return okResponse();
+    });
+    const ic = createFetchInterceptor({ newId: () => 'r', target: h.target });
+    const decorated = vi.fn(() => ({ 'x-added': '1' }));
+    (ic as unknown as { addRequestDecorator(d: unknown): void }).addRequestDecorator(decorated);
+    const events: string[] = [];
+    const off = ic.onAny((stage) => events.push(stage));
+    pageWraps(h);
+    off();
+    decorated.mockClear();
+    events.length = 0;
+    await h.call('https://api/x', { method: 'POST' });
+    expect(events).toEqual([]);
+    expect(decorated).not.toHaveBeenCalled();
+    expect(seen).toEqual(['{"method":"POST"}']); // the init reached the native fetch untouched
+  });
+
+  it('the next activation re-adopts the wrapper: one request is captured once, not twice, and the page wrapper stays installed', async () => {
+    const h = harness(async () => okResponse());
+    const ic = createFetchInterceptor({ newId: () => 'r', target: h.target });
+    const off = ic.onAny(() => undefined);
+    const { page } = pageWraps(h);
+    off();
+    const events: string[] = [];
+    const off2 = ic.onAny((stage) => events.push(stage));
+    expect(h.target.get()).toBe(page); // not wrapped a second time
+    await h.call('https://api/x');
+    expect(events).toEqual(['before', 'complete']);
+    off2();
+    expect(h.target.get()).toBe(page);
+  });
+
+  it('when the page unwraps itself the next release restores the native fetch (the off/on/off cycle ends clean)', async () => {
+    const h = harness(async () => okResponse());
+    const ic = createFetchInterceptor({ newId: () => 'r', target: h.target });
+    const off = ic.onAny(() => undefined);
+    const ours = h.target.get();
+    const { page } = pageWraps(h);
+    off();
+    expect(h.target.get()).toBe(page);
+    h.target.set(ours as FetchFn); // the page library removed its wrapper again
+    const off2 = ic.onAny(() => undefined);
+    expect(h.target.get()).toBe(ours); // re-adopted, still ours
+    off2();
+    expect(h.target.get()).toBe(h.original); // now it is the installed value: the release restores the native fetch
+  });
+
+  it('a plain off/on/off cycle (no page wrapper) wraps and restores every time', () => {
+    const h = harness(async () => okResponse());
+    const ic = createFetchInterceptor({ newId: () => 'r', target: h.target });
+    for (let i = 0; i < 3; i++) {
+      const off = ic.onAny(() => undefined);
+      expect(h.target.get()).not.toBe(h.original);
+      off();
+      expect(h.target.get()).toBe(h.original);
+    }
+  });
+});

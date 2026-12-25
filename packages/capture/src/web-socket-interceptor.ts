@@ -1,5 +1,6 @@
 import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { OwnedHook } from './owned-hook';
 import { throwingBase } from './wrapper-probe';
 
 // WebSocket capture SOURCE. global WebSocket is broadly available (browser/workers/
@@ -48,7 +49,7 @@ class WebSocketInterceptor extends InterceptorBase<Record<NetworkStage, NetworkE
   readonly #now: () => number;
   readonly #newId: () => string;
   readonly #target: WebSocketTarget;
-  #original: WSConstructor | null = null;
+  readonly #hook: OwnedHook<WSConstructor>;
   #counter = 0;
 
   constructor(options: WebSocketInterceptorOptions = {}) {
@@ -61,15 +62,17 @@ class WebSocketInterceptor extends InterceptorBase<Record<NetworkStage, NetworkE
         return `w${this.#counter}`;
       });
     this.#target = options.target ?? globalWsTarget;
+    this.#hook = new OwnedHook<WSConstructor>(
+      () => this.#target.get(),
+      (ctor) => this.#target.set(ctor),
+      (value): value is WSConstructor => value !== undefined,
+    );
   }
 
   protected onActivate(): void {
-    const original = this.#target.get();
-    if (original === undefined) {
+    if (!this.#hook.attach((original) => this.#subclass(original))) {
       return; // no WebSocket in this runtime / target
     }
-    this.#original = original;
-    this.#target.set(this.#subclass(original));
     // The `super(...)` of the constructor (a URL the browser refuses) and the send wrapper's call (a send before the socket is
     // open) are the top frames of what they throw for the application: the SDK's, never the grouping location.
     this.silently(() => {
@@ -85,16 +88,15 @@ class WebSocketInterceptor extends InterceptorBase<Record<NetworkStage, NetworkE
     return class extends original {
       constructor(url: string, protocols?: unknown) {
         super(url, protocols);
-        self.#instrument(this, String(url));
+        if (!self.inert) {
+          self.#instrument(this, String(url)); // released but left installed by a page library: a plain subclass
+        }
       }
     };
   }
 
   protected override onDeactivate(): void {
-    if (this.#original !== null) {
-      this.#target.set(this.#original);
-      this.#original = null;
-    }
+    this.#hook.detach(); // only restores while our subclass is still the installed constructor (see OwnedHook)
   }
 
   #event(state: WsState, type: NetworkStage): NetworkEvent {

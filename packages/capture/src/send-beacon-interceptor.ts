@@ -8,6 +8,7 @@ import {
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { ObjectKeys } from '@bugsee/util';
 import { readSyncRequestBody } from './network-body';
+import { OwnedHook } from './owned-hook';
 
 // navigator.sendBeacon capture SOURCE. Its entries carry `mechanism: 'beacon'` — the upload contract's
 // name (NETWORK_MECHANISMS in @bugsee/protocol, pinned to upload-contract.schema.json); `'sendBeacon'` is a
@@ -102,7 +103,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
   readonly #newId: () => string;
   readonly #isInternal: (url: string, headers: Record<string, string>) => boolean;
   readonly #target: SendBeaconTarget;
-  #original: SendBeaconFn | null = null;
+  readonly #hook: OwnedHook<SendBeaconFn>;
   #counter = 0;
 
   constructor(options: SendBeaconInterceptorOptions = {}) {
@@ -116,15 +117,17 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
       });
     this.#isInternal = options.isInternal ?? ((_url, headers) => hasInternalHeader(headers));
     this.#target = options.target ?? globalSendBeaconTarget;
+    this.#hook = new OwnedHook<SendBeaconFn>(
+      () => this.#target.get(),
+      (fn) => this.#target.set(fn),
+      (value): value is SendBeaconFn => typeof value === 'function',
+    );
   }
 
   protected onActivate(): void {
-    const original = this.#target.get();
-    if (typeof original !== 'function') {
+    if (!this.#hook.attach((original) => this.#wrap(original))) {
       return; // no navigator.sendBeacon in this runtime / target
     }
-    this.#original = original;
-    this.#target.set(this.#wrap(original));
     // The wrapper's call of the native sendBeacon (a URL it refuses): the SDK's frame, never the grouping location.
     this.silently(() =>
       markSdkWrapper((thrower) => this.#wrap(thrower as never).call(undefined, 'about:blank')),
@@ -132,10 +135,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
   }
 
   protected override onDeactivate(): void {
-    if (this.#original !== null) {
-      this.#target.set(this.#original);
-      this.#original = null;
-    }
+    this.#hook.detach(); // only restores while our wrapper is still the installed sendBeacon (see OwnedHook)
   }
 
   /**
@@ -157,6 +157,9 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
   #wrap(original: SendBeaconFn): SendBeaconFn {
     const self = this;
     return function (this: unknown, url: unknown, data?: unknown): boolean {
+      if (self.inert) {
+        return original.apply(this, [url, data]); // released while a page library wrapped over us: the beacon goes out untouched
+      }
       let state: BeaconState | undefined;
       self.#safe(() => {
         state = self.#emitBefore(url, data);

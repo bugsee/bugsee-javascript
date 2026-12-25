@@ -1,5 +1,6 @@
 import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { OwnedHook } from './owned-hook';
 import { throwingBase } from './wrapper-probe';
 
 // WebTransport capture SOURCE. WebTransport is browser + Deno, so the wrap installs
@@ -45,7 +46,7 @@ class WebTransportInterceptor extends InterceptorBase<Record<NetworkStage, Netwo
   readonly #now: () => number;
   readonly #newId: () => string;
   readonly #target: WebTransportTarget;
-  #original: WTConstructor | null = null;
+  readonly #hook: OwnedHook<WTConstructor>;
   #counter = 0;
 
   constructor(options: WebTransportInterceptorOptions = {}) {
@@ -58,15 +59,17 @@ class WebTransportInterceptor extends InterceptorBase<Record<NetworkStage, Netwo
         return `t${this.#counter}`;
       });
     this.#target = options.target ?? globalWtTarget;
+    this.#hook = new OwnedHook<WTConstructor>(
+      () => this.#target.get(),
+      (ctor) => this.#target.set(ctor),
+      (value): value is WTConstructor => value !== undefined,
+    );
   }
 
   protected onActivate(): void {
-    const original = this.#target.get();
-    if (original === undefined) {
+    if (!this.#hook.attach((original) => this.#subclass(original))) {
       return;
     }
-    this.#original = original;
-    this.#target.set(this.#subclass(original));
     // The constructor's `super(...)` (a URL the browser refuses): the SDK's frame, never the grouping location.
     this.silently(() =>
       markSdkWrapper(
@@ -80,16 +83,15 @@ class WebTransportInterceptor extends InterceptorBase<Record<NetworkStage, Netwo
     return class extends original {
       constructor(url: string, options?: unknown) {
         super(url, options);
-        self.#instrument(this, String(url));
+        if (!self.inert) {
+          self.#instrument(this, String(url)); // released but left installed by a page library: a plain subclass
+        }
       }
     };
   }
 
   protected override onDeactivate(): void {
-    if (this.#original !== null) {
-      this.#target.set(this.#original);
-      this.#original = null;
-    }
+    this.#hook.detach(); // only restores while our subclass is still the installed constructor (see OwnedHook)
   }
 
   #event(state: WtState, type: NetworkStage, extra: Partial<NetworkEvent> = {}): NetworkEvent {

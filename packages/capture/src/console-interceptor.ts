@@ -17,6 +17,7 @@ import {
 } from '@bugsee/core';
 import type { LogLevelName } from '@bugsee/types';
 import { jsonSafeStringify, ObjectEntries, ObjectKeys } from '@bugsee/util';
+import { OwnedHook } from './owned-hook';
 import { scrubStackLikeText, scrubStackLikeTextOverBound } from './stack-reflow';
 
 // Cross-runtime console capture SOURCE: patches the global `console` methods, emits a
@@ -256,7 +257,8 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
   readonly #format: (args: readonly unknown[]) => string;
   readonly #now: () => number;
   readonly #stackParser: (stack: string) => StackFrame[];
-  readonly #originals = new Map<string, (...args: unknown[]) => void>();
+  // One hook per console method: a page library may wrap any subset of them, and each is released (or left) on its own.
+  readonly #hooks = new Map<string, OwnedHook<ConsoleMethod>>();
   // Re-entrancy guard: if a log subscriber (hub or stage hook) itself logs, the nested console call
   // must pass through without re-emitting (no recursion / double capture).
   #capturing = false;
@@ -267,6 +269,19 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
     this.#format = options.format ?? formatConsoleArgs;
     this.#now = options.now ?? (() => Date.now());
     this.#stackParser = options.stackParser ?? parseV8Stack;
+    for (const method of ObjectKeys(this.#levels)) {
+      this.#hooks.set(
+        method,
+        new OwnedHook<ConsoleMethod>(
+          () => getConsole()?.[method],
+          (fn) => {
+            // only reached while the console exists: attach read the method from it, and detach read our wrapper from it
+            (getConsole() as ConsoleLike)[method] = fn;
+          },
+          (value): value is ConsoleMethod => typeof value === 'function', // a method this runtime's console lacks is skipped
+        ),
+      );
+    }
   }
 
   protected onActivate(): void {
@@ -275,12 +290,9 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
       return;
     }
     for (const [method, level] of ObjectEntries(this.#levels)) {
-      const original = con[method];
-      if (typeof original !== 'function') {
-        continue; // method not present in this runtime's console
-      }
-      this.#originals.set(method, original);
-      con[method] = this.#wrap(con, original, level, method === 'trace');
+      (this.#hooks.get(method) as OwnedHook<ConsoleMethod>).attach((original) =>
+        this.#wrap(con, original, level, method === 'trace'),
+      );
     }
     // The wrapper's call of the original is the top frame of what that method throws for the application (node's `util.inspect`
     // refusing a hostile argument): the SDK's, never the grouping location. Probed silently (no listener hears it) over a thrower.
@@ -303,7 +315,8 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
     // initializer has long finished — so `wrapped` inside the body always resolves to the same
     // function object it is bound to. `let` is neither required nor reassigned here.
     const wrapped = (...args: unknown[]): void => {
-      if (!this.#capturing && !this.silent) {
+      // Released while a page library wrapped over us (see OwnedHook): stay in its chain, format and capture nothing.
+      if (!this.inert && !this.#capturing && !this.silent) {
         this.#capturing = true;
         try {
           const message = this.#format(args);
@@ -332,13 +345,10 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
   }
 
   protected override onDeactivate(): void {
-    const con = getConsole();
-    if (con !== undefined) {
-      for (const [method, original] of this.#originals) {
-        con[method] = original;
-      }
+    // Each method is restored only while our wrapper is still the installed one (a page library may have wrapped any of them).
+    for (const hook of this.#hooks.values()) {
+      hook.detach();
     }
-    this.#originals.clear();
   }
 }
 

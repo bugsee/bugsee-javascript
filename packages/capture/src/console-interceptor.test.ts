@@ -1350,3 +1350,105 @@ describe('formatConsoleArgs: a logged object graph is bounded (#734)', () => {
     expect(formatConsoleArgs([{ a: [1, { b: 2 }] }])).toBe('{"a":[1,{"b":2}]}');
   });
 });
+
+describe('createConsoleInterceptor — a page library that wrapped over ours (#757)', () => {
+  const make = () => {
+    const f = fake();
+    const natives = { ...con() };
+    let formats = 0;
+    const ic = createConsoleInterceptor({
+      now: () => 1,
+      format: (args) => {
+        formats++;
+        return args.join(' ');
+      },
+    });
+    // A page library (an analytics SDK, a dev overlay) wraps console.log AFTER the SDK did.
+    const pageWraps = () => {
+      const ours = con().log;
+      const seen: unknown[][] = [];
+      const page = (...args: unknown[]) => {
+        seen.push(args);
+        ours(...args);
+      };
+      con().log = page;
+      return { page, seen };
+    };
+    return { f, natives, ic, pageWraps, formats: () => formats, resetFormats: () => (formats = 0) };
+  };
+
+  it('a release leaves the page wrapper installed for the method it wrapped, and restores the others', () => {
+    const { f, natives, ic, pageWraps } = make();
+    const off = ic.onAny(() => undefined);
+    const { page, seen } = pageWraps();
+    off();
+    expect(con().log).toBe(page); // not overwritten with the native log
+    expect(con().info).toBe(natives.info); // untouched by the page: restored
+    expect(con().error).toBe(natives.error);
+    con().log('still works');
+    expect(seen).toEqual([['still works']]);
+    expect(f.calls).toEqual([{ method: 'log', args: ['still works'] }]); // and reaches the native log
+  });
+
+  it('what stays installed is inert: no formatting work is done and nothing is emitted while released', () => {
+    const { ic, pageWraps, formats, resetFormats } = make();
+    const events: string[] = [];
+    const off = ic.onAny((_stage, e) => events.push(e.message));
+    pageWraps();
+    off();
+    resetFormats();
+    con().log('released');
+    expect(formats()).toBe(0);
+    expect(events).toEqual([]);
+  });
+
+  it('the next activation re-adopts: one call is captured once, and the page wrapper stays installed', () => {
+    const { ic, pageWraps } = make();
+    const off = ic.onAny(() => undefined);
+    const { page } = pageWraps();
+    off();
+    const events: string[] = [];
+    const off2 = ic.onAny((_stage, e) => events.push(e.message));
+    expect(con().log).toBe(page); // not wrapped a second time
+    con().log('hello');
+    expect(events).toEqual(['hello']);
+    off2();
+    expect(con().log).toBe(page);
+  });
+
+  it('a plain off/on/off cycle restores the native console methods every time', () => {
+    const { natives, ic } = make();
+    for (let i = 0; i < 3; i++) {
+      const off = ic.onAny(() => undefined);
+      expect(con().log).not.toBe(natives.log);
+      off();
+      expect(con().log).toBe(natives.log);
+      expect(con().error).toBe(natives.error);
+    }
+  });
+
+  it('when the page unwraps itself the next release restores the native method', () => {
+    const { natives, ic, pageWraps } = make();
+    const off = ic.onAny(() => undefined);
+    const ours = con().log;
+    pageWraps();
+    off();
+    con().log = ours; // the page library removed its wrapper again
+    const off2 = ic.onAny(() => undefined);
+    expect(con().log).toBe(ours);
+    off2();
+    expect(con().log).toBe(natives.log);
+  });
+
+  it('a console that is absent stays a no-op across cycles', () => {
+    const real = (globalThis as unknown as { console: unknown }).console;
+    (globalThis as unknown as { console: unknown }).console = undefined;
+    try {
+      const ic = createConsoleInterceptor();
+      ic.onAny(() => undefined)();
+      ic.onAny(() => undefined)();
+    } finally {
+      (globalThis as unknown as { console: unknown }).console = real;
+    }
+  });
+});

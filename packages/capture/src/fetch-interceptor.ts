@@ -20,6 +20,7 @@ import {
   readSyncRequestBody,
   type SyncBodyRead,
 } from './network-body';
+import { OwnedHook } from './owned-hook';
 import {
   createRequestDecoratorRegistry,
   type RequestDecoratable,
@@ -282,7 +283,7 @@ class FetchInterceptor
   readonly #target: FetchTarget;
   readonly #captureBodies: boolean;
   readonly #maxBodyBytes: number;
-  #original: FetchFn | null = null;
+  readonly #hook: OwnedHook<FetchFn>;
   #counter = 0;
 
   constructor(options: FetchInterceptorOptions = {}) {
@@ -296,6 +297,11 @@ class FetchInterceptor
       });
     this.#isInternal = options.isInternal ?? ((_url, headers) => hasInternalHeader(headers));
     this.#target = options.target ?? globalFetchTarget;
+    this.#hook = new OwnedHook<FetchFn>(
+      () => this.#target.get(),
+      (fn) => this.#target.set(fn),
+      (value): value is FetchFn => typeof value === 'function',
+    );
     this.#captureBodies = options.captureBodies ?? true;
     this.#maxBodyBytes = options.maxBodyBytes ?? 20480;
   }
@@ -354,12 +360,9 @@ class FetchInterceptor
   }
 
   protected onActivate(): void {
-    const original = this.#target.get();
-    if (typeof original !== 'function') {
+    if (!this.#hook.attach((original) => this.#wrap(original))) {
       return; // no fetch to wrap in this runtime / target
     }
-    this.#original = original;
-    this.#target.set(this.#wrap(original));
     // The wrapper's calls of `original` are the top frame of a fetch that fails for the application: the SDK's, never the grouping
     // location. Both are probed: the decorated call, and the pass-through of the SDK's own traffic (or values it cannot read). The probe
     // throws at that call, before the wrapper captures or emits anything; a registered decorator (a public seam that may count requests or
@@ -376,14 +379,14 @@ class FetchInterceptor
   }
 
   protected override onDeactivate(): void {
-    if (this.#original !== null) {
-      this.#target.set(this.#original);
-      this.#original = null;
-    }
+    this.#hook.detach(); // only restores while our wrapper is still the installed fetch (see OwnedHook)
   }
 
   #wrap(original: FetchFn): FetchFn {
     return (input, init) => {
+      if (this.inert) {
+        return original(input, init); // released while a page library wrapped over us: stay in its chain, touch nothing
+      }
       // Round 22: this runs INSIDE the application's fetch call, reading the application's values. Anything here that cannot be read
       // (a throwing getter, a revoked Proxy, a header value whose toString throws) leaves the call uncaptured and UNTOUCHED: never a
       // synchronous throw out of fetch (the real one rejects instead), never a decorated init the SDK could not build.
