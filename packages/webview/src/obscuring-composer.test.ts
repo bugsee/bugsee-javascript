@@ -341,7 +341,7 @@ describe('createObscuringComposer — top frame', () => {
     c.stop();
   });
 
-  it('FLOORS the iframe offset (a sub-pixel iframe position)', () => {
+  it('rounds the iframe offset OUTWARD (a sub-pixel iframe position)', () => {
     const childWin = {};
     const iframe = {
       contentWindow: childWin,
@@ -362,9 +362,9 @@ describe('createObscuringComposer — top frame', () => {
       data: BUBBLE([{ type: 'text', top: 0, left: 0, bottom: 1, right: 1 }]),
       source: childWin,
     });
-    // 30.9/40.9 floored → +30/+40 (consistent with the floored scroll/own-area contract)
+    // 30.9/40.9 + the child's 0..1 → top/left FLOOR (30/40), bottom/right CEIL (32/42): the mask only ever grows (#783)
     expect(onCompose).toHaveBeenLastCalledWith([
-      { type: 'text', top: 30, left: 40, bottom: 31, right: 41 },
+      { type: 'text', top: 30, left: 40, bottom: 32, right: 42 },
     ]);
     c.stop();
   });

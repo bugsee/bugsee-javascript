@@ -7,12 +7,15 @@ import type { SecureArea } from './protocol';
 // padding. Translating by the border-box left/top alone leaves a strip of the sensitive field unmasked on the
 // border/padding side. The content origin is the border-box origin + border (`clientLeft/Top`) + padding.
 
-type Style = { paddingLeft?: string; paddingTop?: string };
+type Style = {
+  borderLeftWidth?: string;
+  borderTopWidth?: string;
+  paddingLeft?: string;
+  paddingTop?: string;
+};
 type FrameOpts = {
   top?: number;
   left?: number;
-  clientLeft?: number;
-  clientTop?: number;
   style?: Style;
 };
 
@@ -30,12 +33,6 @@ function setup(opts: { frame: FrameOpts; styleThrows?: boolean; noStyleApi?: boo
   }
   const el = {
     contentWindow: childWin,
-    get clientLeft() {
-      return f.clientLeft;
-    },
-    get clientTop() {
-      return f.clientTop;
-    },
     getBoundingClientRect: () => ({
       top: f.top ?? 0,
       left: f.left ?? 0,
@@ -87,7 +84,9 @@ const at = (top: number, left: number, size = 50): SecureArea => ({
 
 describe('a child area is placed from the frame content origin (border + padding), not the border-box origin', () => {
   it('a 2 px border shifts the child by 2 on both axes', () => {
-    const s = setup({ frame: { left: 100, top: 40, clientLeft: 2, clientTop: 2 } });
+    const s = setup({
+      frame: { left: 100, top: 40, style: { borderLeftWidth: '2px', borderTopWidth: '2px' } },
+    });
     s.send([FIELD]);
     expect(s.c.snapshot()).toEqual([at(52, 112)]);
   });
@@ -97,39 +96,61 @@ describe('a child area is placed from the frame content origin (border + padding
       frame: {
         left: 100,
         top: 40,
-        clientLeft: 2,
-        clientTop: 3,
-        style: { paddingLeft: '5px', paddingTop: '7px' },
+        style: {
+          borderLeftWidth: '2px',
+          borderTopWidth: '3px',
+          paddingLeft: '5px',
+          paddingTop: '7px',
+        },
       },
     });
     s.send([FIELD]);
     expect(s.c.snapshot()).toEqual([at(60, 117)]); // top 40+3+7+10, left 100+2+5+10
   });
 
-  it('fractional insets floor with the origin (never shift the mask inward)', () => {
+  it('the computed (fractional) border is used, not the rounded clientLeft: a 2.333px border at left 100.3', () => {
+    const s = setup({
+      frame: { left: 100.3, top: 40, style: { borderLeftWidth: '2.333px' } },
+    });
+    s.send([FIELD]);
+    // true origin 102.633, field 112.633..162.633: the mask must COVER it
+    expect(s.c.snapshot()).toEqual([{ type: 'text', top: 50, left: 112, bottom: 100, right: 163 }]);
+  });
+
+  it('rounds OUTWARD: left/top floor, right/bottom ceil, so the mask never ends inside the field', () => {
+    const s = setup({ frame: { left: 100.3, top: 40.6 } });
+    s.send([FIELD]);
+    // field 110.3..160.3 x 50.6..100.6
+    expect(s.c.snapshot()).toEqual([{ type: 'text', top: 50, left: 110, bottom: 101, right: 161 }]);
+  });
+
+  it('fractional insets are exact, then rounded outward', () => {
     const s = setup({
       frame: {
         left: 100.5,
         top: 40.5,
-        clientLeft: 1,
-        clientTop: 1,
-        style: { paddingLeft: '0.75px' },
+        style: { borderLeftWidth: '1px', borderTopWidth: '1px', paddingLeft: '0.75px' },
       },
     });
     s.send([FIELD]);
-    expect(s.c.snapshot()).toEqual([at(51, 112)]); // floor(100.5+1+0.75)+10, floor(40.5+1)+10
+    // origin 102.25 / 41.5: field 112.25..162.25 x 51.5..101.5
+    expect(s.c.snapshot()).toEqual([{ type: 'text', top: 51, left: 112, bottom: 102, right: 163 }]);
   });
 
-  it('no inset information (a fake frame, no clientLeft, no getComputedStyle): the border-box origin, as before', () => {
+  it('no inset information (a fake frame, no getComputedStyle): the border-box origin, as before', () => {
     const s = setup({ frame: { left: 100, top: 40 }, noStyleApi: true });
     s.send([FIELD]);
     expect(s.c.snapshot()).toEqual([at(50, 110)]);
   });
 
-  it('an unparsable padding (auto, empty, a percentage the engine could not resolve) counts as 0', () => {
-    for (const bad of ['auto', '', 'NaNpx', undefined]) {
+  it('an unparsable border or padding (auto, empty, NaN, Infinity, thin/medium keywords) counts as 0', () => {
+    for (const bad of ['auto', '', 'NaNpx', 'Infinitypx', 'medium', undefined]) {
       const s = setup({
-        frame: { left: 100, top: 40, style: { paddingLeft: bad, paddingTop: bad } },
+        frame: {
+          left: 100,
+          top: 40,
+          style: { borderLeftWidth: bad, borderTopWidth: bad, paddingLeft: bad, paddingTop: bad },
+        },
       });
       s.send([FIELD]);
       expect(s.c.snapshot()).toEqual([at(50, 110)]);
@@ -137,7 +158,9 @@ describe('a child area is placed from the frame content origin (border + padding
   });
 
   it('a collapsed (over-cap) child keeps the border-box rect: it IS the frame', () => {
-    const s = setup({ frame: { left: 100, top: 40, clientLeft: 2, clientTop: 2 } });
+    const s = setup({
+      frame: { left: 100, top: 40, style: { borderLeftWidth: '2px', borderTopWidth: '2px' } },
+    });
     s.send(Array.from({ length: 1025 }, () => FIELD));
     expect(s.c.snapshot()).toEqual([
       { type: 'text', top: 40, left: 100, bottom: 140, right: 200, focused: true },
@@ -153,13 +176,15 @@ describe('a child area is placed from the frame content origin (border + padding
 
 describe('an inset-only change (the border-box did not move) refreshes the masks', () => {
   it('a growing border re-posts the composed areas', () => {
-    const s = setup({ frame: { left: 100, top: 40, clientLeft: 1, clientTop: 1 } });
+    const s = setup({
+      frame: { left: 100, top: 40, style: { borderLeftWidth: '1px', borderTopWidth: '1px' } },
+    });
     s.send([FIELD]);
     s.mutate(); // settles the baseline (a bubble forgets it)
     s.onCompose.mockClear();
     s.mutate();
     expect(s.onCompose).not.toHaveBeenCalled(); // nothing changed
-    s.f.clientLeft = 4;
+    s.f.style = { borderLeftWidth: '4px', borderTopWidth: '1px' };
     s.mutate();
     expect(s.onCompose).toHaveBeenCalledTimes(1);
     expect(s.onCompose.mock.calls[0]?.[0]).toEqual([at(51, 114)]);

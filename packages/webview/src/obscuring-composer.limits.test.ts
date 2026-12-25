@@ -329,7 +329,7 @@ describe('worst-case composed size stays under the native 1 MiB, after JSON esca
   };
 
   it('a full composed snapshot of worst-case areas is under 1 MiB as received, and at the area cap', () => {
-    const { c, send } = topWith(4, [], true); // iframes at the origin: an offset would shorten the digits
+    const { c, send } = topWith(4, [], true); // iframes at the origin (placement rounds outward to whole pixels, so the snapshot is far below the received worst case)
     for (let i = 0; i < 4; i++) send(i, new Array(MAX_CHILD_AREAS).fill(worstArea));
     const snap = c.snapshot();
     expect(snap).toHaveLength(MAX_COMPOSED_AREAS);
@@ -338,7 +338,7 @@ describe('worst-case composed size stays under the native 1 MiB, after JSON esca
     expect(String(WORST)).toHaveLength(25);
     const received = JSON.stringify(JSON.stringify(snap)).length;
     expect(received).toBeLessThan(MAX_SNAPSHOT_CHARS);
-    expect(received).toBe(733_187 + 0); // 4096 x 178 + 4095 commas + the 4 chars of quotes and brackets
+    expect(received).toBe(348_163); // 4096 areas placed to whole pixels (#783) + commas + the quotes and brackets
   });
 });
 

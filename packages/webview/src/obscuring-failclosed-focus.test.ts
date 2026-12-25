@@ -530,6 +530,24 @@ describe('onError is reported once per failure episode (not on every freshness c
     expect(s.onCompose).not.toHaveBeenCalled();
   });
 
+  it('a stop() from inside onError while COMPOSE fails publishes nothing either (the push after the catch)', () => {
+    const s = setup({ onErrorStops: true });
+    s.bubble([FOCUSED_CHILD]);
+    s.onCompose.mockClear();
+    s.breakCompose();
+    s.c.refresh(); // compose throws -> onError stops the composer -> emit must not publish the fail-closed answer
+    expect(s.onCompose).not.toHaveBeenCalled();
+  });
+
+  it('the same for a sub-frame: nothing is posted into the parent after stop()', () => {
+    const s = setup({ onErrorStops: true, isTopFrame: false });
+    s.bubble([FOCUSED_CHILD]);
+    s.postMessage.mockClear();
+    s.breakCompose();
+    s.c.refresh();
+    expect(s.postMessage).not.toHaveBeenCalled();
+  });
+
   it('after a ONE-OFF compose failure the real areas are re-pushed on the next unchanged check (#789)', () => {
     const s = setup();
     s.bubble([PLAIN_CHILD]);

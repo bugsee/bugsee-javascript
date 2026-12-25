@@ -2,6 +2,7 @@ import {
   ArrayFrom,
   ArrayIsArray,
   guardedSink,
+  MathCeil,
   MathFloor,
   NumberIsFinite,
   NumberParseFloat,
@@ -59,9 +60,6 @@ const COLLAPSED = ObjectFreeze([]) as readonly SecureArea[];
 interface ComposerElement {
   /** Present on frame elements (`<iframe>`, `<frame>`, `<object>`; null on an `<object>` with no document) — the framed window (matched against a bubble's `event.source`). */
   contentWindow?: unknown;
-  /** The border width on the left / top (absent on a fake or exotic element: 0). */
-  readonly clientLeft?: number;
-  readonly clientTop?: number;
   getBoundingClientRect(): {
     readonly top: number;
     readonly left: number;
@@ -84,8 +82,15 @@ export interface ComposerWindow {
   readonly scrollX?: number;
   readonly scrollY?: number;
   readonly parent?: { postMessage(message: unknown, targetOrigin: string): void };
-  /** The frame element's computed padding (the content origin sits inside border AND padding). */
-  getComputedStyle?(element: unknown): { paddingLeft?: string; paddingTop?: string } | undefined;
+  /** The frame element's computed border and padding: the content origin sits inside both. Computed (fractional) widths, not the rounded `clientLeft`. */
+  getComputedStyle?(element: unknown):
+    | {
+        borderLeftWidth?: string;
+        borderTopWidth?: string;
+        paddingLeft?: string;
+        paddingTop?: string;
+      }
+    | undefined;
 }
 
 export interface ObscuringComposer {
@@ -123,13 +128,20 @@ export function createObscuringComposer(opts: {
   const childAreas = new Map<unknown, readonly SecureArea[]>(); // COLLAPSED marks an over-cap child
   let ownAreas: readonly SecureArea[] = [];
 
-  const offset = (areas: readonly SecureArea[], dx: number, dy: number): SecureArea[] =>
+  /** Translate by (dx, dy). `outward` (a child placed from fractional insets) rounds top/left DOWN and bottom/right UP, so the
+   *  mask can only grow, never end inside the field. */
+  const offset = (
+    areas: readonly SecureArea[],
+    dx: number,
+    dy: number,
+    outward = false,
+  ): SecureArea[] =>
     areas.map((a) => ({
       type: a.type,
-      top: a.top + dy,
-      left: a.left + dx,
-      bottom: a.bottom + dy,
-      right: a.right + dx,
+      top: outward ? MathFloor(a.top + dy) : a.top + dy,
+      left: outward ? MathFloor(a.left + dx) : a.left + dx,
+      bottom: outward ? MathCeil(a.bottom + dy) : a.bottom + dy,
+      right: outward ? MathCeil(a.right + dx) : a.right + dx,
       ...(a.focused === true ? { focused: true as const } : {}),
     }));
 
@@ -189,7 +201,7 @@ export function createObscuringComposer(opts: {
     }
     return undefined;
   };
-  /** Where a frame's content viewport starts inside its border box: border width + computed padding, per axis (#783). */
+  /** Where a frame's content viewport starts inside its border box: computed border width + computed padding, per axis (#783). */
   const pixels = (value: unknown): number => {
     const n = NumberParseFloat(value as string);
     return NumberIsFinite(n) ? n : 0; // `auto`, empty or unresolved padding counts as 0
@@ -197,8 +209,8 @@ export function createObscuringComposer(opts: {
   const contentInset = (el: ComposerElement): readonly [number, number] => {
     const style = window?.getComputedStyle?.(el);
     return [
-      (el.clientLeft ?? 0) + pixels(style?.paddingLeft),
-      (el.clientTop ?? 0) + pixels(style?.paddingTop),
+      pixels(style?.borderLeftWidth) + pixels(style?.paddingLeft),
+      pixels(style?.borderTopWidth) + pixels(style?.paddingTop),
     ];
   };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
@@ -289,7 +301,7 @@ export function createObscuringComposer(opts: {
         });
       } else {
         // the child's rects are relative to its content viewport: from the content origin, not the border-box origin (#783)
-        result.push(...offset(areas, MathFloor(r.left + inset[0]), MathFloor(r.top + inset[1])));
+        result.push(...offset(areas, r.left + inset[0], r.top + inset[1], true));
       }
     }
     if (wholeFrame) {
@@ -325,6 +337,9 @@ export function createObscuringComposer(opts: {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     const composed = composeOrFailClosed();
+    if (stopped) {
+      return; // an onError reached from the compose failure stopped the composer: publish nothing after stop() returns
+    }
     try {
       if (isTopFrame) {
         onCompose?.(

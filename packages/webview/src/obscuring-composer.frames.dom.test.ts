@@ -48,7 +48,8 @@ describe('placing a bubble in a real DOM', () => {
     const { win } = withWindow(root.appendChild(document.createElement('iframe')));
     const c = compose();
     bubble(win);
-    expect(c.snapshot()).toEqual([{ type: 'text', top: 5, left: 6, bottom: 7, right: 8 }]);
+    // jsdom's UA stylesheet gives an <iframe> its default 2px border (as a browser does): the content origin is +2/+2 (#783)
+    expect(c.snapshot()).toEqual([{ type: 'text', top: 7, left: 8, bottom: 9, right: 10 }]);
   });
 
   it('an <iframe> inside a shadow root inside a shadow root is placed', () => {
