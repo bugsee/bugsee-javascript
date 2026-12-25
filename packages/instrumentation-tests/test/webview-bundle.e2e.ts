@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 95 * KB; // LOWERED from 105 KiB, see the #730 size entry below
+const GZIP_BUDGET = 94 * KB; // LOWERED from 105 KiB, see the #730 size entry below
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -236,7 +236,7 @@ const GZIP_BUDGET = 95 * KB; // LOWERED from 105 KiB, see the #730 size entry be
 // 95,534 B gzip with this change (the 272 KiB raw limit, 278,528 B, exceeded by 252 B). 772 B of raw headroom, 722 B on gzip. Re-measured after rebasing onto #748 / #751: 279,295 B raw / 95,751 B gzip, 257 B of raw headroom, 505 B on gzip (main's own growth; limits unchanged). The growth is the serializer's
 // size / depth / string bounds in `@bugsee/util` `jsonSafeStringify` (`boundWidth`, the wrapper brand checks, the depth, object-count and string-length
 // tracking) that the console interceptor bundles. No structural fix: shared by every runtime.
-// Raised again, on purpose, to 275 KiB raw (281,600 B) / 95 KiB gzip (97,280 B) under the owner's standing approval for the Web API audit series (2026-12-25,
+// Raised again, on purpose, to 275 KiB raw (281,600 B), gzip unchanged (94 KiB, 96,256 B: 18 B of headroom left), under the owner's standing approval for the Web API audit series (2026-12-25,
 // #756, measured on the shipped artifact after rebasing onto #752 / #754): origin/main was already at 280,402 B raw / 96,120 B gzip (850 B over the 273 KiB raw limit,
 // from #752 and #754, whose own e2e runs did not complete), and this change adds +203 B raw / +118 B gzip: 280,605 B raw / 96,238 B gzip. The growth is real feature
 // code in the shared `scrubTokens` (the url userinfo and nested-url rules of `stack-reflow.ts`, every runtime), no structural alternative: the console interceptor bundles it.

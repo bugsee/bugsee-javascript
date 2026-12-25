@@ -1610,6 +1610,24 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
     expect(scrubTokens('(x://h>a@b')).toBe('(x://h>a@b');
   });
 
+  it.each([
+    ['"x://h:1:2","u:p@h"', '"x://h:1:2","u:p@h"'],
+    ['"x://h",a@b', '"x://h",a@b'],
+    ["'x://h',a@b", "'x://h',a@b"],
+    ['`x://h`,a@b', '`x://h`,a@b'],
+    ['x://h<a@b', 'x://h<a@b'],
+  ])('a quote, a backtick or a `<` ends the userinfo scan: %s', (text, expected) => {
+    expect(scrubTokens(text)).toBe(expected);
+  });
+
+  it.each(['<', '>', '`', '"', "'"])('a %s ends the query of a url', (c) => {
+    expect(scrubTokens(`x://h/a?token=s3cr3t${c}b`)).toBe(`x://h/a?token=%3Credacted%3E${c}b`);
+  });
+
+  it('a single `/` in a query does not start a nested userinfo', () => {
+    expect(scrubTokens('(x://h/a?token=s3cr3t/p)@b')).toBe('(x://h/a?token=%3Credacted%3E)@b');
+  });
+
   it('a url with no path, closed by a bracket, then a `@` in the same token reads the bracket as userinfo (over-redaction, never a leak)', () => {
     expect(scrubTokens('(https://a.com),joe@b.com')).toBe('(https://%3Credacted%3E@b.com');
   });
