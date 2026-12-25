@@ -795,14 +795,34 @@ describe('replacements already returned survive the cap for the window (#803 ite
     expect(latchSensitiveReplacements(batch)).toContain(next);
   });
 
-  it('stays bounded: no more than the cap of the returned set plus the cap of the remembered adds survive a batch', () => {
+  it('stays bounded by a safety cap (oldest out), and by the window', () => {
+    vi.useFakeTimers();
     const parent = div();
-    const adds = Array.from({ length: 300 }, () => input({ type: 'text' }));
+    const adds = Array.from({ length: 4200 }, () => input({ type: 'text' }));
     latchSensitiveReplacements([removal(parent, secret()), addition(parent, ...adds)]);
     const out = latchSensitiveReplacements([]);
-    expect(out.length).toBeLessThanOrEqual(128);
-    expect(out).toContain(adds[299]); // the newest are derived from the adds
-    expect(out).not.toContain(adds[100]); // the middle is gone from both
+    expect(out.length).toBeLessThanOrEqual(4096 + 64);
+    expect(out).toContain(adds[4199]);
+    expect(out).not.toContain(adds[0]); // the oldest of the returned set went, and the adds' own cap dropped it as well
+    vi.advanceTimersByTime(1001);
+    expect(latchSensitiveReplacements([])).toEqual([]);
+  });
+
+  it('a replay drain() that splits the swap mid-task still stamps the earlier field (round 3: the browser callback runs between)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const crowd = Array.from({ length: 70 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([addition(parent, next)]); // replay's drain(): only the insertion so far
+    latchSensitiveReplacements([
+      addition(parent, next),
+      removal(parent, secret()),
+      addition(parent, ...crowd),
+    ]); // the browser watch: the whole batch
+    const replay = latchSensitiveReplacements([
+      removal(parent, secret()),
+      addition(parent, ...crowd),
+    ]); // replay: the rest
+    expect(replay).toContain(next);
   });
 });
 

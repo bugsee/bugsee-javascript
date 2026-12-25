@@ -88,8 +88,8 @@ const clockNow = (): number => {
 const SWAP_WINDOW_MS = 1000;
 /** Bound on the remembered added nodes. Over it, nodes that hold no input go first (oldest first), so a burst of empty elements cannot push out the new field of a swap; only then the oldest input-bearing ones. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
 const MAX_REMEMBERED_ADDS = 64;
-/** Bound on the already-returned replacements (oldest out). */
-const MAX_RETURNED = 64;
+/** Safety bound on the already-returned replacements (oldest out); in practice the one-second window bounds them. */
+const MAX_RETURNED = 4096;
 
 interface Added {
   parent: unknown;
@@ -160,20 +160,17 @@ const trim = (adds: Map<unknown, Added>): void => {
 };
 
 /**
- * Bring the returned replacements back to their cap. The ones taken from THIS call's own records go first, oldest first: every
- * other consumer of the same batch holds the same records and takes them itself, so the set need not remember them. What only the
- * set remembers (an earlier batch's new field, already trimmed out of the adds) is kept ahead of them, then the oldest of those.
+ * Bring the returned replacements back to their safety cap, oldest first. They are bounded by the window (one second) and by the
+ * inputs a swap actually replaced, so the cap is far above any real page: a replacement must not be evicted by a crowd while it is
+ * the only memory a later consumer of the batch has of it (a replay `drain()` that splits the batch hands that consumer only
+ * part of the records), and over-masking is the acceptable side.
  */
-const trimReturned = (mem: Memory, fromThisBatch: ReadonlySet<unknown>): void => {
-  for (const pass of [true, false]) {
-    for (const node of [...mem.returned.keys()]) {
-      if (mem.returned.size <= MAX_RETURNED) {
-        return;
-      }
-      if (!pass || fromThisBatch.has(node)) {
-        mem.returned.delete(node);
-      }
+const trimReturned = (mem: Memory): void => {
+  for (const node of [...mem.returned.keys()]) {
+    if (mem.returned.size <= MAX_RETURNED) {
+      return;
     }
+    mem.returned.delete(node);
   }
 };
 
@@ -211,9 +208,6 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
     }
   }
   const childLists = ArrayFrom(records).filter((record) => record.type === 'childList');
-  /** The nodes THIS call's records added, and the replacements taken from them (see `trimReturned`). */
-  const batchNodes = new Set<unknown>();
-  const fromThisBatch = new Set<unknown>();
   // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
   const lose = (parent: unknown): void => {
     mem.lostParents.set(parent, now);
@@ -242,17 +236,13 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
         // re-set (and moved to the newest end, its time renewed) when the same node arrives again
         mem.adds.delete(added);
         mem.adds.set(added, { parent: record.target, node: added, at: now });
-        batchNodes.add(added);
       }
     }
   }
   const replacements = new Set<unknown>();
   if (mem.lostParents.size > 0) {
     // 2. what was added (this batch, or one a moment ago) where a secret left, or under the same id / name / autocomplete
-    const take = (input: unknown, fromBatch: boolean): void => {
-      if (fromBatch) {
-        fromThisBatch.add(input);
-      }
+    const take = (input: unknown): void => {
       replacements.add(input);
       mem.returned.set(input, now);
       try {
@@ -270,7 +260,7 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
         candidates = inputsIn(entry.node);
       } catch {
         if (inLostParent) {
-          take(entry.node, batchNodes.has(entry.node)); // unreadable, added where a secret left: latch it
+          take(entry.node); // unreadable, added where a secret left: latch it
         }
         continue;
       }
@@ -282,13 +272,13 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
           matches = true; // unreadable: it may be the same field
         }
         if (matches || inLostParent) {
-          take(candidate, batchNodes.has(entry.node));
+          take(candidate);
         }
       }
     }
   }
   trim(mem.adds);
-  trimReturned(mem, fromThisBatch);
+  trimReturned(mem);
   for (const node of mem.returned.keys()) {
     replacements.add(node);
   }
