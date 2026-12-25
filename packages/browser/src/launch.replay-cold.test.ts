@@ -5,6 +5,8 @@ import {
   gunzipSync,
   JSONParse,
   JSONStringify,
+  ObjectCreate,
+  ObjectDefineProperty,
   ObjectSetPrototypeOf,
   strFromU8,
   unzipSync,
@@ -1049,14 +1051,14 @@ describe('browser launch — a failed launch does not wait out the replay bound 
   /** A carrier whose version slot refuses a defined client: setCarrierClient throws just before launch returns. */
   const refusingCarrier = () => {
     const slots = new Map<string, Record<string, unknown>>();
-    const registry = new Proxy(Object.create(null) as Record<string, unknown>, {
+    const registry = new Proxy(ObjectCreate(null) as Record<string, unknown>, {
       get(_t, key) {
         if (typeof key !== 'string') return undefined;
         let slot = slots.get(key);
         if (slot === undefined) {
           let client: unknown;
           slot = { version: key, interceptors: new Map() };
-          Object.defineProperty(slot, 'client', {
+          ObjectDefineProperty(slot, 'client', {
             get: () => client,
             set: (v: unknown) => {
               if (v !== undefined) throw new Error('carrier refused');
@@ -1098,16 +1100,22 @@ describe('browser launch — a failed launch does not wait out the replay bound 
           if (String(type).endsWith('Launched')) {
             // Two: assembly is serial, so the second arms its OWN wait after the first is through, and only the departure latch spares it.
             for (const name of ['held', 'queued behind it']) {
-              void builtClients[0]?.logException(new Error(name)).catch(() => undefined);
+              void builtClients
+                .at(-1)
+                ?.logException(new Error(name))
+                .catch(() => undefined);
             }
           }
         },
       } as Partial<BugseeLaunchOptions>);
       await expect(failed).rejects.toThrow('carrier refused');
       expect(held.length).toBeGreaterThan(0);
-      await vi.waitFor(() => expect(released).toHaveLength(held.length), { timeout: 20_000 });
+      // NOT vi.waitFor: under fake timers it advances them while it polls, which would fire the very bound this test
+      // proves is never waited for. Plain macrotask hops let the release land (or not) with the timers untouched.
+      for (let hop = 0; hop < 200 && released.length < held.length; hop++) await flush();
+      expect(released).toHaveLength(held.length);
     } finally {
       vi.useRealTimers();
     }
-  }, 30_000); // the ceiling for a loaded CI box: the bound itself is faked and never fires
+  });
 });
