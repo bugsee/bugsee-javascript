@@ -46,10 +46,10 @@ const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
  * The native limits a composed snapshot must stay under (Android and iOS alike): at most 4,096 areas, and at
  * most 1,048,576 chars for the `evaluateJavascript` result AS RECEIVED, i.e. the JSON-escaped string.
  *
- * The char limit follows from the area limit, and the bound (a test measures the page's own areas, since placed child areas round to whole pixels; a collapsed child stays a raw iframe rect): the longest legal area
- * is a focused `text` one with four 25-char finite doubles (the longest a finite double prints as is 25, e.g. `-0.0000012345678901234567`),
+ * The char limit follows from the area limit: the longest legal area is a focused `text` one with four 25-char finite doubles (the longest a finite double prints as is 25, e.g. `-0.0000012345678901234567`),
  * 178 chars once escaped, so 4,096 of them (plus commas) come to about 733,000, under the limit with room to spare. `MAX_SNAPSHOT_CHARS` is exported so the
- * test measures against the number the README documents.
+ * test measures against the number the README documents. (The test builds the page's own 4,096 areas, since placed child areas round to
+ * whole pixels; a collapsed child stays a raw iframe rect, so 733,000 remains the bound.)
  */
 export const MAX_COMPOSED_AREAS = 4096;
 export const MAX_SNAPSHOT_CHARS = 1_048_576;
