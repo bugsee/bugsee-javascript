@@ -1,4 +1,4 @@
-import { ArrayFrom, ArrayIsArray, MathFloor, NumberIsFinite } from '@bugsee/util';
+import { ArrayFrom, ArrayIsArray, MathFloor, NumberIsFinite, ObjectFreeze } from '@bugsee/util';
 import {
   createObscuringSource,
   FAIL_CLOSED_AREA,
@@ -26,6 +26,23 @@ import type { ShadowTracker } from './shadow-roots';
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
 const BUBBLE_KEY = '__bugsee_secure_bubble';
 const BUBBLE_VERSION = 1;
+
+/**
+ * The native limits a composed snapshot must stay under (Android and iOS alike): at most 4,096 areas, and at
+ * most 1,048,576 chars for the `evaluateJavascript` result AS RECEIVED, i.e. the JSON-escaped string.
+ *
+ * The char limit follows from the area limit, and the worst case is pinned by a test: the longest legal area
+ * is a focused `text` one with four 25-char finite doubles (the longest a finite double prints as is 25, e.g. `-0.0000012345678901234567`),
+ * 178 chars once escaped, so 4,096 of them (plus commas) come to about 733,000, under the limit with room to spare. `MAX_SNAPSHOT_CHARS` is exported so the
+ * test measures against the number the README documents.
+ */
+export const MAX_COMPOSED_AREAS = 4096;
+export const MAX_SNAPSHOT_CHARS = 1_048_576;
+/** What one CHILD frame may contribute (a quarter of the total). Above it the child collapses to its own iframe rect. */
+export const MAX_CHILD_AREAS = 1024;
+
+/** A child that sent more than {@link MAX_CHILD_AREAS} areas: replaced, at compose time, by its iframe's own rect. */
+const COLLAPSED = ObjectFreeze([]) as readonly SecureArea[];
 
 interface ComposerElement {
   /** Present on `<iframe>` elements — the framed window (matched against a bubble's `event.source`). */
@@ -84,7 +101,7 @@ export function createObscuringComposer(opts: {
   const { document, window, isTopFrame, onCompose } = opts;
   const onError = opts.onError;
   // Raw child-VIEWPORT areas keyed by the bubbling child window (re-mapped fresh at compose time).
-  const childAreas = new Map<unknown, readonly SecureArea[]>();
+  const childAreas = new Map<unknown, readonly SecureArea[]>(); // COLLAPSED marks an over-cap child
   let ownAreas: readonly SecureArea[] = [];
 
   const offset = (areas: readonly SecureArea[], dx: number, dy: number): SecureArea[] =>
@@ -135,19 +152,93 @@ export function createObscuringComposer(opts: {
     return undefined;
   };
 
-  /** Compose own areas + every child's (re-mapped by its iframe's CURRENT offset); a removed iframe is GC'd. */
+  /** Compose own areas + every child's (re-mapped by its iframe's CURRENT offset); a removed iframe is GC'd.
+   *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
+   *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   const compose = (): SecureArea[] => {
-    const result = [...ownAreas];
+    const kids: Array<{
+      areas: readonly SecureArea[];
+      rect: ReturnType<ComposerElement['getBoundingClientRect']>;
+      /** Collapsed to its iframe rect; `focus` is then whether that rect carries the soft-keyboard flag. */
+      collapsed: boolean;
+      focus: boolean;
+    }> = [];
     for (const [win, areas] of childAreas) {
       const iframe = iframeFor(win);
       if (iframe === undefined) {
         childAreas.delete(win); // the iframe was removed — drop its stale rects
         continue;
       }
-      const r = iframe.getBoundingClientRect();
-      result.push(...offset(areas, MathFloor(r.left), MathFloor(r.top)));
+      // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
+      // keyboard-hide signal then over-masks, never under-masks).
+      kids.push({
+        areas,
+        rect: iframe.getBoundingClientRect(),
+        collapsed: areas === COLLAPSED,
+        focus: areas === COLLAPSED,
+      });
+    }
+    let total = ownAreas.length;
+    for (const k of kids) {
+      total += k.collapsed ? 1 : k.areas.length;
+    }
+    while (total > MAX_COMPOSED_AREAS) {
+      let biggest: (typeof kids)[number] | undefined;
+      for (const k of kids) {
+        if (
+          !k.collapsed &&
+          k.areas.length > 1 &&
+          (biggest === undefined || k.areas.length > biggest.areas.length)
+        ) {
+          biggest = k;
+        }
+      }
+      if (biggest === undefined) {
+        // nothing left to collapse (own areas, or a swarm of frames): mask the whole frame, and keep the keyboard signal
+        // when any area is (or, for a collapsed child never read, may be) the focused one
+        const focus =
+          kids.some((k) => k.focus || k.areas.some((a) => a.focused === true)) ||
+          ownAreas.some((a) => a.focused === true);
+        return [focus ? { ...FAIL_CLOSED_AREA, type: 'text', focused: true } : FAIL_CLOSED_AREA];
+      }
+      total -= biggest.areas.length - 1;
+      biggest.collapsed = true;
+      biggest.focus = biggest.areas.some((a) => a.focused === true); // its `focused` field survives the collapse
+    }
+    const result = [...ownAreas];
+    for (const { areas, rect: r, collapsed, focus } of kids) {
+      if (collapsed) {
+        result.push({
+          type: focus ? 'text' : 'hidden',
+          top: r.top,
+          left: r.left,
+          bottom: r.bottom,
+          right: r.right,
+          ...(focus ? { focused: true as const } : {}),
+        });
+      } else {
+        result.push(...offset(areas, MathFloor(r.left), MathFloor(r.top)));
+      }
     }
     return result;
+  };
+
+  /** The last gate before anything leaves this frame (the COUNT is already bounded by `compose`): a coordinate that went non-finite (two huge finite values
+   *  summed) would be stringified as `null`, which native cannot place; answer with the whole-frame rect instead. */
+  const bound = (areas: SecureArea[]): SecureArea[] => {
+    for (const a of areas) {
+      if (
+        !(
+          NumberIsFinite(a.top) &&
+          NumberIsFinite(a.left) &&
+          NumberIsFinite(a.bottom) &&
+          NumberIsFinite(a.right)
+        )
+      ) {
+        return [FAIL_CLOSED_AREA];
+      }
+    }
+    return areas;
   };
 
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
@@ -158,10 +249,10 @@ export function createObscuringComposer(opts: {
     const composed = composeOrFailClosed();
     if (isTopFrame) {
       onCompose?.(
-        offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0)),
+        bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
       );
     } else {
-      window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: composed }, '*');
+      window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed) }, '*');
     }
   };
 
@@ -206,7 +297,11 @@ export function createObscuringComposer(opts: {
     if (iframeFor(e.source) === undefined) {
       return; // SECURITY: only accept bubbles from a verified child iframe of THIS frame
     }
-    childAreas.set(e.source, sanitize(data.areas)); // drop malformed/non-finite rects before composing
+    // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
+    childAreas.set(
+      e.source,
+      data.areas.length > MAX_CHILD_AREAS ? COLLAPSED : sanitize(data.areas), // drop malformed/non-finite rects before composing
+    );
     source.invalidate(); // this post is the new baseline for the change gate
     emit();
   };
@@ -217,7 +312,8 @@ export function createObscuringComposer(opts: {
     for (const win of childAreas.keys()) {
       const r = iframeFor(win)?.getBoundingClientRect();
       if (r !== undefined) {
-        parts.push(MathFloor(r.left), MathFloor(r.top));
+        // all four edges: a collapsed child is reported AS its iframe rect, so an iframe that only grows must change the gate
+        parts.push(MathFloor(r.left), MathFloor(r.top), MathFloor(r.right), MathFloor(r.bottom));
       }
     }
     return parts.join(',');
@@ -252,7 +348,7 @@ export function createObscuringComposer(opts: {
       try {
         ownAreas = source.snapshot(); // fresh own areas for the synchronous native pull
         const composed = compose();
-        return isTopFrame ? documentAbsolute(composed) : [...composed];
+        return bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
       } catch (error) {
         onError?.(error);
         return [FAIL_CLOSED_AREA];
