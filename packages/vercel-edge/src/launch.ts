@@ -268,7 +268,10 @@ export interface BugseeEdgeLaunchOptions {
   transport?: HttpTransport;
   /** Time source. Default the system clock. */
   clock?: Clock;
-  /** Scheduler for the capture-store tick. Default global timers. */
+  /**
+   * Scheduler for the capture-store tick. Default global timers (held until the first handler in workerd's global scope), plus a
+   * `yield` that paces report assembly (#749). One you supply is used as given: it paces nothing unless it has a `yield` of its own.
+   */
   scheduler?: Scheduler;
   /** Capture store override. Default in-memory. */
   captureStore?: CaptureStore;

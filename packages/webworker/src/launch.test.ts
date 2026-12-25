@@ -271,7 +271,7 @@ async function seedSibling(
 
 describe('launch — capture recovery (persist the rolling buffer)', () => {
   // #749: a worker has no setImmediate, so its report assembly was one long task. The default scheduler now takes a MESSAGE turn
-  // (never a timer: a hidden page's workers can be throttled, and a timer cannot be relied on to deliver a slice's continuation).
+  // (a message, not a timer by choice: a hidden page's workers can be throttled, and a timer cannot be relied on to deliver a slice's continuation).
   describe('report assembly pacing (#749)', () => {
     const slowClock = () => {
       let now = 0;
