@@ -472,6 +472,42 @@ describe('gateDetectionProvider: a stop that fails, and the report sink', () => 
     expect(onError).toHaveBeenCalledTimes(2); // the switch-off failure and the refused relaunch
   });
 
+  it('a rollback after a failed start that itself fails stays pending: the next start retries it first', () => {
+    const onError = vi.fn();
+    const s = createCaptureSwitches(onError);
+    const calls: string[] = [];
+    let startFails = false;
+    let stopFails = false;
+    const gated = gateDetectionProvider(
+      {
+        name: 'd',
+        start: () => {
+          calls.push('start');
+          if (startFails) throw new Error('start failed');
+        },
+        stop: () => {
+          calls.push('stop');
+          if (stopFails) throw new Error('stop failed');
+        },
+      },
+      s,
+      'detectCrashes',
+      onError,
+    );
+    gated.start({} as never, () => undefined);
+    s.apply({ detectCrashes: false });
+    startFails = true;
+    stopFails = true;
+    s.apply({ detectCrashes: true }); // start fails, its rollback fails too
+    expect(calls).toEqual(['start', 'stop', 'start', 'stop']);
+    startFails = false;
+    stopFails = false;
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    // the pending rollback is retried (stop) before the provider starts again, exactly once
+    expect(calls.slice(4)).toEqual(['stop', 'start']);
+  });
+
   it('a retry that fails again keeps the provider stopped and is reported', () => {
     const onError = vi.fn();
     const { s, gated, calls } = build(2, onError);
@@ -618,5 +654,34 @@ describe('the bridge schema and CAPTURE_SWITCHES agree', () => {
     ).definitions.control.properties.config.properties.capture.properties;
     expect(Object.keys(props).sort()).toEqual([...CAPTURE_SWITCHES].sort());
     expect(Object.values(props).every((p) => p.type === 'boolean')).toBe(true);
+  });
+});
+
+describe('gateSource: a release that throws', () => {
+  it('does not leave a stale handle: the next switch-on subscribes again', () => {
+    const s = createCaptureSwitches();
+    const source = createMultiKeyEmitter<{ a: number }>();
+    let subscribed = 0;
+    let failOnce = true;
+    const real = source.onAny.bind(source);
+    source.onAny = ((handler: never) => {
+      subscribed++;
+      const off = real(handler);
+      return () => {
+        off();
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('restore failed');
+        }
+      };
+    }) as never;
+    const gated = gateSource(source, s, 'captureNetwork');
+    const seen: number[] = [];
+    gated.onAny((_n, p) => seen.push(p as number));
+    expect(() => s.apply({ captureNetwork: false })).not.toThrow(); // the listener guard contains it
+    s.apply({ captureNetwork: true });
+    expect(subscribed).toBe(2);
+    source.emit('a', 7);
+    expect(seen).toEqual([7]);
   });
 });

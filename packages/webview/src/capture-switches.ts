@@ -123,7 +123,7 @@ function createGate(
     cleanupPending = false;
   };
   const quietEnd = (): void => {
-    neverThrow(end, undefined);
+    neverThrow(release, undefined); // a rollback that fails stays pending: it is retried like any failed stop
   };
   const sync = (): void => {
     const wanted = open && switches.allows(name);
@@ -285,8 +285,9 @@ class SwitchedSource<M extends Record<string, unknown>> extends InterceptorBase<
         this.emit(name, payload);
       });
     } else if (!wanted && this.#off !== undefined) {
-      this.#off();
-      this.#off = undefined;
+      const off = this.#off;
+      this.#off = undefined; // first: a release that throws must not leave a stale handle that blocks the next resubscription
+      off();
     }
   }
 

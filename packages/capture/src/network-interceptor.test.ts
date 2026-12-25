@@ -236,4 +236,63 @@ describe('createNetworkInterceptor — setSourceEnabled (a leaf switched at runt
     a.emit('complete', netEvent({ id: 'again' }));
     expect(seen).toEqual(['again']);
   });
+
+  it('deactivation releases EVERY leaf even when one release throws, then reports the failure', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const c = mkSource();
+    let live = 0;
+    const track = (src: typeof a, failing: boolean) => {
+      const real = src.onAny.bind(src);
+      src.onAny = ((handler: never) => {
+        live++;
+        const off = real(handler);
+        return () => {
+          live--;
+          off();
+          if (failing) throw new Error('restore failed');
+        };
+      }) as never;
+    };
+    track(a, false);
+    track(b, true);
+    track(c, false);
+    const umbrella = createNetworkInterceptor(a, b, c);
+    const off = umbrella.onAny(() => undefined);
+    expect(live).toBe(3);
+    expect(() => off()).toThrow('restore failed');
+    expect(live).toBe(0); // a and c were released although b threw in between
+    // and the umbrella reactivates cleanly afterwards
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    a.emit('complete', netEvent({ id: 'a' }));
+    expect(seen).toEqual(['a']);
+  });
+
+  it('deactivation rethrows the FIRST failure and leaves no stale handle behind', () => {
+    const a = mkSource();
+    const b = mkSource();
+    let releases = 0;
+    const failing = (src: typeof a, label: string) => {
+      const real = src.onAny.bind(src);
+      src.onAny = ((handler: never) => {
+        const off = real(handler);
+        return () => {
+          releases++;
+          off();
+          throw new Error(label);
+        };
+      }) as never;
+    };
+    failing(a, 'first');
+    failing(b, 'second');
+    const umbrella = createNetworkInterceptor(a, b);
+    const off = umbrella.onAny(() => undefined);
+    expect(() => off()).toThrow('first');
+    expect(releases).toBe(2);
+    // the slots were cleared: a later per-leaf switch must not release the stale handles again
+    umbrella.setSourceEnabled(a, false);
+    umbrella.setSourceEnabled(b, false);
+    expect(releases).toBe(2);
+  });
 });

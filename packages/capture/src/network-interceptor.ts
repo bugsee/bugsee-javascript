@@ -85,10 +85,20 @@ class NetworkInterceptor
   }
 
   protected override onDeactivate(): void {
-    for (const off of this.#offs) {
-      off?.();
-    }
+    // Release EVERY leaf even when one release throws (the others would keep their forwarders and runtime hooks), then rethrow the first.
+    const offs = this.#offs;
     this.#offs = [];
+    let failure: { error: unknown } | undefined;
+    for (const off of offs) {
+      try {
+        off?.();
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure !== undefined) {
+      throw failure.error;
+    }
   }
 }
 
