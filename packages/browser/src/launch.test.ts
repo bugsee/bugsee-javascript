@@ -8864,6 +8864,55 @@ describe('failed launch teardown (#787)', () => {
     expect(order[0]).toBe('recovery-open');
   });
 
+  it('a throw in the setup between the coexistence and the guarded build still releases the locks and keeps the launch error (#804)', async () => {
+    const { order, held, options } = setup();
+    // Read AFTER the instance lock was taken (the build's coexistence step) and before the failed-launch guard opens.
+    const clock = {
+      now: () => Date.now(),
+      wallNow: (): number => {
+        throw new Error('clock refused');
+      },
+    };
+    const hostile = { ...options, clock } as unknown as BugseeLaunchOptions;
+    await expect(launch('tok', hostile)).rejects.toThrow('clock refused');
+    expect(held.length).toBeGreaterThan(0); // the lock really was taken before the throw
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+  });
+
+  it('a throw before the guarded build also ends the deferred permissions probe (#804)', async () => {
+    const query = vi.fn(async () => ({ state: 'denied' }));
+    vi.stubGlobal('navigator', { userAgent: 'test', permissions: { query } });
+    vi.stubGlobal('screen', { width: 100, height: 200 });
+    const idle: Array<() => void> = [];
+    const page = fakeWindow();
+    const win = Object.create(page.win as object, {
+      requestIdleCallback: { value: (cb: () => void) => idle.push(cb) },
+    });
+    const clock = {
+      now: () => Date.now(),
+      wallNow: (): number => {
+        throw new Error('clock refused');
+      },
+    };
+    await expect(
+      launch(
+        'tok',
+        baseOptions({
+          systemProbe: undefined,
+          window: win,
+          capturePermissions: true,
+          clock,
+        } as unknown as Partial<BugseeLaunchOptions>),
+      ),
+    ).rejects.toThrow('clock refused');
+    expect(idle).toHaveLength(1); // the probe really was armed before the throw
+    idle[0]?.();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it('a teardown step that throws (the profiler stop) neither skips the lock release nor replaces the launch error', async () => {
     class ThrowingProfiler {
       stop = (): Promise<never> => {
