@@ -3920,6 +3920,37 @@ describe('createClient — kill-state (collector KILL_SDK)', () => {
     expect(await client.logException(new Error('again'))).toEqual({ ok: false }); // no-op
   });
 
+  it('a throwing clearInterval at the kill still stops the providers and is told to onError after the kill verdict (#787)', async () => {
+    const boom = new Error('clearInterval refused');
+    const told: unknown[] = [];
+    const store = createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY });
+    const err = fatal();
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: async () => ({ ok: false, error: err }),
+        flush: vi.fn(async () => true),
+        drop: vi.fn(),
+      },
+      appToken: 'tok',
+      getEnvironment,
+      captureStore: store,
+      scheduler: {
+        setInterval: () => 'h',
+        clearInterval: () => {
+          throw boom;
+        },
+      },
+      onError: (e) => told.push(e),
+    });
+    const provider = { name: 'p', init: vi.fn(), start: vi.fn(), stop: vi.fn() } as CaptureProvider;
+    client.addCaptureProvider(provider);
+    client.launch();
+    await client.logException(new Error('boom'));
+    expect(provider.stop).toHaveBeenCalledTimes(1);
+    expect(client.getStatus()).toBe(BugseeStatus.Stopped);
+    expect(told).toEqual([err, boom]); // the verdict first, then the failed cancel
+  });
+
   it('a logException in the kill-state files nothing and still takes the context attached for it', async () => {
     const { client, enqueue } = killClient({
       enqueue: vi.fn(async () => ({ ok: false, error: fatal() })),
@@ -4231,6 +4262,43 @@ describe('createClient — capture-store tick timer', () => {
     expect(capture.stop).toHaveBeenCalledTimes(1);
     expect(detection.stop).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(boom);
+  });
+
+  it('an onError that relaunches from a failed clearInterval gets a client whose providers really run again (#787)', async () => {
+    const { store } = tickStore();
+    const boom = new Error('clearInterval refused');
+    const sched = fakeScheduler();
+    let refuse = true;
+    const scheduler: Scheduler = {
+      ...sched.scheduler,
+      clearInterval: (handle) => {
+        if (refuse) {
+          refuse = false;
+          throw boom;
+        }
+        sched.scheduler.clearInterval(handle);
+      },
+    };
+    const client = createClient({
+      captureStore: store,
+      scheduler,
+      clock: fixedClock(1),
+      onError: (error) => {
+        if (error === boom) client.launch(); // the host restarts on failure, synchronously
+      },
+    });
+    const capture = captureProvider('cap');
+    const detection = detectionProvider('det');
+    client.addCaptureProvider(capture);
+    client.addDetectionProvider(detection);
+    client.launch();
+    await client.stop();
+    expect(capture.start).toHaveBeenCalledTimes(2); // the relaunch really started them, after the old session was stopped
+    expect(detection.start).toHaveBeenCalledTimes(2);
+    expect(capture.stop).toHaveBeenCalledTimes(1);
+    expect(detection.stop).toHaveBeenCalledTimes(1);
+    expect(client.isLaunched()).toBe(true);
+    expect(client.getStatus()).toBe(BugseeStatus.Launched); // `stopping` is cleared, not left behind by the superseded stop
   });
 
   describe('with a background-capable scheduler (#519)', () => {
