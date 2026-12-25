@@ -296,3 +296,196 @@ describe('createNetworkInterceptor — setSourceEnabled (a leaf switched at runt
     expect(releases).toBe(2);
   });
 });
+
+describe('createNetworkInterceptor — a leaf that throws while the umbrella activates', () => {
+  it('releases the leaves already subscribed, and a later attempt subscribes every leaf exactly once', () => {
+    const a = mkSource();
+    const b = mkSource();
+    let live = 0;
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      live++;
+      const off = real(handler);
+      return () => {
+        live--;
+        off();
+      };
+    }) as never;
+    let failing = true;
+    const realB = b.onAny.bind(b);
+    b.onAny = ((handler: never) => {
+      if (failing) {
+        throw new Error('subscribe failed');
+      }
+      return realB(handler);
+    }) as never;
+    const umbrella = createNetworkInterceptor(a, b);
+    const seen: string[] = [];
+    expect(() => umbrella.onAny((_s, e) => seen.push(e.id))).toThrow('subscribe failed');
+    expect(live).toBe(0); // the failed attempt did not leak the first leaf
+    failing = false;
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(live).toBe(1);
+    a.emit('complete', netEvent({ id: 'a' }));
+    b.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['a', 'b']);
+  });
+
+  it('a leaf that emits while it is being subscribed cannot make a reentrant switch subscribe it twice', () => {
+    const a = mkSource();
+    const b = mkSource();
+    let live = 0;
+    const realB = b.onAny.bind(b);
+    let umbrella: ReturnType<typeof createNetworkInterceptor>;
+    b.onAny = ((handler: never) => {
+      live++;
+      const off = realB(handler);
+      b.emit('complete', netEvent({ id: 'during' })); // emits synchronously while subscribing
+      return () => {
+        live--;
+        off();
+      };
+    }) as never;
+    umbrella = createNetworkInterceptor(a, b);
+    umbrella.onAny(() => umbrella.setSourceEnabled(b, true));
+    expect(live).toBe(1);
+    umbrella.setSourceEnabled(b, false);
+    expect(live).toBe(0);
+  });
+
+  it('a release that throws while rolling back a failed activation does not hide the activation failure', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const real = a.onAny.bind(a);
+    a.onAny = ((handler: never) => {
+      const off = real(handler);
+      return () => {
+        off();
+        throw new Error('release failed');
+      };
+    }) as never;
+    b.onAny = (() => {
+      throw new Error('subscribe failed');
+    }) as never;
+    const umbrella = createNetworkInterceptor(a, b);
+    expect(() => umbrella.onAny(() => undefined)).toThrow('subscribe failed');
+  });
+
+  it('a switch made by a leaf while the umbrella activates is applied once activation completes', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const live = { a: 0, b: 0 };
+    const track = (src: typeof a, key: 'a' | 'b', onSubscribe?: () => void) => {
+      const real = src.onAny.bind(src);
+      src.onAny = ((handler: never) => {
+        live[key]++;
+        const off = real(handler);
+        onSubscribe?.();
+        return () => {
+          live[key]--;
+          off();
+        };
+      }) as never;
+    };
+    const umbrella = createNetworkInterceptor(a, b);
+    umbrella.setSourceEnabled(a, false); // a starts disabled; b's subscription then enables a and disables b
+    track(a, 'a');
+    track(b, 'b', () => {
+      umbrella.setSourceEnabled(a, true);
+      umbrella.setSourceEnabled(b, false);
+    });
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(live).toEqual({ a: 1, b: 0 });
+    a.emit('complete', netEvent({ id: 'a' }));
+    b.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['a']);
+  });
+
+  // A leaf that counts its live subscriptions and runs `onSubscribe` after it subscribed (a custom leaf may emit right away).
+  const tracked = (onSubscribe?: () => void) => {
+    const source = mkSource();
+    const state = { live: 0, source };
+    const real = source.onAny.bind(source);
+    source.onAny = ((handler: never) => {
+      state.live++;
+      const off = real(handler);
+      onSubscribe?.();
+      return () => {
+        state.live--;
+        off();
+      };
+    }) as never;
+    return state;
+  };
+
+  it('switches made from inside subscribe callbacks during the reconcile of another switch still end in the requested state', () => {
+    let umbrella: ReturnType<typeof createNetworkInterceptor>;
+    const a = tracked();
+    const b = tracked(() => umbrella.setSourceEnabled(a.source, false));
+    const c = tracked(() => umbrella.setSourceEnabled(b.source, true));
+    umbrella = createNetworkInterceptor(a.source, b.source, c.source);
+    umbrella.setSourceEnabled(b.source, false);
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect([a.live, b.live, c.live]).toEqual([0, 1, 1]);
+    a.source.emit('complete', netEvent({ id: 'a' }));
+    b.source.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['b']);
+  });
+
+  it('an umbrella deactivated from inside a leaf subscribe callback releases what was in flight and stays released', () => {
+    let emitting: MultiKeyEmitter<Record<NetworkStage, NetworkEvent>> | undefined;
+    // the leaf emits while it subscribes; the umbrella's only listener is a once(), so it is consumed and the umbrella deactivates
+    const a = tracked(() => emitting?.emit('complete', netEvent({ id: 'during' })));
+    const b = tracked();
+    emitting = a.source;
+    const umbrella = createNetworkInterceptor(a.source, b.source);
+    const seen: string[] = [];
+    umbrella.once('complete', (e) => seen.push(e.id));
+    expect(seen).toEqual(['during']);
+    expect([a.live, b.live]).toEqual([0, 0]);
+    // a later activation starts clean (nothing was leaked or overwritten)
+    emitting = undefined;
+    const off = umbrella.onAny(() => undefined);
+    expect([a.live, b.live]).toEqual([1, 1]);
+    off();
+    expect([a.live, b.live]).toEqual([0, 0]);
+  });
+
+  it('an umbrella deactivated and re-activated from inside a leaf subscribe callback keeps that leaf subscribed', () => {
+    let umbrella: ReturnType<typeof createNetworkInterceptor> | undefined;
+    let firstOnly = true;
+    const seen: string[] = [];
+    const a = tracked(() => {
+      if (!firstOnly) return;
+      firstOnly = false;
+      // the once() listener is consumed by this emit (the umbrella goes idle), then the app listens again (it re-activates)
+      a.source.emit('complete', netEvent({ id: 'during' }));
+      umbrella?.onAny((_s, e) => seen.push(e.id));
+    });
+    const b = tracked();
+    umbrella = createNetworkInterceptor(a.source, b.source);
+    umbrella.once('complete', () => undefined);
+    expect([a.live, b.live]).toEqual([1, 1]);
+    a.source.emit('complete', netEvent({ id: 'after-a' }));
+    b.source.emit('complete', netEvent({ id: 'after-b' }));
+    expect(seen).toEqual(['after-a', 'after-b']);
+  });
+
+  it('switching a leaf off and on while the umbrella is idle subscribes nothing; the next activation subscribes it once', () => {
+    const a = tracked();
+    const umbrella = createNetworkInterceptor(a.source);
+    const off = umbrella.onAny(() => undefined);
+    off();
+    expect(a.live).toBe(0);
+    umbrella.setSourceEnabled(a.source, false);
+    umbrella.setSourceEnabled(a.source, true);
+    expect(a.live).toBe(0); // idle: only the choice is recorded
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(a.live).toBe(1);
+    a.source.emit('complete', netEvent({ id: 'x' }));
+    expect(seen).toEqual(['x']);
+  });
+});

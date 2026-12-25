@@ -294,6 +294,157 @@ describe('gateCaptureProvider (a provider that native can switch at runtime)', (
   });
 });
 
+describe('gateCaptureProvider: a stop that fails, and what the provider writes', () => {
+  const build = (stopFailures: number, onError?: (e: unknown) => void) => {
+    const s = createCaptureSwitches(onError);
+    const calls: string[] = [];
+    const added: string[] = [];
+    const real = {
+      addEntry: (e: { id?: string }) => {
+        added.push(`one:${e.id}`);
+      },
+      addEntries: (es: readonly { id?: string }[]) => {
+        added.push(`many:${es.length}`);
+      },
+      clear: vi.fn(),
+    };
+    let writer: typeof real | undefined;
+    let failures = stopFailures;
+    const gated = gateCaptureProvider(
+      {
+        name: 'p',
+        init: (init) => {
+          writer = init.captureAggregator as never;
+        },
+        start: () => {
+          calls.push('start');
+        },
+        stop: () => {
+          calls.push('stop');
+          if (failures-- > 0) throw new Error('stop failed');
+        },
+      },
+      s,
+      'captureLogs',
+      onError,
+    );
+    gated.init({ operations: {}, captureAggregator: real } as never);
+    const write = (id: string) => (writer as typeof real).addEntry({ id });
+    return { s, gated, calls, added, write, writer: () => writer as typeof real, real };
+  };
+  const opts = { get: (_k: string, f: unknown) => f, has: () => false };
+
+  it('forwards every other init field to the provider unchanged', () => {
+    const s = createCaptureSwitches();
+    const operations = {};
+    const seen: unknown[] = [];
+    const gated = gateCaptureProvider(
+      {
+        name: 'p',
+        init: (init) => seen.push(init.operations),
+        start: () => undefined,
+        stop: () => undefined,
+      },
+      s,
+      'captureLogs',
+    );
+    gated.init({ operations, captureAggregator: {} } as never);
+    expect(seen).toEqual([operations]);
+    expect(seen[0]).toBe(operations);
+  });
+
+  it('hands the provider an aggregator that forwards while it runs, and shuts once it is stopped', () => {
+    const { s, gated, added, write, writer } = build(0);
+    gated.start(opts as never);
+    write('a');
+    writer().addEntries([{}, {}] as never);
+    expect(added).toEqual(['one:a', 'many:2']);
+    s.apply({ captureLogs: false });
+    write('b');
+    writer().addEntries([{}] as never);
+    expect(added).toEqual(['one:a', 'many:2']);
+    s.apply({ captureLogs: true });
+    write('c');
+    expect(added).toEqual(['one:a', 'many:2', 'one:c']);
+  });
+
+  it('clear() is never shut (it only removes data)', () => {
+    const { s, gated, writer, real } = build(0);
+    gated.start(opts as never);
+    s.apply({ captureLogs: false });
+    writer().clear();
+    expect(real.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('a provider whose stop() threw before detaching cannot keep filing while the source is off', () => {
+    const onError = vi.fn();
+    const { s, gated, calls, added, write } = build(1, onError);
+    gated.start(opts as never);
+    s.apply({ captureLogs: false }); // stop() throws; the provider is still "attached"
+    expect(onError).toHaveBeenCalledTimes(1);
+    write('leak');
+    expect(added).toEqual([]);
+    s.apply({ captureLogs: true }); // the retry (stop) goes through, then it starts again
+    expect(calls).toEqual(['start', 'stop', 'stop', 'start']);
+    write('back');
+    expect(added).toEqual(['one:back']);
+  });
+
+  it('a provider may still write from inside its own stop() (a final flush)', () => {
+    const s = createCaptureSwitches();
+    const added: string[] = [];
+    let writer: { addEntry(e: unknown): void } | undefined;
+    const gated = gateCaptureProvider(
+      {
+        name: 'p',
+        init: (init) => {
+          writer = init.captureAggregator;
+        },
+        start: () => undefined,
+        stop: () => writer?.addEntry('final'),
+      },
+      s,
+      'captureLogs',
+    );
+    gated.init({
+      operations: {},
+      captureAggregator: {
+        addEntry: (e: unknown) => added.push(String(e)),
+        addEntries: () => undefined,
+        clear: () => undefined,
+      },
+    } as never);
+    gated.start(opts as never);
+    gated.stop();
+    expect(added).toEqual(['final']);
+    writer?.addEntry('late');
+    expect(added).toEqual(['final']);
+  });
+
+  it('a stop that failed is retried when the coordinator stops the provider, and before the next start', () => {
+    const { gated, calls, s } = build(2);
+    gated.start(opts as never);
+    s.apply({ captureLogs: false }); // stop #1 fails
+    expect(() => gated.stop()).toThrow('stop failed'); // the retry (stop #2) fails too
+    expect(calls).toEqual(['start', 'stop', 'stop']);
+    s.apply({ captureLogs: true });
+    gated.start(opts as never); // stop #3 succeeds, then exactly one start
+    expect(calls).toEqual(['start', 'stop', 'stop', 'stop', 'start']);
+  });
+
+  it('a relaunch whose retry still fails starts nothing, and what the provider writes stays shut', () => {
+    const onError = vi.fn();
+    const { gated, calls, added, write } = build(3, onError);
+    gated.start(opts as never);
+    expect(() => gated.stop()).toThrow('stop failed');
+    gated.start(opts as never); // retry fails again: refused and reported
+    expect(calls).toEqual(['start', 'stop', 'stop']);
+    expect(onError).toHaveBeenCalledTimes(1);
+    write('leak');
+    expect(added).toEqual([]);
+  });
+});
+
 describe('gateDetectionProvider', () => {
   const setup = (onError?: (e: unknown) => void) => {
     const s = createCaptureSwitches(onError);
@@ -331,11 +482,11 @@ describe('gateDetectionProvider', () => {
     s.apply({ detectCrashes: false });
     s.apply({ detectCrashes: true });
     expect(calls).toEqual(['start', 'stop', 'start']);
-    // each start hands the detector a sink that forwards to the SAME coordinator sink
-    for (const handed of reports as Array<(r: unknown) => unknown>) {
-      expect(handed({ k: 1 })).toBe('filed');
-    }
-    expect(sink).toHaveBeenCalledTimes(2);
+    // the sink of the resumed start forwards to the SAME coordinator sink; the one of the stopped start is dead
+    const handedOut = reports as Array<(r: unknown) => unknown>;
+    expect(handedOut[0]?.({ k: 1 })).toBeUndefined();
+    expect(handedOut[1]?.({ k: 1 })).toBe('filed');
+    expect(sink).toHaveBeenCalledTimes(1);
     gated.stop();
     s.apply({ detectCrashes: false });
     s.apply({ detectCrashes: true });
@@ -472,6 +623,83 @@ describe('gateDetectionProvider: a stop that fails, and the report sink', () => 
     expect(onError).toHaveBeenCalledTimes(2); // the switch-off failure and the refused relaunch
   });
 
+  it('a sink from an earlier start stays shut after a relaunch whose retry failed (it never files into the previous session)', () => {
+    const { s, gated, sinks } = build(2);
+    const oldReport = vi.fn();
+    const newReport = vi.fn();
+    gated.start({} as never, oldReport);
+    expect(() => gated.stop()).toThrow('stop failed'); // the detector may still hold its sink
+    gated.start({} as never, newReport); // the retry fails again: nothing starts
+    expect(sinks).toHaveLength(1);
+    (sinks[0] as (r: never) => unknown)({} as never);
+    expect(oldReport).not.toHaveBeenCalled();
+    expect(newReport).not.toHaveBeenCalled();
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    (sinks[0] as (r: never) => unknown)({} as never);
+    expect(oldReport).not.toHaveBeenCalled();
+  });
+
+  it('a detector that reports from inside its own stop() on a coordinator stop files nothing', () => {
+    const s = createCaptureSwitches();
+    const report = vi.fn();
+    let sink: ((r: never) => unknown) | undefined;
+    const gated = gateDetectionProvider(
+      {
+        name: 'd',
+        start: (_c, r) => {
+          sink = r as never;
+        },
+        stop: () => sink?.({} as never),
+      },
+      s,
+      'detectCrashes',
+    );
+    gated.start({} as never, report);
+    gated.stop();
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('a detector whose switch-on start failed, and whose rollback failed too, cannot file with the sink it was handed', () => {
+    const s = createCaptureSwitches(() => undefined);
+    const report = vi.fn();
+    let sink: ((r: never) => unknown) | undefined;
+    let failing = false;
+    const gated = gateDetectionProvider(
+      {
+        name: 'd',
+        start: (_c, r) => {
+          sink = r as never;
+          if (failing) throw new Error('start failed');
+        },
+        stop: () => {
+          if (failing) throw new Error('stop failed');
+        },
+      },
+      s,
+      'detectCrashes',
+      () => undefined,
+    );
+    gated.start({} as never, report);
+    s.apply({ detectCrashes: false });
+    failing = true;
+    s.apply({ detectCrashes: true }); // start throws, rollback throws: not running, native allows it
+    sink?.({} as never);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('a sink from an earlier start stays shut once a newer start is running (off then on in one session)', () => {
+    const { s, gated, sinks } = build(0);
+    const report = vi.fn();
+    gated.start({} as never, report);
+    s.apply({ detectCrashes: false });
+    s.apply({ detectCrashes: true });
+    (sinks[0] as (r: never) => unknown)({} as never);
+    expect(report).not.toHaveBeenCalled();
+    (sinks[1] as (r: never) => unknown)({} as never);
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
   it('a rollback after a failed start that itself fails stays pending: the next start retries it first', () => {
     const onError = vi.fn();
     const s = createCaptureSwitches(onError);
@@ -500,6 +728,11 @@ describe('gateDetectionProvider: a stop that fails, and the report sink', () => 
     stopFails = true;
     s.apply({ detectCrashes: true }); // start fails, its rollback fails too
     expect(calls).toEqual(['start', 'stop', 'start', 'stop']);
+    // both failures are reported: the rollback that could not release the half-started provider, then the start itself
+    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+      'stop failed',
+      'start failed',
+    ]);
     startFails = false;
     stopFails = false;
     s.apply({ detectCrashes: false });
