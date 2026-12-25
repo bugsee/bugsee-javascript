@@ -8750,3 +8750,106 @@ describe('launch — abnormal termination', () => {
     expect(text).not.toContain('shop.test');
   });
 });
+
+// A failed launch past the point where the termination sentinel, the page-hide flush and the launch recovery are armed (#787).
+describe('failed launch teardown (#787)', () => {
+  const memLocalStorage = () => {
+    const m = new Map<string, string>();
+    return {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, String(v)),
+      removeItem: (k: string) => void m.delete(k),
+      key: (i: number) => [...m.keys()][i] ?? null,
+      get length() {
+        return m.size;
+      },
+      clear: () => m.clear(),
+    };
+  };
+  /** A carrier whose version slot refuses a defined client: setCarrierClient throws just before launch returns. */
+  const refusingCarrier = () => {
+    const slots = new Map<string, Record<string, unknown>>();
+    const registry = new Proxy(Object.create(null) as Record<string, unknown>, {
+      get(_t, key) {
+        if (typeof key !== 'string') return undefined;
+        let slot = slots.get(key);
+        if (slot === undefined) {
+          let client: unknown;
+          slot = { version: key, interceptors: new Map() };
+          Object.defineProperty(slot, 'client', {
+            get: () => client,
+            set: (v: unknown) => {
+              if (v !== undefined) throw new Error('carrier refused');
+              client = v;
+            },
+            enumerable: true,
+          });
+          slots.set(key, slot);
+        }
+        return slot;
+      },
+    });
+    return { __BUGSEE__: registry };
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const setup = (over: Partial<BugseeLaunchOptions> = {}) => {
+    vi.stubGlobal('localStorage', memLocalStorage()); // the marker journal: the sentinel is armed
+    const page = fakeWindow();
+    const doc = fakeWindow();
+    (doc.win as unknown as { visibilityState: string }).visibilityState = 'visible';
+    const order: string[] = [];
+    const held: string[] = [];
+    const locks: LockManagerLike = {
+      request(name, options, callback) {
+        if (options.ifAvailable) return Promise.resolve(callback({ name }));
+        held.push(name);
+        void Promise.resolve(callback({ name })).then(() => order.push('release'));
+        return new Promise<never>(() => {});
+      },
+    };
+    let openQueue!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      openQueue = () => {
+        order.push('recovery-open');
+        resolve();
+      };
+    });
+    const map = new Map<string, Uint8Array>();
+    const bundleStore = {
+      put: (id: string, b: Uint8Array) => void map.set(id, b),
+      list: () => [...map.keys()],
+      read: (id: string) => map.get(id),
+      remove: (id: string) => void map.delete(id),
+      whenReady: ready, // recovery waits on it: stays pending until the test lets it go
+    };
+    const options = baseOptions({
+      window: page.win as never,
+      document: doc.win as unknown as Document,
+      carrier: refusingCarrier(),
+      persist: true,
+      indexedDB: new IDBFactory(),
+      locks,
+      bundleStore: bundleStore as BundleStore,
+      ...over,
+    });
+    return { page, order, held, openQueue, options };
+  };
+
+  it('tears down the sentinel and the page-hide flush, and releases the locks only after the recovery settled', async () => {
+    const { page, order, held, openQueue, options } = setup();
+    await expect(launch('tok', options)).rejects.toThrow('carrier refused');
+    expect(page.count('pageshow')).toBe(0); // only the sentinel listens to it
+    expect(page.count('pagehide')).toBe(0); // the page-hide flush is out as well
+    await new Promise((r) => setTimeout(r, 40));
+    expect(held.length).toBeGreaterThan(0);
+    expect(order).toEqual([]); // the recovery is still pending: nothing is released under it
+    openQueue();
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+    expect(order[0]).toBe('recovery-open');
+  });
+});

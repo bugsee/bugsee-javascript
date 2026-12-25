@@ -2927,11 +2927,26 @@ async function buildLaunch(
     // Then, in the order stop() uses: halt the providers, commit the capture store's queued writes, let a started recovery settle, and ONLY
     // THEN release the liveness locks + IndexedDB stores (closing them under a write queue or a scan loses its tail / leaks a reopened
     // connection), so a dead launch stops reading as alive to sibling tabs.
-    void (built?.stop() ?? Promise.resolve(true))
-      .then(() => captureStore.flush?.())
-      .then(() => armedRecovery)
-      .then(noop, noop)
-      .then(() => coexistence.release());
+    // Each step is absorbed on its own: a stop() or flush() that rejects must not skip the recovery wait, or the release would close the stores
+    // under a scan that is still reading them.
+    void (async (): Promise<void> => {
+      try {
+        await built?.stop();
+      } catch {
+        // best effort: the launch's own error is the one thrown
+      }
+      try {
+        await captureStore.flush?.();
+      } catch {
+        // best effort
+      }
+      try {
+        await armedRecovery;
+      } catch {
+        // the recovery reports its own failures
+      }
+      coexistence.release();
+    })();
     throw error;
   }
 }
