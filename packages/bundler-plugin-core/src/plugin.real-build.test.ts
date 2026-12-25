@@ -646,14 +646,23 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
     return { app, elapsed: Date.now() - t0 };
   };
 
-  // A stall is a FIXED wait (the 5 s retry idle cap, see ad7685fea), so it is judged against the same build without the nested one, measured
-  // in the same run: a loaded machine slows both, where an absolute `< 10 s` bound only measured the load (#795). Two builds cost about 2x one,
-  // so 4x plus a second of slack separates them from a stall on any machine fast enough for the idle cap to matter.
+  // A stall is a FIXED wait (the 5 s retry idle cap, see ad7685fea) that every nested run pays, so it is judged against the same build without the
+  // nested one, in the same run: a loaded machine slows both, where an absolute `< 10 s` bound only measured the load (#795). One sample of each
+  // would let a load spike between them decide, so the fastest of ROUNDS interleaved runs of each is compared (the best-of-N rule of
+  // `linear-time.test-helper`): a spike inflates a run, a stall inflates all of them. Two builds cost about 2x one, so 4x plus a second of slack
+  // separates them from a stall on any machine fast enough for the idle cap to matter.
+  const ROUNDS = 3;
   const expectNoStall = async (name: string, options: object) => {
-    const baseline = await nested(`${name}-base`, options, false);
-    const run = await nested(name, options);
-    expect(run.elapsed).toBeLessThan(baseline.elapsed * 4 + 1000);
-    return run;
+    let baseline = Number.POSITIVE_INFINITY;
+    let fastest = Number.POSITIVE_INFINITY;
+    let last: Awaited<ReturnType<typeof nested>> | undefined;
+    for (let i = 0; i < ROUNDS; i++) {
+      baseline = Math.min(baseline, (await nested(`${name}-base${i}`, options, false)).elapsed);
+      last = await nested(`${name}${i}`, options);
+      fastest = Math.min(fastest, last.elapsed);
+    }
+    expect(fastest).toBeLessThan(baseline * 4 + 1000);
+    return last as NonNullable<typeof last>;
   };
 
   it('does not stall a build with no token (plugin effectively disabled)', async () => {
