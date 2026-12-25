@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 
-import { PASSWORD_STAMP_ATTRIBUTE, SENSITIVE_INPUT_SELECTOR } from '@bugsee/core';
+import {
+  forgetRecentReplacements,
+  PASSWORD_STAMP_ATTRIBUTE,
+  SENSITIVE_INPUT_SELECTOR,
+} from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installSensitiveStamp } from './sensitive-stamp';
 
 afterEach(() => {
+  forgetRecentReplacements(); // the cleanup below removes password fields: that must not bleed into the next test's swap
   document.body.innerHTML = '';
 });
 

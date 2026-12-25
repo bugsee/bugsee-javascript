@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 99 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry
+const GZIP_BUDGET = 100 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -280,9 +280,8 @@ const GZIP_BUDGET = 99 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // exceeded by 1,058 B, and the 98 KiB gzip limit, 100,352 B, by 430 B). Real feature code in the shared composer: `isTransformed` (the bounding size against the untransformed offset size, and the
 // computed `transform` / `rotate` / `scale` / `offset-path` read on the frame and every ancestor through slots and shadow hosts, an SVG ancestor, a closed-root light child and an over-deep chain
 // failing closed), the whole-frame collapse of a scaled, zoomed, turned or mirrored frame, and its term in the layout signature. 898 B of raw headroom, 568 B of gzip left.
-// Raised again (2026-12-25, #773): 292,990 B raw / 100,808 B gzip on main to 294,140 B / 101,241 B (+1,150 / +433); the 287 KiB raw limit, 293,888 B, exceeded by 252 B (gzip stays under its 99 KiB limit,
-// 135 B of headroom). The new `latchSensitiveReplacements` in `@bugsee/core` (a secret field removed in a mutation batch hands its latch to the input that replaces it) and its `childList` wiring in the obscuring source.
-// Raw to 288 KiB (294,912 B): 772 B of headroom.
+// Raised again (2026-12-25, #773): 292,990 B raw / 100,808 B gzip on main to 294,419 B / 101,364 B (+1,429 / +556); the 287 KiB raw limit, 293,888 B, exceeded by 531 B (gzip is 12 B under its 99 KiB limit, so it is raised to 100 KiB, 102,400 B). The new `latchSensitiveReplacements` in `@bugsee/core` (a secret field removed in a mutation batch hands its latch to the input that replaces it) and its `childList` wiring in the obscuring source.
+// Raw to 288 KiB (294,912 B): 493 B of headroom. Includes the cross-batch memory of a swap (an animated swap lands in two batches) and the whole-subtree latch.
 const RAW_BUDGET = 288 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
@@ -297,12 +296,12 @@ const RAW_BUDGET = 288 * KB;
 // 291,666 B raw / 100,208 B gzip against 285 KiB / 98 KiB (174 B / 144 B left).
 // Raised again (2026-12-25, #792, same measure): the same composer code in the sub-frame script, 13,343 B raw / 5,477 B gzip on main to 14,584 B raw / 6,049 B gzip (+1,241 / +572; the 13.5 KiB raw
 // limit, 13,824 B, exceeded by 702 B, and the 5.5 KiB gzip limit, 5,632 B, by 383 B): raw to 14.5 KiB (14,848 B, 264 B left), gzip to 6 KiB (6,144 B, 95 B left).
-// Raised again (2026-12-25, #773, same measure): 14,584 B raw / 6,049 B gzip on main to 15,848 B / 6,514 B (+1,264 / +465): the shared latch helper `latchSensitiveReplacements` is in the sub-frame script too
-// (14.5 KiB, 14,848 B, exceeded by 1,000 B; 6 KiB gzip, 6,144 B, by 370 B). Raw to 16 KiB (16,384 B, 536 B of headroom), gzip to 6.5 KiB (6,656 B, 142 B of headroom).
+// Raised again (2026-12-25, #773, same measure): 14,584 B raw / 6,049 B gzip on main to 16,123 B / 6,617 B (+1,539 / +568): the shared latch helper `latchSensitiveReplacements` is in the sub-frame script too
+// (14.5 KiB, 14,848 B, exceeded by 1,275 B; 6 KiB gzip, 6,144 B, by 473 B). Raw to 16 KiB (16,384 B, 261 B of headroom), gzip to 6.75 KiB (6,912 B, 295 B of headroom).
 const FRAME_RAW_BUDGET = 16 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
-const FRAME_GZIP_BUDGET = 6.5 * KB; // raised with the raw limit above (#783, #792, #773)
+const FRAME_GZIP_BUDGET = 6.75 * KB; // raised with the raw limit above (#783, #792, #773)
 
 import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 

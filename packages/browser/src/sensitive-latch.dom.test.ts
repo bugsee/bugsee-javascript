@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { forgetRecentReplacements } from '@bugsee/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { describeTarget } from './input-source';
 import { drainSensitiveTypeFlips, watchSensitiveTypeFlips } from './sensitive-latch-watch';
@@ -14,6 +15,7 @@ const field = (html: string): HTMLInputElement => {
 
 let release: (() => void) | undefined;
 afterEach(() => {
+  forgetRecentReplacements(); // the cleanup below removes password fields: that must not bleed into the next test's swap
   release?.();
   release = undefined;
   document.body.innerHTML = '';

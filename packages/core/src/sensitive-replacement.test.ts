@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isLatchedSensitiveInput, isSensitiveInput, latchSensitiveInput } from './sensitive-input';
-import { latchSensitiveReplacements } from './sensitive-replacement';
+import { forgetRecentReplacements, latchSensitiveReplacements } from './sensitive-replacement';
+
+beforeEach(() => forgetRecentReplacements());
 
 // #773: a "show password" toggle implemented by REPLACING the input (conditional rendering with different keys, cloneNode,
 // outerHTML) produces a fresh `type=text` element the identity-keyed latch never saw. When a secret field is removed and a
@@ -223,22 +225,21 @@ describe('an added WRAPPER', () => {
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
-  it('a wrapper with two unrelated inputs: neither is guessed at', () => {
+  it('a wrapper with several inputs: EVERY one is latched (a swapped form component, fail closed)', () => {
     const parent = div();
     const a = input({ type: 'text', name: 'first' });
     const b = input({ type: 'text', name: 'last' });
     latchSensitiveReplacements([removal(parent, secret()), addition(parent, div(a, b))]);
-    expect(isLatchedSensitiveInput(a)).toBe(false);
-    expect(isLatchedSensitiveInput(b)).toBe(false);
+    expect(isLatchedSensitiveInput(a)).toBe(true);
+    expect(isLatchedSensitiveInput(b)).toBe(true);
   });
 
-  it('a wrapper with two inputs: the one matching the removed secret is latched', () => {
-    const parent = div();
+  it('a wrapper with several inputs added ELSEWHERE: only the one matching the removed secret', () => {
     const a = input({ type: 'text', name: 'first' });
     const b = input({ type: 'text', id: 'pw' });
     latchSensitiveReplacements([
-      removal(parent, input({ type: 'password', id: 'pw' })),
-      addition(parent, div(a, b)),
+      removal(div(), input({ type: 'password', id: 'pw' })),
+      addition(div(), div(a, b)),
     ]);
     expect(isLatchedSensitiveInput(a)).toBe(false);
     expect(isLatchedSensitiveInput(b)).toBe(true);
@@ -338,5 +339,107 @@ describe('fail closed', () => {
     expect(
       latchSensitiveReplacements([removal(div(), secret()), addition(div(), wrapper)]),
     ).toEqual([]);
+  });
+});
+
+describe('a swap that lands in two batches (an animated swap)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('the addition first, the removal a moment later', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    expect(latchSensitiveReplacements([addition(parent, next)])).toEqual([]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+    expect(latchSensitiveReplacements([removal(parent, secret())])).toEqual([next]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the removal first, the addition a moment later', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a field matching the removed secret by id is latched from a later batch, anywhere', () => {
+    const next = input({ type: 'text', id: 'pw' });
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
+    latchSensitiveReplacements([addition(div(), next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the other half is forgotten after the window', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    vi.advanceTimersByTime(1001);
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('is still remembered just inside the window', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    vi.advanceTimersByTime(1000);
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('remembers at most 64 added nodes: the oldest are forgotten, the newest kept', () => {
+    const parent = div();
+    const adds = Array.from({ length: 70 }, () => input({ type: 'text' }));
+    for (const a of adds) latchSensitiveReplacements([addition(parent, a)]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(adds[0])).toBe(false);
+    expect(isLatchedSensitiveInput(adds[5])).toBe(false);
+    expect(isLatchedSensitiveInput(adds[6])).toBe(true);
+    expect(isLatchedSensitiveInput(adds[69])).toBe(true);
+  });
+
+  it('70 nodes added in ONE batch: the 6 oldest are forgotten', () => {
+    const parent = div();
+    const adds = Array.from({ length: 70 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([addition(parent, ...adds)]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(adds.slice(0, 6).some((a) => isLatchedSensitiveInput(a))).toBe(false);
+    expect(adds.slice(6).every((a) => isLatchedSensitiveInput(a))).toBe(true);
+  });
+
+  it('forgetRecentReplacements drops both halves', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    forgetRecentReplacements();
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('a primitive in addedNodes is not remembered', () => {
+    const parent = div();
+    latchSensitiveReplacements([addition(parent, 5, null)]);
+    expect(latchSensitiveReplacements([removal(parent, secret())])).toEqual([]);
+  });
+});
+
+describe('an input whose sensitivity cannot be read', () => {
+  it('is latched anyway when it lands where a secret left', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    Object.defineProperty(next, 'type', {
+      get() {
+        throw new Error('unreadable');
+      },
+    });
+    next.matches = () => {
+      throw new Error('unreadable');
+    };
+    expect(() =>
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]),
+    ).not.toThrow();
+    expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 });

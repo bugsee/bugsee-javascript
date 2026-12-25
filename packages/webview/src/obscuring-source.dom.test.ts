@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { forgetRecentReplacements } from '@bugsee/core';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   collectSecureAreas,
   createObscuringSource,
   SECURE_INPUT_SELECTOR,
 } from './obscuring-source';
 import { getShadowTracker } from './shadow-roots';
+
+// Each test's `innerHTML` reset removes password fields: that must not bleed into the next test's swap.
+beforeEach(() => forgetRecentReplacements());
 
 // The native-side masking floor, asserted against REAL elements.
 //
@@ -193,6 +197,22 @@ describe('the secure-input latch (show-password toggle)', () => {
     row.appendChild(swapped);
     await new Promise((r) => setTimeout(r, 0));
     expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
+  it('an animated swap (new field first, old one removed a task later) and a swapped whole form stay masked (#773)', async () => {
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    const row = document.getElementById('row') as HTMLElement;
+    const old = row.firstElementChild as Element;
+    const form = document.createElement('div');
+    form.innerHTML = '<input type="text" name="a"><input type="text" name="b">';
+    row.appendChild(form);
+    await new Promise((r) => setTimeout(r, 0));
+    old.remove();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toHaveLength(2);
     src.stop();
   });
 

@@ -59,14 +59,40 @@ const keysOf = (input: unknown): string[] => {
   return keys;
 };
 
+/** How long a removal / addition is remembered for the other half of a swap that lands in a LATER batch (an animated swap, #773). */
+const SWAP_WINDOW_MS = 1000;
+/** Bound on the remembered added nodes: a page that adds more than this in a window forgets the oldest (their inputs are not guessed at). */
+const MAX_REMEMBERED_ADDS = 64;
+
+interface Memory {
+  at: number;
+  lostParents: Set<unknown>;
+  lostKeys: Set<string>;
+  adds: Array<{ parent: unknown; node: unknown }>;
+}
+let memory: Memory | undefined;
+
+/** Forget what a previous batch left behind (a test seam; the window expires it by itself in a page). */
+export function forgetRecentReplacements(): void {
+  memory = undefined;
+}
+
 /**
- * Latch the inputs that replace a secret field in this mutation batch. Returns the ones it newly latched (an input that is
- * sensitive on its own, or already latched, is not reported), for a consumer that also stamps them. Never throws: a node it
- * cannot read counts as a secret that was removed, or as an input that may match.
+ * Latch the inputs that replace a secret field. A swap is a removal plus an addition: in ONE mutation batch, or in two batches
+ * a moment apart (an animated swap inserts the new field first and removes the old one after the exit animation, or the reverse),
+ * so the last second of removals and additions is remembered. Returns the inputs it newly latched (one that is sensitive on its
+ * own, or already latched, is not reported), for a consumer that also stamps them. Never throws: a node it cannot read counts as
+ * a secret that was removed, or as an input that may match.
+ *
+ * Fail closed: EVERY input under a node added to the parent the secret left is latched, however many there are. A swap of a whole
+ * form component holds several, and over-masking one beside the swapped field costs a blanked area where a miss shows a password.
  */
 export function latchSensitiveReplacements(records: readonly ReplacementRecord[]): unknown[] {
-  const lostParents = new Set<unknown>();
-  const lostKeys = new Set<string>();
+  const now = Date.now();
+  if (memory === undefined || now - memory.at > SWAP_WINDOW_MS) {
+    memory = { at: now, lostParents: new Set(), lostKeys: new Set(), adds: [] };
+  }
+  const mem = memory;
   const childLists = ArrayFrom(records).filter((record) => record.type === 'childList');
   // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
   for (const record of childLists) {
@@ -78,51 +104,58 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
             String((field as NodeLike).type).toLowerCase() !== 'hidden' &&
             isSensitiveInput(field)
           ) {
-            lostParents.add(record.target);
+            mem.lostParents.add(record.target);
             for (const key of keysOf(field)) {
-              lostKeys.add(key);
+              mem.lostKeys.add(key);
             }
           }
         }
       } catch {
-        lostParents.add(record.target); // unreadable: assume the worst
+        mem.lostParents.add(record.target); // unreadable: assume the worst
       }
     }
+    for (const added of ArrayFrom(record.addedNodes ?? [])) {
+      mem.adds.push({ parent: record.target, node: added });
+    }
   }
-  if (lostParents.size === 0) {
+  if (mem.adds.length > MAX_REMEMBERED_ADDS) {
+    mem.adds.splice(0, mem.adds.length - MAX_REMEMBERED_ADDS);
+  }
+  if (mem.lostParents.size === 0) {
     return [];
   }
-  // 2. what the batch added
+  // 2. what was added (this batch, or one a moment ago) where a secret left, or under the same id / name / autocomplete
   const latched: unknown[] = [];
   const take = (input: unknown): void => {
-    if (!isSensitiveInput(input)) {
-      latchSensitiveInput(input);
-      latched.push(input);
+    try {
+      if (!isSensitiveInput(input)) {
+        latchSensitiveInput(input);
+        latched.push(input);
+      }
+    } catch {
+      latchSensitiveInput(input); // unreadable: latch it regardless
     }
   };
-  for (const record of childLists) {
-    const inLostParent = lostParents.has(record.target);
-    for (const added of ArrayFrom(record.addedNodes ?? [])) {
-      let candidates: unknown[];
-      try {
-        candidates = inputsIn(added);
-      } catch {
-        if (inLostParent) {
-          take(added); // unreadable, added where a secret left: latch it
-        }
-        continue;
+  for (const entry of mem.adds) {
+    const inLostParent = mem.lostParents.has(entry.parent);
+    let candidates: unknown[];
+    try {
+      candidates = inputsIn(entry.node);
+    } catch {
+      if (inLostParent) {
+        take(entry.node); // unreadable, added where a secret left: latch it
       }
-      for (const candidate of candidates) {
-        let matches: boolean;
-        try {
-          matches = keysOf(candidate).some((key) => lostKeys.has(key));
-        } catch {
-          matches = true; // unreadable: it may be the same field
-        }
-        // an input added to the parent the secret left (a bare input is its own only input), or the only input in a wrapper added there
-        if (matches || (inLostParent && candidates.length === 1)) {
-          take(candidate);
-        }
+      continue;
+    }
+    for (const candidate of candidates) {
+      let matches: boolean;
+      try {
+        matches = keysOf(candidate).some((key) => mem.lostKeys.has(key));
+      } catch {
+        matches = true; // unreadable: it may be the same field
+      }
+      if (matches || inLostParent) {
+        take(candidate);
       }
     }
   }
