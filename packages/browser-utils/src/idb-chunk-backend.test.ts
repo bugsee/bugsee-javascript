@@ -8,7 +8,7 @@ import {
 } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
 import { IDBFactory } from 'fake-indexeddb';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type AsyncKeyedStore, createIdbKeyedStore } from './idb';
 import { createIdbChunkBackend, createIdbChunkCaptureStore } from './idb-chunk-backend';
 
@@ -1625,8 +1625,12 @@ describe('createIdbChunkBackend — inMemory(), cancellation and the freeze over
 
 describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow one', () => {
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  afterEach(() => vi.useRealTimers()); // the stall test installs fake timers before its body can throw
 
   it('gives up on a queue that makes NO progress for stallMs and rejects (the wrapper then serves memory)', async () => {
+    // Fake timers BEFORE the backend exists (#795): it stamps its progress time (`Date.now()`) when the first write queues, and the stall check
+    // compares against that stamp. Installed afterwards, a real-clock gap (a descheduled thread) would count as elapsed stall time.
+    vi.useFakeTimers();
     const never = () => new Promise<never>(() => {});
     const store: AsyncKeyedStore = {
       put: never,
@@ -1642,8 +1646,7 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
     b.openPart(ref(5, 0), 1);
     b.appendEntry(ref(5, 0), rec('x'));
     const snap = b.snapshot([{ ref: ref(5, 0), count: 1 }]);
-    // Fake timers (#795): the stall verdict falls at its 300 ms budget (checked every 250 ms), not before it and not at the 5 s default, whatever the load.
-    vi.useFakeTimers();
+    // The stall verdict falls at its 300 ms budget (checked every 250 ms), not before it and not at the 5 s default, whatever the load.
     try {
       const outcome = snap.drainAll().then(
         () => 'resolved',
