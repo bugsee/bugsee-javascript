@@ -2441,6 +2441,11 @@ describe('scrubTokens: a data: body after a path segment, a punctuated userinfo 
     ['/x/data:text/plain,a-https://u:PWSEC@h/q', 'a-https'],
     [String.raw`"\/x\/data:text\/plain,BODYSEC"`, 'BODYSEC'],
     ['x://h/a/data:text/plain,BODYSEC', 'BODYSEC'],
+    ['/x/data:/x,BODYSEC', 'BODYSEC'],
+    ['/x/data:/x/y,BODYSEC', 'BODYSEC'],
+    ['C:\\x\\data:text/plain,BODYSEC', 'BODYSEC'],
+    ['"C:\\\\x\\\\data:text/plain,BODYSEC"', 'BODYSEC'],
+    ['C:\\data:text/plain,BODYSEC', 'BODYSEC'],
   ])('the body is gone: %s', (text, secret) => {
     expect(scrubTokens(text)).not.toContain(secret);
   });
@@ -2466,9 +2471,14 @@ describe('scrubTokens: a data: body after a path segment, a punctuated userinfo 
     expect(scrubTokens(text)).not.toContain('bob');
   });
 
+  it('a url path segment that starts with data: is redacted whole (over-redaction on purpose)', () => {
+    expect(scrubTokens('https://h/api/data:export')).toBe('https://h/api/data:%3Credacted%3E');
+  });
+
   it('leaves ordinary urls and paths alone', () => {
     for (const t of [
       'https://h/a/metadata:x/b',
+      'C:\\app\\metadata:x\\b.js:1:2',
       '/app/my-data:x/b.js:1:2',
       'https://h/a,b@c',
       '/app/a//b,c@d',

@@ -367,8 +367,8 @@ const EMBEDDED_PATH = new RegExp(`${DELIMITER_SRC}(${PATH_IN_URL_SRC})`, 'gi');
 const BARE_DRIVE = /[A-Za-z]:\\+[^\s"'\x60,;()<>[\]{}|@?#&=]*/g;
 /** The scheme of a url written inside a path token (anchored by a non-scheme character). */
 const URL_IN_TOKEN = /[^a-z\d+.-][a-z][a-z\d+.-]*:\/\//gi;
-/** Where a `data:` url may open for the first pass: after a {@link DELIMITER_SRC} or right after a `/` that is not followed by a `data://` (a path segment `/x/data:text/plain,body`: its body is as unknowable as a top-level one; over-redacts a url path segment that starts with `data:`; a `data://` after a `/` is read as the url it is, with its authority). */
-const DATA_DELIMITER_SRC = String.raw`(^|\\[ntr]|[^\w.\\/~%+-]|\/(?=data:(?!${SLASHES})))`;
+/** Where a `data:` url may open for the first pass: after a {@link DELIMITER_SRC} or right after a `/` or a `\\` (a drive path) that is not followed by a `data://` (a path segment `/x/data:text/plain,body`: its body is as unknowable as a top-level one; over-redacts a url path segment that starts with `data:`; a `data://` after a `/` is read as the url it is, with its authority). */
+const DATA_DELIMITER_SRC = String.raw`(^|\\[ntr]|[^\w.\\/~%+-]|[\\/](?=data:(?!${SLASHES})))`;
 const DATA_URL = new RegExp(`${DATA_DELIMITER_SRC}(${DATA_SRC})`, 'gi');
 const NESTED_URL = new RegExp(
   String.raw`([^a-z\d+.-])([\d+.-]*)([a-z][a-z\d+.-]*:${SLASHES})`,
