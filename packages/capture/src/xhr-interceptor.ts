@@ -170,16 +170,17 @@ class XhrInterceptor
   #wrapOpen(original: XhrMethods['open']): XhrMethods['open'] {
     const self = this;
     return function (this: XhrInstance, method: string, url: string, ...rest: unknown[]): unknown {
-      if (self.inert) {
-        return original.apply(this, [method, url, ...rest]); // released while a page library wrapped over us: touch nothing
+      // Released while a page library wrapped over us: nothing is recorded, and the call goes through the one call site below (the
+      // one the activation probe registered as the SDK's own frame).
+      if (!self.inert) {
+        self.#state.set(this, {
+          method: String(method).toUpperCase(),
+          url: String(url),
+          headers: {},
+          id: '',
+          startedAt: 0,
+        });
       }
-      self.#state.set(this, {
-        method: String(method).toUpperCase(),
-        url: String(url),
-        headers: {},
-        id: '',
-        startedAt: 0,
-      });
       return original.apply(this, [method, url, ...rest]);
     };
   }
@@ -187,10 +188,7 @@ class XhrInterceptor
   #wrapSetHeader(original: XhrMethods['setRequestHeader']): XhrMethods['setRequestHeader'] {
     const self = this;
     return function (this: XhrInstance, name: string, value: string): unknown {
-      if (self.inert) {
-        return original.apply(this, [name, value]);
-      }
-      const state = self.#state.get(this);
+      const state = self.inert ? undefined : self.#state.get(this); // inert: nothing is recorded (see open)
       if (state !== undefined) {
         // Coerced, as the fetch and node:http interceptors already do. XHR was the outlier: it stored the
         // argument raw, so `setRequestHeader('X-Count', 42)` put a number into the captured headers and the
@@ -208,10 +206,7 @@ class XhrInterceptor
   ): XhrMethods['send'] {
     const self = this;
     return function (this: XhrInstance, body?: unknown): unknown {
-      if (self.inert) {
-        return original.apply(this, [body]);
-      }
-      const state = self.#state.get(this);
+      const state = self.inert ? undefined : self.#state.get(this); // inert: no id, no decorator, no listener (see open)
       if (state !== undefined && !self.#isInternal(state.url, state.headers)) {
         const id = self.#newId();
         state.id = id;

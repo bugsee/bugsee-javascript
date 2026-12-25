@@ -384,9 +384,6 @@ class FetchInterceptor
 
   #wrap(original: FetchFn): FetchFn {
     return (input, init) => {
-      if (this.inert) {
-        return original(input, init); // released while a page library wrapped over us: stay in its chain, touch nothing
-      }
       // Round 22: this runs INSIDE the application's fetch call, reading the application's values. Anything here that cannot be read
       // (a throwing getter, a revoked Proxy, a header value whose toString throws) leaves the call uncaptured and UNTOUCHED: never a
       // synchronous throw out of fetch (the real one rejects instead), never a decorated init the SDK could not build.
@@ -398,29 +395,33 @@ class FetchInterceptor
             effectiveInit: unknown;
           }
         | undefined;
-      try {
-        const reqHeaders = requestHeaders(input, init);
-        const url = resolveUrl(input);
-        if (!this.#isInternal(url, reqHeaders)) {
-          const method = resolveMethod(input, init);
-          // Request decorators (the transformer seam) — the ONLY place piped data is altered. With none
-          // registered (or none applicable), `run` returns undefined and `effectiveInit === init`, so the
-          // call is byte-identical to the unwrapped fetch.
-          let effectiveInit = init;
-          const additions = this.#probing
-            ? undefined
-            : this.#decorators.run({ url, method, headers: reqHeaders });
-          if (additions !== undefined) {
-            ObjectAssign(reqHeaders, additions); // truthful capture: the emitted headers match the wire
-            effectiveInit = {
-              ...(init as Record<string, unknown> | undefined),
-              headers: { ...reqHeaders },
-            };
+      // Released while a page library wrapped over us (see OwnedHook): nothing is prepared or decorated, and the call goes through the
+      // pass-through below (the call site the activation probe registered as the SDK's own frame).
+      if (!this.inert) {
+        try {
+          const reqHeaders = requestHeaders(input, init);
+          const url = resolveUrl(input);
+          if (!this.#isInternal(url, reqHeaders)) {
+            const method = resolveMethod(input, init);
+            // Request decorators (the transformer seam) — the ONLY place piped data is altered. With none
+            // registered (or none applicable), `run` returns undefined and `effectiveInit === init`, so the
+            // call is byte-identical to the unwrapped fetch.
+            let effectiveInit = init;
+            const additions = this.#probing
+              ? undefined
+              : this.#decorators.run({ url, method, headers: reqHeaders });
+            if (additions !== undefined) {
+              ObjectAssign(reqHeaders, additions); // truthful capture: the emitted headers match the wire
+              effectiveInit = {
+                ...(init as Record<string, unknown> | undefined),
+                headers: { ...reqHeaders },
+              };
+            }
+            prepared = { url, method, reqHeaders, effectiveInit };
           }
-          prepared = { url, method, reqHeaders, effectiveInit };
+        } catch {
+          prepared = undefined;
         }
-      } catch {
-        prepared = undefined;
       }
       if (prepared === undefined) {
         return original(input, init); // the SDK's own traffic, or values it cannot read — pass through untouched

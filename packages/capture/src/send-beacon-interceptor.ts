@@ -157,13 +157,14 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
   #wrap(original: SendBeaconFn): SendBeaconFn {
     const self = this;
     return function (this: unknown, url: unknown, data?: unknown): boolean {
-      if (self.inert) {
-        return original.apply(this, [url, data]); // released while a page library wrapped over us: the beacon goes out untouched
-      }
       let state: BeaconState | undefined;
-      self.#safe(() => {
-        state = self.#emitBefore(url, data);
-      });
+      // Released while a page library wrapped over us: nothing is captured, and the beacon goes out through the one call site below
+      // (the one the activation probe registered as the SDK's own frame).
+      if (!self.inert) {
+        self.#safe(() => {
+          state = self.#emitBefore(url, data);
+        });
+      }
       let queued: boolean;
       try {
         // `apply(this, …)` keeps the receiver: a real `navigator.sendBeacon` throws "Illegal invocation"

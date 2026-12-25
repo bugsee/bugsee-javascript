@@ -27,11 +27,6 @@ export class OwnedHook<T> {
     return this.#original;
   }
 
-  /** The wrapper we installed and still hold (undefined when we hold none). */
-  get wrapper(): T | undefined {
-    return this.#wrapper;
-  }
-
   /**
    * Install `wrap(original)`, or re-adopt the wrapper kept from a release that left it in place. Returns false when there is nothing
    * usable to wrap (the runtime lacks the hook). Re-adopting writes only when the page removed us AND restored the original.

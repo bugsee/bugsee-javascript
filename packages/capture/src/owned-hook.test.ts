@@ -97,12 +97,4 @@ describe('OwnedHook', () => {
     expect(s.box.value).not.toBe(first);
     expect(s.box.value).not.toBe(native);
   });
-
-  it('the wrapper accessor is the installed-by-us function (undefined when not attached)', () => {
-    const s = slot(native);
-    const hook = new OwnedHook<Fn>(s.get, s.set, isFn);
-    expect(hook.wrapper).toBeUndefined();
-    hook.attach(wrapOf('a'));
-    expect(hook.wrapper).toBe(s.box.value);
-  });
 });
