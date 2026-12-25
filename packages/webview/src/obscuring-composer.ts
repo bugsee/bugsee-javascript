@@ -241,9 +241,16 @@ export function createObscuringComposer(opts: {
    *  then transformed while the framed document's coordinates are not, so they cannot be placed by `rect.left/top` and the frame is masked whole.
    *  A scale or zoom shows as a bounding size that differs from the untransformed `offsetWidth/Height` by more than rounding; a rotation that keeps
    *  the size (90 degrees of a square) and a skew show in the computed `transform` / `rotate` (#792). */
+  /** The hosts of every shadow root the tracker knows, built at most once per pass (a compose or a signature read), however many frames it checks. */
+  const lazyHosts = (): (() => Set<unknown>) => {
+    let hosts: Set<unknown> | undefined;
+    return () =>
+      (hosts ??= new Set((shadow.roots() as Array<{ host?: unknown }>).map((r) => r.host)));
+  };
   const isTransformed = (
     el: ComposerElement,
     r: ReturnType<ComposerElement['getBoundingClientRect']>,
+    hosts: () => Set<unknown>,
   ): boolean => {
     const { offsetWidth: ow, offsetHeight: oh } = el;
     if (
@@ -254,7 +261,6 @@ export function createObscuringComposer(opts: {
     }
     // the element's own transform AND every ancestor's: an ancestor's rotation or flip moves the frame without changing its size
     let node: ComposerElement | undefined = el;
-    let hostSet: Set<unknown> | undefined;
     for (let depth = 0; node !== undefined && depth < MAX_TRANSFORM_DEPTH; depth++) {
       // WebKit reports `none` for the computed transform of an SVG element carrying a `transform` attribute: any SVG ancestor is unreadable, fail closed
       if (node.namespaceURI === SVG_NAMESPACE || misplaces(window?.getComputedStyle?.(node))) {
@@ -264,8 +270,7 @@ export function createObscuringComposer(opts: {
       // under is out of reach, so fail closed (an unslotted child of an open host is not rendered at all)
       const parent = node.parentElement;
       if (node.assignedSlot == null && parent != null) {
-        hostSet ??= new Set((shadow.roots() as Array<{ host?: unknown }>).map((r) => r.host));
-        if (hostSet.has(parent)) {
+        if (hosts().has(parent)) {
           return true;
         }
       }
@@ -335,6 +340,7 @@ export function createObscuringComposer(opts: {
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   const compose = (): SecureArea[] => {
     const list = frames();
+    const hosts = lazyHosts();
     let wholeFrame = false;
     let wholeFocus = false; // an unplaced child held (or, never read, may have held) the focused field
     const kids: Array<{
@@ -361,7 +367,7 @@ export function createObscuringComposer(opts: {
       // keyboard-hide signal then over-masks, never under-masks).
       const rect = frame.getBoundingClientRect();
       // a frame placed by a scale / zoom / rotation cannot place its child's coordinates: mask it whole, as a collapsed child (#792)
-      const unplaceable = areas.length > 0 && isTransformed(frame, rect);
+      const unplaceable = areas.length > 0 && isTransformed(frame, rect, hosts);
       kids.push({
         areas,
         rect,
@@ -624,7 +630,8 @@ export function createObscuringComposer(opts: {
   const readLayout = (): string => {
     const parts: Array<number | string> = [];
     const list = frames();
-    for (const win of childAreas.keys()) {
+    const hosts = lazyHosts();
+    for (const [win, areas] of childAreas) {
       const el = frameIn(list, win);
       if (el !== undefined) {
         const r = el.getBoundingClientRect();
@@ -635,7 +642,8 @@ export function createObscuringComposer(opts: {
           r.right,
           r.bottom,
           ...contentInset(el),
-          isTransformed(el, r) ? 'x' : '',
+          // only a frame with areas is ever masked whole for its transform (as in compose): the others pay no walk
+          areas.length > 0 && isTransformed(el, r, hosts) ? 'x' : '',
         );
       } else if (isOpenDirectChild(win)) {
         parts.push('u'); // not placed (yet) and masked whole; a closed window is dropped by the next compose, so it leaves the gate

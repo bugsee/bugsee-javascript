@@ -420,3 +420,84 @@ describe('the layout signature sees a transform change that leaves the rect alon
     ]);
   });
 });
+
+describe('the transform walk is cheap on the sampling path (#792)', () => {
+  it('builds the shadow-host set ONCE per pass however many frames there are', () => {
+    let hostReads = 0;
+    const roots = [
+      {
+        querySelectorAll: () => [],
+        get host() {
+          hostReads++;
+          return {};
+        },
+      },
+    ];
+    const wins = [{}, {}, {}];
+    const els = wins.map((w) => ({
+      contentWindow: w,
+      parentElement: {},
+      getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 100, right: 100 }),
+    }));
+    const listeners = new Set<(e: unknown) => void>();
+    let mutate: () => void = () => undefined;
+    class FakeMO {
+      constructor(cb: () => void) {
+        mutate = cb;
+      }
+      observe = () => undefined;
+      disconnect = () => undefined;
+    }
+    const c = createObscuringComposer({
+      document: {
+        querySelectorAll: (sel: string) => (sel === 'iframe' ? els : []) as never,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        body: {},
+      } as never,
+      window: {
+        parent: { postMessage: vi.fn() },
+        addEventListener: (t: string, l: (e: unknown) => void) => {
+          if (t === 'message') listeners.add(l);
+        },
+        removeEventListener: () => undefined,
+        getComputedStyle: () => ({}),
+      } as never,
+      isTopFrame: true,
+      shadow: {
+        roots: () => roots,
+        all: () => roots,
+        subscribe: () => () => undefined,
+        discover: () => undefined,
+        ensure: () => undefined,
+      } as never,
+      mutationObserver: FakeMO as never,
+    });
+    c.start();
+    // frames 0 and 1 have areas, frame 2 sent an empty bubble
+    const send = (i: number, areas: SecureArea[]) => {
+      for (const l of listeners) l({ data: { __bugsee_secure_bubble: 1, areas }, source: wins[i] });
+    };
+    send(0, [FIELD]);
+    send(1, [FIELD]);
+    send(2, []);
+    hostReads = 0;
+    c.snapshot(); // one compose pass over 2 frames with areas
+    expect(hostReads).toBe(1);
+    hostReads = 0;
+    mutate(); // one signature pass (+ a compose when it changed)
+    expect(hostReads).toBeLessThanOrEqual(2); // once for the signature, at most once more for the compose it triggers
+  });
+});
+
+describe('a frame with no areas is not walked for the signature either (#792)', () => {
+  it('a transform change on a frame that holds nothing to mask does not re-post', () => {
+    const s = setup(frame({ ow: 100, oh: 100 }));
+    s.send([]);
+    s.mutate(); // settles the baseline
+    s.onCompose.mockClear();
+    s.f.style = { rotate: '90deg' };
+    s.mutate();
+    expect(s.onCompose).not.toHaveBeenCalled();
+  });
+});
