@@ -732,7 +732,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
     expect(replay).toContain(next); // without the returned set the oldest of all-input nodes is gone by now
   });
 
-  it('is renewed when taken again, and expires on its own', () => {
+  it('is returned within the window and expires on its own', () => {
     vi.useFakeTimers();
     const parent = div();
     const next = input({ type: 'text' });
@@ -743,27 +743,27 @@ describe('replacements already returned survive the cap for the window (#803 ite
     expect(latchSensitiveReplacements([])).not.toContain(next);
   });
 
-  it('a replacement taken again is the newest: the cap evicts the others first', () => {
+  it("the earlier field survives when the removal batch crowds 64 inputs into the SAME parent (the reviewer's variant)", () => {
     const parent = div();
-    const first = Array.from({ length: 64 }, () => input({ type: 'text' }));
-    latchSensitiveReplacements([removal(parent, secret()), addition(parent, ...first)]);
-    latchSensitiveReplacements([addition(parent, first[0])]); // taken again, renewed
-    const extra = input({ type: 'text' });
-    latchSensitiveReplacements([addition(parent, extra)]); // 65 returned: one must go
-    const out = latchSensitiveReplacements([]);
-    expect(out).toContain(first[0]);
-    expect(out).toContain(extra);
-    expect(out).not.toContain(first[1]);
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]); // batch 1: the new field, before the password goes
+    const crowd = Array.from({ length: 64 }, () => input({ type: 'text' }));
+    const batch = [removal(parent, secret()), addition(parent, ...crowd)];
+    const browser = latchSensitiveReplacements(batch);
+    const replay = latchSensitiveReplacements(batch);
+    expect(browser).toContain(next);
+    expect(replay).toContain(next); // `next` is no longer in the adds: only the returned set holds it, and it outlives the crowd the batch re-derives
+    for (const c of crowd) expect(replay).toContain(c);
   });
 
-  it('keeps at most 64: the oldest go', () => {
+  it('stays bounded: no more than the cap of the returned set plus the cap of the remembered adds survive a batch', () => {
     const parent = div();
-    const adds = Array.from({ length: 70 }, () => input({ type: 'text' }));
+    const adds = Array.from({ length: 300 }, () => input({ type: 'text' }));
     latchSensitiveReplacements([removal(parent, secret()), addition(parent, ...adds)]);
     const out = latchSensitiveReplacements([]);
-    expect(out).toHaveLength(64);
-    expect(out).toContain(adds[69]);
-    expect(out).not.toContain(adds[0]);
+    expect(out.length).toBeLessThanOrEqual(128);
+    expect(out).toContain(adds[299]); // the newest are derived from the adds
+    expect(out).not.toContain(adds[100]); // the middle is gone from both
   });
 });
 
@@ -796,7 +796,10 @@ describe('autocomplete modifier tokens name no field (#803 item 5)', () => {
 });
 
 describe('the window clock is monotonic where there is one (#803 item 6)', () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('reads performance.now, so a wall-clock step cannot move the window', () => {
     const wall = vi.spyOn(Date, 'now');
@@ -831,6 +834,5 @@ describe('the window clock is monotonic where there is one (#803 item 6)', () =>
     const late = input({ type: 'text' });
     latchSensitiveReplacements([addition(parent, late)]);
     expect(isLatchedSensitiveInput(late)).toBe(false);
-    vi.unstubAllGlobals();
   });
 });

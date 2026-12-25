@@ -67,6 +67,15 @@ const OPTIONS = {
 };
 const INERT: SensitiveStamp = { drain: () => undefined, stop: () => undefined };
 
+/** Is it stamped already? A node that cannot be read is NOT taken for stamped: the stamp is then attempted (fail closed). */
+function isStamped(el: Element): boolean {
+  try {
+    return el.getAttribute(PASSWORD_STAMP_ATTRIBUTE) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 /** Stamp the target of a record whose old `type` was sensitive. A throwing node costs only its own stamp. */
 function stampAll(records: readonly StampRecord[]): void {
   for (const record of ArrayFrom(records)) {
@@ -83,7 +92,7 @@ function stampAll(records: readonly StampRecord[]): void {
     try {
       // Already stamped: no write. Every write is an attribute record for the other observers (the WebView source refreshes on it),
       // and a replacement is handed back on every call of its window.
-      if ((replacement as Element).getAttribute(PASSWORD_STAMP_ATTRIBUTE) !== 'true') {
+      if (!isStamped(replacement as Element)) {
         (replacement as Element).setAttribute(PASSWORD_STAMP_ATTRIBUTE, 'true');
       }
     } catch {

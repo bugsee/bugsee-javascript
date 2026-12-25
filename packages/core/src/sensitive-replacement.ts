@@ -159,6 +159,24 @@ const trim = (adds: Map<unknown, Added>): void => {
   }
 };
 
+/**
+ * Bring the returned replacements back to their cap. Those a remembered add still derives (the next consumer of the same batch
+ * re-takes them from its own records) go first, oldest first; the ones ONLY this set remembers (an earlier batch's new field,
+ * already trimmed out of the adds) are kept ahead of them, then the oldest of those.
+ */
+const trimReturned = (mem: Memory): void => {
+  for (const pass of [true, false]) {
+    for (const node of [...mem.returned.keys()]) {
+      if (mem.returned.size <= MAX_RETURNED) {
+        return;
+      }
+      if (!pass || mem.adds.has(node)) {
+        mem.returned.delete(node);
+      }
+    }
+  }
+};
+
 const expire = <K>(map: Map<K, number>, now: number): void => {
   for (const [key, at] of map) {
     if (now - at > SWAP_WINDOW_MS) {
@@ -229,7 +247,7 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
     // 2. what was added (this batch, or one a moment ago) where a secret left, or under the same id / name / autocomplete
     const take = (input: unknown): void => {
       replacements.add(input);
-      mem.returned.set(input, now); // time renewed; a node taken again is matched in the adds' order, which is newest last
+      mem.returned.set(input, now);
       try {
         if (!isSensitiveInput(input)) {
           latchSensitiveInput(input);
@@ -263,12 +281,7 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
     }
   }
   trim(mem.adds);
-  for (const node of [...mem.returned.keys()]) {
-    if (mem.returned.size <= MAX_RETURNED) {
-      break;
-    }
-    mem.returned.delete(node);
-  }
+  trimReturned(mem);
   for (const node of mem.returned.keys()) {
     replacements.add(node);
   }
