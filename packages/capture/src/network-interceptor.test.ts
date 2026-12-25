@@ -370,4 +370,35 @@ describe('createNetworkInterceptor — a leaf that throws while the umbrella act
     const umbrella = createNetworkInterceptor(a, b);
     expect(() => umbrella.onAny(() => undefined)).toThrow('subscribe failed');
   });
+
+  it('a switch made by a leaf while the umbrella activates is applied once activation completes', () => {
+    const a = mkSource();
+    const b = mkSource();
+    const live = { a: 0, b: 0 };
+    const track = (src: typeof a, key: 'a' | 'b', onSubscribe?: () => void) => {
+      const real = src.onAny.bind(src);
+      src.onAny = ((handler: never) => {
+        live[key]++;
+        const off = real(handler);
+        onSubscribe?.();
+        return () => {
+          live[key]--;
+          off();
+        };
+      }) as never;
+    };
+    const umbrella = createNetworkInterceptor(a, b);
+    umbrella.setSourceEnabled(a, false); // a starts disabled; b's subscription then enables a and disables b
+    track(a, 'a');
+    track(b, 'b', () => {
+      umbrella.setSourceEnabled(a, true);
+      umbrella.setSourceEnabled(b, false);
+    });
+    const seen: string[] = [];
+    umbrella.onAny((_s, e) => seen.push(e.id));
+    expect(live).toEqual({ a: 1, b: 0 });
+    a.emit('complete', netEvent({ id: 'a' }));
+    b.emit('complete', netEvent({ id: 'b' }));
+    expect(seen).toEqual(['a']);
+  });
 });

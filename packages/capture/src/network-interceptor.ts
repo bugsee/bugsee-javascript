@@ -87,6 +87,17 @@ class NetworkInterceptor
       for (const source of this.#sources) {
         offs.push(this.#disabled.has(source) ? undefined : this.#subscribe(source));
       }
+      // A leaf that emitted while it subscribed may have switched a leaf (recorded in `#disabled`, which the loop above had already
+      // read for it): apply what was recorded before publishing.
+      this.#sources.forEach((source, index) => {
+        const live = offs[index];
+        if (live !== undefined && this.#disabled.has(source)) {
+          offs[index] = undefined; // first: a release that throws must not leave a stale handle
+          live();
+        } else if (live === undefined && !this.#disabled.has(source)) {
+          offs[index] = this.#subscribe(source);
+        }
+      });
     } catch (error) {
       for (const off of offs) {
         try {
