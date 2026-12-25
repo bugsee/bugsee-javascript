@@ -332,7 +332,7 @@ describe('clockFrom / defaultClock — CPU time, so preemption is not charged to
       (
         globalThis as unknown as { setTimeout(f: (v?: unknown) => void, ms: number): void }
       ).setTimeout(resolve, 300),
-    ); // let the worker start and spin (it needs this thread's loop)
+    ); // let the worker start and spin (it starts on its own thread; the pause only gives it time to spin up)
     const p0 = processCpu();
     const blocked = measure(() => {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);

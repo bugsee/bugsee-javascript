@@ -4,8 +4,9 @@
  * which is not exported either.
  *
  * Preference: THIS THREAD's CPU time (`process.threadCpuUsage`, Node >= 22.19 / 23.9), then the process-wide `process.cpuUsage`, then the
- * wall clock. The process-wide figure also counts every sibling worker thread of the process, and a worker_threads pool runs the other
- * test files exactly there, so a measurement would be inflated by neighbours. A busy machine does not inflate any CPU figure (a
+ * wall clock. The process-wide figure also counts every sibling worker thread of the process. Vitest's default forks pool (what this repo uses) keeps
+ * the other test files out of it, but a threads pool runs them exactly there, so there a measurement would be inflated by neighbours;
+ * this is the defensive choice for that configuration (#788). A busy machine does not inflate any CPU figure (a
  * descheduled thread accrues none), which is what a wall-clock bound got wrong. Every branch returns MICROSECONDS.
  */
 type Usage = { user: number; system: number };

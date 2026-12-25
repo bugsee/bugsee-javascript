@@ -56,7 +56,7 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
       (
         globalThis as unknown as { setTimeout(f: (v?: unknown) => void, ms: number): void }
       ).setTimeout(resolve, 300),
-    ); // let the worker start and spin (it needs this thread's loop)
+    ); // let the worker start and spin (it starts on its own thread; the pause only gives it time to spin up)
     const p0 = processCpu();
     const c0 = defaultCpuClock();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);

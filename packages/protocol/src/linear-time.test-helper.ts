@@ -77,7 +77,7 @@ type ClockGlobals = {
 };
 
 /**
- * Picks the clock every measurement here is taken on: this PROCESS'S CPU TIME, in milliseconds, where
+ * Picks the clock every measurement here is taken on: this THREAD'S CPU TIME (falling back to the process's), in milliseconds, where
  * the runtime exposes it, and the wall clock only where it does not.
  *
  * ⚠️ CPU TIME, NOT WALL TIME — the change that made the guard survive a loaded machine. Wall time
@@ -85,14 +85,14 @@ type ClockGlobals = {
  * a load average of 15 (a parallel coverage run, three other repositories' jobs) that is most of the
  * moments: one preempted sample inflates its side of a ratio by whatever the preemption cost, and no
  * amount of interleaving makes two samples get preempted equally. CPU time only advances while this
- * process is actually running, so preemption — the dominant noise under load — does not reach it at
+ * thread is actually running, so preemption — the dominant noise under load — does not reach it at
  * all. What it cannot remove (a slower core, a colder cache) is what the reference, measured in the
  * same rounds, divides out.
  *
  * It is THIS THREAD's CPU time (`process.threadCpuUsage`, Node >= 22.19 / 23.9) rather than the process-wide `cpuUsage` (#788): under
  * a worker_threads pool the neighbouring test files run as sibling threads of the SAME process and their CPU accrues into the
  * process total (a blocked-for-300-ms test read 288 ms of CPU). Where the runtime lacks it, the process-wide figure is the
- * fallback (vitest's default forks pool keeps that to this file's own work). Taken from an injected globals object so both branches are testable; this tier
+ * fallback (vitest's default forks pool keeps that to this file's own work). Taken from an injected globals object so every branch (thread CPU, process CPU, wall clock) is testable; this tier
  * compiles with neither the DOM nor the Node libs, hence the structural type rather than `process`.
  */
 export const clockFrom = (globals: ClockGlobals): (() => number) => {
