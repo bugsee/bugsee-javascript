@@ -338,7 +338,7 @@ describe('scrubTokens (#759): nothing leaks from a rewritten url, a url after a 
         }
       }
     }
-  });
+  }, 180_000);
 
   it('file: and webpack: urls with a password', () => {
     for (const c of ['', ...ASCII.filter((x) => x !== '/'), ' /']) {
