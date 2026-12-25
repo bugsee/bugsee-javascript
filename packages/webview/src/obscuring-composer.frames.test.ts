@@ -407,3 +407,58 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
     expect(swarm([A]).snapshot()).toEqual([FAIL_CLOSED_AREA]);
   });
 });
+
+describe('a frame scan that throws (a hostile or broken shadow root) cannot lose a verified child (#779 review)', () => {
+  const throwingRoot = {
+    querySelectorAll: () => {
+      throw new Error('scan failed');
+    },
+  };
+  const setupThrowing = () => {
+    const onError = vi.fn();
+    const listeners = new Set<(e: unknown) => void>();
+    const win: Record<string, unknown> = {
+      parent: { postMessage: vi.fn() },
+      addEventListener: (t: string, l: (e: unknown) => void) => {
+        if (t === 'message') listeners.add(l);
+      },
+      removeEventListener: () => undefined,
+    };
+    const onCompose = vi.fn();
+    const c = createObscuringComposer({
+      document: {
+        ...root([]),
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        body: {},
+      } as never,
+      window: win as never,
+      isTopFrame: true,
+      onCompose,
+      onError,
+      shadow: fakeShadow([throwingRoot]),
+    });
+    c.start();
+    const send = (source: unknown) => {
+      for (const l of listeners) l({ data: { __bugsee_secure_bubble: 1, areas: [A] }, source });
+    };
+    return { c, send, win, onError, onCompose };
+  };
+
+  it('a DIRECT child is kept (not lost) and the frame masks WHOLE, with the failure reported', () => {
+    const { c, send, win, onError } = setupThrowing();
+    expect(() => send({ parent: win })).not.toThrow();
+    expect(onError).toHaveBeenCalled();
+    expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+  });
+
+  it('a foreign window is still ignored when the scan throws', () => {
+    const { send, onError, onCompose } = setupThrowing();
+    onCompose.mockClear();
+    onError.mockClear();
+    send({ parent: {} });
+    expect(onError).toHaveBeenCalledTimes(1); // the scan failure, reported once
+    expect(onError).toHaveBeenCalled();
+    expect(onCompose).not.toHaveBeenCalled();
+  });
+});

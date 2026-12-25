@@ -344,13 +344,17 @@ export function createObscuringComposer(opts: {
     if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
       return; // not a current-version Bugsee bubble
     }
-    if (frameIn(frames(true), e.source) === undefined) {
-      // SECURITY: only a verified child frame of THIS frame is accepted. A DIRECT child we cannot place on any frame
-      // element (a late-inserted one, an exotic tree) must not be dropped: its fields would go unmasked. It is masked
-      // whole until it resolves. Any other window is foreign and ignored.
-      if (!isDirectChild(e.source)) {
-        return;
-      }
+    // SECURITY: only a verified child frame of THIS frame is accepted. A DIRECT child we cannot place on any frame
+    // element (a late-inserted one, an exotic tree, a scan that threw) must not be dropped: its fields would go
+    // unmasked. It is masked whole until it resolves. Any other window is foreign and ignored.
+    let placed = false;
+    try {
+      placed = frameIn(frames(true), e.source) !== undefined;
+    } catch (error) {
+      onError?.(error); // a root that cannot be scanned: the direct-child check below decides
+    }
+    if (!placed && !isDirectChild(e.source)) {
+      return;
     }
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
     childAreas.set(
