@@ -119,6 +119,9 @@ export function createDeferredTimers(
 
   return {
     scheduler: {
+      // The assembler's turn between slices of a report read (#749): the wrapper used to drop it, which left an edge report one long
+      // task. Only offered when the base has one (absent means no pacing), and read per call.
+      ...(base.yield !== undefined ? { yield: () => (base.yield as () => Promise<void>)() } : {}),
       setInterval(callback, ms) {
         const entry: Held = { callback, ms, alive: now() };
         const token = {};

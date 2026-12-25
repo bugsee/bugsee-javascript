@@ -270,6 +270,59 @@ async function seedSibling(
 }
 
 describe('launch — capture recovery (persist the rolling buffer)', () => {
+  // #749: a worker has no setImmediate, so its report assembly was one long task. The default scheduler now takes a MESSAGE turn
+  // (never a timer: a hidden page's workers can be throttled, and a timer cannot be relied on to deliver a slice's continuation).
+  describe('report assembly pacing (#749)', () => {
+    const slowClock = () => {
+      let now = 0;
+      return { wallNow: () => 1000, monotonicNow: () => (now += 20) }; // every reading is a whole slice
+    };
+    const countChannels = () => {
+      const Real = globalThis.MessageChannel;
+      const made = { count: 0 };
+      vi.stubGlobal(
+        'MessageChannel',
+        class extends Real {
+          constructor() {
+            super();
+            made.count += 1;
+          }
+        },
+      );
+      return made;
+    };
+    const lines = (n: number) => {
+      for (let i = 0; i < n; i += 1) console.log(`pace-line ${i}`);
+    };
+
+    it('takes message turns between slices by default, and the report still carries every line', async () => {
+      const made = countChannels();
+      const transport = uploadTransport();
+      const { scheduler: _inert, ...rest } = baseOptions({ transport, clock: slowClock() });
+      const client = track('tok', rest);
+      lines(6);
+      const before = made.count;
+      await client.logException(new Error('paced'));
+      await client.flush();
+      expect(made.count - before).toBeGreaterThan(1); // the hold's one turn, then the slices'
+      const put = findPut(transport);
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const text = strFromU8(files['logs.json'] as Uint8Array);
+      for (let i = 0; i < 6; i += 1) expect(text).toContain(`pace-line ${i}`);
+    });
+
+    it("an injected scheduler is the application's: its (absent) yield is honoured, no turns taken", async () => {
+      const made = countChannels();
+      const transport = uploadTransport();
+      const client = track('tok', baseOptions({ transport, clock: slowClock() }));
+      lines(6);
+      const before = made.count;
+      await client.logException(new Error('unpaced'));
+      await client.flush();
+      expect(made.count - before).toBe(1); // only the one-task hold of a logged report (#336)
+    });
+  });
+
   it('sends no user-agent header: a script-set one forces a CORS preflight the collector does not allow', async () => {
     const transport = uploadTransport();
     const client = track('tok', baseOptions({ transport }));

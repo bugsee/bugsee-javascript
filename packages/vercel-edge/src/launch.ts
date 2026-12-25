@@ -62,6 +62,7 @@ import {
 import { createEdgeAppIdentity, EDGE_APP_VERSION_HINT, warnToConsole } from './app-identity';
 import { createDeferredTimers, retryOnAdd } from './deferred-timers';
 import { createEdgeUnhandledRejectionProvider, type EdgeGlobalEvents } from './detection';
+import { edgeYield } from './edge-yield';
 import { buildEdgeEnvironment } from './environment';
 import {
   createEdgeRequestContextStore,
@@ -403,7 +404,7 @@ export function launchEdge(appToken: string, rawOptions: BugseeEdgeLaunchOptions
   // scheduler is the caller's and used as given.
   const deferred =
     options.scheduler === undefined
-      ? createDeferredTimers(defaultScheduler, undefined, options.onError)
+      ? createDeferredTimers({ ...defaultScheduler, yield: edgeYield }, undefined, options.onError)
       : undefined;
   const scheduler = deferred?.scheduler ?? options.scheduler;
   const memoryStoreOptions = {
