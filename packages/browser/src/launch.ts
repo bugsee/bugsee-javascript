@@ -1218,7 +1218,51 @@ const disabledResult = (disabled: BugseeClient): LaunchResult => ({
 const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
   url !== undefined ? { url } : {};
 
+/** What a failing build leaves for the wrapper to release: the instance's locks and IndexedDB handles, from the moment they exist. */
+interface BuildGuard {
+  coexistence?: { release(): unknown };
+  /** Stops the deferred permissions/GPU probe, armed before the failed-launch teardown opens. */
+  stopEnvCollection?: () => void;
+  /** Set by the build's own failed-launch teardown, which releases in the right order after the providers stopped. */
+  tornDown?: boolean;
+}
+
+// One step of a failed launch's teardown: told to `onError`, never thrown, so the launch's own error is the one that propagates.
+function quietlyReport(step: () => void, onError: BugseeLaunchOptions['onError']): void {
+  try {
+    step();
+  } catch (stepError) {
+    reportGuarded(onError, stepError);
+  }
+}
+
+// The build, with a guard around the span BEFORE its own failed-launch teardown opens (#804): the coexistence (instance lock +
+// IndexedDB handles) is created ~430 lines before that `try`, and a host-injected seam (`clock.wallNow()`) can throw in between.
+// This guard releases the coexistence and ends the deferred environment probe, the two things that span arms before a throw can
+// reach it. The later resources (the capture store's cleanup scan, the flip watch, the origin hooks) are NOT covered: nothing
+// between them and the `try` is known to throw a host error EXCEPT the page window's `Error` read inside installAsyncOrigins, which
+// predates this guard (flip watch left observing). If that is hardened or another throwing line is found, move the `try` above it.
 async function buildLaunch(
+  appToken: string,
+  options: BugseeLaunchOptions,
+  sendThrough: HttpTransport,
+  early?: EarlyErrorBuffer,
+  earlyResources?: EarlyResourceBuffer,
+): Promise<LaunchResult> {
+  const guard: BuildGuard = {};
+  try {
+    return await buildLaunchGuarded(guard, appToken, options, sendThrough, early, earlyResources);
+  } catch (error) {
+    if (guard.tornDown !== true) {
+      quietlyReport(() => guard.stopEnvCollection?.(), options.onError);
+      quietlyReport(() => guard.coexistence?.release(), options.onError);
+    }
+    throw error;
+  }
+}
+
+async function buildLaunchGuarded(
+  guard: BuildGuard,
   appToken: string,
   options: BugseeLaunchOptions,
   sendThrough: HttpTransport,
@@ -1317,6 +1361,7 @@ async function buildLaunch(
         ? { deleteDrainedLegacyDatabases: options.deleteDrainedLegacyDatabases }
         : {}),
   });
+  guard.coexistence = coexistence;
   const bundleStore = coexistence.bundleStore;
   if (bundleStore !== undefined) {
     services.addService(defineService(BundleStoreToken, () => bundleStore));
@@ -1362,6 +1407,9 @@ async function buildLaunch(
   // the GLOBAL navigator, and values from a different navigator would be merged into the wrong environment.
   let asyncEnv: AsyncEnvironment | undefined;
   let envCollectionStopped = false;
+  guard.stopEnvCollection = (): void => {
+    envCollectionStopped = true;
+  };
   const winNavigator = hostRead(
     () => (win as { navigator?: NavigatorLike }).navigator,
     options.onError,
@@ -2913,15 +2961,10 @@ async function buildLaunch(
     };
     return { client: publicClient, internals };
   } catch (error) {
+    guard.tornDown = true; // this teardown releases the coexistence itself, after the providers stopped
     // Every step is absorbed on its own (a host-patched listener API can throw from any of them): one failure must neither skip the rest
     // (the lock release included) nor replace the launch's own error.
-    const quietly = (step: () => void): void => {
-      try {
-        step();
-      } catch (stepError) {
-        reportGuarded(options.onError, stepError); // told, never thrown: the launch's own error is the one that propagates
-      }
-    };
+    const quietly = (step: () => void): void => quietlyReport(step, options.onError);
     quietly(() => asyncOrigins?.stop());
     quietly(() => releaseFlipWatch?.());
     // The providers (input, UI breadcrumbs, ...) were started by `client.launch()` and hold DOM listeners and shared observers: stop the

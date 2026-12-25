@@ -28,8 +28,12 @@ export interface CaptureCoordinator {
   addProvider(provider: CaptureProvider): void;
   /** Start every enabled registered provider with the launch options. Throws if already started. */
   start(options: OptionsContainer, isEnabled: OptionGate): void;
-  /** Stop all started providers; idempotent. */
-  stop(): void;
+  /**
+   * Stop all started providers; idempotent. Returns the failures of providers whose stop() threw INSTEAD of reporting them: the
+   * caller reports them once its own transition is complete (a host onError may relaunch synchronously and must meet a fully
+   * stopped client).
+   */
+  stop(): unknown[];
   /**
    * Tell every started provider that a report snapshot over `window` is about to be taken (CaptureProvider.prepareSnapshot).
    * Isolated like start/stop: a throwing provider is reported and never costs the others. Returns the report-time extras
@@ -133,9 +137,9 @@ export function createCaptureCoordinator(
       return extras;
     },
 
-    stop(): void {
-      // Detach the session first and report only AFTER every stop() has run: a reporter that relaunches would
-      // otherwise have its fresh providers stopped by this (stale) loop.
+    stop(): unknown[] {
+      // Detach the session first; the failures go back to the caller, who reports them after every stop() and its own
+      // transition: a reporter that relaunches would otherwise have its fresh providers stopped by this (stale) loop.
       const running = [...started];
       started.clear();
       session = null;
@@ -147,7 +151,7 @@ export function createCaptureCoordinator(
           errors.push(error);
         }
       }
-      for (const error of errors) report(error);
+      return errors;
     },
   };
 }
