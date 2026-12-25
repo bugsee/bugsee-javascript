@@ -1749,6 +1749,11 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
       'x://h/a?p=//',
       'x://h/a?r=/Users/bob&',
       'x:///home/bob//',
+      '/x/data:t,b ',
+      '/x/file://a,b@',
+      '/x/file://a,b,c(d',
+      '/x/data:',
+      ':///x@:///x@',
     ]) {
       expect(ratioOf(repeated(unit), 10000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
     }
@@ -2325,7 +2330,8 @@ describe('scrubTokens: review round 3 of #755', () => {
 
   it.each([
     ['/data:BDX9x://h', 'data:%3Credacted%3E'],
-    ['\\/data:?token=TKX9file://}', 'data:%3Credacted%3E}'],
+    // (#777: the `}` is part of the body, as it is for a data: url after any other delimiter)
+    ['\\/data:?token=TKX9file://}', 'data:%3Credacted%3E'],
   ])('the body of a data: url inside a path token is no url: %s', (text, expected) => {
     expect(scrubTokens(text)).toBe(expected);
   });
@@ -2421,5 +2427,63 @@ describe('scrubTokens: the token goes to the frame rules with its userinfo names
     const out = scrubTokens(text);
     expect(out).not.toContain('NMSEC');
     expect(out).not.toContain('bob');
+  });
+});
+
+describe('scrubTokens: a data: body after a path segment, a punctuated userinfo name in a path token (#777)', () => {
+  it.each([
+    ['/x/data:text/plain,BODYSEC', 'BODYSEC'],
+    ['/x/y/DATA:text/plain,BODYSEC', 'BODYSEC'],
+    ['at /x/data:text/plain,BODYSEC (a.js:1:2)', 'BODYSEC'],
+    ['(/x/data:text/plain,BODYSEC)', 'BODYSEC'],
+    ['/x/data:;base64,BODYSEC:1:2', 'BODYSEC'],
+    ['/x/data:text/plain,a-https://u:PWSEC@h/q', 'PWSEC'],
+    ['/x/data:text/plain,a-https://u:PWSEC@h/q', 'a-https'],
+    [String.raw`"\/x\/data:text\/plain,BODYSEC"`, 'BODYSEC'],
+    ['x://h/a/data:text/plain,BODYSEC', 'BODYSEC'],
+    ['/x/data:/x,BODYSEC', 'BODYSEC'],
+    ['/x/data:/x/y,BODYSEC', 'BODYSEC'],
+    ['C:\\x\\data:text/plain,BODYSEC', 'BODYSEC'],
+    ['"C:\\\\x\\\\data:text/plain,BODYSEC"', 'BODYSEC'],
+    ['C:\\data:text/plain,BODYSEC', 'BODYSEC'],
+  ])('the body is gone: %s', (text, secret) => {
+    expect(scrubTokens(text)).not.toContain(secret);
+  });
+
+  it.each([
+    ['/x/file://NAMESEC,TAILSEC@h/a', ['NAMESEC', 'TAILSEC']],
+    ['/x/file://NAMESEC;TAILSEC@h/a', ['NAMESEC', 'TAILSEC']],
+    ['/x/y/webpack://NAMESEC,TAILSEC@h/a?v=2', ['NAMESEC', 'TAILSEC']],
+    ['/x/https://NAMESEC,TAILSEC@h/a', ['NAMESEC', 'TAILSEC']],
+    ['/x/file://NAME(SEC,TAIL)SEC@h/a', ['NAME', 'TAIL']],
+    ['a /x/file://NAMESEC,TAILSEC@h/a b', ['NAMESEC', 'TAILSEC']],
+    [String.raw`\/x\/file:\/\/NAMESEC,TAILSEC@h\/a`, ['NAMESEC', 'TAILSEC']],
+  ])('the whole name is gone: %s', (text, secrets) => {
+    const out = scrubTokens(text);
+    for (const s of secrets) expect(out).not.toContain(s);
+  });
+
+  it.each([
+    '/app//a,b@/Users/bob/x',
+    'at /app//a,b@/home/bob/x.js:1:2',
+    'x /a//(b@/Users/bob/c',
+  ])('a `//…@` that is no url authority does not swallow the home path behind it: %s', (text) => {
+    expect(scrubTokens(text)).not.toContain('bob');
+  });
+
+  it('a url path segment that starts with data: is redacted whole (over-redaction on purpose)', () => {
+    expect(scrubTokens('https://h/api/data:export')).toBe('https://h/api/data:%3Credacted%3E');
+  });
+
+  it('leaves ordinary urls and paths alone', () => {
+    for (const t of [
+      'https://h/a/metadata:x/b',
+      'C:\\app\\metadata:x\\b.js:1:2',
+      '/app/my-data:x/b.js:1:2',
+      'https://h/a,b@c',
+      '/app/a//b,c@d',
+      'at f (/app/src/a.js:1:2)',
+    ])
+      expect(scrubTokens(t), t).toBe(t);
   });
 });
