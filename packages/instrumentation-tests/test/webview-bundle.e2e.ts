@@ -270,16 +270,16 @@ const GZIP_BUDGET = 98 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // limit, 99,328 B, exceeded by 69 B). Real feature code in the shared composer: the stored-focus rule behind every whole-frame fail-closed answer, the focused whole-frame constant and
 // the once-per-episode failure report. 955 B of gzip headroom (and 90 B of raw) left; #783 (border and padding offset) shares what is left.
 // Raised again, on purpose, raw to 284 KiB (290,816 B), gzip unchanged (98 KiB, 100,352 B), under the owner's standing approval for the Web API audit series (2026-12-25, #783 with
-// the #789 fixes, measured on the shipped artifact on main at 349012702, the #786 merge): 289,702 B raw / 99,397 B gzip on main to 290,096 B raw / 99,604 B gzip with this change, after the review fixes (outward rounding, computed fractional borders, the post-compose stop check) (+394 / +207;
+// the #789 fixes, measured on the shipped artifact on main at 349012702, the #786 merge): 289,702 B raw / 99,397 B gzip on main to 290,403 B raw / 99,770 B gzip with this change, after the review fixes (outward rounding, computed fractional borders, the post-compose stop check) and the #793 clip to the frame rect (+701 / +373;
 // the 283 KiB raw limit, 289,792 B, exceeded by 194 B). Real feature code in the shared composer (`obscuring-composer.ts`): the content-origin inset (border + computed padding) read per
-// child, carried in the layout signature, and the stop() guard and compose-failure invalidation. 720 B of raw headroom, 748 B of gzip left.
+// child, carried in the layout signature, and the stop() guard and compose-failure invalidation. 413 B of raw headroom, 582 B of gzip left.
 const RAW_BUDGET = 284 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /
 // 4,368 B gzip on main (#771) to 11,427 B raw / 4,646 B gzip with #767 (+833 / +278; the 10.5 KiB raw limit, 10,752 B, exceeded by 675 B, and the 4.5 KiB gzip limit, 4,608 B, by 38 B). Real feature code: the composer's caps. The rest of the new headroom is for #768.
-// Raised again (2026-12-25, #783 with the #789 fixes, same measure): the same composer code in the sub-frame script, 12,250 B raw / 5,016 B gzip on main to 12,609 B raw / 5,181 B gzip
-// (+359 / +165; the 12 KiB raw limit, 12,288 B, exceeded by 225 B, and the 5 KiB gzip limit, 5,120 B, by 24 B): raw to 13 KiB (13,312 B, 703 B left), gzip to 5.5 KiB (5,632 B, 451 B left).
+// Raised again (2026-12-25, #783 with the #789 fixes, same measure): the same composer code in the sub-frame script, 12,250 B raw / 5,016 B gzip on main to 12,918 B raw / 5,327 B gzip, with the #793 clip
+// (+668 / +311; the 12 KiB raw limit, 12,288 B, exceeded by 225 B, and the 5 KiB gzip limit, 5,120 B, by 24 B): raw to 13 KiB (13,312 B, 394 B left), gzip to 5.5 KiB (5,632 B, 305 B left).
 const FRAME_RAW_BUDGET = 13 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 const FRAME_GZIP_BUDGET = 5.5 * KB;

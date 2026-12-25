@@ -38,12 +38,13 @@ function fakeWin(scroll: { scrollX?: number; scrollY?: number } = {}) {
     },
   };
 }
+// placed child areas are clipped to the (100 x 100) frame (#793), so a fixture index wraps to stay inside it
 const area = (i: number): SecureArea => ({
   type: 'text',
-  top: i,
-  left: i,
-  bottom: i + 1,
-  right: i + 1,
+  top: i % 50,
+  left: i % 50,
+  bottom: (i % 50) + 1,
+  right: (i % 50) + 1,
 });
 const many = (n: number): SecureArea[] => Array.from({ length: n }, (_, i) => area(i));
 const bubble = (areas: unknown[]) => ({ __bugsee_secure_bubble: 1, areas });
@@ -276,7 +277,12 @@ describe('the composed total', () => {
     const win = fakeWin();
     const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
     c.start();
-    win.fire('message', { data: bubble([area(1.7e308)]), source: w });
+    win.fire('message', {
+      data: bubble([
+        { type: 'text', top: 1.7e308, left: 1.7e308, bottom: 1.7e308, right: 1.7e308 },
+      ]),
+      source: w,
+    });
     expect(onCompose).toHaveBeenLastCalledWith([FAIL_CLOSED_AREA]);
   });
 
@@ -293,7 +299,12 @@ describe('the composed total', () => {
     const win = fakeWin();
     const c = createObscuringComposer({ document: doc, window: win, isTopFrame: false });
     c.start();
-    win.fire('message', { data: bubble([area(1.7e308)]), source: w });
+    win.fire('message', {
+      data: bubble([
+        { type: 'text', top: 1.7e308, left: 1.7e308, bottom: 1.7e308, right: 1.7e308 },
+      ]),
+      source: w,
+    });
     const sent = win.parent.postMessage.mock.calls.at(-1)?.[0] as { areas: unknown[] };
     expect(sent.areas).toEqual([FAIL_CLOSED_AREA]);
     expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
