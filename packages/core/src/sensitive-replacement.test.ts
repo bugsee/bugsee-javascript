@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLatchedSensitiveInput, isSensitiveInput, latchSensitiveInput } from './sensitive-input';
+import { isLatchedSensitiveInput, latchSensitiveInput } from './sensitive-input';
 import { forgetRecentReplacements, latchSensitiveReplacements } from './sensitive-replacement';
 
 beforeEach(() => forgetRecentReplacements());
@@ -253,18 +253,24 @@ describe('an added WRAPPER', () => {
 });
 
 describe('what it returns', () => {
-  it('only the inputs it newly latched: a live-sensitive or already latched one is not reported', () => {
+  it('every replacement, newly latched or not (the latch is shared: another observer may have latched it first)', () => {
     const parent = div();
-    const live = input({ type: 'password' });
     const already = input({ type: 'text' });
     latchSensitiveInput(already);
     const fresh = input({ type: 'text' });
     const out = latchSensitiveReplacements([
       removal(parent, secret()),
-      addition(parent, live, already, fresh),
+      addition(parent, already, fresh),
     ]);
-    expect(out).toEqual([fresh]);
-    expect(isSensitiveInput(live)).toBe(true);
+    expect(out).toEqual([already, fresh]);
+  });
+
+  it('a second consumer of the SAME batch gets the replacements back too (browser, replay and webview share the latch)', () => {
+    const parent = div();
+    const fresh = input({ type: 'text' });
+    const batch = [removal(parent, secret()), addition(parent, fresh)];
+    expect(latchSensitiveReplacements(batch)).toEqual([fresh]);
+    expect(latchSensitiveReplacements(batch)).toEqual([fresh]);
   });
 
   it('accepts array-likes (a NodeList) for the node lists', () => {
@@ -418,9 +424,9 @@ describe('a swap that lands in two batches (an animated swap)', () => {
     expect(isLatchedSensitiveInput(next)).toBe(false);
   });
 
-  it('a primitive in addedNodes is not remembered', () => {
+  it('a text node or a primitive in addedNodes is not remembered or reported', () => {
     const parent = div();
-    latchSensitiveReplacements([addition(parent, 5, null)]);
+    latchSensitiveReplacements([addition(parent, 5, null, { nodeType: 3 })]);
     expect(latchSensitiveReplacements([removal(parent, secret())])).toEqual([]);
   });
 });
@@ -441,5 +447,112 @@ describe('an input whose sensitivity cannot be read', () => {
       latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]),
     ).not.toThrow();
     expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+});
+
+describe('the window rolls, and the cap never cuts a batch', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('a removal 990 ms after an unrelated batch still meets an addition 20 ms later', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(div(), input())]);
+    vi.advanceTimersByTime(990);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    vi.advanceTimersByTime(20);
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a lost key expires on its own', () => {
+    vi.useFakeTimers();
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
+    vi.advanceTimersByTime(1001);
+    latchSensitiveReplacements([removal(div(), secret())]); // a fresh loss elsewhere
+    const next = input({ type: 'text', id: 'pw' });
+    latchSensitiveReplacements([addition(div(), next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('a replacement followed by 70 text nodes in the SAME batch is still latched', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const text = Array.from({ length: 70 }, () => ({ nodeType: 3 }));
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, next, ...text)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an unchanged memory is not re-scanned on every batch', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const wrapper = div(next);
+    const query = vi.spyOn(wrapper, 'querySelectorAll');
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+    expect(query).toHaveBeenCalledTimes(1);
+    latchSensitiveReplacements([
+      { type: 'childList', target: div(), addedNodes: [], removedNodes: [] },
+    ]);
+    latchSensitiveReplacements([]);
+    expect(query).toHaveBeenCalledTimes(1);
+    latchSensitiveReplacements([removal(div(), secret())]); // a NEW loss: the remembered node is matched again
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the remembered additions', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('an addition expires on its own, and is kept at exactly the window', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const kept = input({ type: 'text' });
+    const stale = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, stale)]);
+    vi.advanceTimersByTime(1);
+    latchSensitiveReplacements([addition(parent, kept)]);
+    vi.advanceTimersByTime(1000); // stale is 1001 ms old, kept exactly 1000
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(stale)).toBe(false);
+    expect(isLatchedSensitiveInput(kept)).toBe(true);
+  });
+
+  it('a node seen again is the newest for the cap', () => {
+    const parent = div();
+    const first = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, first)]);
+    for (let i = 0; i < 63; i += 1) latchSensitiveReplacements([addition(parent, input())]);
+    latchSensitiveReplacements([addition(parent, first)]); // seen again: now the newest
+    for (let i = 0; i < 5; i += 1) latchSensitiveReplacements([addition(parent, input())]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(first)).toBe(true);
+  });
+
+  it('text nodes do not use up the cap', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      addition(parent, next, ...Array.from({ length: 70 }, () => ({ nodeType: 3 }))),
+    ]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a bare input without querySelectorAll is remembered', () => {
+    const parent = div();
+    const next = { localName: 'input', type: 'text', getAttribute: () => null };
+    latchSensitiveReplacements([addition(parent, next)]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a NEW key lost from an already lost parent matches a remembered node again', () => {
+    const parent = div();
+    const elsewhere = input({ type: 'text', id: 'pw' });
+    latchSensitiveReplacements([removal(parent, secret())]); // parent lost, no key
+    latchSensitiveReplacements([addition(div(), elsewhere)]);
+    expect(isLatchedSensitiveInput(elsewhere)).toBe(false);
+    latchSensitiveReplacements([removal(parent, input({ type: 'password', id: 'pw' }))]);
+    expect(isLatchedSensitiveInput(elsewhere)).toBe(true);
   });
 });

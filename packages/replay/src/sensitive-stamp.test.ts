@@ -2,6 +2,7 @@
 
 import {
   forgetRecentReplacements,
+  latchSensitiveReplacements,
   PASSWORD_STAMP_ATTRIBUTE,
   SENSITIVE_INPUT_SELECTOR,
 } from '@bugsee/core';
@@ -129,6 +130,24 @@ describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
     await settle();
     expect(stamped(swapped)).toBe(true);
     expect(swapped.matches(SENSITIVE_INPUT_SELECTOR)).toBe(true);
+    stamp.stop();
+  });
+
+  it('stamps the replacement although ANOTHER observer (the browser latch watch) latched it first (#773)', async () => {
+    // the browser SDK's watch starts at launch, replay's stamp lazily after it: its callback runs first on the same batch
+    const first = new MutationObserver((records) => latchSensitiveReplacements(records as never));
+    first.observe(document, { childList: true, subtree: true });
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    await settle();
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    first.disconnect();
+    expect(stamped(swapped)).toBe(true);
     stamp.stop();
   });
 
