@@ -294,12 +294,20 @@ export function createObscuringComposer(opts: {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     const composed = composeOrFailClosed();
-    if (isTopFrame) {
-      onCompose?.(
-        bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
-      );
-    } else {
-      window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed) }, '*');
+    try {
+      if (isTopFrame) {
+        onCompose?.(
+          bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
+        );
+      } else {
+        window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed) }, '*');
+      }
+    } catch (error) {
+      // the scroll read (or the post) failed on a freshness or bubble path: a push that never arrives leaves native's list
+      // stale, so answer with the whole-frame rect instead of throwing into the page or the source
+      reportCompose(error);
+      failClosed();
+      return;
     }
     if (composeOk) {
       composeBroken = false; // the whole push worked (the scroll read and the post too): the next failure is a new episode
@@ -474,8 +482,10 @@ export function createObscuringComposer(opts: {
         source.invalidate(); // this post is the new baseline for the change gate
         emit();
       } catch (error) {
+        /* v8 ignore start -- defence in depth: source.snapshot() and emit() contain every failure themselves, so nothing reaches here; kept so a future throw still fails closed */
         reportCompose(error);
         failClosed();
+        /* v8 ignore stop */
       }
     },
     start(): void {

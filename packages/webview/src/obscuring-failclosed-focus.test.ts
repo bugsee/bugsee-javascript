@@ -35,6 +35,7 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
   const postMessage = vi.fn();
   let scrollBroken = false;
   let collectorBroken = false;
+  let iframeTop = 10;
   let mutate: () => void = () => undefined;
   class FakeMO {
     constructor(cb: () => void) {
@@ -64,7 +65,7 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
     contentWindow: childWin,
     getBoundingClientRect: () => {
       if (broken) throw new Error('iframe detached mid-compose');
-      return { top: 10, left: 10, bottom: 110, right: 110 };
+      return { top: iframeTop, left: 10, bottom: iframeTop + 100, right: 110 };
     },
   };
   const own = {
@@ -111,6 +112,9 @@ function setup(opts: { ownFocused?: boolean; isTopFrame?: boolean; ownCount?: nu
       broken = false;
     },
     mutate: () => mutate(),
+    moveIframe: () => {
+      iframeTop += 1;
+    },
     breakCollector: () => {
       collectorBroken = true;
     },
@@ -298,10 +302,13 @@ describe('onError is reported once per failure episode (not on every freshness c
     s.bubble([FOCUSED_CHILD]);
     s.onError.mockClear();
     s.breakCompose();
-    s.mutate();
-    s.mutate();
-    s.mutate();
+    s.onCompose.mockClear();
+    for (let i = 0; i < 3; i++) {
+      s.moveIframe();
+      s.mutate();
+    }
     expect(s.onError).toHaveBeenCalledTimes(1);
+    expect(s.onCompose).toHaveBeenCalledTimes(3); // an unreadable signature is never "unchanged": every check re-posts
     expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]); // and the answer keeps the signal
   });
 
@@ -357,5 +364,31 @@ describe('onError is reported once per failure episode (not on every freshness c
       'iframe detached mid-compose',
       'collector failed',
     ]);
+  });
+
+  it('a scroll read that throws on the freshness path still pushes the whole-frame rect (never a stale list), reported once', () => {
+    const s = setup();
+    s.bubble([FOCUSED_CHILD]);
+    s.onError.mockClear();
+    s.onCompose.mockClear();
+    s.breakScroll();
+    for (let i = 0; i < 3; i++) {
+      s.moveIframe();
+      s.mutate();
+    }
+    expect(s.onCompose).toHaveBeenCalledTimes(3);
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    expect(s.onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a scroll read that throws while a child bubble is handled does not escape the listener and fails closed', () => {
+    const s = setup();
+    s.onError.mockClear();
+    s.onCompose.mockClear();
+    s.breakScroll();
+    expect(() => s.bubble([FOCUSED_CHILD])).not.toThrow();
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
+    expect(() => s.bubble([FOCUSED_CHILD])).not.toThrow();
+    expect(s.onError).toHaveBeenCalledTimes(1);
   });
 });
