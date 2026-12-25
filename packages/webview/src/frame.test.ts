@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launchFrame, launchFrameWithSeams, VERSION } from './frame';
 import { SDK_VERSION } from './launch';
+import { SECURE_INPUT_SELECTOR } from './obscuring-source';
 import { getShadowTracker, setShadowErrorSink } from './shadow-roots';
 
 const secureEl = (top: number) => ({
@@ -50,6 +51,33 @@ describe('the sub-frame script', () => {
     expect(message.__bugsee_secure_bubble).toBe(1);
     expect(message.areas).toEqual([{ type: 'text', top: 10, left: 11, bottom: 12, right: 13 }]);
     expect(SECURE).toContain('password');
+  });
+
+  it('keeps masking a field whose show-password toggle flipped type away from password (latch, #766)', () => {
+    const el = secureEl(20);
+    let flipped = false;
+    const doc = {
+      ...fakeDoc(),
+      // After the flip the live selector no longer matches; only the (generic) input query still finds it.
+      querySelectorAll: (sel: string) =>
+        (sel === SECURE_INPUT_SELECTOR
+          ? flipped
+            ? []
+            : [el]
+          : sel.startsWith('input')
+            ? [el]
+            : []) as never,
+    };
+    const listeners: Record<string, () => void> = {};
+    const { w, postMessage } = subWindow();
+    w.addEventListener = (type: string, fn: () => void) => {
+      listeners[type] = fn;
+    };
+    live.push(launchFrameWithSeams({ window: w, document: doc }));
+    flipped = true;
+    listeners.scroll?.();
+    const last = postMessage.mock.calls.at(-1)?.[0] as { areas: unknown[] };
+    expect(last.areas).toEqual([{ type: 'text', top: 20, left: 21, bottom: 22, right: 23 }]);
   });
 
   it('is inert in the TOP frame (the full bundle owns masking there)', () => {

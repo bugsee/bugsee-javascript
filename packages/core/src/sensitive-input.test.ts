@@ -3,6 +3,7 @@ import {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
   isSensitiveInput,
+  isSensitiveInputType,
   RRWEB_MARKER_SELECTOR,
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
@@ -124,5 +125,19 @@ describe('replay opt-in marker selectors', () => {
     expect(BUGSEE_MASK_SELECTOR).toBe('.bugsee-mask,[data-bugsee-mask]');
     expect(BUGSEE_BLOCK_SELECTOR).toBe('.bugsee-block,[data-bugsee-block]');
     expect(RRWEB_MARKER_SELECTOR).toBe('.rr-block,.rr-mask');
+  });
+});
+
+describe('isSensitiveInputType', () => {
+  it.each(['password', 'PASSWORD', 'tel', 'Hidden'])('is true for %s', (v) => {
+    expect(isSensitiveInputType(v)).toBe(true);
+  });
+  it.each(['text', 'search', '', null, undefined, 5, {}])('is false for %s', (v) => {
+    expect(isSensitiveInputType(v)).toBe(false);
+  });
+  it('agrees with isSensitiveInput on every derived type (one definition)', () => {
+    for (const t of ['password', 'tel', 'hidden', 'text']) {
+      expect(isSensitiveInputType(t)).toBe(isSensitiveInput({ type: t }));
+    }
   });
 });

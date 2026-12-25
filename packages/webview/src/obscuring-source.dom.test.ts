@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { SECURE_INPUT_SELECTOR } from './obscuring-source';
+import {
+  collectSecureAreas,
+  createObscuringSource,
+  SECURE_INPUT_SELECTOR,
+} from './obscuring-source';
+import { getShadowTracker } from './shadow-roots';
 
 // The native-side masking floor, asserted against REAL elements.
 //
@@ -70,5 +75,120 @@ describe('the WebView secure-input floor', () => {
 
   it('is a selector the DOM can actually parse', () => {
     expect(() => document.createElement('div').matches(SECURE_INPUT_SELECTOR)).not.toThrow();
+  });
+});
+
+// #766 — a show-password toggle flips `type` away from `password`; the live selector then stops matching and
+// native would unmask the field (and stop hiding the keyboard) while the plaintext is on screen. A field that
+// has matched once is LATCHED: it stays secure until `.bugsee-show` is set on it.
+describe('the secure-input latch (show-password toggle)', () => {
+  const field = (html: string): HTMLInputElement => {
+    document.body.innerHTML = html;
+    return document.querySelector('input') as HTMLInputElement;
+  };
+  const areas = (): ReturnType<typeof collectSecureAreas> => collectSecureAreas(document);
+
+  it('keeps the area and the focus flag after type=password flips to text', () => {
+    const el = field('<input type="password">');
+    el.focus();
+    expect(areas()).toHaveLength(1);
+    el.type = 'text';
+    expect(el.matches(SECURE_INPUT_SELECTOR)).toBe(false);
+    const after = areas();
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ type: 'text', focused: true });
+  });
+
+  it('a field that was NEVER secure is not reported', () => {
+    field('<input type="text">');
+    areas();
+    expect(areas()).toEqual([]);
+  });
+
+  it('`.bugsee-show` still opts a latched field out, and removing it re-secures', () => {
+    const el = field('<input type="password">');
+    areas();
+    el.type = 'text';
+    el.classList.add('bugsee-show');
+    expect(areas()).toEqual([]);
+    el.classList.remove('bugsee-show');
+    expect(areas()).toHaveLength(1);
+  });
+
+  it('survives text -> password -> text', () => {
+    const el = field('<input type="text">');
+    el.type = 'password';
+    expect(areas()).toHaveLength(1);
+    el.type = 'text';
+    expect(areas()).toHaveLength(1);
+    el.type = 'password';
+    el.type = 'text';
+    expect(areas()).toHaveLength(1);
+  });
+
+  it('survives detach and re-insert', () => {
+    const el = field('<input type="password">');
+    areas();
+    el.type = 'text';
+    el.remove();
+    expect(areas()).toEqual([]);
+    document.body.appendChild(el);
+    expect(areas()).toHaveLength(1);
+  });
+
+  it('reports a latched field once even when it matches again', () => {
+    const el = field('<input type="password">');
+    areas();
+    el.type = 'text';
+    el.type = 'password';
+    expect(areas()).toHaveLength(1);
+  });
+
+  it('latches a flip that happens BEFORE any collection, from the mutation record old value', async () => {
+    const el = field('<input type="password">');
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: () => undefined,
+    });
+    src.start();
+    el.type = 'text'; // flipped with no collection in between
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
+  it('latches from an old value that is any sensitive type (tel), not an arbitrary one', async () => {
+    const el = field('<input type="search">');
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    el.type = 'text';
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toEqual([]);
+    el.type = 'tel';
+    el.type = 'text';
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
+  it('an unrelated attribute change whose old value looks like a sensitive type does not latch', async () => {
+    const el = field('<input type="text" class="password">');
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    el.className = 'other';
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toEqual([]);
+    src.stop();
+  });
+
+  it('a field inside a shadow root is latched too', () => {
+    getShadowTracker();
+    document.body.innerHTML = '';
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input type="password">';
+    areas();
+    (root.querySelector('input') as HTMLInputElement).type = 'text';
+    expect(areas()).toHaveLength(1);
   });
 });
