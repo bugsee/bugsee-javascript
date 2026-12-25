@@ -1689,7 +1689,7 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
     process?: { cpuUsage?(): { user: number; system: number } };
   };
   // CPU time of this process where the host has it (a descheduled process accrues none, so a busy machine does not inflate it), the
-  // wall clock (ms) otherwise. Microseconds vs ms: only ever compared with itself, as a ratio.
+  // wall clock otherwise (ms scaled to microseconds, so the 1 ms floor below holds on both paths).
   const now = (): number => {
     const cpu = host.process?.cpuUsage?.();
     return cpu === undefined ? host.performance.now() * 1000 : cpu.user + cpu.system;
@@ -1744,7 +1744,7 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
       expect(ratioOf(repeated(unit), 30000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
     }
     expect(ratioOf((n) => `x://${'['.repeat(n)}`, 30000)).toBeLessThan(MAX_RATIO);
-    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 6000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 30000)).toBeLessThan(MAX_RATIO);
     expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 30000)).toBeLessThan(MAX_RATIO);
   }, 180_000);
 });

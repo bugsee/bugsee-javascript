@@ -221,7 +221,8 @@ jobs:
   # flag (its runtime, ~10 s of CPU, still does). But other suites still assert absolute wall-clock budgets (e.g. user-agent.test.ts 2 s, idb-chunk-backend.test.ts 2-3.5 s,
   # vcs.test.ts 2 s, browser/launch.test.ts 3 s) that turbo's default of 10 parallel packages on the 4-vCPU runner could starve the same way,
   # and the lane has no measurement showing it green at default concurrency. Each package still uses every core. Dropping the flag
-  # is a separate change that has to start with those suites (and ci-shards.test.ts / ci-local-drift.test.ts, which pin the command).
+  # is a separate change that has to start with those suites (and ci-shards.test.ts, which pins the command; ci-local-drift.test.ts and
+  # scripts/ci-local.sh only mention it in comments).
   unit-node24:
     name: Unit tests · Node 24
     runs-on: ubuntu-latest
