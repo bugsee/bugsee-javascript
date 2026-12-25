@@ -40,6 +40,20 @@ const inputsIn = (node: unknown): unknown[] => {
   return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
 };
 
+/** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
+const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([
+  'on',
+  'off',
+  'shipping',
+  'billing',
+  'home',
+  'work',
+  'mobile',
+  'fax',
+  'pager',
+  'webauthn',
+]);
+
 /** `id:`, `name:` and `ac:` tokens naming a field, for matching a replacement that moved. Empty, `on` and `off` name nothing. */
 const keysOf = (input: unknown): string[] => {
   const read = (input as NodeLike).getAttribute;
@@ -53,17 +67,29 @@ const keysOf = (input: unknown): string[] => {
     }
   }
   for (const token of attr('autocomplete').toLowerCase().split(/\s+/)) {
-    if (token !== '' && token !== 'on' && token !== 'off' && !token.startsWith('section-')) {
+    if (token !== '' && !AUTOCOMPLETE_NOT_A_FIELD.has(token) && !token.startsWith('section-')) {
       keys.push(`ac:${token}`);
     }
   }
   return keys;
 };
 
+/**
+ * The window clock. MONOTONIC where the host has one (`performance.now()`), so a wall-clock correction (NTP, a VM resume) can
+ * neither stretch the window (an entry held for the size of a backwards step, over-masking) nor cut it short; `Date.now()`
+ * otherwise. Read through `globalThis`: core carries no DOM lib.
+ */
+const clockNow = (): number => {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  return typeof perf?.now === 'function' ? perf.now() : Date.now();
+};
+
 /** How long a removal / addition is remembered for the other half of a swap that lands in a LATER batch (an animated swap, #773). Rolling: each entry carries its own time. */
 const SWAP_WINDOW_MS = 1000;
 /** Bound on the remembered added nodes. Over it, nodes that hold no input go first (oldest first), so a burst of empty elements cannot push out the new field of a swap; only then the oldest input-bearing ones. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
 const MAX_REMEMBERED_ADDS = 64;
+/** Safety bound on the already-returned replacements (oldest out); in practice the one-second window bounds them. */
+const MAX_RETURNED = 4096;
 
 interface Added {
   parent: unknown;
@@ -75,6 +101,8 @@ interface Memory {
   lostKeys: Map<string, number>;
   /** By node: the same batch reaches this once per observer (browser, replay, webview), and a node seen again is matched again. */
   adds: Map<unknown, Added>;
+  /** The replacements already returned, exempt from the cap on `adds` for the window: a later consumer of the SAME batch (replay, after the browser watch) must still get them back, whatever that batch's trim evicted. */
+  returned: Map<unknown, number>;
 }
 let memory: Memory | undefined;
 
@@ -131,6 +159,21 @@ const trim = (adds: Map<unknown, Added>): void => {
   }
 };
 
+/**
+ * Bring the returned replacements back to their safety cap, oldest first. They are bounded by the window (one second) and by the
+ * inputs a swap actually replaced, so the cap is far above any real page: a replacement must not be evicted by a crowd while it is
+ * the only memory a later consumer of the batch has of it (a replay `drain()` that splits the batch hands that consumer only
+ * part of the records), and over-masking is the acceptable side.
+ */
+const trimReturned = (mem: Memory): void => {
+  for (const node of [...mem.returned.keys()]) {
+    if (mem.returned.size <= MAX_RETURNED) {
+      return;
+    }
+    mem.returned.delete(node);
+  }
+};
+
 const expire = <K>(map: Map<K, number>, now: number): void => {
   for (const [key, at] of map) {
     if (now - at > SWAP_WINDOW_MS) {
@@ -151,13 +194,14 @@ const expire = <K>(map: Map<K, number>, now: number): void => {
  * form component holds several, and over-masking one beside the swapped field costs a blanked area where a miss shows a password.
  */
 export function latchSensitiveReplacements(records: readonly ReplacementRecord[]): unknown[] {
-  const now = Date.now();
+  const now = clockNow();
   if (memory === undefined) {
-    memory = { lostParents: new Map(), lostKeys: new Map(), adds: new Map() };
+    memory = { lostParents: new Map(), lostKeys: new Map(), adds: new Map(), returned: new Map() };
   }
   const mem = memory;
   expire(mem.lostParents, now);
   expire(mem.lostKeys, now);
+  expire(mem.returned, now);
   for (const [node, entry] of mem.adds) {
     if (now - entry.at > SWAP_WINDOW_MS) {
       mem.adds.delete(node);
@@ -200,6 +244,7 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
     // 2. what was added (this batch, or one a moment ago) where a secret left, or under the same id / name / autocomplete
     const take = (input: unknown): void => {
       replacements.add(input);
+      mem.returned.set(input, now);
       try {
         if (!isSensitiveInput(input)) {
           latchSensitiveInput(input);
@@ -233,5 +278,9 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
     }
   }
   trim(mem.adds);
+  trimReturned(mem);
+  for (const node of mem.returned.keys()) {
+    replacements.add(node);
+  }
   return [...replacements];
 }

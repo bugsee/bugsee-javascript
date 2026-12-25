@@ -169,6 +169,41 @@ describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
     stamp.stop();
   });
 
+  it('writes the stamp ONCE: the replacement handed back on every call of its window is not re-stamped (#803 item 1)', async () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    await settle();
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    const write = vi.spyOn(swapped, 'setAttribute');
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    expect(write).toHaveBeenCalledTimes(1);
+    row.append(document.createElement('span')); // another batch inside the window: the replacement is handed back again
+    await settle();
+    stamp.drain();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(stamped(swapped)).toBe(true);
+    stamp.stop();
+  });
+
+  it('stamps a replacement whose getAttribute throws (an unreadable stamp is not taken for stamped)', () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    vi.spyOn(swapped, 'getAttribute').mockImplementation(() => {
+      throw new Error('patched');
+    });
+    const write = vi.spyOn(swapped, 'setAttribute');
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    stamp.drain();
+    expect(write).toHaveBeenCalledWith(PASSWORD_STAMP_ATTRIBUTE, 'true');
+    stamp.stop();
+  });
+
   it('does not stamp the replacement of a field that was never secret', async () => {
     const stamp = installSensitiveStamp();
     document.body.innerHTML = '<div id="row"><input type="text"></div>';

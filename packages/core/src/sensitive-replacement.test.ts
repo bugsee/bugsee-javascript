@@ -716,3 +716,183 @@ describe('the cap evicts nodes holding no input first (#773, review)', () => {
     expect(out[0]).toBe(hostile);
   });
 });
+
+describe('replacements already returned survive the cap for the window (#803 item 10, from CodeRabbit on #802)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('64 input-bearing adds in the removal batch cannot push an earlier replacement out of a second consumer', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]); // the new field, beside the password
+    const crowd = Array.from({ length: 64 }, () => input({ type: 'text' }));
+    const batch = [removal(parent, secret()), addition(div(), ...crowd)];
+    const browser = latchSensitiveReplacements(batch); // matches `next`, then trims it out of the adds
+    const replay = latchSensitiveReplacements(batch);
+    expect(browser).toContain(next);
+    expect(replay).toContain(next); // without the returned set the oldest of all-input nodes is gone by now
+  });
+
+  it('is returned within the window and expires on its own', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next), removal(parent, secret())]);
+    vi.advanceTimersByTime(900);
+    expect(latchSensitiveReplacements([])).toContain(next); // still within the window
+    vi.advanceTimersByTime(1001);
+    expect(latchSensitiveReplacements([])).not.toContain(next);
+  });
+
+  it("the earlier field survives when the removal batch crowds 64 inputs into the SAME parent (the reviewer's variant)", () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]); // batch 1: the new field, before the password goes
+    const crowd = Array.from({ length: 64 }, () => input({ type: 'text' }));
+    const batch = [removal(parent, secret()), addition(parent, ...crowd)];
+    const browser = latchSensitiveReplacements(batch);
+    const replay = latchSensitiveReplacements(batch);
+    expect(browser).toContain(next);
+    expect(replay).toContain(next); // `next` is no longer in the adds: only the returned set holds it, and it outlives the crowd the batch re-derives
+    for (const c of crowd) expect(replay).toContain(c);
+  });
+
+  it('65 wrapped rows in the removal batch do not push out the earlier field (the input is inside a wrapper, not an add of its own)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    const rows = Array.from({ length: 65 }, () => div(input({ type: 'text' })));
+    const batch = [removal(parent, secret()), addition(parent, ...rows)];
+    for (let consumer = 0; consumer < 3; consumer += 1) {
+      expect(latchSensitiveReplacements(batch)).toContain(next);
+    }
+  });
+
+  it('200 direct inputs in the removal batch do not push out the earlier field, for any consumer', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    const crowd = Array.from({ length: 200 }, () => input({ type: 'text' }));
+    const batch = [removal(parent, secret()), addition(parent, ...crowd)];
+    for (let consumer = 0; consumer < 3; consumer += 1) {
+      const out = latchSensitiveReplacements(batch);
+      expect(out).toContain(next);
+      for (const c of crowd) expect(out).toContain(c);
+    }
+  });
+
+  it('at the window edge: the field added at t=0 is still handed to the second consumer of a batch at t=1000', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    vi.advanceTimersByTime(1000);
+    const batch = [
+      removal(parent, secret()),
+      addition(parent, div(...Array.from({ length: 64 }, () => input({ type: 'text' })))),
+    ];
+    expect(latchSensitiveReplacements(batch)).toContain(next);
+    vi.advanceTimersByTime(1);
+    expect(latchSensitiveReplacements(batch)).toContain(next);
+  });
+
+  it('stays bounded by a safety cap (oldest out), and by the window', () => {
+    vi.useFakeTimers();
+    const parent = div();
+    const adds = Array.from({ length: 4200 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, ...adds)]);
+    const out = latchSensitiveReplacements([]);
+    expect(out).toHaveLength(4096); // exactly the safety cap: the 64 newest adds are among the returned ones
+    expect(out).toContain(adds[4199]);
+    expect(out).toContain(adds[104]); // the oldest kept
+    expect(out).not.toContain(adds[103]); // the newest evicted: 4200 - 4096 = 104 of the oldest went
+    vi.advanceTimersByTime(1001);
+    expect(latchSensitiveReplacements([])).toEqual([]);
+  });
+
+  it('a replay drain() that splits the swap mid-task still stamps the earlier field (round 3: the browser callback runs between)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const crowd = Array.from({ length: 70 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([addition(parent, next)]); // replay's drain(): only the insertion so far
+    latchSensitiveReplacements([
+      addition(parent, next),
+      removal(parent, secret()),
+      addition(parent, ...crowd),
+    ]); // the browser watch: the whole batch
+    const replay = latchSensitiveReplacements([
+      removal(parent, secret()),
+      addition(parent, ...crowd),
+    ]); // replay: the rest
+    expect(replay).toContain(next);
+  });
+});
+
+describe('autocomplete modifier tokens name no field (#803 item 5)', () => {
+  const swap = (oldAc: string, newAc: string): boolean => {
+    const next = input({ type: 'text', autocomplete: newAc });
+    latchSensitiveReplacements([
+      removal(div(), input({ type: 'password', autocomplete: oldAc })),
+      addition(div(), next),
+    ]);
+    return isLatchedSensitiveInput(next);
+  };
+
+  it.each([
+    'webauthn',
+    'shipping',
+    'billing',
+    'home',
+    'work',
+    'mobile',
+    'fax',
+    'pager',
+  ])('a shared `%s` alone does not match', (modifier) =>
+    expect(swap(`current-password ${modifier}`, `username ${modifier}`)).toBe(false));
+
+  it('the shared field token still matches, modifiers or not', () => {
+    expect(swap('current-password webauthn', 'current-password')).toBe(true);
+    expect(swap('new-password', 'billing new-password')).toBe(true);
+  });
+});
+
+describe('the window clock is monotonic where there is one (#803 item 6)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('reads performance.now, so a wall-clock step cannot move the window', () => {
+    const wall = vi.spyOn(Date, 'now');
+    let t = 5000;
+    vi.spyOn(
+      (globalThis as unknown as { performance: { now(): number } }).performance,
+      'now',
+    ).mockImplementation(() => t);
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    wall.mockReturnValue(1); // a correction back to 1970
+    t += 500;
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true); // still inside the window
+    t += 1001;
+    const late = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, late)]);
+    expect(isLatchedSensitiveInput(late)).toBe(false); // and expired by the monotonic clock
+  });
+
+  it('falls back to Date.now without a performance object', () => {
+    vi.stubGlobal('performance', undefined);
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret())]);
+    wall.mockReturnValue(10_500);
+    latchSensitiveReplacements([addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    wall.mockReturnValue(12_000);
+    const late = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, late)]);
+    expect(isLatchedSensitiveInput(late)).toBe(false);
+  });
+});
