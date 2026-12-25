@@ -676,7 +676,7 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
         process.env.BUGSEE_APP_TOKEN = saved;
       }
     }
-  }, 120_000); // six real esbuild builds (ROUNDS x baseline + nested): about 20 s of the 30 s default on a loaded runner
+  }, 120_000); // nine real esbuild builds (ROUNDS x (one baseline + an outer and a nested one)): a hang guard that leaves room on a loaded runner
 
   it('does not stall an enabled plugin either, and uploads both outputs', async () => {
     const { app } = await expectNoStall('esbuild-nested-enabled', {});

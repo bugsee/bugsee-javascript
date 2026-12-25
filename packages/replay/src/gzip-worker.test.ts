@@ -604,14 +604,7 @@ describe('createGzipWorker across a stop and restart', () => {
   it('a report that spans a stop and a restart fails at once (it never reaches the new worker) and leaves the new worker alone', async () => {
     const onError = vi.fn();
     // The 5 s timeout is a timer this host NEVER fires (#795): a rejection can only come from the stop/restart itself, so no wall-clock bound is needed.
-    const pendingTimers: unknown[] = [];
-    const { h, made } = host({
-      setTimeout: (cb) => {
-        pendingTimers.push(cb);
-        return pendingTimers.length;
-      },
-      clearTimeout: () => {},
-    });
+    const { h, made } = host({ setTimeout: () => 0, clearTimeout: () => {} });
     const worker = createGzipWorker({ host: h, onError, timeoutMs: 5000 });
     worker.start();
     dropAfterTerminate(made[0] as FakeWorker);

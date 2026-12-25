@@ -1625,7 +1625,7 @@ describe('createIdbChunkBackend — inMemory(), cancellation and the freeze over
 
 describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow one', () => {
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  afterEach(() => vi.useRealTimers()); // the stall test installs fake timers before its body can throw
+  afterEach(() => vi.useRealTimers()); // the progressing-queue test installs fake timers with no try/finally of its own
 
   it('gives up on a queue that makes NO progress for stallMs and rejects (the wrapper then serves memory)', async () => {
     // Fake timers BEFORE the backend exists (#795): it stamps its progress time (`Date.now()`) when the first write queues, and the stall check

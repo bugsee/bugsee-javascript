@@ -220,8 +220,9 @@ jobs:
   # fake timers or rely on the test's own timeout (#795), so the wall-clock flakes this flag was added for are gone. But the lane is still NOT shown to
   # be safe at default concurrency: a run at default concurrency on this runner failed on 2026-12-25 (CI run 51826973895) with a plain 30 s test timeout in
   # packages/core attachment-hostile-data.integration.test.ts (it allocates 4 + 64 MiB and `contentHash`es all of it: 0.9 s alone, 16 s in the run that passed, >30 s
-  # in the one that failed), and a dozen other tests took 12-20 s there against 30 s (stack-reflow.fuzz, email.lookbehind, stack-lookbehind, shapes,
-  # linear-time, cpu-profile-merge, plugin.real-build; the nested-build test there still compares wall-clock time, against a same-run baseline). That is CPU/memory starvation of heavy-but-correct tests, not a wall-clock bound. Dropping the flag needs those
+  # in the one that failed), and about 30 other tests took over 10 s there, some far past the 30 s default (stack-reflow.fuzz up to 88 s, protocol sanitize 73 s,
+  # location-url 30 s, marker-journal 31 s; they passed only because vitest cannot preempt a synchronous test), plus email.lookbehind, stack-lookbehind,
+  # shapes, linear-time, cpu-profile-merge and plugin.real-build (its nested-build test still compares wall-clock time, against a same-run baseline). That is CPU/memory starvation of heavy-but-correct tests, not a wall-clock bound. Dropping the flag needs those
   # tests made cheaper (e.g. contentHash of an over-limit attachment) or given headroom first; ci-shards.test.ts pins the command.
   unit-node24:
     name: Unit tests · Node 24
