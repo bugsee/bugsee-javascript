@@ -409,9 +409,13 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
 });
 
 describe('a frame scan that throws (a hostile or broken shadow root) cannot lose a verified child (#779 review)', () => {
+  // throws ONLY for the frame lookup, so the own-area scan works and nothing else fails closed on its behalf
   const throwingRoot = {
-    querySelectorAll: () => {
-      throw new Error('scan failed');
+    querySelectorAll: (sel: string) => {
+      if (['iframe', 'frame', 'object'].includes(sel)) {
+        throw new Error('scan failed');
+      }
+      return [];
     },
   };
   const setupThrowing = () => {
@@ -447,9 +451,10 @@ describe('a frame scan that throws (a hostile or broken shadow root) cannot lose
 
   it('a DIRECT child is kept (not lost) and the frame masks WHOLE, with the failure reported', () => {
     const { c, send, win, onError } = setupThrowing();
+    expect(c.snapshot()).toEqual([]); // nothing registered yet, so nothing to mask
     expect(() => send({ parent: win })).not.toThrow();
     expect(onError).toHaveBeenCalled();
-    expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
+    expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]); // the child was kept: without it this stays []
   });
 
   it('a foreign window is still ignored when the scan throws', () => {
@@ -458,7 +463,6 @@ describe('a frame scan that throws (a hostile or broken shadow root) cannot lose
     onError.mockClear();
     send({ parent: {} });
     expect(onError).toHaveBeenCalledTimes(1); // the scan failure, reported once
-    expect(onError).toHaveBeenCalled();
     expect(onCompose).not.toHaveBeenCalled();
   });
 });
