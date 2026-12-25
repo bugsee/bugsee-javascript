@@ -528,6 +528,20 @@ describe('scrubTokens (#755): a url after a path, a one-letter scheme read as a 
     ]);
   });
 
+  it('a data: body after a path segment, a punctuated userinfo name in a path token (#777)', () => {
+    each((c) =>
+      /[\w.\\/~%+-]/.test(c)
+        ? []
+        : [
+            `${c}/x/data:text/plain,s3cr3t`,
+            `${c}/x/y/data:;base64,s3cr3t:1:2`,
+            `${c}/x/file://s3cr3t,s3cr3t@h/a`,
+            `${c}/x/webpack://s3cr3t;s3cr3t@h/a?v=2`,
+            `${c}/x/file://s3cr3t(s3cr3t)s3cr3t@h/a`,
+          ],
+    );
+  });
+
   it('a bracketed host alone after a `//` inside a url', () => {
     each((c, scheme) => [
       `${c}https://h/p?r=x://[::1]/a?code=c0de`,
