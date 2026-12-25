@@ -6665,10 +6665,20 @@ describe('launchCore — async environment values (UA-CH, permissions, GPU)', ()
         getHighEntropyValues: () => new Promise<never>(() => {}),
       },
     });
-    // No wall-clock bound (#795): `launchReal()` returning at all IS the proof (a UA-CH wait with no cap never settles, so the test would run into its
-    // timeout), and the environment assertions below prove it carries the cap's fallback (no versions).
-    const { internals } = await launchReal();
-    expect(internals?.getEnvironment().platform.version).toBe('10.15.7');
+    // Fake timers (#795): the launch's own 500 ms UA-CH cap (the collector's default is 3 s) is exact virtual time, so "within its cap" holds
+    // whatever the machine load. Not before the cap, settled at it.
+    vi.useFakeTimers();
+    try {
+      const pending = Symbol('still pending');
+      const launched = launchReal();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(await Promise.race([launched, Promise.resolve(pending)])).toBe(pending);
+      await vi.advanceTimersByTimeAsync(1);
+      const { internals } = await launched;
+      expect(internals?.getEnvironment().platform.version).toBe('10.15.7');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('asks UA-CH exactly once', async () => {

@@ -603,7 +603,8 @@ describeReal('failOnError with an esbuild build that emitted no maps', () => {
 });
 
 describeReal('a build nested inside another into the same outdir (worker bundling)', () => {
-  const nested = async (name: string, options: object) => {
+  // `subBuild: false` is the same outer build without the nested one: the yardstick a stall is measured against (#795).
+  const nested = async (name: string, options: object, subBuild = true) => {
     const app = makeApp(name);
     writeFileSync(join(app.dir, 'worker.js'), "console.log('worker');\n");
     const plugin = bugseeEsbuildPlugin({ ...pluginOptions, endpoint, ...options });
@@ -616,6 +617,7 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
       outExtension: { '.js': '.cjs' },
       logLevel: 'silent' as const,
     };
+    const t0 = Date.now();
     await esbuild({
       entryPoints: [app.entry],
       bundle: true,
@@ -632,7 +634,7 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
           setup: (b) => {
             let done = false;
             b.onStart(async () => {
-              if (!done) {
+              if (subBuild && !done) {
                 done = true;
                 await esbuild({ ...inner, plugins: [plugin] });
               }
@@ -641,16 +643,24 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
         },
       ],
     });
-    return { app };
+    return { app, elapsed: Date.now() - t0 };
   };
 
-  // "Does not stall" is a DEADLOCK guard (#795): a stalled nested build never finishes, so the verdict is that the build completes inside the
-  // test's own timeout. A fixed `elapsed < 10 s` bound measured the machine's load (two real esbuild builds) as much as the plugin.
+  // A stall is a FIXED wait (the 5 s retry idle cap, see ad7685fea), so it is judged against the same build without the nested one, measured
+  // in the same run: a loaded machine slows both, where an absolute `< 10 s` bound only measured the load (#795). Two builds cost about 2x one,
+  // so 4x plus a second of slack separates them from a stall on any machine fast enough for the idle cap to matter.
+  const expectNoStall = async (name: string, options: object) => {
+    const baseline = await nested(`${name}-base`, options, false);
+    const run = await nested(name, options);
+    expect(run.elapsed).toBeLessThan(baseline.elapsed * 4 + 1000);
+    return run;
+  };
+
   it('does not stall a build with no token (plugin effectively disabled)', async () => {
     const saved = process.env.BUGSEE_APP_TOKEN;
     delete process.env.BUGSEE_APP_TOKEN;
     try {
-      const { app } = await nested('esbuild-nested-notoken', { appToken: undefined });
+      const { app } = await expectNoStall('esbuild-nested-notoken', { appToken: undefined });
       expect(readdirSync(app.out).filter((f) => f.endsWith('.mjs'))).not.toEqual([]); // the outer build completed
     } finally {
       if (saved !== undefined) {
@@ -660,7 +670,7 @@ describeReal('a build nested inside another into the same outdir (worker bundlin
   });
 
   it('does not stall an enabled plugin either, and uploads both outputs', async () => {
-    const { app } = await nested('esbuild-nested-enabled', {});
+    const { app } = await expectNoStall('esbuild-nested-enabled', {});
     expect(readdirSync(app.out).filter((f) => f.endsWith('.map'))).toEqual([]);
   });
 });

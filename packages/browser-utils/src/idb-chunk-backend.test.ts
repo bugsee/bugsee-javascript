@@ -1642,8 +1642,23 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
     b.openPart(ref(5, 0), 1);
     b.appendEntry(ref(5, 0), rec('x'));
     const snap = b.snapshot([{ ref: ref(5, 0), count: 1 }]);
-    // No wall-clock bound (#795): the message names the caller's 300 ms stall budget (the default is 5 s), which a load-dependent bound only echoed.
-    await expect(snap.drainAll()).rejects.toThrow(/no progress for 300 ms/);
+    // Fake timers (#795): the stall verdict falls at its 300 ms budget (checked every 250 ms), not before it and not at the 5 s default, whatever the load.
+    vi.useFakeTimers();
+    try {
+      const outcome = snap.drainAll().then(
+        () => 'resolved',
+        (error: Error) => error.message,
+      );
+      const pending = 'still pending';
+      await vi.advanceTimersByTimeAsync(299);
+      expect(await Promise.race([outcome, Promise.resolve(pending)])).toBe(pending); // not before the budget
+      await vi.advanceTimersByTimeAsync(251); // past 300 ms and the next 250 ms poll
+      expect(await Promise.race([outcome, Promise.resolve(pending)])).toMatch(
+        /no progress for 300 ms/,
+      ); // at it, not at the 5 s default
+    } finally {
+      vi.useRealTimers();
+    }
     expect(
       snap
         .inMemory?.()
