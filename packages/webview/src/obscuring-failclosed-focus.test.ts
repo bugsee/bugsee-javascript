@@ -36,6 +36,8 @@ function setup(
     isTopFrame?: boolean;
     ownCount?: number;
     onErrorThrows?: boolean;
+    onErrorStops?: boolean;
+    scanThrows?: boolean;
     sinkThrows?: boolean;
   } = {},
 ) {
@@ -44,6 +46,9 @@ function setup(
   let scrollBroken = false;
   let collectorBroken = false;
   let iframeTop = 10;
+  let rectCalls = 0;
+  let throwOnRectCall = -1;
+  let holder: { stop(): void } | undefined;
   let mutate: () => void = () => undefined;
   class FakeMO {
     constructor(cb: () => void) {
@@ -72,6 +77,8 @@ function setup(
   const iframe = {
     contentWindow: childWin,
     getBoundingClientRect: () => {
+      rectCalls += 1;
+      if (rectCalls === throwOnRectCall) throw new Error('one-off rect read failed');
       if (broken) throw new Error('iframe detached mid-compose');
       return { top: iframeTop, left: 10, bottom: iframeTop + 100, right: 110 };
     },
@@ -99,6 +106,7 @@ function setup(
   });
   const onError = vi.fn((_e?: unknown) => {
     if (opts.onErrorThrows) throw new Error('raw onError throws');
+    if (opts.onErrorStops) holder?.stop();
   });
   const c = createObscuringComposer({
     document: doc as never,
@@ -107,8 +115,30 @@ function setup(
     onCompose,
     onError,
     mutationObserver: FakeMO as never,
+    ...(opts.scanThrows
+      ? {
+          shadow: {
+            roots: () => [
+              {
+                querySelectorAll: (sel: string) => {
+                  if (['iframe', 'frame', 'object'].includes(sel)) throw new Error('scan failed');
+                  return [];
+                },
+              },
+            ],
+            all: () => [],
+            subscribe: () => () => undefined,
+            discover: () => undefined,
+            ensure: () => undefined,
+          } as never,
+        }
+      : {}),
   });
+  holder = c;
   c.start();
+  const bubbleFrom = (source: unknown, areas: SecureArea[]) => {
+    for (const l of listeners) l({ data: { __bugsee_secure_bubble: 1, areas }, source });
+  };
   const bubble = (areas: SecureArea[]) => {
     for (const l of listeners) l({ data: { __bugsee_secure_bubble: 1, areas }, source: childWin });
   };
@@ -125,6 +155,10 @@ function setup(
       broken = false;
     },
     mutate: () => mutate(),
+    bubbleFrom,
+    failRectOnCallFromNow: (n: number) => {
+      throwOnRectCall = rectCalls + n;
+    },
     fixSink: () => {
       sinkBroken = false;
     },
@@ -440,8 +474,13 @@ describe('onError is reported once per failure episode (not on every freshness c
     });
 
     it('bubble path (the frame scan fails on a foreign window)', () => {
-      const s = setup({ onErrorThrows: true });
-      expect(() => s.bubble([FOCUSED_CHILD])).not.toThrow();
+      const s = setup({ onErrorThrows: true, scanThrows: true });
+      s.onError.mockClear();
+      s.onCompose.mockClear();
+      expect(() => s.bubbleFrom({ parent: {} }, [FOCUSED_CHILD])).not.toThrow(); // foreign: not a direct child
+      expect(s.onError).toHaveBeenCalledTimes(1); // the scan error reached the (throwing) host onError
+      expect((s.onError.mock.calls[0]?.[0] as Error).message).toBe('scan failed');
+      expect(s.onCompose).not.toHaveBeenCalled(); // and nothing was published for a foreign window
     });
 
     it('freshness path (compose fails, then the layout signature)', () => {
@@ -480,6 +519,47 @@ describe('onError is reported once per failure episode (not on every freshness c
     s.breakSink();
     s.c.refresh();
     expect((s.onError.mock.calls[0]?.[0] as Error).message).toBe('scroll read failed');
+  });
+
+  it('a stop() from inside onError leaves nothing published afterwards (#789)', () => {
+    const s = setup({ onErrorStops: true });
+    s.bubble([FOCUSED_CHILD]);
+    s.onCompose.mockClear();
+    s.breakScroll();
+    s.bubble([FOCUSED_CHILD]); // emit -> the scroll read fails -> onError stops the composer -> failClosed must not push
+    expect(s.onCompose).not.toHaveBeenCalled();
+  });
+
+  it('a stop() from inside onError while COMPOSE fails publishes nothing either (the push after the catch)', () => {
+    const s = setup({ onErrorStops: true });
+    s.bubble([FOCUSED_CHILD]);
+    s.onCompose.mockClear();
+    s.breakCompose();
+    s.c.refresh(); // compose throws -> onError stops the composer -> emit must not publish the fail-closed answer
+    expect(s.onCompose).not.toHaveBeenCalled();
+  });
+
+  it('the same for a sub-frame: nothing is posted into the parent after stop()', () => {
+    const s = setup({ onErrorStops: true, isTopFrame: false });
+    s.bubble([FOCUSED_CHILD]);
+    s.postMessage.mockClear();
+    s.breakCompose();
+    s.c.refresh();
+    expect(s.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('after a ONE-OFF compose failure the real areas are re-pushed on the next unchanged check (#789)', () => {
+    const s = setup();
+    s.bubble([PLAIN_CHILD]);
+    s.moveIframe();
+    s.failRectOnCallFromNow(2); // the layout signature's read (1st) works, the compose's read (2nd) throws once
+    s.onCompose.mockClear();
+    s.mutate();
+    expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_AREA]);
+    s.onCompose.mockClear();
+    s.mutate(); // nothing changed since, but the real set was never delivered
+    expect(s.onCompose).toHaveBeenCalledTimes(1);
+    expect(lastPush(s.onCompose)).toHaveLength(2); // own area + the child's
   });
 
   it('after a scroll-only failure the real areas are re-pushed once it recovers (the gate was invalidated)', () => {

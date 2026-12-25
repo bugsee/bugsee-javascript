@@ -114,7 +114,7 @@ describe('placing a child bubble', () => {
     const el: FakeFrame = {
       tag: 'iframe',
       contentWindow: child,
-      getBoundingClientRect: () => ({ top, left: 0, bottom: top + 5, right: 5 }),
+      getBoundingClientRect: () => ({ top, left: 0, bottom: top + 100, right: 100 }),
     };
     const { c, send } = setup({ roots: [[el]] });
     send(child, [A]);

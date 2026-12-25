@@ -282,10 +282,15 @@ const RAW_BUDGET = 285 * KB;
 // 4,368 B gzip on main (#771) to 11,427 B raw / 4,646 B gzip with #767 (+833 / +278; the 10.5 KiB raw limit, 10,752 B, exceeded by 675 B, and the 4.5 KiB gzip limit, 4,608 B, by 38 B). Real feature code: the composer's caps. The rest of the new headroom is for #768.
 // Raised to 12.5 KiB raw (12,800 B) under the same approval (2026-12-25, #770): 12,250 B to 12,507 B (+257 B; 219 B over the 12 KiB limit) for the shared latch helper in `@bugsee/core`
 // (see the full-bundle entry above); 293 B of headroom.
-const FRAME_RAW_BUDGET = 12.5 * KB;
+// Raised again (2026-12-25, #783 with #789 and #793, measured on the shipped sub-frame script after merging main at 2f1b4f909, the #781 merge): 12,507 B raw / 5,090 B gzip on main to
+// 13,343 B raw / 5,477 B gzip with this change (+836 / +387; the 12.5 KiB raw limit, 12,800 B, exceeded by 543 B, and the 5.25 KiB gzip limit, 5,376 B, by 101 B): raw to 13.5 KiB
+// (13,824 B, 481 B left), gzip to 5.5 KiB (5,632 B, 155 B left). Real feature code in the shared composer (`obscuring-composer.ts`): the content-origin inset (computed border + padding) read
+// per child and carried in the layout signature, outward rounding, the clip to the frame rect with its focus-keeping, and the stop() / compose-failure guards. The full IIFE needed no raise:
+// 291,666 B raw / 100,208 B gzip against 285 KiB / 98 KiB (174 B / 144 B left).
+const FRAME_RAW_BUDGET = 13.5 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
-const FRAME_GZIP_BUDGET = 5.25 * KB;
+const FRAME_GZIP_BUDGET = 5.5 * KB; // raised with the raw limit above (#783)
 
 import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 

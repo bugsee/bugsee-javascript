@@ -38,12 +38,13 @@ function fakeWin(scroll: { scrollX?: number; scrollY?: number } = {}) {
     },
   };
 }
+// placed child areas are clipped to the (100 x 100) frame (#793), so a fixture index wraps to stay inside it
 const area = (i: number): SecureArea => ({
   type: 'text',
-  top: i,
-  left: i,
-  bottom: i + 1,
-  right: i + 1,
+  top: i % 50,
+  left: i % 50,
+  bottom: (i % 50) + 1,
+  right: (i % 50) + 1,
 });
 const many = (n: number): SecureArea[] => Array.from({ length: n }, (_, i) => area(i));
 const bubble = (areas: unknown[]) => ({ __bugsee_secure_bubble: 1, areas });
@@ -276,7 +277,12 @@ describe('the composed total', () => {
     const win = fakeWin();
     const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
     c.start();
-    win.fire('message', { data: bubble([area(1.7e308)]), source: w });
+    win.fire('message', {
+      data: bubble([
+        { type: 'text', top: 1.7e308, left: 1.7e308, bottom: 1.7e308, right: 1.7e308 },
+      ]),
+      source: w,
+    });
     expect(onCompose).toHaveBeenLastCalledWith([FAIL_CLOSED_AREA]);
   });
 
@@ -293,7 +299,12 @@ describe('the composed total', () => {
     const win = fakeWin();
     const c = createObscuringComposer({ document: doc, window: win, isTopFrame: false });
     c.start();
-    win.fire('message', { data: bubble([area(1.7e308)]), source: w });
+    win.fire('message', {
+      data: bubble([
+        { type: 'text', top: 1.7e308, left: 1.7e308, bottom: 1.7e308, right: 1.7e308 },
+      ]),
+      source: w,
+    });
     const sent = win.parent.postMessage.mock.calls.at(-1)?.[0] as { areas: unknown[] };
     expect(sent.areas).toEqual([FAIL_CLOSED_AREA]);
     expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]);
@@ -319,26 +330,51 @@ describe('worst-case composed size stays under the native 1 MiB, after JSON esca
   // (25 chars). `__bugsee_bridge.snapshot()` returns JSONStringify(areas); native receives THAT string
   // JSON-escaped (every `"` becomes `\"`), so the measure is JSON.stringify of the stringified snapshot.
   const WORST = -0.0000012345678901234567;
-  const worstArea: SecureArea = {
-    type: 'text',
-    top: WORST,
-    left: WORST,
-    bottom: WORST,
-    right: WORST,
-    focused: true,
-  };
-
   it('a full composed snapshot of worst-case areas is under 1 MiB as received, and at the area cap', () => {
-    const { c, send } = topWith(4, [], true); // iframes at the origin: an offset would shorten the digits
-    for (let i = 0; i < 4; i++) send(i, new Array(MAX_CHILD_AREAS).fill(worstArea));
+    // Placed CHILD areas round to whole pixels (#783), so the worst case is the page's OWN areas, which keep their doubles.
+    const els = Array.from({ length: MAX_COMPOSED_AREAS }, () => ({
+      type: 'text',
+      getBoundingClientRect: () => ({
+        top: WORST,
+        left: WORST,
+        bottom: WORST,
+        right: WORST,
+        width: 1,
+        height: 1,
+      }),
+      getRootNode: () => doc,
+      matches: () => true,
+      tagName: 'INPUT',
+      isConnected: true,
+    }));
+    const doc: { activeElement: unknown } & Record<string, unknown> = {
+      querySelectorAll: (sel: string) => (sel === SECURE_INPUT_SELECTOR ? els : []),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      body: {},
+      activeElement: els[0],
+    };
+    const win = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      scrollX: 0,
+      scrollY: 0,
+    };
+    const c = createObscuringComposer({
+      document: doc as never,
+      window: win as never,
+      isTopFrame: true,
+      onCompose: () => undefined,
+    });
     const snap = c.snapshot();
     expect(snap).toHaveLength(MAX_COMPOSED_AREAS);
-    // sanity: the fixture really is worst-case (25-char doubles, focused flag kept)
+    // sanity: the fixture really is worst-case (25-char doubles kept unrounded, focused flag on the active one)
     expect(JSON.stringify(snap[0])).toContain('"focused":true');
     expect(String(WORST)).toHaveLength(25);
+    expect(snap.some((a) => a.top === WORST)).toBe(true);
     const received = JSON.stringify(JSON.stringify(snap)).length;
     expect(received).toBeLessThan(MAX_SNAPSHOT_CHARS);
-    expect(received).toBe(733_187 + 0); // 4096 x 178 + 4095 commas + the 4 chars of quotes and brackets
+    expect(received).toBe(663_572); // 4096 own areas, one focused: 4095 x 162 + 178 + commas + quotes
   });
 });
 
