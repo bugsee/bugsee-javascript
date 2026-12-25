@@ -185,9 +185,13 @@ describe('createDetectionCoordinator — one failing provider never costs the ot
     co.addProvider(a.provider);
     co.addProvider(b.provider);
     co.start(client, enableAll, noReport);
-    expect(() => co.stop()).not.toThrow();
+    let returned: unknown[] = [];
+    expect(() => {
+      returned = co.stop();
+    }).not.toThrow();
     expect(b.provider.stop).toHaveBeenCalledTimes(1);
-    expect((errors[0] as Error).message).toBe('a stop failed');
+    expect(returned.map((e) => (e as Error).message)).toEqual(['a stop failed']);
+    expect(errors).toEqual([]);
   });
 });
 
@@ -273,17 +277,10 @@ describe('createDetectionCoordinator — re-entrant reporters cannot corrupt a s
     expect(order).toEqual(['start1', 'stop', 'report', 'start2']);
   });
 
-  it('stop() reports stop failures only after every provider has stopped', () => {
+  it('stop() hands the stop failures back after every provider has stopped, and reports none itself', () => {
     const order: string[] = [];
-    let co: ReturnType<typeof createDetectionCoordinator> | undefined;
-    let relaunched = false;
-    co = createDetectionCoordinator(() => {
-      order.push('report');
-      if (!relaunched) {
-        relaunched = true;
-        co?.start(client, enableAll, noReport);
-      }
-    });
+    const reported: unknown[] = [];
+    const co = createDetectionCoordinator((e) => reported.push(e));
     const a = makeProvider('a');
     const b = makeProvider('b');
     (a.provider.stop as ReturnType<typeof vi.fn>).mockImplementation(() => {
@@ -294,10 +291,10 @@ describe('createDetectionCoordinator — re-entrant reporters cannot corrupt a s
     co.addProvider(a.provider);
     co.addProvider(b.provider);
     co.start(client, enableAll, noReport);
-    co.stop();
-    expect(order).toEqual(['a-stop', 'b-stop', 'report']);
-    expect(b.provider.stop).toHaveBeenCalledTimes(1);
-    co.stop();
-    expect(b.provider.stop).toHaveBeenCalledTimes(2); // the relaunched session is still tracked
+    const errors = co.stop();
+    expect(order).toEqual(['a-stop', 'b-stop']);
+    expect(errors).toHaveLength(1);
+    expect(reported).toEqual([]);
+    expect(co.stop()).toEqual([]);
   });
 });

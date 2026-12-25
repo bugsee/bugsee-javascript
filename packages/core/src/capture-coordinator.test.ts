@@ -238,9 +238,13 @@ describe('createCaptureCoordinator — one failing provider never costs the othe
     co.addProvider(a);
     co.addProvider(b);
     co.start(options, enableAll);
-    expect(() => co.stop()).not.toThrow();
+    let returned: unknown[] = [];
+    expect(() => {
+      returned = co.stop();
+    }).not.toThrow();
     expect(b.stop).toHaveBeenCalledTimes(1);
-    expect((errors[0] as Error).message).toBe('a stop failed');
+    expect(returned.map((e) => (e as Error).message)).toEqual(['a stop failed']); // handed to the caller, not reported
+    expect(errors).toEqual([]);
   });
 });
 
@@ -331,17 +335,10 @@ describe('createCaptureCoordinator — re-entrant reporters cannot corrupt a ses
     expect(order.at(-1)).toBe('stop');
   });
 
-  it('stop() reports stop failures only after every provider has stopped, so a relaunching reporter is not undone', () => {
+  it('stop() hands the stop failures back after every provider has stopped, and reports none itself', () => {
     const order: string[] = [];
-    let co: ReturnType<typeof createCaptureCoordinator> | undefined;
-    let relaunched = false;
-    co = createCaptureCoordinator(init, () => {
-      order.push('report');
-      if (!relaunched) {
-        relaunched = true;
-        co?.start(options, enableAll);
-      }
-    });
+    const reported: unknown[] = [];
+    const co = createCaptureCoordinator(init, (e) => reported.push(e));
     const a = makeProvider('a');
     const b = makeProvider('b');
     (a.stop as ReturnType<typeof vi.fn>).mockImplementation(() => {
@@ -352,12 +349,11 @@ describe('createCaptureCoordinator — re-entrant reporters cannot corrupt a ses
     co.addProvider(a);
     co.addProvider(b);
     co.start(options, enableAll);
-    co.stop();
-    expect(order).toEqual(['a-stop', 'b-stop', 'report']);
-    expect(a.start).toHaveBeenCalledTimes(2); // the relaunch from the reporter really started again
-    expect(b.stop).toHaveBeenCalledTimes(1); // and the old loop did not stop the fresh session's providers
-    co.stop();
-    expect(b.stop).toHaveBeenCalledTimes(2); // the relaunched session is still tracked and stops normally
+    const errors = co.stop();
+    expect(order).toEqual(['a-stop', 'b-stop']);
+    expect(errors).toHaveLength(1);
+    expect(reported).toEqual([]);
+    expect(co.stop()).toEqual([]); // idempotent: nothing left to fail
   });
 });
 

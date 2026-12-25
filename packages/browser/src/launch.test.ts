@@ -8864,6 +8864,23 @@ describe('failed launch teardown (#787)', () => {
     expect(order[0]).toBe('recovery-open');
   });
 
+  it('a throw in the setup between the coexistence and the guarded build still releases the locks and keeps the launch error (#804)', async () => {
+    const { order, held, options } = setup();
+    // Read AFTER the instance lock was taken (the build's coexistence step) and before the failed-launch guard opens.
+    const clock = {
+      now: () => Date.now(),
+      wallNow: (): number => {
+        throw new Error('clock refused');
+      },
+    };
+    const hostile = { ...options, clock } as unknown as BugseeLaunchOptions;
+    await expect(launch('tok', hostile)).rejects.toThrow('clock refused');
+    expect(held.length).toBeGreaterThan(0); // the lock really was taken before the throw
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+  });
+
   it('a teardown step that throws (the profiler stop) neither skips the lock release nor replaces the launch error', async () => {
     class ThrowingProfiler {
       stop = (): Promise<never> => {

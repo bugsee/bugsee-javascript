@@ -13,8 +13,12 @@ export interface DetectionCoordinator {
   addProvider(provider: DetectionProvider): void;
   /** Start every enabled provider, wiring each provider's report callback to onReport. Throws if started. */
   start(client: Client, isEnabled: OptionGate, onReport: ReportListener): void;
-  /** Stop all started providers; idempotent. */
-  stop(): void;
+  /**
+   * Stop all started providers; idempotent. Returns the failures of providers whose stop() threw INSTEAD of reporting them: the
+   * caller reports them once its own transition is complete (a host onError may relaunch synchronously and must meet a fully
+   * stopped client).
+   */
+  stop(): unknown[];
   /** A copy of the registered providers. */
   readonly providers: readonly DetectionProvider[];
 }
@@ -93,7 +97,7 @@ export function createDetectionCoordinator(
       }
     },
 
-    stop(): void {
+    stop(): unknown[] {
       const running = [...started];
       started.clear();
       session = null;
@@ -105,7 +109,7 @@ export function createDetectionCoordinator(
           errors.push(error);
         }
       }
-      for (const error of errors) report(error); // after every stop(): a relaunching reporter is not undone
+      return errors; // reported by the caller after its transition: a relaunching reporter is not undone
     },
   };
 }

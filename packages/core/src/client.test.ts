@@ -3965,6 +3965,41 @@ describe('createClient — kill-state (collector KILL_SDK)', () => {
     );
   });
 
+  it('a throwing provider stop() at the kill is told to onError after the kill transition announced Stopped (#804)', async () => {
+    const boom = new Error('provider stop refused');
+    const sequence: string[] = [];
+    const err = fatal();
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: async () => ({ ok: false, error: err }),
+        flush: vi.fn(async () => true),
+        drop: vi.fn(),
+      },
+      appToken: 'tok',
+      getEnvironment,
+      captureStore: createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY }),
+      onError: (e) => sequence.push(e === boom ? 'failure' : 'verdict'),
+    });
+    client.setLifecycleEventsListener((type) => sequence.push(`lifecycle:${String(type)}`));
+    const capture = captureProvider('cap');
+    (capture.stop as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      throw boom;
+    });
+    const detection = detectionProvider('det');
+    client.addCaptureProvider(capture);
+    client.addDetectionProvider(detection);
+    client.launch();
+    await client.logException(new Error('boom'));
+    expect(detection.stop).toHaveBeenCalledTimes(1); // the failing capture stop did not strand detection
+    const kill = sequence.slice(sequence.indexOf('verdict'), sequence.indexOf('failure') + 1);
+    expect(kill).toEqual([
+      'verdict',
+      `lifecycle:${String(LifecycleEvents.Stopping)}`,
+      `lifecycle:${String(LifecycleEvents.Stopped)}`,
+      'failure',
+    ]);
+  });
+
   it('a logException in the kill-state files nothing and still takes the context attached for it', async () => {
     const { client, enqueue } = killClient({
       enqueue: vi.fn(async () => ({ ok: false, error: fatal() })),
@@ -4313,6 +4348,58 @@ describe('createClient — capture-store tick timer', () => {
     expect(detection.stop).toHaveBeenCalledTimes(1);
     expect(client.isLaunched()).toBe(true);
     expect(client.getStatus()).toBe(BugseeStatus.Launched); // `stopping` is cleared, not left behind by the superseded stop
+  });
+
+  it('an onError that relaunches from a throwing capture-provider stop() meets a fully stopped client (#804)', async () => {
+    const { store } = tickStore();
+    const boom = new Error('capture stop refused');
+    const sched = fakeScheduler();
+    let relaunched = false;
+    const client = createClient({
+      captureStore: store,
+      scheduler: sched.scheduler,
+      clock: fixedClock(1),
+      onError: (error) => {
+        if (error === boom && !relaunched) {
+          relaunched = true;
+          client.launch(); // synchronously, while the old teardown is still running
+        }
+      },
+    });
+    const capture = captureProvider('cap');
+    (capture.stop as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+      throw boom;
+    });
+    const detection = detectionProvider('det');
+    client.addCaptureProvider(capture);
+    client.addDetectionProvider(detection);
+    client.launch();
+    await client.stop();
+    expect(capture.start).toHaveBeenCalledTimes(2);
+    expect(detection.start).toHaveBeenCalledTimes(2); // the relaunch did not hit "already started"
+    expect(detection.stop).toHaveBeenCalledTimes(1); // only the OLD session's providers were stopped
+    expect(client.isLaunched()).toBe(true);
+    expect(client.getStatus()).toBe(BugseeStatus.Launched);
+  });
+
+  it('a throwing detection-provider stop() is reported while the client is Stopping, after the providers stopped (#804)', async () => {
+    const { store } = tickStore();
+    const boom = new Error('detection stop refused');
+    const seen: Array<{ error: unknown; status: BugseeStatus }> = [];
+    const client = createClient({
+      captureStore: store,
+      scheduler: fakeScheduler().scheduler,
+      clock: fixedClock(1),
+      onError: (error) => seen.push({ error, status: client.getStatus() }),
+    });
+    const detection = detectionProvider('det');
+    (detection.stop as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      throw boom;
+    });
+    client.addDetectionProvider(detection);
+    client.launch();
+    await client.stop();
+    expect(seen).toEqual([{ error: boom, status: BugseeStatus.Stopping }]);
   });
 
   it('an onError that calls stop() from a failed clearInterval is handed the real drain, not an early true (#787)', async () => {
