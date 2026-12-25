@@ -1,6 +1,8 @@
 import {
+  latchSensitiveReplacements,
   latchSensitiveTypeFlip,
   PASSWORD_STAMP_ATTRIBUTE,
+  type ReplacementRecord,
   type TypeFlipRecord,
 } from '@bugsee/core';
 import { ArrayFrom } from '@bugsee/util';
@@ -35,14 +37,13 @@ import { ArrayFrom } from '@bugsee/util';
 // from the document produces no record for either observer, so the re-inserted field is serialised unstamped.
 
 /** The `MutationObserver` surface used. */
+type StampRecord = TypeFlipRecord & ReplacementRecord;
 interface StampObserver {
   observe(target: unknown, options: object): void;
   disconnect(): void;
-  takeRecords(): readonly TypeFlipRecord[];
+  takeRecords(): readonly StampRecord[];
 }
-type StampObserverCtor = new (
-  callback: (records: readonly TypeFlipRecord[]) => void,
-) => StampObserver;
+type StampObserverCtor = new (callback: (records: readonly StampRecord[]) => void) => StampObserver;
 
 /** Test seams. Default the host `document` and `MutationObserver`. */
 export interface SensitiveStampEnv {
@@ -57,6 +58,8 @@ export interface SensitiveStamp {
 }
 
 const OPTIONS = {
+  // `childList` too: a toggle that REPLACES the input hands its latch to the new one, which is stamped as well (#773)
+  childList: true,
   attributes: true,
   attributeFilter: ['type'],
   attributeOldValue: true,
@@ -65,12 +68,20 @@ const OPTIONS = {
 const INERT: SensitiveStamp = { drain: () => undefined, stop: () => undefined };
 
 /** Stamp the target of a record whose old `type` was sensitive. A throwing node costs only its own stamp. */
-function stampAll(records: readonly TypeFlipRecord[]): void {
+function stampAll(records: readonly StampRecord[]): void {
   for (const record of ArrayFrom(records)) {
     try {
       if (latchSensitiveTypeFlip(record)) {
         (record.target as Element).setAttribute(PASSWORD_STAMP_ATTRIBUTE, 'true');
       }
+    } catch {
+      /* the latch already holds the node; the stamp is rrweb-facing only */
+    }
+  }
+  // the inputs that replaced a secret field in this batch (#773): latched, and stamped so rrweb masks them as well
+  for (const replacement of latchSensitiveReplacements(ArrayFrom(records))) {
+    try {
+      (replacement as Element).setAttribute(PASSWORD_STAMP_ATTRIBUTE, 'true');
     } catch {
       /* the latch already holds the node; the stamp is rrweb-facing only */
     }

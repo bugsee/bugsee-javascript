@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 
-import { PASSWORD_STAMP_ATTRIBUTE, SENSITIVE_INPUT_SELECTOR } from '@bugsee/core';
+import {
+  forgetRecentReplacements,
+  latchSensitiveReplacements,
+  PASSWORD_STAMP_ATTRIBUTE,
+  SENSITIVE_INPUT_SELECTOR,
+} from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installSensitiveStamp } from './sensitive-stamp';
 
 afterEach(() => {
+  forgetRecentReplacements(); // the cleanup below removes password fields: that must not bleed into the next test's swap
   document.body.innerHTML = '';
 });
 
@@ -110,6 +116,83 @@ describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
     el.type = 'text';
     await settle();
     expect(stamped(el)).toBe(false);
+  });
+
+  it('stamps the input that REPLACES a secret one, so rrweb masks it too (#773)', async () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    await settle(); // the insertion batch itself carries no removal
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    expect(stamped(swapped)).toBe(true);
+    expect(swapped.matches(SENSITIVE_INPUT_SELECTOR)).toBe(true);
+    stamp.stop();
+  });
+
+  it('stamps the replacement although ANOTHER observer (the browser latch watch) latched it first (#773)', async () => {
+    // the browser SDK's watch starts at launch, replay's stamp lazily after it: its callback runs first on the same batch
+    const first = new MutationObserver((records) => latchSensitiveReplacements(records as never));
+    first.observe(document, { childList: true, subtree: true });
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    await settle();
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    first.disconnect();
+    expect(stamped(swapped)).toBe(true);
+    stamp.stop();
+  });
+
+  it('stamps an ADD-FIRST swap although the browser watch latched it in the removal batch (#773)', async () => {
+    const first = new MutationObserver((records) => latchSensitiveReplacements(records as never));
+    first.observe(document, { childList: true, subtree: true });
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password" id="old"></div>';
+    await settle();
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    row.append(swapped); // the animated swap: the new field is inserted first ...
+    await settle();
+    (document.getElementById('old') as Element).remove(); // ... and the old one leaves a task later
+    await settle();
+    first.disconnect();
+    expect(stamped(swapped)).toBe(true);
+    stamp.stop();
+  });
+
+  it('does not stamp the replacement of a field that was never secret', async () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="text"></div>';
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    expect(stamped(swapped)).toBe(false);
+    stamp.stop();
+  });
+
+  it('a replacement whose setAttribute throws costs only its own stamp', () => {
+    const stamp = installSensitiveStamp();
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    vi.spyOn(swapped, 'setAttribute').mockImplementation(() => {
+      throw new Error('frozen');
+    });
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    expect(() => stamp.drain()).not.toThrow();
+    stamp.stop();
   });
 
   it('a node whose setAttribute throws costs only its own stamp, never the batch', () => {

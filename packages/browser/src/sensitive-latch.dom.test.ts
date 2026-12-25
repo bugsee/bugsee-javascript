@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { forgetRecentReplacements } from '@bugsee/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { describeTarget } from './input-source';
 import { drainSensitiveTypeFlips, watchSensitiveTypeFlips } from './sensitive-latch-watch';
@@ -14,6 +15,7 @@ const field = (html: string): HTMLInputElement => {
 
 let release: (() => void) | undefined;
 afterEach(() => {
+  forgetRecentReplacements(); // the cleanup below removes password fields: that must not bleed into the next test's swap
   release?.();
   release = undefined;
   document.body.innerHTML = '';
@@ -80,5 +82,39 @@ describe('describeTarget over a revealed field (real DOM)', () => {
     await settle();
     drainSensitiveTypeFlips();
     expect(describeTarget(el, MASK)).toMatchObject({ tag: 'input', id: 'q', type: 'text' });
+  });
+  it('a toggle that REPLACES the input hands the latch to the new element (#773)', async () => {
+    release = watchSensitiveTypeFlips();
+    field('<div id="row"><input type="password" id="pw"></div>');
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    swapped.id = 'pw';
+    (row.firstElementChild as Element).remove(); // never described while it was a password
+    row.append(swapped);
+    await settle();
+    expect(describeTarget(swapped, MASK)).toStrictEqual({ tag: 'input', masked: true });
+  });
+
+  it('a replacement is learned the same task, through the drain in describeTarget', () => {
+    release = watchSensitiveTypeFlips();
+    field('<div id="row"><input type="password"></div>');
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    expect(describeTarget(swapped, MASK)).toStrictEqual({ tag: 'input', masked: true });
+  });
+
+  it('replacing a field that was never secret latches nothing', async () => {
+    release = watchSensitiveTypeFlips();
+    field('<div id="row"><input type="text"></div>');
+    const row = document.getElementById('row') as HTMLElement;
+    const swapped = document.createElement('input');
+    swapped.id = 'q';
+    (row.firstElementChild as Element).remove();
+    row.append(swapped);
+    await settle();
+    expect(describeTarget(swapped, MASK)).toMatchObject({ tag: 'input', id: 'q' });
   });
 });

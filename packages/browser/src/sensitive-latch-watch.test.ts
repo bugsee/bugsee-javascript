@@ -54,6 +54,7 @@ describe('watchSensitiveTypeFlips', () => {
     watchSensitiveTypeFlips({ target, observer: Observer as never });
     expect(instances).toHaveLength(1);
     expect(instances[0]?.observe).toHaveBeenCalledWith(target, {
+      childList: true, // a toggle that replaces the input is a removal plus an addition (#773)
       attributes: true,
       attributeFilter: ['type'],
       attributeOldValue: true,
@@ -68,6 +69,34 @@ describe('watchSensitiveTypeFlips', () => {
     expect(isSensitiveInput(input)).toBe(false);
     instances[0]?.deliver([{ attributeName: 'type', oldValue: 'password', target: input }]);
     expect(isSensitiveInput(input)).toBe(true);
+    release();
+  });
+
+  it('latches the input that replaces a secret one, from a delivered and from a drained batch (#773)', () => {
+    const { Observer, instances } = fakeObserver();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const parent = {};
+    const batch = (next: unknown) => [
+      {
+        type: 'childList',
+        target: parent,
+        removedNodes: [{ ...field('password'), localName: 'input' }],
+        addedNodes: [],
+      },
+      { type: 'childList', target: parent, removedNodes: [], addedNodes: [next] },
+    ];
+    const delivered = { ...field('text'), localName: 'input' };
+    instances[0]?.deliver(batch(delivered) as never);
+    expect(isSensitiveInput(delivered)).toBe(true);
+    const drained = { ...field('text'), localName: 'input' };
+    (instances[0] as { pending: unknown[] }).pending = batch(drained);
+    drainSensitiveTypeFlips();
+    expect(isSensitiveInput(drained)).toBe(true);
+    const unrelated = { ...field('text'), localName: 'input' };
+    instances[0]?.deliver([
+      { type: 'childList', target: {}, removedNodes: [], addedNodes: [unrelated] },
+    ] as never);
+    expect(isSensitiveInput(unrelated)).toBe(false);
     release();
   });
 

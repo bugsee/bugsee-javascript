@@ -452,6 +452,11 @@ export {
   SENSITIVE_INPUT_SELECTOR,
   type TypeFlipRecord,
 } from './sensitive-input';
+export {
+  forgetRecentReplacements,
+  latchSensitiveReplacements,
+  type ReplacementRecord,
+} from './sensitive-replacement';
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {
   captureCallSiteStack,

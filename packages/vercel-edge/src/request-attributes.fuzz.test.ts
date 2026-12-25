@@ -115,8 +115,11 @@ describe('requestAttributes — the stamped URL cannot carry a query secret', ()
           parsed.username = user;
           parsed.password = password;
           const stamped = attrs({ url: parsed.toString() })['http.url'] as string;
-          expect(stamped).not.toContain(password);
-          expect(stamped).not.toContain(`${user}:`);
+          // The stamp is exactly the (sanitized) PATH. The generator may make the path equal to the credential by chance (seed
+          // -1945835872: `http://a.aa/rgumen` with password `rgumen` stamps `/rgumen`, the userinfo correctly gone), so a
+          // `not.toContain(password)` is wrong; comparing with the path rejects any EXTRA credential data (`/rgumen/rgumen`).
+          expect(stamped).toBe(sanitizeUrl(parsed.pathname));
+          expect(stamped).not.toContain(`${user}:${password}@`);
         },
       ),
     );
