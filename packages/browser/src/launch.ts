@@ -2913,17 +2913,26 @@ async function buildLaunch(
     };
     return { client: publicClient, internals };
   } catch (error) {
-    asyncOrigins?.stop();
-    releaseFlipWatch?.();
+    // Every step is absorbed on its own (a host-patched listener API can throw from any of them): one failure must neither skip the rest
+    // (the lock release included) nor replace the launch's own error.
+    const quietly = (step: () => void): void => {
+      try {
+        step();
+      } catch {
+        // best effort
+      }
+    };
+    quietly(() => asyncOrigins?.stop());
+    quietly(() => releaseFlipWatch?.());
     // The providers (input, UI breadcrumbs, ...) were started by `client.launch()` and hold DOM listeners and shared observers: stop the
     // half-built client so a failed launch leaves none behind (#787). Best effort, and the launch's own error is the one thrown.
     envCollectionStopped = true; // the deferred permissions/GPU probe must not run for a launch that failed
-    releaseDiskFeed?.();
-    selfProfiler?.stop();
+    quietly(() => releaseDiskFeed?.());
+    quietly(() => selfProfiler?.stop());
     // What the later arming steps put in place goes too, the way stop() takes it down: a sentinel left armed would keep writing its marker for a
     // launch that failed, and a later tab kill would file a false crash report.
-    armedSentinel?.disarm();
-    armedPageHideFlush?.();
+    quietly(() => armedSentinel?.disarm());
+    quietly(() => armedPageHideFlush?.());
     // Then, in the order stop() uses: halt the providers, commit the capture store's queued writes, let a started recovery settle, and ONLY
     // THEN release the liveness locks + IndexedDB stores (closing them under a write queue or a scan loses its tail / leaks a reopened
     // connection), so a dead launch stops reading as alive to sibling tabs.

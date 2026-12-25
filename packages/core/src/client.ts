@@ -2035,8 +2035,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // kill-state; the caller decides whether to also drain pending uploads.
   const haltCapture = (): void => {
     if (tickTimer !== null) {
-      scheduler.clearInterval(tickTimer);
+      const handle = tickTimer;
       tickTimer = null;
+      try {
+        scheduler.clearInterval(handle);
+      } catch (error) {
+        // A host scheduler that cannot cancel must not keep the providers running: they are stopped below either way.
+        onErrorSafe(error);
+      }
     }
     captureCoordinator.stop();
     detectionCoordinator.stop();

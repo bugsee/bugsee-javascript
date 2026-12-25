@@ -4946,9 +4946,15 @@ describe('launch', () => {
       const p = pageWindow();
       const order: string[] = [];
       const store = memStore();
+      let finishFlush: () => void = () => {};
       const flush = (): Promise<void> => {
         order.push('flush');
-        return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          finishFlush = () => {
+            order.push('flush-done');
+            resolve();
+          };
+        });
       };
       const locks: LockManagerLike = {
         request(name, options, callback) {
@@ -4977,10 +4983,15 @@ describe('launch', () => {
         ),
       ).rejects.toThrow('scheduler refused');
       await vi.waitFor(() => {
+        expect(order).toContain('flush');
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(order).toEqual(['flush']); // the commit is still pending: nothing is released under it
+      finishFlush();
+      await vi.waitFor(() => {
         expect(order).toContain('release');
       });
-      expect(order.indexOf('flush')).toBeGreaterThanOrEqual(0);
-      expect(order.indexOf('flush')).toBeLessThan(order.indexOf('release'));
+      expect(order).toEqual(['flush', 'flush-done', 'release']);
       for (const type of ['error', 'unhandledrejection', 'rejectionhandled']) {
         expect(p.w.count(type)).toBe(0);
       }
@@ -8851,6 +8862,22 @@ describe('failed launch teardown (#787)', () => {
       expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
     });
     expect(order[0]).toBe('recovery-open');
+  });
+
+  it('a teardown step that throws (the profiler stop) neither skips the lock release nor replaces the launch error', async () => {
+    class ThrowingProfiler {
+      stop = (): Promise<never> => {
+        throw new Error('profiler stop refused');
+      };
+    }
+    vi.stubGlobal('Profiler', ThrowingProfiler);
+    const { order, held, openQueue, options } = setup({ profiling: true });
+    await expect(launch('tok', options)).rejects.toThrow('carrier refused');
+    openQueue();
+    await vi.waitFor(() => {
+      expect(order.filter((e) => e === 'release')).toHaveLength(held.length);
+    });
+    expect(held.length).toBeGreaterThan(0);
   });
 
   it('a capture store whose flush rejects does not skip the recovery wait before the release', async () => {

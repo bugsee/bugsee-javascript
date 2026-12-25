@@ -4202,6 +4202,34 @@ describe('createClient — capture-store tick timer', () => {
     expect(tick).toHaveBeenCalledWith(7777);
   });
 
+  it('a scheduler whose clearInterval throws still stops every provider, and the failure goes to onError (#787)', async () => {
+    const { store } = tickStore();
+    const boom = new Error('clearInterval refused');
+    const sched = fakeScheduler();
+    const scheduler: Scheduler = {
+      ...sched.scheduler,
+      clearInterval: () => {
+        throw boom;
+      },
+    };
+    const onError = vi.fn();
+    const client = createClient({
+      captureStore: store,
+      scheduler,
+      clock: fixedClock(1),
+      onError,
+    });
+    const capture = captureProvider('cap');
+    const detection = detectionProvider('det');
+    client.addCaptureProvider(capture);
+    client.addDetectionProvider(detection);
+    client.launch();
+    await expect(client.stop()).resolves.toBeDefined();
+    expect(capture.stop).toHaveBeenCalledTimes(1);
+    expect(detection.stop).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(boom);
+  });
+
   describe('with a background-capable scheduler (#519)', () => {
     const backgroundScheduler = () => {
       const sched = fakeScheduler();
