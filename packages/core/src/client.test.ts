@@ -3923,6 +3923,7 @@ describe('createClient — kill-state (collector KILL_SDK)', () => {
   it('a throwing clearInterval at the kill still stops the providers and is told to onError after the kill verdict (#787)', async () => {
     const boom = new Error('clearInterval refused');
     const told: unknown[] = [];
+    const sequence: string[] = [];
     const store = createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY });
     const err = fatal();
     const client = createClient({
@@ -3940,7 +3941,13 @@ describe('createClient — kill-state (collector KILL_SDK)', () => {
           throw boom;
         },
       },
-      onError: (e) => told.push(e),
+      onError: (e) => {
+        told.push(e);
+        sequence.push(e === boom ? 'cancel-failure' : 'verdict');
+      },
+    });
+    client.setLifecycleEventsListener((type) => {
+      sequence.push(`lifecycle:${String(type)}`);
     });
     const provider = { name: 'p', init: vi.fn(), start: vi.fn(), stop: vi.fn() } as CaptureProvider;
     client.addCaptureProvider(provider);
@@ -3949,6 +3956,13 @@ describe('createClient — kill-state (collector KILL_SDK)', () => {
     expect(provider.stop).toHaveBeenCalledTimes(1);
     expect(client.getStatus()).toBe(BugseeStatus.Stopped);
     expect(told).toEqual([err, boom]); // the verdict first, then the failed cancel
+    // the failed cancel is told only after the kill transition has announced Stopped
+    expect(sequence.indexOf(`lifecycle:${String(LifecycleEvents.Stopped)}`)).toBeGreaterThanOrEqual(
+      0,
+    );
+    expect(sequence.indexOf(`lifecycle:${String(LifecycleEvents.Stopped)}`)).toBeLessThan(
+      sequence.indexOf('cancel-failure'),
+    );
   });
 
   it('a logException in the kill-state files nothing and still takes the context attached for it', async () => {
@@ -4299,6 +4313,50 @@ describe('createClient — capture-store tick timer', () => {
     expect(detection.stop).toHaveBeenCalledTimes(1);
     expect(client.isLaunched()).toBe(true);
     expect(client.getStatus()).toBe(BugseeStatus.Launched); // `stopping` is cleared, not left behind by the superseded stop
+  });
+
+  it('an onError that calls stop() from a failed clearInterval is handed the real drain, not an early true (#787)', async () => {
+    const { store } = tickStore();
+    const boom = new Error('clearInterval refused');
+    const sched = fakeScheduler();
+    let openFlush: () => void = () => {};
+    let inner: Promise<boolean> | undefined;
+    const client = createClient({
+      captureStore: store,
+      scheduler: {
+        ...sched.scheduler,
+        clearInterval: () => {
+          throw boom;
+        },
+      },
+      uploadPipeline: {
+        enqueue: async () => ({ ok: true }),
+        flush: () =>
+          new Promise<boolean>((resolve) => {
+            openFlush = () => resolve(true);
+          }),
+        drop: vi.fn(),
+      },
+      appToken: 'tok',
+      getEnvironment,
+      clock: fixedClock(1),
+      onError: (error) => {
+        if (error === boom) inner = client.stop();
+      },
+    });
+    client.launch();
+    const outer = client.stop();
+    expect(inner).toBeDefined();
+    let innerDone = false;
+    void inner?.then(() => {
+      innerDone = true;
+    });
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    expect(innerDone).toBe(false); // it answers for the drain still running, not for an already finished one
+    openFlush();
+    await expect(outer).resolves.toBe(true);
+    await expect(inner).resolves.toBe(true);
+    expect(client.getStatus()).toBe(BugseeStatus.Stopped);
   });
 
   describe('with a background-capable scheduler (#519)', () => {
