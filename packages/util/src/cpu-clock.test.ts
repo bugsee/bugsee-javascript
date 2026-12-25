@@ -52,7 +52,8 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
     // brackets it, so it can only be a little longer; the slack covers the clock reads in between).
     const microseconds = c1 - c0;
     expect(microseconds).toBeGreaterThan(0);
-    expect(m1 - m0).toBeGreaterThanOrEqual(microseconds / 1000); // the ms reads bracket the us reads on a monotonic clock
+    // In whole microseconds: the two sides are the same integers divided in a different order, so as floating-point ms they can differ by one ULP.
+    expect(Math.round((m1 - m0) * 1000)).toBeGreaterThanOrEqual(microseconds); // the ms reads bracket the us reads on a monotonic clock
     expect(m1 - m0).toBeLessThanOrEqual((microseconds / 1000) * 1.25 + 5); // plus the cost of the clock reads in between
   });
 });
