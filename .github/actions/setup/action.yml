@@ -13,6 +13,12 @@ inputs:
       test or typecheck result is ever in it, and every test task still runs).
     default: 'true'
 
+  node-version:
+    description: >-
+      The Node version `actions/setup-node` installs. Default: the toolchain's own (22). The `unit-node24` job overrides it to run the
+      unit tests on the newer Node that ships a native `URLPattern` (#772) and that release.yml publishes with.
+    default: '>=22.23.4 <23'
+
 runs:
   using: composite
   steps:
@@ -28,7 +34,7 @@ runs:
     - name: Setup Node
       uses: actions/setup-node@v7
       with:
-        node-version: '>=22.23.4 <23'
+        node-version: ${{ inputs.node-version }}
         cache: pnpm
 
     - name: Setup Bun

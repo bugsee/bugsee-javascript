@@ -23,7 +23,7 @@ name: CI
 # parallel on their own runners (split by the per-step / per-suite durations of the last 10 green runs, 2026-12-06), and two AGGREGATOR jobs keep the exact
 # names branch protection requires:
 #
-#   "Lint · Typecheck · Cycles · Coverage"  ← lint, typecheck, coverage (matrix), harness-unit
+#   "Lint · Typecheck · Cycles · Coverage"  ← lint, typecheck, coverage (matrix), harness-unit, unit-node24
 #   "E2E (node · bun · real frameworks)"    ← e2e (matrix)
 #
 # An aggregator runs `if: always()` and fails unless EVERY job it needs succeeded — a failed, cancelled or
@@ -210,12 +210,35 @@ jobs:
           # RUN here. With this set, a too-old Node fails that suite instead of skipping it silently.
           BUGSEE_REQUIRE_OTEL3: '1'
 
+  # EVERY package's unit tests on Node 24 (#772). The toolchain (and every job above) is Node 22, so a behaviour that differs on the
+  # newer Node was invisible: Node 24 ships a global native `URLPattern` (Node 22 has none), and a test that passed
+  # `new URLPattern(undefined)` (which Node 24 rejects) failed on every Node 24 machine while CI stayed green. Measured 2026-12-25:
+  # the whole `turbo run test` is green on Node 24 (99 tasks, 3m47s on a loaded laptop), so the lane runs all of it rather than a
+  # hand-picked list that would rot. `test`, not `test:coverage`: the Node 22 shards already hold the coverage gate. Part of the
+  # required `check` aggregator (listed in its `needs`), so no branch-protection change is needed.
+  # `--concurrency=1`: some suites assert wall-clock bounds (stack-reflow.test.ts "stay linear": 3 s for 200 000 characters, ~0.15 s
+  # on an idle machine). Turbo's default of 10 parallel packages on the 4-vCPU runner starved them (that shape took 3.5-4.1 s, in two
+  # runs on 2026-12-25: #778), where the one-package-at-a-time coverage shards never do. Each package still uses every core.
+  unit-node24:
+    name: Unit tests · Node 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          node-version: '24'
+
+      - name: Unit tests on Node 24 (vitest)
+        run: pnpm exec turbo run test --concurrency=1
+
   # REQUIRED CHECK (branch protection on main requires this exact name). Do not rename it, and keep `needs`
   # listing every job above — ci-shards.test.ts fails when one is missing.
   check:
     name: Lint · Typecheck · Cycles · Coverage
     if: always()
-    needs: [lint, typecheck, coverage, harness-unit]
+    needs: [lint, typecheck, coverage, harness-unit, unit-node24]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

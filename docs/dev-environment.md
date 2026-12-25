@@ -106,7 +106,7 @@ self-hosted runner must never run it — see the header of `ci.yml`):
 
 | Required check (aggregator) | Jobs it waits for |
 |---|---|
-| `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, tsc, consumer types, dist source-map check) · `coverage` × 5 package shards · `harness-unit` |
+| `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, tsc, consumer types, dist source-map check) · `coverage` × 5 package shards · `harness-unit` · `unit-node24` (every package's unit tests on Node 24) |
 | `E2E (node · bun · real frameworks)` | `e2e-suite` × 15 shards (instrumentation runtimes / browsers / marker-journal / stackless-followup / rest, nextjs source-maps / clean-install / rest, nuxt, nuxt5, nuxt5-nitro2, nuxt4-legacy, sveltekit, astro, bun) |
 
 Branch protection requires only the two aggregator names; each aggregator runs `if: always()` and fails
@@ -119,7 +119,7 @@ test fails until both sides agree). The `typecheck` job saves turbo's BUILD cach
 
 What differs from a developer's machine:
 
-- **Node version.** CI pins Node `>=22.23.4 <23` (Astro 7 refuses anything older); the script warns when the local major differs.
+- **Node version.** CI pins Node `>=22.23.4 <23` (Astro 7 refuses anything older); the script warns when the local major differs. One extra CI job (`unit-node24`) runs every package's unit tests on Node 24 (native `URLPattern`, #772).
 - **OS.** CI is linux-x64; `pnpm ci:local` usually runs on macOS arm64. An OS-specific difference (paths,
   case sensitivity, a missing binary) can pass on one and fail on the other.
 - **A clean machine.** Every job starts on a fresh VM, so nothing leaks between runs. The nuxt/sveltekit/astro
