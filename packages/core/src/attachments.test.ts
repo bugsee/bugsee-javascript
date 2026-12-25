@@ -918,7 +918,7 @@ describe('reportChangeSignature', () => {
       expect(reportChangeSignature(withUser(new Uint8Array(size + 1)))).not.toBe(before);
     });
 
-    it("the SDK attachment list has its own, larger limit: 4 MiB (over the user's) is still hashed, one byte over 64 MiB is not", () => {
+    it("the SDK attachment list has its own, larger limit: 3 MiB + 1 (over the user's) is still hashed, one byte over 64 MiB is not", () => {
       const four = new Uint8Array(MAX_USER_ATTACHMENT_BYTES + 1);
       const fourBefore = reportChangeSignature(withSdk(four));
       four[0] = 1;
