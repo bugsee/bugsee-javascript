@@ -17,6 +17,7 @@ interface Fake {
   matches(selector: string): boolean;
   getAttribute(name: string): string | null;
   querySelectorAll(selector: string): Fake[];
+  querySelector?: (selector: string) => unknown;
 }
 const evaluate = (attrs: Attrs, selector: string): boolean =>
   selector.split(',').some((raw) => {
@@ -606,6 +607,92 @@ describe('hostile and non-node values', () => {
       },
     );
     latchSensitiveReplacements([addition(parent, hostile)]);
+    const out = latchSensitiveReplacements([removal(parent, secret())]);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toBe(hostile);
+  });
+});
+
+describe('the cap evicts nodes holding no input first (#773, review)', () => {
+  const empties = (n: number) => Array.from({ length: n }, () => div());
+
+  it("CodeRabbit's scenario: the replacement is remembered, then a batch removes the password and adds 64 empty elements", () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]); // earlier batch, beside the password
+    const batch = [removal(parent, secret()), addition(div(), ...empties(64))];
+    expect(latchSensitiveReplacements(batch)).toEqual([next]); // the browser watch
+    expect(latchSensitiveReplacements(batch)).toEqual([next]); // replay's stamp, which must still get it
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('empty elements go before an older input-bearing one, and the size stays at the cap', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    for (const e of empties(70)) latchSensitiveReplacements([addition(div(), e)]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a wrapper holding an input survives a burst of empties (the querySelector form)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const wrapper = div(next);
+    const query = vi.fn(() => next);
+    wrapper.querySelector = query as never;
+    latchSensitiveReplacements([addition(parent, wrapper)]);
+    latchSensitiveReplacements([addition(div(), ...empties(70))]);
+    expect(query).toHaveBeenCalled();
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an empty element answered null by querySelector is evicted', () => {
+    const parent = div();
+    const empty = div();
+    empty.querySelector = (() => null) as never;
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, empty)]);
+    latchSensitiveReplacements([addition(parent, next, ...empties(63))]);
+    latchSensitiveReplacements([addition(div(), div())]); // 66 entries: over the cap, empties go first
+    // `empty` is gone: a removal now finds the input but would have found nothing under `empty` anyway; the input stays
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a bare input is itself an input although its own querySelector answers null (a real element does)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    next.querySelector = (() => null) as never;
+    latchSensitiveReplacements([addition(parent, next)]);
+    latchSensitiveReplacements([addition(div(), ...empties(70))]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('when every remembered node holds an input the oldest go, and the cap holds', () => {
+    const parent = div();
+    const adds = Array.from({ length: 70 }, () => input({ type: 'text' }));
+    for (const a of adds) latchSensitiveReplacements([addition(parent, a)]);
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(adds.slice(0, 6).some((a) => isLatchedSensitiveInput(a))).toBe(false);
+    expect(adds.slice(6).every((a) => isLatchedSensitiveInput(a))).toBe(true);
+  });
+
+  it('an unreadable node counts as holding an input and is kept over an empty one', () => {
+    const parent = div();
+    const hostile = new Proxy(
+      { querySelectorAll: () => [] },
+      {
+        get(target, key) {
+          if (key === 'querySelectorAll') return target.querySelectorAll;
+          throw new Error('revoked');
+        },
+      },
+    );
+    latchSensitiveReplacements([addition(parent, hostile)]);
+    latchSensitiveReplacements([addition(div(), ...empties(70))]);
     const out = latchSensitiveReplacements([removal(parent, secret())]);
     expect(out).toHaveLength(1);
     expect(out[0]).toBe(hostile);

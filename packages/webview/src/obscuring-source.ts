@@ -454,11 +454,15 @@ export function createObscuringSource(opts: {
     };
     if (Observer !== undefined) {
       observer = new Observer((records) => {
+        // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
+        // knows it was secret. The replacement match below needs it latched to see the swap (#773).
+        for (const record of ArrayFrom(records ?? [])) {
+          latchSensitiveTypeFlip(record);
+        }
         // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
         latchSensitiveReplacements(ArrayFrom(records ?? []));
         // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in).
         for (const record of ArrayFrom(records ?? [])) {
-          latchSensitiveTypeFlip(record);
           for (const node of ArrayFrom(record.addedNodes ?? [])) {
             shadow.discover(node);
           }

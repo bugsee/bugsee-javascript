@@ -24,6 +24,7 @@ interface NodeLike {
   type?: unknown;
   getAttribute?: (name: string) => string | null;
   querySelectorAll?: (selector: string) => ArrayLike<unknown>;
+  querySelector?: (selector: string) => unknown;
 }
 
 const isInput = (node: unknown): boolean =>
@@ -61,7 +62,7 @@ const keysOf = (input: unknown): string[] => {
 
 /** How long a removal / addition is remembered for the other half of a swap that lands in a LATER batch (an animated swap, #773). Rolling: each entry carries its own time. */
 const SWAP_WINDOW_MS = 1000;
-/** Bound on the remembered added nodes: a page that adds more than this in a window forgets the oldest (their inputs are not guessed at). Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
+/** Bound on the remembered added nodes. Over it, nodes that hold no input go first (oldest first), so a burst of empty elements cannot push out the new field of a swap; only then the oldest input-bearing ones. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
 const MAX_REMEMBERED_ADDS = 64;
 
 interface Added {
@@ -91,6 +92,42 @@ const mayHoldInput = (node: unknown): boolean => {
     return isInput(node) || typeof (node as NodeLike).querySelectorAll === 'function';
   } catch {
     return true;
+  }
+};
+
+/** Does this node hold (or is it) an input right now? An unreadable one counts as holding. Called only over the cap. */
+const holdsInput = (node: unknown): boolean => {
+  try {
+    if (isInput(node)) {
+      return true;
+    }
+    const query = (node as NodeLike).querySelector;
+    return typeof query === 'function'
+      ? query.call(node, 'input') !== null
+      : inputsIn(node).length > 0;
+  } catch {
+    return true;
+  }
+};
+
+/** Bring the remembered adds back to the cap: nodes holding no input first, oldest first, then the oldest of the rest. */
+const trim = (adds: Map<unknown, Added>): void => {
+  if (adds.size <= MAX_REMEMBERED_ADDS) {
+    return;
+  }
+  for (const node of [...adds.keys()]) {
+    if (adds.size <= MAX_REMEMBERED_ADDS) {
+      return;
+    }
+    if (!holdsInput(node)) {
+      adds.delete(node);
+    }
+  }
+  for (const node of [...adds.keys()]) {
+    if (adds.size <= MAX_REMEMBERED_ADDS) {
+      return;
+    }
+    adds.delete(node);
   }
 };
 
@@ -195,11 +232,6 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
       }
     }
   }
-  for (const node of mem.adds.keys()) {
-    if (mem.adds.size <= MAX_REMEMBERED_ADDS) {
-      break;
-    }
-    mem.adds.delete(node);
-  }
+  trim(mem.adds);
   return [...replacements];
 }

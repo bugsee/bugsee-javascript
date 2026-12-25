@@ -216,6 +216,20 @@ describe('the secure-input latch (show-password toggle)', () => {
     src.stop();
   });
 
+  it('a password field flipped to text AND removed in the same batch, never collected, still latches its replacement (#773)', async () => {
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    const row = document.getElementById('row') as HTMLElement;
+    const old = row.firstElementChild as HTMLInputElement;
+    old.type = 'text'; // flipped ...
+    old.remove(); // ... removed ...
+    row.appendChild(document.createElement('input')); // ... replaced, all before one observer delivery
+    await new Promise((r) => setTimeout(r, 0));
+    expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
   it('a replacement of a field that was never secret stays unmasked (#773)', async () => {
     document.body.innerHTML = '<div id="row"><input type="text"></div>';
     const src = createObscuringSource({ document: document as never, onChange: () => undefined });
