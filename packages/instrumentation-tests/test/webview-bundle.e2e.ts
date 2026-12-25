@@ -256,7 +256,6 @@ const GZIP_BUDGET = 97 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // measured on the shipped artifact after rebasing onto #771): 285,532 B raw / 97,815 B gzip on main (164 B under the 279 KiB limit) to 286,051 B raw / 97,997 B gzip with
 // this change (+519 / +182; 355 B over the old raw limit); 669 B of raw headroom, 307 B on gzip. The growth is real feature code: the generation-tagged detector sink, the
 // shut aggregator of `gateCaptureProvider` and the rollback report in `capture-switches.ts`, and the reentrancy-safe per-leaf slots of the network umbrella; no structural alternative.
-<<<<<<< HEAD
 // Raised again, on purpose, to 282 KiB raw (288,768 B) and to 97 KiB gzip (99,328 B), under the owner's standing approval for the Web API audit series (2026-12-25, #755,
 // measured on the shipped artifact after rebasing onto #765): 287,602 B raw / 98,556 B gzip with this change on main at 5752fa9d6 (the 280 KiB raw limit, 286,720 B, exceeded by 882 B, the
 // 96 KiB gzip limit, 98,304 B, by 252 B); 1,166 B of raw headroom, 772 B on gzip; +2 KiB raw and +1 KiB gzip for this PR in all. The growth is real feature code in the shared `scrubTokens` (the
@@ -267,13 +266,15 @@ const GZIP_BUDGET = 97 * KB; // LOWERED from 105 KiB to 94 (#730 size entry belo
 // (#771, 164 B of raw headroom under 279 KiB) to 286,380 B raw / 98,111 B gzip with #767 (+848 / +296; the 279 KiB limit, 285,696 B, exceeded by 684 B). The growth is real
 // feature code in the shared composer (`obscuring-composer.ts`: the per-child and total area caps, the collapse-to-iframe-rect pass and the non-finite bound), which both
 // the full bundle and the sub-frame script run. No structural alternative: the caps are the feature. The rest of the new headroom (3,412 B) is for #768's frame resolution.
-=======
 // Raised again, on purpose, to 283 KiB raw (289,792 B) and 97 KiB gzip (99,328 B), under the owner's standing approval for the Web API audit series (2026-12-25, #767,
-// the ONE raise for #767 and #768 together, as the coordinator asked; measured on the shipped artifact after rebasing onto #765): 286,899 B raw / 98,295 B gzip with #767 on
-// top of main (the 280 KiB raw limit, 286,720 B, exceeded by 179 B; the 96 KiB gzip limit, 98,304 B, left 9 B). The growth is real feature code in the shared composer
+// the ONE raise for #767 and #768 together, as the coordinator asked; measured on the shipped artifact after rebasing onto #776): 287,361 B raw / 98,488 B gzip with #767 on
+// top of main (the 280 KiB raw limit, 286,720 B, exceeded by 641 B; the 96 KiB gzip limit, 98,304 B, by 184 B). The growth is real feature code in the shared composer
 // (`obscuring-composer.ts`: the per-child and total area caps, the collapse-to-iframe-rect pass, the focus-preserving fallbacks and the non-finite bound), which both the full
+<<<<<<< HEAD
 // bundle and the sub-frame script run. No structural alternative: the caps are the feature. The rest of the new headroom (2,893 B raw, 1,033 B gzip) is for #768's frame resolution.
->>>>>>> 55634e7ee (chore(webview): budget entry for #767/#768 after rebasing onto #765)
+=======
+// bundle and the sub-frame script run. No structural alternative: the caps are the feature. The rest of the new headroom (2,431 B raw, 840 B gzip) is for #768's frame resolution.
+>>>>>>> 7b011b39b (chore(webview): re-measure the #767/#768 budget entry after #776)
 const RAW_BUDGET = 283 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
