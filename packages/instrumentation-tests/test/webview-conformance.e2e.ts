@@ -434,8 +434,13 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     document.body.appendChild(iframe);
     const childWindow = iframe.contentWindow;
     expect(childWindow).toBeTruthy();
+    // jsdom lays nothing out (a 0 x 0 box), and the top composer clips a child's areas to its frame box (#793): give the frame a real one.
+    // jsdom also applies the iframe UA border (2px), which the composer adds to the placement, so it is cleared here.
+    iframe.style.border = '0';
+    iframe.getBoundingClientRect = () =>
+      ({ top: 0, left: 0, bottom: 300, right: 300, width: 300, height: 150 }) as DOMRect;
     // The sub-frame's SDK bubbles its (viewport) secure rects up; the top composer re-maps by the iframe offset
-    // (zero under jsdom's no-layout getBoundingClientRect) + page scroll and folds them into the whole-page mask.
+    // (zero here: the stub box sits at the origin with no border) + page scroll and folds them into the whole-page mask.
     window.dispatchEvent(
       new window.MessageEvent('message', {
         data: {

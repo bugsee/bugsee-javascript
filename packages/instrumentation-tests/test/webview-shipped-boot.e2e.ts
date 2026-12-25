@@ -246,6 +246,9 @@ describe.each([
     top.launch();
     const iframe = top.win.document.createElement('iframe');
     top.win.document.body.appendChild(iframe);
+    // jsdom lays nothing out (a 0 x 0 box) and the top composer clips a child's areas to its frame box (#793): give the frame a real one.
+    iframe.getBoundingClientRect = () =>
+      ({ top: 0, left: 0, bottom: 300, right: 300, width: 300, height: 150 }) as DOMRect;
     const sub = (iframe as HTMLIFrameElement).contentWindow as unknown as BootedWindow & {
       BugseeWebViewFrame: {
         launch(options?: Record<string, unknown>): { active: boolean; stop(): void };
@@ -264,6 +267,9 @@ describe.each([
     sub.eval(frame.code);
     const input = sub.document.createElement('input');
     input.type = 'password';
+    // a real box too: a zero-size area in the frame is clipped away by the top composer (#793)
+    input.getBoundingClientRect = () =>
+      ({ top: 10, left: 10, bottom: 40, right: 110, width: 100, height: 30 }) as DOMRect;
     sub.document.body.appendChild(input);
     const errors: unknown[] = [];
     const handle = sub.BugseeWebViewFrame.launch({ onError: (e: unknown) => errors.push(e) });
