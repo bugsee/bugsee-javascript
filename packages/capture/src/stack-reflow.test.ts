@@ -1679,17 +1679,23 @@ describe('scrubTokens: a closing bracket in a url userinfo (#756)', () => {
 
 describe('scrubTokens: the url forms of #759 stay linear', () => {
   // #788: machine-relative, not a wall-clock bound. A fixed "under 3 s" failed on a busy 4-vCPU runner (3.5-4.1 s for a shape that takes
-  // 0.14 s idle) while proving nothing about shape. Linear work makes 4x the input take ~4x the time and quadratic work ~16x, so the
-  // assertion is on that RATIO (a load that slows both sizes cancels out). Contention only ever ADDS time, so the fastest of several
-  // interleaved runs is the least-disturbed measurement of each size. The bound sits at the geometric midpoint of the two (sqrt(4 * 16) = 8).
-  // The 1 ms floor below means a shape whose small run is under 1 ms (a few of the very fast ones) is checked as "the large run stays under
-  // 8 ms of CPU" instead: it cannot fail linear code, and a real quadratic costs far more than that at 120k characters.
-  const GROWTH = 4;
-  const MAX_RATIO = 8;
+  // 0.14 s idle) while proving nothing about shape. Linear work makes GROWTH times the input take ~GROWTH times the time and quadratic
+  // work ~GROWTH^2, so the assertion is on that RATIO (a load that slows both sizes cancels out). Contention only ever ADDS time, so the
+  // fastest of several interleaved runs is the least-disturbed measurement of each size.
+  // GROWTH is 8, not 4: on the Node 24 CI lane a linear shape read 8.5 against a limit of 8 (4x input: linear 4, quadratic 16), i.e. the
+  // runner inflated a linear ratio about 2x (a 120k input falls out of a cache that a 30k one sits in; the protocol guard measured the same
+  // 2.1x, see linear-time.test-helper.ts). At 8x the outcomes are 8 and 64, and the bound sits near their geometric midpoint (sqrt(8 * 64)
+  // = 22.6) with room for that inflation on the linear side. A shape that reads over the bound is measured again (up to MAX_ATTEMPTS):
+  // noise only adds time, whereas a quadratic shape reads ~64 every time, so a retry cannot launder a real regression.
+  // The 1 ms floor below means a shape whose small run is under 1 ms (a few of the very fast ones) is checked as "the large run stays
+  // under 24 ms of CPU" instead: it cannot fail linear code, and a real quadratic costs far more than that at 160k characters.
+  const GROWTH = 8;
+  const MAX_RATIO = 24;
+  const MAX_ATTEMPTS = 3;
   const RUNS = 4;
   const now = defaultCpuClock; // this thread's CPU time (microseconds): neither a busy machine nor sibling test threads inflate it
   /** Fastest time of `scrubTokens(build(n))` for n and GROWTH * n, runs interleaved so a load spike hits both sizes alike. */
-  const ratioOf = (build: (n: number) => string, n: number) => {
+  const measureRatio = (build: (n: number) => string, n: number) => {
     const small = build(n);
     const large = build(n * GROWTH);
     const time = (s: string) => {
@@ -1707,9 +1713,17 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
     // a floor: a sub-millisecond small run (the floor is 1 ms in microseconds) is timer noise, not a measurement
     return fastLarge / Math.max(fastSmall, 1000);
   };
+  /** The lowest ratio of up to MAX_ATTEMPTS measurements, stopping at the first one under the bound. */
+  const ratioOf = (build: (n: number) => string, n: number) => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS && best >= MAX_RATIO; attempt++) {
+      best = Math.min(best, measureRatio(build, n));
+    }
+    return best;
+  };
   const repeated = (unit: string) => (n: number) => unit.repeat(Math.ceil(n / unit.length));
 
-  it('reads each shape once: 4x the input costs about 4x the time, not 16x', () => {
+  it('reads each shape once: 8x the input costs about 8x the time, not 64x', () => {
     for (const unit of [
       'x://[',
       'x://[::1]',
@@ -1735,11 +1749,11 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
       'x://h/a?r=/Users/bob&',
       'x:///home/bob//',
     ]) {
-      expect(ratioOf(repeated(unit), 30000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
+      expect(ratioOf(repeated(unit), 20000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
     }
-    expect(ratioOf((n) => `x://${'['.repeat(n)}`, 30000)).toBeLessThan(MAX_RATIO);
-    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 30000)).toBeLessThan(MAX_RATIO);
-    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 30000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://${'['.repeat(n)}`, 20000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 20000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 20000)).toBeLessThan(MAX_RATIO);
   }, 180_000);
 });
 
