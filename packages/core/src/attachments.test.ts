@@ -11,6 +11,7 @@ import {
   reportChangeSignature,
   resolveUserAttachments,
   sanitizeAttachmentFileName,
+  signatureHasOverLimit,
 } from './attachments';
 import { buildReportMembers } from './bundle-assembler';
 import { createReportingRequest, MAX_REPORT_LIST } from './reporting';
@@ -932,11 +933,32 @@ describe('reportChangeSignature', () => {
       ).not.toBe(overBefore);
     });
 
+    it('signatureHasOverLimit tells a signature that holds a length-only attachment (user or SDK list) from one that does not (#809)', () => {
+      const r = request();
+      expect(signatureHasOverLimit(reportChangeSignature(r) as string)).toBe(false);
+      (r.report.userAttachments as unknown[])[0] = {
+        name: 'a',
+        data: new Uint8Array(MAX_USER_ATTACHMENT_BYTES),
+      };
+      expect(signatureHasOverLimit(reportChangeSignature(r) as string)).toBe(false); // at the limit it is still hashed
+      (r.report.userAttachments as unknown[])[0] = {
+        name: 'a',
+        data: new Uint8Array(MAX_USER_ATTACHMENT_BYTES + 1),
+      };
+      expect(signatureHasOverLimit(reportChangeSignature(r) as string)).toBe(true);
+      const sdk = request();
+      (sdk.report as { attachments?: unknown[] }).attachments = [
+        { name: 'x.dmp', data: new Uint8Array(MAX_REPORT_ATTACHMENT_BYTES + 1) },
+      ];
+      expect(signatureHasOverLimit(reportChangeSignature(sdk) as string)).toBe(true);
+    });
+
     it('text over the limit is signed by its length too', () => {
       const r = request();
       const base = 'a'.repeat(MAX_USER_ATTACHMENT_BYTES + 1);
       (r.report.userAttachments as unknown[])[0] = { name: 'a.txt', data: base };
       const before = reportChangeSignature(r);
+      expect(before).toBeDefined();
       (r.report.userAttachments as unknown[])[0] = { name: 'a.txt', data: `b${base.slice(1)}` };
       expect(reportChangeSignature(r)).toBe(before);
     });

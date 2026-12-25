@@ -300,12 +300,25 @@ function contentHash(data: unknown, max: number): string {
   let hash = 0x811c9dc5;
   // `content` is a string or the SDK's own view: its `length` is the real one.
   const length = content.length;
-  if (length > max) return `${length}:over-limit`;
+  if (length > max) return `${length}${OVER_LIMIT}`;
   for (let i = 0; i < length; i += 1) {
     const unit = typeof content === 'string' ? content.charCodeAt(i) : (content[i] as number);
     hash = MathImul(hash ^ unit, 0x01000193);
   }
   return `${length}:${(hash >>> 0).toString(36)}`;
+}
+
+/** The tail of an over-limit attachment's signature (its length, then this): see {@link signatureHasOverLimit}. */
+const OVER_LIMIT = ':over-limit';
+
+/**
+ * Whether a {@link reportChangeSignature} holds an attachment signed by its length alone (it is over the size it is accepted at). Two
+ * different payloads of one length compare EQUAL there, so such a signature must never be read as "unchanged": the caller rewrites the
+ * recovery marker, which would otherwise keep what the live report dropped (#809). A false positive (any text of the report that says
+ * `:over-limit`) only rewrites the marker once more.
+ */
+export function signatureHasOverLimit(signature: string): boolean {
+  return signature.includes(OVER_LIMIT);
 }
 
 /**
