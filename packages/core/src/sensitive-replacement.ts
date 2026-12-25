@@ -77,29 +77,44 @@ const keysOf = (input: unknown): string[] => {
 /**
  * The window clock. MONOTONIC where the host has one (`performance.now()`), so a wall-clock correction (NTP, a VM resume) can
  * neither stretch the window (an entry held for the size of a backwards step, over-masking) nor cut it short; `Date.now()`
- * otherwise. Read through `globalThis`: core carries no DOM lib.
+ * otherwise. Read through `globalThis` (core carries no DOM lib).
+ *
+ * The `performance` OBJECT is captured once, at module load: a page that replaces `window.performance` mid-session would otherwise
+ * switch the clock's origin under live entries, and the difference of two origins expires everything at once (a fail-OPEN cut of
+ * the window).
  */
-const clockNow = (): number => {
-  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
-  return typeof perf?.now === 'function' ? perf.now() : Date.now();
-};
+const hostPerformance = (globalThis as { performance?: { now?: () => number } }).performance;
+let clockOverride: (() => number) | undefined;
+/** Test seam: drive the window clock by hand; `undefined` restores the host clock. */
+export function useReplacementClock(read?: () => number): void {
+  clockOverride = read;
+}
+const clockNow = (): number =>
+  clockOverride?.() ??
+  (typeof hostPerformance?.now === 'function' ? hostPerformance.now() : Date.now());
 
 /** How long a removal / addition is remembered for the other half of a swap that lands in a LATER batch (an animated swap, #773). Rolling: each entry carries its own time. */
 const SWAP_WINDOW_MS = 1000;
-/** Bound on the remembered added nodes. Over it, nodes that hold no input go first (oldest first), so a burst of empty elements cannot push out the new field of a swap; only then the oldest input-bearing ones. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
+/** Bound on the remembered added nodes that hold NO input (a burst of empty elements): oldest out. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
 const MAX_REMEMBERED_ADDS = 64;
-/** Safety bound on the already-returned replacements (oldest out); in practice the one-second window bounds them. */
-const MAX_RETURNED = 4096;
+/**
+ * Safety bound on the remembered added nodes that DO hold an input. The new field of a swap is one of them, so a crowd of other
+ * input-bearing nodes must not push it out (a leak): in practice only the one-second window bounds them, and this is far above any
+ * real page. The already-returned replacements have no count bound at all, only the window.
+ */
+const MAX_REMEMBERED_INPUT_ADDS = 65_536;
 
 interface Added {
   parent: unknown;
   node: unknown;
   at: number;
+  /** Does the node hold an input? Decided once, when the cap first needs it (a node that gets an input appended later keeps its answer). */
+  holds?: boolean;
 }
 interface Memory {
   lostParents: Map<unknown, number>;
   lostKeys: Map<string, number>;
-  /** By node: the same batch reaches this once per observer (browser, replay, webview), and a node seen again is matched again. */
+  /** By node: the same batch reaches this once per observer (browser, replay, webview), and a node seen again is matched again. A consumer may also be drained mid-batch (a focus, an rrweb emit), so the records are NOT always the same for every consumer: nothing here relies on that. */
   adds: Map<unknown, Added>;
   /** The replacements already returned, exempt from the cap on `adds` for the window: a later consumer of the SAME batch (replay, after the browser watch) must still get them back, whatever that batch's trim evicted. */
   returned: Map<unknown, number>;
@@ -138,39 +153,37 @@ const holdsInput = (node: unknown): boolean => {
   }
 };
 
-/** Bring the remembered adds back to the cap: nodes holding no input first, oldest first, then the oldest of the rest. */
+/**
+ * Bring the remembered adds back to their bounds: the nodes holding no input to MAX_REMEMBERED_ADDS (oldest out), then, only past
+ * the far larger safety bound, the oldest of the input-bearing ones.
+ */
 const trim = (adds: Map<unknown, Added>): void => {
   if (adds.size <= MAX_REMEMBERED_ADDS) {
     return;
   }
+  let empty = 0;
+  for (const entry of adds.values()) {
+    entry.holds ??= holdsInput(entry.node);
+    if (!entry.holds) {
+      empty += 1;
+    }
+  }
+  for (const [node, entry] of [...adds]) {
+    if (empty <= MAX_REMEMBERED_ADDS) {
+      break;
+    }
+    if (!entry.holds) {
+      adds.delete(node);
+      empty -= 1;
+    }
+  }
   for (const node of [...adds.keys()]) {
-    if (adds.size <= MAX_REMEMBERED_ADDS) {
+    if (adds.size - empty <= MAX_REMEMBERED_INPUT_ADDS) {
       return;
     }
-    if (!holdsInput(node)) {
+    if (adds.get(node)?.holds) {
       adds.delete(node);
     }
-  }
-  for (const node of [...adds.keys()]) {
-    if (adds.size <= MAX_REMEMBERED_ADDS) {
-      return;
-    }
-    adds.delete(node);
-  }
-};
-
-/**
- * Bring the returned replacements back to their safety cap, oldest first. They are bounded by the window (one second) and by the
- * inputs a swap actually replaced, so the cap is far above any real page: a replacement must not be evicted by a crowd while it is
- * the only memory a later consumer of the batch has of it (a replay `drain()` that splits the batch hands that consumer only
- * part of the records), and over-masking is the acceptable side.
- */
-const trimReturned = (mem: Memory): void => {
-  for (const node of [...mem.returned.keys()]) {
-    if (mem.returned.size <= MAX_RETURNED) {
-      return;
-    }
-    mem.returned.delete(node);
   }
 };
 
@@ -278,7 +291,6 @@ export function latchSensitiveReplacements(records: readonly ReplacementRecord[]
     }
   }
   trim(mem.adds);
-  trimReturned(mem);
   for (const node of mem.returned.keys()) {
     replacements.add(node);
   }

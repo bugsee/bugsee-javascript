@@ -456,6 +456,7 @@ export {
   forgetRecentReplacements,
   latchSensitiveReplacements,
   type ReplacementRecord,
+  useReplacementClock,
 } from './sensitive-replacement';
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {
