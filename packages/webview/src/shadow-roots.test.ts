@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import {
   clearShadowErrorSink,
   createShadowTracker,
@@ -381,12 +382,12 @@ describe('attachShadow wrapper', () => {
       configurable: true,
     });
     proto.attachShadow = page;
-    const started = Date.now();
+    const started = cpuNowMs();
     t.ensure();
     const chain = (proto.attachShadow as unknown as Record<symbol, unknown[]>)[
       Symbol.for('@bugsee/webview:attachShadow-chain')
     ];
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(cpuNowMs() - started).toBeLessThan(2000);
     expect(chain?.length).toBe(256); // us first, then the forged entries cut to fit MAX_CHAIN
   });
 

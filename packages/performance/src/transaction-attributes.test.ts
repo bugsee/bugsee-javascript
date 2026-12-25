@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import type { TransactionWire } from './span';
 import {
   flattenTransactionAttributes,
@@ -128,9 +129,9 @@ describe('normalizeTransactionAttributes (SDK-produced spans carry RAW values to
       attributes: { dag: dag(14, 3), cyc, plain: 1 },
       spans: [child({ hostile, nul: null })],
     });
-    const started = Date.now();
+    const started = cpuNowMs();
     const out = normalizeTransactionAttributes(input);
-    expect(Date.now() - started).toBeLessThan(2000); // 3^14 = 4.7M paths walked raw
+    expect(cpuNowMs() - started).toBeLessThan(2000); // 3^14 = 4.7M paths walked raw
     expect(JSON.stringify(out.attributes).length).toBeLessThan(200_000);
     expect(out.attributes?.plain).toBe(1);
     expect(JSON.stringify(out.attributes?.cyc)).toContain('[Circular]');

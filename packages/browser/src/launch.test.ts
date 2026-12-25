@@ -6665,10 +6665,20 @@ describe('launchCore — async environment values (UA-CH, permissions, GPU)', ()
         getHighEntropyValues: () => new Promise<never>(() => {}),
       },
     });
-    const started = Date.now();
-    const { internals } = await launchReal();
-    expect(Date.now() - started).toBeLessThan(3000);
-    expect(internals?.getEnvironment().platform.version).toBe('10.15.7');
+    // Fake timers (#795): the launch's own 500 ms UA-CH cap (the collector's default is 3 s) is exact virtual time, so "within its cap" holds
+    // whatever the machine load. Not before the cap, settled at it.
+    vi.useFakeTimers();
+    try {
+      const pending = Symbol('still pending');
+      const launched = launchReal();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(await Promise.race([launched, Promise.resolve(pending)])).toBe(pending);
+      await vi.advanceTimersByTimeAsync(1);
+      const { internals } = await launched;
+      expect(internals?.getEnvironment().platform.version).toBe('10.15.7');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('asks UA-CH exactly once', async () => {

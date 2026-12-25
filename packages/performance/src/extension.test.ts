@@ -14,6 +14,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { createSingleSlotActiveSpanStore } from './active-span-store';
 import type { PerformanceApi } from './controller';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import { createPerformanceExtension } from './extension';
 import type { TransactionWire } from './span';
 import { createTransactionStore } from './transaction-store';
@@ -387,9 +388,9 @@ describe("createPerformanceExtension — raw attribute values on the SDK's own s
     extension.setup(client as unknown as BugseeClient);
     const txn = ext().startTransaction({ name: 'T', operation: 'op' });
     for (const [k, v] of Object.entries(hostile())) txn.setAttribute(k, v);
-    const started = Date.now();
+    const started = cpuNowMs();
     txn.finish('OK');
-    expect(Date.now() - started).toBeLessThan(RUNAWAY_WALK_MS);
+    expect(cpuNowMs() - started).toBeLessThan(RUNAWAY_WALK_MS);
     const stored = extension.store.drain();
     expect(stored).toHaveLength(1);
     const attrs = stored[0]?.attributes as Record<string, string>;
@@ -404,7 +405,7 @@ describe("createPerformanceExtension — raw attribute values on the SDK's own s
     const { client, ext } = fakeClient(createFilterStore(() => {}));
     const extension = createPerformanceExtension();
     extension.setup(client as unknown as BugseeClient);
-    const started = Date.now();
+    const started = cpuNowMs();
     ext()
       .startTransaction({ name: 'T', operation: 'op' })
       .setAttribute('buf', new Uint8Array(20 * 1024 * 1024))
@@ -413,7 +414,7 @@ describe("createPerformanceExtension — raw attribute values on the SDK's own s
         Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => [`k${i}`, i])),
       )
       .finish('OK');
-    expect(Date.now() - started).toBeLessThan(RUNAWAY_WALK_MS);
+    expect(cpuNowMs() - started).toBeLessThan(RUNAWAY_WALK_MS);
     const attrs = extension.store.drain()[0]?.attributes as Record<string, string>;
     expect(attrs.buf?.length).toBeLessThanOrEqual(8192);
     expect(attrs.wide?.length).toBeLessThanOrEqual(8192);

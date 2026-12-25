@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import {
   findSriProtectedScripts,
   findSriProtectedScriptsDetailed,
@@ -118,27 +119,27 @@ describe('pathological input stays linear', () => {
   it('400 KB of unterminated `<script `, `<link ` and `<!--` is scanned in well under the old seconds', () => {
     for (const unit of ['<script ', '<link ', '<!--', '<!-- <script ', '<script <!-- ']) {
       const text = unit.repeat(Math.ceil(400_000 / unit.length));
-      const started = Date.now();
+      const started = cpuNowMs();
       stripComments(text);
       findTags(stripComments(text), 'script');
       findTags(stripComments(text), 'link');
-      expect(Date.now() - started, unit).toBeLessThan(FAST_MS);
+      expect(cpuNowMs() - started, unit).toBeLessThan(FAST_MS);
     }
   });
 
   it('many tags each closed, and many comments each closed, are linear too', () => {
     const text = '<!-- c --><script src="a.js" integrity="sha384-x"></script>'.repeat(20_000);
-    const started = Date.now();
+    const started = cpuNowMs();
     expect(findTags(stripComments(text), 'script')).toHaveLength(20_000);
-    expect(Date.now() - started).toBeLessThan(FAST_MS);
+    expect(cpuNowMs() - started).toBeLessThan(FAST_MS);
   });
 
   it('end to end: a page of unterminated repeats is scanned fast and finds nothing', async () => {
     const dir = await fixture();
     await writeFile(join(dir, 'index.html'), '<script '.repeat(100_000));
-    const started = Date.now();
+    const started = cpuNowMs();
     expect(await findSriProtectedScripts(dir)).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(FAST_MS);
+    expect(cpuNowMs() - started).toBeLessThan(FAST_MS);
   });
 });
 

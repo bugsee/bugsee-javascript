@@ -8,7 +8,7 @@ import {
 } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
 import { IDBFactory } from 'fake-indexeddb';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type AsyncKeyedStore, createIdbKeyedStore } from './idb';
 import { createIdbChunkBackend, createIdbChunkCaptureStore } from './idb-chunk-backend';
 
@@ -1625,8 +1625,12 @@ describe('createIdbChunkBackend — inMemory(), cancellation and the freeze over
 
 describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow one', () => {
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  afterEach(() => vi.useRealTimers()); // the progressing-queue test installs fake timers with no try/finally of its own
 
   it('gives up on a queue that makes NO progress for stallMs and rejects (the wrapper then serves memory)', async () => {
+    // Fake timers BEFORE the backend exists (#795): it stamps its progress time (`Date.now()`) when the first write queues, and the stall check
+    // compares against that stamp. Installed afterwards, a real-clock gap (a descheduled thread) would count as elapsed stall time.
+    vi.useFakeTimers();
     const never = () => new Promise<never>(() => {});
     const store: AsyncKeyedStore = {
       put: never,
@@ -1642,9 +1646,22 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
     b.openPart(ref(5, 0), 1);
     b.appendEntry(ref(5, 0), rec('x'));
     const snap = b.snapshot([{ ref: ref(5, 0), count: 1 }]);
-    const t0 = Date.now();
-    await expect(snap.drainAll()).rejects.toThrow(/no progress for 300 ms/);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    // The stall verdict falls at its 300 ms budget (checked every 250 ms), not before it and not at the 5 s default, whatever the load.
+    try {
+      const outcome = snap.drainAll().then(
+        () => 'resolved',
+        (error: Error) => error.message,
+      );
+      const pending = 'still pending';
+      await vi.advanceTimersByTimeAsync(299);
+      expect(await Promise.race([outcome, Promise.resolve(pending)])).toBe(pending); // not before the budget
+      await vi.advanceTimersByTimeAsync(251); // past 300 ms and the next 250 ms poll
+      expect(await Promise.race([outcome, Promise.resolve(pending)])).toMatch(
+        /no progress for 300 ms/,
+      ); // at it, not at the 5 s default
+    } finally {
+      vi.useRealTimers();
+    }
     expect(
       snap
         .inMemory?.()
@@ -1655,6 +1672,9 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
   });
 
   it('keeps waiting while the queue IS progressing, however long that takes (a slow healthy device must not be mistaken for a dead one)', async () => {
+    // Fake timers (#795), installed before the backend exists: each write takes a virtual 120 ms against `stallMs: 300`, so a real event-loop stall
+    // on a loaded machine cannot make a healthy queue look dead.
+    vi.useFakeTimers();
     const inner = keyed();
     const store: AsyncKeyedStore = {
       ...inner,
@@ -1671,8 +1691,14 @@ describe('createIdbChunkBackend — a snapshot tells a stalled queue from a slow
     b.openPart(ref(5, 0), 1);
     for (let i = 0; i < 10; i++) b.appendEntry(ref(5, 0), rec(`r${i}`));
     const started = Date.now();
-    const got = await collect(b.snapshot([{ ref: ref(5, 0), count: 10 }]));
-    expect(Date.now() - started).toBeGreaterThan(900); // far longer than stallMs
+    let settledAt = Number.NaN;
+    const collecting = collect(b.snapshot([{ ref: ref(5, 0), count: 10 }])).then((records) => {
+      settledAt = Date.now(); // the virtual time at which the read actually finished
+      return records;
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    const got = await collecting;
+    expect(settledAt - started).toBeGreaterThan(900); // far longer than stallMs: it waited for the slow writes (10 x 120 ms), it did not read at once
     expect(got).toEqual(Array.from({ length: 10 }, (_, i) => `r${i}`));
   });
 
@@ -1952,50 +1978,65 @@ describe('createIdbChunkBackend — the frozen in-memory copy', () => {
   });
 });
 
-describe('createIdbChunkCaptureStore — a slow but healthy IndexedDB recovers from degraded (real backend, real timers)', () => {
+describe('createIdbChunkCaptureStore — a slow but healthy IndexedDB recovers from degraded (real backend, fake timers)', () => {
   it('one failed read, then reads that take 5 s: the next report is short, the one after has every landed record', async () => {
-    const inner = keyed();
-    const state = { mode: 'ok' as 'ok' | 'fail' | 'slow' };
-    const store: AsyncKeyedStore = {
-      ...inner,
-      readPrefix: (prefix) => {
-        if (state.mode === 'fail') {
-          return Promise.reject(Object.assign(new Error('closing'), { name: 'InvalidStateError' }));
-        }
-        if (state.mode === 'slow') {
-          return new Promise((resolve) =>
-            setTimeout(() => resolve(inner.readPrefix(prefix)), 5000),
-          );
-        }
-        return inner.readPrefix(prefix);
-      },
-    };
-    const now = 10_000;
-    const s = createIdbChunkCaptureStore(store, {
-      clock: { wallNow: () => now, monotonicNow: () => now },
-      generation: 42,
-      cleanOtherGenerations: false,
-      diskPressure: createDiskPressure(),
-      onDiskReadError: () => {},
-    });
-    const report = async (): Promise<{ logs: string[]; ms: number }> => {
-      const t0 = Date.now();
-      const snap = s.snapshot();
-      const all = await snap.drainAll();
-      snap.release();
-      return { logs: (all.get('log') ?? []).map((r) => r.serialized), ms: Date.now() - t0 };
-    };
-    for (let i = 0; i < 4; i++) s.add(rec(`r${i}`, 'log', now));
-    await s.flush?.();
-    state.mode = 'fail';
-    expect((await report()).logs).toEqual([]);
-    state.mode = 'slow';
-    const second = await report(); // degraded: at most ~2 s, answered from memory
-    expect(second.ms).toBeLessThan(3500); // the 2 s deadline plus a generous margin for a loaded machine
-    expect(second.logs).toEqual([]);
-    await new Promise((r) => setTimeout(r, 4000)); // the background read finishes at ~5 s and ends the degraded state
-    const third = await report(); // full wait: it takes the 5 s and returns the data
-    expect(third.logs).toEqual(['r0', 'r1', 'r2', 'r3']);
+    // Fake timers from the start (#795): the store stamps its progress time (`Date.now()`) when it is created and used, and every timer it sets is read from the global then. The 2 s degraded deadline and the 5 s slow read
+    // are exact virtual times, so "degraded answers at its deadline, long before the read finishes" needs no wall-clock margin a loaded machine could eat.
+    vi.useFakeTimers();
+    try {
+      const inner = keyed();
+      const state = { mode: 'ok' as 'ok' | 'fail' | 'slow' };
+      const store: AsyncKeyedStore = {
+        ...inner,
+        readPrefix: (prefix) => {
+          if (state.mode === 'fail') {
+            return Promise.reject(
+              Object.assign(new Error('closing'), { name: 'InvalidStateError' }),
+            );
+          }
+          if (state.mode === 'slow') {
+            return new Promise((resolve) =>
+              setTimeout(() => resolve(inner.readPrefix(prefix)), 5000),
+            );
+          }
+          return inner.readPrefix(prefix);
+        },
+      };
+      const now = 10_000;
+      const s = createIdbChunkCaptureStore(store, {
+        clock: { wallNow: () => now, monotonicNow: () => now },
+        generation: 42,
+        cleanOtherGenerations: false,
+        diskPressure: createDiskPressure(),
+        onDiskReadError: () => {},
+      });
+      const report = async (): Promise<string[]> => {
+        const snap = s.snapshot();
+        const all = await snap.drainAll();
+        snap.release();
+        return (all.get('log') ?? []).map((r) => r.serialized);
+      };
+      for (let i = 0; i < 4; i++) s.add(rec(`r${i}`, 'log', now));
+      await Promise.all([s.flush?.(), vi.advanceTimersByTimeAsync(1000)]);
+      state.mode = 'fail';
+      const [failed] = await Promise.all([report(), vi.advanceTimersByTimeAsync(1000)]);
+      expect(failed).toEqual([]);
+      state.mode = 'slow';
+      {
+        const pending = Symbol('still pending');
+        const secondRun = report(); // degraded: answered from memory at the 2 s deadline
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(await Promise.race([secondRun, Promise.resolve(pending)])).toBe(pending); // not before its deadline
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await Promise.race([secondRun, Promise.resolve(pending)])).toEqual([]); // at it, long before the 5 s read finishes
+        await vi.advanceTimersByTimeAsync(4000); // the background read finishes at ~5 s and ends the degraded state
+        const thirdRun = report(); // full wait: it takes the 5 s and returns the data
+        await vi.advanceTimersByTimeAsync(6000); // the 5 s read, with slack
+        expect(await thirdRun).toEqual(['r0', 'r1', 'r2', 'r3']);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   }, 30_000);
 });
 

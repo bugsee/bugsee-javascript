@@ -1,5 +1,6 @@
 import { SCRUB_INPUT_LIMIT } from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import { looksLikeStackText } from './stack-shaped';
 
 describe('looksLikeStackText: stack-shaped strings', () => {
@@ -168,7 +169,7 @@ describe('looksLikeStackText: bounded', () => {
   });
 
   it('is linear on a hostile single long line (no backtracking)', () => {
-    const t0 = Date.now();
+    const t0 = cpuNowMs();
     const hostile = `    at ${'('.repeat(200000)}`;
     expect(looksLikeStackText(hostile)).toBe(false);
     expect(looksLikeStackText(`f@${'/'.repeat(200000)}:`)).toBe(false);
@@ -180,6 +181,6 @@ describe('looksLikeStackText: bounded', () => {
     expect(looksLikeStackText(`at ${'data: '.repeat(100000)}`)).toBe(false);
     expect(looksLikeStackText(`at f (${'data: '.repeat(100000)}`)).toBe(false);
     expect(looksLikeStackText(`at f ${'(data:'.repeat(100000)}`)).toBe(false);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(cpuNowMs() - t0).toBeLessThan(2000);
   });
 });

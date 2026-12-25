@@ -1,5 +1,6 @@
 import { MathMax } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cpuNowMs } from './cpu-clock.test-helper';
 import {
   callSiteFrames,
   captureCallSiteStack,
@@ -539,9 +540,9 @@ describe('parseV8Stack', () => {
 
   it('a long run of letters with no URL in it costs linear time and is returned as is', () => {
     const long = `${'a'.repeat(200_000)}://`; // `://` present, but no token can start inside the run
-    const started = Date.now();
+    const started = cpuNowMs();
     parseLocation(`${long}:1:1`);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(cpuNowMs() - started).toBeLessThan(2000);
   });
 
   it('redacts credentials and signed query values in a script URL frame, keeps an ordinary one', () => {
@@ -1417,10 +1418,10 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
         `    at data:${run}x\n    at g (/a.js:1:2)`,
         `    at f (data: (data: (data:${run}x\n    at g (/a.js:1:2)`,
       ]) {
-        const started = Date.now();
+        const started = cpuNowMs();
         parseV8Stack(stack);
         scrubStackText(stack);
-        expect(Date.now() - started).toBeLessThan(5000);
+        expect(cpuNowMs() - started).toBeLessThan(5000);
       }
     });
 
@@ -1536,10 +1537,10 @@ describe('a data: frame spread over several lines (Bun keeps a raw newline in th
       for (let i = 0; i < 20000; i++) lines.push('    at f (data:text/javascript,x');
       lines.push('last:1:2)');
       const stack = lines.join('\n');
-      const started = Date.now();
+      const started = cpuNowMs();
       expect(scrubStackText(stack)).toBe(`Error: x\n    at f (${R})`);
       expect(parseV8Stack(stack)).toEqual([{ function: 'f', file: R }]);
-      expect(Date.now() - started).toBeLessThan(5000);
+      expect(cpuNowMs() - started).toBeLessThan(5000);
     });
   });
 
@@ -1718,9 +1719,9 @@ describe('parseLocation — a data: script is a payload, not a location (#654)',
 
   it('a hostile line of many data: starts and closers costs milliseconds, not a second', () => {
     const line = `eval at f ${'(data:'.repeat(300)}${')'.repeat(2000)}x`;
-    const started = Date.now();
+    const started = cpuNowMs();
     parseLocation(`${line}:1:2`);
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(cpuNowMs() - started).toBeLessThan(500);
   });
 
   it('isDataFrameFile is true for a data: file and an eval origin inside one, and for nothing else', () => {
