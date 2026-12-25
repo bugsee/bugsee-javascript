@@ -303,7 +303,9 @@ describe.each([
 
   it('is a fraction of the full bundle and carries none of the SDK', () => {
     expect(frame.externalImports).toEqual([]);
-    expect(frame.bytes * 20).toBeLessThan(shipped.bytes);
+    // 1/15 of the full bundle (was 1/20; the sub-frame script grew to 16,446 B beside 294,737 B in #773, 5.6%, which the composer's
+    // fail-closed geometry and latch code made inevitable: the budget file bounds it absolutely, this keeps it a small fraction)
+    expect(frame.bytes * 15).toBeLessThan(shipped.bytes);
     const carried = (needle: string): string[] => frame.inputs.filter((f) => f.includes(needle));
     for (const gone of [
       'core/src/client',
