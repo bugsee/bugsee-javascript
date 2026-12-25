@@ -1,6 +1,6 @@
 // #749: a report assembled inside `ctx.waitUntil` must not hold the isolate, on REAL workerd (Miniflare). Same idea as
 // `report-block.e2e.ts` (#738, Node/Bun): the longest wait of a request that arrives WHILE the report is being built, paced
-// versus an in-test baseline (the SDK handed a scheduler without `yield`: no pacing, as before #749, though also without the deferred-timers wrapper of the default), best of a few runs each.
+// versus an in-test baseline (the SDK handed a scheduler without `yield`: no pacing, as before #749, though also without the deferred-timers wrapper of the default), the paced figure is the best of a few runs, the unpaced baseline their median.
 //
 // workerd's own clock does not advance during pure CPU work, so the block is measured from outside, as the latency of `/state`
 // requests polled while the report builds. Two workers are run: `@bugsee/cloudflare` (nodejs_compat: `setImmediate` exists) and
@@ -19,7 +19,7 @@ const MAX_RATIO = 0.5;
 const ABSOLUTE_CAP_MS = 300;
 /** The unpaced baseline must stall at least this long (workerd answers a no-op request in ~30 ms) for the comparison to discriminate. */
 const MIN_DISCRIMINATING_BASELINE_MS = 100;
-/** Bounded: past this size the report has an unsplit step of its own (measured ~600 ms on workerd at 800k lines), which no pacing touches. */
+/** Bounded: past this size the report has an unsplit step of its own (measured ~600 ms on workerd at 800k lines; the same cap is kept for the worker), which no pacing touches. */
 const FIXTURE_LINES = [200_000, 400_000];
 const DONE_DEADLINE_MS = 120_000;
 
@@ -114,13 +114,6 @@ describe.each(
       unpaced.push(await measure(true, size));
       if (stalled() >= MIN_DISCRIMINATING_BASELINE_MS) break;
     }
-    if (stalled() < MIN_DISCRIMINATING_BASELINE_MS) {
-      console.warn(
-        `[e2e] an unpaced report blocked only ${stalled().toFixed(0)} ms at ${lines} lines; the #749 guard cannot discriminate here and is SKIPPED`,
-      );
-      context.skip();
-      return;
-    }
     const paced: Measured[] = [];
     paced.push(await measure(false, lines));
     for (let run = 1; run < RUNS; run += 1) {
@@ -134,6 +127,13 @@ describe.each(
       runs.map((r) => r.longestBlockMs).sort((a, b) => a - b)[
         Math.floor(runs.length / 2)
       ] as number;
+    if (median(unpaced) < MIN_DISCRIMINATING_BASELINE_MS) {
+      console.warn(
+        `[e2e] an unpaced report blocked only ${median(unpaced).toFixed(0)} ms at ${lines} lines; the #749 guard cannot discriminate here and is SKIPPED`,
+      );
+      context.skip();
+      return;
+    }
     const detail = `${target.name}: paced ${JSON.stringify(paced)} unpaced ${JSON.stringify(unpaced)}`;
     console.info(`[#749] ${detail}`);
     expect(best(paced), detail).toBeLessThan(ABSOLUTE_CAP_MS);

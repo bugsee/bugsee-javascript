@@ -1,7 +1,7 @@
 // #749: a report assembled in a Web Worker must not hold the worker's loop (a worker has no `setImmediate`, so the default scheduler
 // had no yield and the whole assembly was one task). Real Chromium, the real `@bugsee/webworker`, a real dedicated Worker.
 // Like `report-block.e2e.ts` (#738): the longest gap between two turns of the worker's loop while a report is built, paced versus an
-// in-test baseline (the SDK handed a scheduler without `yield` = the old behaviour), best of a few runs each.
+// in-test baseline (the SDK handed a scheduler without `yield` = the old behaviour), the paced figure is the best of a few runs, the unpaced baseline their median.
 import { fileURLToPath } from 'node:url';
 import { type MockCollector, startMockCollector } from '@bugsee/e2e-kit';
 import { strFromU8, unzipSync } from '@bugsee/util';
@@ -13,7 +13,7 @@ const RUNS = 3;
 const MAX_RATIO = 0.5;
 const ABSOLUTE_CAP_MS = 300;
 const MIN_DISCRIMINATING_BASELINE_MS = 100;
-/** Bounded: past this size the report has an unsplit step of its own (measured ~600 ms on workerd at 800k lines), which no pacing touches. */
+/** Bounded, so the run never grows open-ended (the edge guard saw an unsplit report step of its own past 400k lines, which no pacing touches). */
 const FIXTURE_LINES = [60_000, 120_000];
 
 interface Measured {
@@ -84,13 +84,6 @@ describe('a report built in a Web Worker does not hold its loop (#749)', () => {
       unpaced.push(await measure(true, size));
       if (stalled() >= MIN_DISCRIMINATING_BASELINE_MS) break;
     }
-    if (stalled() < MIN_DISCRIMINATING_BASELINE_MS) {
-      console.warn(
-        `[e2e] an unpaced report blocked only ${stalled().toFixed(0)} ms at ${lines} lines; the #749 guard cannot discriminate here and is SKIPPED`,
-      );
-      context.skip();
-      return;
-    }
     const paced: Measured[] = [];
     paced.push(await measure(false, lines));
     for (let run = 1; run < RUNS; run += 1) {
@@ -104,6 +97,13 @@ describe('a report built in a Web Worker does not hold its loop (#749)', () => {
       runs.map((r) => r.longestBlockMs).sort((a, b) => a - b)[
         Math.floor(runs.length / 2)
       ] as number;
+    if (median(unpaced) < MIN_DISCRIMINATING_BASELINE_MS) {
+      console.warn(
+        `[e2e] an unpaced report blocked only ${median(unpaced).toFixed(0)} ms at ${lines} lines; the #749 guard cannot discriminate here and is SKIPPED`,
+      );
+      context.skip();
+      return;
+    }
     const detail = `webworker: paced ${JSON.stringify(paced)} unpaced ${JSON.stringify(unpaced)}`;
     console.info(`[#749] ${detail}`);
     expect(best(paced), detail).toBeLessThan(ABSOLUTE_CAP_MS);
