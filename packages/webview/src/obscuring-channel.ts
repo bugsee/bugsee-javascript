@@ -71,12 +71,12 @@ export interface ObscuringChannelOptions {
 }
 
 /** Build the obscuring channel that streams secure-area rects to native. */
-export function createObscuringChannel(given: ObscuringChannelOptions): ObscuringChannel {
+export function createObscuringChannel(opts: ObscuringChannelOptions): ObscuringChannel {
   // A null-prototype copy: this object holds the host bridge, and a read of a member it lacks would walk into `Object.prototype`, whose page-planted getter would run with `this` = it, and with it
   // `bridge.post` (stamped with the capture nonce) (#859).
-  const opts = ownOptions(given) as ObscuringChannelOptions;
-  const { bridge, seq } = opts;
-  const wallNow = opts.wallNow ?? ((): number => Date.now());
+  const options = ownOptions(opts) as ObscuringChannelOptions;
+  const { bridge, seq } = options;
+  const wallNow = options.wallNow ?? ((): number => Date.now());
   // The ambient `performance` is a host global: reading it can throw (hostile getter) or find nothing, and this
   // runs inside launch(). Without it the clock degrades to the wall clock and the origin to 0.
   // `now` and `timeOrigin` are posted as a PAIR (native computes timeOrigin + mono), so they degrade as ONE unit:
@@ -95,8 +95,8 @@ export function createObscuringChannel(given: ObscuringChannelOptions): Obscurin
   // The pair is chosen as a UNIT: the injected one only when BOTH halves were injected, else the ambient pair,
   // else the wall clock with origin 0 (an injected half is never mixed with a different epoch).
   const { now, timeOrigin } =
-    opts.now !== undefined && opts.timeOrigin !== undefined
-      ? { now: opts.now, timeOrigin: opts.timeOrigin }
+    options.now !== undefined && options.timeOrigin !== undefined
+      ? { now: options.now, timeOrigin: options.timeOrigin }
       : (ambient ?? { now: (): number => Date.now(), timeOrigin: 0 });
 
   const post = (areas: readonly SecureArea[]): void => {
@@ -115,14 +115,16 @@ export function createObscuringChannel(given: ObscuringChannelOptions): Obscurin
 
   // The TOP-frame composer: own areas + sub-frame bubbles → document-absolute → posted via `post`.
   const composer = createObscuringComposer({
-    document: opts.document,
-    ...(opts.window !== undefined ? { window: opts.window } : {}),
+    document: options.document,
+    ...(options.window !== undefined ? { window: options.window } : {}),
     isTopFrame: true,
     onCompose: post,
-    ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
-    ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
-    ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
-    ...(opts.onError !== undefined ? { onError: opts.onError } : {}),
+    ...(options.mutationObserver !== undefined
+      ? { mutationObserver: options.mutationObserver }
+      : {}),
+    ...(options.resizeObserver !== undefined ? { resizeObserver: options.resizeObserver } : {}),
+    ...(options.shadow !== undefined ? { shadow: options.shadow } : {}),
+    ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
 
   // Every method here is a boundary the host (or native) calls directly, so none may throw outward. The
@@ -137,7 +139,7 @@ export function createObscuringChannel(given: ObscuringChannelOptions): Obscurin
     try {
       return fn();
     } catch (error) {
-      opts.onError?.(error);
+      options.onError?.(error);
       return fallback;
     }
   };
@@ -151,13 +153,13 @@ export function createObscuringChannel(given: ObscuringChannelOptions): Obscurin
     probe: () =>
       guard(() => {
         collectSecureAreas(
-          opts.document,
+          options.document,
           {
             onError: (error) => {
               throw error; // surface it here so `guard` answers false rather than swallowing it
             },
           },
-          opts.shadow,
+          options.shadow,
         );
         return true;
       }, false),

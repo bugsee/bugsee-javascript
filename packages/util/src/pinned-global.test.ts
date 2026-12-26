@@ -6,12 +6,20 @@ describe('PinnedGlobalThis', () => {
     const real = globalThis;
     expect(PinnedGlobalThis).toBe(real);
     const descriptor = Object.getOwnPropertyDescriptor(real, 'globalThis') as PropertyDescriptor;
-    Object.defineProperty(real, 'globalThis', { ...descriptor, value: {} });
+    // a forwarding decoy, so the test runner's own `globalThis` reads keep working while it is in place
+    Object.defineProperty(real, 'globalThis', {
+      ...descriptor,
+      value: new Proxy(real as unknown as object, {}),
+    });
+    let live: unknown;
+    let pinned: unknown;
     try {
-      expect(globalThis).not.toBe(real);
-      expect(PinnedGlobalThis).toBe(real);
+      live = globalThis;
+      pinned = PinnedGlobalThis;
     } finally {
       Object.defineProperty(real, 'globalThis', descriptor);
     }
+    expect(live === real).toBe(false);
+    expect(pinned).toBe(real);
   });
 });
