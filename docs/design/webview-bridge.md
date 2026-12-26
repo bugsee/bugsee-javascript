@@ -358,7 +358,7 @@ background → `pause`; foreground → `resume`; native session rotation → `se
   allowed to reduce masking. Tested by `obscuring-composer.test.ts` + a real-iframe scenario in the
   conformance harness.
 - **Entry/origin attribution for sub-frame capture (logs/network) — DECIDED 2026-08-20: NOT NEEDED, because
-  sub-frames do not capture.** The question was posed before the sub-frame branch landed and is moot against
+  sub-frames do not capture. SUPERSEDED for `network` by `webview-subframe-capture.md` (#828): opt-in sub-frame network capture on its own sink, native-authenticated by frame info.** The question was posed before the sub-frame branch landed and is moot against
   the architecture that shipped: `launch()` returns early in any frame that is not the top one
   (`packages/webview/src/launch.ts`, "SUB-FRAME: obscuring only, and nothing else"). A sub-frame posts no
   `hello`, mints no control token, starts no capture, and reports `isLaunched() === false`. Its entire job is
