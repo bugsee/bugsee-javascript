@@ -1,4 +1,10 @@
-import { ArrayFrom, MathMax, ObjectGetOwnPropertyDescriptor, startQuietTimer } from '@bugsee/util';
+import {
+  ArrayFrom,
+  MathMax,
+  MathMin,
+  ObjectGetOwnPropertyDescriptor,
+  startQuietTimer,
+} from '@bugsee/util';
 import {
   isLatchLeased,
   isSensitiveInput,
@@ -207,9 +213,14 @@ interface Memory {
   /**
    * The overflow of `evicted`, so that nothing is ever forgotten silently: the parents (the lost one for an add matched by its
    * place, else the add's own) under which an add was pushed out, for the window. An add whose live ancestors reach such a parent
-   * that is LOST counts as added where the secret left: it over-matches rather than lets a revealed secret go (fail closed).
+   * that is LOST counts as added where the secret left: it over-matches rather than lets a revealed secret go (fail closed). The
+   * match is judged like any other (a lone loss under that parent latches for good), so on a page that churns more than 1088 adds
+   * in a second under a container that then loses a lone field, an unrelated new field under it can be latched for good: rare,
+   * fail closed, and why the trace map is bounded and short-lived.
    */
   evictedUnder: Map<unknown, number>;
+  /** The oldest `at` held by `evicted` and `evictedUnder` (so `expireAll` does not scan them while nothing in them is due). */
+  evictedOldest?: number;
   /** Per lost parent: was EVERYTHING its latest removing call took from it a lone secret field (see isLoneField)? A later call that removes from it decides afresh: the history of the window does not downgrade a toggle. */
   loneLoss: Map<unknown, Loss>;
   lostKeys: Map<string, number>;
@@ -401,6 +412,7 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
 /** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
 const keepEvicted = (mem: Memory, node: unknown, entry: Added): void => {
   mem.evicted.set(node, entry);
+  mem.evictedOldest = MathMin(entry.at, mem.evictedOldest ?? entry.at);
   if (mem.evicted.size <= MAX_EVICTED_ADDS) {
     return;
   }
@@ -410,6 +422,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added): void => {
   if (under !== undefined && under !== null) {
     // the newest time wins: the evicted adds are not in time order (empties go before holders), and an older one must not cut a trace short
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
+    mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
     if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
       mem.evictedUnder.delete(mem.evictedUnder.keys().next().value as unknown); // bounded: past this the oldest trace is let go
     }
@@ -483,12 +496,21 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
 /** Expire what is older than the window. `adds` and `returned` are in order of time, so they stop at the first live entry. */
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
-  expireMap(mem.evictedUnder, now);
-  for (const [node, entry] of mem.evicted) {
-    // (the whole map, bounded: pushed out empties-first, it is not in order of time)
-    if (now - entry.at > SWAP_WINDOW_MS) {
-      mem.evicted.delete(node);
+  if (mem.evictedOldest !== undefined && now - mem.evictedOldest > SWAP_WINDOW_MS) {
+    // something in the evicted books is due (they are bounded, but not in order of time, and a call is made per mutation batch)
+    expireMap(mem.evictedUnder, now);
+    let oldest: number | undefined;
+    for (const [node, entry] of mem.evicted) {
+      if (now - entry.at > SWAP_WINDOW_MS) {
+        mem.evicted.delete(node);
+      } else {
+        oldest = MathMin(entry.at, oldest ?? entry.at);
+      }
     }
+    for (const at of mem.evictedUnder.values()) {
+      oldest = MathMin(at, oldest ?? at);
+    }
+    mem.evictedOldest = oldest;
   }
   for (const parent of mem.loneLoss.keys()) {
     if (!mem.lostParents.has(parent)) {
@@ -647,6 +669,7 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
     if (where) {
       take(mem, entry.node, now, true); // unreadable, added where a secret left: latch it
       entry.done = true;
+      entry.lostAt = lostAt; // so that, pushed out of the books, it still leaves its trace under the lost parent
     }
     return;
   }

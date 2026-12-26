@@ -1389,6 +1389,46 @@ describe('replacements already returned survive the cap for the window (#803 ite
       }
     });
 
+    it('the evicted books expire in steps, each when due (the oldest is tracked, and tracked again after a step)', () => {
+      overflow(); // t = 0
+      advance(400);
+      overflow(); // t = 400
+      advance(400);
+      overflow(); // t = 800
+      const full = rememberedReplacementCount();
+      advance(300); // t = 1100: what came at t = 0 is due, the rest is not
+      latchSensitiveReplacements([]);
+      const afterFirst = rememberedReplacementCount();
+      expect(afterFirst).toBeLessThan(full);
+      advance(100); // t = 1200: nothing is due (t = 400 is due at 1400): the books are as they were
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(afterFirst);
+      advance(250); // t = 1450: what came at t = 400 is due
+      latchSensitiveReplacements([]);
+      const afterSecond = rememberedReplacementCount();
+      expect(afterSecond).toBeLessThan(afterFirst);
+      advance(400); // t = 1850: the last is due
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(0);
+    });
+
+    it('an unreadable wrapper matched by its place, pushed out of every book, still leaves its trace under the lost parent', () => {
+      const parent = div();
+      const wrapper = under(div(), parent);
+      wrapper.querySelectorAll = () => {
+        throw new Error('unreadable');
+      };
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      for (let i = 0; i < 6; i += 1) {
+        // 6 x 250 input-bearing adds: past the holder cap, then past the evicted bound
+        latchSensitiveReplacements([
+          addition(div(), ...Array.from({ length: 250 }, () => div(input({ type: 'text' })))),
+        ]);
+      }
+      const fresh = under(div(), parent);
+      expect(isLatchedSensitiveInput(fill(fresh))).toBe(true);
+    });
+
     it('a trace names the LOST parent of a nested add: a new wrapper under it is still anchored after the overflow', () => {
       const parent = div();
       const outer = under(div(input({ type: 'checkbox' })), parent); // a holder: stays in the books
