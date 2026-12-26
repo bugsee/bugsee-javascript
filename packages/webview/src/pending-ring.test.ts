@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPendingRing, RING_INPUT_MAX_AGE_MS, RING_MAX_AGE_MS } from './pending-ring';
+import { encode, entryMessage } from './protocol';
 
 const hello = '{"b":2,"k":"hello","sdk":"x"}';
 const bye = '{"b":2,"k":"bye"}';
@@ -640,5 +641,132 @@ describe('createPendingRing — drain (#840)', () => {
     expect(peeked).toMatchObject({ rows: [], oversize: 1, more: false });
     peeked.commit();
     expect(ring.peek(0, 1000)).toMatchObject({ rows: [], oversize: 0, more: false });
+  });
+});
+
+describe('createPendingRing - sub-resource rows are never aged (a pair cannot be split)', () => {
+  const payload = (data: unknown): string => JSON.stringify({ timestamp: 1, data });
+  // The REAL wire shape: `encode(entryMessage(...))` splices the payload JSON in as an inline object.
+  const networkRow = (n: number, data: unknown, bare = false): string =>
+    encode(
+      entryMessage({
+        type: 'network' as never,
+        seq: n,
+        timestamp: 1,
+        mono: 1,
+        timeOrigin: 1,
+        payload: bare ? JSON.stringify(data) : payload(data),
+        redacted: false,
+      }),
+    );
+  const resource = (n: number, type: 'before' | 'complete'): string =>
+    networkRow(n, { mechanism: 'resource', type, id: 'p1' });
+
+  it('a before/complete pair held at different stamps is delivered whole, however long it waited', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, resource(1, 'before'), 0);
+    ring.push(s1, resource(2, 'complete'), 1);
+    expect(ring.take(RING_MAX_AGE_MS + 10_000)).toEqual({
+      rows: [resource(1, 'before'), resource(2, 'complete')],
+      dropped: 0,
+    });
+  });
+
+  it('a bare (unwrapped) payload row is read too', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const row = networkRow(1, { mechanism: 'resource', type: 'before' }, true);
+    ring.push(s1, row, 0);
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [row], dropped: 0 });
+  });
+
+  it('a network row that is not a resource row ages like any capture row, also when its body merely CONTAINS the text', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const fetchRow = networkRow(1, {
+      mechanism: 'fetch',
+      body: '{"mechanism":"resource"}',
+      headers: { x: 'resource' },
+    });
+    ring.push(s1, fetchRow, 0);
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [], dropped: 1 });
+  });
+
+  it('only an `entry` network envelope counts: other types, a string payload and unparseable text are not resource rows', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const record = payload({ mechanism: 'resource' });
+    const wrongType = `{"n":"x","b":2,"k":"entry","t":"log","s":1,"meta":{"t":"network"},"p":${record}}`; // carries the text of a network type elsewhere
+    const stringPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":3,"p":${JSON.stringify(record)}}`;
+    const notJson = '{"b":2,"k":"entry","t":"network","s":4,"p":{"mechanism":"resource"} nope';
+    const nullPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":5,"p":null,"x":"resource"}`;
+    const nullRow = networkRow(6, null);
+    const noMechanism = networkRow(7, { type: 'before', note: 'resource' });
+    for (const raw of [wrongType, stringPayload, notJson, nullPayload, nullRow, noMechanism]) {
+      ring.push(s1, raw, 0);
+    }
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [], dropped: 6 });
+  });
+
+  it('a page that replaces String.prototype.includes cannot make a push throw', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const original = String.prototype.includes;
+    String.prototype.includes = () => {
+      throw new Error('hostile includes');
+    };
+    try {
+      expect(() => ring.push(s1, entry(1), 0)).not.toThrow();
+    } finally {
+      String.prototype.includes = original;
+    }
+  });
+
+  it('a page that replaces String.prototype.includes after load never sees a held row, and classification is unchanged (#843)', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const seen: unknown[] = [];
+    const original = String.prototype.includes;
+    String.prototype.includes = function (this: string) {
+      seen.push(this);
+      return false; // would make a resource row look ordinary
+    };
+    try {
+      ring.push(s1, resource(1, 'before'), 0);
+      ring.push(s1, entry(2), 0);
+    } finally {
+      String.prototype.includes = original;
+    }
+    expect(seen).toEqual([]);
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [resource(1, 'before')], dropped: 1 });
+  });
+
+  it('a resource row is still a capture row for eviction: it goes first when the ring is full', () => {
+    const ring = createPendingRing(2);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, resource(1, 'before'), 0);
+    expect(ring.push(s1, resource(2, 'complete'), 0)).toBe(false); // an ordinary row was evicted, no overflow
+    expect(ring.size).toBe(2);
+    expect(ring.take(0)?.rows).toEqual([hello, resource(2, 'complete')]);
+  });
+});
+
+describe('createPendingRing - take is limited to the caller sessions', () => {
+  it('take(now, limit) leaves a newer session rows held, and countUpTo counts only the sessions up to the limit', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    const s2 = ring.beginSession('k');
+    ring.push(s2, hello, 0);
+    ring.push(s2, entry(2), 0);
+    expect(ring.countUpTo(s1.id)).toBe(1);
+    expect(ring.countUpTo(s2.id)).toBe(3);
+    expect(ring.take(0, s1.id)).toEqual({ rows: [hello], dropped: 0 });
+    expect(ring.take(0, s1.id)).toBeUndefined(); // only the newer session's rows are left
+    expect(ring.size).toBe(2);
+    expect(ring.take(0, s2.id)).toEqual({ rows: [hello, entry(2)], dropped: 0 });
+    expect(ring.countUpTo(s2.id)).toBe(0);
   });
 });

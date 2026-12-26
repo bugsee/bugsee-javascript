@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLatchedSensitiveInput, isSensitiveInput, latchSensitiveInput } from './sensitive-input';
+import {
+  isLatchedSensitiveInput,
+  isLatchLeased,
+  isSensitiveInput,
+  latchSensitiveInput,
+} from './sensitive-input';
 import {
   forgetRecentReplacements,
   latchSensitiveReplacements,
+  openShadowRootsIn,
   rememberedReplacementCount,
   useReplacementClock,
 } from './sensitive-replacement';
@@ -26,6 +32,7 @@ afterEach(() => useReplacementClock(undefined));
 
 type Attrs = Record<string, string>;
 interface Fake {
+  shadowRoot?: Fake | null;
   nodeType: number;
   localName: string;
   type: string;
@@ -891,7 +898,7 @@ describe('the cap evicts nodes holding no input first (#773, review)', () => {
     latchSensitiveReplacements([removal(parent, secret())]); // matches every REMEMBERED node once
     expect(isLatchedSensitiveInput(next)).toBe(true);
     // the size: the cap of 64 counts the empties only (the input holder has its own), so exactly the 64 NEWEST empties remain
-    const scanned = scans.map((spy) => spy.mock.calls.length > 0);
+    const scanned = scans.map((spy) => spy.mock.calls.some(([selector]) => selector === 'input'));
     expect(scanned.filter(Boolean)).toHaveLength(64);
     expect(scanned.slice(0, 6).some(Boolean)).toBe(false);
     expect(scanned.slice(6).every(Boolean)).toBe(true);
@@ -930,7 +937,7 @@ describe('the cap evicts nodes holding no input first (#773, review)', () => {
     latchSensitiveReplacements([addition(div(), div())]); // 66 entries: over the cap, empties go first
     latchSensitiveReplacements([removal(parent, secret())]); // matches every REMEMBERED node
     expect(isLatchedSensitiveInput(next)).toBe(true);
-    expect(scanned).not.toHaveBeenCalled(); // `empty`, the oldest, was evicted: the removal never reached it
+    expect(scanned.mock.calls.some(([selector]) => selector === 'input')).toBe(false); // `empty`, the oldest, was evicted: the removal never matched it (the shadow probe reads `*` only)
   });
 
   it('a bare input is itself an input although its own querySelector answers null (a real element does)', () => {
@@ -2882,5 +2889,334 @@ describe('a toggle replaces a field row, not a login form or a page (#803 item 3
     ]);
     advance(2001);
     expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+});
+
+describe('open shadow roots (#803 item 4)', () => {
+  /** A custom element hosting an OPEN shadow root with these inner nodes. */
+  const host = (...inner: Fake[]): Fake => {
+    const el = make('my-field', {});
+    el.shadowRoot = make('#shadow-root', {}, inner);
+    return el;
+  };
+
+  it('a removed host whose shadow root held the secret marks the parent lost: a light input added there is latched', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, host(secret())), addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a replacement host whose shadow root holds the new input latches it (the swap of one custom element for another)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const out = latchSensitiveReplacements([
+      removal(parent, host(secret())),
+      addition(parent, host(next)),
+    ]);
+    expect(out).toEqual([next]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    expect(isLatchLeased(next)).toBe(false); // a lone field for a lone field: a toggle, for good
+  });
+
+  it('the replacement host is filled in a LATER batch (a record from its observed shadow root): matched through its remembered add and the host', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const replacement = host();
+    latchSensitiveReplacements([removal(parent, host(secret())), addition(parent, replacement)]);
+    const root = replacement.shadowRoot as Fake;
+    (root as unknown as { nodeType: number; host: Fake }).nodeType = 11; // a real shadow root is a fragment with a host
+    (root as unknown as { host: Fake }).host = replacement;
+    root.inner.push(next);
+    latchSensitiveReplacements([addition(root, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('add first (an animated swap): the replacement host first, the removal of the old one after', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, host(next))]);
+    latchSensitiveReplacements([removal(parent, host(secret()))]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a nested host (a shadow root inside a shadow root) is read too', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, div(host(host(secret())))),
+      addition(parent, div(host(host(next)))),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the host element itself, removed directly, is read (not only its descendants)', () => {
+    const parent = div();
+    const removedHost = host(secret());
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, removedHost), addition(parent, next)]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a removed host whose shadow root held NO secret marks nothing lost', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, host(input({ type: 'text' }))),
+      addition(parent, next),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('an unrelated host added elsewhere is not latched', () => {
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(div(), host(secret())), addition(div(), host(next))]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('a host with a CLOSED shadow root (shadowRoot is null) is a known limit: nothing is read, nothing throws', () => {
+    const closed = make('my-field', {});
+    closed.shadowRoot = null;
+    const parent = div();
+    const next = input({ type: 'text' });
+    expect(() =>
+      latchSensitiveReplacements([removal(parent, closed), addition(parent, next)]),
+    ).not.toThrow();
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('a shadowRoot getter that throws does not take the light inputs down with it', () => {
+    const parent = div();
+    const bad = make('my-field', {});
+    Object.defineProperty(bad, 'shadowRoot', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, div(bad, secret())), // the light secret still marks the parent
+      addition(parent, next),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the walk is bounded: the 4096th element read (the removed node counts as one) is read, the 4097th is not (documented limit)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const lastRead = host(secret());
+    latchSensitiveReplacements([
+      removal(parent, div(...Array.from({ length: 4094 }, () => div()), lastRead)),
+      addition(parent, next),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    forgetRecentReplacements();
+    const tooLate = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, div(...Array.from({ length: 4095 }, () => div()), host(secret()))),
+      addition(parent, tooLate),
+    ]);
+    expect(isLatchedSensitiveInput(tooLate)).toBe(false);
+  });
+
+  it('the walk depth is bounded: the 8th shadow level is read, the 9th is not', () => {
+    const nest = (wraps: number): Fake => {
+      let nested: Fake = host(secret());
+      for (let i = 0; i < wraps; i += 1) nested = host(nested);
+      return nested;
+    };
+    const parent = div();
+    const eighth = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, nest(7)), addition(parent, eighth)]);
+    expect(isLatchedSensitiveInput(eighth)).toBe(true);
+    forgetRecentReplacements();
+    const ninth = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, nest(8)), addition(parent, ninth)]);
+    expect(isLatchedSensitiveInput(ninth)).toBe(false);
+  });
+
+  it('a host filled at creation (its own shadow root) survives a burst of empties: the input it holds is matched when the old one leaves', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, host(next))]);
+    latchSensitiveReplacements([addition(div(), ...empties(70))]);
+    latchSensitiveReplacements([removal(parent, host(secret()))]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a root deeper down classifies as empty (a known limit): pushed out by a burst it still anchors a later fill', () => {
+    const parent = div();
+    const inner = input({ type: 'text' });
+    const wrapper = div(host(inner));
+    latchSensitiveReplacements([addition(parent, wrapper)]);
+    latchSensitiveReplacements([addition(div(), ...empties(70))]);
+    latchSensitiveReplacements([removal(parent, host(secret()))]);
+    expect(isLatchedSensitiveInput(inner)).toBe(false);
+  });
+
+  it('the shadow budget is shared by one call: a removed node past it has its open shadow roots skipped (documented limit), while its light tree is still read in full', () => {
+    const parents = Array.from({ length: 5 }, () => div());
+    const nexts = parents.map(() => input({ type: 'text' }));
+    const big = () => div(...Array.from({ length: 4094 }, () => div()), host(secret()));
+    latchSensitiveReplacements([
+      ...parents.map((p) => removal(p, big())),
+      ...parents.map((p, i) => addition(p, nexts[i])),
+    ]);
+    expect(nexts.map((n) => isLatchedSensitiveInput(n))).toEqual([true, true, true, true, false]);
+  });
+
+  it('past the shadow budget the LIGHT tree is still read: a secret removed after it is spent still marks its parent and its key', () => {
+    const parents = Array.from({ length: 6 }, () => div());
+    const big = () => div(...Array.from({ length: 4094 }, () => div()), host(secret()));
+    const lightParent = div();
+    const lost = input({ type: 'password', id: 'f1' });
+    const next = input({ type: 'text', id: 'f1' });
+    latchSensitiveReplacements([
+      ...parents.map((p) => removal(p, big())),
+      removal(lightParent, lost),
+      addition(lightParent, next),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('older key-only adds cannot starve the toggle: a wrapper around a shadow host added LAST is still read', () => {
+    const parent = div();
+    const old = Array.from({ length: 10 }, () => div(...Array.from({ length: 4094 }, () => div())));
+    for (const o of old) latchSensitiveReplacements([addition(div(), o)]);
+    const next = input({ type: 'text', id: 'f1' });
+    latchSensitiveReplacements([
+      removal(parent, input({ type: 'password', id: 'f1' })),
+      addition(parent, div(host(next))),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('openShadowRootsIn has a budget of its own: a call whose matching spent the latch budget does not starve it', () => {
+    const old = Array.from({ length: 18 }, () => div(...Array.from({ length: 4094 }, () => div())));
+    for (const o of old) latchSensitiveReplacements([addition(div(), o)]);
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'f1' }))]); // matching reads every old add: the budget is spent
+    const inner = host();
+    const outer = host(div(inner));
+    expect(openShadowRootsIn(div(outer))).toEqual([outer.shadowRoot, inner.shadowRoot]);
+  });
+
+  it('shadow inputs found are returned for the consumers that stamp them, once', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const replacement = host(next);
+    const out = latchSensitiveReplacements([
+      removal(parent, host(secret())),
+      addition(parent, replacement),
+    ]);
+    expect(out).toEqual([next]);
+    expect(latchSensitiveReplacements([])).toEqual([next]);
+  });
+
+  describe('the platform shadowRoot getter, bound at load', () => {
+    const loadWithGetter = async (get: ((this: unknown) => unknown) | undefined) => {
+      const proto: Record<string, unknown> = {};
+      if (get !== undefined)
+        Object.defineProperty(proto, 'shadowRoot', { get, configurable: true });
+      vi.stubGlobal(
+        'Element',
+        Object.assign(function Element() {}, { prototype: proto }),
+      );
+      vi.resetModules();
+      return import('./sensitive-replacement');
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('answers through the platform getter, which a property redefined on the host element cannot decoy (a closed root stays unseen)', async () => {
+      const real = make('x-a', {});
+      const root = make('#r', {});
+      const lie = Object.defineProperty(make('x-b', {}), 'shadowRoot', { value: null });
+      const mod = await loadWithGetter(function (this: unknown) {
+        return this === real ? root : null;
+      });
+      Object.defineProperty(real, 'shadowRoot', { value: null }); // the page shadows the property: the platform still answers
+      expect(mod.openShadowRootsIn(div(real, lie))).toEqual([root]);
+    });
+
+    it('lists the hosts below a scope whose own querySelectorAll was redefined (the platform query is read first)', async () => {
+      const h = host();
+      const scope = div(h);
+      scope.querySelectorAll = () => [];
+      const element = Object.assign(function Element() {}, {
+        prototype: {
+          querySelectorAll(this: unknown) {
+            return this === scope ? [h] : [];
+          },
+        },
+      });
+      vi.stubGlobal('Element', element);
+      vi.resetModules();
+      const mod = await import('./sensitive-replacement');
+      expect(mod.openShadowRootsIn(scope)).toEqual([h.shadowRoot]);
+    });
+
+    it('falls back to the property where the platform getter rejects the node (not an Element)', async () => {
+      const mod = await loadWithGetter(() => {
+        throw new TypeError('Illegal invocation');
+      });
+      const h = host();
+      expect(mod.openShadowRootsIn(div(h))).toEqual([h.shadowRoot]);
+    });
+
+    it('falls back to the property where the host has no such getter, and a property that throws is no root', async () => {
+      const mod = await loadWithGetter(undefined);
+      const h = host();
+      const bad = make('x-c', {});
+      Object.defineProperty(bad, 'shadowRoot', {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      expect(mod.openShadowRootsIn(div(h, bad))).toEqual([h.shadowRoot]);
+    });
+
+    it('reads no getter where reading Element itself throws', async () => {
+      vi.stubGlobal('Element', undefined);
+      Object.defineProperty(globalThis, 'Element', {
+        get() {
+          throw new Error('hostile');
+        },
+        configurable: true,
+      });
+      vi.resetModules();
+      const mod = await import('./sensitive-replacement');
+      const h = host();
+      expect(mod.openShadowRootsIn(div(h))).toEqual([h.shadowRoot]);
+      delete (globalThis as { Element?: unknown }).Element;
+    });
+  });
+
+  describe('openShadowRootsIn (for an observer that has to watch them)', () => {
+    it('lists the open roots of a node and of what it holds, nested ones too, and the node itself', () => {
+      const innerHost = host();
+      const outer = host(div(innerHost));
+      const root = outer.shadowRoot as Fake;
+      const wrapper = div(outer);
+      expect(openShadowRootsIn(wrapper)).toEqual([root, innerHost.shadowRoot]);
+      expect(openShadowRootsIn(outer)).toEqual([root, innerHost.shadowRoot]);
+    });
+
+    it('lists nothing for a node without a shadow root, a closed one, a primitive, or a node that cannot be queried', () => {
+      const closed = make('my-field', {});
+      closed.shadowRoot = null;
+      expect(openShadowRootsIn(div(closed, input({})))).toEqual([]);
+      expect(openShadowRootsIn('x')).toEqual([]);
+      expect(openShadowRootsIn(undefined)).toEqual([]);
+      const unreadable = div();
+      unreadable.querySelectorAll = () => {
+        throw new Error('unreadable');
+      };
+      expect(openShadowRootsIn(unreadable)).toEqual([]);
+      expect(openShadowRootsIn({ nodeType: 3 })).toEqual([]);
+    });
+
+    it('is bounded like the input walk', () => {
+      const many = Array.from({ length: 4096 }, () => div());
+      expect(openShadowRootsIn(div(...many, host()))).toEqual([]);
+    });
   });
 });

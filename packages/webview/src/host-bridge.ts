@@ -32,6 +32,9 @@ const RETRY_LIMIT = 40;
 const jsonStringify = JSONStringify;
 // Likewise the clock that judges a held row's age.
 const pinnedDateNow = Date.now;
+// The string methods stamping uses, pinned for the same reason: a page that replaces them after load must neither steer the splice nor see a row.
+const pinnedStartsWith = String.prototype.startsWith;
+const pinnedSlice = String.prototype.slice;
 
 /**
  * A clock that never throws. The default is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A
@@ -250,9 +253,9 @@ export function createHostBridge(opts?: {
    * rather than corrupted into `{"n":"…",}`.
    */
   const stamp = (raw: string): string =>
-    nonce === undefined || !raw.startsWith('{"b":')
+    nonce === undefined || !(ReflectApply(pinnedStartsWith, raw, ['{"b":']) as boolean)
       ? raw
-      : `{"n":${jsonStringify(nonce)},${raw.slice(1)}`;
+      : `{"n":${jsonStringify(nonce)},${ReflectApply(pinnedSlice, raw, [1]) as string}`;
 
   // The page owns `String.prototype`, so stamping can fail. It is inside the same boundary as the send: the failure goes to `onError` (once per
   // bridge, because the page can make every post fail) and the row is NOT sent unstamped. Native would drop it as forged anyway; not sending
@@ -296,10 +299,12 @@ export function createHostBridge(opts?: {
     }
   };
   let flushing = false;
-  const flush = (sink: (raw: string) => void): void => {
+  const flush = (sink: (raw: string) => void, inFlight?: { raw: string | undefined }): void => {
     // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
     // posted again) waits for the next flush instead of being retaken here, which would never end.
-    let budget = ring.size;
+    // Only this bridge's own sessions (and earlier ones): a replacement session's rows (another transport, a sink that is not there yet) are
+    // for ITS bridge, and this sink must never carry them.
+    let budget = ring.countUpTo(session.id);
     if (budget === 0) {
       return;
     }
@@ -312,7 +317,11 @@ export function createHostBridge(opts?: {
     flushing = true;
     let dropped = 0;
     try {
-      for (let taken = ring.take(clock()); taken !== undefined; taken = ring.take(clock())) {
+      for (
+        let taken = ring.take(clock(), session.id);
+        taken !== undefined;
+        taken = ring.take(clock(), session.id)
+      ) {
         dropped += taken.dropped;
         for (const raw of taken.rows) {
           send(sink, raw);
@@ -329,7 +338,14 @@ export function createHostBridge(opts?: {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
       onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
     }
-    if (ring.size === 0) {
+    if (ended && inFlight?.raw !== undefined) {
+      // The flush ran `onError`, which stopped this session: the row whose post started it goes out NOW, before the queued `bye` below.
+      const row = inFlight.raw;
+      inFlight.raw = undefined;
+      sendNew(sink, row);
+    }
+    // What is left is judged for THIS bridge's sessions only: a newer session's held rows are not a reason to retry or to loop here.
+    if (ring.countUpTo(session.id) === 0) {
       leftoverTries = 0;
     } else if (ended) {
       flush(sink); // a stop from inside this flush: its `bye` (held behind the rest) must still reach native
@@ -447,7 +463,13 @@ export function createHostBridge(opts?: {
         return;
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
-      flush(sink);
+      // A flush that stops this session from `onError` sends THIS row itself, ahead of the `bye` it queued: it was posted before the stop,
+      // and neither held (a newer session's take would carry it over ITS transport) nor sent after the end marker.
+      const inFlight = { raw: raw as string | undefined };
+      flush(sink, inFlight);
+      if (inFlight.raw === undefined) {
+        return;
+      }
       if (ring.size > 0) {
         // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
         hold(raw);

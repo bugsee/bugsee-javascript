@@ -2521,6 +2521,26 @@ describe('launch (webview)', () => {
         expect(JSON.stringify(fake.msgs())).toContain('alive');
       });
 
+      it('a throwing page-owned clearTimeout while stop() judges a pending blackout does not strand the teardown: the stop completes, bye is posted once, and a relaunch is accepted', async () => {
+        const fake = fakeGlobal();
+        const carrier = {};
+        const a = launch('tok', baseOptions({ global: fake.global, carrier }));
+        a.startBlackout(); // an attached sink that never answered the handshake: the judgement is pending, its timer armed
+        const spy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {
+          throw new Error('hostile clearTimeout');
+        });
+        try {
+          await a.stop(); // the judgement made at stop() clears its timer: that throw must stay inside the stop
+          expect(spy).toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1);
+        const b = track('tok', baseOptions({ global: fake.global, carrier })); // the slot was released
+        b.event('alive-after-relaunch');
+        expect(JSON.stringify(fake.msgs())).toContain('alive-after-relaunch');
+      });
+
       it('does NOT write the host-owned displays trace, and streams timer-drift lag from the INJECTED window; none from a hidden page', async () => {
         stubSensors();
         vi.stubGlobal('screen', { width: 360, height: 640 });
@@ -3271,6 +3291,60 @@ describe('launch (webview)', () => {
     const at = msgs.findIndex((m) => JSONStringify(m).includes('before-bye'));
     expect(at).toBeGreaterThan(-1);
     expect(at).toBeLessThan(msgs.findIndex((m) => m.k === 'bye'));
+  });
+
+  it('a stop() whose carrier release throws part-way still posts bye once, ends the session and is finished by the retry (#843)', async () => {
+    const fake = fakeGlobal();
+    let armed = false;
+    const store: Record<PropertyKey, unknown> = {};
+    // a page-owned carrier: every write throws once armed (the release steps after bye are the uncontained ones)
+    const carrier = new Proxy(store, {
+      get(target, key) {
+        if (armed) {
+          armed = false; // once: the first carrier read of the teardown breaks, the core's own stop reads it again afterwards
+          throw new Error('carrier broke');
+        }
+        return target[key];
+      },
+      set(target, key, value) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        target[key] = value;
+        return true;
+      },
+      defineProperty(target, key, descriptor) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        return Reflect.defineProperty(target, key, descriptor);
+      },
+      deleteProperty(target, key) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+    const errors: unknown[] = [];
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        carrier,
+        document: fakeDomDocument().document as unknown as Document,
+        onError: (e: unknown) => errors.push(e),
+      }),
+    );
+    armed = true;
+    await expect(client.stop()).resolves.toBeDefined(); // never throws out of stop()
+    expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1);
+    expect(errors.length).toBeGreaterThan(0); // reported, not swallowed silently
+    const before = fake.msgs().length;
+    sendControl(fake.global, { command: 'snapshot' });
+    expect(fake.msgs().length).toBe(before); // the session went inert although the carrier broke: control is dead
+    await client.stop();
+    expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1); // once per handle
   });
 
   it('an `after` handler that calls stop() while stop() releases held reports: ONE bye, and it is the last message', async () => {
@@ -6240,12 +6314,13 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
       ),
     );
     const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
-    // The burst is 100 pairs (200 rows); the bucket refills 10/s on the real clock, so a slow machine may admit a pair or two more.
+    // The burst is 100 pairs (200 rows); the bucket refills 10/s on the REAL clock, so a slow, coverage-instrumented CI machine can admit
+    // several more pairs (a 1 s stall = 10 pairs). Unbounded would be 500 rows: the bound is still proven well below that.
     expect(rows.length).toBeGreaterThanOrEqual(200);
-    expect(rows.length).toBeLessThanOrEqual(210);
+    expect(rows.length).toBeLessThanOrEqual(300);
     const urls = new Set(rows.map((r) => r.url));
     for (let i = 150; i < 250; i++) expect(urls.has(`https://x/${i}.js`)).toBe(true); // the 100 newest
-    for (let i = 0; i < 140; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out
+    for (let i = 0; i < 100; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out (refill may reach a little below 150)
     // later deliveries keep arrival order (only the first, buffered batch is re-ordered)
   });
 

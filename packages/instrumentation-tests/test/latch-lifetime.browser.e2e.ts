@@ -531,4 +531,89 @@ describe('a toggle replaces a field row, not a form or a page (#803 item 3)', ()
     await wait(2600);
     expect(await masked('q')).toBe(false);
   }, 30_000);
+
+  // #803 item 4: a custom element swapped for another one; the field lives in an OPEN shadow root that no light query enters.
+  const DEFINE = `
+    class PwField extends HTMLElement {
+      constructor(){ super(); this.attachShadow({mode:'open'}); }
+      connectedCallback(){ if(!this.shadowRoot.firstChild){ this.shadowRoot.innerHTML='<input id="inner" type="'+(this.getAttribute('kind')||'password')+'">'; } }
+    }
+    customElements.define('pw-field', PwField);`;
+  /** Is the input inside the open shadow root of `#host`'s child asked about as a secret by the shared question? */
+  const innerMasked = (hostId: string): Promise<boolean> =>
+    page.evaluate(
+      (id) =>
+        (window as unknown as { __secret(el: Element): boolean }).__secret(
+          document.getElementById(id)!.shadowRoot!.getElementById('inner')!,
+        ),
+      hostId,
+    );
+
+  it('#803 item 4: a custom element with a password in its open shadow root, replaced by one whose inner input is type=text, is masked', async () => {
+    await page.evaluate(DEFINE);
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="slot"><pw-field id="a"></pw-field></div>'`,
+    );
+    await settle();
+    expect(await innerMasked('a')).toBe(true); // the control: the live secret, in the shadow root
+    await page.evaluate(
+      `const n=document.createElement('pw-field');n.id='b';n.setAttribute('kind','text');document.getElementById('slot').replaceChildren(n)`,
+    );
+    await settle();
+    expect(await innerMasked('b')).toBe(true);
+    await wait(2600);
+    expect(await innerMasked('b')).toBe(true); // a lone field for a lone field: for good
+  }, 30_000);
+
+  it('#803 item 4: a flip inside the open shadow root of a custom element (nothing asked about it yet) is caught by the observer on that root', async () => {
+    await page.evaluate(DEFINE);
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="slot"><pw-field id="a"></pw-field></div>'`,
+    );
+    await settle();
+    await page.evaluate(
+      `document.getElementById('a').shadowRoot.getElementById('inner').type='text'`,
+    );
+    await settle();
+    expect(await innerMasked('a')).toBe(true);
+  }, 30_000);
+
+  it('#803 item 4: a custom element whose input is not a secret is not masked after a swap into an unrelated one', async () => {
+    await page.evaluate(DEFINE);
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="s1"><pw-field id="a" kind="text"></pw-field></div><div id="s2"></div>'`,
+    );
+    await settle();
+    await page.evaluate(
+      `const n=document.createElement('pw-field');n.id='b';n.setAttribute('kind','text');document.getElementById('s2').appendChild(n)`,
+    );
+    await settle();
+    expect(await innerMasked('b')).toBe(false);
+  }, 30_000);
+
+  it('#803 item 4: the replacement element fills its open shadow root LATER (a microtask, a timer): still masked', async () => {
+    await page.evaluate(`
+      class LazyField extends HTMLElement {
+        constructor(){ super(); this.attachShadow({mode:'open'}); }
+        connectedCallback(){
+          const kind=this.getAttribute('kind')||'password';
+          setTimeout(()=>{ this.shadowRoot.innerHTML='<input id="inner" type="'+kind+'">'; }, 80);
+        }
+      }
+      customElements.define('lazy-field', LazyField);`);
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="slot"><lazy-field id="a"></lazy-field></div>'`,
+    );
+    await page.waitForFunction(
+      () => document.getElementById('a')?.shadowRoot?.getElementById('inner') != null,
+    );
+    expect(await innerMasked('a')).toBe(true);
+    await page.evaluate(
+      `const n=document.createElement('lazy-field');n.id='b';n.setAttribute('kind','text');document.getElementById('slot').replaceChildren(n)`,
+    );
+    await page.waitForFunction(
+      () => document.getElementById('b')?.shadowRoot?.getElementById('inner') != null,
+    );
+    expect(await innerMasked('b')).toBe(true);
+  }, 30_000);
 });

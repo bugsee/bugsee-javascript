@@ -10,6 +10,9 @@ getShadowTracker(); // wrap attachShadow before any root is made
 // the REAL elements and tracker are used, and each element is given a stand-in `contentWindow`, with the event's
 // `source` set to match.
 const bubble = (source: unknown) => {
+  // a frame script stamps the document it runs on (an attached frame ignores a bubble that does not come from one)
+  const doc = (source as { document?: Record<symbol, unknown> }).document;
+  if (doc != null) doc[Symbol.for('__bugsee_frame_script')] = () => true;
   const event = new MessageEvent('message', {
     data: {
       __bugsee_secure_bubble: 1,
@@ -20,7 +23,11 @@ const bubble = (source: unknown) => {
   window.dispatchEvent(event);
 };
 const withWindow = <T extends Element>(el: T): { el: T; win: object } => {
-  const win = { stand: 'in', parent: window }; // a real frame's window is a direct child of the composing window
+  const win = {
+    stand: 'in',
+    parent: window,
+    document: (el as unknown as { contentDocument?: unknown }).contentDocument,
+  }; // a real frame's window is a direct child of the composing window
   Object.defineProperty(el, 'contentWindow', { value: win });
   // jsdom lays nothing out (a 0 x 0 rect), and a placed child's areas are clipped to the frame (#793): give it a real box
   el.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;

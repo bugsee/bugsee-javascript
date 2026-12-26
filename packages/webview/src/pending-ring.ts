@@ -1,4 +1,4 @@
-import { ArrayPrototypeSplice, ReflectApply } from '@bugsee/util';
+import { ArrayPrototypeSplice, JSONParse, ReflectApply } from '@bugsee/util';
 
 // The rows the top frame holds while the native sink is not attached yet (#838).
 //
@@ -46,6 +46,8 @@ interface Held {
   readonly session: number;
   readonly key: string;
   readonly kind: Kind;
+  /** A sub-resource network row (`mechanism: "resource"`): never aged, so the two rows of a pair cannot be split by age. */
+  readonly resource: boolean;
 }
 
 /** What one take returns: rows of a SINGLE session, oldest first, and how many aged rows were dropped on the way. */
@@ -84,7 +86,9 @@ export interface PendingRing {
   /** `session` ended: its held capture/`secure`/`blackout` rows are dropped (native discards them anyway); `hello`, `bye` and `report` stay. A newer session is untouched. */
   endSession(session: RingSession): void;
   /** Remove and return the oldest session's rows that are still fresh at `now`; `undefined` when nothing is held. */
-  take(now: number | undefined): Taken | undefined;
+  take(now: number | undefined, limit?: number): Taken | undefined;
+  /** How many held rows belong to sessions up to `limit` (a bridge's own and earlier ones). */
+  countUpTo(limit: number): number;
   /**
    * The pull flavour of {@link PendingRing.take} (#840): oldest first, rows of ONE session, at most `maxChars` characters of row text
    * (each row costs the length of `encode(row)`, the form it is handed out in, plus one for the separator; `encode` defaults to the row
@@ -99,6 +103,7 @@ export interface PendingRing {
 
 /** Only a capture row whose stamp AND the current reading are both known can be too old. */
 const isAged = (row: Held, now: number | undefined): boolean =>
+  !row.resource &&
   (row.kind === 'row' || row.kind === 'input') &&
   row.at !== undefined &&
   now !== undefined &&
@@ -108,6 +113,37 @@ const KIND_PATTERN =
   /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(?:(hello|bye|blackout|report|secure)|entry","t":"(input)")/;
 // Pinned at load: a page that replaces `RegExp.prototype.exec` afterwards can neither make a row unreadable nor forge its kind.
 const pinnedExec = RegExp.prototype.exec;
+// Likewise `includes`: a held row already carries the capture nonce, so a replaced method must never be handed one.
+const pinnedIncludes = String.prototype.includes;
+const textHas = (raw: string, needle: string): boolean =>
+  ReflectApply(pinnedIncludes, raw, [needle]) as boolean;
+
+/**
+ * Whether a held `entry` row is a sub-resource network row, read from the PARSED envelope, never from a substring: a header or body that merely
+ * contains the text must not make a row immortal. The wire shape is the one `encode(entryMessage(...))` writes: the payload JSON spliced in as an inline
+ * object, `{"timestamp":..,"data":{"mechanism":"resource",...}}` (or a bare row). A cheap text guard first, inside the same boundary (the page owns
+ * `String.prototype`), because this runs for every held row. Unparseable or any other shape is not a resource row.
+ */
+const isResourceRow = (raw: string): boolean => {
+  try {
+    if (!textHas(raw, '"t":"network"') || !textHas(raw, 'resource')) {
+      return false;
+    }
+    const envelope = JSONParse(raw) as { k?: unknown; t?: unknown; p?: unknown } | null;
+    if (envelope === null || envelope.k !== 'entry' || envelope.t !== 'network') {
+      return false;
+    }
+    const record = envelope.p as { data?: unknown } | null | undefined;
+    const row = (
+      record !== null && typeof record === 'object' && record.data !== undefined
+        ? record.data
+        : record
+    ) as { mechanism?: unknown } | null | undefined;
+    return row !== null && typeof row === 'object' && row.mechanism === 'resource';
+  } catch {
+    return false;
+  }
+};
 
 const kindOf = (raw: string): Kind => {
   try {
@@ -165,7 +201,14 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       if (kind === 'secure') {
         held = keep(held, (row) => row.session !== session.id || row.kind !== 'secure');
       }
-      held[held.length] = { raw, at, session: session.id, key: session.key, kind };
+      held[held.length] = {
+        raw,
+        at,
+        session: session.id,
+        key: session.key,
+        kind,
+        resource: kind === 'row' && isResourceRow(raw),
+      };
       if (held.length <= maxBuffer) {
         return false;
       }
@@ -272,10 +315,22 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         more: peeked.more,
       };
     },
-    take(now): Taken | undefined {
+    countUpTo(limit): number {
+      let count = 0;
+      for (let i = 0; i < held.length; i += 1) {
+        if ((held[i] as Held).session <= limit) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+    take(now, limit): Taken | undefined {
       let dropped = 0;
       while (held.length > 0) {
         const first = (held[0] as Held).session;
+        if (limit !== undefined && first > limit) {
+          return dropped > 0 ? { rows: [], dropped } : undefined; // the rest is a newer session's: its own bridge takes it
+        }
         let end = 0;
         while (end < held.length && (held[end] as Held).session === first) {
           end += 1;
