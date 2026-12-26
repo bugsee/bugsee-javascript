@@ -71,6 +71,23 @@ describe('the frame script starts capture only when native passes `capture`', ()
     expect(maskedBeforeCapture).toBe(true);
   });
 
+  it('unknown keys inside `capture` (captureResourceTiming from a newer native) change nothing: capture starts, nothing is reported', () => {
+    const { w } = subWindow();
+    const errors: unknown[] = [];
+    const { start } = fakeCapture();
+    const frame = launchFrameWithSeams({
+      window: w,
+      document: fakeDoc(),
+      capture: { transport: 'webkit', captureResourceTiming: true, future: 1 } as never,
+      onError: (e) => errors.push(e),
+      startCapture: start,
+    });
+    live.push(frame);
+    expect(frame.capturing).toBe(true);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+  });
+
   it('stop() stops capture and masking, and is safe twice; capture stops once', () => {
     const { w } = subWindow();
     const { start, stop } = fakeCapture();

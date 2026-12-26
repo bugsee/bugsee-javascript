@@ -46,6 +46,24 @@ describe('parseFrameCapture', () => {
     expect(seen).toEqual([]);
   });
 
+  it('ignores unknown keys inside `capture` silently (a newer native may pass e.g. captureResourceTiming): no report, capture on', () => {
+    const { seen, onError } = errors();
+    expect(
+      parseFrameCapture(
+        { transport: 'webkit', captureResourceTiming: true, somethingNew: { a: 1 }, 7: 'x' },
+        onError,
+      ),
+    ).toEqual({
+      transport: 'webkit',
+      captureWebSocket: true,
+      captureBodies: true,
+      maxBodyBytes: 20480,
+      bodyWithoutType: false,
+      sanitize: true,
+    });
+    expect(seen).toEqual([]);
+  });
+
   it('is off and reported for a non-object or a missing/unknown transport', () => {
     const { seen, onError } = errors();
     expect(parseFrameCapture(null, onError)).toBeUndefined();
