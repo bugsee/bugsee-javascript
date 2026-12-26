@@ -212,12 +212,24 @@ export interface NetworkEvent {
   reason?: string;
   /** Sub-channel of a connection: the SSE event name, or a WebTransport stream/datagram identifier. */
   channel?: string;
+  /** Resource Timing `initiatorType` of a sub-resource row: REQUIRED when `mechanism` is `resource`, absent on every other row. */
+  initiator?: string;
+  /** WebView BRIDGE only (bugsee/specs network.md, Timing model): the FINISH time (ms, the clock of `timestamp`, equal to the `complete`'s timestamp) on the `before` row of a `resource` pair. Never written to `network.json`. */
+  finish?: number;
   custom?: {
     headers?: Record<string, string>;
     body?: string | null;
     error?: string | null;
     no_body_reason?: NoBodyReason | null;
     timings?: Record<string, number>;
+    /** Resource rows only: the `nextHopProtocol` (optional). */
+    protocol?: string;
+    /** Resource rows only: `blocking`, when the engine reports it (optional). */
+    renderBlocking?: string;
+    /** Resource rows only: `cache`, when the engine reports it (optional). */
+    delivery?: string;
+    /** WebView BRIDGE rows only, never stored: the native de-duplication key (bugsee/specs network.md `urlKey`). */
+    urlKey?: string;
   };
   override?: boolean;
 }

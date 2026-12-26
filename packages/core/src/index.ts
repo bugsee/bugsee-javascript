@@ -126,6 +126,7 @@ export {
   getOrCreateInterceptor,
   getProcessStatus,
   getServiceManifests,
+  nextCarrierId,
   openCarrierRelaunchClaim,
   runOwnRelaunchLaunch,
   type ServiceManifest,
