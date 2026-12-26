@@ -115,6 +115,7 @@ import {
   MathMin,
   NumberIsFinite,
   normalizeTimeout,
+  ObjectAssign,
   ObjectHasOwn,
   randomId,
   readCallerOptions,
@@ -1248,19 +1249,25 @@ function resourceTimingEnvOf(
       reportGuarded(onError, error);
     });
   const observer = hostRead(() => target.PerformanceObserver, onError);
-  const supported =
-    observer === undefined ? undefined : hostRead(() => observer.supportedEntryTypes, onError);
-  // A constructor whose static `supportedEntryTypes` is the value read above: the install helper's support check (and the source's
-  // own) never read the window's constructor again, so a getter that throws later cannot fail the launch.
-  const Snapshot =
-    observer === undefined || supported === undefined
-      ? undefined
-      : (Object.assign(
-          function SnapshotObserver(callback: never): object {
-            return new (observer as unknown as new (cb: never) => object)(callback);
-          },
-          { supportedEntryTypes: supported },
-        ) as unknown as ResourceTimingEnv['PerformanceObserver']);
+  // Normalised inside ONE guarded read: only a real constructor whose `supportedEntryTypes` is an array listing 'resource' counts
+  // (anything else, a number, a Proxy whose `includes` throws, null, is unsupported), so the install helper's unguarded support
+  // check below can never throw on it.
+  const resourceSupported =
+    typeof observer === 'function' &&
+    hostRead(() => {
+      const types: unknown = observer.supportedEntryTypes;
+      return ArrayIsArray(types) && types.includes('resource');
+    }, onError) === true;
+  // A constructor whose static `supportedEntryTypes` is that snapshot: neither the support check nor the source reads the
+  // window's constructor again, so a getter that throws later cannot fail the launch.
+  const Snapshot = resourceSupported
+    ? (ObjectAssign(
+        function SnapshotObserver(callback: never): object {
+          return new (observer as unknown as new (cb: never) => object)(callback);
+        },
+        { supportedEntryTypes: ['resource'] },
+      ) as unknown as ResourceTimingEnv['PerformanceObserver'])
+    : undefined;
   const hasClock = hostRead(() => typeof performance?.now === 'function', onError) === true;
   return {
     PerformanceObserver: Snapshot,

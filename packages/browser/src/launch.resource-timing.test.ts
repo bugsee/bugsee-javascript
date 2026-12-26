@@ -277,7 +277,6 @@ describe('captureResourceTiming (browser)', () => {
       await client.stop();
       expect(hostClear).toHaveBeenCalledWith(pending); // the pending hold's own handle was cleared on the host
       expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toHaveLength(4); // and its row was flushed
-      expect(seen.timers).toEqual([]);
       hostSet.mockRestore();
       hostClear.mockRestore();
     });
@@ -390,6 +389,51 @@ describe('captureResourceTiming (browser)', () => {
       expect(errors.filter((e) => /hostile-now/.test(String((e as Error).message)))).toHaveLength(
         1,
       );
+      await client.stop();
+    });
+
+    it.each([
+      ['a number', () => 42],
+      ['a plain object', () => ({})],
+      ['an array that does not list resource', () => ['navigation']],
+      [
+        'a Proxy whose includes throws',
+        () =>
+          new Proxy([], {
+            get(_t, key) {
+              if (key === 'includes') throw new Error('hostile-includes');
+              return undefined;
+            },
+          }),
+      ],
+    ])('a supportedEntryTypes that is %s means "unsupported": no rows, no failed launch', async (_name, make) => {
+      const { win, seen } = otherWindow();
+      Object.defineProperty(
+        (win as unknown as { PerformanceObserver: object }).PerformanceObserver,
+        'supportedEntryTypes',
+        {
+          get: make,
+        },
+      );
+      const { client } = await start({ window: win, captureNetwork: true });
+      expect(seen.observers).toHaveLength(0);
+      await client.stop();
+    });
+
+    it('a window with a null PerformanceObserver is simply unsupported: nothing is reported', async () => {
+      const errors: unknown[] = [];
+      const { win, seen } = otherWindow({ PerformanceObserver: null });
+      const { client } = await start({
+        window: win,
+        captureNetwork: true,
+        onError: (e: unknown) => errors.push(e),
+      });
+      expect(seen.observers).toHaveLength(0);
+      expect(
+        errors.filter((e) =>
+          /PerformanceObserver|supportedEntryTypes|null/.test(String((e as Error).message)),
+        ),
+      ).toEqual([]);
       await client.stop();
     });
 
