@@ -297,7 +297,12 @@ class ResourceTimingSourceImpl
         const claim: Claim = { ...previous };
         if (failures) {
           // A failure source (#492) marks the URL failed; it never makes a later successful `other` load look like a claimed transport.
-          if (stage === 'error') claim.failedAt = now;
+          // The failure's OWN time when the source stamped one on the performance clock's epoch (a failure replayed after launch from the
+          // early buffer was observed long after it happened); the observation time otherwise.
+          const own =
+            typeof event.timestamp === 'number' ? event.timestamp - this.#timeOrigin : Number.NaN;
+          if (stage === 'error')
+            claim.failedAt = NumberIsFinite(own) && own >= 0 && own <= now ? own : now;
         } else if (previous?.at === undefined || stage === 'before') {
           // `at` is when the request began (a later message / close must not move it past an entry that started earlier).
           claim.at = now;

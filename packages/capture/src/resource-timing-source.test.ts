@@ -932,4 +932,31 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     t.push(entry({ name: 'https://api.example.com/s', initiatorType: 'other', startTime: 4_990 }));
     expect(t.rows).toEqual([]);
   });
+
+  it('a failure replayed long after it happened (the early buffer) is claimed by its OWN time, not the observation time', () => {
+    const f = source('fetch');
+    const t = setup({}, { failureSources: [f.src] }); // timeOrigin 5000 (10000 - 5000)
+    t.push(
+      entry({
+        name: 'https://cdn.example.com/early.png',
+        startTime: 1_000,
+        duration: 50,
+        responseEnd: 1_050,
+        responseStatus: 404,
+      }),
+    );
+    t.state.perfNow += 30_000; // the failure is reported 30 s later
+    f.emit('error', { url: 'https://cdn.example.com/early.png', timestamp: 5_000 + 1_060 });
+    t.fire();
+    expect(t.rows).toEqual([]);
+  });
+
+  it('a failure stamp from the future or before the origin falls back to the observation time', () => {
+    const f = source('fetch');
+    const t = setup({}, { failureSources: [f.src] });
+    t.push(entry({ responseStatus: 404 }));
+    f.emit('error', { url: 'https://cdn.example.com/a.png?v=1', timestamp: 5_000 + 9_000_000 }); // far future
+    t.fire();
+    expect(t.rows).toEqual([]);
+  });
 });
