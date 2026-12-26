@@ -1032,7 +1032,7 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
   describe('the detector hold is bounded', () => {
     it('holds only entries an element error could report (img, script, link, media); others are written at once', () => {
       const t = setup({}, {});
-      for (const initiatorType of ['css', 'iframe', 'frame', 'font', 'other', 'image', 'object']) {
+      for (const initiatorType of ['css', 'frame', 'font', 'other', 'image', 'object']) {
         t.push(
           entry({
             name: `https://cdn.example.com/${initiatorType}`,
@@ -1041,9 +1041,9 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
           }),
         );
       }
-      expect(t.rows.filter(([stage]) => stage === 'before')).toHaveLength(7);
+      expect(t.rows.filter(([stage]) => stage === 'before')).toHaveLength(6);
       expect(t.state.timers.filter((x) => !x.cleared)).toHaveLength(0);
-      for (const initiatorType of ['img', 'script', 'link', 'video', 'audio', 'source']) {
+      for (const initiatorType of ['img', 'script', 'link', 'video', 'audio', 'source', 'iframe']) {
         t.push(
           entry({
             name: `https://cdn.example.com/h-${initiatorType}`,
@@ -1052,7 +1052,7 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
           }),
         );
       }
-      expect(t.rows.filter(([stage]) => stage === 'before')).toHaveLength(7); // held, not written yet
+      expect(t.rows.filter(([stage]) => stage === 'before')).toHaveLength(6); // held, not written yet
     });
 
     it('past the cap the OLDEST held entry is released at once (written, never dropped)', () => {
@@ -1124,6 +1124,42 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     t.state.clock += 30_000;
     // the failure happened at the entry's end: 50 ms before "then" on the wall clock (10 000 - 50)
     f.emit('error', { url: 'https://cdn.example.com/a.png?v=1', timestamp: 9_950 });
+    t.fire();
+    expect(t.rows).toEqual([]);
+  });
+
+  it('a font file a stylesheet loads (initiator css) is held too: the failure source reports a failed font with its URL', () => {
+    const f = source('fetch');
+    const t = setup({}, { failureSources: [f.src] });
+    t.push(
+      entry({
+        name: 'https://cdn.example.com/f/inter.woff2?v=3',
+        initiatorType: 'css',
+        responseStatus: 404,
+      }),
+    );
+    expect(t.rows).toEqual([]);
+    f.emit('error', { url: 'https://cdn.example.com/f/inter.woff2?v=3', timestamp: 10_000 });
+    t.fire();
+    expect(t.rows).toEqual([]); // claimed: one row for the failure, not two
+    // a css image or a non-font css entry is not held
+    t.push(
+      entry({ name: 'https://cdn.example.com/bg.png', initiatorType: 'css', responseStatus: 404 }),
+    );
+    expect(t.rows.map(([stage]) => stage)).toEqual(['before', 'complete']);
+  });
+
+  it('a failed iframe is claimed by the failure source (Firefox fires an element error for it)', () => {
+    const f = source('fetch');
+    const t = setup({}, { failureSources: [f.src] });
+    t.push(
+      entry({
+        name: 'https://cdn.example.com/frame.html',
+        initiatorType: 'iframe',
+        responseStatus: 0,
+      }),
+    );
+    f.emit('error', { url: 'https://cdn.example.com/frame.html', timestamp: 10_000 });
     t.fire();
     expect(t.rows).toEqual([]);
   });

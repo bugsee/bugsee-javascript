@@ -13,7 +13,7 @@ import type { NetworkSource } from './network-provider';
 // DEDUPE is by initiator, never by time (a 2 ms window missed 40 % of WebKit pairs, measured): `fetch`, `xmlhttprequest` and `beacon`
 // entries are the transports the SDK intercepts and are skipped outright (known loss: a fetch the SDK could not intercept goes
 // unreported). An `other` entry (SSE, and sendBeacon on Firefox/WebKit) is matched against the URLs the SDK's own sse/beacon
-// leaves reported (a WebSocket / WebTransport never appears in Resource Timing). Entries that look failed (status >= 400, or hidden) from an element the resource-error detector listens on (img, script, link, media) are held 100 ms (at most 256 at a time: the oldest beyond that is written at once, never dropped) so the resource-error source
+// leaves reported (a WebSocket / WebTransport never appears in Resource Timing). Entries that look failed (status >= 400, or hidden) from an element the resource-error detector listens on (img, script, link, media, iframe, a stylesheet font) are held 100 ms (at most 256 at a time: the oldest beyond that is released at once, never discarded unseen; like every row it still passes the token bucket and caps) so the resource-error source
 // (#492), whose `error` event races the observer differently per engine, can claim them: an entry it reported as failed is dropped,
 // whatever its status (that failure is already a row; a refused connection is status 0 in Chromium, a cross-origin one is hidden everywhere).
 // An unclaimed hidden-status entry stays a `complete` with NO status, which the viewer shows as n/a, never as success or error.
@@ -101,7 +101,17 @@ const HOLD_MS = 100;
 /** At most this many entries wait for the failure detector; the oldest beyond it is written at once, never dropped. */
 const MAX_HELD = 256;
 /** The initiators the resource-error detector listens for (an element `error` event); only these can be claimed, so only these wait. */
-const DETECTABLE_INITIATORS = new Set(['img', 'script', 'link', 'video', 'audio', 'source']);
+const DETECTABLE_INITIATORS = new Set([
+  'img',
+  'script',
+  'link',
+  'video',
+  'audio',
+  'source',
+  'iframe',
+]);
+/** A font a stylesheet loads (initiator `css`): the detector reports a failed font by its URL, so these wait too. */
+const FONT_PATH = /\.(?:woff2?|ttf|otf|eot)$/i;
 const MAX_CLAIMS = 256;
 /** A claim covers entries that started no earlier than this before it (ms). */
 const CLAIM_SLACK_MS = 50;
@@ -398,8 +408,11 @@ class ResourceTimingSourceImpl
       return;
     }
     // Failed or status-hidden: the resource-error source may be about to report this URL (the order differs per engine), but only for
-    // an element it listens on; anything else (css, iframe, font, other) cannot be claimed and is written at once.
-    if (!DETECTABLE_INITIATORS.has(initiator)) {
+    // an element (or a stylesheet font) it listens on; anything else (css images, frame, other) cannot be claimed and is written at once.
+    if (
+      !DETECTABLE_INITIATORS.has(initiator) &&
+      !(initiator === 'css' && FONT_PATH.test(entry.name.split(/[?#]/)[0] as string))
+    ) {
       this.#emit(entry, initiator);
       return;
     }
