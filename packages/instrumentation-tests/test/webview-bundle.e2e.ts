@@ -333,14 +333,15 @@ const RAW_BUDGET = 310 * KB;
 // Raised (2026-12-26, #831, measured on the shipped sub-frame script after merging main aec566050): 68,210 B raw / 24,390 B gzip on main to 77,092 B / 28,217 B (+8,882 / +3,827). The frame
 // script carries `installNetworkCapture`, which now statically includes the Resource Timing source (and the pure-JS SHA-256 for the bridge `urlKey`); the frame does not enable it yet, and the
 // frame slice of #831 (R5) will. Moving it behind a separate entry is possible later; the owner set no strict cap. Raw to 76 KiB (77,824 B, 732 B of headroom), gzip to 28 KiB (28,672 B, 455 B).
-const FRAME_RAW_BUDGET = 80.5 * KB; // (2026-12-26, #848: see the full-bundle entry above)
+// (2026-12-26, #856 final head: the liveness probe, the document stamp, the attach wiring) 82,569 B raw / 29,965 B gzip measured: raw 80.5 to 83 KiB (84,992 B, 2,423 B of headroom), gzip 30 to 31 KiB (31,744 B, 1,779 B).
+const FRAME_RAW_BUDGET = 83 * KB; // (2026-12-26, #848: see the full-bundle entry above)
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
 // Raised again (2026-12-26, #803, measured on the shipped sub-frame script): 16,706 B raw / 6,777 B gzip on main to 17,063 B / 6,923 B (+357 / +146), the returned-replacements set, the modifier-token list and the monotonic clock
 // in the shared latch helper. The 6.75 KiB gzip limit (6,912 B) was exceeded by 11 B: gzip only, to 7 KiB (7,168 B, 245 B of headroom). Raw stays at 17 KiB (17,408 B, 345 B of headroom).
 // (2026-12-26, #803 item 3) gzip 7.75 to 8 KiB (8,192 B): 8,014 B measured, 178 B of headroom.
 // (2026-12-26, #803 item 8, after merging main aec566050 with #837): 69,140 B raw / 24,715 B gzip against 68,128 / 24,341 on main (+1,012 / +374): the ancestor walk and the platform-first read in the shared latch helper. gzip 24 to 25 KiB (25,600 B, 885 B of headroom); raw stays at 68 KiB (69,632 B, 492 B of headroom). Owner decision: no strict WebView cap, minification stays on.
-const FRAME_GZIP_BUDGET = 30 * KB; // (2026-12-26, #848: see the full-bundle entry above)
+const FRAME_GZIP_BUDGET = 31 * KB; // (2026-12-26, #848: see the full-bundle entry above)
 
 import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 
