@@ -150,9 +150,13 @@ export function createRowAdmission(now: () => number): {
   /** An unadmitted request whose first row cannot be sent is refused whole, without spending the budget. */
   refuse(id: string): void;
 } {
-  // Two bounded tables: a flood of refused requests must never evict the verdict of an admitted request still in flight (its completion
-  // would then be judged as new and refused, leaving it looking stuck).
+  // Three bounded tables. A flood of refused requests, or plain HTTP churn, must never evict the verdict of an admitted request still in
+  // flight (its completion would then be judged as new and refused, leaving it looking stuck): refusals and long-lived STREAMS (a
+  // connection whose first row is `open`: WebSocket, SSE, WebTransport) have tables of their own. A stream's verdict is released at its
+  // `close` (an `error` is not its end: a close follows it, and SSE reconnects after it); an HTTP request keeps its verdict (a second
+  // `complete` may amend it) until the bounded table forgets it.
   const admitted = new Map<string, true>();
+  const streams = new Map<string, true>();
   const refused = new Map<string, true>();
   let tokens: number = FRAME_BUDGET.burst;
   let last = now();
@@ -179,26 +183,26 @@ export function createRowAdmission(now: () => number): {
   };
   return {
     admit(id, stage, size) {
-      const known = admitted.has(id) ? true : refused.has(id) ? false : undefined;
+      const live = streams.has(id) || admitted.has(id);
+      const known = live ? true : refused.has(id) ? false : undefined;
       if (stage === 'message') {
         return known !== false && spend(size);
       }
       if (known !== undefined) {
         if (known) {
           bytes += size;
-          // the request ended: its verdict is no longer needed (bounds the table by in-flight requests)
-          if (stage === 'close' || stage === 'error' || stage === 'abort') {
-            admitted.delete(id);
+          if (stage === 'close') {
+            streams.delete(id);
           }
         }
         return known;
       }
       const verdict = spend(size);
-      remember(verdict ? admitted : refused, id);
+      remember(verdict ? (stage === 'open' ? streams : admitted) : refused, id);
       return verdict;
     },
     refuse(id) {
-      if (!admitted.has(id)) {
+      if (!streams.has(id) && !admitted.has(id)) {
         remember(refused, id);
       }
     },
