@@ -395,6 +395,36 @@ describe('withActivationReplay', () => {
     live.emit('error', { id: 'later' } as NetworkEvent);
     expect(seen).toHaveLength(2);
   });
+
+  it('ownStage replays each failure as the before + error pair a capture provider writes (the before without the failure fields)', () => {
+    const live = createMultiKeyEmitter<Record<NetworkStage, NetworkEvent>>();
+    const failed = {
+      timestamp: 5,
+      id: 'r1',
+      sequence: 'r1',
+      mechanism: 'fetch',
+      url: 'https://x.test/a.png',
+      method: 'GET',
+      type: 'error',
+      status: 404,
+      customError: 'img load failed',
+      custom: { error: 'x' },
+    } as NetworkEvent;
+    const wrapped = withActivationReplay(live as NetworkSource, () => [failed], true);
+    const seen: Array<[string, NetworkEvent]> = [];
+    wrapped.onAny((stage, e) => seen.push([stage, e]));
+    expect(seen.map(([stage]) => stage)).toEqual(['before', 'error']);
+    expect(seen[0]?.[1]).toEqual({
+      timestamp: 5,
+      id: 'r1',
+      sequence: 'r1',
+      mechanism: 'fetch',
+      url: 'https://x.test/a.png',
+      method: 'GET',
+      type: 'before',
+    });
+    expect(seen[1]?.[1]).toBe(failed);
+  });
 });
 
 describe('CSP violations', () => {

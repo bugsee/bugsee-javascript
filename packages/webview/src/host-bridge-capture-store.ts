@@ -1,5 +1,6 @@
 import { type CaptureStore, createStreamingCaptureStore } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
+import { JSONParse } from '@bugsee/util';
 import type { HostBridge } from './host-bridge';
 import { encode, entryMessage } from './protocol';
 
@@ -34,8 +35,8 @@ const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | unde
   if (type !== 'network' || !serialized.includes('"mechanism":"resource"')) return undefined;
   let parsed: { data?: unknown };
   try {
-    parsed = JSON.parse(serialized) as typeof parsed;
-  } /* v8 ignore next 3 -- defensive: `serialized` is the capture store's own JSON.stringify output, always parseable */ catch {
+    parsed = JSONParse(serialized) as typeof parsed;
+  } /* v8 ignore next 3 -- defensive: `serialized` is the capture store's own JSON.stringify output, always parseable (and the parser is the pinned intrinsic) */ catch {
     return undefined;
   }
   // The stored record is `{timestamp, data}` (the row is its `data`); a bare row is read as itself.

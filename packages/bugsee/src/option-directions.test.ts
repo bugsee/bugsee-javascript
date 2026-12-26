@@ -127,17 +127,17 @@ const RAW_STRICT: Record<string, RawEntry> = {
   },
   'browser:captureResourceTiming': {
     safe: 'off',
-    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (WebView ON, others OFF)',
+    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (browser, Electron renderer and workers ON, the WebView OFF)',
     check: ['browser', /resolveResourceTimingInstall\(/],
   },
   'webworker:captureResourceTiming': {
     safe: 'off',
-    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (WebView ON, others OFF)',
+    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (browser, Electron renderer and workers ON, the WebView OFF)',
     check: ['webworker', /resolveResourceTimingInstall\(/],
   },
   'webview:captureResourceTiming': {
     safe: 'off',
-    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (WebView ON, others OFF)',
+    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (browser, Electron renderer and workers ON, the WebView OFF)',
     check: ['webview', /resolveResourceTimingInstall\(/],
   },
   'bugsee:captureResourceTiming': { safe: 'off', why: 'forwarded to the browser read' },

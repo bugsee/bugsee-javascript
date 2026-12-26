@@ -112,19 +112,17 @@ describe('captureResourceTiming (browser)', () => {
     expect(observers).toHaveLength(0);
   });
 
-  it('a heavy page (2,000 resources) stays bounded: the token bucket, the per-session cap and the data-size share hold', async () => {
+  it('a heavy page (2,000 resources delivered at once) is bounded by the token bucket: the 100-resource burst, never half a pair', async () => {
     stubObserver();
     const { store } = await start({ captureNetwork: true });
-    const entries = Array.from({ length: 2_000 }, (_, i) =>
-      entry({ name: `https://cdn.example.com/img/${i}.png` }),
+    deliver(
+      ...Array.from({ length: 2_000 }, (_, i) =>
+        entry({ name: `https://cdn.example.com/img/${i}.png` }),
+      ),
     );
-    deliver(...entries);
     const rows = (await networkRows(store)).filter((r) => r.mechanism === 'resource');
-    // burst 100 resources at once (the sustained rate adds almost nothing within a synchronous delivery)
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.length).toBeLessThanOrEqual(2 * 105);
-    expect(rows.length % 2).toBe(0); // never half a pair
-    expect(rows.length).toBeLessThanOrEqual(5_000);
+    expect(rows).toHaveLength(200); // burst 100 resources = 200 rows; the per-session cap (5,000 rows) and the maxDataSize share are unit-tested in resource-timing-source.test.ts
+    expect(rows.filter((r) => r.type === 'before')).toHaveLength(100);
   });
 
   it('captureResourceTiming:true writes redacted before+complete rows and never a bridge-only urlKey', async () => {
