@@ -1303,6 +1303,8 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       const events = await dump();
       // controls: the document the iframe shows IS recorded (an unmasked mark), so a harness that sees nothing fails
       expect(events).toContain('CONTROL_SRCDOC');
+      // ... and so is the document it was changed to (its unmasked mark), whose text is masked
+      expect(events).toContain('CONTROL_SRCDOC_LATE');
       // no text, value, attribute or blocked element of the srcdoc reaches the recording, and no srcdoc attribute
       expect(events.match(/SRCDOC_SECRET[A-Z_]*/g) ?? []).toEqual([]);
       expect(events).not.toContain('"srcdoc"');
@@ -1336,9 +1338,11 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       await settle(500);
       const events = await dump();
       expect(events).toContain('URL_CONTROL');
-      // controls: both urls of the style attribute ARE recorded (made absolute, their query scrubbed), the harness sees them
+      // controls: the urls of the style attribute (both versions) and of the style element ARE recorded (made absolute, their
+      // query scrubbed), the harness sees them
       expect(events).toContain('/img/p(1).png');
       expect(events).toContain('/img/r(3).png');
+      expect(events).toContain('/img/q(2).png');
       expect(events.match(/URLWS_SECRET[A-Z_]*/g) ?? []).toEqual([]);
     });
   }
@@ -1350,9 +1354,12 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
   it('an iframe with srcdoc and a src, with every src kept (raw): the inactive src is not recorded', async () => {
     await open();
     await mountSrcdocFrame();
+    // control: an ordinary iframe (no srcdoc) keeps its src under the same option, so the switch does reach the recorder
+    await mountFrames({ id: 'plain', n: 2, attrs: 'class="bugsee-show"' });
     await start('raw', { blockSelector: '.cb', __keepIframeSrc: true });
     await settle(500);
     const events = await dump();
+    expect(events).toContain('/f2.html');
     expect(events).toContain('CONTROL_SRCDOC');
     expect(events).not.toContain('"srcdoc"');
     expect(events).not.toContain('/f1.html');
