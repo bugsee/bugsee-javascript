@@ -1,4 +1,4 @@
-import { ArrayFrom } from '@bugsee/util';
+import { ArrayFrom, ObjectGetOwnPropertyDescriptor } from '@bugsee/util';
 import {
   isLatchLeased,
   isSensitiveInput,
@@ -35,12 +35,65 @@ interface NodeLike {
 const isInput = (node: unknown): boolean =>
   typeof node === 'object' && node !== null && (node as NodeLike).localName === 'input';
 
-/** The inputs a node is or holds. Throws if the node cannot be queried. */
+/**
+ * The platform's own `Element.prototype.querySelectorAll`, bound at load: a page that patches the prototype later, or redefines the
+ * method on a wrapper, cannot decoy what is read through it. Undefined where the host has none (not a DOM, or reading `Element`
+ * fails): the node's own method is read then.
+ */
+const nativeQuery: ((selector: string) => ArrayLike<unknown>) | undefined = (() => {
+  try {
+    return (
+      globalThis as unknown as {
+        Element?: { prototype?: { querySelectorAll?: (selector: string) => ArrayLike<unknown> } };
+      }
+    ).Element?.prototype?.querySelectorAll;
+  } catch {
+    return undefined;
+  }
+})();
+
+/** The platform's `Node.prototype.nodeType` getter, bound at load (a page can shadow the property on a node it hands us). */
+const nativeNodeType: ((this: unknown) => unknown) | undefined = (() => {
+  try {
+    const proto = (globalThis as unknown as { Node?: { prototype?: object } }).Node?.prototype;
+    return proto === undefined
+      ? undefined
+      : (ObjectGetOwnPropertyDescriptor(proto, 'nodeType')?.get as (() => unknown) | undefined);
+  } catch {
+    return undefined;
+  }
+})();
+
+/** Is it an element (`nodeType` 1)? A text node has no query: asking the platform one throws, caught, for every removed text node of a page. */
+const isElementNode = (node: object): boolean => {
+  try {
+    return (
+      (nativeNodeType === undefined
+        ? (node as { nodeType?: unknown }).nodeType
+        : nativeNodeType.call(node)) === 1
+    );
+  } catch {
+    return (node as { nodeType?: unknown }).nodeType === 1;
+  }
+};
+
+/**
+ * The inputs a node is or holds. Read the platform's way first (a wrapper whose own `querySelectorAll` was redefined, to return
+ * nothing or to throw, cannot hide them), then through the node's own method (a node that is not an Element, a fake). Throws if
+ * neither can read it.
+ */
 const inputsIn = (node: unknown): unknown[] => {
   if (typeof node !== 'object' || node === null) {
     return [];
   }
   const found = isInput(node) ? [node] : [];
+  if (nativeQuery !== undefined && isElementNode(node)) {
+    try {
+      return [...found, ...ArrayFrom(nativeQuery.call(node, 'input'))];
+    } catch {
+      // not an Element (a text node, a fragment) or revoked: the node's own method, below
+    }
+  }
   const query = (node as NodeLike).querySelectorAll;
   return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
 };
