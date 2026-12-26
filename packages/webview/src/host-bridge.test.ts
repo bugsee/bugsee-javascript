@@ -1528,6 +1528,40 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.posted.map((r) => (JSON.parse(r) as { k: string }).k)).toEqual(['entry', 'bye']);
   });
 
+  it('two held rows, the FIRST send fails and onError stops the session: the rest of the batch, then the in-flight row, then the bye (#843)', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    let a: ReturnType<typeof createHostBridge>;
+    let stopped = false;
+    a = t.make({
+      ring,
+      onError: () => {
+        if (!stopped) {
+          stopped = true;
+          a.post('{"b":2,"k":"bye"}'); // held while the flush runs
+          a.end();
+        }
+      },
+    });
+    a.post('{"b":2,"k":"hello"}');
+    a.post('{"b":2,"k":"entry","i":"H2"}'); // two rows held, no sink yet
+    let n = 0;
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        n += 1;
+        if (n === 1) throw new Error('down'); // the FIRST held row (hello) fails: onError stops the session
+        t.posted.push(raw);
+      },
+    };
+    a.post('{"b":2,"k":"entry","i":"X"}');
+    expect(
+      t.posted.map((r) => {
+        const m = JSON.parse(r) as { k: string; i?: string };
+        return m.i ?? m.k;
+      }),
+    ).toEqual(['H2', 'X', 'bye']);
+  });
+
   it('end() delivers a held bye at once when the sink has appeared since, and holds it otherwise', () => {
     const t = setup();
     const ring = createPendingRing();
