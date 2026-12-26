@@ -3,6 +3,7 @@ import type { FileType } from '@bugsee/protocol';
 import { JSONParse, MathAbs, resolveTimeOrigin } from '@bugsee/util';
 import { MAX_DATE_MS } from './frame-capture';
 import type { HostBridge } from './host-bridge';
+import { ownOptions } from './own-options';
 import { encode, entryMessage } from './protocol';
 
 // The `CaptureStore` swap that makes the WebView SDK a pure streaming source.
@@ -52,7 +53,10 @@ const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | unde
 /** Build the streaming capture store that posts every entry across the WebView boundary. Delegates the
  *  store logic to core's transport-agnostic `createStreamingCaptureStore`; the WebView specifics are the
  *  bridge sink + the WebView wire codec (`encode(entryMessage(...))`). */
-export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions): CaptureStore {
+export function createHostBridgeCaptureStore(given: HostBridgeCaptureStoreOptions): CaptureStore {
+  // A null-prototype copy: this object holds the host bridge, and reading a member it lacks (`timeOrigin`, `now`) would walk into `Object.prototype`, whose getter
+  // (planted by the page) would run with `this` = it, and with it `bridge.post` (stamped with the capture nonce) (#859).
+  const opts = ownOptions(given) as HostBridgeCaptureStoreOptions;
   const { bridge } = opts;
   // The envelope's `o` is read ONCE, and native drops every row that has none: an engine without `performance.timeOrigin` (or with a zero or
   // non-number one) gets the wall clock minus `performance.now()`, and a value outside the JS date range is replaced the same way (as the

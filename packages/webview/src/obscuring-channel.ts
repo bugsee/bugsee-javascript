@@ -11,6 +11,7 @@ import {
   type MutationObserverCtor,
   type ResizeObserverCtor,
 } from './obscuring-source';
+import { ownOptions } from './own-options';
 import { encode, type SecureArea, secureMessage } from './protocol';
 import type { ShadowTracker } from './shadow-roots';
 
@@ -70,7 +71,10 @@ export interface ObscuringChannelOptions {
 }
 
 /** Build the obscuring channel that streams secure-area rects to native. */
-export function createObscuringChannel(opts: ObscuringChannelOptions): ObscuringChannel {
+export function createObscuringChannel(given: ObscuringChannelOptions): ObscuringChannel {
+  // A null-prototype copy: this object holds the host bridge, and a read of a member it lacks would walk into `Object.prototype`, whose page-planted getter would run with `this` = it, and with it
+  // `bridge.post` (stamped with the capture nonce) (#859).
+  const opts = ownOptions(given) as ObscuringChannelOptions;
   const { bridge, seq } = opts;
   const wallNow = opts.wallNow ?? ((): number => Date.now());
   // The ambient `performance` is a host global: reading it can throw (hostile getter) or find nothing, and this

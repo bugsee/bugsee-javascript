@@ -83,6 +83,7 @@ import {
   ObjectFreeze,
   ObjectKeys,
   ObjectSetPrototypeOf,
+  PinnedGlobalThis,
   ReflectApply,
   randomId,
   reportGuarded,
@@ -188,7 +189,7 @@ function weakSet<V>(map: WeakMap<object, V>, key: object, value: V): void {
 function weakDelete(map: WeakMap<object, unknown>, key: object): void {
   ReflectApply(WeakMapPrototypeDelete, map, [key]);
 }
-const carrierKey = (carrier: object | undefined): object => carrier ?? globalThis;
+const carrierKey = (carrier: object | undefined): object => carrier ?? PinnedGlobalThis;
 
 // The capture FileTypes this SDK emits — declared in the hello. Native records them nowhere and they decide
 // nothing: a claim arriving from the page must never reduce masking. The `obscuring`
@@ -759,7 +760,7 @@ function launchCore(
   const options = withGuardedOnError(rawOptions);
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const carrier = options.carrier;
-  const global = (options.global ?? globalThis) as { __bugsee_bridge?: unknown };
+  const global = (options.global ?? PinnedGlobalThis) as { __bugsee_bridge?: unknown };
 
   // The lifecycle listener must not live on the page-reachable carrier: move it module-private BEFORE
   // anything installs one (the `lifecycleEventsListener` option is installed during client creation below).
@@ -978,7 +979,7 @@ function launchCore(
   const client = createClient({
     // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier, so the listener is
     // the same one every client of this WebView sees.
-    carrier: carrier ?? globalThis,
+    carrier: carrier ?? PinnedGlobalThis,
     // stop() clears the carrier slot and makes the control binding inert, so a stopped client must not be
     // restarted in place: a new one comes from `launch(appToken)`.
     restartable: false,

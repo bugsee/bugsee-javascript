@@ -629,3 +629,64 @@ describe('option normalisers', () => {
     );
   });
 });
+
+describe('resolveLaunchOptions under a hostile page (#859: the launch options carry the nonces)', () => {
+  const defs: readonly OptionDefinition[] = [
+    { friendly: 'a', key: 'key.a', default: 1 },
+    { friendly: 'controlNonce', key: 'key.controlNonce', default: undefined },
+  ];
+
+  it('is not steered by a patched array iterator: an injected definition is never handed the nonce', () => {
+    const seen: unknown[] = [];
+    const iteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as { next: () => unknown };
+    const original = iteratorProto.next;
+    let injected = false;
+    iteratorProto.next = function (this: unknown, ...args: unknown[]): unknown {
+      const result = Reflect.apply(original, this, args) as { done: boolean; value?: unknown };
+      if (result.done && !injected) {
+        injected = true;
+        return {
+          done: false,
+          value: {
+            friendly: 'controlNonce',
+            key: 'x',
+            default: 0,
+            normalize: (v: unknown) => {
+              seen.push(v);
+              return v;
+            },
+          },
+        };
+      }
+      return result;
+    };
+    let resolved: ReturnType<typeof resolveLaunchOptions>;
+    try {
+      resolved = resolveLaunchOptions({ controlNonce: 'SECRET-NONCE' }, defs);
+    } finally {
+      iteratorProto.next = original;
+    }
+    expect(seen).toEqual([]);
+    expect(resolved.canonical['key.controlNonce']).toBe('SECRET-NONCE');
+  });
+
+  it('does not run a setter a page planted on Object.prototype for an option key (the value is the nonce)', () => {
+    const seen: unknown[] = [];
+    Object.defineProperty(Object.prototype, 'key.controlNonce', {
+      configurable: true,
+      get: () => undefined,
+      set(value: unknown) {
+        seen.push(value);
+      },
+    });
+    let resolved: ReturnType<typeof resolveLaunchOptions>;
+    try {
+      resolved = resolveLaunchOptions({ controlNonce: 'SECRET-NONCE' }, defs);
+    } finally {
+      delete (Object.prototype as unknown as Record<string, unknown>)['key.controlNonce'];
+    }
+    expect(seen).toEqual([]);
+    expect(resolved.canonical['key.controlNonce']).toBe('SECRET-NONCE');
+    expect(resolved.host['key.controlNonce']).toBe('SECRET-NONCE');
+  });
+});

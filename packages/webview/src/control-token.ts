@@ -1,4 +1,4 @@
-import { ReflectApply } from '@bugsee/util';
+import { PinnedGlobalThis, ReflectApply } from '@bugsee/util';
 
 // The per-session CONTROL TOKEN.
 //
@@ -28,9 +28,13 @@ interface CryptoLike {
 // the token is read from (or makes it predictable), a patched `%TypedArray%.prototype.every`/iterator, `Number.prototype.toString` or `String.prototype.padStart`
 // rebuilds it byte by byte. So the CSPRNG method is pinned at module load, and the rest is plain loops and a table: no method of a global prototype is
 // called with a byte of the token.
+// The `Uint8Array` constructor, the `crypto` object and the global itself are pinned too: each is a writable global binding, and a page that replaced one after load
+// would otherwise keep the buffer the token is read from (or hand back its own `crypto`).
+const PinnedUint8Array = Uint8Array;
+const pinnedCrypto: CryptoLike | undefined = (PinnedGlobalThis as { crypto?: CryptoLike }).crypto;
 const pinnedGetRandomValues: ((array: Uint8Array) => Uint8Array) | undefined = (() => {
   try {
-    const method = (globalThis as { crypto?: CryptoLike }).crypto?.getRandomValues;
+    const method = pinnedCrypto?.getRandomValues;
     return typeof method === 'function' ? method : undefined;
     /* v8 ignore start -- a throwing `crypto` getter at module load: defensive only (the realm is not hostile before page script runs) */
   } catch {
@@ -45,15 +49,17 @@ const HEX_DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 
  *
  * @param globalObject the global to read `crypto` from (injected for tests; default `globalThis`).
  */
-export function mintControlToken(globalObject: unknown = globalThis): string | undefined {
-  const crypto = (globalObject as { crypto?: CryptoLike } | undefined)?.crypto;
+export function mintControlToken(globalObject: unknown = PinnedGlobalThis): string | undefined {
+  // The realm's own global is read through what was pinned at load; an injected one (tests) is read as given.
+  const own = globalObject === PinnedGlobalThis;
+  const crypto = own ? pinnedCrypto : (globalObject as { crypto?: CryptoLike } | undefined)?.crypto;
   if (typeof crypto?.getRandomValues !== 'function') {
     return undefined;
   }
-  const bytes = new Uint8Array(TOKEN_BYTES);
+  const bytes = new PinnedUint8Array(TOKEN_BYTES);
   try {
     // The realm's own CSPRNG (the default global) is called through the method pinned at load; an injected one (tests) is its own.
-    if (globalObject === globalThis && pinnedGetRandomValues !== undefined) {
+    if (own && pinnedGetRandomValues !== undefined) {
       ReflectApply(pinnedGetRandomValues, crypto, [bytes]);
     } else {
       crypto.getRandomValues(bytes);

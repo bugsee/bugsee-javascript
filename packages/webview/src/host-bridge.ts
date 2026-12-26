@@ -2,6 +2,7 @@ import {
   guardedSink,
   JSONStringify,
   NumberIsFinite,
+  PinnedGlobalThis,
   ReflectApply,
   StringPrototypeSlice,
   StringPrototypeStartsWith,
@@ -145,7 +146,7 @@ export function createHostBridge(opts?: {
   // `opts` is an ordinary object, so a key it does not hold (`now`, `onError`, `transport`, `setTimeout`...) is looked up on `Object.prototype`, which the page
   // owns: a getter planted there runs with `this === opts` and reads `this.nonce` (#859). Only the own keys are copied, into a prototype-less bag.
   const options = ownOptions(opts);
-  const global = (options.global ?? globalThis) as HostBridgeGlobal;
+  const global = (options.global ?? PinnedGlobalThis) as HostBridgeGlobal;
   const ring = options.ring ?? createPendingRing(options.maxBuffer ?? DEFAULT_MAX_BUFFER);
   // The clock: see `createGuardedClock` (the pinned `Date.now`; a failed reading is UNKNOWN, never zero).
   const clock = createGuardedClock(options.now);

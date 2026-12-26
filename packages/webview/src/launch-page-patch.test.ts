@@ -6,6 +6,8 @@
 //
 // What a trap can see BEFORE a row is stamped (the app's own entry objects inside the core's arrays) is not what #859 is about: those carry no
 // nonce, and the page is the author of that data anyway.
+
+import { PinnedGlobalThis } from '@bugsee/util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { installFullTraps } from './full-page-traps.test-helper';
 import { type BugseeWebViewLaunchOptions, launchWithSeams } from './launch';
@@ -45,6 +47,8 @@ interface Variant {
   latePort?: boolean;
   /** With `latePort`: the page's listener accepts, and native's doorbell message (token + port) is delivered, so the late-port state is adopted. */
   adopt?: boolean;
+  /** Launch on the REAL global with no `global`/`carrier` seam: the default global is what the SDK picks itself (the production path). */
+  realGlobal?: boolean;
 }
 
 function runSession(patched: boolean, transport: 'android' | 'webkit', variant: Variant): Session {
@@ -62,7 +66,7 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
     ...tok,
     config: { reportTrigger: true },
   });
-  const global: Record<string, unknown> = {};
+  const global = (variant.realGlobal === true ? PinnedGlobalThis : {}) as Record<string, unknown>;
   let lateHandler: ((event: unknown) => void) | undefined;
   if (variant.latePort === true) {
     global.addEventListener =
@@ -79,10 +83,9 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
   const carrier = {};
   const makeOptions = (): BugseeWebViewLaunchOptions & { global: object } =>
     Object.assign(Object.create(null), {
-      global,
+      ...(variant.realGlobal === true ? {} : { global, carrier }),
       scheduler: { setInterval: () => 0 as never, clearInterval: () => {} },
       captureNetwork: false,
-      carrier,
       captureNonce: CAPTURE_NONCE,
       ...(variant.controlNonce ? { controlNonce: CONTROL_NONCE } : {}),
       ...(variant.onError ? { onError: (): void => {} } : {}),
@@ -142,6 +145,11 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
     void relaunched.stop();
   } finally {
     traps?.restore();
+    if (variant.realGlobal === true) {
+      // the session lived on the real global: leave it as found
+      for (const key of ['BugseeBridge', 'webkit', '__bugsee_bridge', '__BUGSEE__'])
+        Reflect.deleteProperty(global, key); // (the slot's own entry is non-configurable by design: it stays, which is why this runs once)
+    }
   }
   if (client !== undefined) clients.push(client);
   if (relaunched !== undefined) clients.push(relaunched);
@@ -189,6 +197,18 @@ describe('a whole WebView session under a page that patched every built-in (#859
       });
     }
   }
+
+  it('the production path: no `global`/`carrier` seam, so the default global is picked by the SDK, through the binding pinned at load (globalThis re-pointed after load)', () => {
+    // The realm's one bridge slot lives on the real global and cannot be removed, so this session runs once and patched only.
+    const patched = runSession(true, 'android', {
+      controlNonce: true,
+      onError: true,
+      realGlobal: true,
+    });
+    expect(patched.rows).toBeGreaterThan(3);
+    expect(patched.where).toBe('');
+    expect(patched.leaks).toBe(0);
+  });
 
   it('control: the traps do see a nonce through a plain array, an index write, a bound sink, an Object.prototype getter and a WeakMap', () => {
     const row = `{"n":"${CAPTURE_NONCE}","b":2}`;

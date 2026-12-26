@@ -1644,3 +1644,25 @@ describe('createHostBridge — onHeld (#840)', () => {
     expect(() => bridge.post('a')).not.toThrow();
   });
 });
+
+describe('createHostBridge picks the default global through the binding pinned at load (#859)', () => {
+  it('does not look the bridge up on a `globalThis` the page re-pointed after load', () => {
+    const real = globalThis as unknown as Record<string, unknown>;
+    const looked: string[] = [];
+    const decoy = new Proxy(real, {
+      get(target, key) {
+        looked.push(String(key));
+        return Reflect.get(target, key, target);
+      },
+    });
+    const descriptor = Object.getOwnPropertyDescriptor(real, 'globalThis') as PropertyDescriptor;
+    Object.defineProperty(real, 'globalThis', { ...descriptor, value: decoy });
+    try {
+      createHostBridge({}).post('{}'); // the bridge is resolved lazily, on the first post
+    } finally {
+      Object.defineProperty(real, 'globalThis', descriptor);
+    }
+    expect(looked).not.toContain('BugseeBridge');
+    expect(looked).not.toContain('webkit');
+  });
+});

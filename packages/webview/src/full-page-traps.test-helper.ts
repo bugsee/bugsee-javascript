@@ -96,6 +96,11 @@ export function installFullTraps(
         continue;
       }
       if (descriptor !== undefined && 'value' in descriptor) {
+        if (names[i] === 'bridge' && typeof descriptor.value === 'object') {
+          // the host bridge: `post` reaches native stamped with the capture nonce, `end` finishes the session. An options object that holds it must never be handed to page code.
+          state.path = '.bridge (the host bridge handle)';
+          return true;
+        }
         if (typeof descriptor.value === 'string') {
           for (let k = 0; k < SECRET_KEYS.length; k += 1) {
             if (names[i] === SECRET_KEYS[k]) {
@@ -349,6 +354,10 @@ export function installFullTraps(
     'nativeSecret',
     'drainSecret',
     'onHeld',
+    // members the capture store / obscuring channel / report pipeline read off an options object that holds the host bridge, when the host gave none
+    'timeOrigin',
+    'wallNow',
+    'resizeObserver',
     'state',
     'late',
     'port',
@@ -407,6 +416,63 @@ export function installFullTraps(
         );
       }
     }
+  }
+  // The ACTIVE part: bindings a page can replace AFTER the bundle loaded (the traps are installed after the modules were imported, which is the same position).
+  // The `Uint8Array` constructor: a page that keeps the buffer a 16-byte draw is made into holds the control token.
+  {
+    const OriginalUint8Array = Uint8Array;
+    const Patched = function (this: unknown, ...args: unknown[]): unknown {
+      if (args[0] === 16 && !state.busy) {
+        state.leaks += 1;
+        if (state.where.length < 900) state.where += 'live new Uint8Array(16); ';
+      }
+      return Reflect.construct(
+        OriginalUint8Array,
+        args,
+        new.target === undefined ? OriginalUint8Array : new.target,
+      );
+    } as unknown as Uint8ArrayConstructor;
+    defineProperty(Patched, 'prototype', plain({ value: OriginalUint8Array.prototype }));
+    replace(
+      globalThis,
+      'Uint8Array',
+      { configurable: true, writable: true, value: Patched },
+      'global Uint8Array',
+    );
+  }
+  // `globalThis` itself re-pointed at a decoy that forwards everything (so the session behaves the same) but flags a read or write of the keys a WebView
+  // bridge and the carrier live under: code that still looks the global up at call time would hand the decoy its rows and its slot.
+  {
+    const realGlobal = globalThis as unknown as Record<PropertyKey, unknown>;
+    const WATCHED = ['BugseeBridge', 'webkit', '__bugsee_bridge', '__BUGSEE__'];
+    const watched = (key: PropertyKey): void => {
+      for (let i = 0; i < WATCHED.length; i += 1) {
+        if (key === WATCHED[i] && !state.busy) {
+          state.leaks += 1;
+          if (state.where.length < 900) state.where += `live globalThis.${String(key)}; `;
+        }
+      }
+    };
+    const decoy = new Proxy(realGlobal, {
+      get(target, key) {
+        watched(key);
+        return Reflect.get(target, key, target);
+      },
+      set(target, key, value) {
+        watched(key);
+        return Reflect.set(target, key, value, target);
+      },
+      has(target, key) {
+        watched(key);
+        return Reflect.has(target, key);
+      },
+    });
+    replace(
+      globalThis,
+      'globalThis',
+      { configurable: true, writable: true, value: decoy },
+      'global globalThis',
+    );
   }
   // The iterator objects: `for...of`, spread and destructuring call `next` on them and every value that comes out passes through it.
   {
