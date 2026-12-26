@@ -504,11 +504,37 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     expect(scrubbed(input)).not.toContain('S1');
   });
 
-  it('a quote in a body with parentheses scrubs the rest of the text, a url( in a comment is read like any other', () => {
-    expect(scrubbed("a:url(/a(1)'.png?key=S1);b:url(/z?key=S2)")).not.toMatch(/S[12]/);
+  it('a quote in a body with parentheses replaces what follows (exact), and an unbalanced ( at the end too', () => {
+    expect(scrubbed("a:url(/a(1)'.png?key=S1);b:url(/z?key=S2)")).toBe(`a:url(${R}`);
+    expect(scrubbed("a:url(/a(1)b'c.png?key=S1);b:c")).toBe(`a:url(${R}`);
+    // no ) at all: an unclosed url( at the end of the text is read as a URL
+    expect(scrubbed('a:url(/a(1.png?key=S1')).toBe(`a:url(/a(1.png?key=${R}`);
     expect(scrubbed('/* see url(/a(1).png?key=S1) */b:c')).toBe(
       `/* see url(/a(1).png?key=${R}) */b:c`,
     );
+  });
+
+  it('an unreadable body replaces at most one body length, then scanning resumes (a stylesheet keeps its tail)', () => {
+    const tail = '.c{color:rgb(1,2,3)}'.repeat(2000);
+    const sheet = `[style*="url(/img"]{color:rgb(0,0,0)} ${tail}`;
+    const out = scrubbed(sheet);
+    expect(out.startsWith(`[style*="url(${R}`)).toBe(true);
+    expect(out.endsWith(tail.slice(-3000))).toBe(true);
+    // a later url() past the replaced window is still scrubbed
+    const later = scrubbed(`${sheet}b:url(/z?key=S9)`);
+    expect(later).not.toContain('S9');
+    expect(later.endsWith(`b:url(/z?key=${R})`)).toBe(true);
+    // a body that holds a ( and runs on past the bound is replaced whole, nothing after the window is touched
+    const long = scrubbed(`a:url(/p(1)${'x'.repeat(9000)}?key=S1) b:c`);
+    expect(long).not.toContain('S1');
+    expect(long.endsWith(' b:c')).toBe(true);
+  });
+
+  it('a balanced body of exactly the bound is read, one character more is replaced', () => {
+    const body = (extra: number) => `/a(1)${'x'.repeat(8192 - 12 + extra)}?key=S1`;
+    const exact = scrubbed(`a:url(${body(0)})`);
+    expect(exact).toBe(`a:url(/a(1)${'x'.repeat(8192 - 12)}?key=${R})`);
+    expect(scrubbed(`a:url(${body(1)})`)).toBe(`a:url(${R})`);
   });
 
   it('a balanced body longer than the bound is replaced whole', () => {

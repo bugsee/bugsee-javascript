@@ -83,8 +83,6 @@ function escapedOpener(letters: readonly string[]): RegExp {
 }
 const URL_OPENER = escapedOpener(['u', 'r', 'l']);
 const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']);
-/** A quote inside an unquoted body: CSS does not read it as a string there, but a parser that does would pair parens differently. */
-const QUOTE = /["']/;
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -152,8 +150,8 @@ function scrubSrcset(value: string): string {
  * blanks made the previous pattern backtrack catastrophically (seconds for a few thousand blanks, on untrusted inline
  * styles). Each `)` is looked up once (the next one is cached until the scan passes it), and a body longer than
  * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone. An UNQUOTED body with parentheses of its own
- * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found from a
- * parenthesis table built in one pass; an unbalanced one keeps the first-`)` end.
+ * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
+ * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced for one body length.
  */
 function scrubCssUrls(value: string): string {
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
@@ -183,7 +181,6 @@ function scrubCssUrls(value: string): string {
     }
     return nextClose;
   };
-  let parenMatches: Int32Array | undefined; // built once, on the first unquoted body
   while (from >= 0) {
     const bodyStart = from + openLength;
     let first = bodyStart;
@@ -215,7 +212,7 @@ function scrubCssUrls(value: string): string {
       continue;
     }
     let close = closeParen(bodyStart);
-    let unreadable = false; // true: where this body ends cannot be told, so the rest of the text is replaced, not read as a URL
+    let unreadable = false; // true: where this body ends cannot be told, so one body length (up to the next `)`) is replaced, not read as a URL
     if (
       close !== -1 &&
       value.slice(bodyStart, close).includes('(') &&
@@ -223,12 +220,13 @@ function scrubCssUrls(value: string): string {
     ) {
       // `url(/img/a(1).png?key=S)`: not a valid unquoted url, but its text is still a URL-shaped value carrying a secret. Read
       // to the `)` that BALANCES this `url(`. With none (an unbalanced `(`), or with a quote in the body (a reader that takes it
-      // for a string pairs the parens differently), the rest of the text is REPLACED (fail closed: it is not a URL, so the URL sanitizer cannot be trusted to find a secret in it). An
+      // for a string pairs the parens differently), one body length of text, up to the next `)`, is REPLACED (fail closed: it is not a URL, so the URL sanitizer cannot be trusted to find a secret in it), and scanning resumes after it. An
       // inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
-      parenMatches ??= matchParens(value);
-      const balanced = parenMatches[bodyStart - 1] as number;
-      if (balanced === -1 || QUOTE.test(value.slice(bodyStart, balanced))) {
-        close = value.length;
+      const balanced = balancedClose(value, bodyStart);
+      if (balanced === -1) {
+        // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one)
+        const further = closeParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
+        close = further === -1 ? value.length : further;
         unreadable = true;
       } else {
         close = balanced;
@@ -266,26 +264,26 @@ function scrubCssUrls(value: string): string {
 }
 
 /**
- * For every unescaped `(` of `value`, the index of its balancing unescaped `)`, or -1 (and -1 at every other index). One
- * forward pass with a stack, so the answer for any `url(` is a lookup, never a rescan. Quotes and comments are NOT read:
- * inside an unquoted `url(` they are plain characters, so skipping them could hide a `(` and end the url early (fail open);
- * counting every paren can only read too far (fail closed).
+ * The `)` that balances the `url(` whose body starts at `bodyStart`, counting every unescaped paren literally (quotes and
+ * comments are plain characters inside an unquoted url: skipping them could hide a `(` and end the url early, whereas
+ * counting can only read too far). -1 when there is none within `MAX_CSS_URL_CHARS`, or when a quote shows up first (a reader
+ * that takes it for a string pairs the parens differently): the body is then unreadable. O(1) memory, and the caller
+ * consumes everything scanned here, so a whole text is still read once.
  */
-function matchParens(value: string): Int32Array {
-  const matches = new Int32Array(value.length).fill(-1);
-  const open: number[] = [];
-  for (let at = 0; at < value.length; at += 1) {
+function balancedClose(value: string, bodyStart: number): number {
+  const limit = MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS + 1);
+  let depth = 1;
+  for (let at = bodyStart; at < limit; at += 1) {
     const char = value[at];
-    if (char === '\\') {
-      at += 1;
-    } else if (char === '(') {
-      open.push(at);
-    } else if (char === ')') {
-      const start = open.pop();
-      if (start !== undefined) matches[start] = at;
+    if (char === '\\') at += 1;
+    else if (char === '"' || char === "'") return -1;
+    else if (char === '(') depth += 1;
+    else if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return at;
     }
   }
-  return matches;
+  return -1;
 }
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */
