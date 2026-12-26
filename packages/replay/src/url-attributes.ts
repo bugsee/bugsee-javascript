@@ -83,6 +83,7 @@ function escapedOpener(letters: readonly string[]): RegExp {
 }
 const URL_OPENER = escapedOpener(['u', 'r', 'l']);
 const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']);
+const URL_OPENER_IN = new RegExp(URL_OPENER.source, 'i'); // not global: a plain test, no cursor
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -217,7 +218,12 @@ function scrubCssUrls(value: string): string {
       // for a string pairs the parens differently), one body length of text plus up to the next unescaped `)` is REPLACED (fail closed: it is not a URL, so the URL sanitizer cannot be trusted to find a secret in it), and scanning resumes after it. An
       // inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
       const balanced = balancedClose(value, bodyStart);
-      if (balanced === -1) {
+      // the browser ends this url at its FIRST `)`: when a url( opens between that `)` and the balancing one (an image-set( argument that is a string has a quote, so it is not read here either), it is a
+      // request of its own that reading the whole span as one URL would hide, so the span is not read (fail closed, as below)
+      if (
+        balanced === -1 ||
+        URL_OPENER_IN.test(value.slice(firstClose + 1, balanced)) // the body holds a ( before the first ), so the balancing ) is past it
+      ) {
         // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( that opens inside it and reaches past it extends it below
         const further = farCloseParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
         close = further === -1 ? value.length : further;

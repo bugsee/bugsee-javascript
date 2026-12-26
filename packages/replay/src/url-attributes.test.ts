@@ -1117,6 +1117,24 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(scrubbed(`a:url(/p(1 url( \n '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
     });
 
+    it('a url( / image-set( that opens between the first ) and the balancing ) is a request of its own: the span is not read as one url', () => {
+      for (const [input, expected] of [
+        ['background:url(a(1)?x=1;background:url(h/p?key=SECRET1))', `background:url(${R}`],
+        ['background:url(a(1) b?foo=1 ; background:url(h/p?key=SECRET2) c)', `background:url(${R}`],
+        ['a:url(a(1)x;b:url("h/p?key=SECRET3"))', `a:url(${R}`],
+        ['a:url(a(1)x;b:image-set("/p?key=SECRET4" 1x))', `a:url(${R}`],
+        ['a:url(a(1)x;b:URL(h/p?key=SECRET5))', `a:url(${R}`],
+        ['a:url(a(1)x;b:\\75rl(h/p?key=SECRET6))', `a:url(${R}`],
+      ] as const) {
+        expect(noRequestedSecret(input)).toBe(expected);
+      }
+      // an opener before the first ) is part of the url's own body, not a request: still one balanced url
+      expect(scrubbed('a:url(b(url(c)).png?key=S1);c:d')).toBe(`a:url(b(url(c)).png?key=${R});c:d`);
+      // no opener there: still read as one balanced url, exactly
+      expect(scrubbed('a:url(/img/a(1).png?key=S1);c:d')).toBe(`a:url(/img/a(1).png?key=${R});c:d`);
+      expect(scrubbed('a:url(a(1)xx(2)?key=S1);c:d')).toBe(`a:url(a(1)xx(2)?key=${R});c:d`);
+    });
+
     it('a long non-blank token is never a function opener: it resets the string-argument flag', () => {
       // url('...200 chars...') is a string argument; the later quote is then NOT one (the flag is false after the long string)
       expect(scrubbed(`a:url(/p(1 url('${X(200)}' "${X(8200)})k" c:d\n;e:f`)).toBe(
