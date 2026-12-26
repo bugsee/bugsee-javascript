@@ -301,7 +301,7 @@ describe('the sub-frame script', () => {
       second.stop();
     });
 
-    it('a frame rewritten N times carries N+1 composers (documented cost): each posts, the older ones stay live, and the marker follows the newest copy', async () => {
+    it('a frame rewritten N times carries N+1 composers (documented cost): the older ones stay live and re-attach through their own wrappers', async () => {
       const { w, d, total, erase, dispatches } = live2();
       const first = launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() });
       live.push(first);

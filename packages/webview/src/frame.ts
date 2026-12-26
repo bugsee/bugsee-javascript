@@ -118,7 +118,7 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   // running copy is told to re-attach its window/document listeners, which the rewrite erased, and this copy starts NO network capture, so
   // fetch is wrapped once and `f` is minted once per document. It still starts its own masking: the marker is a claim by whatever sits on
   // `window` (a same-origin parent can plant one in an about:blank frame before navigating it, and a window is reused across that
-  // navigation), and a claim must never be able to switch masking off. The older copy's composer and guard stay alive (nothing on `window` may retire masking, so there is no way for a newer copy to ask): a frame rewritten N times carries N+1 composers, each posting the same rects, and N wrappers on `document.open`/`write` (measured in docs/design/webview-bridge.md section 10).
+  // navigation), and a claim must never be able to switch masking off. The older copy's composer and guard stay alive (nothing on `window` may retire masking, so there is no way for a newer copy to ask): a frame rewritten N times carries N+1 composers, each posting the same rects, and N+1 wrappers on `document.open`/`write` (measured in docs/design/webview-bridge.md section 10).
   const runningGuard = findRunningGuard(win);
   if (runningGuard !== undefined) {
     neverThrow(() => runningGuard.rearm(), onError);
