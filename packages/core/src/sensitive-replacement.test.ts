@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLatchedSensitiveInput, latchSensitiveInput } from './sensitive-input';
+import { isLatchedSensitiveInput, isSensitiveInput, latchSensitiveInput } from './sensitive-input';
 import {
   forgetRecentReplacements,
   latchSensitiveReplacements,
@@ -30,6 +30,7 @@ interface Fake {
   type: string;
   attrs: Attrs;
   inner: Fake[];
+  children: Fake[];
   matches(selector: string): boolean;
   getAttribute(name: string): string | null;
   querySelectorAll(selector: string): Fake[];
@@ -54,13 +55,57 @@ const make = (localName: string, attrs: Attrs = {}, inner: Fake[] = []): Fake =>
   type: attrs.type ?? '',
   attrs,
   inner,
+  children: inner,
   matches: (selector) => evaluate(attrs, selector),
   getAttribute: (name) => attrs[name] ?? null,
-  querySelectorAll: () => {
+  querySelector(selector: string) {
+    return (this as Fake).querySelectorAll(selector)[0] ?? null;
+  },
+  querySelectorAll: (selector: string) => {
     const out: Fake[] = [];
+    const notTyped = [
+      'hidden',
+      'checkbox',
+      'radio',
+      'button',
+      'submit',
+      'reset',
+      'image',
+      'file',
+      'range',
+      'color',
+    ];
+    const pick = (c: Fake): boolean => {
+      if (selector === '*') return true;
+      if (selector.startsWith('input:not(')) {
+        // the real TEXT_CONTROLS, as far as a fake can read it: typed controls that a person can see
+        const seen =
+          !('hidden' in c.attrs) &&
+          (c.attrs['aria-hidden'] ?? '').toLowerCase() !== 'true' &&
+          !/display:\s*none/i.test(c.attrs.style ?? '');
+        return (
+          seen &&
+          ((c.localName === 'input' && !notTyped.includes((c.attrs.type ?? '').toLowerCase())) ||
+            c.localName === 'select' ||
+            c.localName === 'textarea')
+        );
+      }
+      if (selector.startsWith('form,')) {
+        // the real FORM_OR_SUBMIT, one part at a time: `form`, `input[type=submit i]`, `button[type=submit i]`
+        return selector.split(',').some((part) => {
+          const m = /^([a-z]+)(?:\[type=([a-z]+) i\])?$/.exec(part);
+          return (
+            m !== null &&
+            c.localName === m[1] &&
+            (m[2] === undefined || (c.attrs.type ?? '').toLowerCase() === m[2])
+          );
+        });
+      }
+      return c.localName === 'input';
+    };
     const walk = (n: Fake) => {
       for (const c of n.inner) {
-        if (c.localName === 'input') out.push(c);
+        if (pick(c)) out.push(c);
         walk(c);
       }
     };
@@ -849,7 +894,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
   it('a secret leaving the same parent twice is one loss entry', () => {
     const parent = div();
     latchSensitiveReplacements([removal(parent, secret()), removal(parent, secret())]);
-    expect(rememberedReplacementCount()).toBe(1);
+    expect(rememberedReplacementCount()).toBe(3); // the parent once, and the two fields themselves (for the value comparison)
   });
 
   it('empties are not counted against the input-bearing bound', () => {
@@ -1385,11 +1430,11 @@ describe('replacements already returned survive the cap for the window (#803 ite
       step(300);
       latchSensitiveReplacements([removal(shared, input({ type: 'password', id: 'k2' }))]); // 900
       step(660); // 1560: the add of 500 expired at the sweep at 1550; the parent of 550 and the key of 600 are alive
-      expect(rememberedReplacementCount()).toBe(4); // the parents of 550 and 900, k1, k2
-      step(45); // 1605: the parent of 550 expired at the sweep at 1600
+      expect(rememberedReplacementCount()).toBe(7); // the parents of 550 and 900, k1, k2, and the fields of 550, 600, 900
+      step(45); // 1605: the parent and the field of 550 expired at the sweep at 1600
+      expect(rememberedReplacementCount()).toBe(5);
+      step(50); // 1655: the key and the field of 600 expired at the sweep at 1650
       expect(rememberedReplacementCount()).toBe(3);
-      step(50); // 1655: the key of 600 expired at the sweep at 1650
-      expect(rememberedReplacementCount()).toBe(2);
     } finally {
       vi.useRealTimers();
     }
@@ -1411,9 +1456,9 @@ describe('replacements already returned survive the cap for the window (#803 ite
       step(250);
       latchSensitiveReplacements([removal(parent, secret())]); // 800: the parent renewed
       step(760); // 1560: the add expired at the sweep at 1050; the sweep for the input taken at 550 is at 1600
-      expect(rememberedReplacementCount()).toBe(2); // the input and the parent
-      step(45); // 1605
-      expect(rememberedReplacementCount()).toBe(1);
+      expect(rememberedReplacementCount()).toBe(4); // the input, the parent, and the fields lost at 550 and 800
+      step(45); // 1605: the input and the field of 550 expired
+      expect(rememberedReplacementCount()).toBe(2);
     } finally {
       vi.useRealTimers();
     }
@@ -1557,5 +1602,752 @@ describe('the window clock (#803 items 6 and e)', () => {
     t += 500;
     latch([addition(parent, next)]);
     expect(latched(next)).toBe(true); // not expired by the foreign origin
+  });
+});
+
+// #803 item 3: what a swap hands over by POSITION alone is a guess (a login form's successor is as likely the app's own field as the
+// revealed password), so that latch holds for LATCH_LEASE_MS, not for good. A field that is the SAME field (shares a key, or the
+// value of the lost secret), or that turns out to be a secret, is latched for good.
+describe('a latch handed over by position alone lapses (#803 item 3)', () => {
+  // A swap of a lone field for a lone field is a toggle (latched for good); a FORM replaced (here a secret beside a username) is a
+  // transition, held by lease only.
+  const swap = (next: Fake, lost: Fake = secret()) => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(lost, input({ type: 'text', name: 'user' }))),
+      addition(parent, next),
+    ]);
+    return parent;
+  };
+
+  it('holds inside the window and is released after it', () => {
+    const next = input({ type: 'text' });
+    swap(next);
+    advance(2000);
+    expect(isLatchedSensitiveInput(next)).toBe(true); // the window is inclusive
+    advance(1);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it("the window is the field's own: a later swap does not stretch an earlier field", () => {
+    const first = input({ type: 'text' });
+    swap(first);
+    advance(1500);
+    swap(input({ type: 'text' }));
+    advance(600);
+    expect(isLatchedSensitiveInput(first)).toBe(false);
+  });
+
+  it('a field sharing the id of the lost secret is latched for good', () => {
+    const next = input({ type: 'text', id: 'pw' });
+    swap(next, input({ type: 'password', id: 'pw' }));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a field sharing an autocomplete token or a name is latched for good', () => {
+    const a = input({ type: 'text', autocomplete: 'current-password' });
+    swap(a, input({ type: 'password', autocomplete: 'current-password' }));
+    const b = input({ type: 'text', name: 'pass' });
+    swap(b, input({ type: 'password', name: 'pass' }));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(a)).toBe(true);
+    expect(isLatchedSensitiveInput(b)).toBe(true);
+  });
+
+  it("a field carrying the lost secret's (non-empty) value is latched for good, though nothing else matches", () => {
+    const lost = Object.assign(secret(), { value: 'hunter2' });
+    const next = Object.assign(input({ type: 'text' }), { value: 'hunter2' });
+    swap(next, lost);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an empty value, or a different one, is not the secret: the lease applies', () => {
+    const lost = Object.assign(secret(), { value: 'hunter2' });
+    const empty = Object.assign(input({ type: 'text' }), { value: '' });
+    const other = Object.assign(input({ type: 'text' }), { value: 'alice' });
+    swap(empty, lost);
+    swap(other, Object.assign(secret(), { value: 'hunter2' }));
+    advance(2001);
+    expect(isLatchedSensitiveInput(empty)).toBe(false);
+    expect(isLatchedSensitiveInput(other)).toBe(false);
+  });
+
+  it('two EMPTY values are no match: nothing is revealed by an empty field', () => {
+    const lost = Object.assign(secret(), { value: '' });
+    const next = Object.assign(input({ type: 'text' }), { value: '' });
+    swap(next, lost);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('an unreadable value keeps the latch for good (fail closed)', () => {
+    const lost = Object.assign(secret(), { value: 'hunter2' });
+    const next = input({ type: 'text' });
+    Object.defineProperty(next, 'value', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    swap(next, lost);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a field that turns into a secret type after the swap is latched for good', () => {
+    const next = input({ type: 'text' });
+    swap(next);
+    next.type = 'password';
+    next.attrs.type = 'password';
+    expect(isSensitiveInput(next)).toBe(true); // asking latches it for good
+    next.type = 'text';
+    next.attrs.type = 'text';
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('after the window a field is held only while its keys are those the loss named (taken when the swap happened)', () => {
+    const next = input({ type: 'text' });
+    const other = input({ type: 'text' });
+    swap(next, input({ type: 'password', id: 'pw' }));
+    swap(other, input({ type: 'password', id: 'pw' }));
+    advance(2100); // the window is over, and so is the loss itself
+    next.attrs.id = 'pw'; // set late: the same field as the lost one
+    other.attrs.id = 'unrelated';
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    expect(isLatchedSensitiveInput(other)).toBe(false);
+  });
+
+  it('a field under a lease that a LATER swap takes again is looked at again: renewed, or made permanent when that swap is a toggle', () => {
+    const next = input({ type: 'text' });
+    const first = swap(next);
+    advance(1500);
+    latchSensitiveReplacements([
+      removal(first, div(secret(), input({ type: 'text', name: 'user' }))),
+      addition(first, next),
+    ]);
+    advance(1500); // 3 s after the first take, 1.5 s after the renewal
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    advance(600);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+    const toggled = input({ type: 'text' });
+    const parent = swap(toggled);
+    advance(1500);
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, toggled)]); // now a lone swap
+    advance(60_000);
+    expect(isLatchedSensitiveInput(toggled)).toBe(true);
+  });
+
+  it('a field that was already a secret (live type) is never leased', () => {
+    const next = input({ type: 'password' });
+    swap(next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a throwing key read keeps the latch for good', () => {
+    const next = input({ type: 'text' });
+    next.getAttribute = () => {
+      throw new Error('hostile');
+    };
+    swap(next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the lost fields kept for the value comparison are bounded (oldest out)', () => {
+    const parent = div();
+    for (let i = 0; i < 80; i += 1) {
+      latchSensitiveReplacements([removal(parent, Object.assign(secret(), { value: `v${i}` }))]);
+    }
+    expect(rememberedReplacementCount()).toBe(1 + 64); // the parent, 64 fields
+    const oldest = Object.assign(input({ type: 'text' }), { value: 'v0' }); // v0 fell out: no longer compared
+    const newest = Object.assign(input({ type: 'text' }), { value: 'v79' });
+    latchSensitiveReplacements([
+      addition(parent, div(oldest, input({ type: 'text' }))),
+      addition(parent, div(newest, input({ type: 'text' }))),
+    ]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(oldest)).toBe(false);
+    expect(isLatchedSensitiveInput(newest)).toBe(true);
+  });
+});
+
+// #803 item 3, the SHAPE of the swap: a toggle replaces a lone field with a lone field (value, keys or nothing in common, however
+// the framework fills it in later), and that field is the revealed secret for as long as it stays: latched for good. A form or a page
+// replaced is a transition: held by lease only.
+describe('a toggle-shaped swap is latched for good, whatever the field carries (#803 item 3)', () => {
+  const lone = (secretField: Fake, ...added: Fake[]) => {
+    const parent = div();
+    latchSensitiveReplacements([removal(parent, secretField), addition(parent, ...added)]);
+    return parent;
+  };
+
+  it('a lone field for a lone field: no value yet, no key, nothing in common', () => {
+    const next = input({ type: 'text' });
+    lone(secret(), next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a small wrapper of the field on either side counts as the field', () => {
+    const wrapped = div(input({ type: 'text' }));
+    const next = wrapped.inner[0] as Fake;
+    lone(secret(), wrapped);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    const next2 = input({ type: 'text' });
+    lone(div(secret()) as unknown as Fake, next2);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next2)).toBe(true);
+  });
+
+  it('a field wrapper with its eye button and icon (input + button + svg + path) is still the field, on either side', () => {
+    const eye = () => make('button', {}, [make('svg', {}, [make('path')])]);
+    const next = input({ type: 'text' });
+    lone(make('div', {}, [secret(), eye()]) as unknown as Fake, make('div', {}, [next, eye()]));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a field and its label in a row (several elements, one control) is the field too', () => {
+    const next = input({ type: 'text' });
+    lone(
+      make('div', {}, [
+        make('label'),
+        make('span', {}, [secret()]),
+        make('small'),
+      ]) as unknown as Fake,
+      make('div', {}, [make('label'), make('span', {}, [next])]),
+    );
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it("the size of a field row is bounded: 32 elements is a row, 33 is a page (by lease only); an icon's parts are not counted", () => {
+    const fill = (n: number, ...core: Fake[]) =>
+      make('div', {}, [...core, ...Array.from({ length: n - core.length }, () => make('i'))]);
+    const a = input({ type: 'text' });
+    lone(fill(32, secret()) as unknown as Fake, fill(32, a));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(a)).toBe(true);
+    const b = input({ type: 'text' });
+    lone(fill(33, secret()) as unknown as Fake, fill(32, b));
+    advance(2001);
+    expect(isLatchedSensitiveInput(b)).toBe(false); // the removed side was a page
+    const c = input({ type: 'text' });
+    lone(fill(32, secret()) as unknown as Fake, fill(33, c));
+    advance(2001);
+    expect(isLatchedSensitiveInput(c)).toBe(false); // the arriving side is
+    const d = input({ type: 'text' });
+    const icon = () =>
+      make(
+        'svg',
+        {},
+        Array.from({ length: 200 }, () => make('path')),
+      );
+    lone(make('div', {}, [secret(), icon()]) as unknown as Fake, make('div', {}, [d, icon()]));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(d)).toBe(true); // 200 parts inside an svg are one element
+  });
+
+  it('the size walk is BOUNDED: a removed page root of 10,000 children costs the cap, not the page', () => {
+    let reads = 0;
+    const kids = new Proxy(
+      Array.from({ length: 10_000 }, () => make('div')),
+      {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+    const page = make('div', {}, [secret()]);
+    Object.defineProperty(page, 'children', { value: kids });
+    const next = input({ type: 'text' });
+    lone(page as unknown as Fake, next);
+    expect(reads).toBeLessThanOrEqual(40);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('a "show" checkbox, a hidden field, a radio or a button beside the field are not a second field', () => {
+    const extras = () => [
+      make('label', {}, [input({ type: 'checkbox' })]),
+      input({ type: 'hidden', name: 'csrf' }),
+      input({ type: 'radio' }),
+      make('button', { type: 'button' }),
+      make('button'), // an eye button with no type (a default submit, but not an EXPLICIT one)
+    ];
+    const next = input({ type: 'text' });
+    lone(
+      make('div', {}, [secret(), ...extras()]) as unknown as Fake,
+      make('div', {}, [next, ...extras()]),
+    );
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an icon of many parts does not make a field a form: the controls decide', () => {
+    const icon = make(
+      'svg',
+      {},
+      Array.from({ length: 20 }, () => make('path')),
+    );
+    const next = input({ type: 'text' });
+    lone(
+      make('div', {}, [secret(), icon]) as unknown as Fake,
+      make('div', {}, [
+        next,
+        make(
+          'svg',
+          {},
+          Array.from({ length: 20 }, () => make('g')),
+        ),
+      ]),
+    );
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('asks the DOM for text-entry controls only (the real selector is exercised in Chromium, latch-lifetime e2e)', () => {
+    const asked: string[] = [];
+    const wrapper = make('div', {}, [secret()]);
+    const base = wrapper.querySelectorAll;
+    wrapper.querySelectorAll = ((selector: string) => {
+      asked.push(selector);
+      return base(selector);
+    }) as never;
+    lone(wrapper as unknown as Fake, input({ type: 'text' }));
+    const controls = asked.find((q) => q.startsWith('input:not('));
+    for (const type of [
+      'hidden',
+      'checkbox',
+      'radio',
+      'button',
+      'submit',
+      'reset',
+      'image',
+      'file',
+      'range',
+      'color',
+    ]) {
+      expect(controls).toContain(`:not([type=${type} i])`);
+    }
+    expect(controls).toContain(',select:not([hidden])');
+    expect(controls?.includes(',textarea:not([hidden])')).toBe(true);
+    for (const unseen of [
+      ':not([hidden])',
+      ':not([aria-hidden=true i])',
+      ':not([style*="display:none" i])',
+      ':not([style*="display: none" i])',
+    ]) {
+      expect(controls).toContain(unseen);
+    }
+  });
+
+  it('a second TEXT control (a select, a textarea, another input) is a form', () => {
+    for (const other of [make('select'), make('textarea'), input({ type: 'email' })]) {
+      const next = input({ type: 'text' });
+      lone(make('div', {}, [secret(), other]) as unknown as Fake, next);
+      advance(2001);
+      expect(isLatchedSensitiveInput(next)).toBe(false);
+      forgetRecentReplacements();
+    }
+  });
+
+  it('a select (or textarea) beside the secret is a form, not a toggle', () => {
+    const next = input({ type: 'text' });
+    lone(make('div', {}, [secret(), make('select')]) as unknown as Fake, next);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('only a removed SECRET is sized (a non-secret field leaving costs no walk of its subtree)', () => {
+    const plain = make('div', {}, [input({ type: 'text' })]);
+    const walked = vi.spyOn(plain, 'querySelector');
+    latchSensitiveReplacements([removal(div(), plain)]);
+    expect(walked.mock.calls.some((c) => String(c[0]).startsWith('form,'))).toBe(false);
+  });
+
+  it('a secret removed beside other fields (a form) is not a toggle', () => {
+    const next = input({ type: 'text' });
+    lone(div(secret(), input({ type: 'text', name: 'user' })) as unknown as Fake, next);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('several inputs arriving for the one that left is not a toggle', () => {
+    const a = input({ type: 'text' });
+    const b = input({ type: 'text' });
+    lone(secret(), div(a, b));
+    advance(2001);
+    expect(isLatchedSensitiveInput(a)).toBe(false);
+    expect(isLatchedSensitiveInput(b)).toBe(false);
+  });
+
+  it('a removal that cannot be sized counts as a field row (fail closed)', () => {
+    const wrapper = div(secret());
+    Object.defineProperty(wrapper, 'children', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    const next = input({ type: 'text' });
+    lone(wrapper as unknown as Fake, next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a host whose DOM refuses the controls selector (too old for it) counts no controls: a field row, fail closed', () => {
+    const wrapper = div(secret(), input({ type: 'text', name: 'u' })); // two controls: a form, were they counted
+    const base = wrapper.querySelectorAll;
+    wrapper.querySelectorAll = ((selector: string) => {
+      if (selector.startsWith('input:not(')) throw new SyntaxError('unsupported selector');
+      return base(selector);
+    }) as never;
+    const next = input({ type: 'text' });
+    lone(wrapper as unknown as Fake, next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a child that has no children of its own (a text node, a plain object) is just one element', () => {
+    const wrapper = div(secret());
+    const bare = make('span');
+    delete (bare as { children?: unknown }).children; // a node that offers no `children`
+    wrapper.children.push(bare);
+    const next = input({ type: 'text' });
+    lone(wrapper as unknown as Fake, next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a node added where a secret left that cannot be read is latched for good', () => {
+    const parent = div();
+    const odd = div();
+    odd.querySelectorAll = (() => {
+      throw new Error('hostile');
+    }) as never;
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, odd)]);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(odd)).toBe(true);
+  });
+
+  it('a removal that cannot be read at all counts as lone, too', () => {
+    const wrapper = div();
+    wrapper.querySelectorAll = (() => {
+      throw new Error('hostile');
+    }) as never;
+    const next = input({ type: 'text' });
+    lone(wrapper as unknown as Fake, next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it("loneness is decided by the call's own removals: an earlier call that took a form from the parent does not downgrade a later toggle there (not an AND across calls)", () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'user' }))),
+    ]); // a form left
+    advance(300); // its loss is still live
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]); // a lone toggle, a call of its own
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('within ONE call, a lone field leaving together with a form from the same parent is not a toggle (an AND over the call, not the last record)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'user' }))),
+      removal(parent, secret()), // last, and lone
+      addition(parent, next),
+    ]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('what an earlier loss of the same parent was does not outlive that loss', () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'user' }))),
+    ]); // a form left
+    advance(1500); // its loss is over
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]); // a lone toggle now
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+});
+
+// #803 item 3, round 3 review (probes P1 to P4): a show-password toggle replaces a FIELD ROW, not a form or a page.
+describe('a toggle replaces a field row, not a login form or a page (#803 item 3)', () => {
+  const loginForm = () =>
+    make('form', {}, [
+      input({ type: 'hidden', name: 'username' }),
+      make('label', {}, [secret()]),
+      make('label', {}, [input({ type: 'checkbox' })]),
+      make('button'),
+    ]);
+  const dashboard = (search: Fake) =>
+    make('div', {}, [
+      make('header', {}, [make('a'), make('nav', {}, [make('a'), make('a')]), search]),
+      make('main'),
+    ]);
+
+  it('P1: an identifier-first login (a form with a hidden username, a password, a "remember" checkbox, a button) replaced by a small dashboard is a transition: leased, then released', () => {
+    for (const row of [make('div', {}, [loginForm()]), loginForm()]) {
+      const search = input({ type: 'search' });
+      const parent = div();
+      latchSensitiveReplacements([removal(parent, row), addition(parent, dashboard(search))]);
+      expect(isLatchedSensitiveInput(search)).toBe(true); // inside the window
+      advance(2001);
+      expect(isLatchedSensitiveInput(search)).toBe(false);
+      forgetRecentReplacements();
+    }
+  });
+
+  it('P1b: the same login replaced by an empty shell that is filled in a moment later (the add climb) is a transition too', () => {
+    const parent = div();
+    const shell = div();
+    const search = input({ type: 'search' });
+    latchSensitiveReplacements([
+      removal(parent, make('div', {}, [loginForm()])),
+      addition(parent, shell),
+    ]);
+    advance(100);
+    const header = make('header', {}, [search]);
+    shell.inner.push(header);
+    latchSensitiveReplacements([addition(shell, header)]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(search)).toBe(false);
+  });
+
+  it('an EXPLICIT submit control makes a row a form: a "Sign in" button in the removed row, or an arriving one', () => {
+    const next = input({ type: 'text' });
+    const lost = make('div', {}, [secret(), make('button', { type: 'submit' })]);
+    const parent = div();
+    latchSensitiveReplacements([removal(parent, lost), addition(parent, next)]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+    forgetRecentReplacements();
+    const arriving = input({ type: 'text' });
+    const row = make('div', {}, [arriving, input({ type: 'submit' })]);
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, row)]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(arriving)).toBe(false);
+  });
+
+  it('the selector for a form or a submit control is exact (each part is needed: a form, an input submit, a button submit)', () => {
+    const asked: string[] = [];
+    const row = make('div', {}, [secret()]);
+    const base = row.querySelector as (this: Fake, selector: string) => unknown;
+    row.querySelector = function (this: Fake, selector: string) {
+      asked.push(selector);
+      return base.call(this, selector);
+    } as never;
+    latchSensitiveReplacements([removal(div(), row)]);
+    expect(asked).toContain('form,input[type=submit i],button[type=submit i]');
+    for (const submit of [
+      input({ type: 'submit' }),
+      make('button', { type: 'submit' }),
+      make('form'),
+    ]) {
+      const next = input({ type: 'text' });
+      const parent = div();
+      latchSensitiveReplacements([
+        removal(parent, make('div', {}, [secret(), submit])),
+        addition(parent, next),
+      ]);
+      advance(2001);
+      expect(isLatchedSensitiveInput(next)).toBe(false);
+      forgetRecentReplacements();
+    }
+  });
+
+  it('a page-sized subtree is refused by the walk BEFORE any selector runs over it', () => {
+    const page = make('div', {}, [secret(), ...Array.from({ length: 100 }, () => make('p'))]);
+    const asked = vi.spyOn(page, 'querySelector');
+    latchSensitiveReplacements([removal(div(), page)]);
+    expect(asked.mock.calls.some((c) => String(c[0]).startsWith('form,'))).toBe(false);
+  });
+
+  it('P4: re-judging an add only UPGRADES it: a page-shaped add under a lease is not renewed by a later lone removal', () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'u' }))),
+    ]); // a form left
+    const page = make('div', {}, [
+      input({ type: 'text' }),
+      ...Array.from({ length: 40 }, () => make('p')),
+    ]);
+    const field = page.inner[0] as Fake;
+    latchSensitiveReplacements([addition(parent, page)]); // leased at t0
+    expect(isLatchedSensitiveInput(field)).toBe(true);
+    advance(800); // still inside the 1 s window the add is remembered for
+    latchSensitiveReplacements([removal(parent, secret())]); // a lone verdict: the add is judged again, and is still a page
+    advance(1300); // 2.1 s after the take (a renewed lease would hold to 2.8 s)
+    expect(isLatchedSensitiveInput(field)).toBe(false);
+  });
+
+  it('a classic email + password form replaced by a text field is a transition: leased, then released', () => {
+    const next = input({ type: 'text' });
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(
+        parent,
+        make('form', {}, [input({ type: 'email' }), secret(), make('button', { type: 'submit' })]),
+      ),
+      addition(parent, next),
+    ]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('P2: a "show passwords" re-render of a password and its confirmation (a group) is a toggle, whether it arrives as one subtree or as siblings', () => {
+    const lostGroup = () =>
+      make('div', {}, [make('label', {}, [secret()]), make('label', {}, [secret()])]);
+    const a = input({ type: 'text' });
+    const b = input({ type: 'text' });
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, lostGroup()),
+      addition(parent, make('div', {}, [make('label', {}, [a]), make('label', {}, [b])])),
+    ]);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(a)).toBe(true);
+    expect(isLatchedSensitiveInput(b)).toBe(true);
+    forgetRecentReplacements();
+    const c = input({ type: 'text' });
+    const d = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, lostGroup()),
+      addition(parent, make('span', {}, [c]), make('span', {}, [d])),
+    ]);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(c)).toBe(true);
+    expect(isLatchedSensitiveInput(d)).toBe(true);
+  });
+
+  it('P2: a password and its confirmation leaving as two records of one call are one group (the controls add up across the call)', () => {
+    const a = input({ type: 'text' });
+    const b = input({ type: 'text' });
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, make('label', {}, [secret()])),
+      removal(parent, make('label', {}, [secret()])),
+      addition(parent, make('div', {}, [a, b])),
+    ]);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(a)).toBe(true);
+    expect(isLatchedSensitiveInput(b)).toBe(true);
+  });
+
+  it('P2: three text controls arriving for two secrets is more than the group that left', () => {
+    const a = input({ type: 'text' });
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, make('div', {}, [secret(), secret()])),
+      addition(parent, make('div', {}, [a, input({ type: 'text' }), input({ type: 'text' })])),
+    ]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(a)).toBe(false);
+  });
+
+  it('P3: a control kept out of sight (a hidden username hint) is not a control, on either side', () => {
+    const hiddenOnes: Attrs[] = [
+      { type: 'text', autocomplete: 'username', style: 'display:none' },
+      { type: 'text', autocomplete: 'username', style: 'display: none' },
+      { type: 'text', autocomplete: 'username', hidden: '' },
+      { type: 'text', autocomplete: 'username', 'aria-hidden': 'true' },
+    ];
+    for (const hidden of hiddenOnes) {
+      const next = input({ type: 'text' });
+      latchSensitiveReplacements([removal(div(), make('div', {}, [input(hidden), secret()]))]);
+      forgetRecentReplacements();
+      const parent = div();
+      latchSensitiveReplacements([
+        removal(
+          parent,
+          make('div', {}, [input(hidden), secret(), make('button', { type: 'button' })]),
+        ),
+        addition(parent, make('div', {}, [input(hidden), next])),
+      ]);
+      advance(60_000);
+      expect(isLatchedSensitiveInput(next), JSON.stringify(hidden)).toBe(true);
+      forgetRecentReplacements();
+    }
+  });
+
+  it('P4: an add that came first under a lease (an earlier call took a FORM from the parent) is upgraded when a later call says the loss was a lone field', () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'u' }))),
+    ]); // a form left
+    advance(200);
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]); // add-first: leased
+    advance(150);
+    latchSensitiveReplacements([removal(parent, secret())]); // the lone field leaves: a toggle
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('P4: ... and stays on its lease when that later removal was not a lone field either', () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'u' }))),
+    ]);
+    advance(200);
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next)]);
+    advance(150);
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'v' }))),
+    ]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('a lone verdict for one parent does not upgrade an add that is leased under ANOTHER parent', () => {
+    const one = div();
+    const two = div();
+    latchSensitiveReplacements([removal(one, div(secret(), input({ type: 'text', name: 'u' })))]);
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(one, next)]); // leased under `one`
+    latchSensitiveReplacements([removal(two, secret())]); // a lone loss elsewhere
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('an unreadable removal alone is a field row of any number of fields; beside a form in the same call it does not undo the form', () => {
+    const unreadable = () => {
+      const node = div();
+      node.querySelectorAll = (() => {
+        throw new Error('hostile');
+      }) as never;
+      return node;
+    };
+    const many = make('div', {}, [
+      input({ type: 'text' }),
+      input({ type: 'text' }),
+      input({ type: 'text' }),
+    ]);
+    const parent = div();
+    latchSensitiveReplacements([removal(parent, unreadable()), addition(parent, many)]);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(many.inner[0])).toBe(true); // the count of what left is unknown: no bound on what comes
+    forgetRecentReplacements();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'u' }))),
+      removal(parent, unreadable()),
+      addition(parent, next),
+    ]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
   });
 });
