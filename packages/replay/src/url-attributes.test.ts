@@ -887,6 +887,37 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['a newline ends the glued text', `a:url(/a)b\n?key=S1`, `a:url(/a)b\n?key=S1`],
     ['a lone / is not a comment', `a:url(/a)b?key=SECRET*`, `a:url(/a)b?key=${R}`],
     ['a run of ) then a blank keeps every )', `a:url(/a)b?key=S1)) c`, `a:url(/a)b?key=${R})) c`],
+    [
+      'glued text starting with data: is a path continuation, scrubbed',
+      `a:url(/a\\(1)data:x?key=S1)`,
+      `a:url(/a\\(1)data:x?key=${R})`,
+    ],
+    [
+      'glued text starting with blob: is a path continuation, scrubbed',
+      `a:url(/a)blob:x?key=S1;c:d`,
+      `a:url(/a)blob:x?key=${R};c:d`,
+    ],
+    [
+      'a run of ) at the end of the text keeps every )',
+      `a:url(/a)b?key=S1))`,
+      `a:url(/a)b?key=${R}))`,
+    ],
+    [
+      'an escaped image-set( opener of full width (75 characters) is found on its own',
+      `a:url(/a)b\\000069\r\n\\00006d\r\n\\000061\r\n\\000067\r\n\\000065\r\n\\-\\000073\r\n\\000065\r\n\\000074\r\n("/p?key=S1" 1x)`,
+      `a:url(/a)b\\000069\r\n\\00006d\r\n\\000061\r\n\\000067\r\n\\000065\r\n\\-\\000073\r\n\\000065\r\n\\000074\r\n("/p?key=${R}" 1x)`,
+    ],
+    [
+      'a ) run before an opener: one ) stays out of the scrubbed text, the sanitizer takes the other',
+      `a:url(/a)b?key=S1))url(/c)?key=S2`,
+      `a:url(/a)b?key=${R})url(/c)?key=${R}`,
+    ],
+    [
+      'a ) run followed by an escaped paren and a quote',
+      `a:url(\\28 ))?key=S1\\)))'`,
+      `a:url(\\28 ))?key=${R}))'`,
+    ],
+    ['a ) run in the middle of glued text', 'a:url(/a))))b?key=S1;c', `a:url(/a))))b?key=${R};c`],
     ['stray ) after it, then glued text', 'a:url(/a))?key=S1;b:c', `a:url(/a))?key=${R};b:c`],
     [
       'a run of stray ) after it, then glued text',

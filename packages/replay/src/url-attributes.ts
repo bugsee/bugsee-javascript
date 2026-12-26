@@ -190,7 +190,7 @@ function scrubCssUrls(value: string, search: boolean): string {
   const closeParen = closeParenFinder(value); // for the start of each body (the positions only grow)
   const farCloseParen = closeParenFinder(value); // for one body length further on (grows too, but is its own sequence)
   /**
-   * What is glued to the `)` at `close` (no blank, `;` or `}` between): a browser reads it as css after the url, the recording
+   * What is glued to the `)` at `close` (no blank, `;`, `{`, `}`, quote or comment between): a browser reads it as css after the url, the recording
    * carries it as authored, so it is scrubbed as a url of its own (#836), after a `data:` / `blob:` image or an unreadable body too.
    * Returns where reading resumes.
    */
@@ -205,7 +205,10 @@ function scrubCssUrls(value: string, search: boolean): string {
     }
     if (glued > close + 1) {
       const piece = value.slice(close + 1, glued);
-      const scrubbedPiece = scrubCssUrl(piece);
+      // glued text is a continuation of the path, never an inline image: a leading `data:` / `blob:` is not a reason to keep it
+      const scrubbedPiece = DATA_OR_BLOB.test(piece.slice(0, 64))
+        ? scrubCssUrl(`/${piece}`).slice(1)
+        : scrubCssUrl(piece);
       if (scrubbedPiece !== piece) {
         out += `${value.slice(copied, close + 1)}${scrubbedPiece}`;
         copied = glued;
@@ -308,10 +311,15 @@ function scrubCssUrls(value: string, search: boolean): string {
   return copied === 0 ? value : out + value.slice(copied);
 }
 
-/** True when the glued text ends at `at`: a blank, `;`, `{`, `}`, a quote or a comment (`at` may be the end of the text). */
+/** True when the glued text ends at `at`: the end of the text, a blank, `;`, `{`, `}`, a quote or a comment. */
 function endsGlued(value: string, at: number): boolean {
-  const char = value[at] as string;
-  return isCssBlank(char) || ';{}"\''.includes(char) || (char === '/' && value[at + 1] === '*');
+  const char = value[at];
+  return (
+    char === undefined ||
+    isCssBlank(char) ||
+    ';{}"\''.includes(char) ||
+    (char === '/' && value[at + 1] === '*')
+  );
 }
 
 /**
