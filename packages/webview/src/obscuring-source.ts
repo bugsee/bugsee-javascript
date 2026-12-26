@@ -49,6 +49,8 @@ const LATCH_CANDIDATE_SELECTOR = 'input:not(.bugsee-show)';
 // matches LIVE attributes only, so a "show password" toggle (`type=password` to `text`) made the field stop
 // matching; an input that has matched once stays secure (area and `focused` flag) until `.bugsee-show` is set.
 // Per realm: the full script and the sub-frame script each carry their own copy of the set, as they do of the source.
+/** What takes input, for the head-batch shortcut: a form-associated control or a contenteditable host (#848). */
+const CONTROL_SELECTOR = 'input, textarea, select, [contenteditable]';
 /** Elements an app/integrator explicitly marks to mask. */
 const HIDE_SELECTOR = '.bugsee-hide';
 // The events that can move/add/remove a secure area. `load` (window) matters for COMPOSITION: when the frame
@@ -483,8 +485,24 @@ export function createObscuringSource(opts: {
         watchedRoots[key] = next;
       }
     };
-    /** Every record of the batch lies inside <head>: normally only a style / title / script that may move layout (a <head> a page displays can hold a field or a host, which is why the latches and root discovery still run for such a batch). */
-    const headOnly = (records: ArrayLike<{ target?: unknown }> | undefined): boolean => {
+    /** Does this node (or anything under it) take input: a form-associated control or a contenteditable host? Read-only, guarded: a hostile node reads as "yes". */
+    const takesInput = (node: unknown): boolean => {
+      try {
+        const el = node as { matches?(s: string): boolean; querySelector?(s: string): unknown };
+        return (
+          el.matches?.(CONTROL_SELECTOR) === true ||
+          (el.querySelector?.(CONTROL_SELECTOR) ?? null) !== null
+        );
+      } catch {
+        return true;
+      }
+    };
+    /** Every record of the batch lies inside <head> and concerns no input: normally only a style / title / script that may move layout. A control added to, or an attribute changed on one in, a <head> a page displays is a field the latch must see NOW (its sensitive marker can be gone before the sampler runs, #848), so such a record makes the batch an ordinary one. */
+    const headOnly = (
+      records:
+        | ArrayLike<{ target?: unknown; addedNodes?: ArrayLike<unknown>; type?: string }>
+        | undefined,
+    ): boolean => {
       const head = document.head;
       if (head?.contains === undefined || records === undefined || records.length === 0) {
         return false;
@@ -492,6 +510,14 @@ export function createObscuringSource(opts: {
       for (const record of ArrayFrom(records)) {
         if (!head.contains(record.target)) {
           return false;
+        }
+        if (record.type === 'attributes' && takesInput(record.target)) {
+          return false;
+        }
+        for (const node of ArrayFrom(record.addedNodes ?? [])) {
+          if (takesInput(node)) {
+            return false;
+          }
         }
       }
       return true;

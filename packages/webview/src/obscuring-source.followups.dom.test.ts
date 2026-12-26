@@ -433,4 +433,122 @@ describe('a <head>-only batch is coalesced, not scanned per microtask (#848 item
     expect(posted.at(-1)).toEqual([expect.objectContaining({ top: 50, left: 10 })]);
     src.stop();
   });
+
+  it('an autocomplete=cc-number input staged in <head>, stripped of its autocomplete and moved into the body inside one sample window, stays masked', async () => {
+    const posted: SecureArea[][] = [];
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: (areas) => posted.push(areas),
+    });
+    src.start();
+    const input = document.createElement('input');
+    input.setAttribute('autocomplete', 'cc-number');
+    document.head.appendChild(input);
+    await deliver();
+    input.removeAttribute('autocomplete'); // no longer matches the selector, and no `type` flip to latch from
+    document.body.appendChild(input);
+    await deliver();
+    vi.advanceTimersByTime(200);
+    expect(src.snapshot()).toHaveLength(1);
+    expect(posted.at(-1)).toHaveLength(1);
+    src.stop();
+  });
+
+  describe.each([
+    ['an input', () => document.createElement('input')],
+    ['a textarea', () => document.createElement('textarea')],
+    ['a select', () => document.createElement('select')],
+    [
+      'a contenteditable host',
+      () => {
+        const el = document.createElement('div');
+        el.setAttribute('contenteditable', 'true');
+        return el;
+      },
+    ],
+    [
+      'a wrapper that CONTAINS an input',
+      () => {
+        const el = document.createElement('div');
+        el.appendChild(document.createElement('input'));
+        return el;
+      },
+    ],
+  ])('a head batch that adds %s is not coalesced (scans at once)', (_name, make) => {
+    it('scans immediately', async () => {
+      const spy = vi.spyOn(document, 'querySelectorAll');
+      const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+      src.start();
+      spy.mockClear();
+      document.body.appendChild(document.createElement('i'));
+      await deliver();
+      const one = spy.mock.calls.length;
+      spy.mockClear();
+      document.head.appendChild(make());
+      await deliver();
+      expect(spy.mock.calls.length).toBe(one);
+      src.stop();
+      spy.mockRestore();
+    });
+  });
+
+  it('an attribute change on an input inside <head> is not coalesced', async () => {
+    const input = document.head.appendChild(document.createElement('input'));
+    const spy = vi.spyOn(document, 'querySelectorAll');
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    spy.mockClear();
+    document.body.appendChild(document.createElement('i'));
+    await deliver();
+    const one = spy.mock.calls.length;
+    spy.mockClear();
+    input.setAttribute('autocomplete', 'cc-number');
+    await deliver();
+    expect(spy.mock.calls.length).toBe(one);
+    src.stop();
+    spy.mockRestore();
+  });
+
+  it('a text node, a comment, a style and a meta added to <head> are still coalesced', async () => {
+    const spy = vi.spyOn(document, 'querySelectorAll');
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    spy.mockClear();
+    document.head.appendChild(document.createTextNode('x'));
+    document.head.appendChild(document.createComment('c'));
+    document.head.appendChild(document.createElement('style'));
+    document.head.appendChild(document.createElement('meta'));
+    await deliver();
+    expect(spy.mock.calls.length).toBe(0);
+    src.stop();
+    spy.mockRestore();
+  });
+
+  it('a node that cannot be read is treated as taking input (scans at once, never coalesced)', () => {
+    let fire: (r?: unknown) => void = () => undefined;
+    class Manual {
+      constructor(cb: (r?: unknown) => void) {
+        fire = cb;
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    const spy = vi.spyOn(document, 'querySelectorAll');
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: () => undefined,
+      mutationObserver: Manual as never,
+    });
+    src.start();
+    spy.mockClear();
+    const hostile = {
+      get matches(): never {
+        throw new Error('revoked');
+      },
+    };
+    fire([{ type: 'childList', target: document.head, addedNodes: [hostile] }]);
+    expect(spy.mock.calls.length).toBeGreaterThan(0);
+    src.stop();
+    spy.mockRestore();
+  });
 });
