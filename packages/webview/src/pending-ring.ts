@@ -1,4 +1,4 @@
-import { ReflectApply } from '@bugsee/util';
+import { JSONParse, ReflectApply } from '@bugsee/util';
 
 // The rows the top frame holds while the native sink is not attached yet (#838).
 //
@@ -46,6 +46,8 @@ interface Held {
   readonly session: number;
   readonly key: string;
   readonly kind: Kind;
+  /** A sub-resource network row (`mechanism: "resource"`): never aged, so the two rows of a pair cannot be split by age. */
+  readonly resource: boolean;
 }
 
 /** What one take returns: rows of a SINGLE session, oldest first, and how many aged rows were dropped on the way. */
@@ -75,6 +77,7 @@ export interface PendingRing {
 
 /** Only a capture row whose stamp AND the current reading are both known can be too old. */
 const isAged = (row: Held, now: number | undefined): boolean =>
+  !row.resource &&
   (row.kind === 'row' || row.kind === 'input') &&
   row.at !== undefined &&
   now !== undefined &&
@@ -84,6 +87,35 @@ const KIND_PATTERN =
   /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(?:(hello|bye|blackout|report|secure)|entry","t":"(input)")/;
 // Pinned at load: a page that replaces `RegExp.prototype.exec` afterwards can neither make a row unreadable nor forge its kind.
 const pinnedExec = RegExp.prototype.exec;
+
+/**
+ * Whether a held `entry` row is a sub-resource network row, read from the PARSED envelope and payload (the payload is a JSON string inside the envelope),
+ * never from a substring: a header or body that merely contains the text must not make a row immortal. A cheap text guard first, because this runs for
+ * every held row. Unparseable or any other shape is not a resource row.
+ */
+const isResourceRow = (raw: string): boolean => {
+  if (!raw.includes('"t":"network"') || !raw.includes('resource')) {
+    return false;
+  }
+  try {
+    const envelope = JSONParse(raw) as { k?: unknown; t?: unknown; p?: unknown } | null;
+    if (
+      envelope === null ||
+      envelope.k !== 'entry' ||
+      envelope.t !== 'network' ||
+      typeof envelope.p !== 'string'
+    ) {
+      return false;
+    }
+    const record = JSONParse(envelope.p) as { data?: unknown } | null;
+    const row = (record?.data !== undefined ? record.data : record) as {
+      mechanism?: unknown;
+    } | null;
+    return row !== null && typeof row === 'object' && row.mechanism === 'resource';
+  } catch {
+    return false;
+  }
+};
 
 const kindOf = (raw: string): Kind => {
   try {
@@ -114,7 +146,14 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       if (kind === 'secure') {
         held = held.filter((row) => row.session !== session.id || row.kind !== 'secure');
       }
-      held.push({ raw, at, session: session.id, key: session.key, kind });
+      held.push({
+        raw,
+        at,
+        session: session.id,
+        key: session.key,
+        kind,
+        resource: kind === 'row' && isResourceRow(raw),
+      });
       if (held.length <= maxBuffer) {
         return false;
       }

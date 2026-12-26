@@ -430,3 +430,67 @@ describe('createPendingRing — input rows keep the short bound', () => {
     expect(ring.take(0)).toEqual({ rows: [hello], dropped: 0 });
   });
 });
+
+describe('createPendingRing - sub-resource rows are never aged (a pair cannot be split)', () => {
+  const payload = (data: unknown): string => JSON.stringify({ timestamp: 1, data });
+  const networkRow = (n: number, data: unknown, bare = false): string =>
+    `{"n":"x","b":2,"k":"entry","t":"network","s":${n},"p":${JSON.stringify(bare ? JSON.stringify(data) : payload(data))}}`;
+  const resource = (n: number, type: 'before' | 'complete'): string =>
+    networkRow(n, { mechanism: 'resource', type, id: 'p1' });
+
+  it('a before/complete pair held at different stamps is delivered whole, however long it waited', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, resource(1, 'before'), 0);
+    ring.push(s1, resource(2, 'complete'), 1);
+    expect(ring.take(RING_MAX_AGE_MS + 10_000)).toEqual({
+      rows: [resource(1, 'before'), resource(2, 'complete')],
+      dropped: 0,
+    });
+  });
+
+  it('a bare (unwrapped) payload row is read too', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const row = networkRow(1, { mechanism: 'resource', type: 'before' }, true);
+    ring.push(s1, row, 0);
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [row], dropped: 0 });
+  });
+
+  it('a network row that is not a resource row ages like any capture row, also when its body merely CONTAINS the text', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const fetchRow = networkRow(1, {
+      mechanism: 'fetch',
+      body: '{"mechanism":"resource"}',
+      headers: { x: 'resource' },
+    });
+    ring.push(s1, fetchRow, 0);
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [], dropped: 1 });
+  });
+
+  it('only an `entry` network envelope counts: other kinds, other types and unparseable text are not resource rows', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const wrongType = `{"n":"x","b":2,"k":"entry","t":"log","s":1,"meta":{"t":"network"},"p":${JSON.stringify(payload({ mechanism: 'resource' }))}}`; // carries the text of a network type elsewhere
+    const objectPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":2,"p":{"data":{"mechanism":"resource"}}}`;
+    const notJson = '{"b":2,"k":"entry","t":"network","s":3,"p":"resource" nope';
+    const nullPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":4,"p":"null resource"}`;
+    const nullRow = networkRow(5, null);
+    const noMechanism = networkRow(6, { type: 'before', note: 'resource' });
+    for (const raw of [wrongType, objectPayload, notJson, nullPayload, nullRow, noMechanism]) {
+      ring.push(s1, raw, 0);
+    }
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [], dropped: 6 });
+  });
+
+  it('a resource row is still a capture row for eviction: it goes first when the ring is full', () => {
+    const ring = createPendingRing(2);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, resource(1, 'before'), 0);
+    expect(ring.push(s1, resource(2, 'complete'), 0)).toBe(false); // an ordinary row was evicted, no overflow
+    expect(ring.size).toBe(2);
+    expect(ring.take(0)?.rows).toEqual([hello, resource(2, 'complete')]);
+  });
+});
