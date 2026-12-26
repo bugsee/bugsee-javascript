@@ -1693,9 +1693,12 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
   const GROWTH = 16;
   const MAX_RATIO = 64;
   const MAX_ATTEMPTS = 3;
-  const RUNS = 4;
+  const RUNS = 2;
+  // RUNS is 2, not 4 (#814): half the work, because wall time on the contended Node 24 lane has been 20-45x a laptop's (106 s and 198 s against 4.7 s).
+  // N stays 10k: a smaller input pushes more shapes under the 1 ms floor and thins the margin for a partly quadratic regression.
+  const N = 10000;
   const now = defaultCpuClock; // this thread's CPU time (microseconds): neither a busy machine nor sibling test threads inflate it
-  /** The ratio of the fastest times of `scrubTokens(build(n))` at GROWTH * n and at n, runs interleaved so a load spike hits both sizes alike. */
+  /** The ratio of the fastest of RUNS times of `scrubTokens(build(n))` at GROWTH * n and at n, runs interleaved so a load spike hits both sizes alike. */
   const measureRatio = (build: (n: number) => string, n: number) => {
     const small = build(n);
     const large = build(n * GROWTH);
@@ -1755,11 +1758,11 @@ describe('scrubTokens: the url forms of #759 stay linear', () => {
       '/x/data:',
       ':///x@:///x@',
     ]) {
-      expect(ratioOf(repeated(unit), 10000), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
+      expect(ratioOf(repeated(unit), N), JSON.stringify(unit)).toBeLessThan(MAX_RATIO);
     }
-    expect(ratioOf((n) => `x://${'['.repeat(n)}`, 10000)).toBeLessThan(MAX_RATIO);
-    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, 10000)).toBeLessThan(MAX_RATIO);
-    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, 10000)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://${'['.repeat(n)}`, N)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?${',x://'.repeat(n / 5)}`, N)).toBeLessThan(MAX_RATIO);
+    expect(ratioOf((n) => `x://h/a?a=${'a'.repeat(n)};x://`, N)).toBeLessThan(MAX_RATIO);
   }, 180_000);
 });
 
@@ -2140,9 +2143,11 @@ describe('scrubTokens: the authority after the extra slashes of a nested url (#7
 describe('scrubTokens: the url forms of #755 stay linear', () => {
   it('reads 200k characters of each shape once', () => {
     const clock = { now: cpuNowMs }; // this thread's CPU time (ms): a busy machine does not inflate it (#795)
+    // The fastest of two runs per shape, not of three: the bound is ~100x the linear cost on a laptop, but a wall-clock slowdown of ~45x was seen on the
+    // contended Node 24 lane, and every extra 200k-character run costs ~13 s of wall time across the shapes there (#814). Two keeps a noise guard.
     const t = (s: string) => {
       let best = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) {
         const t0 = clock.now();
         scrubTokens(s);
         best = Math.min(best, clock.now() - t0);
