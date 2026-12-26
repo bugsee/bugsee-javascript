@@ -1599,6 +1599,21 @@ describe('replacements already returned survive the cap for the window (#803 ite
     }
   });
 
+  it('the sweep escapes the zone: it starts with the ORIGINAL timer zone.js keeps, not the patched one (#803 item 10)', () => {
+    const patched = vi.fn(() => 1);
+    const original = vi.fn(() => 2);
+    vi.stubGlobal('setTimeout', patched);
+    (globalThis as { __zone_symbol__setTimeout?: unknown }).__zone_symbol__setTimeout = original;
+    try {
+      latchSensitiveReplacements([addition(div(), input({ type: 'text' }))]);
+      expect(original).toHaveBeenCalledTimes(1);
+      expect(patched).not.toHaveBeenCalled();
+    } finally {
+      delete (globalThis as { __zone_symbol__setTimeout?: unknown }).__zone_symbol__setTimeout;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('the sweep releases everything within the window (+50 ms) of the LAST activity, not a whole window later', () => {
     vi.useFakeTimers();
     try {

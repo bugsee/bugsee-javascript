@@ -1,4 +1,4 @@
-import { ArrayFrom, ObjectGetOwnPropertyDescriptor } from '@bugsee/util';
+import { ArrayFrom, ObjectGetOwnPropertyDescriptor, startQuietTimer } from '@bugsee/util';
 import {
   isLatchLeased,
   isSensitiveInput,
@@ -492,26 +492,11 @@ const oldestEntry = (mem: Memory): number | undefined => {
  * Nothing expires until the next call, and a quiet page makes none: a timer (never keeping a process alive) lets go of the
  * remembered nodes, and with them the detached subtrees they pin, once the window has passed.
  */
-/** Start a timer that never keeps a process alive; `undefined` where the host has none. */
-const startTimer = (run: () => void, delay: number): unknown => {
-  const timers = globalThis as unknown as {
-    setTimeout?: (fn: () => void, ms: number) => { unref?: () => void } | number;
-  };
-  if (typeof timers.setTimeout !== 'function') {
-    return undefined;
-  }
-  const handle = timers.setTimeout(run, delay);
-  if (typeof handle === 'object' && typeof handle.unref === 'function') {
-    handle.unref();
-  }
-  return handle;
-};
-
 const scheduleSweep = (mem: Memory, delay: number = SWAP_WINDOW_MS + 50): void => {
   if (mem.sweep !== undefined) {
     return;
   }
-  mem.sweep = startTimer(() => {
+  mem.sweep = startQuietTimer(() => {
     mem.sweep = undefined;
     if (memory !== mem) {
       return;
