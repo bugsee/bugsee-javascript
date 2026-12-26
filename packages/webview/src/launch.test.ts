@@ -922,6 +922,64 @@ describe('launch (webview)', () => {
         expect(after[1]?.a).toBe(false);
       });
 
+      // #838: the held rows live on the per-global slot, so they outlive stop() and a relaunch in the same page.
+      it('late attach across stop() and relaunch: the stopped session keeps only hello+bye, the new one follows, never mixed', async () => {
+        const posted: string[] = [];
+        const global: { BugseeBridge?: { post(raw: string): void } } = {};
+        const a = launch('tok', baseOptions({ global, carrier: {} }));
+        a.event('held-by-first'); // held: no sink yet
+        await a.stop();
+        const b = track('tok', baseOptions({ global, carrier: {} }));
+        b.event('held-by-second');
+        global.BugseeBridge = { post: (r) => void posted.push(r) };
+        b.event('direct');
+        const kinds = posted.map((r) => {
+          const m = JSON.parse(r) as { k: string; session?: string };
+          return m.k;
+        });
+        // session 1: hello, bye (its event was dropped at stop); session 2: hello ... then rows
+        expect(kinds.slice(0, 3)).toEqual(['hello', 'bye', 'hello']);
+        expect(kinds.filter((k) => k === 'bye')).toHaveLength(1);
+        const events = posted
+          .map((r) => JSON.parse(r) as { k: string; p?: { name?: string } })
+          .filter((m) => m.k === 'entry');
+        expect(JSON.stringify(events)).not.toContain('held-by-first');
+        expect(JSON.stringify(events)).toContain('held-by-second');
+      });
+
+      it('stop() is once per launch handle: a repeat, or a stale handle after a newer launch, posts no second bye and ends nothing', async () => {
+        const posted: string[] = [];
+        const global: { BugseeBridge?: { post(raw: string): void } } = {
+          BugseeBridge: { post: (r) => void posted.push(r) },
+        };
+        const kinds = () => posted.map((r) => (JSON.parse(r) as { k: string }).k);
+        const a = launch('tok', baseOptions({ global, carrier: {} }));
+        await a.stop();
+        await a.stop(); // a repeat on the same handle
+        expect(kinds().filter((k) => k === 'bye')).toHaveLength(1);
+        const b = track('tok', baseOptions({ global, carrier: {} }));
+        const before = posted.length;
+        await a.stop(); // a stale handle after a NEWER launch: it must not write behind b's hello
+        expect(posted).toHaveLength(before);
+        expect(kinds().filter((k) => k === 'bye')).toHaveLength(1);
+        b.event('b-row'); // b is alive and unaffected
+        expect(posted.join('\n')).toContain('b-row');
+      });
+
+      it("a duplicate stop() from an old handle, with no sink yet, never wipes the newer session's held rows", async () => {
+        const posted: string[] = [];
+        const global: { BugseeBridge?: { post(raw: string): void } } = {};
+        const a = launch('tok', baseOptions({ global, carrier: {} }));
+        await a.stop();
+        const b = track('tok', baseOptions({ global, carrier: {} }));
+        b.event('kept-by-second');
+        await a.stop(); // a late stop from a stale handle
+        global.BugseeBridge = { post: (r) => void posted.push(r) };
+        b.event('direct');
+        expect(posted.join('\n')).toContain('kept-by-second');
+        expect(posted.filter((r) => r.includes('"k":"bye"'))).toHaveLength(1);
+      });
+
       it('a launch without any bridge posts nothing and warns about nothing for an inactive blackout', () => {
         const errors: unknown[] = [];
         track('tok', baseOptions({ global: {}, onError: (e) => errors.push(e) }));
@@ -1464,6 +1522,56 @@ describe('launch (webview)', () => {
           .map((e) => (e.p as unknown as { data: { name: string; value: unknown } }).data)
           .filter((d) => d.name === name)
           .map((d) => d.value);
+
+      it('a page-owned clearTimeout that throws inside stop() is contained by the obscuring channel guard: the bye is posted, the slot is released and a new launch is accepted (a regression guard: it holds with or without a wrapper in stop())', async () => {
+        const fake = fakeGlobal();
+        const w = fakeWin();
+        const dom = fakeDomDocument();
+        Object.assign(dom.document, { visibilityState: 'visible' });
+        const carrier = {};
+        const a = launch(
+          'tok',
+          baseOptions({
+            global: fake.global,
+            window: w.win,
+            document: dom.document as unknown as Document,
+            carrier,
+          }),
+        );
+        const spy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {
+          throw new Error('hostile clearTimeout');
+        });
+        try {
+          await a.stop();
+          expect(spy).toHaveBeenCalled(); // the hostile clearTimeout really ran inside stop()
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1); // the teardown went on to the bye
+        const b = track('tok', baseOptions({ global: fake.global, carrier })); // the slot was released
+        b.event('alive');
+        expect(JSON.stringify(fake.msgs())).toContain('alive');
+      });
+
+      it('a throwing page-owned clearTimeout while stop() judges a pending blackout does not strand the teardown: the stop completes, bye is posted once, and a relaunch is accepted', async () => {
+        const fake = fakeGlobal();
+        const carrier = {};
+        const a = launch('tok', baseOptions({ global: fake.global, carrier }));
+        a.startBlackout(); // an attached sink that never answered the handshake: the judgement is pending, its timer armed
+        const spy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {
+          throw new Error('hostile clearTimeout');
+        });
+        try {
+          await a.stop(); // the judgement made at stop() clears its timer: that throw must stay inside the stop
+          expect(spy).toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1);
+        const b = track('tok', baseOptions({ global: fake.global, carrier })); // the slot was released
+        b.event('alive-after-relaunch');
+        expect(JSON.stringify(fake.msgs())).toContain('alive-after-relaunch');
+      });
 
       it('does NOT write the host-owned displays trace, and streams timer-drift lag from the INJECTED window; none from a hidden page', async () => {
         stubSensors();
@@ -2215,6 +2323,60 @@ describe('launch (webview)', () => {
     const at = msgs.findIndex((m) => JSONStringify(m).includes('before-bye'));
     expect(at).toBeGreaterThan(-1);
     expect(at).toBeLessThan(msgs.findIndex((m) => m.k === 'bye'));
+  });
+
+  it('a stop() whose carrier release throws part-way still posts bye once, ends the session and is finished by the retry (#843)', async () => {
+    const fake = fakeGlobal();
+    let armed = false;
+    const store: Record<PropertyKey, unknown> = {};
+    // a page-owned carrier: every write throws once armed (the release steps after bye are the uncontained ones)
+    const carrier = new Proxy(store, {
+      get(target, key) {
+        if (armed) {
+          armed = false; // once: the first carrier read of the teardown breaks, the core's own stop reads it again afterwards
+          throw new Error('carrier broke');
+        }
+        return target[key];
+      },
+      set(target, key, value) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        target[key] = value;
+        return true;
+      },
+      defineProperty(target, key, descriptor) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        return Reflect.defineProperty(target, key, descriptor);
+      },
+      deleteProperty(target, key) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+    const errors: unknown[] = [];
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        carrier,
+        document: fakeDomDocument().document as unknown as Document,
+        onError: (e: unknown) => errors.push(e),
+      }),
+    );
+    armed = true;
+    await expect(client.stop()).resolves.toBeDefined(); // never throws out of stop()
+    expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1);
+    expect(errors.length).toBeGreaterThan(0); // reported, not swallowed silently
+    const before = fake.msgs().length;
+    sendControl(fake.global, { command: 'snapshot' });
+    expect(fake.msgs().length).toBe(before); // the session went inert although the carrier broke: control is dead
+    await client.stop();
+    expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1); // once per handle
   });
 
   it('an `after` handler that calls stop() while stop() releases held reports: ONE bye, and it is the last message', async () => {
