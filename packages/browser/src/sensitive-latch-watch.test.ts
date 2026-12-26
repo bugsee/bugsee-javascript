@@ -242,12 +242,28 @@ describe('open shadow roots (#803 item 4)', () => {
     expect(instances[0]?.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
   });
 
-  it('a record from the observed shadow root latches like one from the document (a flip inside a custom element)', () => {
+  it('a record whose target is inside the observed shadow root latches like one from the document (a flip inside a custom element)', () => {
     const { Observer, instances } = fakeObserver();
+    const h = host();
     const f = field('text');
     watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
-    instances[0]?.deliver([{ attributeName: 'type', oldValue: 'password', target: f }] as never);
+    const inst = instances[0];
+    inst?.deliver([
+      { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] },
+    ] as never);
+    expect(inst?.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
+    inst?.deliver([{ attributeName: 'type', oldValue: 'password', target: f }] as never);
     expect(isSensitiveInput(f)).toBe(true);
+  });
+
+  it('looks at no more than 64 added nodes per delivery', () => {
+    const { Observer, instances } = fakeObserver();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const hosts = Array.from({ length: 70 }, () => host());
+    instances[0]?.deliver([
+      { type: 'childList', target: {}, addedNodes: hosts.map((h) => h.node), removedNodes: [] },
+    ] as never);
+    expect(instances[0]?.observe).toHaveBeenCalledTimes(1 + 64);
   });
 
   it('drains and releases with the roots too (the pending records of the last stop are still latched)', () => {
@@ -262,6 +278,13 @@ describe('open shadow roots (#803 item 4)', () => {
     drainSensitiveTypeFlips();
     expect(inst.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
     release();
+    expect(inst.disconnect).toHaveBeenCalledTimes(1);
+    // a fresh watch has its own set: the same root is observed again
+    watchSensitiveTypeFlips({
+      target: { querySelectorAll: () => [h.node] },
+      observer: Observer as never,
+    });
+    expect(instances[1]?.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
   });
 
   it('a root the observer refuses is skipped, not thrown', () => {

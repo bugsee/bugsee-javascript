@@ -57,6 +57,12 @@ const OPTIONS = {
  * observer of the document, so a field swapped inside a custom element, or a custom element replaced and filled later, would go unseen
  * (#803 item 4). Observe-only, never throws, and a root is observed once.
  */
+const MAX_ADDED_LOOKED = 64;
+
+// KNOWN LIMITS (the replay stamp's `attachShadow` hook and the WebView's shadow tracker cover these; this watch does not): a root
+// attached AFTER start to an element already in the page (a custom element upgraded when its lazy chunk defines it) is no
+// mutation and is not seen here, a closed root cannot be read, and the roots found at start / per added node are bounded by the
+// core walk (4096 elements, 8 levels).
 const observeShadowRoots = (watch: Watch | undefined, node: unknown): void => {
   if (watch === undefined) return;
   try {
@@ -73,8 +79,13 @@ const observeShadowRoots = (watch: Watch | undefined, node: unknown): void => {
 const latchAll = (records: readonly WatchRecord[], watch?: Watch): void => {
   for (const record of ArrayFrom(records)) latchSensitiveTypeFlip(record);
   latchSensitiveReplacements(ArrayFrom(records));
+  let looked = 0;
   for (const record of ArrayFrom(records)) {
-    for (const added of ArrayFrom(record.addedNodes ?? [])) observeShadowRoots(watch, added);
+    for (const added of ArrayFrom(record.addedNodes ?? [])) {
+      if (looked >= MAX_ADDED_LOOKED) return; // a bounded cost per delivery: a huge render is left to the read-time latch
+      looked += 1;
+      observeShadowRoots(watch, added);
+    }
   }
 };
 

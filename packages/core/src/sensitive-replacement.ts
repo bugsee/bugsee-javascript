@@ -137,6 +137,9 @@ const lightInputsIn = (node: unknown): unknown[] => {
 const MAX_SHADOW_SCAN = 4096;
 /** Most shadow levels followed (a root inside a root inside a root ...). */
 const MAX_SHADOW_DEPTH = 8;
+/** Most elements read for shadow roots in one `latchSensitiveReplacements` call, over every node it reads (the per-walk bound alone would reset for each remembered add). */
+const MAX_SHADOW_BATCH = 16384;
+let shadowBatchLeft = MAX_SHADOW_BATCH;
 
 /**
  * The inputs inside the OPEN shadow roots of a node and of what it holds, however nested (bounded: MAX_SHADOW_SCAN elements,
@@ -144,7 +147,8 @@ const MAX_SHADOW_DEPTH = 8;
  * no light query enters (#803 item 4). A closed root, an unreadable one, and what lies past the bounds are not seen: a known limit.
  */
 const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): void => {
-  let budget = MAX_SHADOW_SCAN;
+  const start = MathMin(MAX_SHADOW_SCAN, shadowBatchLeft);
+  let budget = start;
   const look = (el: unknown, depth: number): void => {
     const root = openShadowRootOf(el);
     if (root === undefined || depth >= MAX_SHADOW_DEPTH) {
@@ -156,8 +160,14 @@ const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): vo
   const scan = (scope: unknown, depth: number): void => {
     let list: ArrayLike<unknown>;
     try {
+      // the platform's read first, as `lightInputsIn` does: a scope whose own method was redefined cannot hide the hosts below it
       const query = (scope as NodeLike).querySelectorAll;
-      list = typeof query === 'function' ? query.call(scope, '*') : [];
+      list =
+        nativeQuery !== undefined && isElementNode(scope as object)
+          ? nativeQuery.call(scope, '*')
+          : typeof query === 'function'
+            ? query.call(scope, '*')
+            : [];
     } catch {
       return;
     }
@@ -173,6 +183,7 @@ const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): vo
     }
     scan(node, 0);
   }
+  shadowBatchLeft -= start - budget;
 };
 
 const shadowInputsIn = (node: unknown): unknown[] => {
@@ -195,6 +206,7 @@ const shadowInputsIn = (node: unknown): unknown[] => {
  */
 export function openShadowRootsIn(node: unknown): unknown[] {
   const roots: unknown[] = [];
+  shadowBatchLeft = MAX_SHADOW_BATCH;
   walkOpenShadowRoots(node, (root) => roots.push(root));
   return roots;
 }
@@ -382,9 +394,12 @@ const holdsInput = (node: unknown): boolean => {
     if (isInput(node)) {
       return true;
     }
-    // (the LIGHT tree only: this runs for every new add, and a probe of the open shadow roots below it would make each one cost
-    // its whole subtree. A host that holds an input only in its shadow root classifies as empty: if a burst pushes it out of the
-    // books, it still anchors a later fill through `evicted`, but the input it already holds is not matched: a known limit)
+    // (the LIGHT tree, and the node's OWN shadow root: a probe of every open root below it would make each add cost its whole
+    // subtree. A host with a root counts as holding, so a burst of empties cannot push out a custom element filled at creation;
+    // a root deeper down classifies as empty, but still anchors a later fill through `evicted`)
+    if (openShadowRootOf(node) !== undefined) {
+      return true;
+    }
     const query = (node as NodeLike).querySelector;
     return typeof query === 'function'
       ? query.call(node, 'input') !== null
@@ -828,6 +843,7 @@ export function latchSensitiveReplacements(
   records: readonly ReplacementRecord[],
 ): readonly unknown[] {
   const now = clockNow();
+  shadowBatchLeft = MAX_SHADOW_BATCH;
   if (memory === undefined) {
     memory = {
       lostParents: new Map(),
