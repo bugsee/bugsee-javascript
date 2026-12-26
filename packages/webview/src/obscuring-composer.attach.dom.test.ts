@@ -158,7 +158,16 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     });
   });
 
-  const bubbleFrom = (win: unknown, areas: unknown[]) => {
+  const STAMP = Symbol.for('__bugsee_frame_script');
+  /** A bubble from a frame script: the script stamps the document it runs on. */
+  const bubbleFrom = (win: unknown, areas: unknown[], stamp = true) => {
+    if (stamp) {
+      try {
+        ((win as Window).document as unknown as Record<symbol, unknown>)[STAMP] = true;
+      } catch {
+        // an unreadable document: nothing to stamp
+      }
+    }
     const event = new MessageEvent('message', { data: { __bugsee_secure_bubble: 1, areas } });
     Object.defineProperty(event, 'source', { value: win });
     window.dispatchEvent(event);
@@ -184,27 +193,34 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(areasOf(c)).toEqual([{ type: 'text', top: 53, left: 44, bottom: 55, right: 46 }]);
   });
 
-  it('a frame added after start is attached by the DOM mutation alone (no load event is heard)', async () => {
+  /** The last PUSH (`onCompose`), never a pull: `snapshot()` syncs the frames itself. */
+  const lastPush = (pushed: unknown[][]) =>
+    (pushed[pushed.length - 1] ?? []).filter((a) => (a as { type: string }).type === 'text');
+
+  it('a frame added after start is attached, and the result PUSHED, by the DOM mutation alone (no load event is heard)', async () => {
     const original = document.addEventListener.bind(document);
     const spy = vi
       .spyOn(document, 'addEventListener')
       .mockImplementation(((t: string, ...rest: unknown[]) =>
         t === 'load' ? undefined : (original as (...a: unknown[]) => void)(t, ...rest)) as never);
-    const { c } = compose();
+    const pushed: unknown[][] = [];
+    compose({ onCompose: (a: unknown[]) => pushed.push(a) });
     spy.mockRestore();
     frameWithField();
     await new Promise((r) => setTimeout(r, 30));
-    expect(areasOf(c)).toHaveLength(1);
+    expect(lastPush(pushed)).toHaveLength(1);
   });
 
-  it('a frame that becomes readable with no DOM mutation (a load) is attached on the load event', () => {
+  it('a frame that becomes readable with no DOM mutation (a load) is attached and PUSHED on the load event', async () => {
     const { frame, doc } = frameWithField();
     Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
-    const { c } = compose();
-    expect(c.snapshot()).toEqual([]);
+    const pushed: unknown[][] = [];
+    compose({ onCompose: (a: unknown[]) => pushed.push(a) });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(lastPush(pushed)).toEqual([]);
     Object.defineProperty(frame, 'contentDocument', { value: doc, configurable: true });
     frame.dispatchEvent(new Event('load'));
-    expect(areasOf(c)).toHaveLength(1);
+    expect(lastPush(pushed)).toHaveLength(1);
   });
 
   it('stopping the composer removes the listeners the attached child took on its window', () => {
@@ -298,5 +314,67 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     frame.dispatchEvent(new Event('load')); // a new document: the child is attached to again
     expect(proto.attachShadow).toBe(wrapped);
     expect(c).toBeDefined();
+  });
+
+  it('a bubble from a window whose CURRENT document carries no script stamp (a stale script of an older document) does not hand off', async () => {
+    const { frame, field } = frameWithField();
+    const { c } = compose();
+    bubbleFrom(frame.contentWindow, [A], false);
+    field.setAttribute('data-x', '1');
+    await new Promise((r) => setTimeout(r, 30));
+    // the attachment kept running: the field's own rect replaced the unstamped bubble's
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+  });
+
+  it('a frame script stamps the document it runs on; a parent-side attachment does not', () => {
+    const { doc } = frameWithField();
+    const { c } = compose();
+    expect((doc as unknown as Record<symbol, unknown>)[STAMP]).toBeUndefined();
+    c.stop();
+    const frameDoc = document.implementation.createHTMLDocument('x');
+    const child = createObscuringComposer({
+      document: frameDoc as never,
+      window: window as never,
+      isTopFrame: false,
+    });
+    child.start();
+    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBe(true);
+    child.stop();
+  });
+
+  it('a frozen document cannot be stamped: the start still works', () => {
+    const frozen = Object.freeze(document.implementation.createHTMLDocument('x'));
+    const child = createObscuringComposer({
+      document: frozen as never,
+      window: window as never,
+      isTopFrame: false,
+    });
+    expect(() => child.start()).not.toThrow();
+    child.stop();
+  });
+
+  it('a bubble from a window whose document throws on every read is accepted and hands nothing off', () => {
+    const { c } = compose();
+    const hostile = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('hostile');
+        },
+      },
+    );
+    const foreign = { parent: window, document: hostile };
+    expect(() => bubbleFrom(foreign, [A], false)).not.toThrow();
+    expect(c.snapshot().some((a) => a.right - a.left > 1000)).toBe(true);
+  });
+
+  it('an unstamped bubble that arrived while the frame was unreadable does not stop the parent from attaching once it is readable', () => {
+    const { frame, doc } = frameWithField();
+    Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+    const { c } = compose();
+    bubbleFrom(frame.contentWindow, [A], false);
+    Object.defineProperty(frame, 'contentDocument', { value: doc, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
   });
 });

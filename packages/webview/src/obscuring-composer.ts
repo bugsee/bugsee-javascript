@@ -51,6 +51,15 @@ const BUBBLE_VERSION = 1;
 const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
 /** The shadow tracker of each child realm (keyed by its `Element.prototype`): a tracker wraps `attachShadow` for good, so one per realm. */
 const childTrackers = new WeakMap<object, ShadowTracker>();
+/** Stamped on the document a frame script runs on: a window outlives its documents, and a bubble is credited to a document only if that one carries it. */
+const FRAME_SCRIPT_STAMP = Symbol.for('__bugsee_frame_script');
+const hasFrameScript = (doc: unknown): boolean => {
+  try {
+    return doc != null && (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] === true;
+  } catch {
+    return false;
+  }
+};
 const FRAME_SELECTOR = FRAME_TAGS.join(',');
 
 /**
@@ -679,7 +688,9 @@ export function createObscuringComposer(opts: {
     // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
     const doc = documentOf(e.source);
     scriptedDocs.set(e.source, doc);
-    attachments.handoff(e.source, doc);
+    if (hasFrameScript(doc)) {
+      attachments.handoff(e.source, doc); // (a bubble from a script of an OLDER document of the reused window carries no stamp on the new one)
+    }
     acceptBubble(e.source, data.areas);
   };
   /** Store a child's areas (a bubble from its script, or the feed of an attachment) and re-emit. */
@@ -709,7 +720,7 @@ export function createObscuringComposer(opts: {
     }
   };
   const attachments = createFrameAttachments({
-    hasScript: (win, doc) => scriptedDocs.has(win) && scriptedDocs.get(win) === doc,
+    hasScript: (win, doc) => scriptedDocs.get(win) === doc && hasFrameScript(doc),
     start: (win, doc) => {
       try {
         const w = win as {
@@ -899,6 +910,13 @@ export function createObscuringComposer(opts: {
     },
     start(): void {
       framesDirty = true; // what a frame holds is unknown until the next lookup
+      if (!isTopFrame && opts.selfWindow === undefined) {
+        try {
+          (document as unknown as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] = true; // a script of the child's own (not a parent-side attachment)
+        } catch {
+          // a frozen document: the parent attaches as well (finer masking is never lost)
+        }
+      }
       try {
         ownAreas = source.snapshot();
         source.start();

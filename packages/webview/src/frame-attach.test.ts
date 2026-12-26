@@ -180,4 +180,19 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     attachments.sync([frame({}, doc())]);
     expect(() => attachments.stopAll()).not.toThrow();
   });
+
+  it('after a re-attach (a new document) a script on that document means no attachment', () => {
+    const win = {};
+    const oldDoc = doc();
+    const newDoc = doc();
+    let scripted = false;
+    const { attachments, started } = make((w, d) => scripted && w === win && d === newDoc);
+    attachments.sync([frame(win, oldDoc)]);
+    expect(started).toHaveLength(1);
+    scripted = true;
+    attachments.sync([frame(win, newDoc)]);
+    expect(started).toHaveLength(1);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(attachments.has(win)).toBe(false);
+  });
 });

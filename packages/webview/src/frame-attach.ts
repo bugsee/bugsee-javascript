@@ -90,8 +90,9 @@ export function createFrameAttachments(opts: {
             continue;
           }
           stopEntry(win); // a new document, or the same one re-opened: its listeners are gone
-        } else if (opts.hasScript(win, read.doc)) {
-          continue;
+        }
+        if (opts.hasScript(win, read.doc)) {
+          continue; // (also after a re-attach: the new document may carry a script of its own)
         }
         if (entries.size >= MAX_ATTACHED_FRAMES) {
           unattached = true;
