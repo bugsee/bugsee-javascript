@@ -1295,6 +1295,23 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       );
     });
 
+    it('#845: a text that ends in the middle of a name, an escape or a number is read without running past it', () => {
+      for (const tail of [
+        'url',
+        'u\\',
+        'url(\\',
+        'image-set(\\',
+        'a\\6',
+        '-',
+        '-1',
+        '1.',
+        'u\\72',
+        'image-set(a\\',
+      ]) {
+        expect(scrubbed(`a:b url(/p?key=S1) ${tail}`)).toBe(`a:b url(/p?key=${R}) ${tail}`);
+      }
+    });
+
     it('#845: an opener at the very start of a body just over the bound is found by the search pass', () => {
       expect(scrubbed(`url(/a(1)${'x'.repeat(8169)}?key=S1)`)).toBe(`url(${R})`);
     });

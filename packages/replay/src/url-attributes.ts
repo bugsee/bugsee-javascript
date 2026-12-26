@@ -90,8 +90,9 @@ const URL_NAME = /^url$/i;
 const IMAGE_SET_NAME = /^(?:-webkit-)?image-set$/i;
 /**
  * Whether a text CAN hold an opener a tokenizer would read: a `url(` / `...-set(` spelled out, or
- * any backslash (an escape can spell any character of the name, `ur\6c (`, `image\2d set(`). Most recorded styles hold neither,
- * and the tokenizer pass reads every character, so a text that cannot hold one skips it (the search pass still sees all).
+ * any backslash (an escape can spell any character of the name, `ur\6c (`, `image\2d set(`). Short inline styles mostly hold neither (large stylesheets often do:
+ * an icon `content:"\f101"` is a backslash), and the tokenizer pass reads every character, so a text that cannot hold one skips it
+ * (the search pass still sees all).
  */
 const MAY_HOLD_OPENER = /url\(|-set\(|\\/i;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
@@ -265,7 +266,7 @@ function scrubCssUrls(value: string, search: boolean): string {
     } else {
       // over the bound: not read, so not trusted: replaced whole (a `data:` / `blob:` body is an inline image and is kept)
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
-        from = find(bodyStart); // the finder's cursor is already past this url token (its first `)`): a quote or a `url(` in it is plain text
+        from = find(bodyStart); // the tokenizer pass's cursor is already past this url token (its first `)`: a quote or a `url(` in it is plain text); the search pass has no cursor and looks inside it too (fail closed)
       } else {
         // a token that starts inside the span and ends past it extends it
         close = extendSpan(value, bodyStart, close, firstClose);
@@ -322,12 +323,21 @@ const isCssNewline = (char: string | undefined): boolean =>
   char === '\n' || char === '\r' || char === '\f';
 const isCssBlank = (char: string | undefined): boolean =>
   char === ' ' || char === '\t' || isCssNewline(char);
-const isHexDigit = (char: string | undefined): boolean =>
-  char !== undefined && /^[0-9a-fA-F]$/.test(char);
-const isNameStart = (char: string | undefined): boolean =>
-  char !== undefined && (/^[A-Za-z_]$/.test(char) || char.charCodeAt(0) >= 0x80);
+// char codes, not regexes: the tokenizer asks these of every character of a stylesheet
+const isDigit = (char: string | undefined): boolean => {
+  const code = char === undefined ? 0 : char.charCodeAt(0);
+  return code >= 48 && code <= 57;
+};
+const isHexDigit = (char: string | undefined): boolean => {
+  const code = char === undefined ? 0 : char.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+};
+const isNameStart = (char: string | undefined): boolean => {
+  const code = char === undefined ? 0 : char.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code >= 0x80;
+};
 const isNameChar = (char: string | undefined): boolean =>
-  isNameStart(char) || (char !== undefined && /^[0-9-]$/.test(char));
+  isNameStart(char) || isDigit(char) || char === '-';
 /** A `\` that starts an escape (it does not before a newline or at the end of the text). */
 const isValidEscape = (value: string, at: number): boolean =>
   value[at] === '\\' && at + 1 < value.length && !isCssNewline(value[at + 1]);
@@ -346,17 +356,18 @@ function readEscape(value: string, at: number): [string, number] {
 function readName(value: string, at: number): [string, number] {
   let name = '';
   let end = at;
+  let run = at; // the plain characters not yet added to `name`
   while (end < value.length) {
     if (isNameChar(value[end])) {
-      name += value[end];
       end += 1;
     } else if (isValidEscape(value, end)) {
       const [char, next] = readEscape(value, end + 1);
-      name += char;
+      name += value.slice(run, end) + char;
       end = next;
+      run = end;
     } else break;
   }
-  return [name, end];
+  return [name + value.slice(run, end), end];
 }
 
 /** Where the escape that starts with the `\\` at `at` ends: a backslash-newline is one escape (CRLF counts as one newline), a hex escape takes its blank, a lone `\\` at the end of the text ends there. */
@@ -472,6 +483,10 @@ function openerSearch(value: string, opener: RegExp): Finder {
   return find;
 }
 
+/** The first character of `url`, `image-set`, `-webkit-image-set`, or of an escape that spells one of them. */
+const startsOpener = (char: string | undefined): boolean =>
+  char === 'u' || char === 'U' || char === 'i' || char === 'I' || char === '-' || char === '\\';
+
 /**
  * A finder of FUNCTION TOKENS whose decoded name matches `names` (`url(`, `image-set(`): `find(from)` returns the start of the
  * next one at or after `from`, or -1, and `find.end` is where its `(` ends. It tokenizes the WHOLE text from the start with the CSS
@@ -486,7 +501,8 @@ function openerFinder(value: string, names: RegExp): Finder {
     while (cursor < value.length) {
       const at = cursor;
       cursor = tokenEnd(value, at, true, true);
-      if (at >= from) {
+      // only a token that starts like `url` / `image-set` / `-webkit-image-set` (or with an escape) can be one of those names
+      if (at >= from && startsOpener(value[at])) {
         const [name, nameEnd] = readName(value, at);
         if (value[nameEnd] === '(' && names.test(name)) {
           find.end = nameEnd + 1;
@@ -514,12 +530,11 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
   if (char === '"' || char === "'") return quoteIsString ? stringTokenEnd(value, at) : at + 1;
   const next = value[at + 1];
   const startsNumber =
-    (char !== undefined && /^[0-9]$/.test(char)) ||
-    ((char === '+' || char === '-' || char === '.') && next !== undefined && /^[0-9]$/.test(next));
+    isDigit(char) || ((char === '+' || char === '-' || char === '.') && isDigit(next));
   let nameAt = at;
   if (startsNumber) {
     nameAt = at + 1;
-    while (nameAt < value.length && /^[0-9.]$/.test(value[nameAt] as string)) nameAt += 1;
+    while (nameAt < value.length && (isDigit(value[nameAt]) || value[nameAt] === '.')) nameAt += 1;
     if (value[nameAt] === '%') return nameAt + 1;
   }
   const dash = value[nameAt] === '-';
