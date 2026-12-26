@@ -1407,7 +1407,7 @@ describe('launch', () => {
     });
 
     it('with NO host handler, node’s outcome is kept: exit 1 on an exception and a rejection, SIGTERM re-raised once', async () => {
-      // Two sequential exit waits share the 30 s test timeout: 10 s each keeps a hang failing on the assertion, not the timeout.
+      // Two sequential exit waits share the 120 s test timeout: 10 s each (20 s together) keeps a hang failing on the assertion, not the timeout.
       // launch() is a per-process singleton: each process gets its own client, stopped before the next
       const a = emitterProcess();
       const first = launch('tok', baseOptions({ process: a.proc, captureStore: memStore() }));
