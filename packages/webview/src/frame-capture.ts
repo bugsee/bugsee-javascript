@@ -199,6 +199,9 @@ export function parseFrameCapture(
 /** How long an in-flight HTTP request may be silent before its verdict can be forgotten to make room (a request alive longer is stuck anyway). */
 export const INFLIGHT_TTL_MS = 5 * 60 * 1000;
 
+/** The same for a connection (WebSocket, SSE, WebTransport): far longer, since a quiet connection is normal, but not forever (an SSE that failed for good, or was dropped without `close()`, never emits a `close`). */
+export const STREAM_TTL_MS = 60 * 60 * 1000;
+
 /**
  * Request-atomic admission. The first row seen for a request decides it, and the verdict is remembered by id: an admitted request keeps
  * every later stage (complete, error, abort, amendments) even when the budget has since run out, and a refused one drops all of them, so a
@@ -264,13 +267,13 @@ export function createRowAdmission(
     }
   };
   /** Make room for one more live entry, or report that there is none (every entry is live). */
-  const makeRoom = (table: Map<string, Live>, expirable: boolean): boolean => {
+  const makeRoom = (table: Map<string, Live>, ttl: number): boolean => {
     if (table.size < capacity) {
       return true;
     }
     const at = now();
     for (const [id, entry] of table) {
-      if (expirable && (entry.done || at - entry.at > INFLIGHT_TTL_MS)) {
+      if (entry.done || at - entry.at > ttl) {
         table.delete(id);
         return true;
       }
@@ -301,8 +304,17 @@ export function createRowAdmission(
         return false;
       }
       const isStream = stream || stage === 'open';
+      // A first-seen `close` of a connection (a repeated `close()` of an SSE) ends something already forgotten: it holds no slot, so it
+      // needs no room and records nothing; it only has to pass the budget.
+      if (isStream && stage === 'close') {
+        if (!requests.spend(size)) {
+          refuseId(id);
+          return false;
+        }
+        return true;
+      }
       const table = isStream ? streams : admitted;
-      if (!makeRoom(table, !isStream)) {
+      if (!makeRoom(table, isStream ? STREAM_TTL_MS : INFLIGHT_TTL_MS)) {
         refuseId(id); // full of live entries: capture fails closed for the new start, nothing already started is lost
         return false;
       }
@@ -310,7 +322,10 @@ export function createRowAdmission(
         refuseId(id);
         return false;
       }
-      table.set(id, { done: false, at: now() });
+      // A first-seen row that already ENDS an HTTP request (a body amendment after its entry was forgotten) is recorded as finished, so
+      // it is the first to make room again instead of looking in flight for the whole timeout.
+      const ends = stage === 'complete' || stage === 'error' || stage === 'abort';
+      table.set(id, { done: ends && !isStream, at: now() });
       return true;
     },
     refuse(id) {
