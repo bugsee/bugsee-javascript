@@ -192,7 +192,7 @@ describe('intrinsics (integration)', () => {
     it('long-form `Object.keys(...)` call sites survive minification, aliased ones do not (the whole point)', () => {
       // Many call sites: the alias file has a fixed cost (esbuild keeps a few unused declarations such as `Object.hasOwn`, because
       // it cannot prove a global property read is pure), which only pays off once the same intrinsic is used repeatedly — as in the SDK.
-      const sites = 40;
+      const sites = 120; // the fixed cost grows a little with every alias file member (the pinned prototype methods are kept too)
       const calls = (name: string): string =>
         Array.from({ length: sites }, () => `${name}(o)`).join(', ');
       const long = bundle(

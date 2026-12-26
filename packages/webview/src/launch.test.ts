@@ -158,7 +158,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   // The default-global test installs globalThis.__bugsee_bridge on a NON-CONFIGURABLE binding, so it cannot be deleted — `delete` here used to be the cleanup and now throws. It does not need
-  // to be: `stop()` above puts the session inert, which is the state a fresh launch starts from anyway.
+  // to be: `stop()` above puts the session inert; a launch replaces whichever session the slot holds.
 });
 
 const track = (token: string, options: BugseeWebViewLaunchOptions) => {
@@ -175,6 +175,145 @@ const baseOptions = (
   captureNetwork: false, // don't patch the real fetch/XHR globals in unit tests
   carrier: {}, // a fresh per-WebView carrier so the singleton + interceptors are isolated
   ...over,
+});
+
+describe('a bridge that outlives a launch that never finished fails CLOSED (snapshot() === null: native masks the whole view)', () => {
+  type Api = {
+    snapshot(): string | null;
+    control(raw: string): void;
+    sink(): string;
+    drain(secret?: unknown, max?: unknown): string | null;
+  };
+  const api = (g: object) => (g as { __bugsee_bridge: Api }).__bugsee_bridge;
+  /** Options whose `key` getter throws when read (once `after` reads have passed), so a launch dies at a chosen point. */
+  const throwing = (global: object, key: string, after = 0) => {
+    let reads = 0;
+    const options = { ...baseOptions({ global }), controlNonce: 'cn' } as Record<string, unknown>;
+    delete options.onError;
+    Object.defineProperty(options, key, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        if (reads > after) throw new Error(`boom ${key}`);
+        return undefined;
+      },
+    });
+    return options as BugseeWebViewLaunchOptions;
+  };
+
+  it('a launch that throws BEFORE its session is installed leaves snapshot() null, and every other entry answers without throwing', () => {
+    const { global } = fakeGlobal();
+    expect(() => launch('tok', throwing(global, 'captureNonce'))).toThrow('boom');
+    expect(api(global).snapshot()).toBeNull();
+    expect(() => api(global).control('{"command":"snapshot"}')).not.toThrow();
+    expect(() => api(global).control('garbage {')).not.toThrow();
+    expect(api(global).sink()).toBe('none');
+    expect(api(global).drain('anything')).toBeNull();
+    expect(api(global).drain(undefined, 5)).toBeNull();
+  });
+
+  it('a launch that throws AFTER its session was installed is taken back: snapshot() null again, not the half-built session', () => {
+    const { global } = fakeGlobal();
+    expect(() => launch('tok', throwing(global, 'latePortToken'))).toThrow('boom');
+    expect(api(global).snapshot()).toBeNull();
+  });
+
+  it("'[]' is for a session that RAN and stopped; a later launch that throws takes the slot back to null", async () => {
+    const { global } = fakeGlobal();
+    const first = launch('tok', baseOptions({ global, controlNonce: 'cn' }));
+    expect(api(global).snapshot()).toBe('[]'); // running, nothing sensitive to mask
+    await first.stop();
+    expect(api(global).snapshot()).toBe('[]'); // ran, then stopped
+    expect(() => launch('tok2', throwing(global, 'captureNonce'))).toThrow('boom');
+    expect(api(global).snapshot()).toBeNull(); // the second launch failed: unreadable, mask everything
+  });
+
+  it('a launch refused or cut short while a session is LIVE never takes the live answer away; one that dies with nothing live is null', () => {
+    // Make the SECOND launch die at each successive read of the shared carrier: wherever it dies, the first session keeps its live answer.
+    let diedAfterSlot = 0;
+    for (let nth = 1; nth <= 14; nth += 1) {
+      const { global } = fakeGlobal();
+      const real: Record<string, unknown> = {};
+      let armed = false;
+      let reads = 0;
+      const carrier = new Proxy(real, {
+        get(target, key, receiver) {
+          if (armed) {
+            reads += 1;
+            if (reads === nth) throw new Error(`carrier read ${nth}`);
+          }
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const live = launch('tok', baseOptions({ global, carrier, controlNonce: 'cn' }));
+      expect(api(global).snapshot()).toBe('[]');
+      armed = true;
+      try {
+        launch('tok', baseOptions({ global, carrier }));
+      } catch {
+        diedAfterSlot += 1;
+      }
+      armed = false;
+      expect(api(global).snapshot()).toBe('[]'); // the live session answered before and answers after
+      void live.stop();
+    }
+    expect(diedAfterSlot).toBeGreaterThan(0); // the loop really did cut the second launch short somewhere
+  });
+
+  it('an outer launch that throws takes back only ITS OWN session: a session a re-entrant launch finished meanwhile stays', () => {
+    const { global } = fakeGlobal();
+    let inner: ReturnType<typeof launch> | undefined;
+    // the outer launch reads its carrier again at the very end: once the re-entrant launch finished, that read dies
+    const carrier = new Proxy(
+      {},
+      {
+        get(target, key, receiver) {
+          if (inner !== undefined) throw new Error('outer dies late');
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+    const options = {
+      ...baseOptions({ global, carrier }),
+      captureObscuring: false, // reported through onError mid-launch: the host re-enters launch() from there
+      onError: () => {
+        if (inner === undefined) {
+          inner = launch('inner', baseOptions({ global, carrier: {}, controlNonce: 'cn' }));
+        }
+      },
+    } as BugseeWebViewLaunchOptions;
+    expect(() => launch('outer', options)).toThrow('outer dies late');
+    expect(inner).toBeDefined();
+    expect(api(global).snapshot()).toBe('[]'); // the inner launch's live session, not null
+    void inner?.stop();
+  });
+
+  it('while a launch is still in flight (its onError runs before the session is installed) a pull is already null', () => {
+    const { global } = fakeGlobal();
+    const seen: Array<string | null> = [];
+    const c = launch(
+      'tok',
+      baseOptions({
+        global,
+        captureObscuring: false, // reported through onError DURING the launch, before the session is installed
+        onError: () => seen.push(api(global).snapshot()),
+      } as Partial<BugseeWebViewLaunchOptions>),
+    );
+    expect(seen).toContain(null);
+    void c.stop();
+  });
+
+  it('a repeat launch that is merely ignored leaves the LIVE session alone', () => {
+    const { global } = fakeGlobal();
+    const carrier = {};
+    const live = launch('tok', baseOptions({ global, carrier, controlNonce: 'cn' }));
+    const rects = api(global).snapshot();
+    expect(rects).toBe('[]');
+    launch('tok', baseOptions({ global, carrier, onError: () => undefined }));
+    expect(api(global).snapshot()).toBe(rects);
+    void live.stop();
+  });
 });
 
 describe('launch (webview) goes through the ApplicationTracker registry', () => {
@@ -978,6 +1117,838 @@ describe('launch (webview)', () => {
         b.event('direct');
         expect(posted.join('\n')).toContain('kept-by-second');
         expect(posted.filter((r) => r.includes('"k":"bye"'))).toHaveLength(1);
+      });
+
+      // #840: the late path. No native sink: rows wait on the per-global slot and native pulls them.
+      describe('late path (#840)', () => {
+        const TOKEN = 'dG9rZW4tdG9rZW4tdG9rZW4';
+        const NONCE = 'native-control-nonce';
+        type Api = { sink(): string; drain(secret?: unknown, max?: unknown): string | null };
+        const lateGlobal = () => {
+          const listeners: Array<(e: unknown) => void> = [];
+          const global = {
+            __bugsee_bridge: undefined as unknown as Api,
+            BugseeBridge: undefined as { post(raw: string): void } | undefined,
+            addEventListener: (_t: string, fn: (e: unknown) => void) => void listeners.push(fn),
+            removeEventListener: (_t: string, fn: (e: unknown) => void, capture?: boolean) => {
+              const k = listeners.indexOf(fn);
+              if (k >= 0 && capture === true) listeners.splice(k, 1); // like a browser: the capture flag must match
+            },
+          };
+          return { global, listeners };
+        };
+        const api = (g: object) => (g as { __bugsee_bridge: Api }).__bugsee_bridge;
+        /** What native reads: `m` elements are STRINGS (the exact `post` text); `m` here is their parsed form, `raw` the strings. */
+        const drained = (g: object, max?: number) => {
+          const answer = JSON.parse(api(g).drain(NONCE, max) as string) as {
+            m: string[];
+            more: boolean;
+          };
+          for (const element of answer.m) {
+            expect(typeof element).toBe('string');
+          }
+          return {
+            raw: answer.m,
+            m: answer.m.map((row) => JSON.parse(row) as { k: string }),
+            more: answer.more,
+          };
+        };
+
+        it('sink() is none, then bridge once the interface exists; a drain returns the held hello and empties the queue', () => {
+          const { global } = lateGlobal();
+          track('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          expect(api(global).sink()).toBe('none');
+          const first = drained(global);
+          expect(first.m.map((m) => m.k)).toEqual(['hello', 'blackout']);
+          expect(first.more).toBe(false);
+          expect(drained(global)).toEqual({ raw: [], m: [], more: false });
+          global.BugseeBridge = { post: () => {} };
+          expect(api(global).sink()).toBe('bridge');
+        });
+
+        it('a drain never carries the control token a page could read, and is exactly what BugseeBridge.post would have received (nonce included)', () => {
+          const { global } = lateGlobal();
+          track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, captureNonce: 'cap-nonce' }),
+          );
+          const answer = drained(global);
+          expect(answer.raw.length).toBeGreaterThan(0);
+          for (const element of answer.raw) {
+            // each element is the exact text `post` would carry: the stamped wire JSON, not an object
+            expect(element.startsWith('{"n":"cap-nonce","b":2,"k":"')).toBe(true);
+          }
+          expect(JSON.stringify(answer.raw)).not.toContain('"tok"');
+        });
+
+        // The wire as native reads it (#840): `m` is an array of STRINGS, each the exact text `BugseeBridge.post` would have received, so
+        // native hands every element to its post receiver unparsed. The fixture is the REAL drain() answer; this test regenerates it and
+        // compares (`vitest -u` rewrites it). Android/iOS parsers can be tested against the file.
+        it('the committed drain fixture is exactly what the real drain() answers (hello, log and network rows with hostile characters)', async () => {
+          const hostile = 'q"uote back\\slash\nnew\u2028sep \u{1F600} tab\t';
+          const g = globalThis as { fetch?: unknown };
+          const realFetch = g.fetch;
+          g.fetch = async () => new Response('ok');
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
+          vi.stubGlobal('performance', { now: () => 0, timeOrigin: 1798761600000 });
+          const uuid = vi
+            .spyOn(globalThis.crypto, 'randomUUID')
+            .mockReturnValue('00000000-0000-4000-8000-000000000000');
+          try {
+            const { global } = lateGlobal();
+            track(
+              'tok',
+              baseOptions({
+                controlNonce: NONCE,
+                global,
+                carrier: {},
+                captureNonce: 'fixture-nonce',
+                sdkVersion: '0.0.0-fixture',
+                captureNetwork: true,
+              }),
+            );
+            console.log(hostile);
+            await fetch(`https://example.test/a?x=${encodeURIComponent(hostile)}&raw="\\\n\u2028`);
+            const answer = api(global).drain(NONCE) as string;
+            const parsed = JSON.parse(answer) as { m: string[]; more: boolean };
+            const kinds = parsed.m.map((row) => {
+              const message = JSON.parse(row) as { k: string; t?: string };
+              return message.t === undefined ? message.k : `${message.k}:${message.t}`;
+            });
+            expect(kinds).toEqual(expect.arrayContaining(['hello', 'entry:log', 'entry:network']));
+            expect(parsed.m.join('')).toContain('\u2028'); // a raw U+2028 survives inside the strings
+            await expect(answer).toMatchFileSnapshot('../fixtures/late-drain-answer.json');
+          } finally {
+            uuid.mockRestore();
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+            await Promise.all(clients.splice(0).map((c) => c.stop()));
+            g.fetch = realFetch;
+          }
+        });
+
+        it('maxChars bounds the WHOLE answer (envelope and encoded strings included), whatever the row text escapes to', () => {
+          const { global } = lateGlobal();
+          const c = track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, captureNonce: 'n"1' }),
+          );
+          for (const text of [
+            'plain',
+            'q"uote',
+            'back\\slash\n',
+            '\u2028\u{1F600}',
+            'x'.repeat(40),
+          ]) {
+            c.event(text);
+          }
+          const everything = api(global).drain(NONCE) as string;
+          const total = (JSON.parse(everything) as { m: string[] }).m.length;
+          expect(total).toBeGreaterThan(4);
+          // replay the same rows under many limits: every answer fits, nothing is lost, and the pieces concatenate to the whole
+          for (const limit of [60, 90, 150, 300, 600, 1200]) {
+            const { global: g2 } = lateGlobal();
+            const c2 = track(
+              'tok',
+              baseOptions({ controlNonce: NONCE, global: g2, carrier: {}, captureNonce: 'n"1' }),
+            );
+            for (const text of [
+              'plain',
+              'q"uote',
+              'back\\slash\n',
+              '\u2028\u{1F600}',
+              'x'.repeat(40),
+            ]) {
+              c2.event(text);
+            }
+            const got: string[] = [];
+            for (let i = 0; i < 100; i += 1) {
+              const answer = api(g2).drain(NONCE, limit) as string;
+              expect(answer.length).toBeLessThanOrEqual(limit);
+              const parsed = JSON.parse(answer) as { m: string[]; more: boolean };
+              got.push(...parsed.m);
+              if (!parsed.more) break;
+            }
+            const dropped = total - got.length;
+            expect(dropped).toBeGreaterThanOrEqual(0); // only a row that can never fit this limit is dropped
+            if (limit >= 600) expect(dropped).toBe(0);
+            void c2;
+          }
+        });
+
+        it('a maxChars that cannot hold the envelope (up to 21, a fraction below it included) means the default: nothing is dropped as too large', () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const c = track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              onError: (e) => errors.push(e),
+            }),
+          );
+          for (const tiny of [1, 1.9, 5, 20, 21, 21.9]) {
+            c.event('q');
+            const answer = api(global).drain(NONCE, tiny) as string;
+            expect((JSON.parse(answer) as { m: unknown[] }).m.length).toBeGreaterThan(0);
+          }
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'drain_message_too_large'),
+          ).toEqual([]);
+          // 22 is the smallest real limit: the envelope fits, a hello does not, so it is dropped and reported
+          c.event('r');
+          expect(api(global).drain(NONCE, 22)).toBe('{"m":[],"more":false}');
+          expect(errors).toContainEqual({
+            kind: 'drain_message_too_large',
+            count: expect.any(Number),
+          });
+        });
+
+        it('the budget is exact: a limit of envelope + the encoded length takes the row, one less drops it as too large and reports', () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              captureNonce: 'q"',
+              onError: (e) => errors.push(e),
+            }),
+          );
+          const probe = api(global).drain(NONCE) as string;
+          const first = (JSON.parse(probe) as { m: string[] }).m[0] as string;
+          const need = '{"m":[],"more":false}'.length + JSON.stringify(first).length;
+          // put the rows back by relaunching in a fresh global
+          const { global: g2 } = lateGlobal();
+          track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global: g2,
+              carrier: {},
+              captureNonce: 'q"',
+              onError: (e) => errors.push(e),
+            }),
+          );
+          const helloOnly = api(g2).drain(NONCE, need) as string;
+          expect((JSON.parse(helloOnly) as { m: string[] }).m).toHaveLength(1);
+          expect(helloOnly.length).toBeLessThanOrEqual(need);
+          expect(
+            JSON.parse((JSON.parse(helloOnly) as { m: string[] }).m[0] as string),
+          ).toMatchObject({ k: 'hello' }); // the budget is exact: the row that fits is the hello itself
+          const { global: g3 } = lateGlobal();
+          const errors3: unknown[] = [];
+          track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global: g3,
+              carrier: {},
+              captureNonce: 'q"',
+              onError: (e) => errors3.push(e),
+            }),
+          );
+          const tooSmall = JSON.parse(api(g3).drain(NONCE, need - 1) as string) as { m: string[] };
+          expect(tooSmall.m.map((row) => (JSON.parse(row) as { k: string }).k)).not.toContain(
+            'hello',
+          );
+          expect(errors3).toContainEqual({
+            kind: 'drain_message_too_large',
+            count: expect.any(Number),
+          });
+        });
+
+        it('respects maxChars, says more, and a bad maxChars falls back to the default', () => {
+          const { global } = lateGlobal();
+          const c = track('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          for (let i = 0; i < 5; i += 1) c.event(`e${i}`);
+          const small = drained(global, 450); // hello, blackout and one or two events
+          expect(small.m.length).toBeGreaterThanOrEqual(2);
+          expect(small.m.length).toBeLessThan(7);
+          expect(small.more).toBe(true);
+          for (const bad of [undefined, Number.NaN, -5, 0, '10' as unknown as number]) {
+            c.event('z');
+            const got = JSON.parse(api(global).drain(NONCE, bad) as string) as {
+              m: unknown[];
+              more: boolean;
+            };
+            expect(got.m.length).toBeGreaterThan(0); // the default budget applies, nothing is dropped as oversize
+            expect(got.more).toBe(false);
+          }
+        });
+
+        it('a message longer than maxChars is dropped and reported, the rest still drains', () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const c = track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              onError: (e) => errors.push(e),
+            }),
+          );
+          c.event('x'.repeat(2000));
+          c.event('small');
+          const out = drained(global, 1500);
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'drain_message_too_large'),
+          ).toEqual([{ kind: 'drain_message_too_large', count: 1 }]);
+          expect(JSON.stringify(out.m)).toContain('small');
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped'),
+          ).toEqual([]);
+          // the page picks how often it drains: the diagnostic is told once per launch, not per call
+          for (let i = 0; i < 5; i += 1) {
+            c.event('y'.repeat(2000));
+            api(global).drain(NONCE, 1500);
+          }
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'drain_message_too_large'),
+          ).toHaveLength(1);
+        });
+
+        it('relaunch with the bundle still in the page: a drain never mixes sessions and the new hello survives a discarded first drain', async () => {
+          const { global } = lateGlobal();
+          const a = launch('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          await a.stop();
+          track('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          const first = drained(global);
+          const second = drained(global);
+          expect(first.m.map((m) => m.k)).toEqual(['hello', 'bye']);
+          expect(first.more).toBe(true);
+          expect(second.m[0]?.k).toBe('hello');
+          expect(second.m.map((m) => m.k)).not.toContain('bye');
+        });
+
+        it('rows older than 4 s at drain are dropped (reported), hello is exempt', () => {
+          const time = { now: 1_000_000 };
+          const clock = { wallNow: () => time.now, monotonicNow: () => time.now };
+          {
+            const { global } = lateGlobal();
+            const errors: unknown[] = [];
+            const c = track(
+              'tok',
+              baseOptions({
+                controlNonce: NONCE,
+                clock,
+                global,
+                carrier: {},
+                onError: (e) => errors.push(e),
+              }),
+            );
+            c.event('old');
+            time.now += 6000;
+            const out = drained(global);
+            expect(out.m[0]?.k).toBe('hello');
+            expect(JSON.stringify(out.m)).not.toContain('"old"');
+            expect(
+              errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped'),
+            ).toEqual([{ kind: 'stale_rows_dropped', count: 1 }]);
+            expect(
+              errors.filter((e) => (e as { kind?: string }).kind === 'drain_message_too_large'),
+            ).toEqual([]);
+          }
+        });
+
+        it('sink() and drain() never throw, even on an inert (stopped) session', async () => {
+          const { global } = lateGlobal();
+          const c = launch('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          await c.stop();
+          expect(api(global).sink()).toBe('none');
+          expect(() => api(global).drain(NONCE)).not.toThrow();
+        });
+
+        it('the doorbell: the adopted port hears "1" once per empty to non-empty, rings at once when rows wait, and carries nothing else', async () => {
+          const { global, listeners } = lateGlobal();
+          const heard: unknown[] = [];
+          const channel = new MessageChannel();
+          channel.port2.onmessage = (e) => void heard.push(e.data);
+          const c = track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              latePortToken: TOKEN,
+              captureNonce: 'cap-nonce',
+            }),
+          );
+          expect(listeners).toHaveLength(1);
+          for (const l of [...listeners]) {
+            l({ data: TOKEN, origin: '', source: null, ports: [channel.port1] });
+          }
+          expect(listeners).toHaveLength(0);
+          expect(api(global).sink()).toBe('port');
+          for (let i = 0; i < 200 && heard.length < 1; i += 1)
+            await new Promise((r) => setTimeout(r, 10)); // CI is slow: wait for the delivery, not a guess
+          expect(heard).toEqual(['1']); // rows (the hello) waited: rung at once
+          c.event('a');
+          c.event('b');
+          await new Promise((r) => setTimeout(r, 20));
+          expect(heard).toEqual(['1']); // the ring was not empty: no second ring
+          api(global).drain(NONCE);
+          c.event('c');
+          for (let i = 0; i < 200 && heard.length < 2; i += 1)
+            await new Promise((r) => setTimeout(r, 10)); // CI is slow: wait for the delivery, not a guess
+          expect(heard).toEqual(['1', '1']); // emptied by a pull, then held again: rings again
+          expect(JSON.stringify(heard)).not.toContain('cap-nonce');
+          channel.port1.close();
+          channel.port2.close();
+        });
+
+        it('no latePortToken: no listener; a token while the sink is attached: no listener; stop before the handshake removes it', async () => {
+          const none = lateGlobal();
+          track('tok', baseOptions({ controlNonce: NONCE, global: none.global, carrier: {} }));
+          expect(none.listeners).toHaveLength(0);
+          const attached = lateGlobal();
+          attached.global.BugseeBridge = { post: () => {} };
+          track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global: attached.global,
+              carrier: {},
+              latePortToken: TOKEN,
+            }),
+          );
+          expect(attached.listeners).toHaveLength(0);
+          const early = lateGlobal();
+          const c = launch(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global: early.global,
+              carrier: {},
+              latePortToken: TOKEN,
+            }),
+          );
+          expect(early.listeners).toHaveLength(1);
+          await c.stop();
+          expect(early.listeners).toHaveLength(0);
+          const empty = lateGlobal();
+          track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global: empty.global,
+              carrier: {},
+              latePortToken: '',
+            }),
+          );
+          expect(empty.listeners).toHaveLength(0);
+        });
+
+        it('a stopped launch hears nothing more from a page-driven pull', async () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const c = launch(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              onError: (e) => errors.push(e),
+            }),
+          );
+          c.event('x'.repeat(2000));
+          await c.stop();
+          errors.length = 0;
+          api(global).drain(NONCE, 1);
+          expect(errors).toEqual([]);
+        });
+
+        it('the default budget is the whole queue native can read in one go (262144): a 3000-char message comes back', () => {
+          const { global } = lateGlobal();
+          const c = track('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          c.event('q'.repeat(3000));
+          expect(api(global).drain(NONCE)).toContain('qqqq');
+        });
+
+        it('maxChars: a fraction below one, Infinity and 1.9 (which floors to 1) all mean the default', () => {
+          const { global } = lateGlobal();
+          const c = track('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          for (const odd of [0.5, Number.POSITIVE_INFINITY]) {
+            c.event('z');
+            expect(
+              (JSON.parse(api(global).drain(NONCE, odd) as string) as { m: unknown[] }).m.length,
+            ).toBeGreaterThan(0);
+          }
+          c.event('w');
+          expect(
+            (JSON.parse(api(global).drain(NONCE, 1.9) as string) as { m: unknown[] }).m.length,
+          ).toBeGreaterThan(0); // 1.9 floors to 1, which cannot hold the envelope: the default
+        });
+
+        it('adopting with nothing held does not ring; the next held row does', async () => {
+          const { global, listeners } = lateGlobal();
+          const heard: unknown[] = [];
+          const channel = new MessageChannel();
+          channel.port2.onmessage = (e) => {
+            heard.push(e.data);
+          };
+          const c = track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, latePortToken: TOKEN }),
+          );
+          api(global).drain(NONCE); // the held hello and blackout are pulled before the port arrives
+          for (const l of [...listeners]) {
+            l({ data: TOKEN, origin: '', source: null, ports: [channel.port1] });
+          }
+          await new Promise((r) => setTimeout(r, 20));
+          expect(heard).toEqual([]);
+          c.event('a');
+          for (let i = 0; i < 200 && heard.length < 1; i += 1)
+            await new Promise((r) => setTimeout(r, 10)); // CI is slow: wait for the delivery, not a guess
+          expect(heard).toEqual(['1']);
+          channel.port1.close();
+          channel.port2.close();
+        });
+
+        it('a page that pre-owns __bugsee_bridge gets no listener: the doorbell would drive native reads of its fake drain', () => {
+          const listeners: unknown[] = [];
+          const global = {
+            __bugsee_bridge: { sink: () => 'bridge', drain: () => '' },
+            addEventListener: (_t: string, fn: unknown) => void listeners.push(fn),
+          };
+          Object.defineProperty(global, '__bugsee_bridge', {
+            value: global.__bugsee_bridge,
+            writable: false,
+            configurable: false,
+          });
+          track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, latePortToken: TOKEN }),
+          );
+          expect(listeners).toHaveLength(0);
+        });
+
+        it('a broken page clock never ages new rows out: stamping and aging read the SAME guarded clock', () => {
+          vi.useFakeTimers();
+          const realNow = Date.now;
+          try {
+            const { global } = lateGlobal();
+            const errors: unknown[] = [];
+            const c = track(
+              'tok',
+              baseOptions({
+                controlNonce: NONCE,
+                global,
+                carrier: {},
+                onError: (e) => errors.push(e),
+              }),
+            );
+            c.event('before');
+            for (let i = 0; i < 6; i += 1) {
+              vi.setSystemTime(Date.now() + 1000);
+              api(global).drain(NONCE); // native's slow poll on an idle page
+            }
+            Date.now = () => Number.NaN; // the page breaks its clock
+            c.event('after1');
+            c.event('after2');
+            const out = drained(global);
+            expect(JSON.stringify(out.m)).toContain('after1');
+            expect(JSON.stringify(out.m)).toContain('after2');
+            expect(
+              errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped'),
+            ).toEqual([]);
+          } finally {
+            Date.now = realNow;
+            vi.useRealTimers();
+          }
+        });
+
+        it('a drain removes its rows before it reports: an onError that drains again (or captures) between peek and commit loses nothing', () => {
+          const time = { now: 1_000_000 };
+          const clock = { wallNow: () => time.now, monotonicNow: () => time.now };
+          const { global } = lateGlobal();
+          const nested: string[][] = [];
+          const c = track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              clock,
+              onError: (e) => {
+                if ((e as { kind?: string }).kind === 'stale_rows_dropped') {
+                  c.event('from-onerror'); // the host's onError logs, and that is captured and held
+                  nested.push(drained(global).raw);
+                }
+              },
+            }),
+          );
+          c.event('old');
+          time.now += 5000; // every row held is now past its bound
+          const out = drained(global);
+          expect(out.m.map((m) => m.k)).toEqual(['hello', 'blackout']); // protected kinds are never aged; the held capture row was
+          expect(JSON.stringify(out.m)).not.toContain('old');
+          expect(nested).toHaveLength(1);
+          expect(JSON.stringify(nested[0])).not.toContain('"k\\":\\"hello'); // ...and the rows already answered are not handed out a second time
+          expect(JSON.stringify(nested[0])).toContain('from-onerror'); // the row captured DURING the report survived and was handed out by the nested drain
+        });
+
+        it('the pull diagnostics are told once per launch and again after a relaunch', async () => {
+          const time = { now: 1_000_000 };
+          const clock = { wallNow: () => time.now, monotonicNow: () => time.now };
+          {
+            const { global } = lateGlobal();
+            const errors: unknown[] = [];
+            const stale = () =>
+              errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped');
+            const a = launch(
+              'tok',
+              baseOptions({
+                controlNonce: NONCE,
+                clock,
+                global,
+                carrier: {},
+                onError: (e) => errors.push(e),
+              }),
+            );
+            for (let i = 0; i < 3; i += 1) {
+              a.event(`old${i}`);
+              time.now += 6000;
+              api(global).drain(NONCE);
+            }
+            expect(stale()).toHaveLength(1);
+            await a.stop();
+            const b = track(
+              'tok',
+              baseOptions({
+                controlNonce: NONCE,
+                clock,
+                global,
+                carrier: {},
+                onError: (e) => errors.push(e),
+              }),
+            );
+            b.event('older');
+            time.now += 6000;
+            api(global).drain(NONCE);
+            api(global).drain(NONCE);
+            expect(stale()).toHaveLength(2);
+          }
+        });
+
+        it('a handshake that fails the filter is reported through the launch onError', () => {
+          const { global, listeners } = lateGlobal();
+          const errors: unknown[] = [];
+          track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              latePortToken: TOKEN,
+              onError: (e) => errors.push(e),
+            }),
+          );
+          for (const l of [...listeners])
+            l({ data: TOKEN, origin: 'https://evil.test', source: null, ports: [] });
+          expect(errors).toContainEqual({ kind: 'late_port_rejected', reason: 'origin' });
+        });
+
+        it('drain without the launch controlNonce answers null, removes nothing and is told once: no argument, a wrong string, a non-string, the latePortToken', () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const c = track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              latePortToken: TOKEN,
+              onError: (e) => errors.push(e),
+            }),
+          );
+          c.event('kept');
+          const wrong: unknown[] = [
+            undefined,
+            'wrong',
+            `${NONCE}x`,
+            NONCE.slice(0, -1),
+            `${NONCE.slice(0, -1)}x`,
+            42,
+            {},
+            null,
+            [NONCE],
+            TOKEN,
+          ];
+          for (const attempt of wrong) {
+            expect(api(global).drain(attempt as never)).toBeNull();
+            expect(api(global).drain(attempt as never, 262144)).toBeNull();
+          }
+          expect(api(global).drain()).toBeNull();
+          const rejected = errors.filter((e) => (e as { kind?: string }).kind === 'drain_rejected');
+          expect(rejected).toEqual([{ kind: 'drain_rejected' }]); // once per launch, however often the page calls
+          const rows = JSON.parse(api(global).drain(NONCE) as string) as { m: unknown[] };
+          expect(JSON.stringify(rows.m)).toContain('kept'); // every row is still there for the next correct drain
+        });
+
+        it('a launch without a controlNonce disables the pull: drain answers null even for the latePortToken', () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const c = track(
+            'tok',
+            baseOptions({
+              global,
+              carrier: {},
+              latePortToken: TOKEN,
+              onError: (e) => errors.push(e),
+            }),
+          );
+          c.event('kept');
+          expect(api(global).drain(NONCE)).toBeNull();
+          expect(api(global).drain(TOKEN)).toBeNull();
+          expect(api(global).drain('')).toBeNull();
+          expect(api(global).drain(undefined)).toBeNull();
+          expect(errors).toContainEqual({ kind: 'drain_rejected' });
+          const empty = launch(
+            'tok2',
+            baseOptions({ controlNonce: '', global: lateGlobal().global, carrier: {} }),
+          );
+          void empty.stop();
+        });
+
+        it("the secret is the first launch's controlNonce: it survives stop() for the leftovers and a later launch (the page's) cannot replace it", async () => {
+          const { global } = lateGlobal();
+          const a = launch('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
+          await a.stop();
+          track('tok', baseOptions({ controlNonce: 'page-chosen', global, carrier: {} }));
+          expect(api(global).drain('page-chosen')).toBeNull();
+          const out = drained(global);
+          expect(out.m.map((m) => m.k)).toContain('bye');
+          expect(out.m[0]?.k).toBe('hello');
+        });
+
+        it('an empty controlNonce is no secret: drain("") stays null, and a rejection is told again on the next launch', async () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const a = launch(
+            'tok',
+            baseOptions({ controlNonce: '', global, carrier: {}, onError: (e) => errors.push(e) }),
+          );
+          expect(api(global).drain('')).toBeNull();
+          await a.stop();
+          track(
+            'tok',
+            baseOptions({ controlNonce: '', global, carrier: {}, onError: (e) => errors.push(e) }),
+          );
+          expect(api(global).drain('')).toBeNull();
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'drain_rejected'),
+          ).toHaveLength(2);
+        });
+
+        it('a page that replaces String.prototype.charCodeAt never sees the secret', () => {
+          const { global } = lateGlobal();
+          track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, latePortToken: TOKEN }),
+          );
+          const original = String.prototype.charCodeAt;
+          const seen: string[] = [];
+          String.prototype.charCodeAt = function (this: string, i: number): number {
+            seen.push(String(this));
+            return original.call(this, i);
+          };
+          try {
+            for (let n = 1; n <= NONCE.length + 1; n += 1) {
+              api(global).drain('a'.repeat(n));
+            }
+          } finally {
+            String.prototype.charCodeAt = original;
+          }
+          expect(seen).not.toContain(NONCE);
+        });
+
+        it('a page that replaces Array.prototype.join/splice after load never receives the held rows as this', () => {
+          const { global } = lateGlobal();
+          track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, captureNonce: 'cap-nonce' }),
+          );
+          const origJoin = Array.prototype.join;
+          const origSplice = Array.prototype.splice;
+          const seen: unknown[][] = [];
+          Array.prototype.join = function (this: unknown[], sep?: string): string {
+            seen.push([...this]);
+            return origJoin.call(this, sep);
+          };
+          Array.prototype.splice = function (
+            this: unknown[],
+            ...args: [number, number]
+          ): unknown[] {
+            seen.push([...this]);
+            return origSplice.apply(this, args);
+          };
+          let answer: ReturnType<typeof drained>;
+          try {
+            answer = drained(global);
+          } finally {
+            Array.prototype.join = origJoin;
+            Array.prototype.splice = origSplice;
+          }
+          expect(answer.m.map((m) => m.k)).toContain('hello');
+          expect(seen.filter((a) => JSON.stringify(a).includes('hello'))).toEqual([]);
+        });
+
+        it('a stopped sub-frame launch hears no more of what a page-driven drain reports', async () => {
+          const { global } = lateGlobal();
+          const win = fakeEventTarget();
+          Object.assign(win.target, {
+            self: win.target,
+            top: { other: true },
+            parent: { postMessage: vi.fn() },
+          });
+          const errors: unknown[] = [];
+          const sub = launch(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              window: win.target as unknown as WindowEvents,
+              onError: (e) => errors.push(e),
+            }),
+          );
+          await sub.stop();
+          api(global).drain('wrong');
+          expect(errors).toEqual([]);
+        });
+
+        it('a launch whose controlNonce is not a string disables the pull', () => {
+          const { global } = lateGlobal();
+          track('tok', baseOptions({ controlNonce: 7 as never, global, carrier: {} }));
+          expect(api(global).drain(7 as never)).toBeNull();
+        });
+
+        it('the adopted port survives stop() and a relaunch: sink() stays port and the relaunch listens for nothing', async () => {
+          const { global, listeners } = lateGlobal();
+          const channel = new MessageChannel();
+          const a = launch(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, latePortToken: TOKEN }),
+          );
+          for (const l of [...listeners])
+            l({ data: TOKEN, origin: '', source: null, ports: [channel.port1] });
+          await a.stop();
+          expect(api(global).sink()).toBe('port');
+          track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, latePortToken: TOKEN }),
+          );
+          expect(listeners).toHaveLength(0);
+          expect(api(global).sink()).toBe('port');
+          channel.port1.close();
+          channel.port2.close();
+        });
       });
 
       it('a launch without any bridge posts nothing and warns about nothing for an inactive blackout', () => {
@@ -2765,6 +3736,67 @@ describe('launch (webview)', () => {
       expect(fake.msgs().filter((m) => (m as { k?: string }).k === 'secure').length).toBe(
         before + 1,
       );
+    });
+
+    describe('every successful launch posts ONE `secure` set, `[]` when nothing is secure (iOS re-pulls on it)', () => {
+      const secureSets = (msgs: AnyMsg[]): unknown[] =>
+        msgs
+          .filter((m) => (m as { k?: string }).k === 'secure')
+          .map((m) => {
+            const p = (m as unknown as { p: unknown }).p;
+            return typeof p === 'string' ? JSON.parse(p) : p;
+          });
+
+      it('a static page with no fields: snapshot unreadable before launch, then a `secure` post of [] and snapshot "[]"', () => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument(); // no secure fields at all
+        // (the pre-launch null answer is pinned by the fail-closed describe above)
+        const broken = baseOptions({
+          global: fake.global,
+          document: dom.document as unknown as Document,
+        });
+        expect(fake.global.__bugsee_bridge).toBeUndefined();
+        track('tok', broken);
+        expect(secureSets(fake.msgs())).toEqual([[]]);
+        expect(fake.global.__bugsee_bridge?.snapshot()).toBe('[]');
+      });
+
+      it('a relaunch after stop posts its own `secure` set', async () => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument();
+        const options = baseOptions({
+          global: fake.global,
+          document: dom.document as unknown as Document,
+        });
+        const first = track('tok', options);
+        await first.stop();
+        const before = secureSets(fake.msgs()).length;
+        track('tok', options);
+        expect(secureSets(fake.msgs()).length).toBe(before + 1);
+        expect(secureSets(fake.msgs()).at(-1)).toEqual([]);
+      });
+
+      it('with NO sink attached at launch the set is held and delivered through drain()', () => {
+        const NONCE = 'n0nce';
+        const listeners: Array<(e: unknown) => void> = [];
+        const global = {
+          __bugsee_bridge: undefined as unknown as { drain(n: string, m?: number): string },
+          addEventListener: (_t: string, fn: (e: unknown) => void) => void listeners.push(fn),
+          removeEventListener: () => undefined,
+        };
+        const dom = fakeDomDocument();
+        track(
+          'tok',
+          baseOptions({
+            controlNonce: NONCE,
+            global,
+            document: dom.document as unknown as Document,
+          } as never),
+        );
+        const answer = JSON.parse(global.__bugsee_bridge.drain(NONCE)) as { m: string[] };
+        const sets = secureSets(answer.m.map((m) => JSON.parse(m) as AnyMsg));
+        expect(sets).toEqual([[]]);
+      });
     });
 
     it('does NOT declare `obscuring` when there is no DOM — it promises rects it cannot supply', () => {
