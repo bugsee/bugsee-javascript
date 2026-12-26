@@ -49,6 +49,8 @@ const BUBBLE_KEY = '__bugsee_secure_bubble';
 const BUBBLE_VERSION = 1;
 /** Every element that frames a window: `<iframe>`, `<frame>` inside a frameset, and `<object>` holding a document (queried one tag at a time). */
 const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
+/** The shadow tracker of each child realm (keyed by its `Element.prototype`): a tracker wraps `attachShadow` for good, so one per realm. */
+const childTrackers = new WeakMap<object, ShadowTracker>();
 const FRAME_SELECTOR = FRAME_TAGS.join(',');
 
 /**
@@ -151,6 +153,8 @@ export function createObscuringComposer(opts: {
   /** ResizeObserver constructor / shadow tracker; injectable for tests. */
   resizeObserver?: ResizeObserverCtor;
   shadow?: ShadowTracker;
+  /** The real window of the document (a parent-side attachment runs on a wrapper): what a child's `parent` is compared with. */
+  selfWindow?: unknown;
   /** Where a collection/compose failure is reported. */
   onError?: (error: unknown) => void;
 }): ObscuringComposer {
@@ -382,9 +386,10 @@ export function createObscuringComposer(opts: {
     return root?.nodeType === SHADOW_ROOT_NODE ? root.host : undefined;
   };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
+  const self = opts.selfWindow ?? window;
   const isDirectChild = (win: unknown): boolean =>
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
-    win != null && win !== window && (win as { parent?: unknown }).parent === window;
+    win != null && win !== self && (win as { parent?: unknown }).parent === self;
   /** A direct child whose window is still open: if it has no frame element now (not found yet, moved out of sight, an
    *  `<embed>`), it may still hold secure fields, so this frame is masked WHOLE until it is found or the window closes. */
   const isOpenDirectChild = (win: unknown): boolean =>
@@ -526,8 +531,11 @@ export function createObscuringComposer(opts: {
         }
       }
     }
-    if (wholeFrame) {
-      result.push(wholeFocus ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA);
+    if (
+      wholeFrame &&
+      !ownAreas.some((o) => o === FAIL_CLOSED_AREA || o === FAIL_CLOSED_FOCUSED_AREA)
+    ) {
+      result.push(wholeFocus ? FAIL_CLOSED_FOCUSED_AREA : FAIL_CLOSED_AREA); // (once: the source may already have answered whole-frame)
     }
     return result;
   };
@@ -667,7 +675,11 @@ export function createObscuringComposer(opts: {
     if (!isDirectChild(e.source) && !isFrameWindow(e.source)) {
       return;
     }
-    attachments.handoff(e.source); // a script of the child's own is running: the parent-side attachment (#856) steps aside
+    // a script of the child's own is running IN ITS CURRENT DOCUMENT: the parent-side attachment (#856) steps aside. A script belongs to a
+    // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
+    const doc = documentOf(e.source);
+    scriptedDocs.set(e.source, doc);
+    attachments.handoff(e.source, doc);
     acceptBubble(e.source, data.areas);
   };
   /** Store a child's areas (a bubble from its script, or the feed of an attachment) and re-emit. */
@@ -687,8 +699,17 @@ export function createObscuringComposer(opts: {
   /** True while a readable child frame is left unattached (over the cap, or the attach failed): this frame is then masked whole. */
   let attachFailed = false;
   let syncing = false;
+  /** The document each bubbling window had when its script last bubbled (undefined for an unreadable one): a window with a NEW document has no script yet. */
+  const scriptedDocs = new Map<unknown, unknown>();
+  const documentOf = (win: unknown): unknown => {
+    try {
+      return (win as { document?: unknown }).document ?? undefined;
+    } catch {
+      return undefined; // cross-origin: unreadable, never attached to either
+    }
+  };
   const attachments = createFrameAttachments({
-    hasScript: (win) => childAreas.has(win),
+    hasScript: (win, doc) => scriptedDocs.has(win) && scriptedDocs.get(win) === doc,
     start: (win, doc) => {
       try {
         const w = win as {
@@ -714,16 +735,24 @@ export function createObscuringComposer(opts: {
           },
         };
         // the child's realm has its own `Element.prototype`: its shadow roots are tracked through its own `attachShadow`
-        const tracker = createShadowTracker({
-          ...(w.Element?.prototype !== undefined ? { proto: w.Element.prototype } : {}),
-          ...(onError !== undefined ? { onError } : {}),
-        });
+        const proto = w.Element?.prototype;
+        let tracker = proto === undefined ? undefined : childTrackers.get(proto);
+        if (tracker === undefined) {
+          tracker = createShadowTracker({
+            ...(proto !== undefined ? { proto } : {}),
+            ...(onError !== undefined ? { onError } : {}),
+          });
+          if (proto !== undefined) {
+            childTrackers.set(proto, tracker); // one per realm: a re-attach (document.open) must not wrap `attachShadow` again
+          }
+        }
         tracker.ensure();
         const child = createObscuringComposer({
           document: doc as ComposerDocument,
           window: childWindow,
           isTopFrame: false,
           shadow: tracker,
+          selfWindow: win,
           ...(opts.mutationObserver !== undefined
             ? { mutationObserver: opts.mutationObserver }
             : {}),
@@ -731,7 +760,14 @@ export function createObscuringComposer(opts: {
           ...(onError !== undefined ? { onError } : {}),
         });
         child.start();
-        return { stop: () => child.stop() };
+        return {
+          stop: () => {
+            child.stop();
+            if (!scriptedDocs.has(win)) {
+              childAreas.delete(win); // our own feed: stale now (the frame is gone, or turned unreadable: native's job)
+            }
+          },
+        };
       } catch (error) {
         reportCompose(error);
         return undefined;
@@ -767,6 +803,7 @@ export function createObscuringComposer(opts: {
   /** The part of the composed output this frame's own rects do not capture: where each child frame sits now. */
   let unreadable = 0;
   const layoutSignature = (): string => {
+    syncAttachments(); // every check: a frame inside a shadow root hears no `load` at the document, and a pull must not see stale frames
     try {
       return readLayout();
     } catch (error) {
@@ -775,7 +812,7 @@ export function createObscuringComposer(opts: {
     }
   };
   const readLayout = (): string => {
-    const parts: Array<number | string> = [];
+    const parts: Array<number | string> = [attachFailed ? 'f' : ''];
     const list = frames();
     const hosts = lazyHosts();
     for (const [win, areas] of childAreas) {
@@ -834,6 +871,7 @@ export function createObscuringComposer(opts: {
       // can throw on a hostile or mid-teardown page, and native has already stood its own masking down.
       try {
         ownAreas = source.snapshot(); // fresh own areas for the synchronous native pull
+        syncAttachments();
         const composed = compose();
         const out = bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
         composeBroken = false; // the whole pull worked: the next failure is a new episode
@@ -855,6 +893,7 @@ export function createObscuringComposer(opts: {
       // happens, and the mask goes stale either way.
       // Nothing here can throw: the source answers a failed read with the whole-frame rect, and emit() guards every other step.
       ownAreas = source.snapshot();
+      syncAttachments();
       source.invalidate(); // this post is the new baseline for the change gate
       emit();
     },

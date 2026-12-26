@@ -10,7 +10,7 @@ const frame = (win: object | null, contentDocument: unknown) => ({
   contentDocument,
 });
 
-const make = (scripted: (win: unknown) => boolean = () => false) => {
+const make = (scripted: (win: unknown, doc: unknown) => boolean = () => false) => {
   const started: Array<{ win: unknown; doc: unknown; stop: ReturnType<typeof vi.fn> }> = [];
   const attachments = createFrameAttachments({
     hasScript: scripted,
@@ -105,16 +105,35 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     const d = doc();
     attachments.sync([frame(win, d)]);
     scripted = true;
-    attachments.handoff(win);
+    attachments.handoff(win, d);
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
     expect(attachments.has(win)).toBe(false);
     attachments.sync([frame(win, d)]);
     expect(started).toHaveLength(1);
   });
 
+  it('a hand-off from an OLDER document (a stale bubble after a navigation) does not stop the attachment on the new one', () => {
+    const { attachments, started } = make();
+    const win = {};
+    attachments.sync([frame(win, doc())]);
+    attachments.handoff(win, doc());
+    expect(started[0]?.stop).not.toHaveBeenCalled();
+    expect(attachments.has(win)).toBe(true);
+  });
+
+  it('a window whose script bubbled from an OLD document is attached to when it holds a new one', () => {
+    const win = {};
+    const oldDoc = doc();
+    const { attachments, started } = make((w, d) => w === win && d === oldDoc);
+    attachments.sync([frame(win, oldDoc)]);
+    expect(started).toHaveLength(0);
+    attachments.sync([frame(win, doc())]);
+    expect(started).toHaveLength(1);
+  });
+
   it('handoff of a window that is not ours does nothing', () => {
     const { attachments } = make();
-    expect(() => attachments.handoff({})).not.toThrow();
+    expect(() => attachments.handoff({}, doc())).not.toThrow();
   });
 
   it('is bounded: frames past the cap are not attached, and sync reports it (the caller masks whole)', () => {

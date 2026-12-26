@@ -137,6 +137,47 @@ describe.each(ENGINES)('WebView child frames with no injected script - real $nam
     }
   }, 60_000);
 
+  it('masks a script-created iframe inside an OPEN shadow root, and re-attaches when it navigates to a new document', async () => {
+    await boot();
+    try {
+      await page.evaluate(
+        (markup) => {
+          const host = document.createElement('div');
+          document.body.appendChild(host);
+          const root = host.attachShadow({ mode: 'open' });
+          const f = document.createElement('iframe');
+          f.id = 'child';
+          f.style.cssText =
+            'position:absolute;left:50px;top:80px;width:300px;height:300px;border:0';
+          root.appendChild(f);
+          const d = f.contentDocument as Document;
+          d.open();
+          d.write(markup);
+          d.close();
+        },
+        FIELD_HTML(10, 10),
+      );
+      await expect
+        .poll(fields, { timeout: 15_000 })
+        .toEqual([expect.objectContaining(placed(10, 10))]);
+      // the frame navigates to a NEW document (same window): the field of the new one is masked too (a load inside a shadow root is not heard at the document)
+      await page.evaluate(
+        (markup) => {
+          const f = document
+            .querySelector('div')
+            ?.shadowRoot?.getElementById('child') as HTMLIFrameElement;
+          f.srcdoc = markup;
+        },
+        FIELD_HTML(30, 50, 'pw3'),
+      );
+      await expect
+        .poll(fields, { timeout: 15_000 })
+        .toEqual([expect.objectContaining(placed(30, 50))]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
   it('follows changes in that child: the field moves, a second one is added, one is removed', async () => {
     await boot();
     try {

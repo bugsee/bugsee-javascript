@@ -37,8 +37,8 @@ export interface FrameAttachments {
    * readable frame is left UNATTACHED (over the cap, or the attach failed): the caller masks its own frame whole.
    */
   sync(frames: readonly AttachableFrame[]): boolean;
-  /** A script of the child's own has bubbled: ours steps aside. */
-  handoff(win: unknown): void;
+  /** A script of the child's own has bubbled from this document: ours, if it runs on that document, steps aside (one on an older document is already stale). */
+  handoff(win: unknown, doc: unknown): void;
   has(win: unknown): boolean;
   stopAll(): void;
 }
@@ -56,8 +56,8 @@ const readDocument = (frame: AttachableFrame): { doc: unknown; root: unknown } |
 };
 
 export function createFrameAttachments(opts: {
-  /** Did a script running in this child window bubble (so there is nothing for us to do)? */
-  hasScript(win: unknown): boolean;
+  /** Did a script running in this child window's CURRENT document bubble (so there is nothing for us to do)? A window outlives its documents. */
+  hasScript(win: unknown, doc: unknown): boolean;
   /** Run the obscuring on the child document; undefined when it cannot start. */
   start(win: unknown, doc: unknown): FrameAttachment | undefined;
 }): FrameAttachments {
@@ -90,7 +90,7 @@ export function createFrameAttachments(opts: {
             continue;
           }
           stopEntry(win); // a new document, or the same one re-opened: its listeners are gone
-        } else if (opts.hasScript(win)) {
+        } else if (opts.hasScript(win, read.doc)) {
           continue;
         }
         if (entries.size >= MAX_ATTACHED_FRAMES) {
@@ -111,7 +111,11 @@ export function createFrameAttachments(opts: {
       }
       return unattached;
     },
-    handoff: stopEntry,
+    handoff(win, doc) {
+      if (entries.get(win)?.doc === doc) {
+        stopEntry(win);
+      }
+    },
     has: (win) => entries.has(win),
     stopAll() {
       for (const win of ArrayFromKeys(entries)) {

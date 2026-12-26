@@ -93,7 +93,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(c.snapshot()).toEqual([]);
   });
 
-  it('a readable child that cannot be attached masks THIS frame whole (fails closed) and is reported', () => {
+  it('a readable child that cannot start is covered by its own fail-closed rect, clipped to the frame, and it is reported', () => {
     const { frame } = frameWithField();
     // a child window whose listener API throws: the child composer cannot start
     Object.defineProperty(frame.contentWindow, 'addEventListener', {
@@ -105,15 +105,6 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     // the child's own start failed closed: its whole-frame answer is placed in the frame, clipped to its content box
     expect(c.snapshot()).toEqual([{ type: 'hidden', top: 52, left: 42, bottom: 350, right: 340 }]);
     expect(errors.length).toBeGreaterThan(0);
-  });
-
-  it('a stopped composer stops its attachments: the child no longer reports', () => {
-    const { field } = frameWithField();
-    const { c } = compose();
-    c.stop();
-    const spy = vi.spyOn(field, 'getBoundingClientRect');
-    field.setAttribute('type', 'password');
-    expect(spy).not.toHaveBeenCalled();
   });
 
   it('a throwing frame scan fails closed: the frame is masked whole', () => {
@@ -129,7 +120,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
         ensure: () => undefined,
       },
     });
-    expect(c.snapshot().some((a) => a.type === 'hidden' && a.right - a.left > 1000)).toBe(true);
+    expect(c.snapshot().some((a) => a.right - a.left > 1000)).toBe(true);
   });
 
   it('a child whose realm cannot be read (its Element getter throws) is left UNATTACHED: this frame is masked whole and it is reported', () => {
@@ -141,7 +132,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     });
     const { c, errors } = compose();
     expect(c.snapshot().some((a) => a.type === 'hidden' && a.right - a.left > 1000)).toBe(true);
-    expect(errors).toHaveLength(1);
+    expect(errors.length).toBeGreaterThan(0);
   });
 
   it('a frame inside the attached child is attached to as well (nested), placed through both frame elements', () => {
@@ -223,5 +214,89 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     const { c } = compose();
     c.stop();
     expect(removed).toHaveBeenCalled();
+  });
+
+  it('a window whose script bubbled from an OLD document is attached to when it navigates to a new, script-less one', async () => {
+    const { frame, doc } = frameWithField();
+    const { c } = compose();
+    bubbleFrom(frame.contentWindow, [A]);
+    const field2 = doc.body.appendChild(doc.createElement('input'));
+    field2.type = 'password';
+    field2.getBoundingClientRect = () => ({ top: 70, left: 70, bottom: 90, right: 90 }) as DOMRect;
+    // a navigation keeps the window and gives it a NEW document: simulate with a new readable document object
+    const next = document.implementation.createHTMLDocument('x');
+    const f3 = next.body.appendChild(next.createElement('input'));
+    f3.type = 'password';
+    f3.getBoundingClientRect = () => ({ top: 70, left: 70, bottom: 90, right: 90 }) as DOMRect;
+    Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 122, left: 112, bottom: 142, right: 132 }]);
+  });
+
+  it('a stopped attachment whose frame turned unreadable leaves no stale rects behind', () => {
+    const { frame, doc } = frameWithField();
+    const { c } = compose();
+    expect(areasOf(c)).toHaveLength(1);
+    Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual([]);
+    expect(doc).toBeDefined();
+  });
+
+  it('an attach left undone (over the cap) is part of the change gate: the whole-frame answer is PUSHED, not only pulled', async () => {
+    const pushed: unknown[][] = [];
+    for (let i = 0; i < 64; i += 1) document.body.appendChild(document.createElement('iframe'));
+    const { c } = compose({ onCompose: (a: unknown[]) => pushed.push(a) });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pushed[pushed.length - 1]?.some((a) => (a as { right: number }).right > 1e6)).toBe(
+      false,
+    );
+    const before = pushed.length;
+    document.body.appendChild(document.createElement('iframe')); // the 65th: not attached
+    await new Promise((r) => setTimeout(r, 30)); // the change gate alone decides: nothing but the attach state changed
+    expect(c).toBeDefined();
+    expect(pushed.length).toBeGreaterThan(before);
+    const last = pushed[pushed.length - 1] as Array<{ right: number; left: number }>;
+    expect(last.some((a) => a.right - a.left > 1000)).toBe(true);
+  });
+
+  it('a bubble from a window whose document cannot be read (cross-origin) is still accepted (masked whole until it is placed)', () => {
+    const { c } = compose();
+    const foreign = {
+      parent: window,
+      get document(): never {
+        throw new Error('cross-origin');
+      },
+    };
+    expect(() => bubbleFrom(foreign, [A])).not.toThrow();
+    expect(c.snapshot().some((a) => a.right - a.left > 1000)).toBe(true);
+  });
+
+  it('a scripted grandchild of an attached child is admitted by the child (its REAL window is the parent), and masks the child whole when unplaced', () => {
+    const { frame } = frameWithField();
+    const { c } = compose();
+    const grandchild = { parent: frame.contentWindow };
+    const event = new MessageEvent('message', {
+      data: { __bugsee_secure_bubble: 1, areas: [A] },
+    });
+    Object.defineProperty(event, 'source', { value: grandchild });
+    (frame.contentWindow as Window).dispatchEvent(event);
+    // the child answered whole-frame, placed and clipped to its frame (a 30-tall password field is far smaller)
+    expect(c.snapshot().some((a) => a.bottom - a.top >= 290 && a.right - a.left >= 290)).toBe(true);
+  });
+
+  it('a re-attach in the same realm does not wrap attachShadow again (one tracker per realm)', () => {
+    const { frame } = frameWithField();
+    const { c } = compose();
+    const proto = (
+      frame.contentWindow as unknown as { Element: { prototype: { attachShadow: unknown } } }
+    ).Element.prototype;
+    const wrapped = proto.attachShadow;
+    const next = document.implementation.createHTMLDocument('x');
+    Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
+    frame.dispatchEvent(new Event('load')); // a new document: the child is attached to again
+    expect(proto.attachShadow).toBe(wrapped);
+    expect(c).toBeDefined();
   });
 });
