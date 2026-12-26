@@ -211,12 +211,16 @@ export function createObscuringComposer(opts: {
       }
     }
     const windows = new WeakSet<object>();
+    const waiting: ComposerElement[] = [];
     for (const el of out) {
       if (el.contentWindow != null) {
         windows.add(el.contentWindow as object);
+      } else {
+        waiting.push(el); // an `<object>` that has no window YET: it gets one later with no mutation (and, in a shadow root, no `load` we can hear)
       }
     }
     frameWindows = windows;
+    windowless = waiting;
     framesDirty = false;
     return out;
   };
@@ -230,21 +234,36 @@ export function createObscuringComposer(opts: {
    *  (a same-origin child may replace its own replaceable `parent`) is still ITS child if a frame element holds it. Rebuilt only when dirty:
    *  at start, on a DOM mutation (a frame added or removed), on a frame `load`; so a forged message costs a set lookup, never a scan. */
   let frameWindows = new WeakSet<object>();
+  /** The frame elements the last scan found with no window yet (re-read on a miss: a few property reads, no query). */
+  let windowless: ComposerElement[] = [];
   let framesDirty = true;
   const isFrameWindow = (win: unknown): boolean => {
-    if (framesDirty) {
-      try {
+    try {
+      if (framesDirty) {
+        framesDirty = false; // never a scan per message, even on a page whose scan keeps failing: the next change retries
         scanFrames();
-      } catch (error) {
-        reportCompose(error); // a root that cannot be scanned: reported once per episode
       }
-      framesDirty = false; // never a scan per message, even on a page whose scan keeps failing: the next change retries
+      if (frameWindows.has(win as object)) {
+        return true;
+      }
+      // a miss: a window-less `<object>` may have got its window since (nothing reports that), so read just those again
+      windowless = windowless.filter((el) => {
+        const w = el.contentWindow;
+        if (w == null) {
+          return true;
+        }
+        frameWindows.add(w as object);
+        return false;
+      });
+    } catch (error) {
+      windowless = [];
+      reportCompose(error); // a root or element that cannot be read: reported once per episode
     }
     return frameWindows.has(win as object);
   };
   /** The frame element (in a list from {@link frames}) whose `contentWindow` is `win` (a stored child frame), or undefined. */
   const frameIn = (list: readonly ComposerElement[], win: unknown): ComposerElement | undefined => {
-    // `win` is always a stored child window (a bubble is admitted only from a direct child: never null)
+    // `win` is always a stored child window (a bubble is admitted only from a direct child or a frame element's window: never null)
     for (const el of list) {
       if (el.contentWindow === win) {
         return el;
@@ -750,7 +769,7 @@ export function createObscuringComposer(opts: {
           window.addEventListener('message', handler);
           detachMessage = (): void => window.removeEventListener('message', handler);
         }
-        // A frame `load` can change what its `contentWindow` is without any mutation. `load` does not bubble: listen in the capture phase.
+        // An `<object>`'s window can change when it loads, with no mutation (an iframe keeps its window across navigation). `load` does not bubble: capture phase.
         const onLoad = (): void => {
           framesDirty = true;
         };
