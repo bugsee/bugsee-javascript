@@ -91,28 +91,26 @@ const KIND_PATTERN =
 const pinnedExec = RegExp.prototype.exec;
 
 /**
- * Whether a held `entry` row is a sub-resource network row, read from the PARSED envelope and payload (the payload is a JSON string inside the envelope),
- * never from a substring: a header or body that merely contains the text must not make a row immortal. A cheap text guard first, because this runs for
- * every held row. Unparseable or any other shape is not a resource row.
+ * Whether a held `entry` row is a sub-resource network row, read from the PARSED envelope, never from a substring: a header or body that merely
+ * contains the text must not make a row immortal. The wire shape is the one `encode(entryMessage(...))` writes: the payload JSON spliced in as an inline
+ * object, `{"timestamp":..,"data":{"mechanism":"resource",...}}` (or a bare row). A cheap text guard first, inside the same boundary (the page owns
+ * `String.prototype`), because this runs for every held row. Unparseable or any other shape is not a resource row.
  */
 const isResourceRow = (raw: string): boolean => {
-  if (!raw.includes('"t":"network"') || !raw.includes('resource')) {
-    return false;
-  }
   try {
-    const envelope = JSONParse(raw) as { k?: unknown; t?: unknown; p?: unknown } | null;
-    if (
-      envelope === null ||
-      envelope.k !== 'entry' ||
-      envelope.t !== 'network' ||
-      typeof envelope.p !== 'string'
-    ) {
+    if (!raw.includes('"t":"network"') || !raw.includes('resource')) {
       return false;
     }
-    const record = JSONParse(envelope.p) as { data?: unknown } | null;
-    const row = (record?.data !== undefined ? record.data : record) as {
-      mechanism?: unknown;
-    } | null;
+    const envelope = JSONParse(raw) as { k?: unknown; t?: unknown; p?: unknown } | null;
+    if (envelope === null || envelope.k !== 'entry' || envelope.t !== 'network') {
+      return false;
+    }
+    const record = envelope.p as { data?: unknown } | null | undefined;
+    const row = (
+      record !== null && typeof record === 'object' && record.data !== undefined
+        ? record.data
+        : record
+    ) as { mechanism?: unknown } | null | undefined;
     return row !== null && typeof row === 'object' && row.mechanism === 'resource';
   } catch {
     return false;

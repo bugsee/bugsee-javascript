@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPendingRing, RING_INPUT_MAX_AGE_MS, RING_MAX_AGE_MS } from './pending-ring';
+import { encode, entryMessage } from './protocol';
 
 const hello = '{"b":2,"k":"hello","sdk":"x"}';
 const bye = '{"b":2,"k":"bye"}';
@@ -433,8 +434,19 @@ describe('createPendingRing — input rows keep the short bound', () => {
 
 describe('createPendingRing - sub-resource rows are never aged (a pair cannot be split)', () => {
   const payload = (data: unknown): string => JSON.stringify({ timestamp: 1, data });
+  // The REAL wire shape: `encode(entryMessage(...))` splices the payload JSON in as an inline object.
   const networkRow = (n: number, data: unknown, bare = false): string =>
-    `{"n":"x","b":2,"k":"entry","t":"network","s":${n},"p":${JSON.stringify(bare ? JSON.stringify(data) : payload(data))}}`;
+    encode(
+      entryMessage({
+        type: 'network' as never,
+        seq: n,
+        timestamp: 1,
+        mono: 1,
+        timeOrigin: 1,
+        payload: bare ? JSON.stringify(data) : payload(data),
+        redacted: false,
+      }),
+    );
   const resource = (n: number, type: 'before' | 'complete'): string =>
     networkRow(n, { mechanism: 'resource', type, id: 'p1' });
 
@@ -469,19 +481,34 @@ describe('createPendingRing - sub-resource rows are never aged (a pair cannot be
     expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [], dropped: 1 });
   });
 
-  it('only an `entry` network envelope counts: other kinds, other types and unparseable text are not resource rows', () => {
+  it('only an `entry` network envelope counts: other types, a string payload and unparseable text are not resource rows', () => {
     const ring = createPendingRing();
     const s1 = ring.beginSession('k');
-    const wrongType = `{"n":"x","b":2,"k":"entry","t":"log","s":1,"meta":{"t":"network"},"p":${JSON.stringify(payload({ mechanism: 'resource' }))}}`; // carries the text of a network type elsewhere
-    const objectPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":2,"p":{"data":{"mechanism":"resource"}}}`;
-    const notJson = '{"b":2,"k":"entry","t":"network","s":3,"p":"resource" nope';
-    const nullPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":4,"p":"null resource"}`;
-    const nullRow = networkRow(5, null);
-    const noMechanism = networkRow(6, { type: 'before', note: 'resource' });
-    for (const raw of [wrongType, objectPayload, notJson, nullPayload, nullRow, noMechanism]) {
+    const record = payload({ mechanism: 'resource' });
+    const wrongType = `{"n":"x","b":2,"k":"entry","t":"log","s":1,"meta":{"t":"network"},"p":${record}}`; // carries the text of a network type elsewhere
+    const stringPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":3,"p":${JSON.stringify(record)}}`;
+    const notJson = '{"b":2,"k":"entry","t":"network","s":4,"p":{"mechanism":"resource"} nope';
+    const nullPayload = `{"n":"x","b":2,"k":"entry","t":"network","s":5,"p":null,"x":"resource"}`;
+    const nullRow = networkRow(6, null);
+    const noMechanism = networkRow(7, { type: 'before', note: 'resource' });
+    for (const raw of [wrongType, stringPayload, notJson, nullPayload, nullRow, noMechanism]) {
       ring.push(s1, raw, 0);
     }
     expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [], dropped: 6 });
+  });
+
+  it('a page that replaces String.prototype.includes cannot make a push throw', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const original = String.prototype.includes;
+    String.prototype.includes = () => {
+      throw new Error('hostile includes');
+    };
+    try {
+      expect(() => ring.push(s1, entry(1), 0)).not.toThrow();
+    } finally {
+      String.prototype.includes = original;
+    }
   });
 
   it('a resource row is still a capture row for eviction: it goes first when the ring is full', () => {
