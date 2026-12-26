@@ -51,13 +51,14 @@ const compose = (extra: Record<string, unknown> = {}) => {
   c.start();
   return { c, pushed };
 };
-const bubble = (source: unknown, areas: unknown[] = [], n?: string, q?: number) => {
+const bubble = (source: unknown, areas: unknown[] = [], n?: string, q?: number, bye = false) => {
   const event = new MessageEvent('message', {
     data: {
       __bugsee_secure_bubble: 1,
       areas,
       ...(n !== undefined ? { n } : {}),
       ...(q !== undefined ? { q } : {}),
+      ...(bye ? { bye: true } : {}),
     },
   });
   Object.defineProperty(event, 'source', { value: source });
@@ -171,6 +172,101 @@ describe('maskSilentFrames (#856)', () => {
     expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
   });
 
+  it('a farewell (pagehide) of the reporting document masks the frame at once, from the commit of the next document, and only a new instance or a later counter lifts it', () => {
+    const { win } = crossOrigin();
+    const { c, pushed } = compose();
+    bubble(win, [], 'doc-1', 3);
+    expect(c.snapshot()).toEqual([]);
+    bubble(win, [], 'doc-1', 4, true); // pagehide: the next document is unknown
+    expect(pushed[pushed.length - 1]).toEqual([{ type: 'hidden', ...rect }]);
+    bubble(win, [], 'doc-1', 4); // an in-flight report of the old document: not newer
+    expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
+    bubble(win, [], 'doc-2', 1); // the new document reports
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('a farewell is matched by its instance id even when its source fails admission (the window of an unloading cross-process document)', () => {
+    const { win } = crossOrigin();
+    const { c, pushed } = compose();
+    bubble(win, [], 'doc-1', 3);
+    expect(c.snapshot()).toEqual([]);
+    bubble({ parent: {}, unloading: true }, [], 'doc-1', 4, true); // not a window this frame admits
+    expect(pushed[pushed.length - 1]).toEqual([{ type: 'hidden', ...rect }]);
+    expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
+  });
+
+  it('a farewell with an unknown instance id changes nothing', () => {
+    const { win } = crossOrigin();
+    const { c } = compose();
+    bubble(win, [], 'doc-1', 3);
+    bubble({ parent: {} }, [], 'doc-other', 4, true);
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('a farewell with no counter is lifted only by a new instance; one from a frame that never reported, or with the option off, does nothing', () => {
+    const { win } = crossOrigin();
+    const { c } = compose();
+    bubble(win, [], 'doc-1', 3);
+    bubble(win, [], 'doc-1', undefined, true);
+    bubble(win, [], 'doc-1', 99);
+    expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
+    bubble(win, [], 'doc-2', 1);
+    expect(c.snapshot()).toEqual([]);
+    c.stop();
+    document.body.innerHTML = '';
+    const other = crossOrigin();
+    const off = compose({ maskSilentFrames: undefined });
+    bubble(other.win, [], 'doc-9', 1);
+    bubble(other.win, [], 'doc-9', 2, true);
+    expect(off.c.snapshot()).toEqual([]);
+    const fresh = crossOrigin();
+    const on = compose();
+    bubble(fresh.win, [], 'doc-8', 1, true); // never reported before: silent already
+    expect(on.pushed.length).toBeGreaterThan(0);
+  });
+
+  it('a silent <embed> (no window to report from) is always masked whole, in the document and in a shadow root, and its move is re-posted', () => {
+    const e1 = document.body.appendChild(document.createElement('embed'));
+    box(e1);
+    const root = document.body
+      .appendChild(document.createElement('div'))
+      .attachShadow({ mode: 'open' });
+    const e2 = root.appendChild(document.createElement('embed'));
+    box(e2, 400, 40);
+    const { c } = compose();
+    expect(c.snapshot()).toEqual([
+      { type: 'hidden', top: 50, left: 40, bottom: 350, right: 340 },
+      { type: 'hidden', top: 400, left: 40, bottom: 700, right: 340 },
+    ]);
+  });
+
+  it('an <embed> is ignored with the option off', () => {
+    const e1 = document.body.appendChild(document.createElement('embed'));
+    box(e1);
+    const { c } = compose({ maskSilentFrames: undefined });
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('a layout-only move of an <embed> is re-posted', () => {
+    vi.useFakeTimers();
+    try {
+      const e1 = document.body.appendChild(document.createElement('embed'));
+      box(e1);
+      const { pushed } = compose();
+      vi.advanceTimersByTime(1000);
+      const base = pushed.length;
+      (e1 as HTMLElement).getBoundingClientRect = () =>
+        ({ top: 90, left: 40, bottom: 390, right: 340 }) as DOMRect;
+      motion();
+      expect(pushed.length).toBeGreaterThan(base);
+      expect(pushed[pushed.length - 1]).toEqual([
+        { type: 'hidden', top: 90, left: 40, bottom: 390, right: 340 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a stale frame is masked whole, not twice: its old fine areas are skipped', () => {
     const { el, win } = crossOrigin();
     const { c } = compose();
@@ -256,13 +352,13 @@ describe('maskSilentFrames (#856)', () => {
   /** A frame script on a fake window that records its listeners and posts. */
   const scriptWindow = () => {
     const posts: Array<Record<string, unknown>> = [];
-    const listeners: Record<string, Array<() => void>> = {};
+    const listeners: Record<string, Array<(e?: unknown) => void>> = {};
     const win = {
       parent: { postMessage: (m: Record<string, unknown>) => posts.push(m) },
-      addEventListener: (t: string, l: () => void) => {
+      addEventListener: (t: string, l: (e?: unknown) => void) => {
         listeners[t] = [...(listeners[t] ?? []), l];
       },
-      removeEventListener: (t: string, l: () => void) => {
+      removeEventListener: (t: string, l: (e?: unknown) => void) => {
         listeners[t] = (listeners[t] ?? []).filter((x) => x !== l);
       },
     };
@@ -320,6 +416,73 @@ describe('maskSilentFrames (#856)', () => {
     };
     c.stop();
     expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it('a frame script says goodbye on pagehide (same instance, a later counter, bye) and speaks again when restored from the bfcache', () => {
+    const { win, posts, listeners } = scriptWindow();
+    const doc = document.implementation.createHTMLDocument('x');
+    Object.defineProperty(doc, 'readyState', { value: 'complete' });
+    const c = createObscuringComposer({
+      document: doc as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    const first = posts[0] as { n: string; q: number };
+    for (const l of listeners.pagehide ?? []) l();
+    const bye = posts[posts.length - 1] as {
+      n: string;
+      q: number;
+      bye?: boolean;
+      areas: unknown[];
+    };
+    expect(bye).toMatchObject({ bye: true, n: first.n, areas: [] });
+    expect(bye.q).toBeGreaterThan(first.q);
+    const count = posts.length;
+    for (const l of listeners.pageshow ?? []) l({ persisted: false });
+    expect(posts.length).toBe(count); // a plain show says nothing
+    for (const l of listeners.pageshow ?? []) l({ persisted: true });
+    expect(posts.length).toBe(count + 1);
+    c.stop();
+    expect(listeners.pagehide ?? []).toHaveLength(0);
+    expect(listeners.pageshow ?? []).toHaveLength(0);
+  });
+
+  it('a farewell that cannot be posted is reported, never thrown', () => {
+    const { win, listeners } = scriptWindow();
+    const errors: unknown[] = [];
+    const doc = document.implementation.createHTMLDocument('x');
+    Object.defineProperty(doc, 'readyState', { value: 'complete' });
+    const c = createObscuringComposer({
+      document: doc as never,
+      window: win as never,
+      isTopFrame: false,
+      onError: (e) => errors.push(e),
+    });
+    made.push(c);
+    c.start();
+    win.parent.postMessage = () => {
+      throw new Error('detached');
+    };
+    expect(() => listeners.pagehide?.[0]?.()).not.toThrow();
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it('a restart replaces the extra listeners: exactly one pagehide and one load-post listener stay registered', () => {
+    const { win, listeners } = scriptWindow();
+    const doc = document.implementation.createHTMLDocument('x');
+    Object.defineProperty(doc, 'readyState', { value: 'loading' });
+    const c = createObscuringComposer({
+      document: doc as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    c.start();
+    expect(listeners.pagehide).toHaveLength(1);
+    expect(listeners.pageshow).toHaveLength(1);
   });
 
   it('a frame script on a complete document adds no window load listener, and an unreadable readyState counts as complete', () => {
@@ -393,39 +556,44 @@ describe('maskSilentFrames (#856)', () => {
     expect(pushed.length).toBe(after);
   });
 
-  it('a layout-only move of a silent frame (no DOM change) is re-posted by the layout check, and so is its focus', () => {
+  const motion = () => {
+    document.dispatchEvent(new Event('transitionrun'));
+    vi.advanceTimersByTime(150);
+    document.dispatchEvent(new Event('transitionend'));
+    vi.advanceTimersByTime(300);
+  };
+
+  it('a layout-only move of a silent frame (a CSS motion sample, no DOM change) is re-posted by the layout check', () => {
     vi.useFakeTimers();
     try {
       const { el } = crossOrigin();
-      (el as HTMLElement).tabIndex = 0;
-      let fire: () => void = () => undefined;
-      let made = 0;
-      class FakeResizeObserver {
-        constructor(cb: () => void) {
-          if (made++ === 0) fire = cb;
-        }
-        observe() {}
-        disconnect() {}
-      }
-      const { pushed } = compose({ resizeObserver: FakeResizeObserver });
+      const { pushed } = compose();
       vi.advanceTimersByTime(1000);
       const base = pushed.length;
       (el as HTMLElement).getBoundingClientRect = () =>
         ({ top: 90, left: 40, bottom: 390, right: 340 }) as DOMRect;
-      fire();
-      vi.advanceTimersByTime(300);
+      motion();
       expect(pushed.length).toBeGreaterThan(base);
       expect(pushed[pushed.length - 1]).toEqual([
         { type: 'hidden', top: 90, left: 40, bottom: 390, right: 340 },
       ]);
-      const base2 = pushed.length;
-      (el as HTMLElement).focus(); // activeElement changes, nothing else
-      fire();
-      vi.advanceTimersByTime(300);
-      expect(pushed.length).toBeGreaterThan(base2);
-      expect(pushed[pushed.length - 1]).toEqual([
-        { type: 'text', top: 90, left: 40, bottom: 390, right: 340, focused: true },
-      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('focus landing on a silent frame alone (no event on the document) is re-posted by the layout check', () => {
+    vi.useFakeTimers();
+    try {
+      const { el } = crossOrigin();
+      const { pushed } = compose();
+      vi.advanceTimersByTime(1000);
+      const base = pushed.length;
+      Object.defineProperty(document, 'activeElement', { value: el, configurable: true });
+      motion();
+      delete (document as unknown as Record<string, unknown>).activeElement;
+      expect(pushed.length).toBeGreaterThan(base);
+      expect(pushed[pushed.length - 1]).toEqual([{ type: 'text', ...rect, focused: true }]);
     } finally {
       vi.useRealTimers();
     }

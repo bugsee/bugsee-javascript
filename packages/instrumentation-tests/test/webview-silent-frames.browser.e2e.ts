@@ -41,6 +41,7 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
   let page: Page;
   let other: Server;
   let otherOrigin = '';
+  const hung: Array<{ destroy(): void }> = [];
 
   const snapshot = async (): Promise<Area[]> =>
     JSON.parse(
@@ -68,8 +69,16 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
     full = await buildShipped(outDir);
     frame = await buildShipped(outDir, FRAME_NAME);
     other = createServer((req, res) => {
+      if (req.url === '/hang') {
+        hung.push(res); // a subresource that never answers: the page that asks for it never finishes loading
+        return;
+      }
       res.setHeader('content-type', 'text/html');
-      res.end(FRAME_PAGE(req.url ?? '/'));
+      res.end(
+        req.url === '/slow'
+          ? FRAME_PAGE('slow').replace('</body>', '<img src="/hang"></body>')
+          : FRAME_PAGE(req.url ?? '/'),
+      );
     });
     await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
     otherOrigin = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
@@ -77,6 +86,7 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
   }, 180_000);
   afterAll(async () => {
     await browser?.close();
+    for (const r of hung) r.destroy();
     await new Promise((r) => other?.close(r));
     if (outDir) rmSync(outDir, { recursive: true, force: true });
   });
@@ -222,6 +232,47 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
           expect.arrayContaining([
             expect.objectContaining({ type: 'text', focused: true, ...WHOLE }),
           ]),
+        );
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it('a frame that navigates to a page that never finishes loading is masked from the commit, not from its load (the farewell)', async () => {
+    await boot(true);
+    try {
+      await injectFrameScript();
+      await expect
+        .poll(snapshot, { timeout: 15_000 })
+        .toEqual([expect.objectContaining({ type: 'text' })]);
+      await page.evaluate((url) => {
+        (document.getElementById('child') as HTMLIFrameElement).src = url;
+      }, `${otherOrigin}/slow`);
+      await expect
+        .poll(snapshot, { timeout: 15_000 })
+        .toEqual([expect.objectContaining({ type: 'hidden', ...WHOLE })]);
+      // and it stays masked while the new page is still loading (the image never arrives)
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 1500)));
+      expect(await snapshot()).toEqual([expect.objectContaining({ type: 'hidden', ...WHOLE })]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  it('a cross-origin <embed type="text/html"> (no window to report from) is masked whole', async () => {
+    await boot(true);
+    try {
+      await page.evaluate((url) => {
+        const e = document.createElement('embed');
+        e.type = 'text/html';
+        e.src = url;
+        e.style.cssText = 'position:absolute;left:420px;top:90px;width:180px;height:180px';
+        document.body.appendChild(e);
+      }, `${otherOrigin}/embed`);
+      await expect
+        .poll(snapshot, { timeout: 15_000 })
+        .toEqual(
+          expect.arrayContaining([expect.objectContaining({ type: 'hidden', left: 420, top: 90 })]),
         );
     } finally {
       await page.close();

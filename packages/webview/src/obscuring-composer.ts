@@ -450,8 +450,7 @@ export function createObscuringComposer(opts: {
   };
   let loadHandler: ((event?: unknown) => void) | undefined;
   /** The shadow roots whose `load` events this frame hears (a load does not cross a shadow boundary). */
-  const hookedRoots = new WeakSet<object>();
-  const unhooks: Array<() => void> = [];
+  const hookedRoots = new WeakMap<object, (e: unknown) => void>();
   const hookShadowLoads = (): void => {
     if (!silent || loadHandler === undefined) {
       return;
@@ -463,11 +462,18 @@ export function createObscuringComposer(opts: {
       if (hookedRoots.has(root) || root.addEventListener === undefined) {
         continue;
       }
-      hookedRoots.add(root);
       const handler = loadHandler;
+      hookedRoots.set(root, handler); // weakly: the tracker holds its roots weakly too, a closure per root would pin every discarded one
       root.addEventListener('load', handler, true);
-      unhooks.push(() => root.removeEventListener?.('load', handler, true));
     }
+  };
+  /** The `<embed>` elements of the document and the known shadow roots (silent mode only): one query per root. */
+  const silentEmbeds = (): ComposerElement[] => {
+    const out: ComposerElement[] = [];
+    for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
+      out.push(...(ArrayFrom(root.querySelectorAll('embed')) as unknown as ComposerElement[]));
+    }
+    return out;
   };
   /** Is this frame element the focused element of its own tree (the document, or the shadow root it sits in)? Then the soft keyboard may be up for a field inside it. */
   const isActiveElement = (el: ComposerElement): boolean => {
@@ -538,6 +544,16 @@ export function createObscuringComposer(opts: {
       });
     }
     if (silent) {
+      // an <embed type="text/html"> hosts a document but has no window to report from: always masked whole
+      for (const el of silentEmbeds()) {
+        kids.push({
+          areas: [],
+          rect: el.getBoundingClientRect(),
+          collapsed: true,
+          focus: isActiveElement(el),
+          inset: [0, 0],
+        });
+      }
       // every frame element whose current window has not reported (or has loaded again since it did) is secure as a whole: its own bounding
       // rect covers it however it is placed (a transform only grows the box)
       for (const el of list) {
@@ -779,7 +795,7 @@ export function createObscuringComposer(opts: {
     }
     const e = event as { data?: unknown; source?: unknown };
     const data = e.data as
-      | { [BUBBLE_KEY]?: unknown; areas?: unknown; n?: unknown; q?: unknown }
+      | { [BUBBLE_KEY]?: unknown; areas?: unknown; n?: unknown; q?: unknown; bye?: unknown }
       | null
       | undefined;
     if (data == null || typeof data !== 'object') {
@@ -787,6 +803,24 @@ export function createObscuringComposer(opts: {
     }
     if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
       return; // not a current-version Bugsee bubble
+    }
+    if ((data as { bye?: unknown }).bye === true) {
+      // A farewell: the frame's document is going away, whatever comes next is unknown until it reports. Its `source` is the window of a document
+      // that is being unloaded (cross-process in Chromium it fails the admission below), so it is matched by the instance id it carries
+      // instead. That can only mask MORE (a forged farewell makes a frame stale, which its own next report lifts), never less.
+      if (silent && typeof data.n === 'string') {
+        const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : Infinity;
+        for (const win of childAreas.keys()) {
+          if (reportedInstance.get(win as object) === data.n) {
+            staleWins.add(win as object);
+            loadMark.set(win as object, { n: data.n, q: seq });
+            source.invalidate();
+            emit();
+            break;
+          }
+        }
+      }
+      return;
     }
     // SECURITY: only a child window of THIS frame is accepted. The cheap test comes first: a DIRECT child (`parent` is readable
     // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
@@ -976,6 +1010,10 @@ export function createObscuringComposer(opts: {
     const parts: Array<number | string> = [attachFailed ? 'f' : ''];
     const list = frames();
     if (silent) {
+      for (const el of silentEmbeds()) {
+        const r = el.getBoundingClientRect();
+        parts.push('e', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
+      }
       for (const el of list) {
         const win = el.contentWindow;
         if (win == null || !childAreas.has(win) || staleWins.has(win)) {
@@ -1145,6 +1183,32 @@ export function createObscuringComposer(opts: {
             extraDetach.push(() => window.removeEventListener('load', onWindowLoad));
           }
         }
+        // a frame script says goodbye when its document goes away (a navigation, a close): a parent that masks silent frames masks this one at
+        // once, from the commit of the NEXT document, not only from its load (a slow subresource would leave a window); a restored page
+        // (bfcache) speaks again
+        if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
+          const onHide = (): void => {
+            try {
+              window.parent?.postMessage(
+                { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [], n: instance, q: nextSeq(), bye: true },
+                '*',
+              );
+            } catch (error) {
+              reportCompose(error);
+            }
+          };
+          const onShow = (event: unknown): void => {
+            if ((event as { persisted?: unknown } | undefined)?.persisted === true) {
+              emit();
+            }
+          };
+          window.addEventListener('pagehide', onHide);
+          window.addEventListener('pageshow', onShow);
+          extraDetach.push(() => {
+            window.removeEventListener('pagehide', onHide);
+            window.removeEventListener('pageshow', onShow);
+          });
+        }
         // focus moving INTO a silent frame (a tap) fires `blur` on this window and no event on this document: a push, or the keyboard stays up
         if (silent && window !== undefined) {
           const onFocusMoved = (): void => {
@@ -1194,12 +1258,18 @@ export function createObscuringComposer(opts: {
       }
       unstamp = undefined;
       attachments.stopAll();
-      for (const undo of unhooks.splice(0)) {
-        try {
-          undo();
-        } catch (error) {
-          onError?.(error);
+      try {
+        for (const root of shadow.roots() as unknown as Array<{
+          removeEventListener?: (t: string, l: (e: unknown) => void, c: boolean) => void;
+        }>) {
+          const handler = hookedRoots.get(root);
+          if (handler !== undefined) {
+            root.removeEventListener?.('load', handler, true); // a root that is gone needs no removal
+            hookedRoots.delete(root);
+          }
         }
+      } catch (error) {
+        onError?.(error);
       }
       source.stop(); // guards its own listener removal
       // A page-patched `removeEventListener` can throw here: told through onError, not thrown past the caller.
