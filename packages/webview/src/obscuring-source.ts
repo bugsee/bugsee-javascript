@@ -234,6 +234,8 @@ export function createObscuringSource(opts: {
   resizeObserver?: ResizeObserverCtor;
   /** Extra state folded into the change gate: what the composer adds to this frame's own rects (sub-frame offsets). */
   signature?: () => string;
+  /** Told first on every DOM mutation batch (and on every backstop poll, where no ResizeObserver exists): what the composer caches about frames is stale. */
+  onDomChange?: () => void;
   /** Shadow-root tracker; injectable for tests. Default the per-realm one over `Element.prototype`. */
   shadow?: ShadowTracker;
   /** Where a collection/attach failure is reported. Without it the downgrade is silent. */
@@ -454,6 +456,7 @@ export function createObscuringSource(opts: {
     };
     if (Observer !== undefined) {
       observer = new Observer((records) => {
+        opts.onDomChange?.();
         // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
         // knows it was secret. The replacement match below needs it latched to see the swap (#773).
         for (const record of ArrayFrom(records ?? [])) {
@@ -523,6 +526,7 @@ export function createObscuringSource(opts: {
       detach.push(() => resize.disconnect());
     } else {
       const poll = setInterval(() => {
+        opts.onDomChange?.();
         rediscover();
         refresh();
       }, BACKSTOP_MS);

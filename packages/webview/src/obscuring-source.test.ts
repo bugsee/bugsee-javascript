@@ -126,6 +126,51 @@ describe('createObscuringSource', () => {
     expect(src.snapshot()).toEqual([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]);
   });
 
+  it('tells onDomChange BEFORE it reports the new areas, on every mutation batch (the composer drops what it cached about frames)', () => {
+    const doc = fakeDoc({ [HIDE]: [el(7)] });
+    let mutate: () => void = () => {};
+    class MO {
+      constructor(cb: () => void) {
+        mutate = cb;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    const order: string[] = [];
+    const src = createObscuringSource({
+      document: doc,
+      onChange: () => order.push('onChange'),
+      onDomChange: () => order.push('onDomChange'),
+      mutationObserver: MO as never,
+    });
+    src.start();
+    mutate();
+    mutate();
+    expect(order).toEqual(['onDomChange', 'onChange', 'onDomChange']); // the second batch moved nothing: told, not re-reported
+  });
+
+  it('tells onDomChange on every backstop poll where no ResizeObserver exists (nothing else would report a DOM change there)', () => {
+    vi.useFakeTimers();
+    try {
+      const onDomChange = vi.fn();
+      const src = createObscuringSource({
+        document: fakeDoc({ [HIDE]: [el(7)] }),
+        onChange: vi.fn(),
+        onDomChange,
+        mutationObserver: undefined,
+      });
+      src.start();
+      expect(onDomChange).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      expect(onDomChange).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1000);
+      expect(onDomChange).toHaveBeenCalledTimes(2);
+      src.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('recomputes + emits onChange on a DOM mutation (via the injected MutationObserver)', () => {
     const doc = fakeDoc({ [HIDE]: [el(7)] });
     let mutate: () => void = () => {};

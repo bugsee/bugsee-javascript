@@ -21,7 +21,7 @@ type FrameOpts = {
 
 function setup(opts: { frame: FrameOpts; styleThrows?: boolean; noStyleApi?: boolean }) {
   const listeners = new Set<(e: unknown) => void>();
-  const childWin = {};
+  const childWin: { parent?: unknown } = {};
   const f = { ...opts.frame };
   let mutate: () => void = () => undefined;
   class FakeMO {
@@ -47,6 +47,7 @@ function setup(opts: { frame: FrameOpts; styleThrows?: boolean; noStyleApi?: boo
     },
     removeEventListener: () => undefined,
   };
+  childWin.parent = win;
   if (!opts.noStyleApi) {
     win.getComputedStyle = () => {
       if (opts.styleThrows) throw new Error('style read failed');
