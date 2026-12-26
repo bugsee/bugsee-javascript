@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createFrameSink, FRAME_SINK_RING } from './frame-sink';
+import { createFrameSink, FRAME_RING_MAX_AGE_MS, FRAME_SINK_RING } from './frame-sink';
 
 const android = (got: string[]) => ({
   BugseeFrame: {
@@ -248,5 +248,67 @@ describe('createFrameSink: eager pin and late attach', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('createFrameSink: a buffered row older than 4 s is dropped, never sent late', () => {
+  const setup = () => {
+    let t = 0;
+    const timers: Array<() => void> = [];
+    const got: string[] = [];
+    const g: Record<string, unknown> = {};
+    const sink = createFrameSink({
+      global: g,
+      transport: 'android',
+      now: () => t,
+      setTimeout: (fn) => {
+        timers.push(fn);
+      },
+    });
+    return { sink, g, got, timers, at: (ms: number) => (t = ms) };
+  };
+
+  it("the age limit is 4 s (1 s under native's 5 s)", () => {
+    expect(FRAME_RING_MAX_AGE_MS).toBe(4000);
+  });
+
+  it('on the retry flush: rows up to exactly 4 s old go out, older ones are dropped', () => {
+    const { sink, g, got, timers, at } = setup();
+    at(0);
+    sink.post('old');
+    at(500);
+    sink.post('edge');
+    at(3000);
+    sink.post('fresh');
+    at(4500); // old: 4500 (dropped), edge: 4000 (kept), fresh: 1500
+    Object.assign(g, android(got));
+    timers.at(-1)?.();
+    expect(got).toEqual(['edge', 'fresh']);
+  });
+
+  it('on the next post: the same rule', () => {
+    const { sink, g, got, at } = setup();
+    at(0);
+    sink.post('old');
+    at(1000);
+    sink.post('mid');
+    at(4001); // old 4001 dropped, mid 3001 kept
+    Object.assign(g, android(got));
+    sink.post('now');
+    expect(got).toEqual(['mid', 'now']);
+  });
+
+  it('while still buffering the retry timer is armed once, and a late flush still drops what is too old', () => {
+    const { sink, g, got, timers, at } = setup();
+    at(0);
+    sink.post('a');
+    at(2000);
+    sink.post('b');
+    at(5000); // a (5000) and b (3000)? b is 3000: kept
+    sink.post('c');
+    expect(timers).toHaveLength(1); // one pending timer, not one per row
+    Object.assign(g, android(got));
+    timers[0]?.();
+    expect(got).toEqual(['b', 'c']);
   });
 });
