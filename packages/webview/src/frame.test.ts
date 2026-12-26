@@ -226,6 +226,81 @@ describe('the sub-frame script', () => {
     expect(removed.sort()).toEqual(expect.arrayContaining([...new Set(added)].sort()));
   });
 
+  describe('a second copy of the script in the same window (WebKit and Android re-run a document-start script after document.open())', () => {
+    // A live DOM target: `document.open()` erases the listeners of the window and the document
+    const live2 = () => {
+      const win = new Map<string, Set<() => void>>();
+      const doc = new Map<string, Set<() => void>>();
+      const target = (map: Map<string, Set<() => void>>) => ({
+        addEventListener: (t: string, l: () => void) => {
+          map.set(t, (map.get(t) ?? new Set()).add(l));
+        },
+        removeEventListener: (t: string, l: () => void) => map.get(t)?.delete(l),
+      });
+      const { w, postMessage } = subWindow();
+      Object.assign(w, target(win));
+      const d = Object.assign(fakeDoc(), target(doc));
+      const total = () => [...win.values(), ...doc.values()].reduce((n, set) => n + set.size, 0);
+      const erase = () => {
+        win.clear();
+        doc.clear();
+      };
+      return { w, d, postMessage, total, erase };
+    };
+
+    it('does not start a second composer or capture, re-attaches the first copy listeners, and is told it is a repeat', async () => {
+      const { w, d, postMessage, total, erase } = live2();
+      const startCapture = vi.fn();
+      const first = launchFrameWithSeams({ window: w, document: d, startCapture });
+      live.push(first);
+      const attached = total();
+      expect(attached).toBeGreaterThan(0);
+      const startedAt = startCapture.mock.calls.length;
+      const posts = postMessage.mock.calls.length;
+      erase();
+      vi.resetModules();
+      const copy = await import('./frame');
+      const onError = vi.fn();
+      const startCapture2 = vi.fn();
+      const second = copy.launchFrameWithSeams({
+        window: w,
+        document: d,
+        onError,
+        startCapture: startCapture2,
+        capture: { transport: 'webkit', frameId: 'f', nonce: 'n' } as never,
+      });
+      expect(second.active).toBe(true);
+      expect(second.capturing).toBe(false);
+      second.stop(); // the handle cannot stop the running masking
+      expect(total()).toBe(attached);
+      expect(startCapture2).not.toHaveBeenCalled(); // one wrap of fetch per document: one `f`
+      expect(startCapture.mock.calls.length).toBe(startedAt);
+      expect(postMessage.mock.calls.length).toBe(posts);
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('more than once') }),
+      );
+    });
+
+    it('after the first copy stopped, a new copy launches for real', async () => {
+      const { w, d, postMessage } = live2();
+      const first = launchFrameWithSeams({ window: w, document: d });
+      first.stop();
+      vi.resetModules();
+      const copy = await import('./frame');
+      const again = copy.launchFrameWithSeams({ window: w, document: d });
+      expect(again.capturing).toBe(false);
+      expect(postMessage).toHaveBeenCalled();
+      again.stop();
+    });
+
+    it('a stopped frame removes everything it added, including the guard probes', () => {
+      const { w, d, total } = live2();
+      const frame = launchFrameWithSeams({ window: w, document: d });
+      frame.stop();
+      expect(total()).toBe(0);
+    });
+  });
+
   it('the shadow tracker reports to the host sink while masking, and is released on stop', () => {
     const onError = vi.fn();
     const hostile = {

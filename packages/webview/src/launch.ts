@@ -94,6 +94,7 @@ import { isTopFrame as frameIsTop } from './frame-role';
 import { createHostBridge, type HostBridgeTransport } from './host-bridge';
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
 import { createBridgeControl } from './host-bridge-control';
+import { createListenerGuard, findRunningGuard, publishGuard, retireGuard } from './listener-guard';
 import { createObscuringChannel, type ObscuringChannel } from './obscuring-channel';
 import {
   type ComposerDocument,
@@ -601,6 +602,13 @@ export function launchWithSeams(
         'Bugsee.launch() called more than once in this WebView; the repeat call is ignored',
       ),
     );
+    // A second evaluation of the bundle (WebKit re-runs a document-start script after `document.open()`) lands here: the running copy's
+    // window/document listeners may be gone, so it is told to re-attach them. Nothing else of a repeat launch changes.
+    neverThrow(
+      () =>
+        findRunningGuard(options.window ?? hostGlobal<object>('window', options.onError))?.rearm(),
+      options.onError,
+    );
     // Never `undefined as Bugsee`: a second module copy that did not perform the launch would hand back
     // a value whose first method call is a TypeError. An inert client is diagnosable; a crash is not.
     return launchedClient !== undefined
@@ -839,6 +847,15 @@ export function launchWithSeams(
       ? hostRead(() => (win as unknown as { document?: Document }).document, options.onError)
       : hostGlobal<Document>('document', options.onError));
 
+  // The SDK's own `window`/`document` listeners are recorded from here until launch returns, and re-attached when the page rewrites its
+  // document (`document.open()` erases them all, see listener-guard.ts).
+  const guard = createListenerGuard(
+    win as Parameters<typeof createListenerGuard>[0],
+    domDocument as unknown as Parameters<typeof createListenerGuard>[1],
+    options.onError,
+  );
+  guard.begin();
+
   // === SUB-FRAME: obscuring only, and nothing else =============================================
   //
   // A WebView has ONE Bugsee session, owned by the top frame. A sub-frame that is injected exists to
@@ -888,12 +905,16 @@ export function launchWithSeams(
           neverThrow(() => stopping.stop(), options.onError);
         }
         clearShadowErrorSink(shadowSink);
+        guard.dispose();
+        retireGuard(guard);
         return client.stop(timeout);
       },
     };
     launchedClients.set(carrierKey(carrier), publicClient);
     launchedClients.set(global as object, publicClient);
     setCarrierClient(carrierFacadeFor(publicClient), carrier);
+    guard.end();
+    publishGuard(win, guard);
     return publicClient;
   }
 
@@ -1299,6 +1320,8 @@ export function launchWithSeams(
       judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
       obscuring?.stop(); // detach the secure-area observers/listeners
       clearShadowErrorSink(shadowSink);
+      guard.dispose();
+      retireGuard(guard);
       // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
       // launch in the same task must not leak the old incident into the new session's stream. Releasing hands it on synchronously.
       releasing = true;
@@ -1343,6 +1366,8 @@ export function launchWithSeams(
   launchedClients.set(global as object, publicClient);
   setCarrierClient(facade, carrier);
   setCarrierStatus(BugseeStatus.Launched, carrier); // what a repeat launch from another module copy reports
+  guard.end();
+  publishGuard(win, guard);
   return publicClient;
 }
 

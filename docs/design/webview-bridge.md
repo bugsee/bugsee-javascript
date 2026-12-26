@@ -258,26 +258,31 @@ on full navigation (the Android bootstrap guards on `'BugseeWebView' in window`;
 (Navigation API). `pagehide` → JS flush + `bye`; native `flush`/`stop` before `WebView.destroy()`. Native app
 background → `pause`; foreground → `resume`; native session rotation → `setSession`.
 
-**A second evaluation in the same document** (iOS: WebKit may re-run the document-start user script after the page calls
-`document.open()`/`document.write()`, and the bootstrap then calls `launch()` while the first copy is still RUNNING).
-Verified in real Chromium, WebKit and Firefox (`webview-second-copy.browser.e2e.ts`):
-- The second evaluation REPLACES the `BugseeWebView` global with a second copy, which bundles its own core. Its `launch`
-  finds the first copy's client on the version-keyed carrier and is the existing repeat-launch no-op: no throw, no second
-  `hello`, the first copy's session continues. The second copy reports THREE `onError`s, in order: the engine's redefine `TypeError` for `__bugsee_bridge` (it
-  tries to define its own bridge before the repeat check; the first copy's is non-configurable), the `launch() called more than once`
-  notice, and `launch() was already called from another module copy; this call returns an inert client`. `sealCarrierLifecycleSlot` used to throw here (the engine's redefine `TypeError` on `lifecycleListener`):
-  it now starts its own private state and leaves the first copy's already-sealed accessors in place.
-- `__bugsee_bridge` (control/snapshot) stays the first copy's (frozen, non-configurable) and keeps working. The obscuring
-  observers survive `document.open()`: masking follows the NEW content (rects of a field written by `document.write` are posted,
-  the old rects are gone, a field added later is still seen), and console + network capture continue in the same session.
-- Deliberately NOT done: making the second evaluation delegate its `launch` to the installed `BugseeWebView.launch`. That global
-  and its `launch` are page-writable (unlike `__bugsee_bridge`), so a page could swap in a recorder before the re-run and receive the
-  app token and both nonces from the bootstrap's call. Known limits: a copy of a DIFFERENT version has its own carrier slot, so it is
-  not a repeat (a full second launch whose `__bugsee_bridge` define fails and whose masking fails closed); the repeat check
-  reads the page-reachable `carrier.client`, which page script can clear to force a second session; and a page that pins
-  `window.BugseeWebView` with `Object.defineProperty(..., {writable:false})` after the first copy makes the re-run's `var` assignment a
-  silent no-op, so the bootstrap's `launch(token, {controlNonce, captureNonce})` would reach the page's object (pre-existing,
-  same page-trust class as before this change).
+**A page that rewrites its document** (`document.open()` / `document.write()` on a loaded document / `document.close()`). Measured in
+real WebKit (iOS 18.5/27.3) and Android WebView (109/145), and covered in real Chromium + WebKit (`webview-rewrite.browser.e2e.ts`, top frame and a
+same-origin srcdoc frame):
+- The HTML spec ERASES every event listener on the document, its nodes and the window. Observers (MutationObserver, ResizeObserver) and
+  wrapped globals (fetch, XHR, console) survive, the bridge survives. So everything the bundle had on `window`/`document` died silently:
+  masking still worked (observers) but focus/keyboard hiding, input capture, error/unhandledrejection detection, pagehide flushing, visibility,
+  the composer's `message`/`load` listeners did not.
+- WebKit and Android also RE-RUN the document-start script after the rewrite, in the SAME window, with the same nonces, then call `launch()`.
+- `listener-guard.ts` records the SDK's own registrations on `window` and `document` during `launch()` (a synchronous window in which only SDK
+  code runs) and re-adds them when the page rewrites its document. The rewrite is noticed three ways, none depending on the script re-run
+  (Chromium does not re-run): wrappers on the document's `open`/`write`/`writeln`/`close` that probe afterwards (a sentinel listener that no
+  longer fires means they are gone), and a MutationObserver on the document's children (`document.open()` removes them) for a page that wraps
+  or replaces `document.open` itself.
+- A re-run is a repeat launch that re-arms the running copy through `window.__bugsee_guard`: a NON-CONFIGURABLE, non-writable, frozen handle, so
+  a page cannot swap it (the same rule as `__bugsee_bridge`). It is not found once the launch stopped, and the new launch then runs for real.
+  Delegating the second copy's `launch` to the page-writable `BugseeWebView` global is deliberately NOT done: a page could swap `launch` and
+  receive the app token and both nonces from the bootstrap's call.
+- Sub-frame script: a second evaluation finds the marker, re-arms, and starts NOTHING (no second composer, no second fetch wrap: one `f` per
+  document). Without that, one fetch was reported twice under two frame ids.
+- The full bundle's second copy reports its refused bridge define plus the repeat notices through `onError` (three reports, in order).
+- Known limits: a listener the SDK attaches to the window or document AFTER `launch()` returned (a runtime option toggle) is not recorded;
+  a listener the SDK removed itself before the rewrite is forgotten only at stop; a copy of a DIFFERENT version has its own carrier slot, so it
+  is not a repeat (a full second launch whose `__bugsee_bridge` define fails, masking fails closed); the repeat check reads the page-reachable
+  `carrier.client`; and a page that pins `window.BugseeWebView` non-writable makes the re-run's `var` a silent no-op, so the bootstrap's call
+  reaches the page's object (pre-existing, same page-trust class).
 
 
 ## 11. Non-functional requirements

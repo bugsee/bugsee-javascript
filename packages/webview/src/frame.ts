@@ -7,6 +7,7 @@ import {
   startFrameCapture,
 } from './frame-capture';
 import { isTopFrame } from './frame-role';
+import { createListenerGuard, findRunningGuard, publishGuard, retireGuard } from './listener-guard';
 import {
   type ComposerDocument,
   type ComposerWindow,
@@ -108,6 +109,24 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   if (win === undefined || doc === undefined || isTopFrame(win, onError)) {
     return INERT;
   }
+  // A second evaluation of this script in the same window (WebKit re-runs a document-start script after `document.open()`): the running
+  // copy owns masking and the one fetch wrap (`f` is minted once per document), so this one starts nothing, and tells the running one to
+  // re-attach its window/document listeners, which the rewrite erased.
+  const runningGuard = findRunningGuard(win);
+  if (runningGuard !== undefined) {
+    neverThrow(() => runningGuard.rearm(), onError);
+    neverThrow(
+      () => onError?.(new Error('BugseeWebViewFrame.launch was called more than once: ignored')),
+      undefined,
+    );
+    return RESTRICTED;
+  }
+  const guard = createListenerGuard(
+    win as Parameters<typeof createListenerGuard>[0],
+    doc as unknown as Parameters<typeof createListenerGuard>[1],
+    onError,
+  );
+  guard.begin();
   // Reserve the frame BEFORE any host callback can run: `setShadowErrorSink` replays buffered tracker errors into the host's
   // sink synchronously, and a sink that launches again must find the frame taken (it gets the restricted handle), not start
   // a second composer that nothing owns.
@@ -124,6 +143,7 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
     });
   } catch (error) {
     running = undefined;
+    guard.dispose();
     clearShadowErrorSink(onError);
     neverThrow(() => onError?.(error), undefined);
     return INERT;
@@ -137,6 +157,8 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
     config !== undefined
       ? neverThrow(() => (seams.startCapture ?? startFrameCapture)(config, onError), onError)
       : undefined;
+  guard.end();
+  publishGuard(win, guard);
   let stopped = false;
   const frame: BugseeWebViewFrame = {
     active: true,
@@ -149,6 +171,8 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       neverThrow(() => capture?.stop(), onError);
       neverThrow(() => composer.stop(), onError);
       clearShadowErrorSink(onError);
+      guard.dispose();
+      retireGuard(guard);
       running = undefined; // only the running frame can be stopped for the first time
     },
   };
