@@ -5,6 +5,7 @@ import {
   newInspectorSession,
   type ProfilerSession,
 } from './cpu-profiler';
+import { runTsChild, sourceUrl } from './ts-child.test-helper';
 
 // A fake inspector Session: records posts, returns a canned profile for Profiler.stop, and can deliver
 // callbacks synchronously (Node-like) or async (Bun-like), or fail a given method.
@@ -220,10 +221,7 @@ describe('createCpuProfiler', () => {
   // runs had lost its branch data; with it moved out, 6/6 runs reported 100%. (launch.test.ts already
   // keeps a fake profiler for exactly this reason.)
   it('profiles a real process through the live node:inspector (in a child process)', async () => {
-    const { execFile } = await import('node:child_process');
-    const { promisify } = await import('node:util');
-    const { fileURLToPath, pathToFileURL } = await import('node:url');
-    const source = pathToFileURL(fileURLToPath(new URL('./cpu-profiler.ts', import.meta.url))).href;
+    const source = sourceUrl('./cpu-profiler.ts');
     const script = `
       import { createCpuProfiler } from ${JSON.stringify(source)};
       const profiler = createCpuProfiler({ samplingIntervalMicros: 10_000 });
@@ -240,12 +238,12 @@ describe('createCpuProfiler', () => {
         x: x > 0,
       }));
     `;
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      ['--experimental-strip-types', '--no-warnings', '--input-type=module', '--eval', script],
-      { timeout: 25_000 },
-    );
-    const result = JSON.parse(stdout.trim().split('\n').pop() as string);
+    const result = await runTsChild<{
+      runningAfterStart: boolean;
+      runningAfterStop: boolean;
+      nodes: number;
+      samples: number;
+    }>(script);
     expect(result.runningAfterStart).toBe(true);
     expect(result.runningAfterStop).toBe(false);
     expect(result.nodes).toBeGreaterThan(0); // a real V8 .cpuprofile, not an empty stub
