@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLatchedSensitiveInput, isSensitiveInput, latchSensitiveInput } from './sensitive-input';
+import {
+  isLatchedSensitiveInput,
+  isLatchLeased,
+  isSensitiveInput,
+  latchSensitiveInput,
+} from './sensitive-input';
 import {
   forgetRecentReplacements,
   latchSensitiveReplacements,
@@ -397,6 +402,75 @@ describe('fail closed', () => {
     };
     const out = latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
     expect(out).toEqual([wrapper]);
+  });
+
+  describe('the inputs of an unreadable wrapper, read the platform way (#803 item 8)', () => {
+    const unreadableWrapper = () => {
+      const wrapper = div();
+      wrapper.querySelectorAll = () => {
+        throw new Error('unreadable');
+      };
+      return wrapper;
+    };
+    const stubNative = (query: ((selector: string) => unknown[]) | undefined) =>
+      vi.stubGlobal('Element', { prototype: { querySelectorAll: query } });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('latches each input it holds, for good, and returns it with the wrapper', () => {
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      const inner = input({ type: 'text' });
+      const asked: unknown[] = [];
+      stubNative(function (this: unknown, selector: string) {
+        asked.push([this, selector]);
+        return [inner];
+      });
+      const out = latchSensitiveReplacements([
+        removal(parent, secret()),
+        addition(parent, wrapper),
+      ]);
+      expect(asked).toEqual([[wrapper, 'input']]);
+      expect(out).toEqual([wrapper, inner]);
+      expect(isLatchedSensitiveInput(inner)).toBe(true);
+      expect(isLatchLeased(inner)).toBe(false); // for good: the wrapper's swap is not judged by position
+      expect(isLatchedSensitiveInput(wrapper)).toBe(true);
+    });
+
+    it('does not read an unreadable wrapper elsewhere in the page', () => {
+      const query = vi.fn(() => [input({ type: 'text' })]);
+      stubNative(query);
+      latchSensitiveReplacements([removal(div(), secret()), addition(div(), unreadableWrapper())]);
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('latches the wrapper alone when the platform read throws', () => {
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      stubNative(() => {
+        throw new Error('revoked');
+      });
+      expect(
+        latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+      ).toEqual([wrapper]);
+    });
+
+    it('latches the wrapper alone when the host has no Element', () => {
+      vi.stubGlobal('Element', undefined);
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      expect(
+        latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+      ).toEqual([wrapper]);
+    });
+
+    it('latches the wrapper alone when Element has no querySelectorAll', () => {
+      stubNative(undefined);
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      expect(
+        latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+      ).toEqual([wrapper]);
+    });
   });
 
   it('an added wrapper whose query throws, elsewhere in the page: left alone', () => {

@@ -164,6 +164,25 @@ export function wasLatchedSensitiveInput(node: unknown): boolean {
   return holds(node);
 }
 
+/** How many ancestors `isInsideLatchedSensitiveInput` climbs: far past any real tree, so a cyclic chain of a hostile object ends. */
+const MAX_LATCH_ANCESTORS = 10_000;
+
+/**
+ * Is `node` latched, or inside a node that is (`isLatchedSensitiveInput`, so with its `.bugsee-show` opt-out and a lapsed lease)?
+ * The latch names a wrapper ALONE when the wrapper that replaced a secret field cannot be read (its `querySelectorAll` throws), so
+ * the inputs inside it are never named: a consumer that asks per input (the WebView's secure areas) asks this instead. Climbs
+ * `parentNode`, and out of a shadow root through its `host`.
+ */
+export function isInsideLatchedSensitiveInput(node: unknown): boolean {
+  let at: unknown = node;
+  for (let depth = 0; depth < MAX_LATCH_ANCESTORS && isObjectLike(at); depth += 1) {
+    if (isLatchedSensitiveInput(at)) return true;
+    const up = at as { parentNode?: unknown; host?: unknown };
+    at = up.parentNode ?? up.host;
+  }
+  return false;
+}
+
 /** The part of a `MutationRecord` the latch reads (core has no DOM lib). */
 export interface TypeFlipRecord {
   attributeName?: string | null;

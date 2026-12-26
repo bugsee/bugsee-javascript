@@ -45,6 +45,27 @@ const inputsIn = (node: unknown): unknown[] => {
   return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
 };
 
+/**
+ * The inputs of a node whose OWN `querySelectorAll` cannot be read (a page or a custom element redefined it, or it throws), read
+ * through the platform's own `Element.prototype.querySelectorAll` instead. Empty when the host has none or that throws too: the
+ * wrapper alone is latched then, and a consumer asking per input asks `isInsideLatchedSensitiveInput`.
+ */
+const nativeInputsIn = (node: unknown): unknown[] => {
+  const query = (
+    globalThis as unknown as {
+      Element?: { prototype?: { querySelectorAll?: (selector: string) => ArrayLike<unknown> } };
+    }
+  ).Element?.prototype?.querySelectorAll;
+  if (typeof query !== 'function') {
+    return [];
+  }
+  try {
+    return ArrayFrom(query.call(node, 'input'));
+  } catch {
+    return [];
+  }
+};
+
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
 const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([
   'on',
@@ -556,6 +577,9 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   } catch {
     if (where) {
       take(mem, entry.node, now, true); // unreadable, added where a secret left: latch it
+      for (const input of nativeInputsIn(entry.node)) {
+        take(mem, input, now, true); // and what it holds, read the platform's way: the wrapper's latch names no input
+      }
       entry.done = true;
     }
     return;

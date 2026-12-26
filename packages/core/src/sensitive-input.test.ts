@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
+  isInsideLatchedSensitiveInput,
   isLatchedSensitiveInput,
   isSensitiveInput,
   isSensitiveInputType,
@@ -172,6 +173,75 @@ describe('wasLatchedSensitiveInput (the raw membership, no opt-out)', () => {
     latchSensitiveInput(field);
     expect(isLatchedSensitiveInput(field)).toBe(false); // the opt-out releases it for the browser sources
     expect(wasLatchedSensitiveInput(field)).toBe(true); // replay still holds it
+  });
+});
+
+describe('isInsideLatchedSensitiveInput (a latched wrapper covers what it holds, #803 item 8)', () => {
+  type Tree = { parentNode?: Tree | null; host?: Tree | null; matches?: (s: string) => boolean };
+  const child = (parent: Tree | null, extra: Tree = {}): Tree => ({ parentNode: parent, ...extra });
+
+  it('is false for a node nothing around it latched, and for primitives', () => {
+    expect(isInsideLatchedSensitiveInput(child(child(null)))).toBe(false);
+    expect(isInsideLatchedSensitiveInput('x')).toBe(false);
+    expect(isInsideLatchedSensitiveInput(undefined)).toBe(false);
+  });
+
+  it('is true for a latched node itself', () => {
+    const node = child(null);
+    latchSensitiveInput(node);
+    expect(isInsideLatchedSensitiveInput(node)).toBe(true);
+  });
+
+  it('is true for a node whose ancestor, near or far, is latched', () => {
+    const wrapper = child(child(null));
+    latchSensitiveInput(wrapper);
+    expect(isInsideLatchedSensitiveInput(child(wrapper))).toBe(true);
+    expect(isInsideLatchedSensitiveInput(child(child(child(wrapper))))).toBe(true);
+  });
+
+  it('crosses a shadow root through its host', () => {
+    const host = child(null);
+    latchSensitiveInput(host);
+    const root = { host, parentNode: null } as Tree;
+    expect(isInsideLatchedSensitiveInput(child(root))).toBe(true);
+  });
+
+  it('does not look sideways: a latched sibling latches nothing', () => {
+    const parent = child(null);
+    const sibling = child(parent);
+    latchSensitiveInput(sibling);
+    expect(isInsideLatchedSensitiveInput(child(parent))).toBe(false);
+  });
+
+  it('honours the .bugsee-show opt-out of the latched wrapper', () => {
+    const wrapper = live('text', true) as unknown as Tree;
+    latchSensitiveInput(wrapper);
+    expect(isInsideLatchedSensitiveInput(child(wrapper))).toBe(false);
+  });
+
+  it('a lapsed lease on the wrapper releases what is inside', () => {
+    const wrapper = child(null);
+    let secret = true;
+    latchSensitiveInputWhile(wrapper, () => secret);
+    expect(isInsideLatchedSensitiveInput(child(wrapper))).toBe(true);
+    secret = false;
+    expect(isInsideLatchedSensitiveInput(child(wrapper))).toBe(false);
+  });
+
+  it('climbs a deep tree up to its bound (10,000 ancestors) and no further', () => {
+    const top = child(null);
+    latchSensitiveInput(top);
+    let node: Tree = top;
+    for (let i = 0; i < 9_999; i += 1) node = child(node);
+    expect(isInsideLatchedSensitiveInput(node)).toBe(true); // the 10,000th node up
+    expect(isInsideLatchedSensitiveInput(child(node))).toBe(false); // one further: given up
+  });
+
+  it('stops at a cyclic parent chain instead of looping, treating it as not latched', () => {
+    const a: Tree = {};
+    const b: Tree = { parentNode: a };
+    a.parentNode = b;
+    expect(isInsideLatchedSensitiveInput(a)).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 import {
-  isLatchedSensitiveInput,
+  isInsideLatchedSensitiveInput,
   latchSensitiveInput,
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
@@ -44,7 +44,7 @@ export const SECURE_INPUT_SELECTOR = SECURE_INPUT_MATCHERS.map(
 ).join(', ');
 /** Inputs that are NOT opted out: the candidates for the latch (see below). */
 const LATCH_CANDIDATE_SELECTOR = 'input:not(.bugsee-show)';
-// The show-password LATCH itself lives in `@bugsee/core` (`latchSensitiveInput` / `isLatchedSensitiveInput` /
+// The show-password LATCH itself lives in `@bugsee/core` (`latchSensitiveInput` / `isInsideLatchedSensitiveInput` /
 // `latchSensitiveTypeFlip`), shared with the browser input/breadcrumb sources and replay. The selector above
 // matches LIVE attributes only, so a "show password" toggle (`type=password` to `text`) made the field stop
 // matching; an input that has matched once stays secure (area and `focused` flag) until `.bugsee-show` is set.
@@ -197,7 +197,7 @@ export function collectSecureAreas(
         add(root, element, 'text');
       }
       for (const element of ArrayFrom(root.querySelectorAll(LATCH_CANDIDATE_SELECTOR))) {
-        if (isLatchedSensitiveInput(element)) {
+        if (isInsideLatchedSensitiveInput(element)) {
           add(root, element, 'text');
         }
       }

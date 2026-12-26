@@ -441,6 +441,7 @@ export { isUrlFiltered, markUrlFiltered } from './script-url-filter';
 export {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
+  isInsideLatchedSensitiveInput,
   isLatchedSensitiveInput,
   isLatchLeased,
   isSensitiveInput,

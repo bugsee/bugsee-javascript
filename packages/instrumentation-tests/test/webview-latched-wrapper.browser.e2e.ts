@@ -1,0 +1,106 @@
+// REAL-BROWSER gate (#803 item 8): a show-password toggle whose replacement sits inside a wrapper the SDK cannot read (its
+// `querySelectorAll` throws) must still be obscured by the WebView source. The shared latch can then name only the wrapper, and the
+// WebView asks about each input, so an input inside a latched wrapper has to count as latched. Without that the revealed secret is
+// posted to the host as NOT secure: a fail-OPEN, found by this test on main.
+//
+// HEADLESS ONLY (no window, no focus stealing).
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { type Browser, chromium, type Page } from 'playwright';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+const sourcePath = fileURLToPath(new URL('../../webview/src/obscuring-source.ts', import.meta.url));
+
+const entry = `
+import { createObscuringSource } from ${JSON.stringify(sourcePath)};
+const source = createObscuringSource({ document, window, onChange: () => {} });
+source.start();
+window.__areas = () => JSON.stringify(source.snapshot());
+`;
+
+const PAGE =
+  '<!doctype html><html><body style="margin:0"><div id="slot"><input id="pw" type="password" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0"></div></body></html>';
+
+let browser: Browser;
+let script: string;
+let page: Page;
+
+beforeAll(async () => {
+  const result = await build({
+    stdin: {
+      contents: entry,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'ts',
+    },
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'chrome110',
+    write: false,
+  });
+  script = result.outputFiles[0]?.text ?? '';
+  browser = await chromium.launch({ headless: true });
+}, 120_000);
+afterAll(async () => {
+  await browser?.close();
+});
+beforeEach(async () => {
+  page?.isClosed() === false && (await page.close());
+  page = await browser.newPage();
+  await page.setContent(PAGE);
+  await page.addScriptTag({ content: script });
+}, 30_000);
+
+const settle = (): Promise<void> => page.evaluate(() => new Promise((r) => setTimeout(r, 60)));
+interface Area {
+  type: string;
+  top: number;
+  left: number;
+}
+const areas = async (): Promise<Area[]> =>
+  JSON.parse(await page.evaluate(() => (window as unknown as { __areas(): string }).__areas()));
+
+describe('an input inside an unreadable replacement wrapper is obscured (#803 item 8)', () => {
+  it('control: the live password field is a secure area', async () => {
+    expect((await areas()).length).toBe(1);
+  });
+
+  it('the revealed field inside a wrapper whose querySelectorAll throws stays a secure area', async () => {
+    await page.evaluate(() => {
+      const wrapper = document.createElement('span');
+      wrapper.innerHTML =
+        '<input id="shown" type="text" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">';
+      Object.defineProperty(wrapper, 'querySelectorAll', {
+        value: () => {
+          throw new Error('unreadable');
+        },
+      });
+      document.getElementById('slot')!.replaceChildren(wrapper);
+    });
+    await settle();
+    const found = await areas();
+    expect(found.length).toBe(1);
+    expect(found[0]?.type).toBe('text');
+  }, 30_000);
+
+  it('an ordinary readable wrapper still works (control)', async () => {
+    await page.evaluate(() => {
+      const wrapper = document.createElement('span');
+      wrapper.innerHTML =
+        '<input id="shown" type="text" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">';
+      document.getElementById('slot')!.replaceChildren(wrapper);
+    });
+    await settle();
+    expect((await areas()).length).toBe(1);
+  }, 30_000);
+
+  it('an unrelated input elsewhere is not obscured (the latch stays local)', async () => {
+    await page.evaluate(() => {
+      const other = document.createElement('input');
+      other.type = 'text';
+      document.body.appendChild(other);
+    });
+    await settle();
+    expect((await areas()).length).toBe(1); // only the password field
+  }, 30_000);
+});
