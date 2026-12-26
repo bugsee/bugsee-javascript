@@ -1266,6 +1266,47 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       ).not.toContain('SECRETB');
     });
 
+    it('#845: the search pass reads inside an over-long data: body (the first pass skips the token)', () => {
+      expect(scrubbed(`a:url(data:image/png,${'x'.repeat(8200)} url(/p?key=S1) b:c`)).toBe(
+        `a:url(data:image/png,${'x'.repeat(8200)} url(/p?key=${R}) b:c`,
+      );
+    });
+
+    it('#845: a ( function opener inside an image-set( opens a nesting level, so its ) does not end the set', () => {
+      expect(scrubbed('a:image-set(x() y(1) "/q?key=S1" 1x)')).toBe(
+        `a:image-set(x() y(1) "/q?key=${R}" 1x)`,
+      );
+      expect(
+        scrubbed('a:-webkit-image-set(-webkit-image-set(x() "/q?key=S1" 1x) "/r?key=S2" 1x)'),
+      ).toBe(`a:-webkit-image-set(-webkit-image-set(x() "/q?key=${R}" 1x) "/r?key=${R}" 1x)`);
+    });
+
+    it('#845: an escaped name of a url( that opens inside an unreadable span takes its string (exact)', () => {
+      expect(
+        scrubbed(
+          `url(${'x'.repeat(8170)}url(/a(1 url("/e?key=SECRETA\\\r\n)u\\72l(\n'/f?key=SECRETB' c:d`,
+        ),
+      ).toBe(`url(${R} c:d`);
+    });
+
+    it('#845: in a comment, an image-set( body is still scrubbed past a nested ( ) (search pass)', () => {
+      expect(scrubbed('/*image-set(x() "/q?key=S1" 1x) */b:c')).toBe(
+        `/*image-set(x() "/q?key=${R}" 1x) */b:c`,
+      );
+    });
+
+    it('#845: an opener at the very start of a body just over the bound is found by the search pass', () => {
+      expect(scrubbed(`url(/a(1)${'x'.repeat(8169)}?key=S1)`)).toBe(`url(${R})`);
+    });
+
+    it('#845: an escaped hyphen in image-set( and an escaped name are found although the text has no plain opener', () => {
+      expect(scrubbed('a:image\\2dset("/p?key=S1" 1x)')).toBe(`a:image\\2dset("/p?key=${R}" 1x)`);
+      expect(scrubbed('a:ur\\6c (/p?key=S1)')).toBe(`a:ur\\6c (/p?key=${R})`);
+      expect(scrubbed('color:red;margin:0 auto;transform:translate(1px)')).toBe(
+        'color:red;margin:0 auto;transform:translate(1px)',
+      );
+    });
+
     it('#845: a name that is not followed by ( is not an opener, and only a quoted url( takes the string after it', () => {
       expect(scrubbed('font-family:url ?key=S1 b:c')).toBe('font-family:url ?key=S1 b:c');
       expect(scrubbed('a:url\n?key=S1')).toBe('a:url\n?key=S1');
@@ -1623,6 +1664,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['many url( with no )', 'url('.repeat(15_000)],
     ['many url( and one far )', `${'url('.repeat(15_000)})`],
     ['many url( and escaped )', `${'url(\\)'.repeat(8_000)}`],
+    ['many quoted url( with no closing quote', `${'url("'.repeat(12_000)}`],
+    ['many image-set( with an open string', `${'image-set("'.repeat(8_000)}`],
   ])('%s: the characters searched stay a small multiple of the input (count, not time)', (_label, style) => {
     const scanned = scannedChars(style);
     expect(scanned).toBeGreaterThan(0);

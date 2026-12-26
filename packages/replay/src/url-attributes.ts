@@ -85,6 +85,15 @@ function escapedOpener(letters: readonly string[], flags: string): RegExp {
 const URL_LETTERS = ['u', 'r', 'l'] as const;
 const URL_OPENER = escapedOpener(URL_LETTERS, 'gi');
 const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't'], 'gi');
+/** The decoded name of a function token that opens a `url(` / an `image-set(`. */
+const URL_NAME = /^url$/i;
+const IMAGE_SET_NAME = /^(?:-webkit-)?image-set$/i;
+/**
+ * Whether a text CAN hold an opener a tokenizer would read: a `url(` / `...-set(` spelled out, or
+ * any backslash (an escape can spell any character of the name, `ur\6c (`, `image\2d set(`). Most recorded styles hold neither,
+ * and the tokenizer pass reads every character, so a text that cannot hold one skips it (the search pass still sees all).
+ */
+const MAY_HOLD_OPENER = /url\(|-set\(|\\/i;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
@@ -448,9 +457,6 @@ function commentEnd(value: string, from: number): number {
   return index;
 }
 
-const URL_NAME = /^url$/i;
-const IMAGE_SET_NAME = /^(?:-webkit-)?image-set$/i;
-
 /** Finds the next opener at or after a position (-1: none); `end` is where the match of the last hit ends. */
 type Finder = { (from: number): number; end: number };
 
@@ -472,7 +478,7 @@ function openerSearch(value: string, opener: RegExp): Finder {
  * Syntax rules, one cursor that only moves forward (a `from` ahead of it skips tokens), so a quote opens a string only where the
  * tokenizer opens one: an opener inside a string (it ends at a newline), a comment, an unquoted url body or at the end of a longer
  * name (`xurl(`) is not one, and the cursor never starts reading in the middle of a token the way a search from a span's end would.
- * Each token is read once, so a scan that resumes where it stopped (or jumps over a span) reads a text once.
+ * Each token is read once, so a scan that resumes where it stopped (or jumps over a span) reads a text a constant number of times.
  */
 function openerFinder(value: string, names: RegExp): Finder {
   let cursor = 0;
@@ -527,19 +533,17 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
   if (!startsName) return nameAt === at ? at + 1 : nameAt;
   const [name, nameEnd] = readName(value, nameAt);
   if (startsNumber || value[nameEnd] !== '(') return nameEnd;
-  if (!inSet && /^(?:-webkit-)?image-set$/i.test(name)) return imageSetEnd(value, nameEnd);
-  if (name.toLowerCase() !== 'url') return nameEnd + 1;
+  if (!inSet && IMAGE_SET_NAME.test(name)) return imageSetEnd(value, nameEnd);
+  if (!URL_NAME.test(name)) return nameEnd + 1;
   let argument = nameEnd + 1;
   while (argument < value.length && isCssBlank(value[argument])) argument += 1;
   const quoted = value[argument] === '"' || value[argument] === "'";
   return quoted ? nameEnd + 1 : unquotedUrlEnd(value, argument);
 }
 
-const OPENER_NAME = /^url$/i; // an `image-set(` token is read whole (its arguments with it), so it never ends at its `(`
-
-/** True when `[start, end)` is the token of a quoted-form `url(` (escapes decoded; the unquoted form runs through its body). */
+/** True when `[start, end)` is the token of a quoted-form `url(` (escapes decoded; the unquoted form runs through its body; an `image-set(` token is read whole, so it never ends at its `(`). */
 function isQuotedUrlToken(value: string, start: number, end: number): boolean {
-  return value[end - 1] === '(' && OPENER_NAME.test(decodeCssEscapes(value.slice(start, end - 1)));
+  return value[end - 1] === '(' && URL_NAME.test(decodeCssEscapes(value.slice(start, end - 1)));
 }
 
 /** After a quoted `url(` that ends at `at`: the end of its string (past any blanks). */
@@ -566,7 +570,7 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
   let plain = start;
   const nearParen = closeParenFinder(value);
   const farParen = closeParenFinder(value);
-  let argument = false; // plain reading: the last token was a `url(` / `image-set(` that takes a string next
+  let argument = false; // plain reading: the last token was a quoted `url(` that takes a string next
   while (browser < to || plain < to) {
     if (browser < to) {
       const token = browser;
@@ -579,7 +583,7 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
       const token = plain;
       plain = cappedTokenEnd(value, plain, argument, nearParen, farParen);
       if (plain > to) to = plain;
-      // blanks between a function and its string keep `argument`; only a short token can be a function opener (the test is on a bounded text, never on a long comment or string)
+      // blanks between a function and its string keep `argument`; a token is a function opener only when it ends at its `(`
       if (!isCssBlank(value[token])) argument = isQuotedUrlToken(value, token, plain);
     }
   }
@@ -590,16 +594,19 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
  * A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed, in TWO passes. The first reads the
  * openers a browser sees: function TOKENS (CSS Syntax tokenization, one cursor over the text: a quote opens a string only where the
  * tokenizer opens one, so a stray quote neither hides a real request nor is read as one), with the `image-set(` strings first (that
- * only shortens string bodies, so the text tokenizes the same) and the `url(` pass second (a span that drops a `)` would otherwise
+ * rewrites only string bodies, and a marker holds no quote, newline or backslash, so the text tokenizes the same) and the `url(` pass second (a span that drops a `)` would otherwise
  * change how the rest tokenizes). The second SEARCHES the text for every textual `url(` / `image-set(`, so it also scrubs what a
  * browser would not request but the recording still carries verbatim (a `url(` in a comment or a string, `xurl(`): fail closed, as
- * before the tokenizer. It runs on the first's output and can only redact more. COST (accepted): the markers the first pass wrote
- * are longer than the secrets they replaced, so a body within a few characters of `MAX_CSS_URL_CHARS` can be over the bound the
- * second time and is replaced whole.
+ * before the tokenizer. It runs on the first's output. COSTS (accepted): (1) the markers the first pass wrote are longer than the
+ * secrets they replaced, so a body (or an `image-set(` string) whose text grew past `MAX_CSS_URL_CHARS` is over the bound the
+ * second time and is replaced whole (the band is a few characters per redacted value wide); (2) a first pass that rewrites a bad or
+ * closed string removes the textual `url(` the second would have matched (about 0.02% of fuzzed inputs, none of them a request).
  */
 function scrubCss(value: string): string {
   try {
-    const requested = scrubCssUrls(scrubImageSets(value, false), false);
+    const requested = MAY_HOLD_OPENER.test(value)
+      ? scrubCssUrls(scrubImageSets(value, false), false)
+      : value;
     return scrubImageSets(scrubCssUrls(requested, true), true);
   } finally {
     resetCommentMemo();
@@ -609,7 +616,7 @@ function scrubCss(value: string): string {
 /**
  * `image-set("/p?key=S" 1x, "/q?key=S" 2x)` (and `-webkit-image-set`) takes bare quoted strings, not only `url()`. One
  * forward pass: from each `image-set(` the strings up to its matching `)` are scrubbed, bounded by `MAX_CSS_URL_CHARS`
- * characters, and the search for the next opener resumes where this scan stopped (nothing is read twice).
+ * characters, and the search for the next opener resumes where this scan stopped.
  */
 function scrubImageSets(value: string, search: boolean): string {
   resetCommentMemo();
