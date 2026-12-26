@@ -209,10 +209,12 @@ export const STREAM_TTL_MS = 60 * 60 * 1000;
  * exception: they spend the budget one by one (dropping one leaves nothing half-finished).
  *
  * @param capacity test seam: the bound of each verdict table (default `FRAME_BUDGET.maxVerdicts`).
+ * @param maxBytes test seam: the byte budget of each of the two budgets (default `FRAME_BUDGET.maxBytes`).
  */
 export function createRowAdmission(
   now: () => number,
   capacity: number = FRAME_BUDGET.maxVerdicts,
+  maxBytes: number = FRAME_BUDGET.maxBytes,
 ): {
   /** `stream`: the row belongs to a long-lived connection (ws/sse/webtransport), whose first row is `before`, not `open`. */
   admit(id: string, stage: string, size: number, stream?: boolean): boolean;
@@ -258,8 +260,8 @@ export function createRowAdmission(
       },
     };
   };
-  const requests = makeBudget(FRAME_BUDGET.maxBytes);
-  const messages = makeBudget(FRAME_BUDGET.maxBytes);
+  const requests = makeBudget(maxBytes);
+  const messages = makeBudget(maxBytes);
   const refuseId = (id: string): void => {
     refused.set(id, true);
     if (refused.size > capacity) {
@@ -344,6 +346,8 @@ export interface FrameCaptureSeams {
   frameId?: string;
   /** The bound of each admission verdict table (default `FRAME_BUDGET.maxVerdicts`). */
   tableCapacity?: number;
+  /** The byte budget of requests and of streamed messages (default `FRAME_BUDGET.maxBytes`). */
+  budgetBytes?: number;
 }
 
 /** A running frame capture. */
@@ -376,7 +380,7 @@ export function startFrameCapture(
     ...(sinkError !== undefined ? { onError: sinkError } : {}),
   });
   const ceiling = frameRowCeiling(config.maxBodyBytes);
-  const admission = createRowAdmission(now, seams.tableCapacity);
+  const admission = createRowAdmission(now, seams.tableCapacity, seams.budgetBytes);
   let seq = 0;
   let reportedOversize = false;
 

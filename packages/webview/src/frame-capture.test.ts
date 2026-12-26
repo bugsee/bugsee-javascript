@@ -712,15 +712,17 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     capture.stop();
   });
 
-  it('an oversize row spends nothing even at the largest ceiling: a normal request still posts after several', async () => {
+  it('an oversize row spends nothing: a normal request still posts after several that would exhaust the budget', async () => {
     const rows: string[] = [];
     g.fetch = makeFetch();
-    const capture = startFrameCapture(config({ maxBodyBytes: 1_048_576 }), undefined, {
+    const ceiling = frameRowCeiling(1);
+    const capture = startFrameCapture(config({ maxBodyBytes: 1 }), undefined, {
       global: sinkGlobal(rows),
       now: () => 0,
+      budgetBytes: ceiling * 2, // three oversize rows would spend more than this, were they charged
     });
-    const huge = `https://api.test/${'a'.repeat(frameRowCeiling(1_048_576) + 100)}`;
-    for (let i = 0; i < 6; i++) {
+    const huge = `https://api.test/${'a'.repeat(ceiling + 100)}`;
+    for (let i = 0; i < 3; i++) {
       await (g.fetch as (u: string) => Promise<unknown>)(huge);
     }
     await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/small');
