@@ -7,7 +7,7 @@ import {
   PASSWORD_STAMP_ATTRIBUTE,
   SENSITIVE_INPUT_SELECTOR,
 } from '@bugsee/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installSensitiveStamp } from './sensitive-stamp';
 
 afterEach(() => {
@@ -594,23 +594,159 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
     expect(Element.prototype.attachShadow).toBe(native);
   });
 
-  it('a wrapper put on top of ours (rrweb) is left in place by stop, and ours then does nothing', () => {
-    const stamp = installSensitiveStamp();
-    const ours = Element.prototype.attachShadow;
-    const theirs = function (this: Element, init: ShadowRootInit) {
-      return ours.call(this, init);
-    };
-    Element.prototype.attachShadow = theirs;
-    stamp.stop();
-    expect(Element.prototype.attachShadow).toBe(theirs); // not ours to remove
-    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
-    document.createElement('div').attachShadow({ mode: 'open' });
-    expect(observe).not.toHaveBeenCalled(); // inert after stop
-    observe.mockRestore();
-    Element.prototype.attachShadow = ours;
-    // restore the true native for the following tests
+  describe('the attachShadow wrapper: one per window, forwarding to the live stamps (#782)', () => {
     const proto = Element.prototype as unknown as Record<string, unknown>;
-    proto.attachShadow = (ours as unknown as { original?: unknown }).original ?? ours;
+    let native: unknown;
+    beforeEach(() => {
+      native = proto.attachShadow;
+    });
+    afterEach(() => {
+      proto.attachShadow = native; // whatever a test left behind, the true native is back for the next
+    });
+
+    it('a wrapper put on top of ours (rrweb) is left in place by stop, and ours then forwards nothing', () => {
+      const stamp = installSensitiveStamp();
+      const ours = Element.prototype.attachShadow;
+      const theirs = function (this: Element, init: ShadowRootInit) {
+        return ours.call(this, init);
+      };
+      Element.prototype.attachShadow = theirs;
+      stamp.stop();
+      expect(Element.prototype.attachShadow).toBe(theirs); // not ours to remove
+      const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+      document.createElement('div').attachShadow({ mode: 'open' });
+      expect(observe).not.toHaveBeenCalled(); // idle after stop
+      observe.mockRestore();
+    });
+
+    it('start/stop cycles under an rrweb-style wrapper reuse ONE wrapper instead of stacking one per cycle', () => {
+      const first = installSensitiveStamp();
+      const ours = Element.prototype.attachShadow;
+      let stamp = first;
+      for (let cycle = 0; cycle < 5; cycle += 1) {
+        const below = Element.prototype.attachShadow;
+        const theirs = function (this: Element, init: ShadowRootInit) {
+          return below.call(this, init);
+        };
+        Element.prototype.attachShadow = theirs; // rrweb patches after the stamp installed
+        stamp.stop(); // the provider stops the stamp first ...
+        Element.prototype.attachShadow = below; // ... then rrweb puts back what it found
+        stamp = installSensitiveStamp();
+        expect(Element.prototype.attachShadow).toBe(ours); // reused, not stacked
+      }
+      stamp.stop();
+      expect(Element.prototype.attachShadow).toBe(native); // alone on top and no stamp left: the native is back
+    });
+
+    it('two stamps alive at once both hear of a new root; the wrapper goes only when the last one stops', async () => {
+      const a = installSensitiveStamp();
+      const b = installSensitiveStamp();
+      const h = document.createElement('div');
+      document.body.append(h);
+      const root = h.attachShadow({ mode: 'open' });
+      root.innerHTML = '<input type="tel">';
+      const el = root.querySelector('input') as HTMLInputElement;
+      a.stop();
+      expect(Element.prototype.attachShadow).not.toBe(native); // b still needs it
+      el.type = 'text';
+      await settle();
+      expect(stamped(el)).toBe(true); // b alone observed it
+      b.stop();
+      expect(Element.prototype.attachShadow).toBe(native);
+    });
+
+    it('a wrapper that cannot be taken off (frozen after install) stays idle and stop does not throw', () => {
+      const stamp = installSensitiveStamp();
+      Object.defineProperty(Element.prototype, 'attachShadow', {
+        value: Element.prototype.attachShadow,
+        writable: false,
+        configurable: true,
+      });
+      expect(() => stamp.stop()).not.toThrow();
+      Object.defineProperty(Element.prototype, 'attachShadow', {
+        value: native,
+        writable: true,
+        configurable: true,
+      });
+    });
+
+    it("a root attached in a same-origin frame's OWN window (our top-window wrapper never sees it) is reached", async () => {
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const doc = frame.contentDocument as Document;
+      const stamp = installSensitiveStamp();
+      const h = doc.createElement('div');
+      doc.body.append(h);
+      const root = h.attachShadow({ mode: 'open' });
+      root.innerHTML = '<input type="tel">';
+      const el = root.querySelector('input') as HTMLInputElement;
+      await settle();
+      el.type = 'text';
+      await settle();
+      expect(stamped(el)).toBe(true);
+      stamp.stop();
+    });
+
+    it('a frame that navigated to a NEW window is wrapped there on load, and a stopped stamp leaves it forwarding nothing', async () => {
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const other = document.createElement('iframe');
+      document.body.append(other); // stands for the window the frame navigated to
+      const next = other.contentDocument as Document;
+      const stamp = installSensitiveStamp();
+      Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
+      frame.dispatchEvent(new Event('load'));
+      const h = next.createElement('div');
+      next.body.append(h);
+      const root = h.attachShadow({ mode: 'open' });
+      root.innerHTML = '<input type="tel">';
+      const el = root.querySelector('input') as HTMLInputElement;
+      el.type = 'text';
+      await settle();
+      expect(stamped(el)).toBe(true);
+      stamp.stop();
+      const h2 = next.createElement('div');
+      next.body.append(h2);
+      const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+      h2.attachShadow({ mode: 'open' }); // the dead handle is pruned, nothing is reached
+      expect(observe).not.toHaveBeenCalled();
+      observe.mockRestore();
+    });
+
+    it('a frame document whose window cannot be read (cross-origin style throw) is still observed', async () => {
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const doc = frame.contentDocument as Document;
+      Object.defineProperty(doc, 'defaultView', {
+        get() {
+          throw new Error('cross-origin');
+        },
+      });
+      doc.body.innerHTML = '<input type="tel">';
+      const el = doc.querySelector('input') as HTMLInputElement;
+      const stamp = installSensitiveStamp();
+      el.type = 'text';
+      await settle();
+      expect(stamped(el)).toBe(true);
+      stamp.stop();
+    });
+
+    it('a root nested in a root reached earlier, attached by a copy of attachShadow the wrapper never saw, is found by the rescan', async () => {
+      const outer = host();
+      const stamp = installSensitiveStamp();
+      stamp.rescan(); // the outer root is reached
+      const inner = document.createElement('div');
+      outer.root.append(inner);
+      stamp.drain();
+      const nativeAttach = native as (this: Element, init: ShadowRootInit) => ShadowRoot;
+      const innerRoot = nativeAttach.call(inner, { mode: 'open' }); // nothing delivers it
+      innerRoot.innerHTML = '<input type="tel">';
+      const el = innerRoot.querySelector('input') as HTMLInputElement;
+      latchSensitiveInput(el);
+      stamp.rescan(); // already-reached outer is walked again, and the inner root with it
+      expect(stamped(el)).toBe(true);
+      stamp.stop();
+    });
   });
 
   it('a stand-in target never touches the global prototype', () => {
@@ -624,6 +760,18 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
     vi.stubGlobal('Element', { prototype: Object.freeze({ attachShadow() {} }) });
     try {
       const stamp = installSensitiveStamp();
+      expect(() => stamp.stop()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('an Element.prototype whose attachShadow is not a function is left alone', () => {
+    const proto: Record<string, unknown> = { attachShadow: 1 };
+    vi.stubGlobal('Element', { prototype: proto });
+    try {
+      const stamp = installSensitiveStamp();
+      expect(proto.attachShadow).toBe(1);
       expect(() => stamp.stop()).not.toThrow();
     } finally {
       vi.unstubAllGlobals();

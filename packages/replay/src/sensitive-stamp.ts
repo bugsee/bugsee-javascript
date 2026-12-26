@@ -156,26 +156,81 @@ interface FrameLike {
   shadowRoot?: object | null;
 }
 
-/** Wrap `Element.prototype.attachShadow` so every root created hands itself to `reach`. Returns the undo, or `undefined` where there is nothing to wrap. */
-function patchAttachShadow(
-  reach: (root: object) => void,
-  alive: () => boolean,
-): (() => void) | undefined {
+/** One running stamp's claim on a window's `attachShadow` wrapper: dead after `stop()`, never retained by the stamp. */
+interface ShadowHandle {
+  readonly reach: (root: object) => void;
+  alive: boolean;
+}
+
+interface ShadowPatch {
+  readonly original: unknown;
+  readonly handles: Set<ShadowHandle>;
+  wrapped: (this: unknown, ...args: unknown[]) => unknown;
+}
+
+type ProtoLike = Record<string, unknown>;
+
+/**
+ * ONE `attachShadow` wrapper per window (keyed by its `Element.prototype`, weakly: a closed frame window takes its wrapper
+ * with it) that forwards each new root to every live stamp. Robust to any patch order: rrweb wraps on top of ours while it
+ * records and puts back whatever it found, so a stamp that stops under rrweb's wrapper leaves ours idle (no live handle:
+ * a pass-through) and the next start reuses it instead of stacking another. Dead handles are pruned on the next call.
+ */
+const shadowPatches = new WeakMap<object, ShadowPatch>();
+
+function claimAttachShadow(proto: ProtoLike, handle: ShadowHandle): void {
   try {
-    const proto = (globalThis as unknown as { Element?: { prototype?: Record<string, unknown> } })
-      .Element?.prototype;
-    const original = proto?.attachShadow;
-    if (proto === undefined || typeof original !== 'function') return undefined;
-    const wrapped = function (this: unknown, ...args: unknown[]): unknown {
-      const root = ReflectApply(original, this, args);
-      if (alive() && typeof root === 'object' && root !== null) reach(root);
-      return root;
-    };
-    proto.attachShadow = wrapped;
-    // Put the original back only if nothing wrapped it since (rrweb's own patch sits on top of ours while it records).
-    return () => {
-      if (proto.attachShadow === wrapped) proto.attachShadow = original;
-    };
+    let patch = shadowPatches.get(proto);
+    if (patch === undefined || proto.attachShadow !== patch.wrapped) {
+      const original = proto.attachShadow;
+      if (typeof original !== 'function') return;
+      const handles = new Set<ShadowHandle>();
+      const created: ShadowPatch = {
+        original,
+        handles,
+        wrapped(this: unknown, ...args: unknown[]): unknown {
+          const root = ReflectApply(original, this, args);
+          if (typeof root === 'object' && root !== null) {
+            for (const h of ArrayFrom(handles)) {
+              if (!h.alive) handles.delete(h);
+              else h.reach(root);
+            }
+          }
+          return root;
+        },
+      };
+      proto.attachShadow = created.wrapped;
+      shadowPatches.set(proto, created);
+      patch = created;
+    }
+    patch.handles.add(handle);
+  } catch {
+    /* a prototype that refuses the patch leaves the other routes (mutations, rescan) as they were */
+  }
+}
+
+/** Mark the handle dead; take the wrapper off its prototype only when it is on top and no live stamp remains. */
+function releaseAttachShadow(proto: ProtoLike | undefined, handle: ShadowHandle): void {
+  handle.alive = false;
+  if (proto === undefined) return;
+  const patch = shadowPatches.get(proto);
+  if (patch === undefined) return;
+  patch.handles.delete(handle);
+  if (patch.handles.size === 0 && proto.attachShadow === patch.wrapped) {
+    try {
+      proto.attachShadow = patch.original;
+    } catch {
+      return; // refused: the idle wrapper stays, forwarding nothing
+    }
+    shadowPatches.delete(proto);
+  }
+}
+
+/** `Element.prototype` of the window a document belongs to (a cross-origin or detached document has none). */
+function elementProtoOf(doc: unknown): ProtoLike | undefined {
+  try {
+    return (doc as { defaultView?: { Element?: { prototype?: ProtoLike } } }).defaultView?.Element
+      ?.prototype;
   } catch {
     return undefined;
   }
@@ -190,24 +245,38 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
   let observer: StampObserver;
   const reached = new WeakSet<object>();
   const hooked = new WeakSet<object>();
-  let active = true; // a listener or a patch that outlives stop() does nothing
-  const reach = (root: object): void => {
-    if (reached.has(root)) return;
-    reached.add(root);
-    try {
-      observer.observe(root, OPTIONS);
-    } catch {
-      /* a root that cannot be observed stays as unreachable as before */
+  // Only the host's own document patches windows: a test seam with a stand-in target never touches a global.
+  const patchesWindows = env.target === undefined;
+  const handle: ShadowHandle = { reach: (root) => reach(root), alive: true }; // alive from start to stop(): a listener or patch that outlives it does nothing
+  /**
+   * Look at a root. It is observed ONCE, but a walk that carries `seen` (the rescan) goes into it again: a root reached
+   * earlier can have grown a root of its own that no record named. Without `seen` a root already reached is skipped.
+   */
+  const reach = (root: object, seen?: Set<object>): void => {
+    if (seen === undefined ? reached.has(root) : seen.has(root)) return;
+    seen?.add(root);
+    if (!reached.has(root)) {
+      reached.add(root);
+      try {
+        observer.observe(root, OPTIONS);
+      } catch {
+        /* a root that cannot be observed stays as unreachable as before */
+      }
+      if (patchesWindows) {
+        // a same-origin frame's own window: rrweb patches it, so the stamp hears of its roots there too
+        const proto = elementProtoOf(root);
+        if (proto !== undefined) claimAttachShadow(proto, handle);
+      }
     }
     stampLatchedUnder(root);
-    reachUnder(root);
+    reachUnder(root, seen);
   };
   /** The open shadow root or same-origin frame document of one element; a frame is also re-reached on each `load`. */
-  const reachElement = (el: Element): void => {
+  const reachElement = (el: Element, seen?: Set<object>): void => {
     try {
       const node = el as FrameLike;
       const inner = node.shadowRoot ?? node.contentDocument ?? undefined;
-      if (inner !== undefined) reach(inner);
+      if (inner !== undefined) reach(inner, seen);
       if (
         typeof node.addEventListener === 'function' &&
         (node.localName === 'iframe' || node.localName === 'frame') &&
@@ -215,7 +284,7 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
       ) {
         hooked.add(node);
         const onLoad = (): void => {
-          if (!active) return;
+          if (!handle.alive) return;
           try {
             const doc = node.contentDocument;
             if (doc !== null && doc !== undefined) reach(doc);
@@ -229,7 +298,8 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
       /* an element whose roots cannot be read costs only itself */
     }
   };
-  const reachUnder = (node: unknown): void => eachElement(node, reachElement);
+  const reachUnder = (node: unknown, seen?: Set<object>): void =>
+    eachElement(node, (el) => reachElement(el, seen));
   const deliver = (records: readonly StampRecord[]): void => stampAll(records, reachUnder);
   try {
     // A host without `MutationObserver` makes `Ctor` undefined: the `new` throws and lands in the catch below.
@@ -240,12 +310,14 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
   }
   // A shadow root attached to an element ALREADY in the page (a custom element upgraded when its lazy chunk defines it) is
   // no mutation: nothing delivers it. The stamp sees it the way rrweb does, at `attachShadow` (a closed root is returned to
-  // its caller too). Only for the host's own document: a test seam with a stand-in target never touches the global.
-  const restoreAttachShadow =
-    env.target === undefined ? patchAttachShadow(reach, () => active) : undefined;
+  // its caller too).
+  const topProto = patchesWindows
+    ? (globalThis as unknown as { Element?: { prototype?: ProtoLike } }).Element?.prototype
+    : undefined;
+  if (topProto !== undefined) claimAttachShadow(topProto, handle);
   const scan = (): void => {
     stampLatchedUnder(target);
-    reachUnder(target);
+    reachUnder(target, new Set()); // a fresh walk: it goes into the roots reached earlier as well
   };
   scan(); // (1) a reveal before this start, or since the last stop: the latch holds it, the page does not yet carry the stamp
   return {
@@ -264,8 +336,7 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
       } catch {
         /* a host observer that cannot be drained still gets disconnected */
       }
-      active = false;
-      restoreAttachShadow?.();
+      releaseAttachShadow(topProto, handle);
       observer.disconnect();
     },
   };

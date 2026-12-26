@@ -334,8 +334,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   protected onStart(): void {
     this.#started = true;
     // BEFORE any recorder exists, so its observer is notified ahead of rrweb's own.
-    this.#stamp = installSensitiveStamp(this.#sensitiveStampEnv); // (it scans the page now: the first #begin need not)
-    this.#stampScanned = true;
+    this.#stamp = installSensitiveStamp(this.#sensitiveStampEnv);
     if (this.#blackout !== undefined) {
       // Read the gate BEFORE recording: a blackout begun before the lazy replay chunk resolved must never
       // see even the opening snapshot.
@@ -349,6 +348,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       });
     }
     if (!this.#blackedOut) {
+      // The install just scanned the page and the snapshot begins right now: this first #begin need not scan again. (Under a
+      // blackout the snapshot begins later, at stopBlackout, and rescans then.)
+      this.#stampScanned = true;
       this.#begin();
     } else {
       this.#opened(); // nothing is recorded until the blackout ends

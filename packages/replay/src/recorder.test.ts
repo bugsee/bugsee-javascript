@@ -1789,8 +1789,7 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
 
 describe('createReplayCaptureProvider — the show-password stamp (#770)', () => {
   /** An observer that logs its lifecycle, so the ORDER against `record()` / `takeFullSnapshot()` / `flush()` is visible. */
-  const watched = (target: object = {}) => {
-    const calls: string[] = [];
+  const watched = (target: object = {}, calls: string[] = [], blackout?: BlackoutGate) => {
     class Observer {
       observe() {
         calls.push('observe');
@@ -1820,6 +1819,7 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
       sensitiveStamp: { target, observer: Observer as never },
       adaptiveCheckout: { maxEveryNms: 500 },
       checkoutEveryNms: 10,
+      ...(blackout !== undefined ? { blackout } : {}),
     });
     provider.init(init);
     return { provider, calls, record };
@@ -1835,20 +1835,38 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
   });
 
   it('scans the page for latched reveals and unreached roots at the install, and again at every restart but not twice for the first start (#782)', () => {
-    const scans: string[] = [];
+    const calls: string[] = [];
     const target = {
       querySelectorAll: (selector: string) => {
-        scans.push(selector);
+        calls.push(`scan:${selector}`);
         return [];
       },
     };
-    const { provider, calls } = watched(target);
+    const { provider } = watched(target, calls);
     provider.start(options());
-    expect(calls).toEqual(['observe', 'drain', 'record']);
-    expect(scans).toEqual(['input', '*']); // the install's scan only: nothing changed before the first #begin
-    scans.length = 0;
-    provider.checkout(); // a restart: #begin again
-    expect(scans).toEqual(['input', '*']); // its rescan, after the drain and before record
+    // the install's scan only (nothing changed before the first #begin), then drain and record
+    expect(calls).toEqual(['observe', 'scan:input', 'scan:*', 'drain', 'record']);
+    calls.length = 0;
+    provider.checkout(); // a restart: #begin again, its rescan AFTER the drain and BEFORE record
+    expect(calls).toEqual(['drain', 'scan:input', 'scan:*', 'record']);
+  });
+
+  it('a blackout active at start defers the first snapshot: the rescan happens when it begins, not before (#782)', () => {
+    const calls: string[] = [];
+    const target = {
+      querySelectorAll: (selector: string) => {
+        calls.push(`scan:${selector}`);
+        return [];
+      },
+    };
+    const gate = createBlackoutState();
+    gate.start();
+    const { provider } = watched(target, calls, gate);
+    provider.start(options());
+    expect(calls).toEqual(['observe', 'scan:input', 'scan:*']); // the install's scan, no snapshot
+    calls.length = 0;
+    gate.end(); // the snapshot begins now: it must not rely on the (arbitrarily old) install scan
+    expect(calls).toEqual(['drain', 'scan:input', 'scan:*', 'record']);
   });
 
   it('drains on every event the recorder emits (rrweb takes its own static checkout right after its emit)', () => {
