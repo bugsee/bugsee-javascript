@@ -1,4 +1,4 @@
-import { installNetworkCapture } from '@bugsee/capture';
+import { installNetworkCapture, type ResourceTimingEnv } from '@bugsee/capture';
 import {
   type CaptureAggregator,
   type CaptureDataEntry,
@@ -41,6 +41,11 @@ export interface FrameCaptureOptions {
   captureNetworkBodyWithoutType?: boolean;
   /** Redaction stays ON unless this is exactly `false`. */
   captureNetworkDefaultSanitizer?: boolean;
+  /**
+   * Sub-resource rows of THIS frame document (#831 R5), from its own Resource Timing. Native bakes the value it inherited from the top
+   * launch; absent means OFF here (a frame cannot read the top frame's launch), and a non-boolean fails closed and is reported.
+   */
+  captureResourceTiming?: boolean;
 }
 
 /** The resolved, validated configuration of a frame's capture. */
@@ -51,6 +56,7 @@ export interface FrameCaptureConfig {
   readonly maxBodyBytes: number;
   readonly bodyWithoutType: boolean;
   readonly sanitize: boolean;
+  readonly captureResourceTiming: boolean;
 }
 
 /** The ceiling of one message (characters), derived from the body cap native passed: a body byte can take 6 JSON characters. */
@@ -67,6 +73,22 @@ export const FRAME_BUDGET = {
   maxBytes: 32 * 1_048_576,
   maxVerdicts: 4096,
 } as const;
+
+/**
+ * Resource rows are the LOWEST priority class of the frame budget (#831 R5): a pair is admitted only while the shared request bucket still
+ * holds `reserveTokens` and the byte budget still leaves `reserveBytesShare` of itself free, so console, error, masking and network rows
+ * are never starved by a busy page's scripts and styles. Per frame document: the source's own burst of 100 resources (200 rows) and a
+ * session cap of 1,000 rows (500 pairs); both live inside the frame's existing budget.
+ */
+export const FRAME_RESOURCE_BUDGET = {
+  burstResources: 100,
+  maxRows: 1000,
+  reserveTokens: 100,
+  reserveBytesShare: 0.5,
+  maxInitiatorChars: 64,
+} as const;
+
+const FRAME_RESOURCE_WINDOW_MS = 15 * 60 * 1000;
 
 /** The JS date range, in ms (`Date` refuses anything beyond it). Native DROPS a frame row whose `o` is outside it and clamps `ts`. */
 export const MAX_DATE_MS = 8.64e15;
@@ -193,6 +215,7 @@ export function parseFrameCapture(
     // Only a real `true` enables it (the top frame's rule).
     bodyWithoutType: get('captureNetworkBodyWithoutType') === true,
     sanitize: sanitizer !== false,
+    captureResourceTiming: flag('captureResourceTiming', false),
   };
 }
 
@@ -220,6 +243,8 @@ export function createRowAdmission(
   admit(id: string, stage: string, size: number, stream?: boolean): boolean;
   /** An unadmitted request whose first row cannot be sent is refused whole, without spending the budget. */
   refuse(id: string): void;
+  /** A resource PAIR (both rows, `size` characters in all), lowest priority: spends one request token and the bytes, never the reserve. */
+  admitResource(size: number): boolean;
 } {
   // Three bounded tables. A started request is NEVER stranded to make room: an admitted HTTP request is forgotten only once it has
   // finished (`complete`/`error`/`abort`: a second `complete` may amend it, and then is judged as a new row) or has been silent for
@@ -241,14 +266,14 @@ export function createRowAdmission(
     let last = now();
     let bytes = 0;
     return {
-      spend(size: number): boolean {
+      spend(size: number, reserveTokens = 0, reserveBytes = 0): boolean {
         const at = now();
         tokens = MathMin(
           FRAME_BUDGET.burst,
           tokens + ((at - last) / 1000) * FRAME_BUDGET.rowsPerSecond,
         );
         last = at;
-        if (tokens < 1 || bytes + size > maxBytes) {
+        if (tokens < 1 + reserveTokens || bytes + size + reserveBytes > maxBytes) {
           return false;
         }
         tokens -= 1;
@@ -335,6 +360,13 @@ export function createRowAdmission(
         refuseId(id);
       }
     },
+    admitResource(size) {
+      return requests.spend(
+        size,
+        FRAME_RESOURCE_BUDGET.reserveTokens,
+        maxBytes * FRAME_RESOURCE_BUDGET.reserveBytesShare,
+      );
+    },
   };
 }
 
@@ -348,6 +380,8 @@ export interface FrameCaptureSeams {
   tableCapacity?: number;
   /** The byte budget of requests and of streamed messages (default `FRAME_BUDGET.maxBytes`). */
   budgetBytes?: number;
+  /** The Resource Timing surfaces (default: the real globals). */
+  resourceTimingEnv?: ResourceTimingEnv;
 }
 
 /** A running frame capture. */
@@ -383,6 +417,7 @@ export function startFrameCapture(
   const admission = createRowAdmission(now, seams.tableCapacity, seams.budgetBytes);
   let seq = 0;
   let reportedOversize = false;
+  let heldBefore: { id: string; payload: string; timestamp: number } | undefined;
 
   const addEntry = (entry: CaptureDataEntry): void => {
     /* v8 ignore next 3 -- the network provider emits only `network` entries; this guards the contract */
@@ -399,18 +434,51 @@ export function startFrameCapture(
     const mechanism = typeof rawMechanism === 'string' ? rawMechanism : '';
     const payload = entry.serialize();
     const timestamp = clampToDateRange(entry.timestamp, Date.now());
-    const build = (body: string): string =>
+    const build = (
+      body: string,
+      at: number = timestamp,
+      sequence: number = seq,
+      mono: number = now(),
+    ): string =>
       encode(
         frameMessage({
           frameId,
-          seq,
-          timestamp,
-          mono: now(),
+          seq: sequence,
+          timestamp: at,
+          mono,
           timeOrigin,
           payload: body,
           redacted: config.sanitize,
         }),
       );
+    if (mechanism === 'resource') {
+      // A sub-resource PAIR (#831 R5): the provider emits the `before` and its `complete` back to back, so the `before` waits for its
+      // `complete` and the two are admitted as a unit (lowest priority) and posted consecutively: nothing of this frame between them,
+      // the same `mono` read once, `s` increasing in SEND order whatever the back-dated `timestamp`.
+      if (stage === 'before') {
+        heldBefore = { id, payload, timestamp };
+        return;
+      }
+      const before = heldBefore;
+      heldBefore = undefined;
+      /* v8 ignore next 3 -- contract guard: the provider emits a resource's `before` and `complete` back to back, never a lone one */
+      if (stage !== 'complete' || before === undefined || before.id !== id) {
+        return;
+      }
+      const mono = now();
+      const first = build(before.payload, before.timestamp, seq, mono);
+      const second = build(payload, timestamp, seq + 1, mono);
+      if (first.length > ceiling || second.length > ceiling) {
+        return;
+      }
+      if (!admission.admitResource(first.length + second.length)) {
+        return;
+      }
+      seq += 2;
+      sink.post(first);
+      sink.post(second);
+      return;
+    }
     let message = build(payload);
     // The ceiling bounds the WHOLE message (native limits the message, not the payload). A row over it that carries a body is re-sent
     // WITHOUT the body, marked the way the top frame marks an over-cap body (`body: null`, `no_body_reason: 'size_too_large'`, see
@@ -459,25 +527,55 @@ export function startFrameCapture(
     clear: noop,
   };
   const network = installNetworkCapture({
+    carrier: global as object,
     captureBodies: config.captureBodies,
     maxBodyBytes: config.maxBodyBytes,
     ...(config.captureWebSocket ? {} : { captureWebSocket: false }),
+    ...(config.captureResourceTiming
+      ? {
+          captureResourceTiming: true,
+          // The frame has no `duration` option: the recording window is native's to apply, so the source's own is only a coarse bound.
+          resourceTiming: {
+            ...(seams.resourceTimingEnv !== undefined ? { env: seams.resourceTimingEnv } : {}),
+            urlKey: true,
+            recordingWindowMs: FRAME_RESOURCE_WINDOW_MS,
+            burst: FRAME_RESOURCE_BUDGET.burstResources,
+            maxPerSession: FRAME_RESOURCE_BUDGET.maxRows,
+            ...(sinkError !== undefined ? { onError: sinkError } : {}),
+          },
+        }
+      : {}),
   });
-  network.provider.init({
+  const options = createOptionsContainer({
+    [BugseeOption.CaptureNetworkBodies]: config.captureBodies,
+    [BugseeOption.CaptureNetworkBodySizeLimit]: config.maxBodyBytes,
+    [BugseeOption.CaptureNetworkBodyWithoutType]: config.bodyWithoutType,
+    [BugseeOption.CaptureNetworkDefaultSanitizer]: config.sanitize,
+  });
+  const init = {
     captureAggregator: aggregator,
     operations: { registerObserver: observe, onOperation: noop },
-  } as CaptureProviderInit);
-  network.provider.start(
-    createOptionsContainer({
-      [BugseeOption.CaptureNetworkBodies]: config.captureBodies,
-      [BugseeOption.CaptureNetworkBodySizeLimit]: config.maxBodyBytes,
-      [BugseeOption.CaptureNetworkBodyWithoutType]: config.bodyWithoutType,
-      [BugseeOption.CaptureNetworkDefaultSanitizer]: config.sanitize,
-    }),
-  );
+  } as CaptureProviderInit;
+  network.provider.init(init);
+  network.provider.start(options);
+  const resourceTiming = network.resourceTiming;
+  // Entries still waiting out the failed-load hold are written when the frame is hidden and when capture stops.
+  const flushHeld = (): void => neverThrow(() => resourceTiming?.source.flushHeld(), sinkError);
+  const listener = global as {
+    addEventListener?: (type: string, handler: () => void) => void;
+    removeEventListener?: (type: string, handler: () => void) => void;
+  };
+  if (resourceTiming !== undefined) {
+    resourceTiming.provider.init(init);
+    resourceTiming.provider.start(options);
+    neverThrow(() => listener.addEventListener?.('pagehide', flushHeld), sinkError);
+  }
   return {
     frameId,
     stop(): void {
+      flushHeld();
+      neverThrow(() => listener.removeEventListener?.('pagehide', flushHeld), sinkError);
+      neverThrow(() => resourceTiming?.provider.stop(), sinkError);
       neverThrow(() => network.provider.stop(), sinkError);
     },
   };

@@ -46,13 +46,10 @@ describe('parseFrameCapture', () => {
     expect(seen).toEqual([]);
   });
 
-  it('ignores unknown keys inside `capture` silently (a newer native may pass e.g. captureResourceTiming): no report, capture on', () => {
+  it('ignores unknown keys inside `capture` silently: no report, capture on, resource timing off (absent = off)', () => {
     const { seen, onError } = errors();
     expect(
-      parseFrameCapture(
-        { transport: 'webkit', captureResourceTiming: true, somethingNew: { a: 1 }, 7: 'x' },
-        onError,
-      ),
+      parseFrameCapture({ transport: 'webkit', somethingNew: { a: 1 }, 7: 'x' }, onError),
     ).toEqual({
       transport: 'webkit',
       captureWebSocket: true,
@@ -60,8 +57,31 @@ describe('parseFrameCapture', () => {
       maxBodyBytes: 20480,
       bodyWithoutType: false,
       sanitize: true,
+      captureResourceTiming: false,
     });
     expect(seen).toEqual([]);
+  });
+
+  it('captureResourceTiming: a boolean is taken as given; absent is OFF; a non-boolean fails closed and is reported once', () => {
+    const on = errors();
+    expect(
+      parseFrameCapture({ transport: 'webkit', captureResourceTiming: true }, on.onError)
+        ?.captureResourceTiming,
+    ).toBe(true);
+    expect(on.seen).toEqual([]);
+    const off = errors();
+    expect(
+      parseFrameCapture({ transport: 'webkit', captureResourceTiming: false }, off.onError)
+        ?.captureResourceTiming,
+    ).toBe(false);
+    expect(off.seen).toEqual([]);
+    const bad = errors();
+    expect(
+      parseFrameCapture({ transport: 'webkit', captureResourceTiming: 'yes' }, bad.onError)
+        ?.captureResourceTiming,
+    ).toBe(false);
+    expect(bad.seen).toHaveLength(1);
+    expect(String(bad.seen[0])).toContain('captureResourceTiming must be a boolean');
   });
 
   it('is off and reported for a non-object or a missing/unknown transport', () => {
@@ -83,6 +103,7 @@ describe('parseFrameCapture', () => {
       maxBodyBytes: 20480,
       bodyWithoutType: false,
       sanitize: true,
+      captureResourceTiming: false,
     });
   });
 
@@ -103,6 +124,7 @@ describe('parseFrameCapture', () => {
       maxBodyBytes: 163840,
       bodyWithoutType: true,
       sanitize: false,
+      captureResourceTiming: false,
     });
   });
 
@@ -135,6 +157,7 @@ describe('parseFrameCapture', () => {
       captureBodies: false,
       bodyWithoutType: false, // only a real `true` enables it
       sanitize: true, // only an exact `false` turns redaction off
+      captureResourceTiming: false,
     });
     expect(seen).toHaveLength(2);
   });
@@ -500,6 +523,7 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     maxBodyBytes: 20480,
     bodyWithoutType: false,
     sanitize: true,
+    captureResourceTiming: false,
     ...over,
   });
 
@@ -837,6 +861,7 @@ describe('startFrameCapture: a completion over the ceiling because of its header
         maxBodyBytes: 0,
         bodyWithoutType: false,
         sanitize: true,
+        captureResourceTiming: false,
       },
       undefined,
       { global: sinkGlobal(rows) },
@@ -959,6 +984,7 @@ describe('startFrameCapture: an entry timestamp the page made unusable', () => {
         maxBodyBytes: 0,
         bodyWithoutType: false,
         sanitize: true,
+        captureResourceTiming: false,
       },
       undefined,
       { global: sinkGlobal(rows), timeOrigin: 1_700_000_000_000 },
@@ -1011,6 +1037,7 @@ describe('startFrameCapture: a real WebSocket wrapper classifies connections as 
           maxBodyBytes: 0,
           bodyWithoutType: false,
           sanitize: true,
+          captureResourceTiming: false,
         },
         undefined,
         { global: sinkGlobal(rows), tableCapacity: 2 },
@@ -1028,5 +1055,245 @@ describe('startFrameCapture: a real WebSocket wrapper classifies connections as 
       g2.WebSocket = realWs;
       delete g2.__BUGSEE__;
     }
+  });
+});
+
+describe('createRowAdmission: resource pairs are the lowest priority', () => {
+  it('admits a pair only while the shared bucket keeps its reserve (100 tokens) and half of the bytes are free', () => {
+    const t = 0;
+    const a = createRowAdmission(() => t, undefined, 1000);
+    // the bucket starts at 200 tokens, the reserve is 100: exactly 100 pairs, then the rest is for other rows
+    let admitted = 0;
+    for (let i = 0; i < 150; i++) if (a.admitResource(1)) admitted++;
+    expect(admitted).toBe(100);
+    // the reserve is still there for ordinary requests
+    for (let i = 0; i < 100; i++) expect(a.admit(`n${i}`, 'before', 1)).toBe(true);
+  });
+
+  it('never spends the bytes reserve (half of the budget) and a refusal spends nothing', () => {
+    const t = 0;
+    const a = createRowAdmission(() => t, undefined, 1000);
+    expect(a.admitResource(400)).toBe(true);
+    expect(a.admitResource(101)).toBe(false); // 400 + 101 + 500 reserve > 1000
+    expect(a.admitResource(100)).toBe(true); // 500 + 500 = 1000: exactly the reserve left
+    expect(a.admit('other', 'before', 500)).toBe(true); // ordinary rows still get the reserved half
+  });
+});
+
+describe('startFrameCapture: sub-resource rows (#831 R5)', () => {
+  type Entry = Record<string, unknown>;
+  const fakeEnv = () => {
+    const cbs: Array<(l: { getEntries(): Entry[] }) => void> = [];
+    let perfNow = 5000;
+    class FakePO {
+      static supportedEntryTypes = ['resource'];
+      constructor(cb: (l: { getEntries(): Entry[] }) => void) {
+        cbs.push(cb);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    return {
+      cbs,
+      tick: (ms: number) => {
+        perfNow += ms;
+      },
+      deliver: (...entries: Entry[]) => {
+        for (const cb of cbs) cb({ getEntries: () => entries });
+      },
+      env: {
+        PerformanceObserver: FakePO as never,
+        performance: { now: () => perfNow, timeOrigin: 1_700_000_000_000 },
+        timeOrigin: 1_700_000_000_000,
+        now: () => 1_700_000_005_000,
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+      },
+    };
+  };
+  const base = {
+    transport: 'android' as const,
+    captureWebSocket: true,
+    captureBodies: true,
+    maxBodyBytes: 20480,
+    bodyWithoutType: false,
+    sanitize: true,
+    captureResourceTiming: true,
+  };
+  const entry = (i: number, over: Entry = {}): Entry => ({
+    name: `https://cdn.test/a${i}.js`,
+    initiatorType: 'script',
+    startTime: 4000 + i,
+    duration: 50,
+    responseEnd: 4050 + i,
+    responseStatus: 200,
+    ...over,
+  });
+  let monoTick = 100;
+  const start = (cfg = base) => {
+    const rows: string[] = [];
+    const f = fakeEnv();
+    const capture = startFrameCapture(cfg, undefined, {
+      // a clock that moves on every read, so a `mono` read twice would differ
+      global: {
+        ...sinkGlobal(rows),
+        performance: { now: () => (monoTick += 1), timeOrigin: 1_700_000_000_000 },
+      },
+      frameId: '9f3c1a0b7d2e44a1',
+      timeOrigin: 1_700_000_000_000,
+      resourceTimingEnv: f.env as never,
+    });
+    const parsed = () =>
+      rows.map(
+        (r) =>
+          JSON.parse(r) as {
+            s: number;
+            ts: number;
+            mono: number;
+            o: number;
+            f: string;
+            p: { data: Record<string, unknown> } | string;
+          },
+      );
+    return { rows, f, capture, parsed };
+  };
+  const data = (m: { p: unknown }) =>
+    (typeof m.p === 'string' ? JSON.parse(m.p) : m.p) as {
+      timestamp: number;
+      data: Record<string, unknown>;
+    };
+
+  it('is OFF unless captureResourceTiming is true: no observer, no rows', () => {
+    const rows: string[] = [];
+    const f = fakeEnv();
+    startFrameCapture({ ...base, captureResourceTiming: false }, undefined, {
+      global: sinkGlobal(rows),
+      resourceTimingEnv: f.env as never,
+    });
+    expect(f.cbs).toHaveLength(0);
+  });
+
+  it('sends each resource as a before then its complete, back to back: same o, id, mono; finish on the before; s in send order', () => {
+    const t = start();
+    t.f.deliver(entry(1), entry(2), entry(3));
+    const msgs = t.parsed();
+    expect(msgs).toHaveLength(6);
+    msgs.forEach((m, i) => {
+      expect(m.s).toBe(i); // strictly increasing in SEND order
+      expect(m.f).toBe('9f3c1a0b7d2e44a1');
+      expect(m.o).toBe(1_700_000_000_000);
+    });
+    for (let i = 0; i < 6; i += 2) {
+      const b = data(msgs[i] as never);
+      const c = data(msgs[i + 1] as never);
+      expect(b.data.type).toBe('before');
+      expect(c.data.type).toBe('complete');
+      expect(b.data.mechanism).toBe('resource');
+      expect(c.data.id).toBe(b.data.id);
+      expect(msgs[i]?.mono).toBe(msgs[i + 1]?.mono); // read once for the pair
+      expect(b.data.initiator).toBe('script');
+      expect(c.data.initiator).toBe('script');
+      expect(msgs[i]?.ts).toBe(1_700_000_000_000 + 4000 + (i / 2 + 1)); // the before is stamped at the entry's start
+      expect(b.data.finish).toBe(msgs[i + 1]?.ts);
+      expect(c.data).not.toHaveProperty('finish');
+      expect(msgs[i + 1]?.ts).toBeGreaterThanOrEqual(msgs[i]?.ts as number);
+    }
+    // back-dated ts (the entries' own times, before `now`) never reorders `s`
+    expect(Math.max(...msgs.map((m) => m.ts))).toBeLessThan(1_700_000_005_000);
+    t.capture.stop();
+  });
+
+  it('a pair is atomic: refused as a unit when the budget has no room, never a lone before or complete', () => {
+    const rows: string[] = [];
+    const f = fakeEnv();
+    const capture = startFrameCapture(base, undefined, {
+      global: sinkGlobal(rows),
+      timeOrigin: 1_700_000_000_000,
+      resourceTimingEnv: f.env as never,
+      budgetBytes: 6000, // the byte reserve (half) leaves room for only a few pairs
+    });
+    f.deliver(...Array.from({ length: 20 }, (_, i) => entry(i)));
+    expect(rows.length % 2).toBe(0);
+    const types = rows.map((r) => data(JSON.parse(r) as { p: unknown }).data.type);
+    expect(types).toEqual(types.map((_, i) => (i % 2 === 0 ? 'before' : 'complete')));
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(40); // the byte reserve refused the rest, whole pairs only
+    capture.stop();
+  });
+
+  it('never interleaves two pairs of one frame: a before is always followed by its own complete', () => {
+    const t = start();
+    t.f.deliver(entry(1));
+    t.f.deliver(entry(2));
+    const ids = t.parsed().map((m) => data(m as never).data);
+    for (let i = 0; i < ids.length; i += 2) {
+      expect(ids[i]?.type).toBe('before');
+      expect(ids[i + 1]?.type).toBe('complete');
+      expect(ids[i + 1]?.id).toBe(ids[i]?.id);
+    }
+  });
+
+  it('a fetch row and resource rows share the frame sequence `s` without gaps', async () => {
+    const rows: string[] = [];
+    const f = fakeEnv();
+    g.fetch = async () =>
+      new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } });
+    const capture = startFrameCapture(base, undefined, {
+      global: sinkGlobal(rows),
+      timeOrigin: 1_700_000_000_000,
+      resourceTimingEnv: f.env as never,
+    });
+    f.deliver(entry(1));
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+    await new Promise((r) => setTimeout(r, 0));
+    f.deliver(entry(2));
+    capture.stop();
+    const seqs = rows.map((r) => (JSON.parse(r) as { s: number }).s);
+    expect(seqs).toEqual(seqs.map((_, i) => i));
+    expect(rows.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('truncates a long initiator to 64 characters on both rows', () => {
+    const t = start();
+    t.f.deliver(entry(1, { initiatorType: 'x'.repeat(100) }));
+    const [b, c] = t.parsed().map((m) => data(m as never).data);
+    expect(String(b?.initiator)).toHaveLength(64);
+    expect(String(c?.initiator)).toHaveLength(64);
+    t.capture.stop();
+  });
+
+  it('caps one frame document at 100 resources in the first burst and 1,000 rows (500 pairs) per session', () => {
+    const t = start();
+    t.f.deliver(...Array.from({ length: 150 }, (_, i) => entry(i)));
+    expect(t.rows).toHaveLength(200); // the burst of 100 resources
+    t.capture.stop();
+  });
+
+  it('drops a pair whose row exceeds the message ceiling (never a lone before)', () => {
+    const t = start();
+    t.f.deliver(entry(1, { name: `https://cdn.test/${'a'.repeat(1_200_000)}.js` }), entry(2));
+    const ids = t.parsed().map((m) => String(data(m as never).data.url));
+    expect(ids.some((u) => u.length > 1_000_000)).toBe(false);
+    expect(t.rows).toHaveLength(2); // only the small pair
+    t.capture.stop();
+  });
+
+  it('stops at 1,000 rows (500 pairs) for the frame document, whatever the refill', () => {
+    const t = start();
+    for (let round = 0; round < 8; round++) {
+      t.f.deliver(...Array.from({ length: 100 }, (_, i) => entry(round * 100 + i)));
+      t.f.tick(10_000);
+      monoTick += 10_000; // the frame budget refills on its own clock
+    }
+    expect(t.rows).toHaveLength(1000);
+    t.capture.stop();
+  });
+
+  it('stop() releases the observer and flushes held rows; later entries are not sent', () => {
+    const t = start();
+    t.capture.stop();
+    const before = t.rows.length;
+    t.f.deliver(entry(9));
+    expect(t.rows.length).toBe(before);
   });
 });
