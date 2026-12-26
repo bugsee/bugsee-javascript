@@ -359,6 +359,10 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   native recording a page that asked to be dark, and logs/network keep flowing during a blackout). A stopped session's `bye` can be
   evicted by a newer session's rows (native resets on `hello`). A row whose kind cannot be read (the page replaced
   `RegExp.prototype.exec`) is kept like a state message: the worst case is a stale row native discards.
+- `post` never throws: the nonce splice is guarded (a page that broke `String.prototype` leaves the row unstamped, which native drops as
+  forged). Rows left behind by a flush WITH a sink present (re-entrant rows) are re-armed from a budget of their own (40, refilled by a
+  clean flush), outside the late-attach budget, so a sink that appears after the tries were spent still gets them and a sink that keeps
+  failing cannot spin. `end()` (a stop, also from inside `onError` during a flush) delivers a held `bye` at once when a sink exists.
 - One flush takes at most the rows held when it started; rows pushed during it (a failing sink whose `onError` logs, which the SDK
   captures and posts again) wait for the next flush (armed from the end of this one), so a flush cannot loop forever, and a post made
   during or right after it queues behind them to keep the order. Only one retry chain runs: an overdue replacement retires the old one.

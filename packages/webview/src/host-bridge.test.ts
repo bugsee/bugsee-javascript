@@ -1099,4 +1099,123 @@ describe('createHostBridge — late attach (#838)', () => {
     t.timers.pop()?.(); // the newest chain (the first was replaced when it went overdue)
     expect(sends).toBe(2); // the fresh row, then the row its failure logged (sent by the post the drop report makes), nothing retaken inside the flush
   });
+
+  it('post never throws even when the page broke String.prototype (a stamp that cannot be applied leaves the row unstamped, which native drops)', () => {
+    const t = setup();
+    const bridge = t.make({ nonce: 'n' });
+    const spy = vi.spyOn(String.prototype, 'startsWith').mockImplementation(() => {
+      throw new Error('hostile');
+    });
+    try {
+      expect(() => bridge.post('{"b":2,"k":"entry"}')).not.toThrow(); // held
+      t.attach();
+      expect(() => bridge.post('{"b":2,"k":"entry","i":2}')).not.toThrow(); // direct
+    } finally {
+      spy.mockRestore();
+    }
+    expect(t.posted.some((r) => r.includes('"n":"n"'))).toBe(false);
+    expect(t.posted).toHaveLength(2);
+  });
+
+  it('rows left behind by a flush with the sink present are delivered even after the late-attach tries are spent', () => {
+    const t = setup();
+    let bridge: ReturnType<typeof createHostBridge>;
+    let fail = true;
+    let logOnce = true;
+    bridge = t.make({
+      onError: () => {
+        if (logOnce) {
+          logOnce = false;
+          bridge.post('{"b":2,"k":"entry","i":"log"}');
+        }
+      },
+    });
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    while (t.timers.length > 0) {
+      t.timers.shift()?.(); // all 40 late-attach tries, no sink
+    }
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        if (fail) {
+          fail = false;
+          throw new Error('down once');
+        }
+        t.posted.push(raw);
+      },
+    };
+    bridge.post('{"b":2,"k":"blackout","a":true}'); // flush: the sink throws once, onError logs (held), the blackout queues behind it
+    for (let i = 0; i < 5 && t.timers.length > 0; i += 1) {
+      t.timers.shift()?.();
+    }
+    const kinds = t.posted.map((r) => (JSON.parse(r) as { k: string }).k);
+    expect(kinds).toContain('blackout');
+    expect(t.posted.join('')).toContain('"log"');
+  });
+
+  it('a sink that keeps failing into a logging onError cannot spin the leftover retry forever', () => {
+    const t = setup();
+    let bridge: ReturnType<typeof createHostBridge>;
+    bridge = t.make({ onError: () => bridge.post('{"b":2,"k":"entry","i":"log"}') });
+    t.attach();
+    t.global.BugseeBridge = {
+      post: () => {
+        throw new Error('down');
+      },
+    };
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    let fired = 0;
+    while (t.timers.length > 0 && fired < 1000) {
+      t.timers.shift()?.();
+      fired += 1;
+    }
+    expect(fired).toBeLessThan(1000);
+  });
+
+  it('a stop from inside onError during a flush still delivers the bye held behind the rest', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    let bridge: ReturnType<typeof createHostBridge>;
+    let stopped = false;
+    bridge = t.make({
+      ring,
+      onError: () => {
+        if (!stopped) {
+          stopped = true;
+          bridge.post('{"b":2,"k":"bye"}');
+          bridge.end();
+        }
+      },
+    });
+    bridge.post('{"b":2,"k":"hello"}');
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    let n = 0;
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        n += 1;
+        if (n === 2) {
+          throw new Error('down'); // the entry: onError stops the client mid-flush
+        }
+        t.posted.push(raw);
+      },
+    };
+    t.timers.shift()?.();
+    expect(t.posted.map((r) => (JSON.parse(r) as { k: string }).k)).toEqual(['hello', 'bye']);
+    expect(ring.size).toBe(0);
+  });
+
+  it('end() delivers a held bye at once when the sink has appeared since, and holds it otherwise', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const bridge = t.make({ ring });
+    bridge.post('{"b":2,"k":"hello"}');
+    bridge.post('{"b":2,"k":"bye"}');
+    t.attach();
+    bridge.end();
+    expect(t.posted.map((r) => (JSON.parse(r) as { k: string }).k)).toEqual(['hello', 'bye']);
+    const other = t.make({ ring: createPendingRing() });
+    t.global.BugseeBridge = undefined;
+    other.post('{"b":2,"k":"bye"}');
+    other.end();
+    expect(t.posted).toHaveLength(2);
+  });
 });
