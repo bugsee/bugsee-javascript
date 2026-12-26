@@ -68,11 +68,15 @@ const observeShadowRoots = (watch: Watch | undefined, node: unknown): void => {
   try {
     for (const root of openShadowRootsIn(node)) {
       if (typeof root !== 'object' || root === null || watch.roots.has(root)) continue;
-      watch.roots.add(root);
-      watch.observer.observe(root, OPTIONS);
+      try {
+        watch.observer.observe(root, OPTIONS);
+        watch.roots.add(root); // only once it is observed: a root that refused is tried again at the next sight of it
+      } catch {
+        /* a root that cannot be observed is left to the read-time latch; the others still are */
+      }
     }
   } catch {
-    /* a root that cannot be observed is left to the read-time latch */
+    /* the roots could not be listed */
   }
 };
 

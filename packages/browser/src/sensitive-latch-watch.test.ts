@@ -302,4 +302,29 @@ describe('open shadow roots (#803 item 4)', () => {
       ] as never),
     ).not.toThrow();
   });
+
+  it('a root the observer refuses does not stop the others, and is tried again at the next sight', () => {
+    const { Observer, instances } = fakeObserver();
+    const bad = host();
+    const good = host();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const inst = instances[0];
+    if (inst === undefined) throw new Error('no observer');
+    let refuse = true;
+    inst.observe.mockImplementation((t: unknown) => {
+      if (refuse && t === bad.root) throw new Error('refused');
+    });
+    const record = {
+      type: 'childList',
+      target: {},
+      addedNodes: [bad.node, good.node],
+      removedNodes: [],
+    };
+    inst.deliver([record] as never);
+    expect(inst.observe).toHaveBeenCalledWith(good.root, expect.anything());
+    refuse = false;
+    inst.deliver([record] as never);
+    expect(inst.observe.mock.calls.filter(([t]) => t === bad.root)).toHaveLength(2);
+    expect(inst.observe.mock.calls.filter(([t]) => t === good.root)).toHaveLength(1);
+  });
 });

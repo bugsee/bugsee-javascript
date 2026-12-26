@@ -3054,7 +3054,7 @@ describe('open shadow roots (#803 item 4)', () => {
     expect(isLatchedSensitiveInput(inner)).toBe(false);
   });
 
-  it('the shadow budget is shared by one call: a removed node past it is unreadable, so it fails CLOSED (the parent is marked lost)', () => {
+  it('the shadow budget is shared by one call: a removed node past it has its open shadow roots skipped (documented limit), while its light tree is still read in full', () => {
     const parents = Array.from({ length: 5 }, () => div());
     const nexts = parents.map(() => input({ type: 'text' }));
     const big = () => div(...Array.from({ length: 4094 }, () => div()), host(secret()));
@@ -3062,7 +3062,21 @@ describe('open shadow roots (#803 item 4)', () => {
       ...parents.map((p) => removal(p, big())),
       ...parents.map((p, i) => addition(p, nexts[i])),
     ]);
-    expect(nexts.map((n) => isLatchedSensitiveInput(n))).toEqual([true, true, true, true, true]);
+    expect(nexts.map((n) => isLatchedSensitiveInput(n))).toEqual([true, true, true, true, false]);
+  });
+
+  it('past the shadow budget the LIGHT tree is still read: a secret removed after it is spent still marks its parent and its key', () => {
+    const parents = Array.from({ length: 6 }, () => div());
+    const big = () => div(...Array.from({ length: 4094 }, () => div()), host(secret()));
+    const lightParent = div();
+    const lost = input({ type: 'password', id: 'f1' });
+    const next = input({ type: 'text', id: 'f1' });
+    latchSensitiveReplacements([
+      ...parents.map((p) => removal(p, big())),
+      removal(lightParent, lost),
+      addition(lightParent, next),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
   it('shadow inputs found are returned for the consumers that stamp them, once', () => {

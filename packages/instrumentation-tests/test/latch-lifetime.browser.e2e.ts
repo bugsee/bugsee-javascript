@@ -604,12 +604,16 @@ describe('a toggle replaces a field row, not a form or a page (#803 item 3)', ()
     await page.evaluate(
       `document.getElementById('root').innerHTML='<div id="slot"><lazy-field id="a"></lazy-field></div>'`,
     );
-    await wait(200);
+    await page.waitForFunction(
+      () => document.getElementById('a')?.shadowRoot?.getElementById('inner') != null,
+    );
     expect(await innerMasked('a')).toBe(true);
     await page.evaluate(
       `const n=document.createElement('lazy-field');n.id='b';n.setAttribute('kind','text');document.getElementById('slot').replaceChildren(n)`,
     );
-    await wait(250);
+    await page.waitForFunction(
+      () => document.getElementById('b')?.shadowRoot?.getElementById('inner') != null,
+    );
     expect(await innerMasked('b')).toBe(true);
   }, 30_000);
 });
