@@ -79,6 +79,7 @@ import {
   ObjectDefineProperty,
   ObjectFreeze,
   ObjectKeys,
+  ReflectApply,
   randomId,
   reportGuarded,
   withGuardedOnError,
@@ -166,6 +167,19 @@ const WEBVIEW_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
  * bootstrap holds in a closure the page never sees.
  */
 const launchedClients = new WeakMap<object, Bugsee>();
+// `WeakMap.prototype.get/set/delete` are page-patchable: a patched `get` runs with the map as `this` and can call the original to take the bridge
+// slot (and with it the held, nonce-stamped rows) or the live client. The module's maps are read and written through the methods pinned at load (#859).
+const pinnedWeakGet = WeakMap.prototype.get;
+const pinnedWeakSet = WeakMap.prototype.set;
+const pinnedWeakDelete = WeakMap.prototype.delete;
+const weakGet = <V>(map: WeakMap<object, V>, key: object): V | undefined =>
+  ReflectApply(pinnedWeakGet, map, [key]) as V | undefined;
+const weakSet = <V>(map: WeakMap<object, V>, key: object, value: V): void => {
+  ReflectApply(pinnedWeakSet, map, [key, value]);
+};
+const weakDelete = (map: WeakMap<object, unknown>, key: object): void => {
+  ReflectApply(pinnedWeakDelete, map, [key]);
+};
 const carrierKey = (carrier: object | undefined): object => carrier ?? globalThis;
 
 // The capture FileTypes this SDK emits — declared in the hello. Native records them nowhere and they decide
@@ -470,7 +484,7 @@ function bridgeSlotFor(
   global: object,
   onError: ((error: unknown) => void) | undefined,
 ): BridgeSlot {
-  const existing = BRIDGE_SLOTS.get(global);
+  const existing = weakGet(BRIDGE_SLOTS, global);
   if (existing !== undefined) {
     return existing; // a previous launch already closed the binding on this global
   }
@@ -502,7 +516,7 @@ function bridgeSlotFor(
   }
   // Cached either way, so a repeat launch does not retry a defineProperty that is guaranteed to throw and
   // re-report the same failure once per launch.
-  BRIDGE_SLOTS.set(global, slot);
+  weakSet(BRIDGE_SLOTS, global, slot);
   return slot;
 }
 
@@ -598,7 +612,7 @@ export function launchWithSeams(
   // Looked up by the carrier AND by the control global: `carrier` is a page-suppliable option (a fresh `{}` would
   // otherwise look like a first launch), but the page cannot make the native bridge global a different object.
   const launchedClient =
-    launchedClients.get(carrierKey(carrier)) ?? launchedClients.get(global as object);
+    weakGet(launchedClients, carrierKey(carrier)) ?? weakGet(launchedClients, global as object);
   if (getCarrierClient<unknown>(carrier) !== undefined || launchedClient !== undefined) {
     options.onError?.(
       new Error(
@@ -896,8 +910,8 @@ export function launchWithSeams(
         return client.stop(timeout);
       },
     };
-    launchedClients.set(carrierKey(carrier), publicClient);
-    launchedClients.set(global as object, publicClient);
+    weakSet(launchedClients, carrierKey(carrier), publicClient);
+    weakSet(launchedClients, global as object, publicClient);
     setCarrierClient(carrierFacadeFor(publicClient), carrier);
     return publicClient;
   }
@@ -1341,8 +1355,8 @@ export function launchWithSeams(
       neverThrow(() => clearCarrierClient(facade, carrier), options.onError);
       neverThrow(() => {
         for (const key of [carrierKey(carrier), global as object]) {
-          if (launchedClients.get(key) === publicClient) {
-            launchedClients.delete(key);
+          if (weakGet(launchedClients, key) === publicClient) {
+            weakDelete(launchedClients, key);
           }
         }
       }, options.onError);
@@ -1357,8 +1371,8 @@ export function launchWithSeams(
       return stopCore(timeout);
     },
   };
-  launchedClients.set(carrierKey(carrier), publicClient);
-  launchedClients.set(global as object, publicClient);
+  weakSet(launchedClients, carrierKey(carrier), publicClient);
+  weakSet(launchedClients, global as object, publicClient);
   setCarrierClient(facade, carrier);
   setCarrierStatus(BugseeStatus.Launched, carrier); // what a repeat launch from another module copy reports
   return publicClient;

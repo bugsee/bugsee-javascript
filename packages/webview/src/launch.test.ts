@@ -3813,6 +3813,40 @@ describe('sub-frame obscuring failures never escape launch()', () => {
   });
 });
 
+describe('a page that patches WeakMap.prototype (#859)', () => {
+  it('never sees the bridge slot (and so its held, nonce-stamped rows) through get/set', () => {
+    const proto = WeakMap.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const originals = {
+      get: proto.get as (...a: unknown[]) => unknown,
+      set: proto.set as (...a: unknown[]) => unknown,
+    };
+    let leaks = 0;
+    const isSlot = (value: unknown): boolean =>
+      typeof value === 'object' && value !== null && 'ring' in value;
+    const watch = (value: unknown): void => {
+      if (isSlot(value)) leaks += 1;
+    };
+    proto.get = function (this: WeakMap<object, unknown>, key: unknown): unknown {
+      const result = originals.get.call(this, key);
+      watch(result);
+      return result;
+    };
+    proto.set = function (this: WeakMap<object, unknown>, key: unknown, value: unknown): unknown {
+      watch(value);
+      return originals.set.call(this, key, value);
+    };
+    try {
+      const fake = fakeGlobal();
+      track('tok', baseOptions({ global: fake.global }));
+      track('tok', baseOptions({ global: fake.global })); // a repeat launch reads both maps again
+    } finally {
+      proto.get = originals.get;
+      proto.set = originals.set;
+    }
+    expect(leaks).toBe(0);
+  });
+});
+
 // The control global's BINDING is closed, not just its object.
 //
 // `global.__bugsee_bridge = Object.freeze({…})` froze the OBJECT while leaving the BINDING
