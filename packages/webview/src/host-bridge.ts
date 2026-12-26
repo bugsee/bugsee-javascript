@@ -1,12 +1,11 @@
+import { guardedSink, JSONStringify, NumberIsFinite, ReflectApply } from '@bugsee/util';
+import { ownOptions } from './own-options';
 import {
-  guardedSink,
-  JSONStringify,
-  NumberIsFinite,
-  ObjectCreate,
-  ObjectKeys,
-  ReflectApply,
-} from '@bugsee/util';
-import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
+  classifyRow,
+  createPendingRing,
+  DEFAULT_MAX_BUFFER,
+  type PendingRing,
+} from './pending-ring';
 import { bindSink } from './pinned-bind';
 
 export { DEFAULT_MAX_BUFFER };
@@ -83,20 +82,6 @@ interface HostBridgeGlobal {
  * platform leaves empty.
  */
 export type HostBridgeTransport = 'android' | 'webkit';
-
-type HostBridgeOptions = NonNullable<Parameters<typeof createHostBridge>[0]>;
-
-/** The own members of `opts` in a null-prototype bag: nothing it lacks is looked up on `Object.prototype`. */
-const ownOptions = (opts: HostBridgeOptions | undefined): Partial<HostBridgeOptions> => {
-  const bag = ObjectCreate(null) as Record<string, unknown>;
-  if (opts !== undefined) {
-    const names = ObjectKeys(opts);
-    for (let i = 0; i < names.length; i += 1) {
-      bag[names[i] as string] = (opts as Record<string, unknown>)[names[i] as string];
-    }
-  }
-  return bag as Partial<HostBridgeOptions>;
-};
 
 /** Build the host bridge over a global (default `globalThis`); buffers until the native bridge attaches. */
 export function createHostBridge(opts?: {
@@ -391,11 +376,13 @@ export function createHostBridge(opts?: {
   let overflowReported = false;
   /** Hold one row; a ring that had to sacrifice a protected row (`report`, `secure`, ...) is told once through onError. */
   const hold = (raw: string): void => {
+    // Classified BEFORE stamping: the stamped text must never meet a string operation that touches realm-wide state (the RegExp statics) (#859).
+    const rowClass = classifyRow(raw);
     const text = stampOrDrop(raw);
     if (text === undefined) {
       return;
     }
-    if (ring.push(session, text, clock()) && !overflowReported) {
+    if (ring.push(session, text, clock(), rowClass) && !overflowReported) {
       overflowReported = true;
       onError({ kind: 'held_rows_overflow' } satisfies HeldRowsOverflow);
     }

@@ -14,6 +14,8 @@ export interface FullTraps {
   leaks(): number;
   /** Where the first few leaks were seen ("Array.prototype.push", "Object.prototype[0]=", ...). */
   where(): string;
+  /** What a page `setTimeout` (or any page code) can do at any moment: read the realm-wide RegExp statics and have them checked for a nonce. */
+  probeStatics(label: string): void;
   /** How many hooks fired at all: proves the traps are live. */
   calls(): number;
   restore(): void;
@@ -88,7 +90,46 @@ export function installFullTraps(
     }
     return false;
   };
+  // The realm-wide RegExp legacy statics: any page script can read them with no patching at all, and a successful match anywhere (an SDK regex run over a
+  // stamped row) updates every one of them. Read from every hook, and exposed for a page `setTimeout` to read too.
+  const STATIC_NAMES = [
+    'input',
+    '$_',
+    'lastMatch',
+    '$&',
+    'lastParen',
+    '$+',
+    'leftContext',
+    '$`',
+    'rightContext',
+    "$'",
+    '$1',
+    '$2',
+    '$3',
+    '$4',
+    '$5',
+    '$6',
+    '$7',
+    '$8',
+    '$9',
+  ];
+  const readStatics = (): string => {
+    let all = '';
+    for (let i = 0; i < STATIC_NAMES.length; i += 1) {
+      try {
+        all += `${String((RegExp as unknown as Obj)[STATIC_NAMES[i] as string])}\u0000`;
+      } catch {
+        // unreadable
+      }
+    }
+    return all;
+  };
   const look = (label: string, values: unknown[]): void => {
+    const statics = readStatics();
+    if (hasNeedle(statics)) {
+      state.leaks += 1;
+      if (state.where.length < 900) state.where += `${label} @RegExp statics; `;
+    }
     state.calls += 1;
     for (let i = 0; i < values.length; i += 1) {
       state.path = '';
@@ -303,6 +344,9 @@ export function installFullTraps(
   );
 
   return {
+    probeStatics(label: string): void {
+      guarded(label, () => [readStatics()]);
+    },
     leaks: () => state.leaks,
     where: () => state.where,
     calls: () => state.calls,

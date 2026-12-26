@@ -814,6 +814,36 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.posted.map((r) => /"n":"(\w+)"/.exec(r)?.[1])).toEqual(['one', 'two', 'two']);
   });
 
+  it('classifies a row BEFORE stamping it and hands the ring that class, never the stamped text to inspect (#859)', () => {
+    const t = setup();
+    const real = createPendingRing();
+    const pushes: Array<{ raw: string; kind: string | undefined }> = [];
+    const ring = {
+      get size() {
+        return real.size;
+      },
+      beginSession: (key: string) => real.beginSession(key),
+      push: (
+        session: ReturnType<typeof real.beginSession>,
+        raw: string,
+        at: number | undefined,
+        rowClass?: { kind: string },
+      ) => {
+        pushes.push({ raw, kind: rowClass?.kind });
+        return real.push(session, raw, at, rowClass as never);
+      },
+      endSession: (session: ReturnType<typeof real.beginSession>) => real.endSession(session),
+      take: (now: number | undefined, limit?: number) => real.take(now, limit),
+      countUpTo: (limit: number) => real.countUpTo(limit),
+    };
+    const bridge = t.make({ ring, nonce: 'NONCE-X' });
+    bridge.post('{"b":2,"k":"hello"}');
+    bridge.post('{"b":2,"k":"entry","t":"input","s":1}');
+    bridge.post('{"b":2,"k":"entry","t":"log","s":2}');
+    expect(pushes.map((p) => p.kind)).toEqual(['hello', 'input', 'row']);
+    expect(pushes[0]?.raw).toContain('"n":"NONCE-X"'); // what is held is stamped; the class came from the unstamped row
+  });
+
   it('end() drops the stopped session rows, keeps hello/bye, and silences its retry', () => {
     const t = setup();
     const ring = createPendingRing();

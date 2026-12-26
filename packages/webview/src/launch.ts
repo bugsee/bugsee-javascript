@@ -542,6 +542,12 @@ const PAGE_STRIPPED_SEAMS: readonly string[] = [
   'systemMetricsSampler',
 ];
 
+/** {@link PAGE_STRIPPED_SEAMS} as a null-prototype lookup table: no prototype to walk, no method a page could replace. */
+const STRIPPED_SEAM_TABLE: Record<string, true> = ObjectCreate(null) as Record<string, true>;
+for (let i = 0; i < PAGE_STRIPPED_SEAMS.length; i += 1) {
+  STRIPPED_SEAM_TABLE[PAGE_STRIPPED_SEAMS[i] as string] = true;
+}
+
 /**
  * Launch the Bugsee WebView SDK. A per-WebView singleton (a repeat call is ignored). Returns the started client.
  *
@@ -560,8 +566,13 @@ export function launch(appToken: string, options: BugseeWebViewLaunchOptions = {
   const safe: Record<string, unknown> = ObjectCreate(null) as Record<string, unknown>;
   // Guarded (round 20): a list that cannot be taken (a revoked Proxy) is no options, and an option that cannot be read is left out.
   try {
-    for (const key of ObjectKeys(given)) {
-      if (PAGE_STRIPPED_SEAMS.includes(key)) continue;
+    // A counted loop over the list and a lookup in a null-prototype table: `for...of` reads the page-owned array iterator (a patched `next` can yield a key
+    // `given` does not own, whose read then walks `Object.prototype` with `this` = `given`, which holds the nonces) and `Array.prototype.includes` can be patched
+    // to let a seam (or a nonce) through or be stripped (#859).
+    const names = ObjectKeys(given);
+    for (let i = 0; i < names.length; i += 1) {
+      const key = names[i] as string;
+      if (STRIPPED_SEAM_TABLE[key] === true) continue;
       try {
         safe[key] = given[key];
       } catch {

@@ -59,6 +59,7 @@ function runSession(patched: boolean, transport: 'android' | 'webkit'): Session 
       carrier,
       captureNonce: CAPTURE_NONCE,
       controlNonce: CONTROL_NONCE,
+      onError: (): void => {}, // native always passes one: `withGuardedOnError` then COPIES the options
       transport,
     }) as BugseeWebViewLaunchOptions & { global: object };
   const options = makeOptions();
@@ -80,6 +81,7 @@ function runSession(patched: boolean, transport: 'android' | 'webkit'): Session 
     bridge.control(flushControl);
     bridge.control(configControl);
     bridge.snapshot();
+    traps?.probeStatics('after the control and snapshot calls');
     // A relaunch on the same global reads the per-global bridge slot and the launched-client map again (the paths the WeakMap pins protect).
     relaunched = launchWithSeams('tok', relaunchOptions);
     relaunched.event('second-launch');

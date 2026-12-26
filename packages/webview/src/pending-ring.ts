@@ -1,4 +1,4 @@
-import { JSONParse, ReflectApply } from '@bugsee/util';
+import { JSONParse, NumberIsNaN, ReflectApply } from '@bugsee/util';
 import { createSlotList, type SlotList } from './slot-list';
 
 // The rows the top frame holds while the native sink is not attached yet (#838).
@@ -65,11 +65,12 @@ export interface PendingRing {
    */
   beginSession(key: string): RingSession;
   /**
-   * Hold one row (already stamped) for `session`. A `secure` replaces the session's earlier `secure`. When full the oldest capture row is
+   * Hold one row (already stamped) for `session`. `rowClass` is the {@link classifyRow} of the row BEFORE it was stamped (the host bridge always passes it, so the
+   * stamped text is never inspected); omitted, the row is classified here, which is only for a row that carries no nonce. A `secure` replaces the session's earlier `secure`. When full the oldest capture row is
    * evicted; only if none is left a protected row goes (a `blackout` a newer one supersedes (coalesced, no overflow), then the NEWEST `report` so the oldest are kept, then a `bye`, ...).
    * Returns true when such a protected row was sacrificed (an overflow the host reports); false otherwise.
    */
-  push(session: RingSession, raw: string, at: number | undefined): boolean;
+  push(session: RingSession, raw: string, at: number | undefined, rowClass?: RowClass): boolean;
   /** `session` ended: its held capture/`secure`/`blackout` rows are dropped (native discards them anyway); `hello`, `bye` and `report` stay. A newer session is untouched. */
   endSession(session: RingSession): void;
   /** Remove and return the oldest session's rows that are still fresh at `now`; `undefined` when nothing is held. */
@@ -87,10 +88,15 @@ const isAged = (row: Held, now: number | undefined): boolean =>
   now !== undefined &&
   now - row.at > (row.kind === 'input' ? RING_INPUT_MAX_AGE_MS : RING_MAX_AGE_MS);
 
-const KIND_PATTERN =
-  /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(?:(hello|bye|blackout|report|secure)|entry","t":"(input)")/;
-// Pinned at load: a page that replaces `RegExp.prototype.exec` afterwards can neither make a row unreadable nor forge its kind.
-const pinnedExec = RegExp.prototype.exec;
+// Row classification reads the text with pinned string methods only, never a RegExp: a successful match updates the realm-wide legacy statics
+// (`RegExp.input`, `lastMatch`, `$_`, `$1`...), readable by any page script without patching a thing (#859). The rows are also classified BEFORE they are
+// stamped, so even the string methods only ever see a row without the capture nonce.
+const pinnedStartsWith = String.prototype.startsWith;
+const pinnedCharCodeAt = String.prototype.charCodeAt;
+const startsAt = (raw: string, needle: string, position: number): boolean =>
+  ReflectApply(pinnedStartsWith, raw, [needle, position]) as boolean;
+const codeAt = (raw: string, position: number): number =>
+  ReflectApply(pinnedCharCodeAt, raw, [position]) as number;
 // Likewise `includes`: a held row already carries the capture nonce, so a replaced method must never be handed one.
 const pinnedIncludes = String.prototype.includes;
 const textHas = (raw: string, needle: string): boolean =>
@@ -123,16 +129,69 @@ const isResourceRow = (raw: string): boolean => {
   }
 };
 
+const STATE_KINDS: readonly Kind[] = ['hello', 'bye', 'blackout', 'report', 'secure'];
+
+/**
+ * The kind of a row, from its wire prefix `{"b":N,"k":"<kind>"...` (a row that was already stamped, `{"n":"...","b":...`, reads the same). `hello`, `bye`,
+ * `blackout`, `report` and `secure` are state messages; an `entry` of type `input` is `input`; anything else (including a prefix that is not the wire
+ * shape) is an ordinary capture `row`.
+ */
 const kindOf = (raw: string): Kind => {
-  try {
-    const match = ReflectApply(pinnedExec, KIND_PATTERN, [raw]) as RegExpExecArray | null;
-    return match === null ? 'row' : ((match[1] ?? match[2]) as Kind);
-    /* v8 ignore start -- defensive: the pinned exec on a literal pattern and a string cannot throw */
-  } catch {
-    // Defensive (the pinned exec does not throw): an unreadable row is kept like a state message (never aged).
-    return 'blackout';
-    /* v8 ignore stop */
+  let at = 1; // past the opening brace
+  if (startsAt(raw, '"n":"', at)) {
+    // The capture nonce member of a stamped row: a JSON string (a backslash escapes the next character), then a comma.
+    at += 5;
+    for (;;) {
+      const code = codeAt(raw, at);
+      if (NumberIsNaN(code)) {
+        return 'row'; // ran off the end: not the wire shape
+      }
+      if (code === 92) {
+        at += 2;
+      } else if (code === 34) {
+        break;
+      } else {
+        at += 1;
+      }
+    }
+    if (!startsAt(raw, ',', at + 1)) {
+      return 'row';
+    }
+    at += 2;
   }
+  if (!startsAt(raw, '"b":', at)) {
+    return 'row';
+  }
+  at += 4;
+  const digitsFrom = at;
+  while (codeAt(raw, at) >= 48 && codeAt(raw, at) <= 57) {
+    at += 1;
+  }
+  if (at === digitsFrom || !startsAt(raw, ',"k":"', at)) {
+    return 'row';
+  }
+  at += 6;
+  for (let i = 0; i < STATE_KINDS.length; i += 1) {
+    if (startsAt(raw, STATE_KINDS[i] as string, at)) {
+      return STATE_KINDS[i] as Kind;
+    }
+  }
+  return startsAt(raw, 'entry","t":"input"', at) ? 'input' : 'row';
+};
+
+/** What the ring needs to know about a row; worked out ONCE, from the row as it was BEFORE it was stamped (see {@link classifyRow}). */
+export interface RowClass {
+  readonly kind: Kind;
+  readonly resource: boolean;
+}
+
+/**
+ * Classify a row. The host bridge calls this on the row BEFORE stamping it, so no string operation (and no realm-wide state a successful match would update)
+ * ever touches a row that carries the capture nonce.
+ */
+export const classifyRow = (raw: string): RowClass => {
+  const kind = kindOf(raw);
+  return { kind, resource: kind === 'row' && isResourceRow(raw) };
 };
 
 export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): PendingRing {
@@ -150,8 +209,8 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       held.retain((row) => row.key === key);
       return { id: counter, key };
     },
-    push(session, raw, at): boolean {
-      const kind = kindOf(raw);
+    push(session, raw, at, rowClass = classifyRow(raw)): boolean {
+      const kind = rowClass.kind;
       if (kind === 'secure') {
         held.retain((row) => row.session !== session.id || row.kind !== 'secure');
       }
@@ -161,7 +220,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         session: session.id,
         key: session.key,
         kind,
-        resource: kind === 'row' && isResourceRow(raw),
+        resource: rowClass.resource,
       });
       if (held.length <= maxBuffer) {
         return false;

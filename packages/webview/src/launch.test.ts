@@ -3875,6 +3875,9 @@ describe('a page that patches WeakMap.prototype (#859)', () => {
     }
     expect(traps.seen.includes(first)).toBe(false);
     expect(traps.seen.includes(second)).toBe(false);
+    // `delete` is handed only the KEY (the carrier / the global the entry was filed under): the pinned delete never exposes it either.
+    expect(traps.seen.includes(carrier)).toBe(false);
+    expect(traps.seen.includes(fake.global)).toBe(false);
     expect(traps.seen.length).toBeGreaterThan(0);
   });
 });
@@ -4286,6 +4289,63 @@ describe('the control surface fails closed and cannot be reset by the page', () 
       }).not.toThrow();
       expect(client?.isLaunched()).toBe(true);
       expect(events.length).toBeGreaterThan(0); // the readable listener was installed
+    } finally {
+      await client?.stop();
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+    }
+  });
+
+  it('the page-reachable launch() copies the options without the page-owned array iterator or `includes` (#859)', async () => {
+    // Native's bootstrap object holds both nonces. A patched array iterator can yield a key `options` does not own, whose read walks into
+    // Object.prototype with `this` = the options; a patched `includes` can strip an option (here the listener, which proves the options applied).
+    const arrayIteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as {
+      next: (...a: unknown[]) => IteratorResult<unknown>;
+    };
+    const originalNext = arrayIteratorProto.next;
+    const originalIncludes = Array.prototype.includes;
+    const seen: unknown[] = [];
+    const events: string[] = [];
+    const options = {
+      captureNetwork: false,
+      captureNonce: 'CAPNONCE-iter',
+      controlNonce: 'CTLNONCE-iter',
+      lifecycleEventsListener: (type: string) => events.push(type),
+    };
+    let phantomYielded = false;
+    arrayIteratorProto.next = function (
+      this: unknown,
+      ...args: unknown[]
+    ): IteratorResult<unknown> {
+      const result = originalNext.apply(this, args);
+      if (result.done === true && !phantomYielded) {
+        phantomYielded = true;
+        return { done: false, value: 'phantom' };
+      }
+      return result;
+    };
+    Array.prototype.includes = (): boolean => {
+      return true; // every seam/nonce lookup "matches": the old copy stripped everything
+    };
+    Object.defineProperty(Object.prototype, 'phantom', {
+      configurable: true,
+      get(this: unknown) {
+        seen.push(this);
+        return undefined;
+      },
+    });
+    let client: ReturnType<typeof publicLaunch> | undefined;
+    try {
+      client = publicLaunch('tok', options as BugseeWebViewLaunchOptions);
+    } finally {
+      arrayIteratorProto.next = originalNext;
+      Array.prototype.includes = originalIncludes;
+      delete (Object.prototype as unknown as Record<string, unknown>).phantom;
+    }
+    try {
+      expect(
+        seen.filter((v) => typeof v === 'object' && v !== null && 'captureNonce' in v),
+      ).toHaveLength(0);
+      expect(events.length).toBeGreaterThan(0); // the options were applied, none stripped
     } finally {
       await client?.stop();
       delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
