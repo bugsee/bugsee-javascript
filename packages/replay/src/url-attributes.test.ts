@@ -1104,6 +1104,49 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(scrubbed(`a:url(/a(1 );b:image-set("${X(8190)})" 1x) c:d`)).toBe(`a:url(${R} c:d`);
     });
 
+    it('image-set( in a span: the closing ) is read up to two body lengths on, past that the rest of the text is covered (exact bound)', () => {
+      const head = 'a:url(/a(1 );b:image-set(';
+      // the ) at open + 2 * 8192 - 2 is inside the bound, one further is not
+      expect(scrubbed(`${head}${X(16_382)}) c:d`)).toBe(`a:url(${R} c:d`);
+      expect(scrubbed(`${head}${X(16_383)}) c:d`)).toBe(`a:url(${R}`);
+      expect(scrubbed(`${head}${X(16_384)}) c:d`)).toBe(`a:url(${R}`);
+    });
+
+    it('blanks between url( and its string keep it a string argument (before the first ))', () => {
+      expect(scrubbed(`a:url(/p(1 url(  '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
+      expect(scrubbed(`a:url(/p(1 url( \n '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
+    });
+
+    it('a long run of blanks inside one token takes linear time (a comment, a string)', () => {
+      const cpu = (): number => {
+        const usage = (process.threadCpuUsage ?? process.cpuUsage)();
+        return usage.user + usage.system;
+      };
+      const measure = (style: string): number => {
+        let best = Number.POSITIVE_INFINITY;
+        for (let run = 0; run < 3; run += 1) {
+          const start = cpu();
+          scrubbed(style);
+          best = Math.min(best, cpu() - start);
+        }
+        return best;
+      };
+      const shapes: Array<(blanks: number) => string> = [
+        (n) => `a:url(/a(1 ${X(8150)} /*${' '.repeat(n)}x*/)`,
+        (n) => `a:url(/a(1 ${X(8150)} url("${' '.repeat(n)}x") c:d`,
+        (n) => `a:url(/a(1 ${X(8150)} '${' '.repeat(n)}x' c:d`,
+        (n) => `a:url(/a(1 ${X(8150)} image-set(${' '.repeat(n)}"/q" 1x) c:d`,
+        (n) => `a:url(/a(1 ${X(8150)} url(${' '.repeat(n)}x) c:d`,
+      ];
+      for (const shape of shapes) {
+        const small = measure(shape(10_000));
+        const large = measure(shape(100_000));
+        // linear is about 10x; a backtracking trim is about 100x
+        expect(large / Math.max(small, 1000)).toBeLessThan(40);
+        expect(large).toBeLessThan(1_000_000); // CPU microseconds: a backtracking trim takes tens of seconds here
+      }
+    });
+
     it('image-set( honours a backslash outside a string: an escaped quote or paren is not one', () => {
       expect(noRequestedSecret('a:image-set(\\""/q?key=S1" 1x)')).toBe(
         `a:image-set(\\""/q?key=${R}" 1x)`,

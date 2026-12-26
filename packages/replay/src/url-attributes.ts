@@ -373,7 +373,7 @@ function unquotedUrlEnd(value: string, bodyStart: number): number {
 }
 
 /**
- * The end of an `image-set(` whose `(` is at `open`: after its balancing `)`, or two body lengths on when there is none (a string argument as long as the bound still fits). Its
+ * The end of an `image-set(` whose `(` is at `open`: after its balancing `)`, or the end of the text when no `)` balances it within two body lengths (fail closed). Its
  * arguments are strings a browser requests, so a span that swallows its opener must cover them all.
  */
 function imageSetEnd(value: string, open: number): number {
@@ -387,7 +387,7 @@ function imageSetEnd(value: string, open: number): number {
     at = end;
     if (depth === 0) return at;
   }
-  return at; // never closed within two body lengths (the last token may run past it)
+  return value.length; // not closed within two body lengths: fail closed, the rest of the text is covered
 }
 
 /**
@@ -456,11 +456,9 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
       const token = plain;
       plain = tokenEnd(value, plain, argument);
       if (plain > to) to = plain;
-      const text = value.slice(token, plain);
-      if (!isCssBlank(text[0]))
-        argument = /^(?:url|image-set|-webkit-image-set)\($/i.test(
-          text.replace(/[ \t\r\n\f]+$/, ''),
-        );
+      // blanks between a function and its string keep `argument`; only a short token can be a function opener (the test is on a bounded text, never on a long comment or string)
+      if (plain - token <= 160 && !isCssBlank(value[token]))
+        argument = /^(?:url|image-set|-webkit-image-set)\($/i.test(value.slice(token, plain));
     }
   }
   return to;
