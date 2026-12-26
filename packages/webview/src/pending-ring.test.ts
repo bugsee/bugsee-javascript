@@ -511,6 +511,25 @@ describe('createPendingRing - sub-resource rows are never aged (a pair cannot be
     }
   });
 
+  it('a page that replaces String.prototype.includes after load never sees a held row, and classification is unchanged (#843)', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const seen: unknown[] = [];
+    const original = String.prototype.includes;
+    String.prototype.includes = function (this: string) {
+      seen.push(this);
+      return false; // would make a resource row look ordinary
+    };
+    try {
+      ring.push(s1, resource(1, 'before'), 0);
+      ring.push(s1, entry(2), 0);
+    } finally {
+      String.prototype.includes = original;
+    }
+    expect(seen).toEqual([]);
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [resource(1, 'before')], dropped: 1 });
+  });
+
   it('a resource row is still a capture row for eviction: it goes first when the ring is full', () => {
     const ring = createPendingRing(2);
     const s1 = ring.beginSession('k');

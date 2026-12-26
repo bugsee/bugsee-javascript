@@ -89,6 +89,10 @@ const KIND_PATTERN =
   /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(?:(hello|bye|blackout|report|secure)|entry","t":"(input)")/;
 // Pinned at load: a page that replaces `RegExp.prototype.exec` afterwards can neither make a row unreadable nor forge its kind.
 const pinnedExec = RegExp.prototype.exec;
+// Likewise `includes`: a held row already carries the capture nonce, so a replaced method must never be handed one.
+const pinnedIncludes = String.prototype.includes;
+const textHas = (raw: string, needle: string): boolean =>
+  ReflectApply(pinnedIncludes, raw, [needle]) as boolean;
 
 /**
  * Whether a held `entry` row is a sub-resource network row, read from the PARSED envelope, never from a substring: a header or body that merely
@@ -98,7 +102,7 @@ const pinnedExec = RegExp.prototype.exec;
  */
 const isResourceRow = (raw: string): boolean => {
   try {
-    if (!raw.includes('"t":"network"') || !raw.includes('resource')) {
+    if (!textHas(raw, '"t":"network"') || !textHas(raw, 'resource')) {
       return false;
     }
     const envelope = JSONParse(raw) as { k?: unknown; t?: unknown; p?: unknown } | null;

@@ -32,6 +32,9 @@ const RETRY_LIMIT = 40;
 const jsonStringify = JSONStringify;
 // Likewise the clock that judges a held row's age.
 const pinnedDateNow = Date.now;
+// The string methods stamping uses, pinned for the same reason: a page that replaces them after load must neither steer the splice nor see a row.
+const pinnedStartsWith = String.prototype.startsWith;
+const pinnedSlice = String.prototype.slice;
 
 /** What `createHostBridge` returns: the channel plus the end-of-session hook only the launcher uses. */
 export interface EndableHostBridge extends HostBridge {
@@ -240,9 +243,9 @@ export function createHostBridge(opts?: {
    * rather than corrupted into `{"n":"…",}`.
    */
   const stamp = (raw: string): string =>
-    nonce === undefined || !raw.startsWith('{"b":')
+    nonce === undefined || !(ReflectApply(pinnedStartsWith, raw, ['{"b":']) as boolean)
       ? raw
-      : `{"n":${jsonStringify(nonce)},${raw.slice(1)}`;
+      : `{"n":${jsonStringify(nonce)},${ReflectApply(pinnedSlice, raw, [1]) as string}`;
 
   // The page owns `String.prototype`, so stamping can fail. It is inside the same boundary as the send: the failure goes to `onError` (once per
   // bridge, because the page can make every post fail) and the row is NOT sent unstamped. Native would drop it as forged anyway; not sending
@@ -434,6 +437,12 @@ export function createHostBridge(opts?: {
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
       flush(sink);
+      if (ended) {
+        // The flush ran `onError`, which stopped this session (and may have begun another, on another transport): this row is an ended
+        // session's post, so it is neither held (the newer session's take would carry it over ITS transport) nor queued; it goes straight out.
+        sendNew(sink, raw);
+        return;
+      }
       if (ring.size > 0) {
         // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
         hold(raw);
