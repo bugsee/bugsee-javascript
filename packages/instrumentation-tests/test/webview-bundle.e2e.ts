@@ -310,7 +310,8 @@ const RAW_BUDGET = 294 * KB;
 // sub-frame script (the fetch / XHR / sendBeacon / WebSocket / SSE / WebTransport interceptors, the network provider with its default sanitizer and body policy, the protocol's sanitizers, the frame encoder, the
 // frame id, the sink and the request-atomic budget); the masking code is unchanged and shared. Raw to 66 KiB (67,584 B, 4,477 B of headroom), gzip to 24 KiB (24,576 B, 1,972 B of headroom). The 1/15 ratio guard
 // in the shipped-boot e2e became 1/4 (63,107 x 4 = 252,428 < 297,415), the measured ratio being 1/4.7.
-const FRAME_RAW_BUDGET = 66 * KB;
+// Re-measured after rebasing on origin/main cb5d66022 (2026-12-26, #828): main's own sub-frame growth (#803 item 3, 21,718 B raw) is in the number now: 68,128 B raw / 24,341 B gzip at the final head. Raw to 68 KiB (69,632 B, 1,504 B of headroom); gzip stays at 24 KiB (24,576 B, 235 B of headroom).
+const FRAME_RAW_BUDGET = 68 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
 // Raised again (2026-12-26, #803, measured on the shipped sub-frame script): 16,706 B raw / 6,777 B gzip on main to 17,063 B / 6,923 B (+357 / +146), the returned-replacements set, the modifier-token list and the monotonic clock
