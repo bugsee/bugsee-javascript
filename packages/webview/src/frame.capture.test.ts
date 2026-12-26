@@ -131,16 +131,17 @@ describe('the frame script starts capture only when native passes `capture`', ()
   });
 
   it('an invalid `capture` is reported, capture stays off and masking runs', () => {
-    const { w } = subWindow();
+    const { w, postMessage } = subWindow();
     const errors: unknown[] = [];
     const { start } = fakeCapture();
-    for (const bad of [
-      'yes',
-      null,
-      {},
-      { transport: 'probe' },
-      { transport: 'webkit', captureNetwork: false },
-    ]) {
+    for (const [bad, told] of [
+      ['yes', true],
+      [null, true],
+      [{}, true],
+      [{ transport: 'probe' }, true],
+      [{ transport: 'webkit', captureNetwork: false }, false],
+    ] as const) {
+      postMessage.mockClear();
       errors.length = 0;
       const frame = launchFrameWithSeams({
         window: w,
@@ -151,6 +152,8 @@ describe('the frame script starts capture only when native passes `capture`', ()
       });
       expect(frame.active).toBe(true);
       expect(frame.capturing).toBe(false);
+      expect(postMessage).toHaveBeenCalled(); // masking really started
+      expect(errors.length > 0).toBe(told);
       frame.stop();
     }
     expect(start).not.toHaveBeenCalled();

@@ -186,6 +186,10 @@ export function createRowAdmission(now: () => number): {
       if (known !== undefined) {
         if (known) {
           bytes += size;
+          // the request ended: its verdict is no longer needed (bounds the table by in-flight requests)
+          if (stage === 'close' || stage === 'error' || stage === 'abort') {
+            admitted.delete(id);
+          }
         }
         return known;
       }

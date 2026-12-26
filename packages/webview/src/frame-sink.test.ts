@@ -214,4 +214,39 @@ describe('createFrameSink: eager pin and late attach', () => {
       createFrameSink({ global: undefined, transport: 'android' }).post('x'),
     ).not.toThrow();
   });
+
+  it('a hostile page setTimeout that throws never escapes the sink, is reported, and nothing is lost on a later post', () => {
+    const onError = vi.fn();
+    const got: string[] = [];
+    const g: Record<string, unknown> = {
+      setTimeout() {
+        throw new Error('hostile timer');
+      },
+    };
+    const sink = createFrameSink({ global: g, transport: 'android', onError });
+    expect(() => sink.post('1')).not.toThrow();
+    expect(onError).toHaveBeenCalled();
+    Object.assign(g, android(got));
+    sink.post('2');
+    expect(got).toEqual(['1', '2']);
+  });
+
+  it('a timer that throws while re-arming inside the retry never escapes', () => {
+    vi.useFakeTimers();
+    try {
+      const onError = vi.fn();
+      let calls = 0;
+      const g: Record<string, unknown> = {
+        setTimeout(f: () => void, m: number) {
+          if (++calls > 1) throw new Error('hostile timer');
+          return setTimeout(f, m);
+        },
+      };
+      createFrameSink({ global: g, transport: 'android', onError }).post('1');
+      expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
+      expect(onError).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
