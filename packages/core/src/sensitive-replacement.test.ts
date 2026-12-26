@@ -3079,6 +3079,27 @@ describe('open shadow roots (#803 item 4)', () => {
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
+  it('older key-only adds cannot starve the toggle: a wrapper around a shadow host added LAST is still read', () => {
+    const parent = div();
+    const old = Array.from({ length: 10 }, () => div(...Array.from({ length: 4094 }, () => div())));
+    for (const o of old) latchSensitiveReplacements([addition(div(), o)]);
+    const next = input({ type: 'text', id: 'f1' });
+    latchSensitiveReplacements([
+      removal(parent, input({ type: 'password', id: 'f1' })),
+      addition(parent, div(host(next))),
+    ]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('openShadowRootsIn has a budget of its own: a call whose matching spent the latch budget does not starve it', () => {
+    const old = Array.from({ length: 18 }, () => div(...Array.from({ length: 4094 }, () => div())));
+    for (const o of old) latchSensitiveReplacements([addition(div(), o)]);
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'f1' }))]); // matching reads every old add: the budget is spent
+    const inner = host();
+    const outer = host(div(inner));
+    expect(openShadowRootsIn(div(outer))).toEqual([outer.shadowRoot, inner.shadowRoot]);
+  });
+
   it('shadow inputs found are returned for the consumers that stamp them, once', () => {
     const parent = div();
     const next = input({ type: 'text' });

@@ -139,6 +139,12 @@ const MAX_SHADOW_SCAN = 4096;
 const MAX_SHADOW_DEPTH = 8;
 /** Most elements read for shadow roots in one `latchSensitiveReplacements` call, over every node it reads (the per-walk bound alone would reset for each remembered add). */
 const MAX_SHADOW_BATCH = 16384;
+/**
+ * The same for the MATCHING of the remembered adds, which is a budget of its own: it is reset once the removals are read. Matching
+ * re-reads every remembered add of the last second while a lost key is live, oldest first, and a shared budget would let a page that
+ * keeps adding rows (a live table) starve the one add that matters, the toggle's replacement, which comes last.
+ */
+const MAX_SHADOW_MATCH = 65536;
 let shadowBatchLeft = MAX_SHADOW_BATCH;
 
 /**
@@ -158,6 +164,9 @@ const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): vo
     scan(root, depth + 1);
   };
   const scan = (scope: unknown, depth: number): void => {
+    if (budget <= 0) {
+      return; // spent: do not even list the subtree
+    }
     let list: ArrayLike<unknown>;
     try {
       // the platform's read first, as `lightInputsIn` does: a scope whose own method was redefined cannot hide the hosts below it
@@ -944,6 +953,7 @@ export function latchSensitiveReplacements(
     // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
     // (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
     // bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
+    shadowBatchLeft = MAX_SHADOW_MATCH;
     for (const entry of mem.adds.values()) {
       matchEntry(mem, entry, now);
     }
