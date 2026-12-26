@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLatchedSensitiveInput, latchSensitiveInput } from './sensitive-input';
+import { isLatchedSensitiveInput, isSensitiveInput, latchSensitiveInput } from './sensitive-input';
 import {
   forgetRecentReplacements,
   latchSensitiveReplacements,
@@ -849,7 +849,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
   it('a secret leaving the same parent twice is one loss entry', () => {
     const parent = div();
     latchSensitiveReplacements([removal(parent, secret()), removal(parent, secret())]);
-    expect(rememberedReplacementCount()).toBe(1);
+    expect(rememberedReplacementCount()).toBe(3); // the parent once, and the two fields themselves (for the value comparison)
   });
 
   it('empties are not counted against the input-bearing bound', () => {
@@ -1385,11 +1385,11 @@ describe('replacements already returned survive the cap for the window (#803 ite
       step(300);
       latchSensitiveReplacements([removal(shared, input({ type: 'password', id: 'k2' }))]); // 900
       step(660); // 1560: the add of 500 expired at the sweep at 1550; the parent of 550 and the key of 600 are alive
-      expect(rememberedReplacementCount()).toBe(4); // the parents of 550 and 900, k1, k2
-      step(45); // 1605: the parent of 550 expired at the sweep at 1600
+      expect(rememberedReplacementCount()).toBe(7); // the parents of 550 and 900, k1, k2, and the fields of 550, 600, 900
+      step(45); // 1605: the parent and the field of 550 expired at the sweep at 1600
+      expect(rememberedReplacementCount()).toBe(5);
+      step(50); // 1655: the key and the field of 600 expired at the sweep at 1650
       expect(rememberedReplacementCount()).toBe(3);
-      step(50); // 1655: the key of 600 expired at the sweep at 1650
-      expect(rememberedReplacementCount()).toBe(2);
     } finally {
       vi.useRealTimers();
     }
@@ -1411,9 +1411,9 @@ describe('replacements already returned survive the cap for the window (#803 ite
       step(250);
       latchSensitiveReplacements([removal(parent, secret())]); // 800: the parent renewed
       step(760); // 1560: the add expired at the sweep at 1050; the sweep for the input taken at 550 is at 1600
-      expect(rememberedReplacementCount()).toBe(2); // the input and the parent
-      step(45); // 1605
-      expect(rememberedReplacementCount()).toBe(1);
+      expect(rememberedReplacementCount()).toBe(4); // the input, the parent, and the fields lost at 550 and 800
+      step(45); // 1605: the input and the field of 550 expired
+      expect(rememberedReplacementCount()).toBe(2);
     } finally {
       vi.useRealTimers();
     }
@@ -1557,5 +1557,157 @@ describe('the window clock (#803 items 6 and e)', () => {
     t += 500;
     latch([addition(parent, next)]);
     expect(latched(next)).toBe(true); // not expired by the foreign origin
+  });
+});
+
+// #803 item 3: what a swap hands over by POSITION alone is a guess (a login form's successor is as likely the app's own field as the
+// revealed password), so that latch holds for LATCH_LEASE_MS, not for good. A field that is the SAME field (shares a key, or the
+// value of the lost secret), or that turns out to be a secret, is latched for good.
+describe('a latch handed over by position alone lapses (#803 item 3)', () => {
+  const swap = (next: Fake, lost: Fake = secret()) => {
+    const parent = div();
+    latchSensitiveReplacements([removal(parent, lost), addition(parent, next)]);
+    return parent;
+  };
+
+  it('holds inside the window and is released after it', () => {
+    const next = input({ type: 'text' });
+    swap(next);
+    advance(2000);
+    expect(isLatchedSensitiveInput(next)).toBe(true); // the window is inclusive
+    advance(1);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it("the window is the field's own: a later swap does not stretch an earlier field", () => {
+    const first = input({ type: 'text' });
+    swap(first);
+    advance(1500);
+    swap(input({ type: 'text' }));
+    advance(600);
+    expect(isLatchedSensitiveInput(first)).toBe(false);
+  });
+
+  it('a field sharing the id of the lost secret is latched for good', () => {
+    const next = input({ type: 'text', id: 'pw' });
+    swap(next, input({ type: 'password', id: 'pw' }));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a field sharing an autocomplete token or a name is latched for good', () => {
+    const a = input({ type: 'text', autocomplete: 'current-password' });
+    swap(a, input({ type: 'password', autocomplete: 'current-password' }));
+    const b = input({ type: 'text', name: 'pass' });
+    swap(b, input({ type: 'password', name: 'pass' }));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(a)).toBe(true);
+    expect(isLatchedSensitiveInput(b)).toBe(true);
+  });
+
+  it("a field carrying the lost secret's (non-empty) value is latched for good, though nothing else matches", () => {
+    const lost = Object.assign(secret(), { value: 'hunter2' });
+    const next = Object.assign(input({ type: 'text' }), { value: 'hunter2' });
+    swap(next, lost);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an empty value, or a different one, is not the secret: the lease applies', () => {
+    const lost = Object.assign(secret(), { value: 'hunter2' });
+    const empty = Object.assign(input({ type: 'text' }), { value: '' });
+    const other = Object.assign(input({ type: 'text' }), { value: 'alice' });
+    swap(empty, lost);
+    swap(other, Object.assign(secret(), { value: 'hunter2' }));
+    advance(2001);
+    expect(isLatchedSensitiveInput(empty)).toBe(false);
+    expect(isLatchedSensitiveInput(other)).toBe(false);
+  });
+
+  it('two EMPTY values are no match: nothing is revealed by an empty field', () => {
+    const lost = Object.assign(secret(), { value: '' });
+    const next = Object.assign(input({ type: 'text' }), { value: '' });
+    swap(next, lost);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('an unreadable value keeps the latch for good (fail closed)', () => {
+    const lost = Object.assign(secret(), { value: 'hunter2' });
+    const next = input({ type: 'text' });
+    Object.defineProperty(next, 'value', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    swap(next, lost);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a field that turns into a secret type after the swap is latched for good', () => {
+    const next = input({ type: 'text' });
+    swap(next);
+    next.type = 'password';
+    next.attrs.type = 'password';
+    expect(isSensitiveInput(next)).toBe(true); // asking latches it for good
+    next.type = 'text';
+    next.attrs.type = 'text';
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('after the window a field is held only while a live loss names its keys', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, input({ type: 'password', id: 'pw' })),
+      addition(parent, next),
+    ]);
+    advance(2100); // the window is over, and so is the loss of 'pw'
+    next.attrs.id = 'pw';
+    expect(isLatchedSensitiveInput(next)).toBe(false); // nothing live names it: released
+    const again = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, again)]);
+    latchSensitiveReplacements([removal(parent, input({ type: 'password', id: 'pw2' }))]); // taken by position at t
+    advance(2100);
+    latchSensitiveReplacements([removal(parent, input({ type: 'password', id: 'pw2' }))]); // a loss that is live again
+    again.attrs.id = 'pw2';
+    expect(isLatchedSensitiveInput(again)).toBe(true); // 2.1 s old, held by the live loss
+    advance(1100); // that loss lapsed
+    expect(isLatchedSensitiveInput(again)).toBe(false);
+  });
+
+  it('a field that was already a secret (live type) is never leased', () => {
+    const next = input({ type: 'password' });
+    swap(next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a throwing key read keeps the latch for good', () => {
+    const next = input({ type: 'text' });
+    next.getAttribute = () => {
+      throw new Error('hostile');
+    };
+    swap(next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the lost fields kept for the value comparison are bounded (oldest out)', () => {
+    const parent = div();
+    for (let i = 0; i < 80; i += 1) {
+      latchSensitiveReplacements([removal(parent, Object.assign(secret(), { value: `v${i}` }))]);
+    }
+    expect(rememberedReplacementCount()).toBe(1 + 64); // the parent, 64 fields
+    const oldest = Object.assign(input({ type: 'text' }), { value: 'v0' }); // v0 fell out: no longer compared
+    latchSensitiveReplacements([addition(parent, oldest)]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(oldest)).toBe(false);
+    const newest = Object.assign(input({ type: 'text' }), { value: 'v79' });
+    latchSensitiveReplacements([addition(parent, newest)]);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(newest)).toBe(false); // (the loss itself has lapsed by now: the match needs a live loss)
   });
 });

@@ -1,5 +1,5 @@
 import { ArrayFrom } from '@bugsee/util';
-import { isSensitiveInput, latchSensitiveInput } from './sensitive-input';
+import { isSensitiveInput, latchSensitiveInput, latchSensitiveInputWhile } from './sensitive-input';
 
 // #773: the show-password latch (`sensitive-input.ts`) keys on element IDENTITY. A framework that implements the toggle by
 // REPLACING the input (conditional rendering with different keys, `cloneNode`, `outerHTML`) hands the page a fresh `type=text`
@@ -95,6 +95,16 @@ export function useReplacementClock(read?: () => number): void {
 }
 const clockNow = (): number => clockOverride?.() ?? hostNow?.() ?? Date.now();
 
+/**
+ * How long a latch handed over by POSITION alone (no shared id / name / autocomplete token, no shared value) holds (#803): the input
+ * that took a login form's place is as likely the app's own field as the revealed password, and masking it for good blanks the app.
+ * Within the window it is masked like the secret; after it, released unless it turned out to be one (a secret `type`, which
+ * latches for good) or its keys match a loss that is still live. A repeated toggle is a new swap, so a new window.
+ */
+const LATCH_LEASE_MS = 2000;
+/** Bound on the lost fields remembered for the value comparison (oldest out). */
+const MAX_LOST_FIELDS = 64;
+
 /** How long a removal / addition is remembered for the other half of a swap that lands in a LATER batch (an animated swap, #773). Rolling: each entry carries its own time. */
 const SWAP_WINDOW_MS = 1000;
 /** Bound on the remembered added nodes that hold NO input (a burst of empty elements): oldest out. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
@@ -121,6 +131,8 @@ interface Added {
 interface Memory {
   lostParents: Map<unknown, number>;
   lostKeys: Map<string, number>;
+  /** The removed secret fields themselves, to compare a replacement's value with (never copied: the value is read at the match and dropped). */
+  lostFields: Map<unknown, number>;
   /**
    * By node, in order of first sight, renewed when seen again (so the oldest are first and expiry stops at the first live one). The
    * same batch reaches this once per observer (browser, replay, webview) and a consumer may be drained mid-batch (a focus, an rrweb
@@ -149,7 +161,11 @@ export function forgetRecentReplacements(): void {
 export function rememberedReplacementCount(): number {
   return memory === undefined
     ? 0
-    : memory.adds.size + memory.returned.size + memory.lostParents.size + memory.lostKeys.size;
+    : memory.adds.size +
+        memory.returned.size +
+        memory.lostParents.size +
+        memory.lostKeys.size +
+        memory.lostFields.size;
 }
 
 /** Can this added node hold an input? Text nodes and primitives cannot: they are not remembered. An unreadable node might. */
@@ -276,6 +292,7 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
   expireMap(mem.lostKeys, now);
+  expireMap(mem.lostFields, now);
   for (const [node, entry] of mem.adds) {
     if (now - entry.at <= SWAP_WINDOW_MS) {
       break;
@@ -305,6 +322,9 @@ const oldestEntry = (mem: Memory): number | undefined => {
     consider(at);
   }
   for (const at of mem.lostKeys.values()) {
+    consider(at);
+  }
+  for (const at of mem.lostFields.values()) {
     consider(at);
   }
   return oldest;
@@ -347,16 +367,60 @@ const scheduleSweep = (mem: Memory, delay: number = SWAP_WINDOW_MS + 50): void =
   }, delay);
 };
 
-/** Latch an input that replaces a secret one. */
+/** Does the input share an id / name / autocomplete token with a loss that is still live? Unreadable: it may. */
+const matchesLostKey = (mem: Memory, input: unknown): boolean => {
+  try {
+    const at = clockNow();
+    return keysOf(input).some((key) => {
+      const lost = mem.lostKeys.get(key);
+      return lost !== undefined && at - lost <= SWAP_WINDOW_MS; // live: a map expires only when the next call comes
+    });
+  } catch {
+    return true;
+  }
+};
+
+/** Does the input carry the value of a lost secret field (non-empty)? It IS the revealed secret then. Unreadable: it may. */
+const carriesLostValue = (mem: Memory, input: unknown): boolean => {
+  try {
+    const value = (input as { value?: unknown }).value;
+    if (typeof value !== 'string' || value === '') {
+      return false;
+    }
+    for (const field of mem.lostFields.keys()) {
+      if ((field as { value?: unknown }).value === value) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+/**
+ * Latch an input that replaces a secret one. FOR GOOD when it is the same field (it shares a key or the value with the lost one) or
+ * unreadable; by POSITION alone it holds for LATCH_LEASE_MS, then for as long as a live loss still names its keys.
+ */
 const take = (mem: Memory, input: unknown, now: number): void => {
   if (!mem.returned.has(input)) {
     mem.returned.set(input, now);
     mem.list = undefined;
   }
   try {
-    if (!isSensitiveInput(input)) {
-      latchSensitiveInput(input);
+    if (isSensitiveInput(input)) {
+      return; // a secret type / selector / earlier latch: already permanent where it matters
     }
+    if (matchesLostKey(mem, input) || carriesLostValue(mem, input)) {
+      latchSensitiveInput(input);
+      return;
+    }
+    latchSensitiveInputWhile(
+      input,
+      () =>
+        clockNow() - now <= LATCH_LEASE_MS ||
+        (memory !== undefined && matchesLostKey(memory, input)),
+    );
   } catch {
     latchSensitiveInput(input); // unreadable: latch it regardless
   }
@@ -428,6 +492,7 @@ export function latchSensitiveReplacements(
     memory = {
       lostParents: new Map(),
       lostKeys: new Map(),
+      lostFields: new Map(),
       adds: new Map(),
       returned: new Map(),
       unclassified: [],
@@ -454,6 +519,13 @@ export function latchSensitiveReplacements(
             mem.lostParents.set(record.target, now);
             for (const key of keysOf(field)) {
               mem.lostKeys.set(key, now);
+            }
+            mem.lostFields.set(field, now);
+            if (mem.lostFields.size > MAX_LOST_FIELDS) {
+              for (const oldest of mem.lostFields.keys()) {
+                mem.lostFields.delete(oldest);
+                break;
+              }
             }
           }
         }

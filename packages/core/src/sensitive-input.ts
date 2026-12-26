@@ -92,6 +92,30 @@ interface MatchableNode {
  */
 const latched = new WeakSet<object>();
 
+/**
+ * A latch that LAPSES: the inputs a swap hands a lost secret's latch to by POSITION alone (#803) may be a login form's successor and
+ * not the revealed field at all, so that latch holds only while its predicate says the field may still be the secret. Absent = the
+ * latch is permanent (it was a real flip, a live secret, or a match by the field's own keys or value). Per node, weak.
+ */
+const leases = new WeakMap<object, () => boolean>();
+
+/** Is the node latched right now? A lapsed lease releases it first (the predicate is the caller's; a throw keeps it: fail closed). */
+function holds(node: unknown): boolean {
+  if (!latched.has(node as object)) return false;
+  const lease = leases.get(node as object);
+  if (lease === undefined) return true;
+  let live: boolean;
+  try {
+    live = lease();
+  } catch {
+    live = true;
+  }
+  if (!live) {
+    latched.delete(node as object); // (a stale lease is harmless: `latchSensitiveInputWhile` replaces it, `latchSensitiveInput` removes it)
+  }
+  return live;
+}
+
 /** The only opt-out of the latch: an element carrying it is released (and re-secured if the mark is removed). */
 const LATCH_OPT_OUT_SELECTOR = '.bugsee-show';
 
@@ -100,13 +124,27 @@ const isObjectLike = (value: unknown): value is object =>
 
 /** Remember `node` as a field that was secret. Anything that is not an object is ignored. */
 export function latchSensitiveInput(node: unknown): void {
-  if (isObjectLike(node)) latched.add(node);
+  if (isObjectLike(node)) {
+    latched.add(node);
+    leases.delete(node); // a permanent latch outranks a lease
+  }
+}
+
+/**
+ * Latch `node` only while `stillSecret()` holds (see `leases`). A node already latched for good stays so; one under a lease takes
+ * the newer predicate. Anything that is not an object is ignored.
+ */
+export function latchSensitiveInputWhile(node: unknown, stillSecret: () => boolean): void {
+  if (!isObjectLike(node)) return;
+  if (latched.has(node) && !leases.has(node)) return;
+  latched.add(node);
+  leases.set(node, stillSecret);
 }
 
 /** Has `node` been latched (and not since opted out with `.bugsee-show`)? FAIL-CLOSED: an unreadable node counts as latched. */
 export function isLatchedSensitiveInput(node: unknown): boolean {
   // `WeakSet#has` is `false` for a primitive, so no object-ness check is needed to read.
-  if (!latched.has(node as object)) return false;
+  if (!holds(node)) return false;
   const matches = (node as MatchableNode).matches;
   if (typeof matches !== 'function') return true;
   try {
@@ -116,9 +154,9 @@ export function isLatchedSensitiveInput(node: unknown): boolean {
   }
 }
 
-/** Has `node` ever been latched? The raw membership, WITHOUT the `.bugsee-show` opt-out (replay has no input opt-out: fail closed). */
+/** Is `node` latched (a lapsed lease aside), WITHOUT the `.bugsee-show` opt-out (replay has no input opt-out: fail closed)? */
 export function wasLatchedSensitiveInput(node: unknown): boolean {
-  return latched.has(node as object);
+  return holds(node);
 }
 
 /** The part of a `MutationRecord` the latch reads (core has no DOM lib). */
@@ -141,7 +179,7 @@ export function latchSensitiveTypeFlip(record: TypeFlipRecord): boolean {
   ) {
     return false;
   }
-  latched.add(record.target);
+  latchSensitiveInput(record.target); // a real flip away from a secret type: permanent
   return true;
 }
 

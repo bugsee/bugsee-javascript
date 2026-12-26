@@ -445,6 +445,7 @@ export {
   isSensitiveInput,
   isSensitiveInputType,
   latchSensitiveInput,
+  latchSensitiveInputWhile,
   latchSensitiveTypeFlip,
   PASSWORD_STAMP_ATTRIBUTE,
   RRWEB_MARKER_SELECTOR,
