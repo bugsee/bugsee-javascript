@@ -989,6 +989,7 @@ describe('createHostBridge — late attach (#838)', () => {
       },
     };
     bridge.post('{"b":2,"k":"entry","i":3}');
+    t.timers.shift()?.();
     expect(t.posted.map((r) => /"i":("?\w+"?)/.exec(r)?.[1])).toEqual(['1', '2', '"re"', '3']);
   });
 
@@ -1004,5 +1005,98 @@ describe('createHostBridge — late attach (#838)', () => {
     t.attach();
     second.post('{"b":2,"k":"entry","i":3}');
     expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 1 }]);
+  });
+
+  it('a sink that always throws into an onError that logs through the bridge ends: one send per row per flush', () => {
+    const t = setup();
+    let sends = 0;
+    const ring = createPendingRing();
+    let bridge: ReturnType<typeof createHostBridge>;
+    bridge = createHostBridge({
+      global: t.global,
+      ring,
+      now: () => 0,
+      setTimeout: () => 1,
+      onError: () => bridge.post('{"b":2,"k":"entry","i":"log"}'), // the app's onError logs; the SDK captures it and posts
+    });
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    t.global.BugseeBridge = {
+      post: () => {
+        sends += 1;
+        if (sends > 1000) {
+          throw new Error('runaway');
+        }
+        throw new Error('sink down');
+      },
+    };
+    bridge.post('{"b":2,"k":"entry","i":2}');
+    expect(sends).toBeLessThan(10);
+  });
+
+  it('a delayed timer replaced by an overdue re-arm does not run a second chain', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('a');
+    const first = t.timers[0] as () => void;
+    t.tick(1001);
+    bridge.post('b'); // the first timer is overdue: replaced
+    first(); // the delayed original finally fires: it is stale and must do nothing
+    expect(t.timers).toHaveLength(2);
+    t.timers[1]?.();
+    expect(t.timers).toHaveLength(3);
+  });
+
+  it('ordinary rows never evict a held blackout or hello; a stopped session bye goes before them', () => {
+    const t = setup();
+    const ring = createPendingRing(4);
+    const bridge = t.make({ ring });
+    bridge.post('{"b":2,"k":"hello"}');
+    bridge.post('{"b":2,"k":"blackout","a":true}');
+    for (let i = 0; i < 20; i += 1) {
+      bridge.post(`{"b":2,"k":"entry","i":${i}}`);
+    }
+    t.attach();
+    bridge.post('{"b":2,"k":"entry","i":"x"}');
+    const kinds = t.posted.map((r) => (JSON.parse(r) as { k: string }).k);
+    expect(kinds.slice(0, 2)).toEqual(['hello', 'blackout']);
+  });
+
+  it('rows pushed during a retry flush (a failing sink whose onError logs) are re-armed, not stranded', () => {
+    const t = setup();
+    let bridge: ReturnType<typeof createHostBridge>;
+    let sends = 0;
+    bridge = t.make({
+      onError: () => bridge.post('{"b":2,"k":"entry","i":"log"}'),
+    });
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    t.global.BugseeBridge = {
+      post: () => {
+        sends += 1;
+        throw new Error('down');
+      },
+    };
+    t.timers.shift()?.(); // the retry flushes, the sink throws, onError re-posts
+    expect(sends).toBe(1);
+    expect(t.timers).toHaveLength(1); // armed again for the row pushed during the flush
+  });
+
+  it('stale rows count against the flush budget, so a row pushed during the flush is not retaken', () => {
+    const t = setup();
+    let bridge: ReturnType<typeof createHostBridge>;
+    let sends = 0;
+    bridge = t.make({
+      onError: () => bridge.post('{"b":2,"k":"entry","i":"log"}'),
+    });
+    bridge.post('{"b":2,"k":"entry","i":"stale"}');
+    t.tick(6000);
+    bridge.post('{"b":2,"k":"entry","i":"fresh"}');
+    t.global.BugseeBridge = {
+      post: () => {
+        sends += 1;
+        throw new Error('down');
+      },
+    };
+    t.timers.pop()?.(); // the newest chain (the first was replaced when it went overdue)
+    expect(sends).toBe(2); // the fresh row, then the row its failure logged (sent by the post the drop report makes), nothing retaken inside the flush
   });
 });

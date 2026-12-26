@@ -59,7 +59,9 @@ const kindOf = (raw: string): Kind => {
     const match = /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(hello|bye|blackout)"/.exec(raw);
     return match === null ? 'row' : (match[1] as Kind);
   } catch {
-    return 'row'; // the page owns RegExp.prototype: an ordinary row is the safe reading
+    // The page owns RegExp.prototype and made the read throw. An unreadable row is kept like a state message (never aged, never first to be
+    // evicted): the worst case is a stale row native then discards, not a lost `blackout`.
+    return 'blackout';
   }
 };
 
@@ -78,7 +80,9 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
     push(session, raw, at): void {
       held.push({ raw, at, session: session.id, key: session.key, kind: kindOf(raw) });
       if (held.length > maxBuffer) {
-        const victim = held.findIndex((row) => row.kind !== 'hello');
+        // `hello` and `blackout` carry state native cannot recover (a dropped `blackout a:true` leaves it recording a page that asked to be
+        // dark, and logs/network keep flowing during a blackout), so ordinary rows and a stopped session's `bye` go first.
+        const victim = held.findIndex((row) => row.kind === 'row' || row.kind === 'bye');
         held.splice(victim === -1 ? 0 : victim, 1);
       }
     },

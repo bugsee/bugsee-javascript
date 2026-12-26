@@ -175,7 +175,7 @@ describe('createPendingRing — ownership', () => {
     expect(ring.take(60_000)?.rows).toHaveLength(1);
   });
 
-  it('reads a row as ordinary when the page has replaced RegExp.prototype.exec with a thrower', () => {
+  it('keeps a row it cannot classify (the page replaced RegExp.prototype.exec with a thrower) like a state message', () => {
     const ring = createPendingRing();
     const s1 = ring.beginSession('k');
     const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(() => {
@@ -186,7 +186,22 @@ describe('createPendingRing — ownership', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(ring.take(60_000)).toEqual({ rows: [], dropped: 1 });
+    expect(ring.take(60_000)).toEqual({ rows: [hello], dropped: 0 });
+  });
+
+  it('eviction takes ordinary rows and a bye first, never a hello or blackout', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, '{"b":2,"k":"blackout","a":true}', 0);
+    ring.push(s1, bye, 0);
+    ring.push(s1, entry(1), 0);
+    expect(ring.take(0)?.rows).toEqual([hello, '{"b":2,"k":"blackout","a":true}', entry(1)]);
+    ring.push(s1, hello, 0);
+    ring.push(s1, '{"b":2,"k":"blackout","a":true}', 0);
+    ring.push(s1, entry(2), 0);
+    ring.push(s1, entry(3), 0);
+    expect(ring.take(0)?.rows).toEqual([hello, '{"b":2,"k":"blackout","a":true}', entry(3)]);
   });
 
   it('counts every dropped row, not just one', () => {

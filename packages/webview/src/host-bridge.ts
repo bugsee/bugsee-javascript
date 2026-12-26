@@ -252,7 +252,10 @@ export function createHostBridge(opts?: {
   // launch must keep that launch's nonce.
   let flushing = false;
   const flush = (sink: (raw: string) => void): void => {
-    if (ring.size === 0) {
+    // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
+    // posted again) waits for the next flush instead of being retaken here, which would never end.
+    let budget = ring.size;
+    if (budget === 0) {
       return;
     }
     flushing = true;
@@ -263,6 +266,10 @@ export function createHostBridge(opts?: {
         for (const raw of taken.rows) {
           send(sink, raw);
         }
+        budget -= taken.rows.length + taken.dropped;
+        if (budget <= 0) {
+          break;
+        }
       }
     } finally {
       flushing = false;
@@ -270,6 +277,9 @@ export function createHostBridge(opts?: {
     if (dropped > 0) {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
       onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
+    }
+    if (ring.size > 0 && !ended && !armed) {
+      arm(); // rows that arrived during the flush still leave even if the page posts no more
     }
   };
 
@@ -289,12 +299,16 @@ export function createHostBridge(opts?: {
       : undefined);
   let armed = false;
   let armedAt = 0;
+  let generation = 0;
   let retries = 0;
   let ended = false;
   // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded for the LIFE of this
   // bridge (a host that never attaches is valid, and must not keep a timer running as long as the page posts) and quiet: giving up is
   // not an error. After it, a held row still leaves with the next post once the sink exists.
-  const retry = (): void => {
+  const retry = (mine: number): void => {
+    if (mine !== generation) {
+      return; // a chain replaced by a newer one (it was only delayed): one chain at a time
+    }
     armed = false;
     if (ended) {
       return;
@@ -311,7 +325,9 @@ export function createHostBridge(opts?: {
       retries += 1;
       armed = true; // before the call: a timer that fires synchronously re-arms from inside it
       armedAt = clock();
-      const handle = timer(retry, RETRY_MS);
+      generation += 1;
+      const mine = generation;
+      const handle = timer(() => retry(mine), RETRY_MS);
       if (handle === false || handle === undefined) {
         armed = false; // no timer is pending: the next post may try again
       }
@@ -346,6 +362,11 @@ export function createHostBridge(opts?: {
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
       flush(sink);
+      if (ring.size > 0) {
+        // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
+        ring.push(session, stamp(raw), clock());
+        return;
+      }
       send(sink, stamp(raw));
     },
     end(): void {
