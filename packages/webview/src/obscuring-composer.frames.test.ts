@@ -468,8 +468,10 @@ describe('a frame scan that throws (a hostile or broken shadow root) cannot lose
   it('a foreign window costs at most ONE (failing) lookup scan, then no scan at all, and never publishes', () => {
     const { send, win, onError, onCompose } = setupThrowing();
     send({ parent: win }); // a real direct child is stored first, so a scan is no longer short-circuited by an empty child map
-    send({ parent: {} }); // the cache is dirty: this lookup may scan (and fail, reported)
     onCompose.mockClear();
+    rootQueries = 0;
+    send({ parent: {} }); // the cache is dirty: this lookup may scan (and fail, reported)
+    expect(rootQueries).toBeLessThanOrEqual(1); // one failing scan stops at the throwing root's first query
     onError.mockClear();
     rootQueries = 0;
     for (let i = 0; i < 20; i++) send({ parent: {} });
