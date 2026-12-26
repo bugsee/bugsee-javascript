@@ -306,7 +306,8 @@ const RAW_BUDGET = 295 * KB;
 // Raised again (2026-12-26, #803 item 3, measured on the shipped scripts): sub-frame 19,582 B raw / 7,708 B gzip on main + the first cut to 20,406 B / 8,014 B at the final head, the toggle-shape rule (a lone field swapped for a lone field is latched for good), the
 // kept lost fields and the lease in the shared latch helper (the owner lifted the strict cap, minification stays on). Raw to 20.5 KiB (20,992 B, 586 B of headroom).
 // Raised again (2026-12-26, #803 item 3, final head, review round 3 of the narrow review: the toggle is classified by FIELD ROW SHAPE (no form or submit control, a bounded walk, text controls counted by visibility, per-call verdicts): 20,406 B raw / 8,014 B gzip to 21,718 B / 8,474 B at the final head, after merging main (+1,312 / +460): raw to 22 KiB (22,528 B, 810 B of headroom), gzip to 9 KiB (9,216 B, 742 B of headroom).
-const FRAME_RAW_BUDGET = 22 * KB;
+// (2026-12-26, #803 item 8) 22,648 B raw / 8,744 B gzip against 21,718 / 8,474 on main (+930 / +270): the ancestor walk and the platform-first read. Raw 22 to 23 KiB (23,552 B, 904 B of headroom); gzip stays at 9 KiB (9,216 B, 472 B of headroom).
+const FRAME_RAW_BUDGET = 23 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
 // Raised again (2026-12-26, #803, measured on the shipped sub-frame script): 16,706 B raw / 6,777 B gzip on main to 17,063 B / 6,923 B (+357 / +146), the returned-replacements set, the modifier-token list and the monotonic clock
