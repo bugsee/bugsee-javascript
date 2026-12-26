@@ -701,6 +701,20 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 1 }]);
   });
 
+  it('a held input row is dropped after 1 s and counted in stale_rows_dropped, while a network row of the same age (3 s) still reaches the sink', () => {
+    const t = setup();
+    const bridge = t.make();
+    const input = '{"b":2,"k":"entry","t":"input","s":1,"p":"x"}';
+    const network = '{"b":2,"k":"entry","t":"network","s":2,"p":"x"}';
+    bridge.post(input);
+    bridge.post(network);
+    t.tick(3000);
+    t.attach();
+    bridge.post('now');
+    expect(t.posted).toEqual([network, 'now']);
+    expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 1 }]);
+  });
+
   it('a flood of reports into a full ring is told once through onError as held_rows_overflow, and the oldest reports are kept', () => {
     const t = setup();
     const bridge = t.make({ maxBuffer: 2 });

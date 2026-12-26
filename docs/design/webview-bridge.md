@@ -340,9 +340,20 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   post free to try again; one that is set but never fires is replaced once it is overdue. A sink that re-enters `post` during a flush
   does not interleave: the new row waits its turn.
 - **Age = HOLD time.** A held row is aged by the stamp taken when it was pushed, never by the row's own `ts` (a back-dated `resource`
-  entry is judged by how long it waited, so it needs no exemption). Native judges a row's age on arrival (Android about 1-2 s, iOS 5 s),
-  so a CAPTURE row (`entry`, `batch`, ...) held longer than 4 s (`RING_MAX_AGE_MS`) is DROPPED when taken, not sent. That age check is
-  native's for capture rows only, so `hello`, `bye`, `blackout`, `report` and `secure` are never aged out: a dropped `blackout a:true` would
+  entry is judged by how long it waited, so it needs no exemption). Native's age rule differs per kind (Android's answer, 2026-12-26; its aggregator accepts a row into the open 1 s
+  part or the previous one, judged on the envelope `ts`, so about 1-2 s, with these exceptions), so the hold bound is per kind:
+
+  | Kind | Android | iOS | Held bound here |
+  |---|---|---|---|
+  | `log`, `events.user` | re-stamped on arrival (kept) | 5 s | 4 s (`RING_MAX_AGE_MS`) |
+  | breadcrumbs, crash marker | kept (clamped) | 5 s | 4 s |
+  | `network` (read through `drain()`) | accepted up to 5 s (the late-transport branch) | 5 s | 4 s |
+  | `resource` | no age check | 5 s | 4 s |
+  | `input` | about 1-2 s, ON PURPOSE (a late input is judged against the wrong secure areas) | 5 s | 1 s (`RING_INPUT_MAX_AGE_MS`) |
+  | `hello`, `bye`, `blackout`, `report`, `secure` | not aged | not aged | never aged |
+
+  So a CAPTURE row (`entry`, `batch`, ...) held longer than its bound is DROPPED when taken (flush or drain), not sent, and counted in
+  `stale_rows_dropped`. That age check is native's for capture rows only, so `hello`, `bye`, `blackout`, `report` and `secure` are never aged out: a dropped `blackout a:true` would
   leave native recording a page that asked to be dark, a `report` is a whole error/crash report a late attach must not lose, and `secure` is
   masking state (fail closed). `secure` is COALESCED: only the latest per session is held, so it cannot fill the ring. The drop count is
   reported once per flush through `onError` as the plain object `{kind:'stale_rows_dropped', count}` (a diagnostic, not an `Error`).

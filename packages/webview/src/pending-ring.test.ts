@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPendingRing, RING_MAX_AGE_MS } from './pending-ring';
+import { createPendingRing, RING_INPUT_MAX_AGE_MS, RING_MAX_AGE_MS } from './pending-ring';
 
 const hello = '{"b":2,"k":"hello","sdk":"x"}';
 const bye = '{"b":2,"k":"bye"}';
@@ -377,5 +377,56 @@ describe('createPendingRing — kinds that must outlive a late attach', () => {
     expect(ring.take(60_000)).toEqual({ rows: [entry(1)], dropped: 1 });
     ring.push(s1, entry(3), 0);
     expect(ring.take(undefined)).toEqual({ rows: [entry(3)], dropped: 0 });
+  });
+});
+
+describe('createPendingRing — input rows keep the short bound', () => {
+  const input = (n: number): string => `{"b":2,"k":"entry","t":"input","s":${n},"p":"x"}`;
+  const stamped = (n: number): string =>
+    `{"n":"a\\"b","b":2,"k":"entry","t":"input","s":${n},"p":"x"}`;
+
+  it('drops an input row older than 1 s while a network or log row of the same age is kept up to 4 s, and counts both', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, input(1), 0);
+    ring.push(s1, entry(2), 0);
+    expect(RING_INPUT_MAX_AGE_MS).toBe(1000);
+    expect(ring.take(RING_INPUT_MAX_AGE_MS)).toEqual({ rows: [input(1), entry(2)], dropped: 0 });
+    ring.push(s1, input(3), 0);
+    ring.push(s1, entry(4), 0);
+    expect(ring.take(RING_INPUT_MAX_AGE_MS + 1)).toEqual({ rows: [entry(4)], dropped: 1 });
+    ring.push(s1, input(5), 0);
+    ring.push(s1, entry(6), 0);
+    expect(ring.take(RING_MAX_AGE_MS + 1)).toEqual({ rows: [], dropped: 2 });
+  });
+
+  it('recognises an input row behind a nonce member, and not one nested in another row payload', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, stamped(1), 0);
+    const nested = '{"b":2,"k":"entry","t":"log","p":"{\\"k\\":\\"entry\\",\\"t\\":\\"input\\"}"}';
+    ring.push(s1, nested, 0);
+    expect(ring.take(2000)).toEqual({ rows: [nested], dropped: 1 });
+  });
+
+  it('an input row of unknown age is never aged, and is evicted like a capture row before protected ones', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, input(1), undefined);
+    ring.push(s1, bye, 0);
+    expect(ring.push(s1, entry(2), 0)).toBe(false);
+    expect(ring.take(10)).toEqual({ rows: [hello, bye, entry(2)], dropped: 0 });
+    ring.push(s1, input(3), undefined);
+    expect(ring.take(60_000)).toEqual({ rows: [input(3)], dropped: 0 });
+  });
+
+  it('endSession drops a stopped session input rows like other capture rows', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, input(1), 0);
+    ring.endSession(s1);
+    expect(ring.take(0)).toEqual({ rows: [hello], dropped: 0 });
   });
 });

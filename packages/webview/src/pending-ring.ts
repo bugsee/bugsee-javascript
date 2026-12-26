@@ -8,7 +8,7 @@ import { ReflectApply } from '@bugsee/util';
 // - every row is tagged with the SESSION it was posted in, and a take never mixes sessions: native can tell the leftovers of a
 //   stopped session from the new session's rows (whose first row is its `hello`) without a session id on the wire;
 // - a row older than `RING_MAX_AGE_MS` is dropped when it is taken, because native judges a row's age on arrival and would
-//   discard it (Android about 1-2 s, iOS 5 s). That check is native's for CAPTURE rows (network, log, ...) only, so ONLY those age out here:
+//   discard it (per kind, see `RING_MAX_AGE_MS`/`RING_INPUT_MAX_AGE_MS` and design §12a). That check is native's for CAPTURE rows (network, log, ...) only, so ONLY those age out here:
 //   `hello`, `bye`, `blackout`, `report` and `secure` are never aged. A dropped `blackout a:true` would leave native recording a page that
 //   asked to be dark; a `report` is a whole error/crash report a late attach must not lose; `secure` is masking state (fail closed: never
 //   silently dropped), COALESCED to the latest per session so it cannot fill the ring. The age is HOLD time (the stamp taken when the row
@@ -17,10 +17,20 @@ import { ReflectApply } from '@bugsee/util';
 /** Rows held while no sink is attached. */
 export const DEFAULT_MAX_BUFFER = 256;
 
-/** A row older than this when it is taken is dropped, not sent: a 1 s margin under iOS's 5 s limit. */
+/**
+ * A capture row older than this when it is taken is dropped, not sent: a 1 s margin under iOS's 5 s limit. Per kind (what native does with a
+ * late row; Android answered 2026-12-26): log/events.user are re-stamped on arrival and breadcrumbs/crash markers clamped (kept); network rows read
+ * through `drain()` are accepted up to 5 s and resource rows have no age check; so all of those keep this 4 s.
+ */
 export const RING_MAX_AGE_MS = 4000;
 
-type Kind = 'hello' | 'bye' | 'blackout' | 'report' | 'secure' | 'row';
+/**
+ * An `input` row older than this is dropped, not sent: Android keeps input only about 1-2 s ON PURPOSE (a late input is judged against the
+ * secure areas of the wrong moment). The row's own `ts` is not used, the hold time is, like every other age here.
+ */
+export const RING_INPUT_MAX_AGE_MS = 1000;
+
+type Kind = 'hello' | 'bye' | 'blackout' | 'report' | 'secure' | 'input' | 'row';
 
 /** One session's claim on the ring: the bridge that began it pushes and ends ONLY through it (a stale handle cannot touch a newer session). */
 export interface RingSession {
@@ -65,17 +75,20 @@ export interface PendingRing {
 
 /** Only a capture row whose stamp AND the current reading are both known can be too old. */
 const isAged = (row: Held, now: number | undefined): boolean =>
-  row.kind === 'row' && row.at !== undefined && now !== undefined && now - row.at > RING_MAX_AGE_MS;
+  (row.kind === 'row' || row.kind === 'input') &&
+  row.at !== undefined &&
+  now !== undefined &&
+  now - row.at > (row.kind === 'input' ? RING_INPUT_MAX_AGE_MS : RING_MAX_AGE_MS);
 
 const KIND_PATTERN =
-  /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(hello|bye|blackout|report|secure)"/;
+  /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(?:(hello|bye|blackout|report|secure)|entry","t":"(input)")/;
 // Pinned at load: a page that replaces `RegExp.prototype.exec` afterwards can neither make a row unreadable nor forge its kind.
 const pinnedExec = RegExp.prototype.exec;
 
 const kindOf = (raw: string): Kind => {
   try {
     const match = ReflectApply(pinnedExec, KIND_PATTERN, [raw]) as RegExpExecArray | null;
-    return match === null ? 'row' : (match[1] as Kind);
+    return match === null ? 'row' : ((match[1] ?? match[2]) as Kind);
     /* v8 ignore start -- defensive: the pinned exec on a literal pattern and a string cannot throw */
   } catch {
     // Defensive (the pinned exec does not throw): an unreadable row is kept like a state message (never aged).
@@ -107,7 +120,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       }
       // Capture rows go first (the oldest is the one most likely already too old). `hello`, `blackout`, `report` and `secure` carry state native
       // cannot recover, so they are touched only when nothing else is left: then a `blackout` that a newer one supersedes (no state is lost), the newest `report` (the oldest are kept), a stopped session's `bye`, and last whatever is oldest (never the newest `blackout`'s state while anything else is left).
-      const ordinary = held.findIndex((row) => row.kind === 'row');
+      const ordinary = held.findIndex((row) => row.kind === 'row' || row.kind === 'input');
       if (ordinary !== -1) {
         held.splice(ordinary, 1);
         return false;

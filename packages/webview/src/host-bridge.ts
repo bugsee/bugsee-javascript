@@ -9,7 +9,7 @@ export { DEFAULT_MAX_BUFFER };
 // is usually attached before the page script runs (native registers it on the WebView/configuration first), but
 // to be robust it tolerates a not-yet-attached window: it HOLDS rows in a bounded, session-tagged ring (pending-ring.ts, on the
 // per-global slot) and flushes them from a bounded retry timer (or the next post) once the bridge appears, dropping rows held longer
-// than 4 s because native would discard them (#838). A native
+// than their bound (4 s; `input` 1 s) because native would discard them (#838). A native
 // send failure routes to onError and NEVER throws into the embedded app (capture must not alter app behavior).
 // The late-page transport for Android pages loaded before the bridge existed is #840; this is the primary path.
 
