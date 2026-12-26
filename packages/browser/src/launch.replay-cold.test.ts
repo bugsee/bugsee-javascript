@@ -71,6 +71,12 @@ afterEach(async () => {
 });
 
 const NOW = 1_000_000;
+/**
+ * The failure ceiling of the wall-clock waits below. It MUST stay under the package's `testTimeout` (30 s, vitest.config.ts), with room for
+ * the boot before it: otherwise vitest's own timeout fires first and a regression reads as a generic timeout instead of the message here.
+ * It is only ever a ceiling: a wait whose condition holds is never delayed by it.
+ */
+const WAIT_CEILING_MS = 20_000;
 /** The real timers, captured at load: a test that fakes setTimeout still needs a real failure ceiling. */
 const realTimers = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
 /** Lets every pending promise job and I/O callback run (timers are the only thing a test fakes). */
@@ -86,7 +92,7 @@ const flush = (): Promise<void> =>
 const waitUntil = async (
   condition: () => boolean,
   what: string,
-  ceilingMs = 30_000,
+  ceilingMs = WAIT_CEILING_MS,
 ): Promise<void> => {
   const deadline = Date.now() + ceilingMs; // Date is never faked here (tests fake setTimeout/clearTimeout only)
   while (!condition()) {
@@ -1143,13 +1149,13 @@ describe('browser launch — a failed launch does not wait out the replay bound 
       // Wait for the release ITSELF (the signal every lock release resolves), not for a number of macrotask hops and not via vi.waitFor
       // (under fake timers it advances them while it polls, which would fire the very bound this test proves is never waited for). The faked
       // 3 s bound is never advanced, so without the fix nothing can ever release a lock: the release arriving AT ALL is the proof, whatever
-      // the runner's speed. The 30 s deadline (a REAL timer, captured before setTimeout is faked) is only the failure ceiling.
+      // the runner's speed. The 20 s deadline (a REAL timer, captured before setTimeout is faked) is only the failure ceiling.
       notifyIfAllReleased(); // releases that already landed before this point
       let ceiling: ReturnType<typeof setTimeout> | undefined;
       const outcome = await Promise.race([
         allReleased.then(() => 'released' as const),
         new Promise<'deadline'>((resolve) => {
-          ceiling = realTimers.setTimeout(() => resolve('deadline'), 30_000);
+          ceiling = realTimers.setTimeout(() => resolve('deadline'), WAIT_CEILING_MS);
         }),
       ]);
       realTimers.clearTimeout(ceiling);
