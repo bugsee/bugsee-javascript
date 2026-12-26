@@ -3,9 +3,21 @@ import { forgetRecentReplacements } from '@bugsee/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringSource } from './obscuring-source';
 import type { SecureArea } from './protocol';
+import { getShadowTracker } from './shadow-roots';
 
 // #848, the follow-ups of #829: (1) a <head>-only mutation batch is coalesced onto the sampler instead of one scan per microtask;
 // (2) the ResizeObserver lets go of a replaced / removed body; (3) it follows a replaced <html> too.
+
+const tracker = getShadowTracker(); // installs the wrapper on the real Element.prototype
+const nativeAttach = (() => {
+  // jsdom's own attachShadow (an iframe realm's prototype): a root the tracker never saw.
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const fn = (frame.contentWindow as unknown as { Element: { prototype: Element } }).Element
+    .prototype.attachShadow;
+  frame.remove();
+  return fn;
+})();
 
 beforeEach(() => {
   forgetRecentReplacements();
@@ -398,6 +410,27 @@ describe('a <head>-only batch is coalesced, not scanned per microtask (#848 item
     document.body.appendChild(swapped);
     await deliver();
     expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
+  it('a declarative open shadow root whose host is appended inside a DISPLAYED <head> is discovered and its field read', async () => {
+    const posted: SecureArea[][] = [];
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: (areas) => posted.push(areas),
+      shadow: tracker,
+    });
+    src.start();
+    const host = document.createElement('span');
+    // an open root made WITHOUT an attachShadow call (what parsed declarative shadow DOM does): the observer is the only way to learn of it
+    const root = nativeAttach.call(host, { mode: 'open' });
+    root.innerHTML = '<input type="password">';
+    const input = root.querySelector('input') as HTMLInputElement;
+    input.getBoundingClientRect = () => ({ top: 50, left: 10, bottom: 80, right: 110 }) as DOMRect;
+    document.head.appendChild(host); // a head-only batch
+    await deliver();
+    vi.advanceTimersByTime(300);
+    expect(posted.at(-1)).toEqual([expect.objectContaining({ top: 50, left: 10 })]);
     src.stop();
   });
 });

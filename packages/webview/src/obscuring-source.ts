@@ -483,7 +483,7 @@ export function createObscuringSource(opts: {
         watchedRoots[key] = next;
       }
     };
-    /** Every record of the batch lies inside <head>: nothing there is a field or a frame, only a style / title / script that may move layout. */
+    /** Every record of the batch lies inside <head>: normally only a style / title / script that may move layout (a <head> a page displays can hold a field or a host, which is why the latches and root discovery still run for such a batch). */
     const headOnly = (records: ArrayLike<{ target?: unknown }> | undefined): boolean => {
       const head = document.head;
       if (head?.contains === undefined || records === undefined || records.length === 0) {
@@ -513,17 +513,17 @@ export function createObscuringSource(opts: {
         // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
         latchSensitiveReplacements(ArrayFrom(records ?? []));
         // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
-        if (headOnly(records)) {
-          // A style / title / script in <head> can move layout but renders no secure field (one staged there is latched above): ride the coalescing sampler (at most one
-          // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
-          pulse(0);
-          return;
-        }
-        // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in).
+        // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
         for (const record of ArrayFrom(records ?? [])) {
           for (const node of ArrayFrom(record.addedNodes ?? [])) {
             shadow.discover(node);
           }
+        }
+        if (headOnly(records)) {
+          // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
+          // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
+          pulse(0);
+          return;
         }
         followRoots();
         refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
