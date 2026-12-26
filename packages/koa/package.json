@@ -42,7 +42,7 @@
   "devDependencies": {
     "@types/koa": "^3.0.6",
     "@types/node": "^22.20.8",
-    "koa": "^3.3.0"
+    "koa": "^3.3.1"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",
