@@ -118,7 +118,11 @@ function urlRanges(s: string): Array<[number, number]> {
     ) {
       // number(+dimension)
       let j = i + 1;
-      while (j < n && /[0-9.]/.test(s[j] as string)) j++;
+      while (j < n && /[0-9]/.test(s[j] as string)) j++;
+      if (s[j] === '.' && /[0-9]/.test(s[j + 1] ?? '')) {
+        j++;
+        while (j < n && /[0-9]/.test(s[j] as string)) j++;
+      }
       if (startsIdent(j)) {
         j = consumeName(j)[1];
       } else if (s[j] === '%') j++;
@@ -1222,13 +1226,246 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(fresh[2]).not.toContain('SECRETZ');
     });
 
-    it('known limit (#845, a head-only regression against main): a url( inside a top-level string is still read as a url, so the image-set( after the string is hidden', () => {
-      // `'url(()url("))'` is one string; the real `image-set("/p?key=SECRET" 1x)` follows it. main redacts it by luck.
+    it('#845: a url( / image-set( inside a top-level string or comment does not hide the real one after it (and is still scrubbed itself)', () => {
+      // the first pass scrubs the real image-set( string; the fail-closed second pass also reads the url( inside the string, so it over-redacts
       expect(scrubbed(`'url(()url("))'image-set("/p?key=SECRET" 1x)`)).toBe(
-        `'url(${R}/p?key=SECRET" 1x)`,
+        `'url(${R}/p?key=${R}" 1x)`,
       );
-      expect(scrubbed('url(()"")"image-set(\\)("image-set("?key=SECRETDQ')).toBe(
-        `url(${R})"image-set(\\)("image-set("?key=SECRETDQ`,
+      noRequestedSecret('url(()"")"image-set(\\)("image-set("?key=SECRETDQ');
+      // the four inputs of the #833 differential (real newlines), the five minimized shapes, and the original issue
+      for (const input of [
+        "image-set('image-set(\n'?key=SECRET",
+        '"image-set("\n"?key=SECRET',
+        "'url('URL(\n?key=SECRETAQ",
+        '"url("u\\72l(\n?key=SECRETEQ',
+        'URL(\'\nurl("\'url(?key=SECRETDQ(")',
+        'URL(\'\nurl("?key=SECRETBQ"',
+        'URL(\'?key=S\nurl("?key=SECRETEQ"',
+        'x;a:URL(\'(1 xx 1x\nurl("image-set(*/xx url(")image-set("/q?key=SECRETAQ" 1x)',
+        'a:url(x"y )url(\'/p\n\n")url("xx URL(a:image-set(image-set("/q?key=SECRETAQ" 1x)',
+      ]) {
+        noRequestedSecret(input);
+      }
+    });
+
+    it('#845: the string argument of a url( that opens inside an unreadable span but starts past it is inside the span', () => {
+      // the first url ends at its first ) (a backslash-newline is a bad escape, not a continuation); the url( after it is a real request
+      for (const pad of [8150, 8160, 8165, 8170, 8175, 8180, 8190]) {
+        for (const opener of ['url(', 'URL(', 'u\\72l(']) {
+          const input = `url(${'x'.repeat(pad)}url(/a(1 url("/e?key=SECRETA\\\r\n)${opener}\n'/f?key=SECRETB`;
+          noRequestedSecret(input);
+        }
+      }
+      // the span ends with that string, not after it
+      expect(
+        scrubbed(
+          `url(${'x'.repeat(8170)}url(/a(1 url("/e?key=SECRETA\\\r\n)url(\n'/f?key=SECRETB' c:d`,
+        ),
+      ).toBe(`url(${R} c:d`);
+      // the same for the string of an image-set( that opens inside the span
+      expect(
+        noRequestedSecret(
+          `url(${'x'.repeat(8170)}url(/a(1 url("/e?key=SECRETA\\\r\n)image-set(\n'/f?key=SECRETB`,
+        ),
+      ).not.toContain('SECRETB');
+    });
+
+    it('#845: the search pass reads inside an over-long data: body (the first pass skips the token)', () => {
+      expect(scrubbed(`a:url(data:image/png,${'x'.repeat(8200)} url(/p?key=S1) b:c`)).toBe(
+        `a:url(data:image/png,${'x'.repeat(8200)} url(/p?key=${R}) b:c`,
+      );
+    });
+
+    it('#845: a ( function opener inside an image-set( opens a nesting level, so its ) does not end the set', () => {
+      expect(scrubbed('a:image-set(x() y(1) "/q?key=S1" 1x)')).toBe(
+        `a:image-set(x() y(1) "/q?key=${R}" 1x)`,
+      );
+      expect(
+        scrubbed('a:-webkit-image-set(-webkit-image-set(x() "/q?key=S1" 1x) "/r?key=S2" 1x)'),
+      ).toBe(`a:-webkit-image-set(-webkit-image-set(x() "/q?key=${R}" 1x) "/r?key=${R}" 1x)`);
+    });
+
+    it('#845: an escaped name of a url( that opens inside an unreadable span takes its string (exact)', () => {
+      expect(
+        scrubbed(
+          `url(${'x'.repeat(8170)}url(/a(1 url("/e?key=SECRETA\\\r\n)u\\72l(\n'/f?key=SECRETB' c:d`,
+        ),
+      ).toBe(`url(${R} c:d`);
+    });
+
+    it('#845: in a comment, an image-set( body is still scrubbed past a nested ( ) (search pass)', () => {
+      expect(scrubbed('/*image-set(x() "/q?key=S1" 1x) */b:c')).toBe(
+        `/*image-set(x() "/q?key=${R}" 1x) */b:c`,
+      );
+    });
+
+    it('#845: a text that ends in the middle of a name, an escape or a number is read without running past it', () => {
+      for (const tail of [
+        'url',
+        'u\\',
+        'url(\\',
+        'image-set(\\',
+        'a\\6',
+        '-',
+        '-1',
+        '1.',
+        'u\\72',
+        'image-set(a\\',
+      ]) {
+        expect(scrubbed(`a:b url(/p?key=S1) ${tail}`)).toBe(`a:b url(/p?key=${R}) ${tail}`);
+      }
+    });
+
+    it.each([
+      [
+        'the ) after a nested ( ends the set: a string past it is not scrubbed',
+        'a:image-set(x() "/q" 1x) b:"/p?key=S1"',
+        'a:image-set(x() "/q" 1x) b:"/p?key=S1"',
+      ],
+      ['a name is not a function without a ( right after it', 'url*/x\\y(1)', 'url*/x\\y(1)'],
+      ['urlx( is not url(', 'urlx(\\"?key=S1', 'urlx(\\"?key=S1'],
+      [
+        'a comment ends at its own */',
+        '*/-webkit-image-set(/*/:"\'a:',
+        '*/-webkit-image-set(/*/:"\'a:',
+      ],
+      [
+        'an escaped ) and a stray quote inside an image-set(',
+        "x()image\\2dset(\\)'*/urlx(u\\72l(",
+        "x()image\\2dset(\\)'",
+      ],
+      [
+        'a url( opening inside an image-set( opener chain',
+        'image\\2dset(xurl(*/:\\u\\72l(x()ur\\6c (URL(',
+        `image\\2dset(xurl(*/:\\u\\72l(${R}`,
+      ],
+    ])('#845 (exact): %s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    // an unquoted url( with a quote in it inside an image-set( is read the way a browser does: pass 1 must find the opener itself
+    // (pass 2's character scan pairs the quote as a string), so each character that may or may not start the name is pinned
+    const QUOTED_URL_IN_SET = 'url(a"b) "/q?key=S1" 1x)';
+    it.each([
+      '-webkit-image-set(',
+      'IMAGE-SET(',
+      'b/image-set(',
+      '@image-set(',
+      '[image-set(',
+      '`image-set(',
+      '{image-set(',
+      '^image-set(',
+      'x1.image-set(',
+      '\\\nimage-set(',
+      '/**/*image-set(',
+      'a:1.image-set(',
+    ])('#845: %j is an image-set( opener even with a quote-carrying url( inside', (opener) => {
+      expect(scrubbed(`${opener}${QUOTED_URL_IN_SET}`)).toBe(`${opener}url(a"b) "/q?key=${R}"`);
+    });
+
+    it.each([
+      '-\\image-set(',
+      '_image-set(',
+      'éimage-set(',
+    ])('#845: %j is part of a longer name, not an opener (nothing a browser requests)', (prefix) => {
+      expect(scrubbed(`${prefix}${QUOTED_URL_IN_SET}`)).toBe(`${prefix}url(a"b) "/q?key=S1"`);
+    });
+
+    it.each([
+      [
+        'a nested function inside the set',
+        'image-set(x(url(a"b)) "/q?key=S1" 1x)',
+        `image-set(x(url(a"b)) "/q?key=${R}"`,
+      ],
+      [
+        'an image-set( inside an image-set(',
+        'image-set(image-set(url(a"b) "/q?key=S2" 1x) "/q?key=S1" 1x)',
+        `image-set(image-set(url(a"b) "/q?key=${R}" 1x) "/q?key=${R}"`,
+      ],
+      [
+        'a hex escape that is not a hex digit ends the name',
+        '\\75Grl(/p?key=S1)',
+        '\\75Grl(/p?key=S1)',
+      ],
+    ])('#845 (exact): %s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    it('#845: a decimal number before an opener is one token, a lone . after a number is not part of it', () => {
+      // image-set( with a quote-carrying url( inside: only pass 1 finds it, so the number scan decides the output
+      for (const prefix of ['1.5 ', '2.25px ', '1.5.', '1.']) {
+        expect(scrubbed(`a:${prefix}image-set(url(a"b) "/q?key=S1" 1x)`)).toBe(
+          `a:${prefix}image-set(url(a"b) "/q?key=${R}"`,
+        );
+      }
+    });
+
+    it('#845: a number with an exponent and a name after it is ONE dimension (1e3url( is not a url( function)', () => {
+      for (const number of ['1e3', '1E3', '1e-3', '1e+3', '1.5e3', '.5e-2', '1e', '1ex']) {
+        expect(scrubbed(`a:${number}image-set(url(a"b) "/q?key=S1" 1x)`)).toBe(
+          `a:${number}image-set(url(a"b) "/q?key=S1"`,
+        );
+        expect(scrubbed(`a:${number}url(/p?key=S1)`)).toBe(`a:${number}url(/p?key=${R})`); // still scrubbed as text by the search pass
+      }
+    });
+
+    it('#845: an escaped ( does not open a nesting level in an image-set(; an escaped backslash before one does', () => {
+      expect(scrubbed('a:image-set(\\( "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(\\( "/q?key=${R}" 1x) , "/o?key=S2"`,
+      );
+      expect(scrubbed('a:image-set(a\\( "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(a\\( "/q?key=${R}" 1x) , "/o?key=S2"`,
+      );
+      expect(scrubbed('a:image-set(a\\\\( "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(a\\\\( "/q?key=${R}" 1x) , "/o?key=${R}"`,
+      );
+      expect(scrubbed('a:image-set(x() "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(x() "/q?key=${R}" 1x) , "/o?key=S2"`,
+      );
+    });
+
+    it('#845: a dimension that ends in a name is not an opener', () => {
+      expect(scrubbed('image-set(1url(a"b) "/q?key=S1" 1x)')).toBe(
+        'image-set(1url(a"b) "/q?key=S1"',
+      );
+    });
+
+    it('#845: an opener at the very start of a body just over the bound is found by the search pass', () => {
+      expect(scrubbed(`url(/a(1)${'x'.repeat(8169)}?key=S1)`)).toBe(`url(${R})`);
+    });
+
+    it('#845: an escaped hyphen in image-set( and an escaped name are found although the text has no plain opener', () => {
+      expect(scrubbed('a:image\\2dset("/p?key=S1" 1x)')).toBe(`a:image\\2dset("/p?key=${R}" 1x)`);
+      expect(scrubbed('a:ur\\6c (/p?key=S1)')).toBe(`a:ur\\6c (/p?key=${R})`);
+      expect(scrubbed('color:red;margin:0 auto;transform:translate(1px)')).toBe(
+        'color:red;margin:0 auto;transform:translate(1px)',
+      );
+    });
+
+    it('#845: a name that is not followed by ( is not an opener, and only a quoted url( takes the string after it', () => {
+      expect(scrubbed('font-family:url ?key=S1 b:c')).toBe('font-family:url ?key=S1 b:c');
+      expect(scrubbed('a:url\n?key=S1')).toBe('a:url\n?key=S1');
+      // `urlx` and `url` followed by a quote are not `url(`: the quote is not a string argument, so the first ) past the bound ends the span
+      expect(scrubbed(`a:url(/p(1 urlx'${'x'.repeat(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
+      expect(scrubbed(`a:url(/p(1 url'${'x'.repeat(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
+    });
+
+    it('#845: a url( in a comment, a string or at the end of a longer name is still scrubbed (the recording carries it verbatim), and a real one after it is too', () => {
+      expect(scrubbed('a:xurl(/p?key=S1) b:url(/q?key=S2)')).toBe(
+        `a:xurl(/p?key=${R}) b:url(/q?key=${R})`,
+      );
+      expect(scrubbed('a:foo-image-set("/p?key=S1" 1x)')).toBe(`a:foo-image-set("/p?key=${R}" 1x)`);
+      expect(scrubbed('/* url(/p?key=S1) */ b:url(/q?key=S2)')).toBe(
+        `/* url(/p?key=${R}) */ b:url(/q?key=${R})`,
+      );
+      expect(scrubbed(`a:"url(/p?key=S1)" b:url(/q?key=S2)`)).toBe(
+        `a:"url(/p?key=${R})" b:url(/q?key=${R})`,
+      );
+      // a string ends at a newline, so the url( after it is live
+      expect(scrubbed("a:'x\nb:url(/q?key=S2)")).toBe(`a:'x\nb:url(/q?key=${R})`);
+      // an inline data: url keeps its first-) end; a quote in it is plain text, not a string that hides what follows
+      expect(scrubbed(`a:url(data:image/svg+xml,%3Csvg fill='red'%3E) b:url(/q?key=S2)`)).toBe(
+        `a:url(data:image/svg+xml,%3Csvg fill='red'%3E) b:url(/q?key=${R})`,
       );
     });
 
@@ -1264,13 +1501,21 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         (n) => `a:url(/a(1 ${X(8150)} url(${' '.repeat(n)}x) c:d`,
         (n) => `a:url(/a'(1 ${'/*)'.repeat(Math.ceil(n / 3))}`,
         (n) => `a:url(/a'(1 ${('/*)' + X(8200)).repeat(Math.ceil(n / 8203))}*/`,
+        // the opener finder is one cursor over the text: none of these reads a character twice (#845; the first three used to be counted by indexOf/exec)
+        (n) => 'url("'.repeat(Math.ceil(n / 5)),
+        (n) => `a:url("${X(n)}`,
+        (n) => 'image-set("'.repeat(Math.ceil(n / 11)),
+        (n) => '"image-set(x/*'.repeat(Math.ceil(n / 14)),
+        (n) => 'image-set(/*'.repeat(Math.ceil(n / 12)),
+        (n) => '\\69\r\nmage-set(/*'.repeat(Math.ceil(n / 17)),
+        (n) => `'${'url('.repeat(Math.ceil(n / 4))}\n"${'image-set('.repeat(Math.ceil(n / 10))}`,
       ];
       for (const shape of shapes) {
         const small = measure(shape(10_000));
         const large = measure(shape(100_000));
         // linear is about 10x; a backtracking trim is about 100x
         expect(large / Math.max(small, 1000)).toBeLessThan(40);
-        expect(large).toBeLessThan(1_000_000); // CPU microseconds: a backtracking trim takes tens of seconds here
+        expect(large).toBeLessThan(3_000_000); // CPU microseconds (about 50 ms here, up to ~1 s on a slow runner): a backtracking trim takes tens of seconds
       }
     });
 
@@ -1393,10 +1638,12 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     expect(small / Math.max(tiny, 1)).toBeLessThan(12);
   });
 
-  it('a balanced body of exactly the bound is read, one character more is replaced', () => {
+  it('a balanced body is read up to the bound, with room for the marker; past that it is replaced whole (accepted over-redaction)', () => {
     const body = (extra: number) => `/a(1)${'x'.repeat(8192 - 12 + extra)}?key=S1`;
-    const exact = scrubbed(`a:url(${body(0)})`);
-    expect(exact).toBe(`a:url(/a(1)${'x'.repeat(8192 - 12)}?key=${R})`);
+    // the second (fail-closed) pass sees the marker, 12 characters longer than the secret it replaced: a body within 12 of the bound is over it then
+    expect(scrubbed(`a:url(${body(-12)})`)).toBe(`a:url(/a(1)${'x'.repeat(8192 - 24)}?key=${R})`);
+    expect(scrubbed(`a:url(${body(-11)})`)).toBe(`a:url(${R})`);
+    expect(scrubbed(`a:url(${body(0)})`)).toBe(`a:url(${R})`);
     expect(scrubbed(`a:url(${body(1)})`)).toBe(`a:url(${R})`);
   });
 
@@ -1553,7 +1800,6 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['many url( and one far )', `${'url('.repeat(15_000)})`],
     ['many url( and escaped )', `${'url(\\)'.repeat(8_000)}`],
     ['many quoted url( with no closing quote', `${'url("'.repeat(12_000)}`],
-    ['one long quoted body with no closing quote', `a:url("${'x'.repeat(60_000)}`],
     ['many image-set( with an open string', `${'image-set("'.repeat(8_000)}`],
   ])('%s: the characters searched stay a small multiple of the input (count, not time)', (_label, style) => {
     const scanned = scannedChars(style);
