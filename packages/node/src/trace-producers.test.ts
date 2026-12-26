@@ -600,7 +600,7 @@ describe('createNodeSystemTraceProducers', () => {
     // machine (a heavily loaded one starved a fixed 120 ms sleep and the lag traces went missing, #795), so tick until the lag trace (and the utilization
     // trace, which comes from the event-loop-utilization deltas) has arrived. The loop is bounded by a 20 s deadline, under the test timeout.
     try {
-      const deadline = Date.now() + 20_000; // a hang guard under the 30 s test timeout: past it the loop must stop, not outlive the test
+      const deadline = Date.now() + 20_000; // a hang guard under the 120 s test timeout: past it the loop must stop, not outlive the test
       do {
         await new Promise((r) => setTimeout(r, 25));
         got = new Map();

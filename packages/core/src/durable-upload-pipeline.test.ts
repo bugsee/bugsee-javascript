@@ -603,7 +603,7 @@ describe('createDurableUploadPipeline', () => {
       sleep: () => new Promise<void>(() => {}),
     });
     // Raced against a short timer so a regression fails by ASSERTION in milliseconds with a readable
-    // diff, rather than by a 30s test timeout that reads like runner flakiness.
+    // diff, rather than by a 120 s test timeout that reads like runner flakiness.
     const settled = await Promise.race([
       durable.enqueue(bundle()),
       new Promise((resolve) =>
