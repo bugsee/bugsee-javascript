@@ -194,6 +194,61 @@ describe.each(ENGINES)('document rewrite - real $name', (engine) => {
       }
     }, 90_000);
 
+    // #884: after the SECOND rewrite a plain text field written next to the password was masked as secure (the swap latch took the new
+    // document's inputs for the replacement of the old password, because they were added to the same Document node it was removed from).
+    it(`top frame, ${mode.name}: 20 rewrites of a page with a password and a plain text field never mask the text field (#884)`, async () => {
+      const { page, context, top } = await boot();
+      const PAGE = `<!doctype html><html><head></head><body><input id="p" type="password" style="position:absolute;top:240px;left:20px;width:120px;height:24px"><input id="t" type="text" style="position:absolute;top:320px;left:20px;width:120px;height:24px"></body></html>`;
+      try {
+        for (let i = 0; i < 20; i += 1) {
+          await page.evaluate((html) => {
+            document.open();
+            document.write(html);
+            document.close();
+          }, PAGE);
+          if (mode.rerun) {
+            await page.evaluate(
+              ([control, capture, code]) => {
+                const w = window as unknown as {
+                  BugseeWebView: { launch(t: string, o: Record<string, unknown>): unknown };
+                };
+                const el = document.createElement('script');
+                el.textContent = code;
+                document.head.appendChild(el);
+                w.BugseeWebView.launch('app-token', {
+                  transport: 'android',
+                  controlNonce: control,
+                  captureNonce: capture,
+                  captureNetwork: false,
+                });
+              },
+              [CONTROL, CAPTURE, full.code] as [string, string, string],
+            );
+          }
+          await page.waitForTimeout(60);
+        }
+        await page.focus('#t');
+        await page.waitForTimeout(500);
+        // the pull answer: the password only, the text field never
+        const snapshot = await page.evaluate(() =>
+          (
+            window as unknown as { __bugsee_bridge: { snapshot(): string } }
+          ).__bugsee_bridge.snapshot(),
+        );
+        expect((JSON.parse(snapshot) as Array<{ top: number }>).map((a) => a.top)).toEqual([240]);
+        // and every set the page posted once it had two rewrites behind it: never a text-field area, focused or not
+        const tops = secureSets(top).flatMap((set) => set.map((a) => a.top));
+        expect(tops.filter((t) => t !== 240)).toEqual([]);
+        expect(
+          secureSets(top)
+            .at(-1)
+            ?.some((a) => a.focused === true),
+        ).toBe(false);
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+
     it(`srcdoc frame, ${mode.name}: one fetch is reported once under one frame id, and the new field is masked and focus-marked in the top`, async () => {
       const { page, context, top, frames } = await boot();
       try {
