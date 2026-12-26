@@ -860,7 +860,7 @@ describe('createHostBridge — late attach (#838)', () => {
     const t = setup();
     const bridge = t.make();
     bridge.post(
-      '{"b":2,"k":"entry","t":"network","ts":1,"mono":1,"o":1,"red":false,"p":{"mechanism":"resource"}}',
+      '{"b":2,"k":"entry","t":"network","ts":1,"mono":1,"o":1,"red":false,"p":{"kind":"back-dated"}}',
     );
     t.attach();
     bridge.post('{"b":2,"k":"entry","i":"now"}');
