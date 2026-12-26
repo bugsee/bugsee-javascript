@@ -1564,9 +1564,14 @@ describe('the window clock (#803 items 6 and e)', () => {
 // revealed password), so that latch holds for LATCH_LEASE_MS, not for good. A field that is the SAME field (shares a key, or the
 // value of the lost secret), or that turns out to be a secret, is latched for good.
 describe('a latch handed over by position alone lapses (#803 item 3)', () => {
+  // A swap of a lone field for a lone field is a toggle (latched for good); a FORM replaced (here a secret beside a username) is a
+  // transition, held by lease only.
   const swap = (next: Fake, lost: Fake = secret()) => {
     const parent = div();
-    latchSensitiveReplacements([removal(parent, lost), addition(parent, next)]);
+    latchSensitiveReplacements([
+      removal(parent, div(lost, input({ type: 'text', name: 'user' }))),
+      addition(parent, next),
+    ]);
     return parent;
   };
 
@@ -1657,25 +1662,36 @@ describe('a latch handed over by position alone lapses (#803 item 3)', () => {
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
-  it('after the window a field is held only while a live loss names its keys', () => {
-    const parent = div();
+  it('after the window a field is held only while its keys are those the loss named (taken when the swap happened)', () => {
     const next = input({ type: 'text' });
+    const other = input({ type: 'text' });
+    swap(next, input({ type: 'password', id: 'pw' }));
+    swap(other, input({ type: 'password', id: 'pw' }));
+    advance(2100); // the window is over, and so is the loss itself
+    next.attrs.id = 'pw'; // set late: the same field as the lost one
+    other.attrs.id = 'unrelated';
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    expect(isLatchedSensitiveInput(other)).toBe(false);
+  });
+
+  it('a field under a lease that a LATER swap takes again is looked at again: renewed, or made permanent when that swap is a toggle', () => {
+    const next = input({ type: 'text' });
+    const first = swap(next);
+    advance(1500);
     latchSensitiveReplacements([
-      removal(parent, input({ type: 'password', id: 'pw' })),
-      addition(parent, next),
+      removal(first, div(secret(), input({ type: 'text', name: 'user' }))),
+      addition(first, next),
     ]);
-    advance(2100); // the window is over, and so is the loss of 'pw'
-    next.attrs.id = 'pw';
-    expect(isLatchedSensitiveInput(next)).toBe(false); // nothing live names it: released
-    const again = input({ type: 'text' });
-    latchSensitiveReplacements([addition(parent, again)]);
-    latchSensitiveReplacements([removal(parent, input({ type: 'password', id: 'pw2' }))]); // taken by position at t
-    advance(2100);
-    latchSensitiveReplacements([removal(parent, input({ type: 'password', id: 'pw2' }))]); // a loss that is live again
-    again.attrs.id = 'pw2';
-    expect(isLatchedSensitiveInput(again)).toBe(true); // 2.1 s old, held by the live loss
-    advance(1100); // that loss lapsed
-    expect(isLatchedSensitiveInput(again)).toBe(false);
+    advance(1500); // 3 s after the first take, 1.5 s after the renewal
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    advance(600);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+    const toggled = input({ type: 'text' });
+    const parent = swap(toggled);
+    advance(1500);
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, toggled)]); // now a lone swap
+    advance(60_000);
+    expect(isLatchedSensitiveInput(toggled)).toBe(true);
   });
 
   it('a field that was already a secret (live type) is never leased', () => {
@@ -1702,12 +1718,116 @@ describe('a latch handed over by position alone lapses (#803 item 3)', () => {
     }
     expect(rememberedReplacementCount()).toBe(1 + 64); // the parent, 64 fields
     const oldest = Object.assign(input({ type: 'text' }), { value: 'v0' }); // v0 fell out: no longer compared
-    latchSensitiveReplacements([addition(parent, oldest)]);
+    const newest = Object.assign(input({ type: 'text' }), { value: 'v79' });
+    latchSensitiveReplacements([
+      addition(parent, div(oldest, input({ type: 'text' }))),
+      addition(parent, div(newest, input({ type: 'text' }))),
+    ]);
     advance(2001);
     expect(isLatchedSensitiveInput(oldest)).toBe(false);
-    const newest = Object.assign(input({ type: 'text' }), { value: 'v79' });
-    latchSensitiveReplacements([addition(parent, newest)]);
+    expect(isLatchedSensitiveInput(newest)).toBe(true);
+  });
+});
+
+// #803 item 3, the SHAPE of the swap: a toggle replaces a lone field with a lone field (value, keys or nothing in common, however
+// the framework fills it in later), and that field is the revealed secret for as long as it stays: latched for good. A form or a page
+// replaced is a transition: held by lease only.
+describe('a toggle-shaped swap is latched for good, whatever the field carries (#803 item 3)', () => {
+  const lone = (secretField: Fake, ...added: Fake[]) => {
+    const parent = div();
+    latchSensitiveReplacements([removal(parent, secretField), addition(parent, ...added)]);
+    return parent;
+  };
+
+  it('a lone field for a lone field: no value yet, no key, nothing in common', () => {
+    const next = input({ type: 'text' });
+    lone(secret(), next);
     advance(60_000);
-    expect(isLatchedSensitiveInput(newest)).toBe(false); // (the loss itself has lapsed by now: the match needs a live loss)
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a wrapper of the field (at most two elements) on either side counts as the field', () => {
+    const wrapped = div(input({ type: 'text' }));
+    const next = wrapped.inner[0] as Fake;
+    lone(secret(), wrapped);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    const next2 = input({ type: 'text' });
+    lone(div(secret()) as unknown as Fake, next2);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next2)).toBe(true);
+  });
+
+  it('a wrapper of more than two elements is a form: by lease only', () => {
+    const big = div(input({ type: 'password' }));
+    big.querySelectorAll = ((selector: string) =>
+      selector === '*' ? [1, 2, 3] : big.inner) as never;
+    const next = input({ type: 'text' });
+    lone(big as unknown as Fake, next);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('a secret removed beside other fields (a form) is not a toggle', () => {
+    const next = input({ type: 'text' });
+    lone(div(secret(), input({ type: 'text', name: 'user' })) as unknown as Fake, next);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('several inputs arriving for the one that left is not a toggle', () => {
+    const a = input({ type: 'text' });
+    const b = input({ type: 'text' });
+    lone(secret(), div(a, b));
+    advance(2001);
+    expect(isLatchedSensitiveInput(a)).toBe(false);
+    expect(isLatchedSensitiveInput(b)).toBe(false);
+  });
+
+  it('a removal that cannot be sized counts as a lone field (fail closed)', () => {
+    const odd = secret();
+    const wrapper = div(odd);
+    wrapper.querySelectorAll = ((selector: string) => {
+      if (selector === '*') throw new Error('hostile');
+      return [odd];
+    }) as never;
+    const next = input({ type: 'text' });
+    lone(wrapper as unknown as Fake, next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a node added where a secret left that cannot be read is latched for good', () => {
+    const parent = div();
+    const odd = div();
+    odd.querySelectorAll = (() => {
+      throw new Error('hostile');
+    }) as never;
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, odd)]);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(odd)).toBe(true);
+  });
+
+  it('a removal that cannot be read at all counts as lone, too', () => {
+    const wrapper = div();
+    wrapper.querySelectorAll = (() => {
+      throw new Error('hostile');
+    }) as never;
+    const next = input({ type: 'text' });
+    lone(wrapper as unknown as Fake, next);
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('what an earlier loss of the same parent was does not outlive that loss', () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'user' }))),
+    ]); // a form left
+    advance(1500); // its loss is over
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]); // a lone toggle now
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 });

@@ -1,5 +1,10 @@
 import { ArrayFrom } from '@bugsee/util';
-import { isSensitiveInput, latchSensitiveInput, latchSensitiveInputWhile } from './sensitive-input';
+import {
+  isLatchLeased,
+  isSensitiveInput,
+  latchSensitiveInput,
+  latchSensitiveInputWhile,
+} from './sensitive-input';
 
 // #773: the show-password latch (`sensitive-input.ts`) keys on element IDENTITY. A framework that implements the toggle by
 // REPLACING the input (conditional rendering with different keys, `cloneNode`, `outerHTML`) hands the page a fresh `type=text`
@@ -130,6 +135,8 @@ interface Added {
 }
 interface Memory {
   lostParents: Map<unknown, number>;
+  /** Per lost parent: was EVERYTHING removed from it a lone secret field (the field, or a wrapper of at most two elements holding only it)? */
+  loneLoss: Map<unknown, boolean>;
   lostKeys: Map<string, number>;
   /** The removed secret fields themselves, to compare a replacement's value with (never copied: the value is read at the match and dropped). */
   lostFields: Map<unknown, number>;
@@ -195,6 +202,23 @@ const holdsInput = (node: unknown): boolean => {
   }
 };
 
+/**
+ * Is this node a lone input field: the input itself, or a wrapper of at most two elements holding that one input and nothing else
+ * (a label span, a field div)? The shape of a show-password toggle, as against a form or a page being replaced. Unreadable: lone
+ * (fail closed: a latch for good).
+ */
+const isLoneField = (node: unknown): boolean => {
+  try {
+    if (isInput(node)) {
+      return true;
+    }
+    const query = (node as NodeLike).querySelectorAll;
+    return typeof query === 'function' && query.call(node, '*').length <= 2;
+  } catch {
+    return true;
+  }
+};
+
 /** The live parent of a node: its `parentNode`, or the host of a shadow root. Never throws. */
 const liveParentOf = (node: unknown): unknown => {
   try {
@@ -206,24 +230,27 @@ const liveParentOf = (node: unknown): unknown => {
 };
 
 /**
- * Was `entry` added where a secret left? Its recorded parent is a lost parent; or it sits (however deep) inside a REMEMBERED add
+ * Where did the secret leave that `entry` was added to (the lost parent), if any? Its recorded parent is a lost parent; or it sits (however deep) inside a REMEMBERED add
  * whose recorded parent is one (a wrapper filled in a later batch). The climb goes up the live chain from nodes that are not
  * remembered adds and up the recorded parents from those that are, and a lost parent counts only as the entry's own parent or an
  * add's: a modal removed from `body` does not make everything in the document a replacement.
  */
-const addedWhereLost = (mem: Memory, entry: Added): boolean => {
+/** `addedWhereLost` found no lost parent (a lost parent may itself be `undefined`: a record with no target). */
+const NO_LOSS: unique symbol = Symbol('no-loss');
+
+const addedWhereLost = (mem: Memory, entry: Added): unknown => {
   if (mem.lostParents.has(entry.parent)) {
-    return true;
+    return entry.parent;
   }
   let at = entry.parent;
   for (let depth = 0; at !== undefined && at !== null && depth < MAX_DEPTH; depth += 1) {
     const add = mem.adds.get(at);
     if (add !== undefined && mem.lostParents.has(add.parent)) {
-      return true;
+      return add.parent;
     }
     at = add === undefined ? liveParentOf(at) : add.parent;
   }
-  return false;
+  return NO_LOSS;
 };
 
 /**
@@ -291,6 +318,11 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
 /** Expire what is older than the window. `adds` and `returned` are in order of time, so they stop at the first live entry. */
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
+  for (const parent of mem.loneLoss.keys()) {
+    if (!mem.lostParents.has(parent)) {
+      mem.loneLoss.delete(parent);
+    }
+  }
   expireMap(mem.lostKeys, now);
   expireMap(mem.lostFields, now);
   for (const [node, entry] of mem.adds) {
@@ -398,28 +430,33 @@ const carriesLostValue = (mem: Memory, input: unknown): boolean => {
   }
 };
 
+/** The keys of the losses that are live now (plain strings: nothing of a node is held). */
+const liveLostKeys = (mem: Memory): string[] => ArrayFrom(mem.lostKeys.keys()); // (just expired by the call that gets here)
+
 /**
- * Latch an input that replaces a secret one. FOR GOOD when it is the same field (it shares a key or the value with the lost one) or
- * unreadable; by POSITION alone it holds for LATCH_LEASE_MS, then for as long as a live loss still names its keys.
+ * Latch an input that replaces a secret one. FOR GOOD when it is the same field (it shares a key or the value with the lost one),
+ * when the swap has the shape of a toggle (`forGood`: a lone field for a lone field), or when it is unreadable. By POSITION in a
+ * larger change (a form or a page replaced) it holds for LATCH_LEASE_MS, then only while its keys are those the loss named.
+ * A field already under a lease is looked at again: a new swap renews or upgrades it.
  */
-const take = (mem: Memory, input: unknown, now: number): void => {
+const take = (mem: Memory, input: unknown, now: number, forGood = false): void => {
   if (!mem.returned.has(input)) {
     mem.returned.set(input, now);
     mem.list = undefined;
   }
   try {
-    if (isSensitiveInput(input)) {
-      return; // a secret type / selector / earlier latch: already permanent where it matters
+    if (isSensitiveInput(input) && !isLatchLeased(input)) {
+      return; // a secret type / selector / earlier permanent latch
     }
-    if (matchesLostKey(mem, input) || carriesLostValue(mem, input)) {
+    if (forGood || matchesLostKey(mem, input) || carriesLostValue(mem, input)) {
       latchSensitiveInput(input);
       return;
     }
+    const lostKeys = liveLostKeys(mem); // taken now: the keys are gone from `mem` when the lease runs out
     latchSensitiveInputWhile(
       input,
       () =>
-        clockNow() - now <= LATCH_LEASE_MS ||
-        (memory !== undefined && matchesLostKey(memory, input)),
+        clockNow() - now <= LATCH_LEASE_MS || keysOf(input).some((key) => lostKeys.includes(key)),
     );
   } catch {
     latchSensitiveInput(input); // unreadable: latch it regardless
@@ -435,7 +472,8 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   if (entry.done === true) {
     return;
   }
-  const where = mem.lostParents.size > 0 && addedWhereLost(mem, entry);
+  const lostAt = mem.lostParents.size > 0 ? addedWhereLost(mem, entry) : NO_LOSS;
+  const where = lostAt !== NO_LOSS;
   if (!where && mem.lostKeys.size === 0) {
     return; // nothing to match it by: not read at all
   }
@@ -444,14 +482,17 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
     inputs = inputsIn(entry.node);
   } catch {
     if (where) {
-      take(mem, entry.node, now); // unreadable, added where a secret left: latch it
+      take(mem, entry.node, now, true); // unreadable, added where a secret left: latch it
       entry.done = true;
     }
     return;
   }
   if (where) {
+    // a toggle swaps one lone field for one lone field; a form or a page replaced is a transition, held by lease only
+    const forGood =
+      mem.loneLoss.get(lostAt) === true && inputs.length === 1 && isLoneField(entry.node);
     for (const input of inputs) {
-      take(mem, input, now);
+      take(mem, input, now, forGood);
     }
     entry.done = true;
     return;
@@ -491,6 +532,7 @@ export function latchSensitiveReplacements(
   if (memory === undefined) {
     memory = {
       lostParents: new Map(),
+      loneLoss: new Map(),
       lostKeys: new Map(),
       lostFields: new Map(),
       adds: new Map(),
@@ -510,13 +552,16 @@ export function latchSensitiveReplacements(
     // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
     for (const removed of ArrayFrom(record.removedNodes ?? [])) {
       try {
-        for (const field of inputsIn(removed)) {
+        const fields = inputsIn(removed);
+        const lone = fields.length === 1 && isLoneField(removed);
+        for (const field of fields) {
           // a `hidden` field is never shown: nothing of it is to be re-created on screen
           if (
             String((field as NodeLike).type).toLowerCase() !== 'hidden' &&
             isSensitiveInput(field)
           ) {
             mem.lostParents.set(record.target, now);
+            mem.loneLoss.set(record.target, (mem.loneLoss.get(record.target) ?? true) && lone);
             for (const key of keysOf(field)) {
               mem.lostKeys.set(key, now);
             }
@@ -531,6 +576,7 @@ export function latchSensitiveReplacements(
         }
       } catch {
         mem.lostParents.set(record.target, now); // unreadable: assume the worst
+        mem.loneLoss.set(record.target, true);
       }
     }
     // 2. what it added

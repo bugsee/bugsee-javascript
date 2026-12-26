@@ -146,18 +146,71 @@ describe('a revealed secret stays masked for as long as it is one (#803 item 3)'
     expect(await masked('shown')).toBe(true);
   }, 30_000);
 
-  it('a swap that holds no value of its own yet (filled right after) is masked inside the window', async () => {
+  it('a swap whose value arrives LATER (a task or a microtask after the insertion, or a trimmed copy) is still the secret after the window', async () => {
+    for (const how of ['task', 'microtask', 'trimmed', 'never']) {
+      await mountPassword();
+      await page.evaluate((h) => {
+        const o = document.getElementById('pw') as HTMLInputElement;
+        const n = document.createElement('input');
+        n.id = 'shown';
+        n.type = 'text';
+        o.replaceWith(n); // no value, no keys: a lone field for a lone field
+        if (h === 'task') setTimeout(() => (n.value = 'hunter2'), 0);
+        if (h === 'microtask') queueMicrotask(() => (n.value = 'hunter2'));
+        if (h === 'trimmed') n.value = 'hunter2 ';
+      }, how);
+      await settle();
+      expect(await masked('shown'), how).toBe(true);
+      await wait(2600);
+      // the user (re)types the secret into the visible field after the window
+      await page.evaluate(
+        () => ((document.getElementById('shown') as HTMLInputElement).value = 'typed-secret'),
+      );
+      expect(await masked('shown'), `${how}, after the window`).toBe(true);
+    }
+  }, 60_000);
+
+  it('a key shared with the lost field that is set AFTER the swap is the same field, after the window too', async () => {
     await mountPassword();
     await page.evaluate(() => {
       const o = document.getElementById('pw') as HTMLInputElement;
       const n = document.createElement('input');
       n.id = 'shown';
       n.type = 'text';
-      o.replaceWith(n); // no value, no keys: held by position
+      o.replaceWith(n);
+      setTimeout(() => n.setAttribute('name', 'pw'), 0);
     });
     await settle();
+    await wait(2600);
     expect(await masked('shown')).toBe(true);
-  });
+  }, 30_000);
+
+  it('two cached inputs attached in turn (the show / hide toggle of a design system) stay masked, window after window', async () => {
+    await mountPassword();
+    await page.evaluate(() => {
+      const pw = document.getElementById('pw') as HTMLInputElement;
+      const tx = document.createElement('input');
+      tx.id = 'shown';
+      tx.type = 'text';
+      Object.assign(window, { pw, tx });
+    });
+    for (let round = 0; round < 3; round += 1) {
+      await page.evaluate(() => {
+        const w = window as unknown as { pw: HTMLInputElement; tx: HTMLInputElement };
+        w.tx.value = w.pw.value;
+        w.pw.replaceWith(w.tx);
+      });
+      await settle();
+      expect(await masked('shown'), `show ${round}`).toBe(true);
+      await wait(2300);
+      expect(await masked('shown'), `shown for 2.3 s ${round}`).toBe(true);
+      await page.evaluate(() => {
+        const w = window as unknown as { pw: HTMLInputElement; tx: HTMLInputElement };
+        w.tx.replaceWith(w.pw);
+      });
+      await settle();
+    }
+  }, 60_000);
 });
 
 describe('a login to app transition does not keep the app masked (#803 item 3)', () => {

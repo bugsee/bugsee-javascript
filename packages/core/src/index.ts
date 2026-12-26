@@ -442,6 +442,7 @@ export {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
   isLatchedSensitiveInput,
+  isLatchLeased,
   isSensitiveInput,
   isSensitiveInputType,
   latchSensitiveInput,

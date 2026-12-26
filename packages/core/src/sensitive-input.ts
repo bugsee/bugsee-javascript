@@ -130,6 +130,11 @@ export function latchSensitiveInput(node: unknown): void {
   }
 }
 
+/** Is the node latched only under a lease (not for good)? A consumer that hands a latch on must still look at such a node. */
+export function isLatchLeased(node: unknown): boolean {
+  return latched.has(node as object) && leases.has(node as object);
+}
+
 /**
  * Latch `node` only while `stillSecret()` holds (see `leases`). A node already latched for good stays so; one under a lease takes
  * the newer predicate. Anything that is not an object is ignored.

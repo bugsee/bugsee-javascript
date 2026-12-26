@@ -145,6 +145,8 @@ function stampAll(records: readonly StampRecord[], reachUnder: (node: unknown) =
   }
   // the inputs that replaced a secret field in this batch (#773): latched, and stamped so rrweb masks them as well
   for (const replacement of latchSensitiveReplacements(ArrayFrom(records))) {
+    // (#803 item 3, accepted: the stamp is a LIVE matcher and is never taken off, so a replacement held only by a lease in the other
+    // sources stays masked for good while replay records: over-masking, never a leak. Giving it back needs an unstamp on lapse.)
     // Already stamped: no write. Every write is an attribute record for the other observers (the WebView source refreshes on it),
     // and a replacement is handed back on every call of its window.
     stamp(replacement as Element);
