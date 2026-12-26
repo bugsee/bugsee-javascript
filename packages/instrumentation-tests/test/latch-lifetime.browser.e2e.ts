@@ -217,6 +217,77 @@ describe('a revealed secret stays masked for as long as it is one (#803 item 3)'
     }
   }, 60_000);
 
+  it('a field row with a "show" checkbox, a hidden input and an eye button, or a multi-path icon, is the field after the window (empty, then typed)', async () => {
+    const SHAPES: Record<string, string> = {
+      checkbox: '<span><input type="text"></span><label><input type="checkbox"> Show</label>',
+      hidden:
+        '<input type="hidden" name="csrf" value="x"><span><input type="text"><button><span></span><svg><g><path/><path/></g></svg></button></span>',
+      icon: `<label><abbr>*</abbr>Password</label><svg>${'<path/>'.repeat(12)}</svg><fieldset><legend>Hint</legend><span><input type="text"><button><svg>${'<circle/>'.repeat(8)}</svg></button></span></fieldset><small>help</small>`,
+    };
+    for (const [name, html] of Object.entries(SHAPES)) {
+      await mountPassword();
+      await page.evaluate(
+        ([n, h]) => {
+          const slot = document.getElementById('slot')!;
+          const row = document.createElement('div');
+          row.innerHTML = h as string;
+          (row.querySelector('input[type=text]') as HTMLInputElement).id = `row-${n}`;
+          slot.replaceChildren(row);
+        },
+        [name, html],
+      );
+      await wait(3000);
+      await page.evaluate(
+        (n) => ((document.getElementById(`row-${n}`) as HTMLInputElement).value = 'typed-secret'),
+        name,
+      );
+      expect(await masked(`row-${name}`), name).toBe(true);
+    }
+  }, 60_000);
+
+  it('click "show" (an empty field), then type after 3 s: masked for each plain swap shape', async () => {
+    const OPS: Record<string, string> = {
+      'element swap': `const o=document.getElementById('pw');const n=document.createElement('input');n.id='typed';n.type='text';o.replaceWith(n)`,
+      'swap in a wrapper': `const s=document.getElementById('slot');const w=document.createElement('span');w.innerHTML='<input id="typed" type="text">';s.replaceChildren(w)`,
+      're-render': `const s=document.getElementById('slot');s.innerHTML='';const n=document.createElement('input');n.id='typed';n.setAttribute('type','text');s.appendChild(n)`,
+      'clone with a new type': `const o=document.getElementById('pw');const n=o.cloneNode(false);n.removeAttribute('id');n.removeAttribute('value');n.id='typed';n.type='text';o.replaceWith(n)`,
+    };
+    for (const [name, op] of Object.entries(OPS)) {
+      await page.evaluate(() => {
+        document.getElementById('root')!.innerHTML =
+          '<form><label>Password <span id="slot"><input id="pw" name="pw" type="password"></span></label></form>';
+      });
+      await page.evaluate(op);
+      await wait(3000);
+      await page.evaluate(
+        () => ((document.getElementById('typed') as HTMLInputElement).value = 'typed-secret'),
+      );
+      expect(await masked('typed'), name).toBe(true);
+    }
+  }, 60_000);
+
+  it('a form leaving a parent does not downgrade a lone toggle there a moment later', async () => {
+    await page.evaluate(() => {
+      document.getElementById('root')!.innerHTML =
+        '<div id="host"><form id="f1"><input id="u" name="user" type="text"><input id="p1" type="password"></form><input id="pw" type="password"></div>';
+    });
+    await settle();
+    await page.evaluate(() => document.getElementById('f1')!.remove()); // a form (secret + username) leaves #host
+    await wait(300);
+    await page.evaluate(() => {
+      const o = document.getElementById('pw')!;
+      const n = document.createElement('input');
+      n.id = 'typed';
+      n.type = 'text';
+      o.replaceWith(n);
+    });
+    await wait(3000);
+    await page.evaluate(
+      () => ((document.getElementById('typed') as HTMLInputElement).value = 'typed-secret'),
+    );
+    expect(await masked('typed')).toBe(true);
+  }, 30_000);
+
   it('two cached inputs attached in turn (the show / hide toggle of a design system) stay masked, window after window', async () => {
     await mountPassword();
     await page.evaluate(() => {

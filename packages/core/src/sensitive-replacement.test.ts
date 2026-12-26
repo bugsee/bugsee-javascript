@@ -58,17 +58,32 @@ const make = (localName: string, attrs: Attrs = {}, inner: Fake[] = []): Fake =>
   getAttribute: (name) => attrs[name] ?? null,
   querySelectorAll: (selector: string) => {
     const out: Fake[] = [];
+    const notTyped = [
+      'hidden',
+      'checkbox',
+      'radio',
+      'button',
+      'submit',
+      'reset',
+      'image',
+      'file',
+      'range',
+      'color',
+    ];
+    const pick = (c: Fake): boolean => {
+      if (selector === '*') return true;
+      if (selector.startsWith('input:not(')) {
+        return (
+          (c.localName === 'input' && !notTyped.includes((c.attrs.type ?? '').toLowerCase())) ||
+          c.localName === 'select' ||
+          c.localName === 'textarea'
+        );
+      }
+      return c.localName === 'input';
+    };
     const walk = (n: Fake) => {
       for (const c of n.inner) {
-        if (
-          selector === '*' || selector === 'input,select,textarea' ? true : c.localName === 'input'
-        ) {
-          if (
-            selector !== 'input,select,textarea' ||
-            ['input', 'select', 'textarea'].includes(c.localName)
-          )
-            out.push(c);
-        }
+        if (pick(c)) out.push(c);
         walk(c);
       }
     };
@@ -1754,7 +1769,7 @@ describe('a toggle-shaped swap is latched for good, whatever the field carries (
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
-  it('a wrapper of the field (at most two elements) on either side counts as the field', () => {
+  it('a small wrapper of the field on either side counts as the field', () => {
     const wrapped = div(input({ type: 'text' }));
     const next = wrapped.inner[0] as Fake;
     lone(secret(), wrapped);
@@ -1788,21 +1803,96 @@ describe('a toggle-shaped swap is latched for good, whatever the field carries (
     expect(isLatchedSensitiveInput(next)).toBe(true);
   });
 
-  it('the size of a field is bounded: 16 elements is a field, 17 is a form (by lease only)', () => {
+  it('the size of a field is bounded: 64 elements is a field, 65 is a form (by lease only)', () => {
     const fill = (n: number, ...core: Fake[]) =>
       make('div', {}, [...core, ...Array.from({ length: n - core.length }, () => make('i'))]);
     const a = input({ type: 'text' });
-    lone(fill(16, secret()) as unknown as Fake, fill(16, a));
+    lone(fill(64, secret()) as unknown as Fake, fill(64, a));
     advance(60_000);
     expect(isLatchedSensitiveInput(a)).toBe(true);
     const b = input({ type: 'text' });
-    lone(fill(17, secret()) as unknown as Fake, fill(16, b));
+    lone(fill(65, secret()) as unknown as Fake, fill(64, b));
     advance(2001);
     expect(isLatchedSensitiveInput(b)).toBe(false); // the removed side was a form
     const c = input({ type: 'text' });
-    lone(fill(16, secret()) as unknown as Fake, fill(17, c));
+    lone(fill(64, secret()) as unknown as Fake, fill(65, c));
     advance(2001);
     expect(isLatchedSensitiveInput(c)).toBe(false); // the arriving side is
+  });
+
+  it('a "show" checkbox, a hidden field, a radio or a button beside the field are not a second field', () => {
+    const extras = () => [
+      make('label', {}, [input({ type: 'checkbox' })]),
+      input({ type: 'hidden', name: 'csrf' }),
+      input({ type: 'radio' }),
+      input({ type: 'submit' }),
+    ];
+    const next = input({ type: 'text' });
+    lone(
+      make('div', {}, [secret(), ...extras()]) as unknown as Fake,
+      make('div', {}, [next, ...extras()]),
+    );
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('an icon of many parts does not make a field a form: the controls decide', () => {
+    const icon = make(
+      'svg',
+      {},
+      Array.from({ length: 20 }, () => make('path')),
+    );
+    const next = input({ type: 'text' });
+    lone(
+      make('div', {}, [secret(), icon]) as unknown as Fake,
+      make('div', {}, [
+        next,
+        make(
+          'svg',
+          {},
+          Array.from({ length: 20 }, () => make('g')),
+        ),
+      ]),
+    );
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('asks the DOM for text-entry controls only (the real selector is exercised in Chromium, latch-lifetime e2e)', () => {
+    const asked: string[] = [];
+    const wrapper = make('div', {}, [secret()]);
+    const base = wrapper.querySelectorAll;
+    wrapper.querySelectorAll = ((selector: string) => {
+      asked.push(selector);
+      return base(selector);
+    }) as never;
+    lone(wrapper as unknown as Fake, input({ type: 'text' }));
+    const controls = asked.find((q) => q.startsWith('input:not('));
+    for (const type of [
+      'hidden',
+      'checkbox',
+      'radio',
+      'button',
+      'submit',
+      'reset',
+      'image',
+      'file',
+      'range',
+      'color',
+    ]) {
+      expect(controls).toContain(`:not([type=${type} i])`);
+    }
+    expect(controls?.endsWith(',select,textarea')).toBe(true);
+  });
+
+  it('a second TEXT control (a select, a textarea, another input) is a form', () => {
+    for (const other of [make('select'), make('textarea'), input({ type: 'email' })]) {
+      const next = input({ type: 'text' });
+      lone(make('div', {}, [secret(), other]) as unknown as Fake, next);
+      advance(2001);
+      expect(isLatchedSensitiveInput(next)).toBe(false);
+      forgetRecentReplacements();
+    }
   });
 
   it('a select (or textarea) beside the secret is a form, not a toggle', () => {
@@ -1868,6 +1958,30 @@ describe('a toggle-shaped swap is latched for good, whatever the field carries (
     lone(wrapper as unknown as Fake, next);
     advance(60_000);
     expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it("loneness is decided by the call's own removals: an earlier call that took a form from the parent does not downgrade a later toggle there (not an AND across calls)", () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'user' }))),
+    ]); // a form left
+    advance(300); // its loss is still live
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]); // a lone toggle, a call of its own
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('within ONE call, a lone field leaving together with a form from the same parent is not a toggle (an AND over the call, not the last record)', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'user' }))),
+      removal(parent, secret()), // last, and lone
+      addition(parent, next),
+    ]);
+    advance(2001);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
   });
 
   it('what an earlier loss of the same parent was does not outlive that loss', () => {

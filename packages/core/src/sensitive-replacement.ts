@@ -135,7 +135,7 @@ interface Added {
 }
 interface Memory {
   lostParents: Map<unknown, number>;
-  /** Per lost parent: was EVERYTHING removed from it a lone secret field (the field, or a wrapper of at most two elements holding only it)? */
+  /** Per lost parent: was EVERYTHING its latest removing call took from it a lone secret field (see isLoneField)? A later call that removes from it decides afresh: the history of the window does not downgrade a toggle. */
   loneLoss: Map<unknown, boolean>;
   lostKeys: Map<string, number>;
   /** The removed secret fields themselves, to compare a replacement's value with (never copied: the value is read at the match and dropped). */
@@ -202,12 +202,16 @@ const holdsInput = (node: unknown): boolean => {
   }
 };
 
-/** The most elements a "field" may hold: the input, its eye button and icon, a label, a hint. A form or a page is more than that. */
-const MAX_FIELD_ELEMENTS = 16;
+/** The most elements a "field" may hold: the input, its eye button and a multi-path icon, a label, a hint (a design-system field runs to dozens). The control count, not this, tells a field from a form; this only bounds the work. */
+const MAX_FIELD_ELEMENTS = 64;
+
+/** The controls a person types into: not a "show" checkbox, a hidden field a form library adds, a radio or a button. */
+const TEXT_CONTROLS =
+  'input:not([type=hidden i]):not([type=checkbox i]):not([type=radio i]):not([type=button i]):not([type=submit i]):not([type=reset i]):not([type=image i]):not([type=file i]):not([type=range i]):not([type=color i]),select,textarea';
 
 /**
- * Is this node a lone input field: the input itself, or a small wrapper (at most MAX_FIELD_ELEMENTS elements: the field, its eye
- * button and icon, a label) with exactly one form control in it? The shape of a show-password toggle, as against a form or a page
+ * Is this node a lone input field: the input itself, or a wrapper of at most MAX_FIELD_ELEMENTS elements (the field, its eye
+ * button and icon, a label, a "show" checkbox) with exactly one text control in it? The shape of a show-password toggle, as against a form or a page
  * being replaced. Unreadable: lone (fail closed: a latch for good). Read only for a removed secret and for what arrives where it left.
  */
 const isLoneField = (node: unknown): boolean => {
@@ -219,7 +223,7 @@ const isLoneField = (node: unknown): boolean => {
     return (
       typeof query === 'function' &&
       query.call(node, '*').length <= MAX_FIELD_ELEMENTS &&
-      query.call(node, 'input,select,textarea').length === 1
+      query.call(node, TEXT_CONTROLS).length === 1
     );
   } catch {
     return true;
@@ -551,6 +555,7 @@ export function latchSensitiveReplacements(
   const mem = memory;
   expireAll(mem, now);
   let added = false;
+  const batchLone = new Map<unknown, boolean>(); // this call's own removals, per parent: all lone fields?
   for (const record of ArrayFrom(records)) {
     if (record.type !== 'childList') {
       continue;
@@ -568,7 +573,7 @@ export function latchSensitiveReplacements(
           ) {
             mem.lostParents.set(record.target, now);
             lone ??= isLoneField(removed);
-            mem.loneLoss.set(record.target, (mem.loneLoss.get(record.target) ?? true) && lone);
+            batchLone.set(record.target, (batchLone.get(record.target) ?? true) && lone);
             for (const key of keysOf(field)) {
               mem.lostKeys.set(key, now);
             }
@@ -583,7 +588,7 @@ export function latchSensitiveReplacements(
         }
       } catch {
         mem.lostParents.set(record.target, now); // unreadable: assume the worst
-        mem.loneLoss.set(record.target, true);
+        batchLone.set(record.target, batchLone.get(record.target) ?? true); // unreadable: a lone field (fail closed)
       }
     }
     // 2. what it added
@@ -607,6 +612,9 @@ export function latchSensitiveReplacements(
         added = true;
       }
     }
+  }
+  for (const [parent, lone] of batchLone) {
+    mem.loneLoss.set(parent, lone); // this call's removals decide for the parent, whatever an earlier call took
   }
   if (mem.lostParents.size > 0) {
     // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
