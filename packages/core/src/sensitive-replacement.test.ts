@@ -3054,7 +3054,7 @@ describe('open shadow roots (#803 item 4)', () => {
     expect(isLatchedSensitiveInput(inner)).toBe(false);
   });
 
-  it('the shadow budget is shared by one call: the removed nodes past it are not read (documented limit)', () => {
+  it('the shadow budget is shared by one call: a removed node past it is unreadable, so it fails CLOSED (the parent is marked lost)', () => {
     const parents = Array.from({ length: 5 }, () => div());
     const nexts = parents.map(() => input({ type: 'text' }));
     const big = () => div(...Array.from({ length: 4094 }, () => div()), host(secret()));
@@ -3062,7 +3062,7 @@ describe('open shadow roots (#803 item 4)', () => {
       ...parents.map((p) => removal(p, big())),
       ...parents.map((p, i) => addition(p, nexts[i])),
     ]);
-    expect(nexts.map((n) => isLatchedSensitiveInput(n))).toEqual([true, true, true, true, false]);
+    expect(nexts.map((n) => isLatchedSensitiveInput(n))).toEqual([true, true, true, true, true]);
   });
 
   it('shadow inputs found are returned for the consumers that stamp them, once', () => {

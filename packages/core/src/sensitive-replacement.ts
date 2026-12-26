@@ -147,6 +147,11 @@ let shadowBatchLeft = MAX_SHADOW_BATCH;
  * no light query enters (#803 item 4). A closed root, an unreadable one, and what lies past the bounds are not seen: a known limit.
  */
 const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): void => {
+  if (shadowBatchLeft <= 0) {
+    // the call's budget is spent: this node is NOT read, and an unread node must not pass for empty (masking fails closed): the
+    // callers treat a throw as unreadable and latch / mark lost
+    throw new Error('shadow root budget spent');
+  }
   const start = MathMin(MAX_SHADOW_SCAN, shadowBatchLeft);
   let budget = start;
   const look = (el: unknown, depth: number): void => {
