@@ -613,6 +613,112 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     });
   });
 
+  describe('the span scan is one forward pass: every construct that opens in a span is redacted to where it closes', () => {
+    const X = (n: number): string => 'x'.repeat(n);
+    const BOUND = 6 + 8192;
+    const straddle = (prefix: string, suffix: string, shift: number): string =>
+      `${prefix}${'x'.repeat(BOUND + shift - prefix.length - suffix.indexOf(')'))}${suffix}`;
+    it.each([
+      [
+        'an unreadable inner url( then a later one that crosses the end',
+        `a:url(/a(1 url(/b( ${X(8200)}url(/c(1)?key=SECRET)`,
+        `a:url(${R})`,
+      ],
+      [
+        'an unclosed inner url(" then a later one',
+        `a:url(/a(1 url("/b ${X(8200)}url(/c(1)?key=SECRET)`,
+        `a:url(${R}`,
+      ],
+      [
+        'an unclosed inner image-set(" then a later url',
+        `a:url(/a(1 image-set("/b ${X(8200)}url(/c(1)?key=SECRET)`,
+        `a:url(${R}`,
+      ],
+      [
+        'an unreadable inner url( then an image-set string',
+        `a:url(/a(1 url(/b( ${X(8200)}image-set("/c(1)?key=SECRET" 1x)`,
+        `a:url(${R})`,
+      ],
+      [
+        'an unreadable inner url( then a later one and a tail',
+        `a:url(/a(1 url(/b( ${X(8200)}url(/c(1)?key=SECRET) c:d`,
+        `a:url(${R}) c:d`,
+      ],
+      [
+        'an inner string that never closes, past a ) 8 KiB in',
+        `a:url(/a(1 url("\\${X(8274)};b:)?key=SECRET \\url(`,
+        `a:url(${R}`,
+      ],
+      [
+        'a construct that crosses the end of the span, again past the added part',
+        `a:url(/a(1 ${X(8150)}url(/b(1 ${X(100)})${X(8100)}url(/c(2)?key=SECRET)`,
+        `a:url(${R})`,
+      ],
+    ])('%s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    it('a string that opens in an open construct is redacted to its closing quote, past a ) inside it', () => {
+      const out = scrubbed(`a:url(/a(1 url("${X(8300)})?key=SECRET1" c:d`);
+      expect(out).not.toContain('SECRET1');
+      expect(out.endsWith(' c:d')).toBe(true);
+    });
+
+    it.each([
+      // the quote-aware reading ends the construct at the last ); the literal one at the first inside the string
+      ['a ) inside a string, then junk before the closing )', 'url("/b)x" ;b:?key=SECRET1) c:d'],
+      // the literal reading goes on past a pair that the quote-aware one steps over
+      ['a ( inside a string that the literal reading counts', "url(/b'(x'y)?key=SECRET2) c:d"],
+    ])('both readings of the parens are covered: %s', (_label, suffix) => {
+      for (const shift of [0, 1, 2]) {
+        const out = scrubbed(straddle('a:url(/p(1 ', suffix, shift));
+        expect(out, `shift ${shift}`).not.toMatch(/SECRET/);
+        expect(out.endsWith(' c:d'), `shift ${shift}`).toBe(true);
+      }
+    });
+
+    const SPAN_CASES: Array<[string, string]> = [
+      ['an image-set in an unreadable url', `a:url(/p(1 image-set("/q?key=SECRET4" 1x)${X(9000)})`],
+      [
+        'an opener at the bound',
+        `a:url(/p(1 ${X(6 + 8192 - 'a:url(/p(1 '.length - 4)}url(/z?key=SECRET5)`,
+      ],
+      [
+        'an opener just past the bound',
+        `a:url(/p(1 ${X(6 + 8192 - 'a:url(/p(1 '.length)}url(/z?key=SECRET6)`,
+      ],
+      ['a run of unclosed url(', `a:${'url('.repeat(20_000)}?key=SECRET7`],
+      ['a run of url( with one ) at the end', `a:url(/a(${'url('.repeat(20_000)})?key=SECRET8`],
+      [
+        'a quoted url after an unreadable one',
+        `a:url(/a(1'${X(100)}url("/b?key=SECRET9${X(9000)}")`,
+      ],
+      [
+        'repeated unreadable spans, then a url',
+        `${`a:url(/p(1 ${X(9000)})`.repeat(5)}b:url(/x(1).png?key=SECRET10)`,
+      ],
+      [
+        'an unreadable span then another',
+        `a:url(/p(1 ${X(9000)}b:url(/q(1 ?key=SECRET11${X(9000)})`,
+      ],
+      ['a short inner url() then a tail', 'a:url(/proxy(v2?u=url(/b.png)&key=SECRET12);b:c'],
+      ['an inner url( far in', `a:url(/a(${X(4000)}url(/b)${X(4300)}?key=SECRET13)`],
+      ['an inner image-set(', 'a:url(/a(1?u=image-set(/b?key=SECRET14)'],
+      ['a quote and an inner url(', "a:url(/a(it's?u=url(/b)&token=SECRET15)"],
+      ['an escaped inner opener', 'a:url(/a(1 \\75rl(/b)&key=SECRET17)'],
+      ['a long run of image-set(', `a:url(/a(1${'image-set('.repeat(10_000)})`],
+    ];
+    it.each(SPAN_CASES)('no secret survives: %s', (_label, input) => {
+      expect(scrubbed(input)).not.toMatch(/SECRET/);
+    });
+
+    it('an ordinary balanced url() after the spans is still read exactly', () => {
+      expect(scrubbed(`a:url(/p(1 ${X(9000)})b:url(/x(1).png?key=S1)`)).toBe(
+        `a:url(${R})b:url(/x(1).png?key=${R})`,
+      );
+    });
+  });
+
   it('paren balancing is linear: CPU time grows with the input, not with its square', () => {
     const cpu = (): number => {
       const usage = (process.threadCpuUsage ?? process.cpuUsage)();
@@ -633,6 +739,12 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     const large = measure('url(a(x)'.repeat(150_000));
     // linear is about 10x; quadratic is about 100x
     expect(large / Math.max(small, 1)).toBeLessThan(40);
+    // two alternating openers after a long unreadable run: no per-step rescan of the rest of the text
+    const mixed = (n: number): string =>
+      `a:url(/a(1 ${'url(x)'.repeat(1300)}${'image-se'.repeat(n / 8)})`;
+    const mixedSmall = measure(mixed(40_000));
+    const mixedLarge = measure(mixed(400_000));
+    expect(mixedLarge / Math.max(mixedSmall, 1)).toBeLessThan(40);
     // the same at a size where a slow scan finishes in milliseconds, so a regression fails here instead of hanging the run
     expect(small / Math.max(tiny, 1)).toBeLessThan(12);
   });

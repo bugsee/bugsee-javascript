@@ -23,6 +23,7 @@ import { sanitizeUrl } from '@bugsee/protocol';
 import type { eventWithTime } from '@bugsee/rrweb';
 import {
   ArrayIsArray,
+  MathMax,
   MathMin,
   NumberParseInt,
   ObjectEntries,
@@ -297,40 +298,41 @@ function closeParenFinder(value: string): (position: number) => number {
   };
 }
 
-/**
- * The `)` that closes the construct (a `url(` or an `image-set(`) whose body starts at `bodyStart`, counting parens
- * literally but stepping over quoted strings, or -1 when there is none within `MAX_CSS_URL_CHARS`. Only used to tell how far
- * a construct that opens inside an unreadable span reaches; a wrong answer can only make the span longer.
- */
-function constructClose(value: string, bodyStart: number): number {
-  const limit = MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS + 1);
-  let depth = 1;
-  for (let at = bodyStart; at < limit; at += 1) {
-    const char = value[at];
-    if (char === '\\') {
-      at += 1;
-    } else if (char === '"' || char === "'") {
-      let end = at + 1;
-      while (end < limit && value[end] !== char) end += value[end] === '\\' ? 2 : 1;
-      if (end >= limit) return -1;
-      at = end;
-    } else if (char === '(') {
-      depth += 1;
-    } else if (char === ')') {
-      depth -= 1;
-      if (depth === 0) return at;
-    }
-  }
-  return -1;
+/** The text before (and including) a `(` that makes it the paren of a `url(` / `image-set(` opener, escapes allowed. */
+const OPENER_TAIL = new RegExp(`(?:${URL_OPENER.source}|${IMAGE_SET_OPENER.source})$`, 'i');
+/** How far back from a `(` its opener can start: nine escaped letters of `image-set` at eight characters each, with room. */
+const OPENER_LOOKBACK = 96;
+
+/** One reading of the parens of a span: a stack of the open `(`, as positions (an opener's as is, any other as its bitwise complement). */
+interface ParenReader {
+  readonly quoteAware: boolean; // true: a quote inside an open opener starts a string whose parens pair with nothing
+  readonly stack: number[];
+  head: number; // the bottom of the stack: entries before it were evicted (older than the bound)
+  openers: number; // `url(` / `image-set(` openers on the stack
+  skipUntil: number; // true readers only: the end of the string being skipped
 }
 
 /**
- * The end of a span `[start, end)` that is about to be replaced as unreadable or over-long, NEVER before `end`: a span is only
- * ever lengthened. When the last `url(` / `image-set(` opener inside it reaches past `end` (it opens in the span and its
- * closing paren is beyond), the span runs on to where that construct closes, so its tail is not left in clear; and so on
- * for whatever opens in the part just added. Only the added part is searched again, and each construct is read within
- * `MAX_CSS_URL_CHARS`, so the work stays linear. `closeAfter` answers "the next `)` at or after a position" for a construct
- * that cannot be read (its end is then one body length on, then up to the next `)`).
+ * The end of a span `[start, end)` that is about to be replaced as unreadable or over-long. ONE forward scan with a
+ * monotonically advancing position `at`; every character of `[start, result)` is redacted and every character is visited a
+ * constant number of times.
+ *
+ * Invariant: when this returns `to`, no `url(` / `image-set(` opener that begins inside `[start, to)` is left open at `to`,
+ * under EITHER reading of its parens: counted literally (a quote is a plain character, as inside an unquoted url) or with
+ * quoted strings stepped over (as inside `url("...")` / `image-set("...")`); the two run side by side over the same
+ * positions and `to` is the furthest either reaches (fail closed: the readings can only disagree about where a construct
+ * ends, and the longer one covers the shorter). Each reading pairs parens with a stack (a `(` of any kind, so nesting is
+ * right) and notes which entries are such openers. While an opener is open the scan goes on past `to` until it closes (`to`
+ * becomes that `)`) or it has been open for more than `MAX_CSS_URL_CHARS` (it is then unreadable: its end is one body length
+ * on, then up to the next `)`, via `closeAfter`). A string that opens inside an open opener is redacted to its closing quote, or to the end of the text when it never closes,
+ * as the top-level path does. So `to` only ever grows: text already inside the span is never un-redacted, and text a later
+ * construct covers past `to` is added, wherever the constructs open. The stacks keep only entries younger than the bound
+ * (older ones are evicted from the bottom), so memory is bounded too.
+ *
+ * Known limit: a construct that stays open for more than `MAX_CSS_URL_CHARS` is unreadable, so what follows its fallback end is
+ * not covered (for example `a:url(url(/p(1` + 9000 characters + `)?key=S)`, or an `image-set(` whose string is longer than the
+ * bound followed by a second reading of the same quotes): a body that long is not a URL, and a single pass cannot read every
+ * alternative parse of it within the bound.
  */
 function extendSpan(
   value: string,
@@ -338,36 +340,77 @@ function extendSpan(
   end: number,
   closeAfter: (position: number) => number,
 ): number {
-  let from = start;
+  const length = value.length;
+  const readers: ParenReader[] = [false, true].map((quoteAware) => ({
+    quoteAware,
+    stack: [],
+    head: 0,
+    openers: 0,
+    skipUntil: 0,
+  }));
   let to = end;
-  for (;;) {
-    const base = from;
-    const span = value.slice(base, to);
-    let reachedTo = to;
-    for (let at = 0; at < span.length; ) {
-      URL_OPENER.lastIndex = at;
-      IMAGE_SET_OPENER.lastIndex = at;
-      const url = URL_OPENER.exec(span);
-      const imageSet = IMAGE_SET_OPENER.exec(span);
-      const match =
-        url !== null && (imageSet === null || url.index < imageSet.index) ? url : imageSet;
-      if (match === null) break;
-      const bodyStart = base + match.index + match[0].length;
-      let reach = constructClose(value, bodyStart);
-      if (reach === -1) {
-        const far = closeAfter(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
-        reach = far === -1 ? value.length : far;
-      }
-      if (reach > to) {
-        reachedTo = reach;
-        break;
-      }
-      at = reach - base; // what opens inside a construct that closes in the span is part of it
+  const fall = (position: number): void => {
+    const far = closeAfter(MathMin(length, position + MAX_CSS_URL_CHARS));
+    to = far === -1 ? length : MathMax(to, far);
+  };
+  let at = start;
+  let stringEnd = 0;
+  while (at < length && (at < to || readers[0]?.openers || readers[1]?.openers)) {
+    const char = value[at];
+    if (char === '\\') {
+      at += 2;
+      continue;
     }
-    if (reachedTo === to) return to;
-    from = to;
-    to = reachedTo;
+    const isOpen =
+      char === '(' && OPENER_TAIL.test(value.slice(MathMax(0, at - OPENER_LOOKBACK), at + 1));
+    // a quote met while an opener is open (under either reading) opens a string whatever the other reading thinks: it is
+    // redacted to its closing quote, or to the end of the text when it never closes (as the top-level path does)
+    let quoteEnd = -1;
+    if (
+      at >= stringEnd &&
+      (char === '"' || char === "'") &&
+      (readers[0]?.openers || readers[1]?.openers)
+    ) {
+      quoteEnd = at + 1;
+      while (quoteEnd < length && value[quoteEnd] !== char)
+        quoteEnd += value[quoteEnd] === '\\' ? 2 : 1;
+      if (quoteEnd >= length) return length;
+      to = MathMax(to, quoteEnd + 1);
+      stringEnd = quoteEnd + 1; // quotes up to its closing one belong to it
+    }
+    for (const reader of readers) {
+      while (reader.head < reader.stack.length) {
+        const bottom = reader.stack[reader.head] as number;
+        const position = bottom < 0 ? ~bottom : bottom;
+        if (at - position <= MAX_CSS_URL_CHARS) break;
+        if (bottom >= 0) {
+          reader.openers -= 1;
+          fall(position);
+        }
+        reader.head += 1;
+      }
+      if (at < reader.skipUntil) continue;
+      if (quoteEnd >= 0) {
+        if (reader.quoteAware && reader.openers > 0) reader.skipUntil = quoteEnd + 1; // its parens pair with nothing
+      } else if (char === '(') {
+        reader.stack.push(isOpen ? at : ~at);
+        if (isOpen) reader.openers += 1;
+      } else if (char === ')' && reader.head < reader.stack.length) {
+        if ((reader.stack.pop() as number) >= 0) {
+          reader.openers -= 1;
+          to = MathMax(to, at);
+        }
+      }
+    }
+    at += 1;
   }
+  for (const reader of readers) {
+    for (let rest = reader.head; rest < reader.stack.length; rest += 1) {
+      const entry = reader.stack[rest] as number;
+      if (entry >= 0) fall(entry);
+    }
+  }
+  return to;
 }
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */
