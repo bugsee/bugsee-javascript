@@ -33,8 +33,8 @@ import { getShadowTracker, type QueryRoot, type ShadowTracker } from './shadow-r
 //     so an intermediate-frame scroll never goes stale) into its own viewport space, and folds it in;
 //   - the TOP frame adds the page scroll → DOCUMENT-ABSOLUTE → posts the `secure` message to native.
 // SECURITY: the bubble carries only NON-PII rect coordinates, so `targetOrigin:'*'` (required cross-origin) is
-// safe; a bubble is accepted ONLY from a window verified to be the `contentWindow` of one of this frame's
-// `<iframe>` / `<frame>` / `<object>` elements, or a DIRECT child that cannot be placed (masked whole). Other
+// safe; a bubble is accepted ONLY from a DIRECT child window (`source.parent === window`, readable cross-origin; every
+// frame element's `contentWindow` is one); one that cannot be placed on a frame element is masked whole. Other
 // windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak.
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
@@ -200,9 +200,9 @@ export function createObscuringComposer(opts: {
   const shadow = opts.shadow ?? getShadowTracker();
   /** Every frame element this frame can hold: `<iframe>`, `<frame>` (a frameset page) and `<object>`, in the document AND in every
    *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). */
-  const frames = (force = false): ComposerElement[] => {
+  const frames = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
-    if (!force && childAreas.size === 0) {
+    if (childAreas.size === 0) {
       return out; // the common page: no child has bubbled, so nothing to place (and no queries to pay for)
     }
     const roots = [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])];
@@ -213,11 +213,9 @@ export function createObscuringComposer(opts: {
     }
     return out;
   };
-  /** The frame element (in a list from {@link frames}) whose `contentWindow` is `win` (a verified child frame), or undefined. */
+  /** The frame element (in a list from {@link frames}) whose `contentWindow` is `win` (a stored child frame), or undefined. */
   const frameIn = (list: readonly ComposerElement[], win: unknown): ComposerElement | undefined => {
-    if (win == null) {
-      return undefined; // a source-less message matches nothing (an `<object>` with no document has a null window)
-    }
+    // `win` is always a stored child window (a bubble is admitted only from a direct child: never null)
     for (const el of list) {
       if (el.contentWindow === win) {
         return el;
@@ -601,16 +599,14 @@ export function createObscuringComposer(opts: {
     if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
       return; // not a current-version Bugsee bubble
     }
-    // SECURITY: only a verified child frame of THIS frame is accepted. A DIRECT child we cannot place on any frame
-    // element (a late-inserted one, an exotic tree, a scan that threw) must not be dropped: its fields would go
-    // unmasked. It is masked whole until it resolves. Any other window is foreign and ignored.
-    let placed = false;
-    try {
-      placed = frameIn(frames(true), e.source) !== undefined;
-    } catch (error) {
-      reportCompose(error); // a root that cannot be scanned: the direct-child check below decides
-    }
-    if (!placed && !isDirectChild(e.source)) {
+    // SECURITY: only a DIRECT child window of THIS frame is accepted (`parent` is readable cross-origin). A real frame element's
+    // `contentWindow` is always a direct child, so this one cheap test admits what a frame scan would have placed. Known, narrow
+    // exception: a same-origin child that shadows its own `parent` (it is replaceable) right after posting, before the bubble is
+    // delivered; its later bubbles cannot reach this frame either way, as its own post goes through that `parent`.
+    // A direct child that cannot be placed (a late-inserted one, an exotic tree) must not be dropped, its fields would go
+    // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign: it is rejected
+    // WITHOUT a frame scan, so a forged bubble loop (the key is public) costs no main-thread work (#784).
+    if (!isDirectChild(e.source)) {
       return;
     }
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.

@@ -72,7 +72,7 @@ function setup(
     },
     removeEventListener: () => undefined,
   };
-  const childWin = {};
+  const childWin = { parent: win as unknown };
   let broken = false;
   const iframe = {
     contentWindow: childWin,
@@ -473,14 +473,23 @@ describe('onError is reported once per failure episode (not on every freshness c
       expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]);
     });
 
-    it('bubble path (the frame scan fails on a foreign window)', () => {
+    it('bubble path (the frame scan fails for a direct child)', () => {
       const s = setup({ onErrorThrows: true, scanThrows: true });
       s.onError.mockClear();
       s.onCompose.mockClear();
-      expect(() => s.bubbleFrom({ parent: {} }, [FOCUSED_CHILD])).not.toThrow(); // foreign: not a direct child
+      expect(() => s.bubble([FOCUSED_CHILD])).not.toThrow(); // a direct child: compose scans, the scan throws
       expect(s.onError).toHaveBeenCalledTimes(1); // the scan error reached the (throwing) host onError
       expect((s.onError.mock.calls[0]?.[0] as Error).message).toBe('scan failed');
-      expect(s.onCompose).not.toHaveBeenCalled(); // and nothing was published for a foreign window
+      expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]); // and the whole frame was masked
+    });
+
+    it('bubble path (a foreign window is rejected before any scan: no error, no publish)', () => {
+      const s = setup({ onErrorThrows: true, scanThrows: true });
+      s.onError.mockClear();
+      s.onCompose.mockClear();
+      expect(() => s.bubbleFrom({ parent: {} }, [FOCUSED_CHILD])).not.toThrow();
+      expect(s.onError).not.toHaveBeenCalled();
+      expect(s.onCompose).not.toHaveBeenCalled();
     });
 
     it('freshness path (compose fails, then the layout signature)', () => {

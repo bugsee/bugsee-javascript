@@ -20,7 +20,7 @@ const bubble = (source: unknown) => {
   window.dispatchEvent(event);
 };
 const withWindow = <T extends Element>(el: T): { el: T; win: object } => {
-  const win = { stand: 'in' };
+  const win = { stand: 'in', parent: window }; // a real frame's window is a direct child of the composing window
   Object.defineProperty(el, 'contentWindow', { value: win });
   // jsdom lays nothing out (a 0 x 0 rect), and a placed child's areas are clipped to the frame (#793): give it a real box
   el.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;

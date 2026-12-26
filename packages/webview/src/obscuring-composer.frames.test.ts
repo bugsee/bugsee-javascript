@@ -42,6 +42,12 @@ function setup(opts: { doc?: FakeFrame[]; roots?: FakeFrame[][]; isTopFrame?: bo
     },
     removeEventListener: (t: string, l: (e: unknown) => void) => listeners.get(t)?.delete(l),
   };
+  // A real frame element's `contentWindow` is a direct child of the window that holds it: model that here
+  for (const el of [...(opts.doc ?? []), ...(opts.roots ?? []).flat()]) {
+    const child = el.contentWindow as { parent?: unknown } | null;
+    if (child != null && typeof child === 'object' && child.parent === undefined)
+      child.parent = win;
+  }
   const onCompose = vi.fn();
   const c = createObscuringComposer({
     document: {
@@ -408,7 +414,7 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
   });
 });
 
-describe('a frame scan that throws (a hostile or broken shadow root) cannot lose a verified child (#779 review)', () => {
+describe('a frame scan that throws (a hostile or broken shadow root) cannot lose a direct child (#779 review)', () => {
   // throws ONLY for the frame lookup, so the own-area scan works and nothing else fails closed on its behalf
   const throwingRoot = {
     querySelectorAll: (sel: string) => {
@@ -457,13 +463,14 @@ describe('a frame scan that throws (a hostile or broken shadow root) cannot lose
     expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]); // the child was kept: without it this stays []
   });
 
-  it('a foreign window is still ignored when the scan throws', () => {
-    const { send, onError, onCompose } = setupThrowing();
+  it('a foreign window is rejected before any scan: no error, no compose', () => {
+    const { send, win, onError, onCompose } = setupThrowing();
+    send({ parent: win }); // a real direct child is stored first, so a scan is no longer short-circuited by an empty child map
     onCompose.mockClear();
     onError.mockClear();
     send({ parent: {} });
     send({ parent: {} });
-    expect(onError).toHaveBeenCalledTimes(1); // the scan failure, reported once per episode, not per message
+    expect(onError).not.toHaveBeenCalled(); // no frame scan runs for a foreign window, so nothing can throw
     expect(onCompose).not.toHaveBeenCalled();
   });
 });

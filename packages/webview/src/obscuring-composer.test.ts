@@ -104,7 +104,7 @@ describe('createObscuringComposer — top frame', () => {
     // compose() reads every child iframe's LIVE rect on each emit, so a detached or hostile iframe throws
     // here — below the source's own guard. Posting [] clears the mask on a receiver that masks from the
     // payload, and on a current one wastes the only signal that would have re-pulled the real rects.
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     let broken = false;
     const iframe = {
       contentWindow: childWin,
@@ -115,6 +115,7 @@ describe('createObscuringComposer — top frame', () => {
     };
     const doc = fakeDoc({ iframe: [iframe] });
     const win = fakeWin({ scrollX: 0, scrollY: 0 });
+    childWin.parent = win;
     const onCompose = vi.fn();
     const onError = vi.fn();
     const c = createObscuringComposer({
@@ -142,10 +143,11 @@ describe('createObscuringComposer — top frame', () => {
     // secret. Every existing child-frame test bubbled only `text` areas, so narrowing the accepted set
     // to exclude `hidden` changed nothing any test could see: a `.bugsee-hide` element inside an iframe
     // would have stopped being masked, silently, which is the worst way for masking to fail.
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const iframe = iframeEl(childWin, 10, 20);
     const doc = fakeDoc({ iframe: [iframe] });
     const win = fakeWin({ scrollX: 0, scrollY: 0 });
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -171,10 +173,11 @@ describe('createObscuringComposer — top frame', () => {
   });
 
   it('includes a child frame: a bubble from a child iframe is re-mapped by the iframe offset', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const iframe = iframeEl(childWin, 30, 40); // the <iframe> element sits at (left:40, top:30) in this frame
     const doc = fakeDoc({ iframe: [iframe] }); // no own secure areas; one iframe
     const win = fakeWin({ scrollX: 1, scrollY: 2 });
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -196,7 +199,7 @@ describe('createObscuringComposer — top frame', () => {
   });
 
   it('re-maps child rects with the iframe FRESH offset when this frame scrolls (no stale offset)', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     let iframeTop = 30;
     const iframe = {
       contentWindow: childWin,
@@ -209,6 +212,7 @@ describe('createObscuringComposer — top frame', () => {
     };
     const doc = fakeDoc({ iframe: [iframe] });
     const win = fakeWin({ scrollX: 0, scrollY: 0 });
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -234,7 +238,7 @@ describe('createObscuringComposer — top frame', () => {
   });
 
   it('drops a child whose iframe was removed (stale-frame GC on compose)', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown; closed?: boolean } = {};
     const iframe = iframeEl(childWin, 0, 0);
     const present: { iframe: unknown[] } = { iframe: [iframe] };
     const doc = {
@@ -245,6 +249,7 @@ describe('createObscuringComposer — top frame', () => {
       body: {},
     };
     const win = fakeWin();
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -262,6 +267,7 @@ describe('createObscuringComposer — top frame', () => {
       { type: 'text', top: 1, left: 1, bottom: 2, right: 2 },
     ]);
     present.iframe = []; // the iframe was removed from the DOM
+    childWin.closed = true; // a removed iframe's window is closed (otherwise it is an unplaced direct child: masked whole)
     c.refresh();
     expect(onCompose).toHaveBeenLastCalledWith([]); // the stale child is gone
     c.stop();
@@ -288,9 +294,10 @@ describe('createObscuringComposer — top frame', () => {
   });
 
   it('ignores a non-bubble message (no marker / wrong shape)', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
     const win = fakeWin();
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -309,9 +316,10 @@ describe('createObscuringComposer — top frame', () => {
   });
 
   it('sanitizes a received bubble — drops malformed / non-finite rects (robustness/security)', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
     const win = fakeWin();
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -342,13 +350,14 @@ describe('createObscuringComposer — top frame', () => {
   });
 
   it('rounds the iframe offset OUTWARD (a sub-pixel iframe position)', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const iframe = {
       contentWindow: childWin,
       getBoundingClientRect: () => ({ top: 30.9, left: 40.9, bottom: 130, right: 140 }),
     };
     const doc = fakeDoc({ iframe: [iframe] });
     const win = fakeWin({ scrollX: 0, scrollY: 0 });
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -389,10 +398,10 @@ describe('createObscuringComposer — fail-closed', () => {
    */
   const setupThrowingCompose = () => {
     const win = fakeWin();
-    const childWin = { name: 'child' };
-    // Throwing from the very start is not the case under test: the bubble HANDLER also resolves the
-    // iframe (to verify the sender), so the exception would land there and the child would never
-    // register. The failure being exercised is composition breaking LATER — the document changing under
+    const childWin: { parent?: unknown; name?: string } = { name: 'child' };
+    childWin.parent = win;
+    // Throwing from the very start is not the case under test (the child would register, and compose would fail closed
+    // at once). The failure being exercised is composition breaking LATER — the document changing under
     // a child that is already known — so the query starts healthy and is broken afterwards.
     let broken = false;
     const doc = {
@@ -583,9 +592,10 @@ describe('createObscuringComposer — lifecycle', () => {
   });
 
   it('stop() detaches the message listener + the source (no emits after stop)', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
     const win = fakeWin();
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -623,9 +633,10 @@ describe('createObscuringComposer — stop() that fails to detach still stops pu
     ['a bubble from a child frame (top)', true],
     ['a bubble from a child frame (child)', false],
   ])('%s is not published after stop() when the message listener cannot be removed', (_name, isTopFrame) => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
     const { win, breakRemoval } = throwingWindow();
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({
       document: doc,
@@ -728,7 +739,7 @@ describe('createObscuringComposer — stop() that fails to detach still stops pu
   });
 
   it('a child bubble after a failed stop() does no work: no iframe lookup, nothing retained', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
     const query = vi.spyOn(doc, 'querySelectorAll');
     const { win, breakRemoval } = messageOnlyThrowingWindow();
@@ -740,12 +751,14 @@ describe('createObscuringComposer — stop() that fails to detach still stops pu
       onError: vi.fn(),
       mutationObserver: undefined,
     });
+    childWin.parent = win; // a real direct child: only the stopped guard can turn it away
     c.start();
     breakRemoval();
     c.stop();
     query.mockClear();
     win.fire('message', { data: BUBBLE([secureArea]), source: childWin });
     expect(query).not.toHaveBeenCalled();
+    expect(c.snapshot()).toEqual([]); // nothing retained: a stored child would be placed here
   });
 
   it('own-area changes and refresh() publish nothing after stop(), listeners attached or not', () => {
@@ -790,9 +803,10 @@ describe('createObscuringComposer — the secure-field focus flag', () => {
   });
 
   it('is carried by a child bubble and re-mapped by the iframe offset, still focused', () => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 50, 20)] });
     const win = fakeWin();
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
     c.start();
@@ -812,9 +826,10 @@ describe('createObscuringComposer — the secure-field focus flag', () => {
     ['false', { type: 'text', focused: false }],
     ['a hidden area', { type: 'hidden', focused: true }],
   ])('drops a forged flag from a bubble: %s', (_n, extra) => {
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const doc = fakeDoc({ iframe: [iframeEl(childWin, 0, 0)] });
     const win = fakeWin();
+    childWin.parent = win;
     const onCompose = vi.fn();
     const c = createObscuringComposer({ document: doc, window: win, isTopFrame: true, onCompose });
     c.start();
@@ -849,7 +864,7 @@ describe('createObscuringComposer — the change gate sees sub-frame movement', 
   it('a layout-only move of a child iframe is posted although this frame own rects did not change', () => {
     vi.useFakeTimers();
     try {
-      const childWin = {};
+      const childWin: { parent?: unknown } = {};
       let top = 50;
       const iframe = {
         contentWindow: childWin,
@@ -857,6 +872,7 @@ describe('createObscuringComposer — the change gate sees sub-frame movement', 
       };
       const doc = fakeDoc({ iframe: [iframe] });
       const win = fakeWin();
+      childWin.parent = win;
       const onCompose = vi.fn();
       let resize: () => void = () => undefined;
       const c = createObscuringComposer({
@@ -901,13 +917,14 @@ describe('createObscuringComposer — a child bubble resets the change-gate base
   it('after a bubble posts, the next freshness check posts again even if nothing moved since the last one', () => {
     vi.useFakeTimers();
     try {
-      const childWin = {};
+      const childWin: { parent?: unknown } = {};
       const iframe = {
         contentWindow: childWin,
         getBoundingClientRect: () => ({ top: 50, left: 0, bottom: 150, right: 100 }),
       };
       const doc = fakeDoc({ iframe: [iframe] });
       const win = fakeWin();
+      childWin.parent = win;
       const onCompose = vi.fn();
       let resize: () => void = () => undefined;
       const c = createObscuringComposer({

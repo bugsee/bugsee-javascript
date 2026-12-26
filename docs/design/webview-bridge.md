@@ -349,7 +349,7 @@ background → `pause`; foreground → `resume`; native session rotation → `se
 - **Sub-frame secure-rect composition (D9 obscuring) — DONE.** Obscuring now runs in EVERY injected frame (the
   legacy `VIEWS_BUBBLE` port — `obscuring-composer.ts`): a sub-frame `postMessage`s its composed VIEWPORT rects up
   to `window.parent` (a JS↔JS bubble, distinct from the JS↔native bridge; `targetOrigin:'*'` is safe — rects are
-  non-PII; accepted ONLY from a verified child `<iframe>.contentWindow`), each frame re-maps a child's rects by
+  non-PII; accepted ONLY from a DIRECT child window, `source.parent === window`, with no frame scan on the message path (#784); one that cannot be placed on a frame element is masked whole), each frame re-maps a child's rects by
   that iframe's offset (read FRESH each compose, so an intermediate scroll never goes stale; a removed iframe is
   GC'd), and ONLY the TOP frame adds the page scroll → document-absolute → posts `secure` + declares the
   `obscuring` capability. So the top frame reports the whole-page UNION, which native adds to its own mask.
