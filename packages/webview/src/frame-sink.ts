@@ -83,7 +83,15 @@ export function createFrameSink(opts: {
   const timer =
     opts.setTimeout ??
     (typeof realm?.setTimeout === 'function'
-      ? (fn: () => void, ms: number): unknown => realm.setTimeout?.(fn, ms)
+      ? (fn: () => void, ms: number): unknown => {
+          // the page owns `setTimeout`: read it fresh, and never let a hostile replacement throw out of the SDK
+          try {
+            return realm.setTimeout?.(fn, ms);
+          } catch (error) {
+            onError?.(error);
+            return undefined;
+          }
+        }
       : undefined);
   let retries = 0;
   // Rows buffered before the object exists are delivered when it appears, even if the frame never posts again (a frame that only
@@ -111,7 +119,6 @@ export function createFrameSink(opts: {
           ring.shift();
         }
         if (ring.length === 1 && typeof timer === 'function') {
-          retries = 0;
           timer(retry, RETRY_MS);
         }
         return;
