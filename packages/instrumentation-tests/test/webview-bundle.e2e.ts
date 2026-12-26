@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-// (2026-12-26, #831 R5, switch-beta policy) frame resource rows: 313,994 B raw / 108,751 B gzip measured (the full script gains the shared frame-pair admission only through shared modules): raw 308 to 309 KiB (316,416 B, 2,422 B of headroom), gzip 107 to 108 KiB (110,592 B, 1,841 B of headroom).
+// (2026-12-26, #831 R5, switch-beta policy) frame resource rows: 313,994 B raw / 108,751 B gzip measured (the frame-pair admission itself tree-shakes out of the full script; the growth is mostly main's own): raw 308 to 309 KiB (316,416 B, 2,422 B of headroom), gzip 107 to 108 KiB (110,592 B, 1,841 B of headroom).
 const GZIP_BUDGET = 108 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26), to 106 by the #831 entry, to 107 by the #831 clamp-off entry, to 108 by the #831 R5 entry (all 2026-12-26)
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB

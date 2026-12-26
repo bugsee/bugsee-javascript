@@ -28,6 +28,8 @@ const RETRY_LIMIT = 40;
 /** A write-only channel: post a wire string. Never throws. */
 export interface FrameSink {
   post(raw: string): void;
+  /** `true` once the native object exists (rows then go out at once instead of waiting in the bounded ring). */
+  attached(): boolean;
 }
 
 interface FrameGlobal {
@@ -127,6 +129,10 @@ export function createFrameSink(opts: {
   pinned = find();
 
   return {
+    attached(): boolean {
+      pinned ??= find();
+      return pinned !== undefined;
+    },
     post(raw: string): void {
       pinned ??= find();
       if (pinned === undefined) {

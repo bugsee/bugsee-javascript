@@ -1265,7 +1265,7 @@ describe('startFrameCapture: sub-resource rows (#831 R5)', () => {
     t.capture.stop();
   });
 
-  it('caps one frame document at 100 resources in the first burst and 1,000 rows (500 pairs) per session', () => {
+  it('caps the first burst of a frame document at 100 resources (200 rows)', () => {
     const t = start();
     t.f.deliver(...Array.from({ length: 150 }, (_, i) => entry(i)));
     expect(t.rows).toHaveLength(200); // the burst of 100 resources
@@ -1327,6 +1327,33 @@ describe('startFrameCapture: sub-resource rows (#831 R5)', () => {
     capture.stop();
   });
 
+  it('a pair is not sent (nor parked in the pre-attach ring) until the native sink exists; later pairs are sent whole', () => {
+    const rows: string[] = [];
+    const g: Record<string, unknown> = {
+      performance: { now: () => 12.5, timeOrigin: 1_700_000_000_000 },
+    };
+    const f = fakeEnv();
+    const capture = startFrameCapture(base, undefined, {
+      global: g,
+      timeOrigin: 1_700_000_000_000,
+      resourceTimingEnv: f.env as never,
+    });
+    f.deliver(entry(1)); // no BugseeFrame yet: dropped, never buffered
+    g.BugseeFrame = { postMessage: (raw: string) => rows.push(raw) };
+    expect(rows).toEqual([]); // nothing was parked to be flushed on attach
+    f.deliver(entry(2));
+    expect(rows).toHaveLength(2);
+    expect(JSON.parse(rows[0] as string).s).toBe(0); // the dropped pair took no sequence number
+    capture.stop();
+  });
+
+  it('drops a pair whose COMPLETE time the frame would have to clamp (responseEnd far outside the date range)', () => {
+    const t = start();
+    t.f.deliver(entry(1, { startTime: 4000, duration: 9e15, responseEnd: 9e15 }));
+    expect(t.rows).toEqual([]);
+    t.capture.stop();
+  });
+
   it('reports the first over-ceiling pair once through onError', () => {
     const seen: unknown[] = [];
     const rows: string[] = [];
@@ -1375,7 +1402,7 @@ describe('startFrameCapture: sub-resource rows (#831 R5)', () => {
     expect(listeners).toHaveLength(0);
   });
 
-  it('stop() releases the observer and flushes held rows; later entries are not sent', () => {
+  it('stop(): later entries are not sent', () => {
     const t = start();
     t.capture.stop();
     const before = t.rows.length;

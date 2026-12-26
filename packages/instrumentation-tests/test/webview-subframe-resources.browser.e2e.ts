@@ -110,7 +110,22 @@ describe.each(ENGINES)('sub-frame resource rows - real $name', (engine) => {
     );
     const page = await context.newPage();
     await page.goto(`http://127.0.0.1:${port}/`);
-    await page.waitForTimeout(2000);
+    // Wait for the rows to arrive (WebKit holds element entries 100 ms) instead of a fixed sleep: until the count is stable for 1 s.
+    let last = -1;
+    let stableSince = Date.now();
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(250);
+      if (rows.length !== last) {
+        last = rows.length;
+        stableSince = Date.now();
+      } else if (
+        Date.now() - stableSince >= 1000 &&
+        (last > 0 || Date.now() - stableSince >= 2500)
+      ) {
+        break;
+      }
+    }
     await context.close();
     return rows;
   };

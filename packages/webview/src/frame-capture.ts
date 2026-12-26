@@ -479,6 +479,11 @@ export function startFrameCapture(
       if (!inDateRange(entry.timestamp) || !inDateRange(before.raw)) {
         return;
       }
+      // Lowest priority: a pair is never parked in the sink's small pre-attach ring, where it would push out network rows (and could be
+      // split by an eviction); until native's object exists the pair is simply not sent.
+      if (!sink.attached()) {
+        return;
+      }
       const mono = now();
       const first = build(before.payload, before.timestamp, seq, mono);
       const second = build(payload, timestamp, seq + 1, mono);
