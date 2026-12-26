@@ -151,3 +151,67 @@ describe('createFrameSink', () => {
     expect(() => sink.post('a')).not.toThrow();
   });
 });
+
+describe('createFrameSink: eager pin and late attach', () => {
+  it('pins at construction: a swap before the first post reroutes nothing', () => {
+    const got: string[] = [];
+    const stolen: string[] = [];
+    const g = android(got) as { BugseeFrame: { postMessage: (raw: string) => void } };
+    const sink = createFrameSink({ global: g, transport: 'android' });
+    g.BugseeFrame = { postMessage: (raw: string) => stolen.push(raw) };
+    sink.post('a');
+    expect(got).toEqual(['a']);
+    expect(stolen).toEqual([]);
+  });
+
+  it('delivers buffered rows when the object appears even if the frame never posts again', () => {
+    vi.useFakeTimers();
+    try {
+      const got: string[] = [];
+      const g: Record<string, unknown> = {
+        setTimeout: (f: () => void, m: number) => setTimeout(f, m),
+      };
+      const sink = createFrameSink({ global: g, transport: 'android' });
+      sink.post('1');
+      sink.post('2');
+      vi.advanceTimersByTime(1000);
+      expect(got).toEqual([]);
+      Object.assign(g, android(got));
+      vi.advanceTimersByTime(300);
+      expect(got).toEqual(['1', '2']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up quietly after the retry limit, with no error', () => {
+    vi.useFakeTimers();
+    try {
+      const onError = vi.fn();
+      const g: Record<string, unknown> = {
+        setTimeout: (f: () => void, m: number) => setTimeout(f, m),
+      };
+      createFrameSink({ global: g, transport: 'android', onError }).post('1');
+      vi.advanceTimersByTime(60_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses an injected timer, and works with no timer at all', () => {
+    const calls: number[] = [];
+    const a = createFrameSink({
+      global: {},
+      transport: 'android',
+      setTimeout: (_f, ms) => calls.push(ms),
+    });
+    a.post('1');
+    a.post('2');
+    expect(calls).toEqual([250]); // armed once, on the first buffered row
+    expect(() =>
+      createFrameSink({ global: undefined, transport: 'android' }).post('x'),
+    ).not.toThrow();
+  });
+});

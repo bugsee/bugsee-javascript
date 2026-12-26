@@ -147,8 +147,13 @@ export function parseFrameCapture(
  */
 export function createRowAdmission(now: () => number): {
   admit(id: string, stage: string, size: number): boolean;
+  /** An unadmitted request whose first row cannot be sent is refused whole, without spending the budget. */
+  refuse(id: string): void;
 } {
-  const verdicts = new Map<string, boolean>();
+  // Two bounded tables: a flood of refused requests must never evict the verdict of an admitted request still in flight (its completion
+  // would then be judged as new and refused, leaving it looking stuck).
+  const admitted = new Map<string, true>();
+  const refused = new Map<string, true>();
   let tokens: number = FRAME_BUDGET.burst;
   let last = now();
   let bytes = 0;
@@ -166,15 +171,15 @@ export function createRowAdmission(now: () => number): {
     bytes += size;
     return true;
   };
-  const remember = (id: string, verdict: boolean): void => {
-    verdicts.set(id, verdict);
-    if (verdicts.size > FRAME_BUDGET.maxVerdicts) {
-      verdicts.delete(verdicts.keys().next().value as string);
+  const remember = (table: Map<string, true>, id: string): void => {
+    table.set(id, true);
+    if (table.size > FRAME_BUDGET.maxVerdicts) {
+      table.delete(table.keys().next().value as string);
     }
   };
   return {
     admit(id, stage, size) {
-      const known = verdicts.get(id);
+      const known = admitted.has(id) ? true : refused.has(id) ? false : undefined;
       if (stage === 'message') {
         return known !== false && spend(size);
       }
@@ -185,8 +190,13 @@ export function createRowAdmission(now: () => number): {
         return known;
       }
       const verdict = spend(size);
-      remember(id, verdict);
+      remember(verdict ? admitted : refused, id);
       return verdict;
+    },
+    refuse(id) {
+      if (!admitted.has(id)) {
+        remember(refused, id);
+      }
     },
   };
 }
@@ -239,30 +249,31 @@ export function startFrameCapture(
     const id = typeof data?.id === 'string' ? data.id : '';
     const stage = typeof data?.type === 'string' ? data.type : '';
     const payload = entry.serialize();
-    if (payload.length > ceiling) {
-      admission.admit(id, '', ceiling + 1); // a refused first stage refuses the request, whole
+    const message = encode(
+      frameMessage({
+        frameId,
+        seq,
+        timestamp: entry.timestamp,
+        mono: now(),
+        timeOrigin,
+        payload,
+        redacted: config.sanitize,
+      }),
+    );
+    // The ceiling bounds the WHOLE message (native limits the message, not the payload).
+    if (message.length > ceiling) {
+      admission.refuse(id); // an unadmitted request whose first row cannot be sent is refused whole, at no cost to the budget
       if (!reportedOversize) {
         reportedOversize = true;
         sinkError?.(new Error('a sub-frame network row exceeded its size ceiling and was dropped'));
       }
       return;
     }
-    if (!admission.admit(id, stage, payload.length)) {
+    if (!admission.admit(id, stage, message.length)) {
       return;
     }
-    sink.post(
-      encode(
-        frameMessage({
-          frameId,
-          seq: seq++,
-          timestamp: entry.timestamp,
-          mono: now(),
-          timeOrigin,
-          payload,
-          redacted: config.sanitize,
-        }),
-      ),
-    );
+    seq++;
+    sink.post(message);
   };
   // The network provider only ever calls `addEntry`; the rest of the aggregator contract and the operation dispatcher are
   // interface-completeness stubs it never reaches.
