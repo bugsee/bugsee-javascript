@@ -413,7 +413,12 @@ describe('fail closed', () => {
       return wrapper;
     };
     const stubNative = (query: ((selector: string) => unknown[]) | undefined) =>
-      vi.stubGlobal('Element', { prototype: { querySelectorAll: query } });
+      // a CONSTRUCTOR, as in a browser: vitest's own failure reporting does `error instanceof Element`, and a plain object there throws
+      // inside the worker (the "Worker exited unexpectedly" a failing assertion under this stub used to cause)
+      vi.stubGlobal(
+        'Element',
+        Object.assign(function Element() {}, { prototype: { querySelectorAll: query } }),
+      );
     afterEach(() => vi.unstubAllGlobals());
 
     it('latches each input it holds, for good, and returns it with the wrapper', () => {
