@@ -1125,6 +1125,10 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         ['a:url(a(1)x;b:image-set("/p?key=SECRET4" 1x))', `a:url(${R}`],
         ['a:url(a(1)x;b:URL(h/p?key=SECRET5))', `a:url(${R}`],
         ['a:url(a(1)x;b:\\75rl(h/p?key=SECRET6))', `a:url(${R}`],
+        ['b:url(a(?x=1;)url(h/p?key=SECRETA))', `b:url(${R}`],
+        ['b:\\75\r\nrl(h/p?key=SECRETB)', `b:\\75\r\nrl(h/p?key=${R})`],
+        ['b:u\\72\r\nl(h/p?key=SECRETC)', `b:u\\72\r\nl(h/p?key=${R})`],
+        ['b:\\75 rl(h/p?key=SECRETD)', `b:\\75 rl(h/p?key=${R})`],
       ] as const) {
         expect(noRequestedSecret(input)).toBe(expected);
       }

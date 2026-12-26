@@ -76,7 +76,7 @@ const REFRESH_PREFIX = /^\s*\d+(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?['"]?/i;
 function escapedOpener(letters: readonly string[]): RegExp {
   const letter = (char: string): string => {
     if (!/[a-z]/i.test(char)) return `\\\\?${char === '-' ? '\\-' : char}`;
-    const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})[ \\t\\n\\r\\f]?`;
+    const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})(?:\\r\\n|[ \\t\\n\\r\\f])?`;
     return /[a-f]/i.test(char) ? `(?:${char}|${hex})` : `(?:${char}|\\\\${char}|${hex})`;
   };
   return new RegExp(`${letters.map(letter).join('')}\\(`, 'gi');
