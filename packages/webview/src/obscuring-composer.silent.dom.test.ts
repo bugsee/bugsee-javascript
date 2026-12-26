@@ -206,6 +206,41 @@ describe('maskSilentFrames (#856)', () => {
     expect(posts.length).toBe(sent + 2);
   });
 
+  it('a synthetic (untrusted) pagehide neither says goodbye nor silences the frame script', () => {
+    const { win, posts, listeners } = scriptWindow();
+    const doc = document.implementation.createHTMLDocument('x');
+    Object.defineProperty(doc, 'readyState', { value: 'complete' });
+    const c = createObscuringComposer({
+      document: doc as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    const sent = posts.length;
+    for (const l of listeners.pagehide ?? []) l({ isTrusted: false });
+    expect(posts.length).toBe(sent);
+    c.refresh();
+    expect(posts.length).toBe(sent + 1);
+  });
+
+  it('moving an <embed> only horizontally is re-posted', () => {
+    vi.useFakeTimers();
+    try {
+      const e1 = document.body.appendChild(document.createElement('embed'));
+      box(e1);
+      const { pushed } = compose();
+      vi.advanceTimersByTime(1000);
+      const base = pushed.length;
+      (e1 as HTMLElement).getBoundingClientRect = () =>
+        ({ top: 50, left: 90, bottom: 350, right: 390 }) as DOMRect;
+      motion();
+      expect(pushed.length).toBeGreaterThan(base);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a farewell is matched by its instance id even when its source fails admission (the window of an unloading cross-process document)', () => {
     const { win } = crossOrigin();
     const { c, pushed } = compose();

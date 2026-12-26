@@ -775,7 +775,7 @@ export function createObscuringComposer(opts: {
     try {
       if (isTopFrame) {
         onCompose?.([failClosedArea()]);
-      } else if (!farewell) {
+      } else {
         window?.parent?.postMessage(
           {
             [BUBBLE_KEY]: BUBBLE_VERSION,
@@ -1189,7 +1189,10 @@ export function createObscuringComposer(opts: {
         // once, from the commit of the NEXT document, not only from its load (a slow subresource would leave a window); a restored page
         // (bfcache) speaks again
         if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
-          const onHide = (): void => {
+          const onHide = (event?: unknown): void => {
+            if ((event as { isTrusted?: unknown } | undefined)?.isTrusted === false) {
+              return; // a page-made (synthetic) pagehide must not silence this frame, only the browser's own does
+            }
             farewell = true;
             try {
               window.parent?.postMessage(
