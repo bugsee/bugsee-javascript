@@ -205,10 +205,10 @@ function scrubCssUrls(value: string, search: boolean): string {
     }
     if (glued > close + 1) {
       const piece = value.slice(close + 1, glued);
-      // glued text is a continuation of the path, never an inline image: a leading `data:` / `blob:` is not a reason to keep it
-      const scrubbedPiece = DATA_OR_BLOB.test(piece.slice(0, 64))
-        ? scrubCssUrl(`/${piece}`).slice(1)
-        : scrubCssUrl(piece);
+      // glued text is a continuation of the path, never an inline image (nor a decoded `data:` one): a leading `/` makes it read as a path, and goes
+      // away again when the text is kept (a replaced text starts with the marker's own `%`, never with `/`)
+      const prefixed = scrubCssUrl(`/${piece}`);
+      const scrubbedPiece = prefixed.startsWith('/') ? prefixed.slice(1) : prefixed;
       if (scrubbedPiece !== piece) {
         out += `${value.slice(copied, close + 1)}${scrubbedPiece}`;
         copied = glued;
@@ -325,7 +325,7 @@ function endsGlued(value: string, at: number): boolean {
 /**
  * Where the text glued to the `)` of an unquoted `url(` at `close` ends (exclusive; `close + 1` when nothing is glued to it). A browser ends the url at its first unescaped `)` and reads what follows as css, but the
  * recording holds the text as authored (`url(/a\(1).png?key=S)`, `url(/a)b(c.png?key=S)`), so it is read as a url of its own: it ends at a
- * blank, `;`, `{`, `}`, a quote or a comment, at a `)` that is not followed by more glued text, and
+ * blank, `;`, `{`, `}`, a quote or a comment, the end of the text, at a `)` that is not followed by more glued text, and
  * before any `url(` / `image-set(` opener (which is found on its own). A
  * `)` that ends it is left outside it. Each character is read once by the scan (the caller resumes at its end), plus a look-back of at most `OPENER_WINDOW` characters at each `(`.
  */

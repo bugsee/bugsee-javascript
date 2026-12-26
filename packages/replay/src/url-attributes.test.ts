@@ -918,6 +918,33 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       `a:url(\\28 ))?key=${R}))'`,
     ],
     ['a ) run in the middle of glued text', 'a:url(/a))))b?key=S1;c', `a:url(/a))))b?key=${R};c`],
+    [
+      'an escape-encoded data: at the start of the glued text is scrubbed',
+      `a:url(/a)d\\61ta:x\\3f key=S1`,
+      `a:url(/a)%3Credacted%3E`,
+    ],
+    [
+      'an escape-encoded data: with a blank',
+      `a:url(/a)\\64 ata:x\\3f key=S1`,
+      `a:url(/a)%3Credacted%3E`,
+    ],
+    ['an escape-encoded blob:', `a:url(/a)b\\6c ob:x\\3f key=S1`, `a:url(/a)%3Credacted%3E`],
+    ['an escaped colon after data', `a:url(/a)data\\3a x\\3f key=S1`, `a:url(/a)%3Credacted%3E`],
+    [
+      'a data: piece replaced whole keeps the whole marker',
+      `a:url(/a)data:x\\3f key=S1`,
+      `a:url(/a)%3Credacted%3E`,
+    ],
+    [
+      'an upper-case DATA: glued is a path',
+      `a:url(/a)DATA:x#token=S1`,
+      `a:url(/a)DATA:x#token=${R}`,
+    ],
+    [
+      'a blob: piece with an escaped & carries a secret',
+      `a:url(/a)blob:x\\26 token=S1?a`,
+      `a:url(/a)blob:x\\26 token=${R}?a`,
+    ],
     ['stray ) after it, then glued text', 'a:url(/a))?key=S1;b:c', `a:url(/a))?key=${R};b:c`],
     [
       'a run of stray ) after it, then glued text',
