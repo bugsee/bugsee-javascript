@@ -71,11 +71,29 @@ afterEach(async () => {
 });
 
 const NOW = 1_000_000;
+/** The real timers, captured at load: a test that fakes setTimeout still needs a real failure ceiling. */
+const realTimers = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
 /** Lets every pending promise job and I/O callback run (timers are the only thing a test fakes). */
 const flush = (): Promise<void> =>
   new Promise((resolve) =>
     (globalThis as unknown as { setImmediate(cb: () => void): void }).setImmediate(resolve),
   );
+
+/**
+ * Polls a condition between macrotask hops until it holds. A hop COUNT is no bound (how many hops a chain needs depends on how loaded the
+ * runner is), so the ceiling is wall-clock time, and only ever the failure ceiling: a condition that holds is never delayed by it.
+ */
+const waitUntil = async (
+  condition: () => boolean,
+  what: string,
+  ceilingMs = 30_000,
+): Promise<void> => {
+  const deadline = Date.now() + ceilingMs; // Date is never faked here (tests fake setTimeout/clearTimeout only)
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await flush();
+  }
+};
 
 interface Harness {
   client: Bugsee;
@@ -733,7 +751,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
         },
       } as Partial<BugseeLaunchOptions>);
       const state = restartable(client, core);
-      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      await waitUntil(() => registerReplay.mock.calls.length > 0, 'the replay chunk to register');
       expect(registerReplay).toHaveBeenCalledTimes(1);
       restart?.();
       expect(state.checkouts).toBe(1);
@@ -780,7 +798,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
           return { checkout: () => opts?.onRebase?.() };
         },
       );
-      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      await waitUntil(() => registerReplay.mock.calls.length > 0, 'the replay chunk to register');
       expect(state.checkouts).toBe(0);
       restart?.();
       const reported = client.logException(new Error('during the restart'));
@@ -800,7 +818,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
         },
       } as Partial<BugseeLaunchOptions>);
       const state = restartable(client, core);
-      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      await waitUntil(() => registerReplay.mock.calls.length > 0, 'the replay chunk to register');
       restart?.();
       const reported = client.logException(new Error('during the restart'));
       for (let i = 0; i < 5; i++) await flush();
@@ -813,7 +831,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       gate.promise = Promise.resolve();
       const { client, puts, core } = await boot();
       const state = restartable(client, core);
-      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      await waitUntil(() => registerReplay.mock.calls.length > 0, 'the replay chunk to register');
       state.rebase?.(); // the provider's onRebase, as at the end of a blackout
       let done = false;
       const reported = client.logException(new Error('right after the blackout')).then(() => {
@@ -1083,12 +1101,23 @@ describe('browser launch — a failed launch does not wait out the replay bound 
       });
       const held: string[] = [];
       const released: string[] = [];
+      // Resolved once every lock taken has been released: the test waits for THAT, never for a count of macrotask hops.
+      let resolveAllReleased: () => void = () => {};
+      const allReleased = new Promise<void>((resolve) => {
+        resolveAllReleased = resolve;
+      });
+      const notifyIfAllReleased = (): void => {
+        if (held.length > 0 && released.length >= held.length) resolveAllReleased();
+      };
       const logged: Promise<unknown>[] = [];
       const locks: LockManagerLike = {
         request(name, options, callback) {
           if (options.ifAvailable) return Promise.resolve(callback({ name }));
           held.push(name);
-          void Promise.resolve(callback({ name })).then(() => released.push(name));
+          void Promise.resolve(callback({ name })).then(() => {
+            released.push(name);
+            notifyIfAllReleased(); // the release signal the test waits on
+          });
           return new Promise<never>(() => {});
         },
       };
@@ -1111,9 +1140,20 @@ describe('browser launch — a failed launch does not wait out the replay bound 
       expect(held.length).toBeGreaterThan(0);
       // The guard is only a guard if both reports really were logged on the half-built client (a listener that never fires would pass without the fix).
       expect(logged).toHaveLength(2);
-      // NOT vi.waitFor: under fake timers it advances them while it polls, which would fire the very bound this test
-      // proves is never waited for. Plain macrotask hops let the release land (or not) with the timers untouched.
-      for (let hop = 0; hop < 200 && released.length < held.length; hop++) await flush();
+      // Wait for the release ITSELF (the signal every lock release resolves), not for a number of macrotask hops and not via vi.waitFor
+      // (under fake timers it advances them while it polls, which would fire the very bound this test proves is never waited for). The faked
+      // 3 s bound is never advanced, so without the fix nothing can ever release a lock: the release arriving AT ALL is the proof, whatever
+      // the runner's speed. The 30 s deadline (a REAL timer, captured before setTimeout is faked) is only the failure ceiling.
+      notifyIfAllReleased(); // releases that already landed before this point
+      let ceiling: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        allReleased.then(() => 'released' as const),
+        new Promise<'deadline'>((resolve) => {
+          ceiling = realTimers.setTimeout(() => resolve('deadline'), 30_000);
+        }),
+      ]);
+      realTimers.clearTimeout(ceiling);
+      expect(outcome).toBe('released');
       expect(released).toHaveLength(held.length);
       await Promise.all(logged); // and neither report was left waiting on the bound
     } finally {
