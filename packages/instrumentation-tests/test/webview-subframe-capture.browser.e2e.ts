@@ -65,6 +65,7 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     const frameBody = (kind: string): string => `<!doctype html><body>
       <input type="password" id="pw" style="width:100px;height:20px">
       <script>
+        window.__tops = []; addEventListener('message', (e) => window.__tops.push(typeof e.data === 'string' ? e.data : JSON.stringify(e.data)));
         (async () => {
           const base = location.origin;
           await fetch(base + '/api/${kind}?token=hunter2');
@@ -80,7 +81,7 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
         res.writeHead(200, cors).end('{"ok":true}');
       } else if (url === '/') {
         res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><body>
-          <script>window.__tops = []; addEventListener('message', (e) => window.__tops.push(typeof e.data === 'string' ? e.data : JSON.stringify(e.data)));</script>
+          <script>window.__tops = []; fetch('/api/top').catch(() => {}); addEventListener('message', (e) => window.__tops.push(typeof e.data === 'string' ? e.data : JSON.stringify(e.data)));</script>
           <iframe id="same" src="/frame-same"></iframe>
           <iframe id="cross" src="http://127.0.0.1:${portB}/frame-outer"></iframe>
           <iframe id="sib1" src="http://127.0.0.1:${portB}/frame-sib"></iframe>
@@ -144,7 +145,8 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     const rows: Row[] = [];
     const { context } = await open(CAPTURE, rows);
     const bySource = (needle: string): Row[] => rows.filter((r) => r.frameUrl.includes(needle));
-    expect(rows.every((r) => !r.isMain)).toBe(true); // the top frame never captures
+    expect(rows.every((r) => !r.isMain)).toBe(true); // the top frame never captures (it fetches /api/top itself)
+    expect(rows.some((r) => (r.msg.p.data.url ?? '').includes('/api/top'))).toBe(false);
     for (const [needle, kind] of [
       [`${portA}/frame-same`, 'same'],
       [`${portB}/frame-outer`, 'outer'],
@@ -208,7 +210,12 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     const { page, context } = await open(CAPTURE, rows);
     const tops = await page.evaluate(() => (window as unknown as { __tops: string[] }).__tops);
     expect(rows.length).toBeGreaterThan(0);
-    for (const t of tops) {
+    // an intermediate frame (the parent of the nested one) sees nothing either
+    const outer = page.frames().find((f) => f.url().includes('/frame-outer'));
+    const outerTops = (await outer?.evaluate(
+      () => (window as unknown as { __tops: string[] }).__tops,
+    )) ?? ['missing'];
+    for (const t of [...tops, ...outerTops]) {
       expect(t).not.toContain('"k":"frame"');
       expect(t).not.toContain('api/same');
       expect(t).not.toContain('api/outer');
@@ -244,6 +251,11 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     await page.waitForTimeout(1500);
     const tops = await page.evaluate(() => (window as unknown as { __tops: string[] }).__tops);
     expect(tops.some((t) => t.includes('__bugsee_secure_bubble'))).toBe(true); // masking kept going
+    const told = await page
+      .frames()
+      .find((f) => f.url().includes('/frame-same'))
+      ?.evaluate(() => (window as unknown as { __launchErrors: string[] }).__launchErrors);
+    expect(told?.some((m) => m.includes('hostile carrier'))).toBe(true); // capture really did throw, and was told
     expect(rows.filter((r) => r.msg.p.data.id !== 'forged')).toEqual([]); // and capture stayed off
     await context.close();
   });

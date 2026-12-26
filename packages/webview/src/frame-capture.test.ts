@@ -429,6 +429,19 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     }
   });
 
+  it('a first stage over the ceiling refuses the request whole, at no cost to the budget; admitted requests are not evicted by a flood of refusals', () => {
+    const a = createRowAdmission(() => 0);
+    a.refuse('big');
+    expect(a.admit('big', 'complete', 10)).toBe(false);
+    expect(a.admit('ok', 'before', FRAME_BUDGET.maxBytes - 1)).toBe(true); // the refusal spent nothing
+    for (let i = 0; i < FRAME_BUDGET.maxVerdicts + 10; i++) {
+      a.refuse(`r${i}`);
+    }
+    expect(a.admit('ok', 'complete', 1)).toBe(true); // still admitted, never judged as new
+    a.refuse('ok'); // an admitted request is never turned into a refused one
+    expect(a.admit('ok', 'timing', 1)).toBe(true);
+  });
+
   it('drops a row above its size ceiling (and the whole request), reporting once', async () => {
     const rows: string[] = [];
     const errors: unknown[] = [];
@@ -443,5 +456,42 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     capture.stop();
     expect(rows).toEqual([]);
     expect(errors).toHaveLength(1);
+  });
+
+  it('oversized requests never spend the lifetime byte budget: a normal request still posts after many', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config({ maxBodyBytes: 0 }), undefined, {
+      global: sinkGlobal(rows),
+      now: () => 0,
+    });
+    const huge = `https://api.test/${'a'.repeat(1_100_000)}`;
+    for (let i = 0; i < 24; i++) {
+      await (g.fetch as (u: string) => Promise<unknown>)(huge);
+    }
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/small');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    expect(rows.some((r) => r.includes('api.test/small'))).toBe(true);
+  });
+
+  it('the ceiling bounds the whole message, not just the payload', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config({ maxBodyBytes: 0 }), undefined, {
+      global: sinkGlobal(rows),
+    });
+    const first = async (n: number): Promise<string | undefined> => {
+      rows.length = 0;
+      await (g.fetch as (u: string) => Promise<unknown>)(`https://api.test/${'a'.repeat(n)}`);
+      await new Promise((r) => setTimeout(r, 0));
+      return rows.find((r) => r.includes('"before"'));
+    };
+    const overhead = ((await first(0)) as string).length; // the message length at url length 0 (the url is in this row)
+    const ceiling = frameRowCeiling(0);
+    // exactly at the ceiling: sent; one character more: refused, although its PAYLOAD is well under the ceiling
+    expect(((await first(ceiling - overhead)) as string).length).toBe(ceiling);
+    expect(await first(ceiling - overhead + 1)).toBeUndefined();
+    capture.stop();
   });
 });

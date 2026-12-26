@@ -15,6 +15,9 @@ export type FrameSinkTransport = 'webkit' | 'android';
 /** Rows held while the native object is not attached yet (Android injects it around document start; order is verified natively). */
 export const FRAME_SINK_RING = 64;
 
+const RETRY_MS = 250;
+const RETRY_LIMIT = 40;
+
 /** A write-only channel: post a wire string. Never throws. */
 export interface FrameSink {
   post(raw: string): void;
@@ -30,6 +33,8 @@ export function createFrameSink(opts: {
   global: unknown;
   transport: FrameSinkTransport;
   maxBuffer?: number;
+  /** Timer seam for the late-attach retry (tests); the realm's `setTimeout` by default. */
+  setTimeout?: (fn: () => void, ms: number) => unknown;
   onError?: (error: unknown) => void;
 }): FrameSink {
   const global = opts.global as FrameGlobal | undefined;
@@ -69,6 +74,34 @@ export function createFrameSink(opts: {
     }
   };
 
+  const drain = (sink: (raw: string) => void): void => {
+    while (ring.length > 0) {
+      send(sink, ring.shift() as string);
+    }
+  };
+  const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown } | undefined;
+  const timer =
+    opts.setTimeout ??
+    (typeof realm?.setTimeout === 'function'
+      ? (fn: () => void, ms: number): unknown => realm.setTimeout?.(fn, ms)
+      : undefined);
+  let retries = 0;
+  // Rows buffered before the object exists are delivered when it appears, even if the frame never posts again (a frame that only
+  // fetches at load). Bounded and quiet: giving up is not an error (the sink is one-way, silence means nothing).
+  const retry = (): void => {
+    pinned ??= find();
+    if (pinned !== undefined) {
+      drain(pinned);
+      return;
+    }
+    if (ring.length > 0 && retries++ < RETRY_LIMIT && typeof timer === 'function') {
+      timer(retry, RETRY_MS);
+    }
+  };
+
+  // Pinned EAGERLY (at construction, i.e. launch at document start, before page scripts) when the object already exists.
+  pinned = find();
+
   return {
     post(raw: string): void {
       pinned ??= find();
@@ -77,11 +110,13 @@ export function createFrameSink(opts: {
         if (ring.length > maxBuffer) {
           ring.shift();
         }
+        if (ring.length === 1 && typeof timer === 'function') {
+          retries = 0;
+          timer(retry, RETRY_MS);
+        }
         return;
       }
-      while (ring.length > 0) {
-        send(pinned, ring.shift() as string);
-      }
+      drain(pinned);
       send(pinned, raw);
     },
   };
