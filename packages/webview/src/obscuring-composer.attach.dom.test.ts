@@ -156,7 +156,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
   const bubbleFrom = (win: unknown, areas: unknown[], stamp = true) => {
     if (stamp) {
       try {
-        ((win as Window).document as unknown as Record<symbol, unknown>)[STAMP] = true;
+        ((win as Window).document as unknown as Record<symbol, unknown>)[STAMP] = () => true;
       } catch {
         // an unreadable document: nothing to stamp
       }
@@ -326,75 +326,6 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
   });
 
-  it('a stamp that no longer matches the document root (document.open() kept the Document, dropped the script) does not count: the parent attaches', () => {
-    const { frame, doc } = frameWithField();
-    (doc as unknown as Record<symbol, unknown>)[STAMP] = doc.documentElement; // a script ran on THIS root ...
-    const { c } = compose();
-    // ... which a bubble of that script announces
-    const event = new MessageEvent('message', { data: { __bugsee_secure_bubble: 1, areas: [] } });
-    Object.defineProperty(event, 'source', { value: frame.contentWindow });
-    window.dispatchEvent(event);
-    expect(areasOf(c)).toEqual([]); // the script speaks for the document: handed off
-    doc.replaceChild(doc.createElement('html'), doc.documentElement); // document.open(): a new root
-    const field = (
-      doc.documentElement.appendChild(doc.createElement('body')) as HTMLElement
-    ).appendChild(doc.createElement('input'));
-    field.type = 'password';
-    field.getBoundingClientRect = () =>
-      ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
-    frame.dispatchEvent(new Event('load'));
-    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
-  });
-
-  it('a script that started before any root existed is stamped `true` and counts for the document', () => {
-    const frameDoc = document.implementation.createDocument(null, null);
-    expect(frameDoc.documentElement).toBeNull();
-    const child = createObscuringComposer({
-      document: frameDoc as never,
-      window: window as never,
-      isTopFrame: false,
-    });
-    child.start();
-    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBe(true);
-    child.stop();
-  });
-
-  it('a stamp made before the root existed is upgraded to the root once it appears, so a later reopen (a new root) no longer counts', async () => {
-    const frameDoc = document.implementation.createDocument(null, null);
-    const child = createObscuringComposer({
-      document: frameDoc as never,
-      window: window as never,
-      isTopFrame: false,
-    });
-    child.start();
-    const rec = frameDoc as unknown as Record<symbol, unknown>;
-    expect(rec[STAMP]).toBe(true);
-    const root = frameDoc.appendChild(frameDoc.createElement('html'));
-    await new Promise((r) => setTimeout(r, 30));
-    expect(rec[STAMP]).toBe(root);
-    frameDoc.replaceChild(frameDoc.createElement('html'), root); // document.open(): a new root, the stamp no longer matches
-    await new Promise((r) => setTimeout(r, 30));
-    expect(rec[STAMP]).toBe(root);
-    child.stop();
-  });
-
-  it('an upgrade that fails (the document was frozen after the stamp) is reported, never thrown', async () => {
-    const errors: unknown[] = [];
-    const frameDoc = document.implementation.createDocument(null, null);
-    const child = createObscuringComposer({
-      document: frameDoc as never,
-      window: window as never,
-      isTopFrame: false,
-      onError: (e) => errors.push(e),
-    });
-    child.start();
-    Object.freeze(frameDoc);
-    frameDoc.appendChild(frameDoc.createElement('html'));
-    await new Promise((r) => setTimeout(r, 30));
-    expect(errors.length).toBeGreaterThan(0);
-    child.stop();
-  });
-
   it('a stop that cannot remove the stamp (the document was frozen meanwhile) does not throw', () => {
     const frameDoc = document.implementation.createHTMLDocument('x');
     const child = createObscuringComposer({
@@ -407,11 +338,19 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(() => child.stop()).not.toThrow();
   });
 
-  it('a frame script stamps the document it runs on; a parent-side attachment does not', () => {
-    const { doc } = frameWithField();
-    const { c } = compose();
-    expect((doc as unknown as Record<symbol, unknown>)[STAMP]).toBeUndefined();
-    c.stop();
+  /** A frame script on its own document: a composer whose window is the (real) window of the document. */
+  const scriptOn = (win: Window, extra: Record<string, unknown> = {}) => {
+    const c = createObscuringComposer({
+      document: win.document as never,
+      window: win as never,
+      isTopFrame: false,
+      ...extra,
+    });
+    c.start();
+    return c;
+  };
+
+  it('a frame script stamps its document with a liveness probe: alive while it hears its window, dead once the listeners are erased (document.open())', () => {
     const frameDoc = document.implementation.createHTMLDocument('x');
     const child = createObscuringComposer({
       document: frameDoc as never,
@@ -419,9 +358,93 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       isTopFrame: false,
     });
     child.start();
-    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBe(frameDoc.documentElement);
+    const probe = (frameDoc as unknown as Record<symbol, unknown>)[STAMP] as () => boolean;
+    expect(probe()).toBe(true);
+    expect(probe()).toBe(true); // answers every time (re-armed)
+    const original = window.addEventListener;
     child.stop();
-    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBeUndefined(); // a stopped script no longer speaks for it
+    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBeUndefined(); // a stopped script no longer speaks for the document
+    expect(original).toBeDefined();
+  });
+
+  it('a probe answers false once its window listeners are gone (what document.open() does), and the parent then attaches and follows the child', () => {
+    const { frame, doc } = frameWithField();
+    const win = frame.contentWindow as Window;
+    const child = scriptOn(win);
+    // the child's script hears its probe on ITS OWN window
+    const probe = (doc as unknown as Record<symbol, unknown>)[STAMP] as () => boolean;
+    expect(probe()).toBe(true);
+    const { c } = compose();
+    // a bubble of that script: handed off, the attachment steps aside
+    const event = new MessageEvent('message', { data: { __bugsee_secure_bubble: 1, areas: [] } });
+    Object.defineProperty(event, 'source', { value: win });
+    window.dispatchEvent(event);
+    expect(areasOf(c)).toEqual([]);
+    // document.open(): the window's listeners are erased, the Document (and the stamp) stay
+    child.stop(); // removes OUR listener the way open() does (the stamp is re-planted below, as open() keeps it)
+    (doc as unknown as Record<symbol, unknown>)[STAMP] = probe;
+    expect(probe()).toBe(false);
+    frame.dispatchEvent(new Event('load'));
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+  });
+
+  it('a stamp that is not a function, or whose probe throws, never counts as a live script', () => {
+    const { frame, doc } = frameWithField();
+    (doc as unknown as Record<symbol, unknown>)[STAMP] = true;
+    const { c } = compose();
+    bubbleFrom(frame.contentWindow, [A], false);
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+    (doc as unknown as Record<symbol, unknown>)[STAMP] = () => {
+      throw new Error('hostile');
+    };
+    bubbleFrom(frame.contentWindow, [A], false);
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+  });
+
+  it('a frame without a window (or without dispatchEvent) is never stamped as alive: the parent attaches (finer masking is never lost)', () => {
+    const frameDoc = document.implementation.createHTMLDocument('x');
+    const noWindow = createObscuringComposer({ document: frameDoc as never, isTopFrame: false });
+    noWindow.start();
+    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBeUndefined();
+    noWindow.stop();
+    const doc2 = document.implementation.createHTMLDocument('y');
+    const bare = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const c = createObscuringComposer({
+      document: doc2 as never,
+      window: bare as never,
+      isTopFrame: false,
+    });
+    c.start();
+    expect(((doc2 as unknown as Record<symbol, unknown>)[STAMP] as () => boolean)()).toBe(false);
+    c.stop();
+  });
+
+  it('a restart replaces the stamp instead of stacking a second listener', () => {
+    const frameDoc = document.implementation.createHTMLDocument('x');
+    let adds = 0;
+    let removes = 0;
+    const win = {
+      addEventListener: (t: string) => {
+        if (t === '__bugsee_frame_ping') adds++;
+      },
+      removeEventListener: (t: string) => {
+        if (t === '__bugsee_frame_ping') removes++;
+      },
+      dispatchEvent: () => true,
+    };
+    const c = createObscuringComposer({
+      document: frameDoc as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    c.start();
+    c.start();
+    expect([adds, removes]).toEqual([2, 1]);
+    c.stop();
+    expect(removes).toBe(2);
   });
 
   it('a frozen document cannot be stamped: the start still works', () => {

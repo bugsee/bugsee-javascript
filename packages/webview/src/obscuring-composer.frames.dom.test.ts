@@ -12,7 +12,7 @@ getShadowTracker(); // wrap attachShadow before any root is made
 const bubble = (source: unknown) => {
   // a frame script stamps the document it runs on (an attached frame ignores a bubble that does not come from one)
   const doc = (source as { document?: Record<symbol, unknown> }).document;
-  if (doc != null) doc[Symbol.for('__bugsee_frame_script')] = true;
+  if (doc != null) doc[Symbol.for('__bugsee_frame_script')] = () => true;
   const event = new MessageEvent('message', {
     data: {
       __bugsee_secure_bubble: 1,

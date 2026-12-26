@@ -53,18 +53,17 @@ const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
 const childTrackers = new WeakMap<object, ShadowTracker>();
 /** Stamped on the document a frame script runs on: a window outlives its documents, and a bubble is credited to a document only if that one carries it. */
 const FRAME_SCRIPT_STAMP = Symbol.for('__bugsee_frame_script');
+/** The private event a frame script listens for on its own window: a LIVENESS probe, see {@link hasFrameScript}. */
+const FRAME_PING = '__bugsee_frame_ping';
 /**
- * The stamp is the document's ROOT ELEMENT at the time: `document.open()` keeps the Document object (and its stamp) but drops the window
- * listeners of the script, so a stamp that no longer matches the root means the script is half-dead and the parent must attach. `true` when
- * there was no root yet (a script at the very start of the document).
+ * Is a frame script alive on this document? The stamp is the script's probe: it fires {@link FRAME_PING} at the script's own window and
+ * answers whether the listener heard it. `document.open()` keeps the Document object (and its stamp) but ERASES the window's listeners, so
+ * a half-dead script (it can no longer hear scroll / resize / focus) answers false and the parent attaches.
  */
 const hasFrameScript = (doc: unknown): boolean => {
   try {
-    const stamp = doc == null ? undefined : (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP];
-    return (
-      stamp === true ||
-      (stamp != null && stamp === (doc as { documentElement?: unknown }).documentElement)
-    );
+    const probe = doc == null ? undefined : (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP];
+    return typeof probe === 'function' && (probe as () => unknown)() === true;
   } catch {
     return false;
   }
@@ -129,6 +128,8 @@ export interface ComposerDocument {
 export interface ComposerWindow {
   addEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
   removeEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
+  /** Dispatches the private liveness probe a frame script hears on its own window. */
+  dispatchEvent?(event: unknown): unknown;
   readonly scrollX?: number;
   readonly scrollY?: number;
   readonly parent?: { postMessage(message: unknown, targetOrigin: string): void };
@@ -417,25 +418,7 @@ export function createObscuringComposer(opts: {
    *  A direct child that has no frame element yet is masked WHOLE (fail closed) until it is placed or its window closes.
    *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
-  let stamped = false;
-  /**
-   * A script that started before the document had a root stamped `true`: once the root exists the stamp becomes the root (so a later
-   * `document.open()`, which keeps the Document and drops the script's window listeners, no longer counts). Called on every DOM change.
-   */
-  const upgradeStamp = (): void => {
-    if (!stamped) {
-      return;
-    }
-    try {
-      const rec = document as unknown as Record<symbol, unknown>;
-      const root = (document as unknown as { documentElement?: unknown }).documentElement;
-      if (rec[FRAME_SCRIPT_STAMP] === true && root != null) {
-        rec[FRAME_SCRIPT_STAMP] = root;
-      }
-    } catch (error) {
-      onError?.(error);
-    }
-  };
+  let unstamp: (() => void) | undefined;
   const compose = (): SecureArea[] => {
     if (startFailed) {
       // start() failed after the source attached (#785): no child bubble can ever arrive, so the frame's own rects alone would leave every
@@ -881,7 +864,6 @@ export function createObscuringComposer(opts: {
   const source = createObscuringSource({
     signature: layoutSignature,
     onDomChange: () => {
-      upgradeStamp();
       framesDirty = true; // a frame may have been added or removed
       syncAttachments();
     },
@@ -942,13 +924,28 @@ export function createObscuringComposer(opts: {
     },
     start(): void {
       framesDirty = true; // what a frame holds is unknown until the next lookup
-      if (!isTopFrame && opts.selfWindow === undefined) {
+      if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
         try {
-          (document as unknown as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] =
-            (document as unknown as { documentElement?: unknown }).documentElement ?? true;
-          stamped = true; // a script of the child's own (not a parent-side attachment)
+          // a script of the child's own (not a parent-side attachment): the stamp is its liveness probe
+          let heard = false;
+          const ear = (): void => {
+            heard = true;
+          };
+          const win = window;
+          win.addEventListener(FRAME_PING, ear);
+          unstamp?.(); // a restart: never two stamps
+          const rec = document as unknown as Record<symbol, unknown>;
+          rec[FRAME_SCRIPT_STAMP] = (): boolean => {
+            heard = false;
+            win.dispatchEvent?.(new Event(FRAME_PING));
+            return heard;
+          };
+          unstamp = (): void => {
+            win.removeEventListener(FRAME_PING, ear);
+            delete rec[FRAME_SCRIPT_STAMP]; // a stopped script no longer speaks for the document
+          };
         } catch {
-          // a frozen document: the parent attaches as well (finer masking is never lost)
+          // a frozen document or a patched listener API: the parent attaches as well (finer masking is never lost)
         }
       }
       try {
@@ -989,14 +986,12 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
-      if (stamped) {
-        stamped = false;
-        try {
-          delete (document as unknown as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP]; // a stopped script no longer speaks for the document
-        } catch {
-          // a frozen document: it was never stamped
-        }
+      try {
+        unstamp?.();
+      } catch {
+        // a frozen document: nothing more to take back
       }
+      unstamp = undefined;
       attachments.stopAll();
       source.stop(); // guards its own listener removal
       // A page-patched `removeEventListener` can throw here: told through onError, not thrown past the caller.
