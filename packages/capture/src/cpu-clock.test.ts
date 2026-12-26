@@ -68,7 +68,7 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
         once(event: string, listener: () => void): void;
       };
     };
-    const burner = new wt.Worker('const t=Date.now();while(Date.now()-t<2500){}', { eval: true });
+    const burner = new wt.Worker('while(true){}', { eval: true }); // burns until terminated;
     const host = globalThis as unknown as {
       process: { cpuUsage(): { user: number; system: number } };
     };
@@ -79,7 +79,11 @@ describe('cpuClockFrom (#788): the clock the linearity guards measure on', () =>
     await new Promise((resolve) => burner.once('online', () => resolve(undefined))); // the worker is running its script: it is burning from here on
     const p0 = processCpu();
     const c0 = defaultCpuClock();
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    // Wait for the CONDITION, not a fixed wall time (#814): on an oversubscribed runner a starved sibling accrued under 40 ms in a fixed 500 ms window.
+    // Bounded by a generous deadline so a sibling that never gets scheduled still fails with the precondition message below.
+    const deadline = Date.now() + 60_000;
+    while (processCpu() - p0 <= 100_000 && Date.now() < deadline)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
     const threadDelta = defaultCpuClock() - c0;
     const processDelta = processCpu() - p0;
     await burner.terminate();
