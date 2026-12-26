@@ -287,7 +287,8 @@ const GZIP_BUDGET = 106 * KB; // LOWERED from 105 KiB to 94 (#730 size entry bel
 // rows (+7,596 raw; the 292 KiB limit, 299,008 B, exceeded by 5,947 B, and the 101 KiB gzip limit, 103,424 B, by 2,156 B). Real feature code: the Resource Timing source (observer, claim tables for the SDK's own
 // transports and failed loads, the token bucket and caps, the row builder with the 17 timing keys), its install helper, and the synchronous pure-JS SHA-256 behind the bridge-only `custom.urlKey` (no
 // `crypto.subtle` on http pages). 2,245 B of raw headroom, 2,964 B of gzip.
-const RAW_BUDGET = 300 * KB;
+// Raised to 302 KiB (309,248 B) (2026-12-26, #831 review fixes, measured on the shipped script): 304,955 B to 307,249 B raw (+2,294) from the pair-integrity and failure-claim fixes, the wall-clock anchor for stored rows and the bounded detector hold. 1,999 B of headroom; gzip stays under 106 KiB.
+const RAW_BUDGET = 302 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /

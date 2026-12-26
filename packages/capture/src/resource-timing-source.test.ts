@@ -961,7 +961,8 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
         responseStatus: 404,
       }),
     );
-    t.state.perfNow += 30_000; // the failure is reported 30 s later
+    t.state.perfNow += 30_000; // the failure is reported 30 s later (on both clocks)
+    t.state.clock += 30_000;
     f.emit('error', { url: 'https://cdn.example.com/early.png', timestamp: 5_000 + 1_060 });
     t.fire();
     expect(t.rows).toEqual([]);
@@ -995,5 +996,102 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     f.emit('error', { url: 'https://cdn.example.com/a.png?v=1', timestamp: 5_000 + 5_100 });
     t.fire();
     expect(t.rows.map(([stage]) => stage)).toEqual(['before', 'complete']);
+  });
+  describe('time anchoring (stored rows vs the bridge)', () => {
+    // timeOrigin + performance.now() = 5 000 while the wall clock reads 10 000: a 5 s drift (sleep, or a clock adjustment)
+    const drifted = { timeOrigin: 0 };
+
+    it('stored rows are anchored on the wall clock at write time, from ONE reading per pair', () => {
+      const t = setup(drifted);
+      t.push(entry({ startTime: 4_900, responseEnd: 4_950, duration: 50, responseStatus: 200 }));
+      const [before, complete] = t.rows.map(([, e]) => e);
+      expect(before?.timestamp).toBe(10_000 - (5_000 - 4_900));
+      expect(complete?.timestamp).toBe(10_000 - (5_000 - 4_950));
+      expect((complete?.timestamp as number) - (before?.timestamp as number)).toBe(50);
+      expect(before).not.toHaveProperty('finish');
+    });
+
+    it('a held entry is anchored when it is WRITTEN, on the wall clock then', () => {
+      const t = setup(drifted);
+      t.push(entry({ responseStatus: 404 }));
+      t.fire(); // +100 ms on both clocks
+      const [before] = t.rows.map(([, e]) => e);
+      expect(before?.timestamp).toBe(10_100 - (5_100 - 4_900));
+    });
+
+    it('bridge rows keep the one monotonic clock: origin + entry time (native anchors them)', () => {
+      const t = setup(drifted, { urlKey: true });
+      t.push(entry({ startTime: 4_900, responseEnd: 4_950, duration: 50, responseStatus: 200 }));
+      const [before, complete] = t.rows.map(([, e]) => e);
+      expect(before?.timestamp).toBe(4_900);
+      expect(before?.finish).toBe(4_950);
+      expect(complete?.timestamp).toBe(4_950);
+    });
+  });
+
+  describe('the detector hold is bounded', () => {
+    it('holds only entries an element error could report (img, script, link, media); others are written at once', () => {
+      const t = setup({}, {});
+      for (const initiatorType of ['css', 'iframe', 'frame', 'font', 'other', 'image', 'object']) {
+        t.push(
+          entry({
+            name: `https://cdn.example.com/${initiatorType}`,
+            initiatorType,
+            responseStatus: 0,
+          }),
+        );
+      }
+      expect(t.rows.filter(([stage]) => stage === 'before')).toHaveLength(7);
+      expect(t.state.timers.filter((x) => !x.cleared)).toHaveLength(0);
+      for (const initiatorType of ['img', 'script', 'link', 'video', 'audio', 'source']) {
+        t.push(
+          entry({
+            name: `https://cdn.example.com/h-${initiatorType}`,
+            initiatorType,
+            responseStatus: 0,
+          }),
+        );
+      }
+      expect(t.rows.filter(([stage]) => stage === 'before')).toHaveLength(7); // held, not written yet
+    });
+
+    it('past the cap the OLDEST held entry is released at once (written, never dropped)', () => {
+      const t = setup({}, { burst: 10_000, ratePerSecond: 10_000, maxPerSession: 100_000 });
+      for (let i = 0; i < 256; i++) {
+        t.push(entry({ name: `https://cdn.example.com/${i}.png`, responseStatus: 0 }));
+      }
+      expect(t.rows).toEqual([]); // exactly at the cap: all still held
+      t.push(entry({ name: 'https://cdn.example.com/256.png', responseStatus: 0 }));
+      expect(t.rows.map(([, e]) => e.url)).toEqual([
+        'https://cdn.example.com/0.png',
+        'https://cdn.example.com/0.png',
+      ]);
+      t.fire();
+      const urls = t.rows.filter(([stage]) => stage === 'before').map(([, e]) => e.url);
+      expect(urls).toHaveLength(257); // nothing lost
+      expect(new Set(urls).size).toBe(257);
+    });
+
+    it('a released-by-overflow entry still honours a failure the detector already reported', () => {
+      const f = source('fetch');
+      const t = setup({}, { failureSources: [f.src], burst: 10_000, ratePerSecond: 10_000 });
+      t.push(entry({ name: 'https://cdn.example.com/0.png', responseStatus: 0 }));
+      f.emit('error', { url: 'https://cdn.example.com/0.png', timestamp: 10_000 });
+      for (let i = 1; i <= 256; i++) {
+        t.push(entry({ name: `https://cdn.example.com/${i}.png`, responseStatus: 0 }));
+      }
+      expect(t.rows).toEqual([]); // the failure was reported: no row for it, whatever released it
+    });
+  });
+  it('a replayed failure is placed by its age on the wall clock, whatever the origin drift', () => {
+    const f = source('fetch');
+    const t = setup({ timeOrigin: 0 }, { failureSources: [f.src] }); // origin + now is 5 s off the wall clock
+    t.push(entry({ responseStatus: 404, startTime: 4_900, responseEnd: 4_950, duration: 50 }));
+    t.state.perfNow += 30_000;
+    t.state.clock += 30_000;
+    // the failure happened at the entry's end: 50 ms before "then" on the wall clock (10 000 - 50)
+    f.emit('error', { url: 'https://cdn.example.com/a.png?v=1', timestamp: 9_950 });
+    t.fire();
+    expect(t.rows).toEqual([]);
   });
 });

@@ -13,7 +13,7 @@ import type { NetworkSource } from './network-provider';
 // DEDUPE is by initiator, never by time (a 2 ms window missed 40 % of WebKit pairs, measured): `fetch`, `xmlhttprequest` and `beacon`
 // entries are the transports the SDK intercepts and are skipped outright (known loss: a fetch the SDK could not intercept goes
 // unreported). An `other` entry (SSE, and sendBeacon on Firefox/WebKit) is matched against the URLs the SDK's own sse/beacon
-// leaves reported (a WebSocket / WebTransport never appears in Resource Timing). Entries that look failed (status >= 400, or hidden) are held 100 ms so the resource-error source
+// leaves reported (a WebSocket / WebTransport never appears in Resource Timing). Entries that look failed (status >= 400, or hidden) from an element the resource-error detector listens on (img, script, link, media) are held 100 ms (at most 256 at a time: the oldest beyond that is written at once, never dropped) so the resource-error source
 // (#492), whose `error` event races the observer differently per engine, can claim them: an entry it reported as failed is dropped,
 // whatever its status (that failure is already a row; a refused connection is status 0 in Chromium, a cross-origin one is hidden everywhere).
 // An unclaimed hidden-status entry stays a `complete` with NO status, which the viewer shows as n/a, never as success or error.
@@ -52,11 +52,12 @@ export interface ResourceTimingEnv {
   PerformanceObserver?: ObserverCtor | undefined;
   performance?: { now(): number; timeOrigin?: number } | undefined;
   /**
-   * `performance.timeOrigin` (ms, epoch). Every row time is `timeOrigin + entry time`: ONE clock, so a page clock correction mid-process
-   * cannot reorder or shift rows. Default: the `performance` object's own, else derived once from `now() - performance.now()`.
+   * `performance.timeOrigin` (ms, epoch). BRIDGE rows (option `urlKey`) are stamped `timeOrigin + entry time`: ONE monotonic clock, the
+   * native host anchors it. STORED rows are anchored on the wall clock at write time instead (see `#emit`). Default: the `performance`
+   * object's own, else derived once from `now() - performance.now()`.
    */
   timeOrigin?: number | undefined;
-  /** Wall clock (used only to derive a missing `timeOrigin`). */
+  /** Wall clock: anchors stored rows, and derives a missing `timeOrigin`. */
   now: () => number;
   setTimer(callback: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -97,6 +98,10 @@ const DEFAULT_BURST = 100;
 const DEFAULT_MAX_PER_SESSION = 5000;
 const DEFAULT_WINDOW_MS = 60_000;
 const HOLD_MS = 100;
+/** At most this many entries wait for the failure detector; the oldest beyond it is written at once, never dropped. */
+const MAX_HELD = 256;
+/** The initiators the resource-error detector listens for (an element `error` event); only these can be claimed, so only these wait. */
+const DETECTABLE_INITIATORS = new Set(['img', 'script', 'link', 'video', 'audio', 'source']);
 const MAX_CLAIMS = 256;
 /** A claim covers entries that started no earlier than this before it (ms). */
 const CLAIM_SLACK_MS = 50;
@@ -307,8 +312,11 @@ class ResourceTimingSourceImpl
           // EITHER falls in its window, so a stepped wall clock cannot hide a live failure and a late replay is still matched.
           if (stage === 'error') {
             claim.failedAt = now;
+            // the failure's stamp is wall time: its age on the performance clock is how long ago it was, by the wall clock
             const own =
-              typeof event.timestamp === 'number' ? event.timestamp - this.#timeOrigin : Number.NaN;
+              typeof event.timestamp === 'number'
+                ? now - (this.#env.now() - event.timestamp)
+                : Number.NaN;
             if (NumberIsFinite(own) && own <= now) claim.failedOwnAt = own; // a stamp from the future is not trusted
           }
         } else if (previous?.at === undefined || stage === 'before') {
@@ -384,8 +392,14 @@ class ResourceTimingSourceImpl
       this.#emit(entry, initiator);
       return;
     }
-    // Failed or status-hidden: the resource-error source may be about to report this URL (the order differs per engine).
+    // Failed or status-hidden: the resource-error source may be about to report this URL (the order differs per engine), but only for
+    // an element it listens on; anything else (css, iframe, font, other) cannot be claimed and is written at once.
+    if (!DETECTABLE_INITIATORS.has(initiator)) {
+      this.#emit(entry, initiator);
+      return;
+    }
     this.#pending.push({ entry, due: this.#now() + HOLD_MS });
+    if (this.#pending.length > MAX_HELD) this.#settle((this.#pending.shift() as Held).entry);
     this.#arm();
   }
 
@@ -408,23 +422,26 @@ class ResourceTimingSourceImpl
     const held = this.#pending.filter((h) => h.due <= now).map((h) => h.entry);
     this.#pending = this.#pending.filter((h) => h.due > now);
     this.#arm();
-    for (const entry of held) {
-      try {
-        const key = keyOf(entry.name as string);
-        const claim = this.#claims.get(key);
-        const start = num(entry.startTime) ?? 0;
-        // The failure is reported at about the entry's END (an element `error` event), after its start and not long after its end.
-        const end = start + (num(entry.duration) ?? 0);
-        const within = (at: number | undefined): boolean =>
-          at !== undefined && at >= start - CLAIM_SLACK_MS && at <= end + FAILURE_WINDOW_MS;
-        const failedClaim = within(claim?.failedAt) || within(claim?.failedOwnAt);
-        // The failed-resource source (#492) already wrote this failure, with richer detail: not a second row for it, whatever the
-        // status (a refused connection is status 0 in Chromium, and a cross-origin one is hidden everywhere).
-        if (failedClaim) continue;
-        this.#emit(entry, entry.initiatorType as string);
-      } catch (error) {
-        this.#options.onError?.(error);
-      }
+    for (const entry of held) this.#settle(entry);
+  }
+
+  /** The end of a hold: written unless the failed-resource source (#492) reported this URL meanwhile. */
+  #settle(entry: ResourceEntryLike): void {
+    try {
+      const key = keyOf(entry.name as string);
+      const claim = this.#claims.get(key);
+      const start = num(entry.startTime) ?? 0;
+      // The failure is reported at about the entry's END (an element `error` event), after its start and not long after its end.
+      const end = start + (num(entry.duration) ?? 0);
+      const within = (at: number | undefined): boolean =>
+        at !== undefined && at >= start - CLAIM_SLACK_MS && at <= end + FAILURE_WINDOW_MS;
+      const failedClaim = within(claim?.failedAt) || within(claim?.failedOwnAt);
+      // The failed-resource source (#492) already wrote this failure, with richer detail: not a second row for it, whatever the
+      // status (a refused connection is status 0 in Chromium, and a cross-origin one is hidden everywhere).
+      if (failedClaim) return;
+      this.#emit(entry, entry.initiatorType as string);
+    } catch (error) {
+      this.#options.onError?.(error);
     }
   }
 
@@ -459,8 +476,15 @@ class ResourceTimingSourceImpl
     const responseEnd = num(entry.responseEnd);
     const endTime =
       responseEnd !== undefined && responseEnd > 0 ? responseEnd : startTime + duration;
-    // The entry's own (monotonic) times on the wall clock every other leaf stamps with.
-    const wall = (t: number): number => this.#timeOrigin + t;
+    // The entry's own (monotonic) times as row timestamps. A STORED row (browser, Electron renderer, worker) is anchored on the wall
+    // clock every other row of the bundle uses, from ONE reading of both clocks per pair (so the duration is exact and a sleep or a
+    // clock adjustment cannot shift it away from the rows around it). A BRIDGE row keeps the one monotonic clock `origin + time`:
+    // the native host does the anchoring with the shared `mono`.
+    const bridge = this.#options.urlKey === true;
+    const anchorWall = this.#env.now();
+    const anchorPerf = this.#now();
+    const wall = (t: number): number =>
+      bridge ? this.#timeOrigin + t : anchorWall - (anchorPerf - t);
     if (endTime < this.#now() - this.#windowMs) return;
     const clamp = this.#options.clampToSessionStart === true;
     if (clamp && endTime < this.#sessionStart) return;
