@@ -324,7 +324,7 @@ const RAW_BUDGET = 308 * KB; // (2026-12-26, #831, switch-beta policy: measured 
 // Raised (2026-12-26, #831, measured on the shipped sub-frame script after merging main aec566050): 68,210 B raw / 24,390 B gzip on main to 77,092 B / 28,217 B (+8,882 / +3,827). The frame
 // script carries `installNetworkCapture`, which now statically includes the Resource Timing source (and the pure-JS SHA-256 for the bridge `urlKey`); the frame does not enable it yet, and the
 // frame slice of #831 (R5) will. Moving it behind a separate entry is possible later; the owner set no strict cap. Raw to 76 KiB (77,824 B, 732 B of headroom), gzip to 28 KiB (28,672 B, 455 B).
-const FRAME_RAW_BUDGET = 78 * KB; // (2026-12-26, switch-beta policy: measured 77,1xx B + ~2 KiB headroom; 78 KiB is 79,872 B)
+const FRAME_RAW_BUDGET = 81 * KB; // (2026-12-26, switch-beta policy: measured 77,1xx B + ~2 KiB headroom; 78 KiB is 79,872 B) // (2026-12-27, #803 item 4 shadow walk in the sub-frame bundle, switch-beta policy: measured 80,011 B + ~2 KiB headroom; 81 KiB is 82,944 B)
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
 // Raised again (2026-12-26, #803, measured on the shipped sub-frame script): 16,706 B raw / 6,777 B gzip on main to 17,063 B / 6,923 B (+357 / +146), the returned-replacements set, the modifier-token list and the monotonic clock
