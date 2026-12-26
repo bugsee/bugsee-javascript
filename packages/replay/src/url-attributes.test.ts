@@ -301,9 +301,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['unclosed (still a request)', 'a:url(/b.png?key=S1', `a:url(/b.png?key=${R}`],
     ['unclosed with a quote', 'a:url("/b.png?key=S1', `a:url("/b.png?key=${R}`],
     [
-      'unclosed then a closed one (read to the end of the text)',
+      'unclosed then a closed one (the rest of the text is replaced)',
       'a:url( b:url(/y?key=S1)',
-      `a:url( b:url(/y?key=${R}`,
+      `a:url(${R}`,
     ],
     ['a lone opening quote', 'a:url("/b.png?key=S1)', 'a:url("/b.png?key=S1)'],
   ])('%s', (_label, input, expected) => {
@@ -487,12 +487,28 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     );
     expect(scrubbed("f:'a)';b:url(/a(1).png?key=S1)")).toBe(`f:'a)';b:url(/a(1).png?key=${R})`);
     expect(scrubbed('/* ( */b:url(/a(1).png?key=S1)')).toBe(`/* ( */b:url(/a(1).png?key=${R})`);
-    // an unterminated string ends at the newline, so the url on the next line is still read
     expect(scrubbed('f:"a(\nb:url(/a(1).png?key=S1)')).toBe(`f:"a(\nb:url(/a(1).png?key=${R})`);
-    // an unterminated comment before a url( with no paren of its own: that body still ends at its first )
+    // a url( with no paren of its own keeps its first-) end whatever precedes it
     expect(scrubbed('/* x a:url(/b.png?key=S1);c:d')).toBe(`/* x a:url(/b.png?key=${R});c:d`);
-    // an unterminated comment: the url( inside it is not code, so it is read to the end of the text (fail closed)
-    expect(scrubbed('/* url(/a(1).png?key=S1)')).not.toContain('S1');
+    expect(scrubbed("a:url(/it's.png?key=S1);b:c")).toBe(`a:url(/it's.png?key=${R});b:c`);
+  });
+
+  it.each([
+    ['a quote that hides a ( from a string reader', "a:url(/files/O'Brien (copy'2).png?key=S1)"],
+    ['a double quote around a (', 'a:url(/a"("x).png?key=S1)'],
+    ['a single quote pairing the parens early', "a:url(/a'(')x).png?key=S1)"],
+    ['a double quote pairing the parens early', 'a:url(/a"(")x).png?key=S1)'],
+    ['a single quote around a (', "a:url(/a'('x).png?key=S1)"],
+    ['a comment around a (', 'a:url(/a/*(*/x).png?key=S1)'],
+  ])('%s: parentheses are counted literally, so the secret is still scrubbed', (_label, input) => {
+    expect(scrubbed(input)).not.toContain('S1');
+  });
+
+  it('a quote in a body with parentheses scrubs the rest of the text, a url( in a comment is read like any other', () => {
+    expect(scrubbed("a:url(/a(1)'.png?key=S1);b:url(/z?key=S2)")).not.toMatch(/S[12]/);
+    expect(scrubbed('/* see url(/a(1).png?key=S1) */b:c')).toBe(
+      `/* see url(/a(1).png?key=${R}) */b:c`,
+    );
   });
 
   it('a balanced body longer than the bound is replaced whole', () => {
@@ -515,6 +531,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ]) {
       const out = scrubbed(style);
       expect(out.length).toBeGreaterThan(0);
+      expect(out).not.toContain('S1');
     }
   });
 
@@ -569,9 +586,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       const input = `x:url(/p${body}.png?key=SECRETFUZZ${tail}`;
       const out = scrubbed(input);
       expect(out, input).not.toContain('SECRETFUZZ');
-      if (tail.includes('SECRETTAIL') && depth === 0 && !/["'/*]/.test(body)) {
-        expect(out, input).not.toContain('SECRETTAIL');
-      }
+      expect(out, input).not.toContain('SECRETTAIL');
       checked += 1;
     }
     expect(checked).toBeGreaterThan(1000);

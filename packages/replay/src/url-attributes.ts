@@ -83,6 +83,8 @@ function escapedOpener(letters: readonly string[]): RegExp {
 }
 const URL_OPENER = escapedOpener(['u', 'r', 'l']);
 const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']);
+/** A quote inside an unquoted body: CSS does not read it as a string there, but a parser that does would pair parens differently. */
+const QUOTE = /["']/;
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -213,24 +215,31 @@ function scrubCssUrls(value: string): string {
       continue;
     }
     let close = closeParen(bodyStart);
+    let unreadable = false; // true: where this body ends cannot be told, so the rest of the text is replaced, not read as a URL
     if (
       close !== -1 &&
       value.slice(bodyStart, close).includes('(') &&
       !DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))
     ) {
       // `url(/img/a(1).png?key=S)`: not a valid unquoted url, but its text is still a URL-shaped value carrying a secret. Read
-      // to the `)` that BALANCES this `url(`; with none (an unbalanced `(`, or a quote or comment that swallowed it) the rest of the text is
-      // the body, as for an unclosed url( (fail closed). An inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
+      // to the `)` that BALANCES this `url(`. With none (an unbalanced `(`), or with a quote in the body (a reader that takes it
+      // for a string pairs the parens differently), the rest of the text is REPLACED (fail closed: it is not a URL, so the URL sanitizer cannot be trusted to find a secret in it). An
+      // inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
       parenMatches ??= matchParens(value);
       const balanced = parenMatches[bodyStart - 1] as number;
-      close = balanced === -1 ? value.length : balanced;
+      if (balanced === -1 || QUOTE.test(value.slice(bodyStart, balanced))) {
+        close = value.length;
+        unreadable = true;
+      } else {
+        close = balanced;
+      }
     }
     if (close === -1) {
       // no `)` anywhere after this point; an unclosed `url(` at the end of the text is still a request (CSS Syntax), so
       // the rest of the text is its body (the length bound below applies)
       close = value.length;
     }
-    if (close - bodyStart <= MAX_CSS_URL_CHARS) {
+    if (!unreadable && close - bodyStart <= MAX_CSS_URL_CHARS) {
       const raw = value.slice(bodyStart, close);
       const trimmed = raw.trim();
       const lead = raw.slice(0, raw.indexOf(trimmed === '' ? raw : trimmed));
@@ -257,10 +266,10 @@ function scrubCssUrls(value: string): string {
 }
 
 /**
- * For every `(` of `value` that is code (not escaped, not inside a string or a comment), the index of its balancing `)`, or -1
- * (and -1 at every other index). One forward pass with a stack, so the answer for any `url(` is a lookup, never a rescan. A
- * string ends at its quote or an unescaped newline (CSS: a bad string), a comment at its `*` + `/`; an unterminated comment ends
- * the pass (what follows is not code, and an opener inside it stays unmatched, which the caller reads as "scrub the rest").
+ * For every unescaped `(` of `value`, the index of its balancing unescaped `)`, or -1 (and -1 at every other index). One
+ * forward pass with a stack, so the answer for any `url(` is a lookup, never a rescan. Quotes and comments are NOT read:
+ * inside an unquoted `url(` they are plain characters, so skipping them could hide a `(` and end the url early (fail open);
+ * counting every paren can only read too far (fail closed).
  */
 function matchParens(value: string): Int32Array {
   const matches = new Int32Array(value.length).fill(-1);
@@ -274,27 +283,9 @@ function matchParens(value: string): Int32Array {
     } else if (char === ')') {
       const start = open.pop();
       if (start !== undefined) matches[start] = at;
-    } else if (char === '"' || char === "'") {
-      at = stringEnd(value, at);
-    } else if (char === '/' && value[at + 1] === '*') {
-      const end = value.indexOf('*/', at + 2);
-      if (end < 0) break;
-      at = end + 1;
     }
   }
   return matches;
-}
-
-/** Where the string opened at `open` ends: its closing quote, or the newline that ends a bad string, or the end of the text. */
-function stringEnd(value: string, open: number): number {
-  const quote = value[open];
-  for (let at = open + 1; at < value.length; at += 1) {
-    const char = value[at];
-    if (char === '\\') at += 1;
-    else if (char === quote) return at;
-    else if (char === '\n' || char === '\r' || char === '\f') return at;
-  }
-  return value.length;
 }
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */
