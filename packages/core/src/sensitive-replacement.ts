@@ -202,10 +202,13 @@ const holdsInput = (node: unknown): boolean => {
   }
 };
 
+/** The most elements a "field" may hold: the input, its eye button and icon, a label, a hint. A form or a page is more than that. */
+const MAX_FIELD_ELEMENTS = 16;
+
 /**
- * Is this node a lone input field: the input itself, or a wrapper of at most two elements holding that one input and nothing else
- * (a label span, a field div)? The shape of a show-password toggle, as against a form or a page being replaced. Unreadable: lone
- * (fail closed: a latch for good).
+ * Is this node a lone input field: the input itself, or a small wrapper (at most MAX_FIELD_ELEMENTS elements: the field, its eye
+ * button and icon, a label) with exactly one form control in it? The shape of a show-password toggle, as against a form or a page
+ * being replaced. Unreadable: lone (fail closed: a latch for good). Read only for a removed secret and for what arrives where it left.
  */
 const isLoneField = (node: unknown): boolean => {
   try {
@@ -213,7 +216,11 @@ const isLoneField = (node: unknown): boolean => {
       return true;
     }
     const query = (node as NodeLike).querySelectorAll;
-    return typeof query === 'function' && query.call(node, '*').length <= 2;
+    return (
+      typeof query === 'function' &&
+      query.call(node, '*').length <= MAX_FIELD_ELEMENTS &&
+      query.call(node, 'input,select,textarea').length === 1
+    );
   } catch {
     return true;
   }
@@ -229,15 +236,15 @@ const liveParentOf = (node: unknown): unknown => {
   }
 };
 
+/** `addedWhereLost` found no lost parent (a lost parent may itself be `undefined`: a record with no target). */
+const NO_LOSS: unique symbol = Symbol('no-loss');
+
 /**
  * Where did the secret leave that `entry` was added to (the lost parent), if any? Its recorded parent is a lost parent; or it sits (however deep) inside a REMEMBERED add
  * whose recorded parent is one (a wrapper filled in a later batch). The climb goes up the live chain from nodes that are not
  * remembered adds and up the recorded parents from those that are, and a lost parent counts only as the entry's own parent or an
  * add's: a modal removed from `body` does not make everything in the document a replacement.
  */
-/** `addedWhereLost` found no lost parent (a lost parent may itself be `undefined`: a record with no target). */
-const NO_LOSS: unique symbol = Symbol('no-loss');
-
 const addedWhereLost = (mem: Memory, entry: Added): unknown => {
   if (mem.lostParents.has(entry.parent)) {
     return entry.parent;
@@ -490,7 +497,7 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   if (where) {
     // a toggle swaps one lone field for one lone field; a form or a page replaced is a transition, held by lease only
     const forGood =
-      mem.loneLoss.get(lostAt) === true && inputs.length === 1 && isLoneField(entry.node);
+      mem.loneLoss.get(lostAt) === true && isLoneField(entry.node);
     for (const input of inputs) {
       take(mem, input, now, forGood);
     }
@@ -553,7 +560,7 @@ export function latchSensitiveReplacements(
     for (const removed of ArrayFrom(record.removedNodes ?? [])) {
       try {
         const fields = inputsIn(removed);
-        const lone = fields.length === 1 && isLoneField(removed);
+        let lone: boolean | undefined; // decided at the first secret: only a removed secret is sized
         for (const field of fields) {
           // a `hidden` field is never shown: nothing of it is to be re-created on screen
           if (
@@ -561,6 +568,7 @@ export function latchSensitiveReplacements(
             isSensitiveInput(field)
           ) {
             mem.lostParents.set(record.target, now);
+            lone ??= isLoneField(removed);
             mem.loneLoss.set(record.target, (mem.loneLoss.get(record.target) ?? true) && lone);
             for (const key of keysOf(field)) {
               mem.lostKeys.set(key, now);

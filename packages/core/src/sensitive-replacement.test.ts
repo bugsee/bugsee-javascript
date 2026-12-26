@@ -56,11 +56,19 @@ const make = (localName: string, attrs: Attrs = {}, inner: Fake[] = []): Fake =>
   inner,
   matches: (selector) => evaluate(attrs, selector),
   getAttribute: (name) => attrs[name] ?? null,
-  querySelectorAll: () => {
+  querySelectorAll: (selector: string) => {
     const out: Fake[] = [];
     const walk = (n: Fake) => {
       for (const c of n.inner) {
-        if (c.localName === 'input') out.push(c);
+        if (
+          selector === '*' || selector === 'input,select,textarea' ? true : c.localName === 'input'
+        ) {
+          if (
+            selector !== 'input,select,textarea' ||
+            ['input', 'select', 'textarea'].includes(c.localName)
+          )
+            out.push(c);
+        }
         walk(c);
       }
     };
@@ -1758,14 +1766,57 @@ describe('a toggle-shaped swap is latched for good, whatever the field carries (
     expect(isLatchedSensitiveInput(next2)).toBe(true);
   });
 
-  it('a wrapper of more than two elements is a form: by lease only', () => {
-    const big = div(input({ type: 'password' }));
-    big.querySelectorAll = ((selector: string) =>
-      selector === '*' ? [1, 2, 3] : big.inner) as never;
+  it('a field wrapper with its eye button and icon (input + button + svg + path) is still the field, on either side', () => {
+    const eye = () => make('button', {}, [make('svg', {}, [make('path')])]);
     const next = input({ type: 'text' });
-    lone(big as unknown as Fake, next);
+    lone(make('div', {}, [secret(), eye()]) as unknown as Fake, make('div', {}, [next, eye()]));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a field and its label in a row (several elements, one control) is the field too', () => {
+    const next = input({ type: 'text' });
+    lone(
+      make('div', {}, [
+        make('label'),
+        make('span', {}, [secret()]),
+        make('small'),
+      ]) as unknown as Fake,
+      make('div', {}, [make('label'), make('span', {}, [next])]),
+    );
+    advance(60_000);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('the size of a field is bounded: 16 elements is a field, 17 is a form (by lease only)', () => {
+    const fill = (n: number, ...core: Fake[]) =>
+      make('div', {}, [...core, ...Array.from({ length: n - core.length }, () => make('i'))]);
+    const a = input({ type: 'text' });
+    lone(fill(16, secret()) as unknown as Fake, fill(16, a));
+    advance(60_000);
+    expect(isLatchedSensitiveInput(a)).toBe(true);
+    const b = input({ type: 'text' });
+    lone(fill(17, secret()) as unknown as Fake, fill(16, b));
+    advance(2001);
+    expect(isLatchedSensitiveInput(b)).toBe(false); // the removed side was a form
+    const c = input({ type: 'text' });
+    lone(fill(16, secret()) as unknown as Fake, fill(17, c));
+    advance(2001);
+    expect(isLatchedSensitiveInput(c)).toBe(false); // the arriving side is
+  });
+
+  it('a select (or textarea) beside the secret is a form, not a toggle', () => {
+    const next = input({ type: 'text' });
+    lone(make('div', {}, [secret(), make('select')]) as unknown as Fake, next);
     advance(2001);
     expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('only a removed SECRET is sized (a non-secret field leaving costs no walk of its subtree)', () => {
+    const plain = make('div', {}, [input({ type: 'text' })]);
+    const walked = vi.spyOn(plain, 'querySelectorAll');
+    latchSensitiveReplacements([removal(div(), plain)]);
+    expect(walked.mock.calls.some((c) => c[0] === '*')).toBe(false);
   });
 
   it('a secret removed beside other fields (a form) is not a toggle', () => {

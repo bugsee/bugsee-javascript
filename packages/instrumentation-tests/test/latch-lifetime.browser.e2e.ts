@@ -152,7 +152,7 @@ describe('a revealed secret stays masked for as long as it is one (#803 item 3)'
       await page.evaluate((h) => {
         const o = document.getElementById('pw') as HTMLInputElement;
         const n = document.createElement('input');
-        n.id = 'shown';
+        n.id = `shown-${h}`; // (a new id each round: an earlier round's id is not a live loss key)
         n.type = 'text';
         o.replaceWith(n); // no value, no keys: a lone field for a lone field
         if (h === 'task') setTimeout(() => (n.value = 'hunter2'), 0);
@@ -160,13 +160,14 @@ describe('a revealed secret stays masked for as long as it is one (#803 item 3)'
         if (h === 'trimmed') n.value = 'hunter2 ';
       }, how);
       await settle();
-      expect(await masked('shown'), how).toBe(true);
+      expect(await masked(`shown-${how}`), how).toBe(true);
       await wait(2600);
       // the user (re)types the secret into the visible field after the window
       await page.evaluate(
-        () => ((document.getElementById('shown') as HTMLInputElement).value = 'typed-secret'),
+        (h) => ((document.getElementById(`shown-${h}`) as HTMLInputElement).value = 'typed-secret'),
+        how,
       );
-      expect(await masked('shown'), `${how}, after the window`).toBe(true);
+      expect(await masked(`shown-${how}`), `${how}, after the window`).toBe(true);
     }
   }, 60_000);
 
@@ -184,6 +185,37 @@ describe('a revealed secret stays masked for as long as it is one (#803 item 3)'
     await wait(2600);
     expect(await masked('shown')).toBe(true);
   }, 30_000);
+
+  it('a field wrapper with an eye button and icon, or a label row, swapped with no keys and no value yet, is still the field after the window', async () => {
+    for (const shape of ['eye', 'label-row', 'split-batch']) {
+      await mountPassword();
+      await page.evaluate((sh) => {
+        const slot = document.getElementById('slot')!;
+        const old = document.getElementById('pw')!;
+        const field = () => {
+          const w = document.createElement('div');
+          w.innerHTML =
+            '<label>Password</label><span><input type="text"><button><svg><path/></svg></button></span>';
+          (w.querySelector('input') as HTMLInputElement).id = `w-${sh}`;
+          return w;
+        };
+        if (sh === 'split-batch') {
+          old.remove();
+          setTimeout(() => slot.appendChild(field()), 500);
+        } else {
+          slot.replaceChildren(field());
+        }
+      }, shape);
+      await wait(700);
+      expect(await masked(`w-${shape}`), shape).toBe(true);
+      await wait(2300);
+      await page.evaluate(
+        (sh) => ((document.getElementById(`w-${sh}`) as HTMLInputElement).value = 'typed-secret'),
+        shape,
+      );
+      expect(await masked(`w-${shape}`), `${shape}, after the window`).toBe(true);
+    }
+  }, 60_000);
 
   it('two cached inputs attached in turn (the show / hide toggle of a design system) stay masked, window after window', async () => {
     await mountPassword();
