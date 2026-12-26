@@ -89,7 +89,11 @@ describe('a composer whose start() failed stays fail-closed (#785)', () => {
     s.mutate();
     expect(s.postMessage).toHaveBeenCalled();
     for (const call of s.postMessage.mock.calls) {
-      expect(call[0]).toEqual({ __bugsee_secure_bubble: 1, areas: [FAIL_CLOSED_AREA] });
+      expect(call[0]).toEqual({
+        __bugsee_secure_bubble: 1,
+        n: expect.any(String),
+        areas: [FAIL_CLOSED_AREA],
+      });
     }
   });
 

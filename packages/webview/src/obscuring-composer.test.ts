@@ -458,6 +458,7 @@ describe('createObscuringComposer — child frame (bubbles to parent)', () => {
     expect(win.postMessage).toHaveBeenCalledWith(
       {
         __bugsee_secure_bubble: 1,
+        n: expect.any(String),
         areas: [{ type: 'text', top: 10, left: 11, bottom: 12, right: 13 }],
       },
       '*',
@@ -852,6 +853,7 @@ describe('createObscuringComposer — the secure-field focus flag', () => {
     expect(win.postMessage).toHaveBeenLastCalledWith(
       {
         __bugsee_secure_bubble: 1,
+        n: expect.any(String),
         areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4, focused: true }],
       },
       '*',

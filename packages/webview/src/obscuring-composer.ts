@@ -68,6 +68,8 @@ const hasFrameScript = (doc: unknown): boolean => {
     return false;
   }
 };
+let instanceCounter = 0;
+const DateNow = (): number => Date.now();
 const FRAME_SELECTOR = FRAME_TAGS.join(',');
 
 /**
@@ -172,6 +174,13 @@ export function createObscuringComposer(opts: {
   /** ResizeObserver constructor / shadow tracker; injectable for tests. */
   resizeObserver?: ResizeObserverCtor;
   shadow?: ShadowTracker;
+  /**
+   * Treat every frame element whose window has not REPORTED as fully secure (its whole rect, mapped through the frame element), until it
+   * reports: for a copy evaluated into a page whose frames loaded before it, where native injected no frame script (#856). Default off. A
+   * same-origin readable frame is handled finer by the attachment; a frame that navigates (a `load`) is masked again until its new
+   * document reports. An iframe inside a CLOSED shadow root attached before launch cannot be found (a documented limit).
+   */
+  maskSilentFrames?: boolean;
   /** The real window of the document (a parent-side attachment runs on a wrapper): what a child's `parent` is compared with. */
   selfWindow?: unknown;
   /** Where a collection/compose failure is reported. */
@@ -257,7 +266,7 @@ export function createObscuringComposer(opts: {
     return out;
   };
   const frames = (): ComposerElement[] => {
-    if (childAreas.size === 0) {
+    if (childAreas.size === 0 && !silent) {
       return []; // the common page: no child has bubbled, so nothing to place (and no queries to pay for)
     }
     return scanFrames();
@@ -406,6 +415,77 @@ export function createObscuringComposer(opts: {
   };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const self = opts.selfWindow ?? window;
+  const silent = opts.maskSilentFrames === true;
+  /** This document's instance id, posted with every bubble: a parent tells a NEW document's report from the old one's by it. */
+  instanceCounter += 1;
+  const instance = `${DateNow().toString(36)}.${instanceCounter.toString(36)}`;
+  /** Per child window: the instance id of its last report; whether the document that reported was still loading then (its own `load` is still to come, and is not a navigation); and the windows whose frame loaded a NEW document that has not reported. */
+  const reportedInstance = new Map<unknown, unknown>();
+  const expectLoad = new Map<unknown, boolean>();
+  const staleWins = new Set<unknown>();
+  /** What this document's `readyState` was, for a bubble: only a document still loading says so (a complete one adds nothing to the message). */
+  const loadingState = (): { r: string } | Record<string, never> => {
+    try {
+      const state = (document as unknown as { readyState?: unknown }).readyState;
+      return typeof state === 'string' && state !== 'complete' ? { r: state } : {};
+    } catch {
+      return {};
+    }
+  };
+  /** A frame loaded: if its window reported nothing new since it last loaded, the document in it is new and silent (#856). */
+  const noteLoad = (event: unknown): void => {
+    try {
+      const target = (event as { target?: unknown } | undefined)?.target as
+        | ComposerElement
+        | undefined;
+      const win = target?.contentWindow;
+      if (win == null || attachments.has(win)) {
+        return; // not a frame, or one the parent attached to: that path follows its documents itself
+      }
+      if (!childAreas.has(win)) {
+        return; // never reported: silent already
+      }
+      if (expectLoad.get(win) === true) {
+        expectLoad.set(win, false); // the load of the document that reported
+        return;
+      }
+      staleWins.add(win); // a new document, which has not reported
+      source.invalidate();
+      emit();
+    } catch (error) {
+      reportCompose(error);
+    }
+  };
+  let loadHandler: ((event?: unknown) => void) | undefined;
+  /** The shadow roots whose `load` events this frame hears (a load does not cross a shadow boundary). */
+  const hookedRoots = new WeakSet<object>();
+  const unhooks: Array<() => void> = [];
+  const hookShadowLoads = (): void => {
+    if (!silent || loadHandler === undefined) {
+      return;
+    }
+    for (const root of shadow.roots() as unknown as Array<{
+      addEventListener?: (t: string, l: (e: unknown) => void, c: boolean) => void;
+      removeEventListener?: (t: string, l: (e: unknown) => void, c: boolean) => void;
+    }>) {
+      if (hookedRoots.has(root) || root.addEventListener === undefined) {
+        continue;
+      }
+      hookedRoots.add(root);
+      const handler = loadHandler;
+      root.addEventListener('load', handler, true);
+      unhooks.push(() => root.removeEventListener?.('load', handler, true));
+    }
+  };
+  /** Is this frame element the focused element of its own tree (the document, or the shadow root it sits in)? Then the soft keyboard may be up for a field inside it. */
+  const isActiveElement = (el: ComposerElement): boolean => {
+    try {
+      const root = el.getRootNode?.() as { activeElement?: unknown } | undefined;
+      return root?.activeElement === el;
+    } catch {
+      return true; // unreadable: claim it (the keyboard-hide signal over-masks, never under-masks)
+    }
+  };
   const isDirectChild = (win: unknown): boolean =>
     // `window` itself is its own parent in the top frame, hence the `!==`; the listener exists only when `window` does
     win != null && win !== self && (win as { parent?: unknown }).parent === self;
@@ -449,6 +529,9 @@ export function createObscuringComposer(opts: {
         }
         continue;
       }
+      if (silent && staleWins.has(win)) {
+        continue; // a NEW document in this frame: the old one's rects are stale, the whole-frame rect below covers it
+      }
       // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
       // keyboard-hide signal then over-masks, never under-masks).
       const rect = frame.getBoundingClientRect();
@@ -461,6 +544,23 @@ export function createObscuringComposer(opts: {
         focus: areas === COLLAPSED || (unplaceable && areas.some((a) => a.focused === true)),
         inset: contentInset(frame),
       });
+    }
+    if (silent) {
+      // every frame element whose current window has not reported (or has loaded again since it did) is secure as a whole: its own bounding
+      // rect covers it however it is placed (a transform only grows the box)
+      for (const el of list) {
+        const win = el.contentWindow;
+        if (win != null && childAreas.has(win) && !staleWins.has(win)) {
+          continue;
+        }
+        kids.push({
+          areas: [],
+          rect: el.getBoundingClientRect(),
+          collapsed: true,
+          focus: isActiveElement(el),
+          inset: [0, 0],
+        });
+      }
     }
     let total = ownAreas.length + (wholeFrame ? 1 : 0); // the whole-frame rect below is one more area
     for (const k of kids) {
@@ -596,7 +696,10 @@ export function createObscuringComposer(opts: {
           bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
         );
       } else {
-        window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed) }, '*');
+        window?.parent?.postMessage(
+          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed), n: instance, ...loadingState() },
+          '*',
+        );
       }
     } catch (error) {
       // the scroll read (or the post) failed on a freshness or bubble path: a push that never arrives leaves native's list
@@ -664,7 +767,12 @@ export function createObscuringComposer(opts: {
         onCompose?.([failClosedArea()]);
       } else {
         window?.parent?.postMessage(
-          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [failClosedArea()] },
+          {
+            [BUBBLE_KEY]: BUBBLE_VERSION,
+            areas: [failClosedArea()],
+            n: instance,
+            ...loadingState(),
+          },
           '*',
         );
       }
@@ -678,7 +786,10 @@ export function createObscuringComposer(opts: {
       return; // the listener could not be removed: a late bubble does no work
     }
     const e = event as { data?: unknown; source?: unknown };
-    const data = e.data as { [BUBBLE_KEY]?: unknown; areas?: unknown } | null | undefined;
+    const data = e.data as
+      | { [BUBBLE_KEY]?: unknown; areas?: unknown; n?: unknown; r?: unknown }
+      | null
+      | undefined;
     if (data == null || typeof data !== 'object') {
       return; // not an object
     }
@@ -697,6 +808,12 @@ export function createObscuringComposer(opts: {
     }
     // a script of the child's own is running IN ITS CURRENT DOCUMENT: the parent-side attachment (#856) steps aside. A script belongs to a
     // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
+    const reported = typeof data.n === 'string' ? data.n : undefined;
+    if (!reportedInstance.has(e.source) || reportedInstance.get(e.source) !== reported) {
+      expectLoad.set(e.source, typeof data.r === 'string'); // a NEW document: its own `load` is still to come only if it was still loading
+    }
+    reportedInstance.set(e.source, reported);
+    staleWins.delete(e.source); // a report from the CURRENT window lifts the silent mask (#856)
     const doc = documentOf(e.source);
     const alive = hasFrameScript(doc); // asked ONCE: a probe is a call into the page
     if (attachments.has(e.source) && !alive) {
@@ -779,6 +896,7 @@ export function createObscuringComposer(opts: {
           isTopFrame: false,
           shadow: tracker,
           selfWindow: win,
+          ...(silent ? { maskSilentFrames: true } : {}),
           ...(opts.mutationObserver !== undefined
             ? { mutationObserver: opts.mutationObserver }
             : {}),
@@ -818,6 +936,7 @@ export function createObscuringComposer(opts: {
     syncing = true;
     try {
       syncedAt = Date.now();
+      hookShadowLoads();
       attachFailed = attachments.sync(attachCandidates());
     } catch (error) {
       attachFailed = true; // unreadable frames: unmasked ones. Fail closed
@@ -846,6 +965,15 @@ export function createObscuringComposer(opts: {
   const readLayout = (): string => {
     const parts: Array<number | string> = [attachFailed ? 'f' : ''];
     const list = frames();
+    if (silent) {
+      for (const el of list) {
+        const win = el.contentWindow;
+        if (win == null || !childAreas.has(win) || staleWins.has(win)) {
+          const r = el.getBoundingClientRect();
+          parts.push('s', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
+        }
+      }
+    }
     const hosts = lazyHosts();
     for (const [win, areas] of childAreas) {
       const el = frameIn(list, win);
@@ -972,10 +1100,14 @@ export function createObscuringComposer(opts: {
           detachMessage = (): void => window.removeEventListener('message', handler);
         }
         // An `<object>`'s window can change when it loads, with no mutation (an iframe keeps its window across navigation). `load` does not bubble: capture phase.
-        const onLoad = (): void => {
+        const onLoad = (event?: unknown): void => {
           framesDirty = true;
+          if (silent) {
+            noteLoad(event);
+          }
           syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
         };
+        loadHandler = onLoad;
         try {
           detachLoad?.(); // a restart: never two listeners, the older one would leak
           document.addEventListener('load', onLoad, true);
@@ -1008,6 +1140,13 @@ export function createObscuringComposer(opts: {
       }
       unstamp = undefined;
       attachments.stopAll();
+      for (const undo of unhooks.splice(0)) {
+        try {
+          undo();
+        } catch (error) {
+          onError?.(error);
+        }
+      }
       source.stop(); // guards its own listener removal
       // A page-patched `removeEventListener` can throw here: told through onError, not thrown past the caller.
       try {

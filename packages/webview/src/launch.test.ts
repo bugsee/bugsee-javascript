@@ -2711,6 +2711,42 @@ describe('launch (webview)', () => {
       ).toHaveLength(1);
     });
 
+    describe('maskSilentFrames (#856)', () => {
+      const silentFrame = () => ({
+        contentWindow: { stand: 'in' },
+        getBoundingClientRect: () => ({ top: 5, left: 6, bottom: 105, right: 206 }),
+      });
+      const snapshotWith = (option: unknown): string | undefined => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument({ iframe: [silentFrame()] });
+        const win = fakeEventTarget();
+        Object.assign(win.target, { self: win.target, top: win.target, parent: win.target });
+        track(
+          'tok',
+          baseOptions({
+            global: fake.global,
+            document: dom.document as unknown as Document,
+            window: win.target as unknown as WindowEvents,
+            ...(option !== undefined ? { maskSilentFrames: option as never } : {}),
+          }),
+        );
+        return fake.global.__bugsee_bridge?.snapshot();
+      };
+      const MASK = JSON.stringify([{ type: 'hidden', top: 5, left: 6, bottom: 105, right: 206 }]);
+
+      it('masks a frame that never reported when the option is true', () => {
+        expect(snapshotWith(true)).toBe(MASK);
+      });
+      it('is off by default and when false', () => {
+        expect(snapshotWith(undefined)).toBe('[]');
+        expect(snapshotWith(false)).toBe('[]');
+      });
+      it('fails closed on a value that is not a boolean: ON', () => {
+        expect(snapshotWith('yes')).toBe(MASK);
+        expect(snapshotWith(1)).toBe(MASK);
+      });
+    });
+
     it('a SUB-frame does NOT declare `obscuring`/post to native, but BUBBLES its rects to the parent', () => {
       const fake = fakeGlobal();
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(1)] });
@@ -2739,6 +2775,7 @@ describe('launch (webview)', () => {
       expect(parentPost).toHaveBeenCalledWith(
         {
           __bugsee_secure_bubble: 1,
+          n: expect.any(String),
           areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
         },
         '*',

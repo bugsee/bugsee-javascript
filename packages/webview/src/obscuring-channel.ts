@@ -50,6 +50,8 @@ export interface ObscuringChannelOptions {
   bridge: HostBridge;
   /** The DOM document the secure areas (+ child `<iframe>`s) are read from. */
   document: ComposerDocument;
+  /** Mask every frame that has not reported as a whole (a copy evaluated into a page whose frames loaded earlier). Default off. */
+  maskSilentFrames?: boolean;
   /** Window for scroll/resize/orientation + cross-frame bubbles (optional — focus/blur still work without). */
   window?: ComposerWindow;
   /** Monotonic-sequence source, SHARED with the capture store + report path. */
@@ -114,6 +116,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     document: opts.document,
     ...(opts.window !== undefined ? { window: opts.window } : {}),
     isTopFrame: true,
+    ...(opts.maskSilentFrames === true ? { maskSilentFrames: true } : {}),
     onCompose: post,
     ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
     ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),

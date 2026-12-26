@@ -228,6 +228,7 @@ describe('compose() throws: the push, the pull and the sub-frame bubble keep the
     s.c.refresh();
     expect(lastPush(s.postMessage)).toEqual({
       __bugsee_secure_bubble: 1,
+      n: expect.any(String),
       areas: [FAIL_CLOSED_FOCUSED_AREA],
     });
   });
@@ -327,6 +328,7 @@ describe('failClosed() (the refresh/start catches) keeps the signal too', () => 
     c.start();
     expect(lastPush(postMessage)).toEqual({
       __bugsee_secure_bubble: 1,
+      n: expect.any(String),
       areas: [FAIL_CLOSED_FOCUSED_AREA],
     });
   });
