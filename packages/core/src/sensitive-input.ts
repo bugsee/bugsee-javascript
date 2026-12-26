@@ -1,4 +1,4 @@
-import { ObjectFreeze } from '@bugsee/util';
+import { ObjectFreeze, ObjectGetOwnPropertyDescriptor } from '@bugsee/util';
 // THE single definition of "a form field whose CONTENT is secret".
 //
 // It used to exist twice — `@bugsee/replay`'s masking floor and `@bugsee/webview`'s obscuring source —
@@ -125,16 +125,19 @@ const isObjectLike = (value: unknown): value is object =>
 /** Has a node other than an input ever been latched (a wrapper the swap latch could not open)? Until then no ancestor can be latched, and `isInsideLatchedSensitiveInput` does not climb. */
 let wrapperLatched = false;
 
+/** A latch on a node other than an input names a WRAPPER: what is inside it has to be asked about through it (`wrapperLatched`). */
+function noteLatched(node: object): void {
+  try {
+    if ((node as { localName?: unknown }).localName !== 'input') wrapperLatched = true;
+  } catch {
+    wrapperLatched = true; // unreadable: it may be one
+  }
+}
+
 /** Remember `node` as a field that was secret. Anything that is not an object is ignored. */
 export function latchSensitiveInput(node: unknown): void {
   if (isObjectLike(node)) {
-    try {
-      if ((node as { localName?: unknown }).localName !== 'input') {
-        wrapperLatched = true; // a node that holds inputs, not one: what is inside it has to be asked about through it
-      }
-    } catch {
-      wrapperLatched = true; // unreadable: it may be one
-    }
+    noteLatched(node);
     latched.add(node);
     leases.delete(node); // a permanent latch outranks a lease
   }
@@ -152,6 +155,7 @@ export function isLatchLeased(node: unknown): boolean {
 export function latchSensitiveInputWhile(node: unknown, stillSecret: () => boolean): void {
   if (!isObjectLike(node)) return;
   if (latched.has(node) && !leases.has(node)) return;
+  noteLatched(node);
   latched.add(node);
   leases.set(node, stillSecret);
 }
@@ -174,28 +178,63 @@ export function wasLatchedSensitiveInput(node: unknown): boolean {
   return holds(node);
 }
 
-/** How many ancestors `isInsideLatchedSensitiveInput` climbs: far past any real tree, so a cyclic chain of a hostile object ends. */
+/** How many ancestors `isInsideLatchedSensitiveInput` climbs: far past any real tree (a parser stops near 512), so a cyclic chain of a hostile object ends. */
 const MAX_LATCH_ANCESTORS = 10_000;
+
+/** The platform's own `parentNode` / shadow-root `host` getters, bound at load: a form's field named `parentNode` shadows the property, and a page can redefine it. Undefined without a DOM: the property is read then. */
+const getterOf = (ctor: string, name: string): ((this: unknown) => unknown) | undefined => {
+  try {
+    const proto = (globalThis as unknown as Record<string, { prototype?: object } | undefined>)[
+      ctor
+    ]?.prototype;
+    return proto === undefined
+      ? undefined
+      : (ObjectGetOwnPropertyDescriptor(proto, name)?.get as (() => unknown) | undefined);
+  } catch {
+    return undefined;
+  }
+};
+const nativeParentNode = getterOf('Node', 'parentNode');
+const nativeHost = getterOf('ShadowRoot', 'host');
+
+/** One step up: the parent, else (a shadow root has none) its host. */
+const stepUp = (at: object): unknown => {
+  // a getter of the wrong kind of node throws (a fake, another kind of node): the property is read then
+  let parent: unknown;
+  try {
+    parent = nativeParentNode === undefined ? undefined : nativeParentNode.call(at);
+  } catch {
+    parent = undefined;
+  }
+  parent = parent ?? (at as { parentNode?: unknown }).parentNode;
+  if (parent !== undefined && parent !== null) return parent;
+  let host: unknown;
+  try {
+    host = nativeHost === undefined ? undefined : nativeHost.call(at);
+  } catch {
+    host = undefined;
+  }
+  return host ?? (at as { host?: unknown }).host;
+};
 
 /**
  * Is `node` latched, or inside a node that is (`isLatchedSensitiveInput`, so with its `.bugsee-show` opt-out and a lapsed lease)?
- * The latch names a wrapper ALONE when the wrapper that replaced a secret field cannot be read (its `querySelectorAll` throws), so
- * the inputs inside it are never named: a consumer that asks per input (the WebView's secure areas) asks this instead. Climbs
- * `parentNode`, and out of a shadow root through its `host`.
+ * The latch names a wrapper ALONE when the wrapper that replaced a secret field cannot be read, so the inputs inside it are never
+ * named: a consumer that asks per input (the WebView's secure areas) asks this instead. Climbs the parent, and out of a shadow root
+ * through its host. FAIL CLOSED: a node that cannot be walked, and a chain longer than the bound (a cycle), count as latched.
  */
 export function isInsideLatchedSensitiveInput(node: unknown): boolean {
   if (!wrapperLatched) return isLatchedSensitiveInput(node); // the common page: no climb at all
   try {
     let at: unknown = node;
-    for (let depth = 0; depth < MAX_LATCH_ANCESTORS && isObjectLike(at); depth += 1) {
+    for (let depth = 0; isObjectLike(at); depth += 1) {
+      if (depth >= MAX_LATCH_ANCESTORS) return true;
       if (isLatchedSensitiveInput(at)) return true;
-      // `parentNode` first: an `<a>` / `<area>` has a string `host` of its own (the URL's), which is no way up
-      const up = at as { parentNode?: unknown; host?: unknown };
-      at = up.parentNode ?? up.host;
+      at = stepUp(at);
     }
     return false;
   } catch {
-    return true; // a node that cannot be walked: fail closed (this input only)
+    return true;
   }
 }
 

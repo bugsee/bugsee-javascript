@@ -68,6 +68,19 @@ const swapIntoUnreadableWrapper = (): Promise<void> =>
     });
     document.getElementById('slot')!.replaceChildren(wrapper);
   });
+/** A wrapper (own querySelectorAll throws) holding a FORM with a field named `parentNode`, which shadows the form's own property. */
+const swapIntoClobberedForm = (): Promise<void> =>
+  page.evaluate(() => {
+    const wrapper = document.createElement('span');
+    wrapper.innerHTML =
+      '<form><button name="parentNode" type="button">x</button><input id="shown" type="text" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0"></form>';
+    Object.defineProperty(wrapper, 'querySelectorAll', {
+      value: () => {
+        throw new Error('unreadable');
+      },
+    });
+    document.getElementById('slot')!.replaceChildren(wrapper);
+  });
 const settle = (): Promise<void> => page.evaluate(() => new Promise((r) => setTimeout(r, 60)));
 interface Area {
   type: string;
@@ -119,6 +132,20 @@ describe('an input inside an unreadable replacement wrapper is obscured (#803 it
         (window as unknown as { __secret(id: string): boolean }).__secret('shown'),
       ),
     ).toBe(false); // the input alone is NOT named: the per-input latch cannot see it, the walk does
+  }, 30_000);
+
+  it('a field named parentNode inside the wrapper cannot clobber the ancestor walk', async () => {
+    await page.close();
+    page = await browser.newPage();
+    await page.setContent(PAGE);
+    await page.addScriptTag({
+      content: `Element.prototype.querySelectorAll = function () { throw new Error('broken'); };`,
+    });
+    await page.addScriptTag({ content: script });
+    await swapIntoClobberedForm();
+    await settle();
+    const found = await areas();
+    expect(found.length).toBe(1);
   }, 30_000);
 
   it('an ordinary readable wrapper still works (control)', async () => {

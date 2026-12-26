@@ -423,50 +423,86 @@ describe('fail closed', () => {
       Object.assign(function Element() {}, { prototype: { querySelectorAll: query } });
     afterEach(() => vi.unstubAllGlobals());
 
-    it('latches each input it holds, for good, and returns it with the wrapper', async () => {
-      const m = await loadWith(
-        elementWith(function (this: unknown, selector: string) {
-          asked.push([this, selector]);
-          return [inner];
-        }),
-      );
+    /** A platform read that answers for the wrapper only (any other node: no inputs). */
+    const platformReadOf = (
+      wrapper: () => unknown,
+      inner: unknown,
+      asked: [unknown, string][] = [],
+    ): Query =>
+      function (this: unknown, selector: string) {
+        asked.push([this, selector]);
+        return this === wrapper() ? [inner] : [];
+      };
+
+    it('reads the inputs of a wrapper whose own query throws the platform way, and latches them for good', async () => {
       const parent = div();
       const wrapper = unreadableWrapper();
       const inner = input({ type: 'text' });
-      const asked: unknown[] = [];
+      const asked: [unknown, string][] = [];
+      const m = await loadWith(elementWith(platformReadOf(() => wrapper, inner, asked)));
       const out = m.latchSensitiveReplacements([
         removal(parent, secret()),
         addition(parent, wrapper),
       ]);
-      expect(asked).toEqual([[wrapper, 'input']]);
-      expect(out).toEqual([wrapper, inner]);
+      expect(asked.some(([node, sel]) => node === wrapper && sel === 'input')).toBe(true);
+      expect(out).toEqual([inner]);
       expect(m.isLatchedSensitiveInput(inner)).toBe(true);
-      expect(m.isLatchLeased(inner)).toBe(false); // for good: the wrapper's swap is not judged by position
-      expect(m.isLatchedSensitiveInput(wrapper)).toBe(true);
+      expect(m.isLatchLeased(inner)).toBe(false); // a lone field for a lone field: a toggle, for good
+    });
+
+    it('a wrapper whose own query was redefined to answer nothing cannot hide its inputs', async () => {
+      const parent = div();
+      const wrapper = div();
+      wrapper.querySelectorAll = () => []; // the decoy: does not throw
+      const inner = input({ type: 'text' });
+      const m = await loadWith(elementWith(platformReadOf(() => wrapper, inner)));
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
     });
 
     it('uses the method the platform had at load: a page patching the prototype later cannot decoy it', async () => {
+      const parent = div();
+      const wrapper = unreadableWrapper();
       const inner = input({ type: 'text' });
-      const proto = { querySelectorAll: (() => [inner]) as Query };
+      const proto = { querySelectorAll: platformReadOf(() => wrapper, inner) };
       const m = await loadWith(Object.assign(function Element() {}, { prototype: proto }));
       proto.querySelectorAll = () => []; // the page's decoy, after the SDK loaded
-      const parent = div();
-      const out = m.latchSensitiveReplacements([
-        removal(parent, secret()),
-        addition(parent, unreadableWrapper()),
-      ]);
-      expect(out).toContain(inner);
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
       expect(m.isLatchedSensitiveInput(inner)).toBe(true);
     });
 
-    it('does not read an unreadable wrapper elsewhere in the page', async () => {
-      const query = vi.fn(() => [input({ type: 'text' })]);
-      const m = await loadWith(elementWith(query));
-      m.latchSensitiveReplacements([
-        removal(div(), secret()),
-        addition(div(), unreadableWrapper()),
-      ]);
-      expect(query).not.toHaveBeenCalled();
+    it('falls back to the own method of a node the platform method cannot read (not an Element)', async () => {
+      const parent = div();
+      const inner = input({ type: 'text' });
+      const wrapper = div(inner); // a fake with its own working query
+      const m = await loadWith(
+        elementWith(() => {
+          throw new TypeError('Illegal invocation');
+        }),
+      );
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+    });
+
+    it('reading Element at load throws: the module still loads and reads the own method', async () => {
+      Object.defineProperty(globalThis, 'Element', {
+        configurable: true,
+        get() {
+          throw new Error('no Element for you');
+        },
+      });
+      vi.resetModules();
+      try {
+        const m = await import('./sensitive-replacement');
+        const l = await import('./sensitive-input');
+        m.useReplacementClock(() => tick);
+        const parent = div();
+        const inner = input({ type: 'text' });
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, div(inner))]);
+        expect(l.isLatchedSensitiveInput(inner)).toBe(true);
+      } finally {
+        delete (globalThis as { Element?: unknown }).Element;
+      }
     });
 
     it('latches the wrapper alone when the platform read throws', async () => {

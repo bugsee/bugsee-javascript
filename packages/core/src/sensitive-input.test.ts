@@ -228,13 +228,128 @@ describe('isInsideLatchedSensitiveInput (a latched wrapper covers what it holds,
     expect(isInsideLatchedSensitiveInput(child(wrapper))).toBe(false);
   });
 
-  it('climbs a deep tree up to its bound (10,000 ancestors) and no further', () => {
+  it('climbs a deep tree up to its bound (10,000 ancestors); a longer chain fails closed', () => {
     const top = child(null);
     latchSensitiveInput(top);
     let node: Tree = top;
     for (let i = 0; i < 9_999; i += 1) node = child(node);
-    expect(isInsideLatchedSensitiveInput(node)).toBe(true); // the 10,000th node up
-    expect(isInsideLatchedSensitiveInput(child(node))).toBe(false); // one further: given up
+    expect(isInsideLatchedSensitiveInput(node)).toBe(true); // the 10,000th node up, latched
+    // an unlatched chain that ends within the bound is not latched ...
+    let plain: Tree = child(null);
+    for (let i = 0; i < 9_999; i += 1) plain = child(plain);
+    expect(isInsideLatchedSensitiveInput(plain)).toBe(false);
+    // ... one past it is given up on, and a node that cannot be shown to be outside a latch counts as inside
+    expect(isInsideLatchedSensitiveInput(child(plain))).toBe(true);
+  });
+
+  it('uses the platform getters bound at load: a field named parentNode cannot clobber the walk', async () => {
+    const wrapper = { tag: 'wrapper' };
+    const form = { tag: 'form' };
+    const link = { tag: 'a' };
+    const parents = new Map<unknown, unknown>([
+      [form, wrapper],
+      [link, form],
+    ]);
+    class Node {
+      get parentNode(): unknown {
+        return parents.get(this);
+      }
+    }
+    class ShadowRoot {
+      get host(): unknown {
+        return undefined;
+      }
+    }
+    vi.stubGlobal('Node', Node);
+    vi.stubGlobal('ShadowRoot', ShadowRoot);
+    try {
+      vi.resetModules();
+      const fresh = await import('./sensitive-input');
+      fresh.latchSensitiveInput(wrapper);
+      // the real parent comes from the getter; the property on the object is a clobbering field
+      const realForm = Object.setPrototypeOf({ parentNode: { clobbered: true } }, Node.prototype);
+      parents.set(realForm, wrapper);
+      expect(fresh.isInsideLatchedSensitiveInput(realForm)).toBe(true);
+      // and a node the getter cannot read (not a Node) falls back to the property
+      expect(fresh.isInsideLatchedSensitiveInput({ parentNode: wrapper })).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a shadow root is left through the platform host getter', async () => {
+    const host = {};
+    class Node {}
+    class ShadowRoot {
+      get host(): unknown {
+        return host;
+      }
+    }
+    vi.stubGlobal('Node', Node);
+    vi.stubGlobal('ShadowRoot', ShadowRoot);
+    try {
+      vi.resetModules();
+      const fresh = await import('./sensitive-input');
+      fresh.latchSensitiveInput(host);
+      const root = Object.create(ShadowRoot.prototype);
+      expect(fresh.isInsideLatchedSensitiveInput({ parentNode: root })).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a getter of the wrong kind of node throws (as the platform ones do): the property is read instead', async () => {
+    const wrapper = {};
+    class Node {
+      get parentNode(): unknown {
+        if (!(this instanceof Node)) throw new TypeError('Illegal invocation');
+        return undefined;
+      }
+    }
+    class ShadowRoot {
+      get host(): unknown {
+        if (!(this instanceof ShadowRoot)) throw new TypeError('Illegal invocation');
+        return undefined;
+      }
+    }
+    vi.stubGlobal('Node', Node);
+    vi.stubGlobal('ShadowRoot', ShadowRoot);
+    try {
+      vi.resetModules();
+      const fresh = await import('./sensitive-input');
+      fresh.latchSensitiveInput(wrapper);
+      expect(fresh.isInsideLatchedSensitiveInput({ parentNode: wrapper })).toBe(true);
+      expect(fresh.isInsideLatchedSensitiveInput({ host: wrapper })).toBe(true);
+      expect(fresh.isInsideLatchedSensitiveInput({})).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a host where reading Node throws still loads (no platform getters: the properties are read)', async () => {
+    Object.defineProperty(globalThis, 'Node', {
+      configurable: true,
+      get() {
+        throw new Error('no Node for you');
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./sensitive-input');
+      const wrapper = {};
+      fresh.latchSensitiveInput(wrapper);
+      expect(fresh.isInsideLatchedSensitiveInput({ parentNode: wrapper })).toBe(true);
+    } finally {
+      delete (globalThis as { Node?: unknown }).Node;
+    }
+  });
+
+  it('a lease on a node that is not an input turns the walk on too', async () => {
+    vi.resetModules();
+    const fresh = await import('./sensitive-input');
+    const wrapper = { localName: 'span' };
+    fresh.latchSensitiveInputWhile(wrapper, () => true);
+    expect(fresh.isInsideLatchedSensitiveInput({ parentNode: wrapper })).toBe(true);
   });
 
   it('climbs `parentNode` before `host`: an <a>/<area> has a string `host` of its own', () => {
@@ -281,11 +396,11 @@ describe('isInsideLatchedSensitiveInput (a latched wrapper covers what it holds,
     expect(fresh.isInsideLatchedSensitiveInput({ parentNode: unreadable })).toBe(true);
   });
 
-  it('stops at a cyclic parent chain instead of looping, treating it as not latched', () => {
+  it('stops at a cyclic parent chain instead of looping, and fails closed', () => {
     const a: Tree = {};
     const b: Tree = { parentNode: a };
     a.parentNode = b;
-    expect(isInsideLatchedSensitiveInput(a)).toBe(false);
+    expect(isInsideLatchedSensitiveInput(a)).toBe(true);
   });
 });
 
