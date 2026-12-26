@@ -9,6 +9,7 @@ import {
 import { BugseeOption } from '@bugsee/protocol';
 import {
   guardedSink,
+  JSONStringify,
   MathAbs,
   MathFloor,
   MathMax,
@@ -70,6 +71,24 @@ export const FRAME_BUDGET = {
 export const MAX_DATE_MS = 8.64e15;
 const inDateRange = (value: number): boolean =>
   NumberIsFinite(value) && MathAbs(value) <= MAX_DATE_MS;
+
+/** `payload` (a serialized `{timestamp, data}` entry) with its body replaced by the over-cap marker, or `undefined` when it has no body. */
+export function withoutBody(payload: string): string | undefined {
+  try {
+    const entry = JSON.parse(payload) as {
+      data?: { custom?: { body?: unknown; no_body_reason?: unknown } };
+    };
+    const custom = entry.data?.custom;
+    if (custom === undefined || custom === null || typeof custom.body !== 'string') {
+      return undefined;
+    }
+    custom.body = null;
+    custom.no_body_reason = 'size_too_large';
+    return JSONStringify(entry);
+  } catch {
+    return undefined;
+  }
+}
 
 const readGuarded = <T>(read: () => T, onError?: (error: unknown) => void): T | undefined => {
   try {
@@ -278,18 +297,29 @@ export function startFrameCapture(
     const id = typeof data?.id === 'string' ? data.id : '';
     const stage = typeof data?.type === 'string' ? data.type : '';
     const payload = entry.serialize();
-    const message = encode(
-      frameMessage({
-        frameId,
-        seq,
-        timestamp: inDateRange(entry.timestamp) ? entry.timestamp : Date.now(),
-        mono: now(),
-        timeOrigin,
-        payload,
-        redacted: config.sanitize,
-      }),
-    );
-    // The ceiling bounds the WHOLE message (native limits the message, not the payload).
+    const timestamp = inDateRange(entry.timestamp) ? entry.timestamp : Date.now();
+    const build = (body: string): string =>
+      encode(
+        frameMessage({
+          frameId,
+          seq,
+          timestamp,
+          mono: now(),
+          timeOrigin,
+          payload: body,
+          redacted: config.sanitize,
+        }),
+      );
+    let message = build(payload);
+    // The ceiling bounds the WHOLE message (native limits the message, not the payload). A row over it that carries a body is re-sent
+    // WITHOUT the body, marked the way the top frame marks an over-cap body (`body: null`, `no_body_reason: 'size_too_large'`, see
+    // `gateNetworkBody` in @bugsee/protocol sanitize.ts): dropping it would leave an admitted request looking stuck.
+    if (message.length > ceiling) {
+      const stripped = withoutBody(payload);
+      if (stripped !== undefined) {
+        message = build(stripped);
+      }
+    }
     if (message.length > ceiling) {
       admission.refuse(id); // an unadmitted request whose first row cannot be sent is refused whole, at no cost to the budget
       if (!reportedOversize) {
