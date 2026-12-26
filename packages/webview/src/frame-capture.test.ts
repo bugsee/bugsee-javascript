@@ -218,6 +218,28 @@ describe('createRowAdmission (request-atomic)', () => {
     expect(admitted).toBe(FRAME_BUDGET.burst);
   });
 
+  it('streams: an error is not the end (the close and an SSE reopen still pass); only close releases; HTTP churn and refusals never evict a live stream', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t);
+    expect(a.admit('ws', 'open', 1)).toBe(true);
+    expect(a.admit('sse', 'open', 1)).toBe(true);
+    for (let i = 0; i < FRAME_BUDGET.maxVerdicts + 10; i++) {
+      t += 1000;
+      a.admit(`h${i}`, 'before', 1); // HTTP churn past the table bound
+      a.refuse(`r${i}`);
+    }
+    for (let i = 0; i < FRAME_BUDGET.burst * 2; i++) {
+      a.admit(`drain${i}`, 'before', 1); // budget now empty
+    }
+    expect(a.admit('ws', 'error', 1)).toBe(true);
+    expect(a.admit('ws', 'close', 1)).toBe(true);
+    expect(a.admit('sse', 'error', 1)).toBe(true);
+    expect(a.admit('sse', 'open', 1)).toBe(true); // reconnect
+    expect(a.admit('sse', 'abort', 1)).toBe(true);
+    expect(a.admit('sse', 'close', 1)).toBe(true);
+    expect(a.admit('ws', 'close', 1)).toBe(false); // released at close: a stray late row is a new request
+  });
+
   it('later stages of an admitted request count toward the lifetime byte budget; its end releases the verdict', () => {
     const a = createRowAdmission(() => 0);
     expect(a.admit('r', 'before', 1)).toBe(true);
@@ -512,5 +534,22 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     expect(((await first(ceiling - overhead)) as string).length).toBe(ceiling);
     expect(await first(ceiling - overhead + 1)).toBeUndefined();
     capture.stop();
+  });
+
+  it('an oversize row spends nothing even at the largest ceiling: a normal request still posts after several', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config({ maxBodyBytes: 1_048_576 }), undefined, {
+      global: sinkGlobal(rows),
+      now: () => 0,
+    });
+    const huge = `https://api.test/${'a'.repeat(frameRowCeiling(1_048_576) + 100)}`;
+    for (let i = 0; i < 6; i++) {
+      await (g.fetch as (u: string) => Promise<unknown>)(huge);
+    }
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/small');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    expect(rows.some((r) => r.includes('api.test/small'))).toBe(true);
   });
 });
