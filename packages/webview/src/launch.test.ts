@@ -1553,6 +1553,26 @@ describe('launch (webview)', () => {
         expect(JSON.stringify(fake.msgs())).toContain('alive');
       });
 
+      it('a throwing page-owned clearTimeout while stop() judges a pending blackout does not strand the teardown: the stop completes, bye is posted once, and a relaunch is accepted', async () => {
+        const fake = fakeGlobal();
+        const carrier = {};
+        const a = launch('tok', baseOptions({ global: fake.global, carrier }));
+        a.startBlackout(); // an attached sink that never answered the handshake: the judgement is pending, its timer armed
+        const spy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {
+          throw new Error('hostile clearTimeout');
+        });
+        try {
+          await a.stop(); // the judgement made at stop() clears its timer: that throw must stay inside the stop
+          expect(spy).toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1);
+        const b = track('tok', baseOptions({ global: fake.global, carrier })); // the slot was released
+        b.event('alive-after-relaunch');
+        expect(JSON.stringify(fake.msgs())).toContain('alive-after-relaunch');
+      });
+
       it('does NOT write the host-owned displays trace, and streams timer-drift lag from the INJECTED window; none from a hidden page', async () => {
         stubSensors();
         vi.stubGlobal('screen', { width: 360, height: 640 });

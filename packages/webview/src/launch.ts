@@ -1305,7 +1305,9 @@ export function launchWithSeams(
       flushHeldRows(); // held sub-resource rows cross before the stream ends
       neverThrow(() => win?.removeEventListener('pagehide', flushHeldRows), options.onError);
       torn = true;
-      judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
+      // A judgement still waiting for a reply that never came is made now. Contained: it clears its timer through the page-owned `clearTimeout`, and a
+      // throw out of here would strand the rest of the teardown (bye, slot release) with `torn` already set, so the retry would never finish it.
+      neverThrow(() => judgeNativeBlackout?.(), options.onError);
       obscuring?.stop(); // detach the secure-area observers/listeners (the channel guards it: a throwing page-owned clearTimeout cannot escape)
       clearShadowErrorSink(shadowSink);
       // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
