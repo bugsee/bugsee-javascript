@@ -32,6 +32,7 @@ import {
   createTraceSuppression,
   deriveRefreshMs,
   installNetworkCapture,
+  resolveResourceTimingInstall,
   type TraceSample,
   WEBVIEW_HOST_OWNED_TRACES,
   withoutTraceNames,
@@ -118,6 +119,13 @@ export const SDK_VERSION = BUGSEE_SDK_VERSION;
 /** How long a blackout announcement waits for native's handshake reply before "not declared support" is judged. */
 const NATIVE_REPLY_DEADLINE_MS = 5000;
 
+/**
+ * The default of `captureResourceTiming` in the WebView (#831): OFF. The native host opts in (`captureResourceTiming: true`) once its SDK implements the
+ * resource-row timing model (a native SDK without it would store the rows as `webview` and drop the back-dated ones). One constant per launch package;
+ * the browser, Electron renderer and workers keep their own (owner decision pending).
+ */
+export const RESOURCE_TIMING_DEFAULT = false;
+
 /** The shared options plus the WebView's own. (There is no obscuring switch: masking is not optional.) */
 const WEBVIEW_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
   ...COMMON_OPTION_DEFINITIONS,
@@ -196,6 +204,11 @@ export interface BugseeWebViewLaunchOptions {
    * native option key: hosts map their per-source setting onto it.
    */
   captureWebSocket?: boolean;
+  /**
+   * Capture sub-resource rows (scripts, stylesheets, images, fonts, frames the page loads by itself) from Resource Timing: a leaf switch UNDER `captureNetwork`. Default OFF in the WebView: the native host
+   * passes `true` once it implements the resource-row timing model (absent or `false` means off; any non-boolean value is off too and is reported through `onError`). The rows carry `mechanism: 'resource'`, no headers or bodies, and a status only when the engine exposes one.
+   */
+  captureResourceTiming?: boolean;
   /** Capture request/response bodies (bounded read). Default true. */
   captureNetworkBodies?: boolean;
   /** Max captured request/response body size in bytes. Default 20480. */
@@ -918,10 +931,29 @@ export function launchWithSeams(
     captureBodies,
     maxBodyBytes,
     ...(webSocketOn ? {} : { captureWebSocket: false }),
+    // Sub-resource rows (#831): their own provider, same gate. `urlKey` is for the BRIDGE only (native de-duplicates on it, never stores it).
+    ...resolveResourceTimingInstall({
+      value: options.captureResourceTiming,
+      defaultOn: RESOURCE_TIMING_DEFAULT,
+      durationSec: resolved.options.get(BugseeOption.Duration, 60),
+      urlKey: true,
+      clampToSessionStart: true,
+      report: (error) => reportGuarded(options.onError, error),
+    }),
   });
   client.addCaptureProvider(
     gateCaptureProvider(network.provider, switches, 'captureNetwork', options.onError),
   );
+  if (network.resourceTiming !== undefined) {
+    client.addCaptureProvider(
+      gateCaptureProvider(
+        network.resourceTiming.provider,
+        switches,
+        'captureNetwork',
+        options.onError,
+      ),
+    );
+  }
   // The WebSocket leaf is switched by stopping that one leaf (its constructor is restored at once, unless a page library has subclassed it since: then ours stays underneath, inert); with the launch value off there
   // is no leaf, so the control value cannot turn it on.
   switches.bind('captureWebSocket', (on) => network.setWebSocketEnabled(on));

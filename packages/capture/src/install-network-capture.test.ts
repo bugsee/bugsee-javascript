@@ -18,6 +18,7 @@ import { BugseeOption, type NetworkEvent, type NetworkStage } from '@bugsee/prot
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FetchTarget } from './fetch-interceptor';
 import { installNetworkCapture } from './install-network-capture';
+import type { ResourceTimingEnv } from './resource-timing-source';
 import type { SendBeaconTarget } from './send-beacon-interceptor';
 
 // installNetworkCapture now registers its network leaves on the process Carrier (default the real
@@ -635,5 +636,151 @@ describe('installNetworkCapture — carrier (process-global leaf singletons)', (
     expect(getCarrier(a).interceptors.get('fetch')).not.toBe(
       getCarrier(b).interceptors.get('fetch'),
     );
+  });
+});
+
+// ---- #831: sub-resource rows from Resource Timing ---------------------------------------------------------------------------
+describe('installNetworkCapture: resource timing', () => {
+  const makeEnv = () => {
+    const observers: Array<(l: { getEntries(): unknown[] }) => void> = [];
+    const state = { disconnected: 0 };
+    class PO {
+      static supportedEntryTypes = ['resource'];
+      constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+        observers.push(cb);
+      }
+      observe(): void {}
+      disconnect(): void {
+        state.disconnected += 1;
+      }
+    }
+    const env: ResourceTimingEnv = {
+      PerformanceObserver: PO as never,
+      performance: { now: () => 5000 },
+      now: () => 10_000,
+      setTimer: () => 0,
+      clearTimer: () => {},
+    };
+    return {
+      env,
+      state,
+      deliver: (...entries: unknown[]) =>
+        observers.forEach((cb) => {
+          cb({ getEntries: () => entries });
+        }),
+    };
+  };
+  const img = (over: Record<string, unknown> = {}) => ({
+    name: 'https://cdn.example.com/a.png?api_key=SECRETKEYVALUE&v=1',
+    initiatorType: 'img',
+    startTime: 4900,
+    duration: 50,
+    responseEnd: 4950,
+    responseStatus: 200,
+    encodedBodySize: 10,
+    ...over,
+  });
+
+  it('is off by default: no resource provider unless a launcher asks for it', () => {
+    expect(installNetworkCapture().resourceTiming).toBeUndefined();
+    expect(installNetworkCapture({ captureResourceTiming: false }).resourceTiming).toBeUndefined();
+  });
+
+  it('is absent where the engine has no resource observer, even when asked', () => {
+    const { env } = makeEnv();
+    const none = installNetworkCapture({
+      captureResourceTiming: true,
+      resourceTiming: { env: { ...env, PerformanceObserver: undefined } },
+    });
+    expect(none.resourceTiming).toBeUndefined();
+  });
+
+  it('builds a second provider (own name, gated by captureNetwork) beside the umbrella provider', () => {
+    const { env } = makeEnv();
+    const net = installNetworkCapture({ captureResourceTiming: true, resourceTiming: { env } });
+    expect(net.resourceTiming?.provider.name).toBe('network-resource-timing');
+    expect(net.resourceTiming?.provider.controllingOption).toBe(BugseeOption.CaptureNetwork);
+    expect(net.provider.name).toBe('network');
+  });
+
+  it('writes before+complete network entries through the SAME redaction as fetch (token scrubbed), never touching the umbrella', async () => {
+    const store = mkStore();
+    const { env, deliver } = makeEnv();
+    const net = installNetworkCapture({ captureResourceTiming: true, resourceTiming: { env } });
+    const umbrellaSeen: string[] = [];
+    net.interceptor.onAny((_s, e) => umbrellaSeen.push(e.mechanism)); // what the HTTP-error detector / APM spans see
+    const provider = net.resourceTiming?.provider;
+    provider?.init(buildInit(store));
+    provider?.start(options);
+    deliver(img());
+    const entries = ((await drainNetwork(store)) ?? []).map((r) => r.data as NetworkEvent);
+    expect(entries.map((e) => e.type)).toEqual(['before', 'complete']);
+    expect(entries[0]?.mechanism).toBe('resource');
+    expect(entries[0]?.url).not.toContain('SECRETKEYVALUE');
+    expect(entries[1]?.url).not.toContain('SECRETKEYVALUE');
+    expect(entries[1]?.initiator).toBe('img');
+    expect(umbrellaSeen).toEqual([]); // a 5xx image must never reach the umbrella's http-error / APM subscribers
+    // never in a report the SDK writes itself: the bridge-only key is off
+    expect(JSON.stringify(entries)).not.toContain('urlKey');
+  });
+
+  it('adds the bridge-only urlKey only when the launcher asks (WebView)', async () => {
+    const store = mkStore();
+    const { env, deliver } = makeEnv();
+    const net = installNetworkCapture({
+      captureResourceTiming: true,
+      resourceTiming: { env, urlKey: true },
+    });
+    net.resourceTiming?.provider.init(buildInit(store));
+    net.resourceTiming?.provider.start(options);
+    deliver(img({ name: 'https://example.com/a.js?v=1&x=%20y#frag' }));
+    const complete = ((await drainNetwork(store)) ?? []).map((r) => r.data as NetworkEvent)[1];
+    expect(complete?.custom?.urlKey).toBe('c93409be893f8e66');
+  });
+
+  it('honours captureNetworkDefaultSanitizer:false like every other row (the url stays as reported)', async () => {
+    const store = mkStore();
+    const { env, deliver } = makeEnv();
+    const net = installNetworkCapture({ captureResourceTiming: true, resourceTiming: { env } });
+    net.resourceTiming?.provider.init(buildInit(store));
+    net.resourceTiming?.provider.start(
+      createOptionsContainer({ [BugseeOption.CaptureNetworkDefaultSanitizer]: false }),
+    );
+    deliver(img());
+    const first = ((await drainNetwork(store)) ?? []).map((r) => r.data as NetworkEvent)[0];
+    expect(first?.url).toContain('SECRETKEYVALUE');
+  });
+
+  it('stops observing when the provider stops', () => {
+    const { env, state } = makeEnv();
+    const net = installNetworkCapture({ captureResourceTiming: true, resourceTiming: { env } });
+    net.resourceTiming?.provider.init(buildInit(mkStore()));
+    net.resourceTiming?.provider.start(options);
+    expect(state.disconnected).toBe(0);
+    net.resourceTiming?.provider.stop();
+    expect(state.disconnected).toBe(1);
+  });
+
+  it('lets a SSE/beacon leaf row of the umbrella claim an other entry (no duplicate for an EventSource)', async () => {
+    const store = mkStore();
+    const { env, deliver } = makeEnv();
+    const net = installNetworkCapture({ captureResourceTiming: true, resourceTiming: { env } });
+    net.resourceTiming?.provider.init(buildInit(store));
+    net.resourceTiming?.provider.start(options);
+    // an sse leaf row arrives on the umbrella (what the leaf emits when the page opens an EventSource)
+    (net.interceptor as unknown as { emit(s: NetworkStage, e: NetworkEvent): void }).emit(
+      'open',
+      netEvent({ mechanism: 'sse', url: 'https://api.example.com/stream', type: 'open' }),
+    );
+    deliver(
+      img({
+        name: 'https://api.example.com/stream',
+        initiatorType: 'other',
+        startTime: 4990,
+        responseEnd: 4995,
+        duration: 5,
+      }),
+    );
+    expect(await drainNetwork(store)).toBeUndefined();
   });
 });

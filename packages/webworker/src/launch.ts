@@ -25,6 +25,7 @@ import {
   createLogCaptureProvider,
   installNetworkCapture,
   installRejectionOrigins,
+  resolveResourceTimingInstall,
 } from '@bugsee/capture';
 import {
   asInternalClient,
@@ -79,6 +80,7 @@ import {
   isServiceWorker,
   normalizeTimeout,
   readCallerOptions,
+  reportGuarded,
   withGuardedOnError,
 } from '@bugsee/util';
 import { WORKER_APP_VERSION_HINT, warnToConsole } from './app-identity';
@@ -110,6 +112,8 @@ const SDK_VERSION = BUGSEE_SDK_VERSION;
 const DEFAULT_ENDPOINT = 'https://api.bugsee.com';
 // Browser/worker capture buffer ceiling (10 MB on browser/worker).
 const DEFAULT_MAX_DATA_SIZE_MB = 10;
+/** The default of `captureResourceTiming` in workers (#831): one constant per launch package, owner decision pending. */
+export const RESOURCE_TIMING_DEFAULT = false;
 
 /** Worker-local identifier of the `persist` switch: no cross-SDK identity. */
 const PERSIST_OPTION_KEY = 'com.bugsee.option.worker.persist';
@@ -140,6 +144,11 @@ export interface BugseeWorkerLaunchOptions {
   captureLogs?: boolean;
   /** Capture network (fetch/ws; xhr/sse/webtransport self-skip where the global is absent). Default true. */
   captureNetwork?: boolean;
+  /**
+   * Capture sub-resource rows from Resource Timing (#831): a leaf switch UNDER `captureNetwork`. A worker's own timeline holds almost nothing the SDK does not already intercept
+   * (`importScripts`, sub-workers). Default `false` for now (owner decision pending); only the boolean `true` enables it.
+   */
+  captureResourceTiming?: boolean;
   /** Capture request/response bodies (bounded read). Default true. */
   captureNetworkBodies?: boolean;
   /** Max captured request/response body size in bytes. Default 20480. */
@@ -522,8 +531,23 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
     client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
     const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
     const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
-    const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
+    const network = installNetworkCapture({
+      carrier,
+      captureBodies,
+      maxBodyBytes,
+      ...resolveResourceTimingInstall({
+        value: options.captureResourceTiming,
+        defaultOn: RESOURCE_TIMING_DEFAULT,
+        durationSec: maxRecordingTime,
+        maxDataSizeBytes: maxDataSize * 1024 * 1024,
+        report: (error) => reportGuarded(options.onError, error),
+      }),
+    });
     client.addCaptureProvider(network.provider);
+    // Sub-resource rows (#831): a worker's own timeline (importScripts / sub-workers; its fetches are intercepted), same gate.
+    if (network.resourceTiming !== undefined) {
+      client.addCaptureProvider(network.resourceTiming.provider);
+    }
     // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
 
@@ -725,6 +749,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
         }
         let drained = false;
         try {
+          network.resourceTiming?.source.flushHeld(); // held sub-resource rows are written before the pipeline stops (#831)
           const stopping = stopCore(timeout);
           observeDrain(wasLaunched);
           drained = await stopping;

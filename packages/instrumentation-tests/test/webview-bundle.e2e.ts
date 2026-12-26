@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 102 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26)
+const GZIP_BUDGET = 106 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26), to 106 by the #831 entry (2026-12-26)
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -285,7 +285,13 @@ const GZIP_BUDGET = 102 * KB; // LOWERED from 105 KiB to 94 (#730 size entry bel
 // Raised to 292 KiB (299,008 B) (2026-12-26, #803 part 2, measured on the shipped script): 295,574 B on the part-1 head to 297,359 B (+1,785): the matcher with no cache (ancestry walk, fresh reads on every call while a loss is live, 256-holder cap with a holds re-check, quiet-period sweep, bound clock). 1,649 B of headroom. Gzip 101,782 B to 102,367 B, over the old 100 KiB: raised to 101 KiB (103,424 B, 1,057 B of headroom).
 // Raised again (2026-12-26, #803 item 3): 299,067 B raw / 102,966 B gzip at the final head against 298,229 / 102,366 on main (+838 / +600): the same latch helper. Raw 292 to 293 KiB (300,032 B, 965 B of headroom); gzip stays at 101 KiB (103,424 B, 458 B of headroom).
 // (2026-12-26, #803 item 3, final head) 300,403 B raw / 103,432 B gzip against 299,067 / 102,966 at the previous measure (main 298,229 / 102,366 before this change): raw 293 to 294 KiB (301,056 B, 653 B of headroom), gzip 101 to 102 KiB (104,448 B, 1,016 B of headroom).
-const RAW_BUDGET = 294 * KB;
+// Raised to 300 KiB (307,200 B) (2026-12-26, #831, measured on the shipped script; the owner set no strict cap): 297,359 B on main (the #803 part 2 entry) to 304,955 B raw / 105,580 B gzip with sub-resource
+// rows (+7,596 raw; the 292 KiB limit, 299,008 B, exceeded by 5,947 B, and the 101 KiB gzip limit, 103,424 B, by 2,156 B). Real feature code: the Resource Timing source (observer, claim tables for the SDK's own
+// transports and failed loads, the token bucket and caps, the row builder with the 17 timing keys), its install helper, and the synchronous pure-JS SHA-256 behind the bridge-only `custom.urlKey` (no
+// `crypto.subtle` on http pages). 2,245 B of raw headroom, 2,964 B of gzip.
+// Raised to 302 KiB (309,248 B) (2026-12-26, #831 review fixes, measured on the shipped script): 304,955 B to 307,249 B raw (+2,294) from the pair-integrity and failure-claim fixes, the wall-clock anchor for stored rows and the bounded detector hold. 1,999 B of headroom; gzip stays under 106 KiB.
+// Re-measured after merging main (#803 item 3, 300,403 B raw / 103,432 B gzip) with #831: 310,545 B raw, 304 KiB (311,296 B) leaves 751 B of headroom.
+const RAW_BUDGET = 304 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /

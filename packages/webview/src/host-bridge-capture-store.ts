@@ -26,6 +26,14 @@ export interface HostBridgeCaptureStoreOptions {
   redactedFor?: (type: FileType) => boolean;
 }
 
+// The two rows of a sub-resource pair (#831) go out back to back with ONE `mono` reading: the `before` opens, the `complete` closes.
+// Only `mechanism: "resource"` network rows are paired; every other entry reads its own `mono`.
+const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | undefined => {
+  if (type !== 'network' || !serialized.includes('"mechanism":"resource"')) return undefined;
+  if (serialized.includes('"type":"before"')) return 'open';
+  return serialized.includes('"type":"complete"') ? 'close' : undefined;
+};
+
 /** Build the streaming capture store that posts every entry across the WebView boundary. Delegates the
  *  store logic to core's transport-agnostic `createStreamingCaptureStore`; the WebView specifics are the
  *  bridge sink + the WebView wire codec (`encode(entryMessage(...))`). */
@@ -40,5 +48,6 @@ export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions
     seq: opts.seq,
     paused: opts.paused,
     redactedFor: opts.redactedFor,
+    pairedMono,
   });
 }

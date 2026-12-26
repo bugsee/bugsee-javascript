@@ -114,6 +114,285 @@ describe('createNetworkCaptureProvider', () => {
     expect(captured.custom?.headers).toEqual({ authorization: 'secret' }); // sanitizer NOT applied
   });
 
+  it('a published filter store whose network filter is null (the default) still applies the default sanitizer', async () => {
+    const store = mkStore();
+    const source = mkSource();
+    publishFilters(createFilterStore(vi.fn())); // network: null
+    const p = createNetworkCaptureProvider(source);
+    p.init(buildInit(store));
+    p.start(options);
+    source.emit('complete', netEvent({ url: 'https://api/x?api_key=QUERYAPIKEYSECRET&plain=v' }));
+    const captured = (await drainNetwork(store))?.[0]?.data as NetworkEvent;
+    expect(captured.url).toBe('https://api/x?api_key=%3Credacted%3E&plain=v');
+  });
+
+  describe('sub-resource pairs (#831) live and die together', () => {
+    const T0 = Date.now();
+    const pairOf = (id: string) => [
+      netEvent({
+        id,
+        sequence: id,
+        mechanism: 'resource',
+        initiator: 'script',
+        type: 'before',
+        url: 'https://x/a.js',
+        timestamp: T0,
+        finish: T0 + 50,
+      }),
+      netEvent({
+        id,
+        sequence: id,
+        mechanism: 'resource',
+        initiator: 'script',
+        type: 'complete',
+        url: 'https://x/a.js',
+        timestamp: T0 + 50,
+      }),
+    ];
+    const run = async (
+      filter: ((e: NetworkEvent) => NetworkEvent | null) | undefined,
+      events: NetworkEvent[],
+    ) => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      if (filter) filters.network = filter;
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of events) source.emit(e.type, e);
+      return ((await drainNetwork(store)) ?? []).map((e) => (e.data as NetworkEvent).type);
+    };
+
+    it('writes both rows when nothing vetoes', async () => {
+      expect(await run(undefined, pairOf('p1'))).toEqual(['before', 'complete']);
+    });
+    it('a vetoed before takes its complete with it (never a lone complete)', async () => {
+      expect(await run((e) => (e.type === 'before' ? null : e), pairOf('p1'))).toEqual([]);
+    });
+    it('a vetoed complete is not honoured once its before is out (never a lone before)', async () => {
+      expect(await run((e) => (e.type === 'complete' ? null : e), pairOf('p1'))).toEqual([
+        'before',
+        'complete',
+      ]);
+    });
+    it('a stored pair (no finish: browser/Electron/worker) passes through with its own timestamps', async () => {
+      const [b, c] = pairOf('p1').map((e) => {
+        const { finish: _finish, ...rest } = e;
+        return rest as NetworkEvent;
+      });
+      const store = mkStore();
+      const source = mkSource();
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of [b, c] as NetworkEvent[]) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.timestamp])).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('finish');
+    });
+
+    it('a filter cannot put finish on a stored pair, nor bend the complete via a made-up one (bridge-only)', async () => {
+      const stored = pairOf('p1').map((e) => {
+        const { finish: _f, ...rest } = e;
+        return rest as NetworkEvent;
+      });
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = (e) => (e.type === 'before' ? { ...e, finish: Number.NaN } : e);
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of stored) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.timestamp])).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('finish');
+    });
+
+    it('the written complete stays a resource complete whatever a filter did to its type or mechanism', async () => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = (e) =>
+        e.type === 'complete' ? { ...e, type: 'error', mechanism: 'fetch' } : e;
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of pairOf('p1')) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.mechanism])).toEqual([
+        ['before', 'resource'],
+        ['complete', 'resource'],
+      ]);
+    });
+
+    const rowsOf = async (
+      filter: (e: NetworkEvent) => NetworkEvent | null,
+      events: NetworkEvent[],
+    ) => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = filter;
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of events) source.emit(e.type, e);
+      return ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+    };
+    const storedPair = () =>
+      pairOf('p1').map((e) => {
+        const { finish: _f, ...rest } = e;
+        return rest as NetworkEvent;
+      });
+    const edit = (e: NetworkEvent, change: (x: Record<string, unknown>) => void): NetworkEvent => {
+      change(e as unknown as Record<string, unknown>); // in place: the filter returns the very object it was given
+      return e;
+    };
+
+    it('a filter that edits the before IN PLACE cannot slip past the pair checks', async () => {
+      // deleting finish on a bridge pair, or changing the id or timestamp, drops the whole pair (never a lone row)
+      for (const change of [
+        (x: Record<string, unknown>) => {
+          x.finish = undefined;
+        },
+        (x: Record<string, unknown>) => {
+          x.id = 'other';
+        },
+        (x: Record<string, unknown>) => {
+          x.timestamp = Number.NaN;
+        },
+      ]) {
+        expect(
+          await rowsOf((e) => (e.type === 'before' ? edit(e, change) : e), pairOf('p1')),
+        ).toEqual([]);
+      }
+      // adding finish in place on a stored pair neither reaches the file nor bends the complete
+      const rows = await rowsOf(
+        (e) => (e.type === 'before' ? edit(e, (x) => (x.finish = T0 + 9_999)) : e),
+        storedPair(),
+      );
+      expect(rows.map((r) => [r.type, r.timestamp])).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('finish');
+    });
+
+    it('a filter cannot put finish on the written complete (stored or bridge)', async () => {
+      const add = (e: NetworkEvent) => (e.type === 'complete' ? { ...e, finish: T0 + 7 } : e);
+      const stored = await rowsOf(add, storedPair());
+      expect(stored).toHaveLength(2);
+      expect(JSON.stringify(stored)).not.toContain('finish');
+      const bridge = await rowsOf(add, pairOf('p1'));
+      expect(bridge.find((r) => r.type === 'complete')).not.toHaveProperty('finish');
+    });
+
+    it('a filter that turns the before into another kind of row drops the pair', async () => {
+      for (const tamper of [
+        (e: NetworkEvent) => ({ ...e, mechanism: 'fetch' as const }),
+        (e: NetworkEvent) => ({ ...e, type: 'complete' as const }),
+        (e: NetworkEvent) => ({ ...e, initiator: undefined }),
+      ]) {
+        expect(await rowsOf((e) => (e.type === 'before' ? tamper(e) : e), pairOf('p1'))).toEqual(
+          [],
+        );
+      }
+    });
+
+    it('a complete a filter stripped of its initiator gets it back from the resource', async () => {
+      const rows = await rowsOf(
+        (e) => (e.type === 'complete' ? { ...e, initiator: undefined } : e),
+        pairOf('p1'),
+      );
+      const before = rows.find((r) => r.type === 'before');
+      expect(rows.find((r) => r.type === 'complete')?.initiator).toBe(before?.initiator);
+      expect(before?.initiator).toBeTruthy();
+    });
+
+    it('a throwing filter on resource rows reports ONCE per session, yet every row is still dropped safely', async () => {
+      const store = mkStore();
+      const source = mkSource();
+      const onError = vi.fn();
+      const filters = createFilterStore(onError);
+      filters.network = (e) => {
+        if (e.mechanism === 'resource') throw new Error('bad');
+        return e;
+      };
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const id of ['p1', 'p2', 'p3']) for (const e of pairOf(id)) source.emit(e.type, e);
+      // each throwing `before` drops its pair; each `complete` is then written through the sanitizer only when its before was kept: none
+      expect(await drainNetwork(store)).toBeUndefined();
+      expect(onError).toHaveBeenCalledTimes(1);
+      // an ordinary request's filter throw is unaffected: still reported each time
+      filters.network = () => {
+        throw new Error('other');
+      };
+      source.emit('complete', netEvent({ id: 'n1' }));
+      source.emit('complete', netEvent({ id: 'n2' }));
+      expect(onError).toHaveBeenCalledTimes(3);
+      // a new session (stop, start) reports again, once
+      filters.network = (e) => {
+        if (e.mechanism === 'resource') throw new Error('bad');
+        return e;
+      };
+      p.stop();
+      p.start(options);
+      for (const id of ['p4', 'p5']) for (const e of pairOf(id)) source.emit(e.type, e);
+      expect(onError).toHaveBeenCalledTimes(4);
+    });
+
+    it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {
+      for (const tamper of [
+        (e: NetworkEvent) => ({ ...e, finish: undefined }),
+        (e: NetworkEvent) => ({ ...e, finish: Number.NaN }),
+        (e: NetworkEvent) => ({ ...e, finish: e.timestamp - 1 }),
+        (e: NetworkEvent) => ({ ...e, id: 'other' }),
+        (e: NetworkEvent) => ({ ...e, timestamp: Number.NaN }),
+      ]) {
+        expect(await run((e) => (e.type === 'before' ? tamper(e) : e), pairOf('p1'))).toEqual([]);
+      }
+    });
+
+    it('the written complete keeps the finish the before carried, whatever a filter did to its timestamp or id', async () => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = (e) => (e.type === 'complete' ? { ...e, timestamp: 9, id: 'x' } : e);
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of pairOf('p1')) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.id, r.timestamp])).toEqual([
+        ['before', 'p1', T0],
+        ['complete', 'p1', T0 + 50],
+      ]);
+    });
+
+    it('a complete without its before, or with another pair before it, is dropped', async () => {
+      const [, lone] = pairOf('p1');
+      expect(await run(undefined, [lone as NetworkEvent])).toEqual([]);
+      const [b2] = pairOf('p2');
+      expect(await run(undefined, [b2 as NetworkEvent, lone as NetworkEvent])).toEqual(['before']);
+    });
+  });
+
   it('drops a network event when the filter returns null', async () => {
     const store = mkStore();
     const source = mkSource();
@@ -222,10 +501,14 @@ describe('createNetworkCaptureProvider', () => {
     const p = createNetworkCaptureProvider(source);
     p.init(buildInit(store));
     p.start(options);
+    // A sub-resource `complete` without its `before` is dropped by design (#831), so that mechanism is exercised through its `before`.
+    const stage = mechanism === 'resource' ? 'before' : 'complete';
     source.emit(
-      'complete',
+      stage,
       netEvent({
         mechanism,
+        type: stage,
+        ...(mechanism === 'resource' ? { finish: Date.now(), initiator: 'script' } : {}),
         custom: undefined,
         url: 'https://api/m;key=S1/x?Code=S2&%6Bey=S3&keyword=ok&redirect=https%3A%2F%2Fb%2Fcb%3Fcode%3DS4#code=S5&key=S6',
       }),

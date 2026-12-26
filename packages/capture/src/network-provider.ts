@@ -17,7 +17,7 @@ import {
   sanitizeHeaders,
   sanitizeUrl,
 } from '@bugsee/protocol';
-import { ObjectFreeze } from '@bugsee/util';
+import { NumberIsFinite, ObjectFreeze } from '@bugsee/util';
 
 import { absolutizeUrl } from './absolutize-url';
 import { sanitizeServerText } from './server-text';
@@ -165,6 +165,11 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   readonly controllingOption = BugseeOption.CaptureNetwork;
   readonly #sources: readonly NetworkSource[];
   #offs: Array<() => void> = [];
+  /** The latest sub-resource pair's `before` decision (its two rows go out back to back). */
+  #resourcePair: { id: string; kept: boolean; finish: number | undefined } | undefined;
+  #pairOfComplete: { id: string; finish: number | undefined } | undefined;
+  /** A throwing user filter on resource rows is reported once per session (every throw still drops the row): a page loads hundreds. */
+  #resourceFilterErrorReported = false;
   #sanitizeDefault = true;
   #captureBodies = true;
   #maxBodyBytes = 20480;
@@ -193,6 +198,7 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   }
 
   protected onStart(options: OptionsContainer): void {
+    this.#resourceFilterErrorReported = false; // a new session reports again
     // The built-in PII sanitizer is gated by its option (default on); a user network filter supersedes
     // it entirely (Android XOR rule — the exact same rule as Android's BugseeCaptureDataProviderNetwork:
     // installing a filter callback there ALSO fully replaces, rather than composes with, the SDK's own
@@ -232,17 +238,81 @@ class NetworkCaptureProvider extends CaptureProviderBase {
         // other stage of the same logical request. A filter that wants to veto a WHOLE request (e.g. by
         // URL) must recognize it on every stage it sees (matching by `event.id` if it wants to remember
         // "already vetoed this one") and return null from every stage's call, not just one.
+        // EXCEPTION: the two rows of a sub-resource pair (`mechanism: 'resource'`, #831) are one unit (see below).
         const event = absolutize(this.#gateBody(raw));
         const filters = getFilters();
-        if (filters?.network) {
-          const out = runFilter(filters.network, event, filters.onError);
+        // The two rows of a sub-resource pair (#831) live and die together (a native host drops a lone `complete`, and a lone
+        // `before` has no finish to match): the `before` is filtered like any row, and its `complete` follows that decision.
+        const isResource = event.mechanism === 'resource';
+        const isCompleteOfPair = isResource && event.type === 'complete';
+        if (isCompleteOfPair) {
+          const pair = this.#resourcePair;
+          this.#resourcePair = undefined;
+          if (pair?.id !== event.id || !pair.kept) return;
+          this.#pairOfComplete = pair;
+        }
+        // A veto of a pair's `complete` is not honoured (its `before` is already out): it is written, redacted.
+        // The filter gets a COPY of a resource row: an edit in place must not change what the pair checks below compare against.
+        let out = filters?.network
+          ? runFilter(
+              filters.network,
+              isResource ? { ...event } : event,
+              isResource
+                ? (error) => {
+                    if (this.#resourceFilterErrorReported) return;
+                    this.#resourceFilterErrorReported = true;
+                    filters.onError(error);
+                  }
+                : filters.onError,
+            )
+          : this.#sanitizeDefault
+            ? sanitize(event)
+            : event;
+        if (isResource && event.type === 'before') {
+          // A filter that rewrote the `before` into an invalid one (a changed id, a non-finite time, and on a bridge row a missing or
+          // earlier-than-start `finish`) drops the pair.
+          const bridge = event.finish !== undefined;
           if (out !== null) {
-            this.capture('network', out.timestamp, out);
+            const finish = out.finish;
+            if (
+              out.id !== event.id ||
+              out.type !== 'before' ||
+              out.mechanism !== 'resource' ||
+              typeof out.initiator !== 'string' ||
+              !NumberIsFinite(out.timestamp) ||
+              (bridge &&
+                (typeof finish !== 'number' || !NumberIsFinite(finish) || finish < out.timestamp))
+            ) {
+              out = null;
+            }
           }
-        } else if (this.#sanitizeDefault) {
-          this.capture('network', event.timestamp, sanitize(event));
-        } else {
-          this.capture('network', event.timestamp, event);
+          if (out !== null && !bridge) {
+            // `finish` is bridge-only: a stored `before` never carries it, whatever a filter added.
+            const { finish: _drop, ...stored } = out;
+            out = stored;
+          }
+          this.#resourcePair = {
+            id: event.id,
+            kept: out !== null,
+            finish: bridge ? out?.finish : undefined,
+          };
+        }
+        if (isCompleteOfPair) {
+          const pair = this.#pairOfComplete as { id: string; finish: number | undefined };
+          // On a bridge pair the complete's timestamp is the finish the `before` carried, whatever a filter did to it.
+          // `finish` is bridge-only and lives on the `before`: never on the written complete.
+          const { finish: _finish, ...written } = out ?? sanitize(event);
+          const timestamp = pair.finish ?? written.timestamp;
+          this.capture('network', timestamp, {
+            ...written,
+            id: pair.id,
+            type: 'complete',
+            mechanism: 'resource',
+            initiator: typeof written.initiator === 'string' ? written.initiator : event.initiator,
+            timestamp,
+          });
+        } else if (out !== null) {
+          this.capture('network', out.timestamp, out);
         }
       }),
     );
@@ -266,7 +336,8 @@ class NetworkCaptureProvider extends CaptureProviderBase {
  *    top of it (XOR, not AND).
  *  - A filter's veto (returning `null`) applies to the ONE stage-entry it was called with (`before`,
  *    `complete`, `error`, …), not the whole logical request — a request that emits multiple stages
- *    needs the filter to veto each of them.
+ *    needs the filter to veto each of them. EXCEPTION: a sub-resource pair (`mechanism: 'resource'`) is vetoed
+ *    by its `before` (the `complete` follows; a veto of the `complete` alone is ignored).
  */
 export function createNetworkCaptureProvider(...sources: NetworkSource[]): CaptureProvider {
   return new NetworkCaptureProvider('network', sources);

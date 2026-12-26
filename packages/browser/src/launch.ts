@@ -29,6 +29,7 @@ import {
   isTraceSuppression,
   mergeOriginRecorders,
   type NetworkCapture,
+  resolveResourceTimingInstall,
   type TraceSample,
   type TraceSuppression,
   withoutTraceNames,
@@ -229,6 +230,8 @@ const DEFAULT_ENDPOINT = 'https://api.bugsee.com';
 // events fill (BGSVIEWER-12). A bigger in-memory window is a real heap cost (about 2x its serialized size); what the streaming
 // export changes is the REPORT-TIME copy of it, which used to add another 1-2x (docs/design/streaming-export.md section 9).
 const DEFAULT_MAX_DATA_SIZE_MB = 20;
+/** The default of `captureResourceTiming` in the browser (#831): one constant per launch package, owner decision pending (the WebView's is ON). */
+export const RESOURCE_TIMING_DEFAULT = false;
 const DEFAULT_DURABLE_MAX_DATA_SIZE_MB = 30;
 
 // Browser launch-option definitions = the shared cross-runtime set plus the browser's own maxDataSize
@@ -556,6 +559,12 @@ export interface BugseeLaunchOptions {
   captureBreadcrumbs?: boolean;
   /** Capture network (fetch/xhr/ws/sse/webtransport). Default true. */
   captureNetwork?: boolean;
+  /**
+   * Capture sub-resource rows (scripts, stylesheets, images, fonts, frames the page loads by itself) from Resource Timing: a leaf switch UNDER `captureNetwork`
+   * (#831). The rows carry `mechanism: 'resource'` and no headers or bodies; a status only when the engine exposes one. A `fetch`/XHR/beacon the SDK
+   * intercepts never appears twice. Default `false` for now (the default outside the WebView is pending an owner decision); only the boolean `true` enables it.
+   */
+  captureResourceTiming?: boolean;
   /** Capture request/response bodies (bounded read). Default true. */
   captureNetworkBodies?: boolean;
   /**
@@ -1890,8 +1899,24 @@ async function buildLaunchGuarded(
     client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
     const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
     const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
-    const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
+    const network = installNetworkCapture({
+      carrier,
+      captureBodies,
+      maxBodyBytes,
+      ...resolveResourceTimingInstall({
+        value: options.captureResourceTiming,
+        defaultOn: RESOURCE_TIMING_DEFAULT,
+        durationSec: resolved.options.get(BugseeOption.Duration, 60),
+        maxDataSizeBytes:
+          resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB) * 1024 * 1024,
+        report: (error) => reportGuarded(options.onError, error),
+      }),
+    });
     client.addCaptureProvider(network.provider);
+    // Sub-resource rows (#831): their own provider (never the umbrella), the same captureNetwork gate.
+    if (network.resourceTiming !== undefined) {
+      client.addCaptureProvider(network.resourceTiming.provider);
+    }
     // Failed <img>/<script>/<link>/media loads fire a NON-bubbling `error` on the element: a capture-phase window listener
     // (#492) feeds a SECOND network provider, so they take the same option/redaction/filter path as fetch/xhr but never
     // reach the umbrella (its http-error detector and APM spans would take them for real fetch requests).
@@ -1906,6 +1931,8 @@ async function buildLaunchGuarded(
       client.addCaptureProvider(
         createNetworkSourceProvider('network-resource-errors', resourceErrorSource),
       );
+      // A load that source reports as failed is not written a second time as a sub-resource row (#831).
+      network.resourceTiming?.source.addFailureSource(resourceErrorSource);
     }
     // ONE lifecycle tracker over the injected window+document, shared by the traces' connection/app_state
     // producers and the events source: the listeners are bound in a single place. (Orientation, screen size, fps and
@@ -2744,6 +2771,8 @@ async function buildLaunchGuarded(
       () => {
         // First: the flush below may assemble a report, and `pagehide` fires before visibility reads hidden (#519).
         (options.scheduler as Partial<BackgroundScheduler> | undefined)?.markLeaving?.();
+        // Sub-resource rows still waiting out the failed-load hold are written now, so the store commit below keeps them (#831).
+        network.resourceTiming?.source.flushHeld();
         void captureStore.flush?.();
         void publicClient.flush(PAGE_HIDE_FLUSH_MS);
       },
@@ -2902,6 +2931,7 @@ async function buildLaunchGuarded(
         stopReplayCheckout?.();
         let drained = false;
         try {
+          network.resourceTiming?.source.flushHeld(); // held sub-resource rows are written before the pipeline stops (#831)
           const stopping = stopCore(timeout);
           observeDrain(wasLaunched);
           drained = await stopping;

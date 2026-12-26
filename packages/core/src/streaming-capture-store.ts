@@ -40,6 +40,12 @@ export interface StreamingCaptureStoreOptions {
   paused?: () => boolean;
   /** Redaction provenance per file type. Default no. */
   redactedFor?: (type: FileType) => boolean;
+  /**
+   * Two entries posted back to back that must carry ONE `mono` reading (the two rows of a sub-resource: a native host gives both the same
+   * clock offset). `'open'` reads `mono` fresh and keeps it for the next entry; `'close'` reuses the kept reading (once) when there is one.
+   * Anything else (the default) reads its own. Nothing is shared with an entry that is not marked, however close in time.
+   */
+  pairedMono?: (type: FileType, serialized: string) => 'open' | 'close' | undefined;
 }
 
 function ambientPerformance(): { now(): number; timeOrigin: number } {
@@ -70,6 +76,22 @@ export function createStreamingCaptureStore(opts: StreamingCaptureStoreOptions):
   const nextSeq = opts.seq ?? ((): number => internal++);
   const paused = opts.paused ?? ((): boolean => false);
   const redactedFor = opts.redactedFor ?? ((): boolean => false);
+  const pairing = opts.pairedMono;
+  let openMono: number | undefined;
+  const monoFor = (record: StoredEntry): number => {
+    const role = pairing?.(record.type, record.serialized);
+    if (role === 'open') {
+      openMono = now();
+      return openMono;
+    }
+    if (role === 'close' && openMono !== undefined) {
+      const shared = openMono;
+      openMono = undefined;
+      return shared;
+    }
+    openMono = undefined; // an unpaired entry in between breaks the pair
+    return now();
+  };
 
   return {
     add(record: StoredEntry): void {
@@ -83,7 +105,7 @@ export function createStreamingCaptureStore(opts: StreamingCaptureStoreOptions):
           type: record.type,
           seq: nextSeq(),
           timestamp: record.timestamp,
-          mono: now(),
+          mono: monoFor(record),
           timeOrigin,
           payload: record.serialized,
           redacted: redactedFor(record.type),
