@@ -104,7 +104,7 @@ export function createFrameSink(opts: {
             return realm.setTimeout?.(fn, ms);
           } catch (error) {
             onError?.(error);
-            return undefined;
+            return false; // the timer could not be set: the caller must not believe one is pending
           }
         }
       : undefined);
@@ -119,8 +119,7 @@ export function createFrameSink(opts: {
       return;
     }
     if (ring.length > 0 && retries++ < RETRY_LIMIT && typeof timer === 'function') {
-      armed = true;
-      timer(retry, RETRY_MS);
+      armed = timer(retry, RETRY_MS) !== false;
     }
   };
 
@@ -137,9 +136,8 @@ export function createFrameSink(opts: {
           ring.shift();
         }
         if (!armed && typeof timer === 'function') {
-          armed = true;
           retries = 0;
-          timer(retry, RETRY_MS);
+          armed = timer(retry, RETRY_MS) !== false;
         }
         return;
       }

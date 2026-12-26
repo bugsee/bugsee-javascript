@@ -311,4 +311,19 @@ describe('createFrameSink: a buffered row older than 4 s is dropped, never sent 
     timers[0]?.();
     expect(got).toEqual(['b', 'c']);
   });
+
+  it('a timer that could not be set does not leave the sink believing one is pending: the next post tries again', () => {
+    let attempts = 0;
+    const sink = createFrameSink({
+      global: {},
+      transport: 'android',
+      setTimeout: () => {
+        attempts++;
+        return false; // the guarded realm timer reports a throw this way
+      },
+    });
+    sink.post('1');
+    sink.post('2');
+    expect(attempts).toBe(2);
+  });
 });
