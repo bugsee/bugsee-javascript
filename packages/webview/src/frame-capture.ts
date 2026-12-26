@@ -308,7 +308,8 @@ export function startFrameCapture(
       | undefined;
     const id = typeof data?.id === 'string' ? data.id : '';
     const stage = typeof data?.type === 'string' ? data.type : '';
-    const mechanism = typeof data?.mechanism === 'string' ? data.mechanism : '';
+    const rawMechanism = data?.mechanism;
+    const mechanism = typeof rawMechanism === 'string' ? rawMechanism : '';
     const payload = entry.serialize();
     const timestamp = clampToDateRange(entry.timestamp, Date.now());
     const build = (body: string): string =>
