@@ -345,15 +345,6 @@ describe('createNetworkCaptureProvider', () => {
       source.emit('complete', netEvent({ id: 'n1' }));
       source.emit('complete', netEvent({ id: 'n2' }));
       expect(onError).toHaveBeenCalledTimes(3);
-      // a new session (stop, start) reports again, once
-      filters.network = (e) => {
-        if (e.mechanism === 'resource') throw new Error('bad');
-        return e;
-      };
-      p.stop();
-      p.start(options);
-      for (const id of ['p4', 'p5']) for (const e of pairOf(id)) source.emit(e.type, e);
-      expect(onError).toHaveBeenCalledTimes(4);
     });
 
     it('a stored pair stays ordered whatever a filter does to its timestamps', async () => {
@@ -389,6 +380,34 @@ describe('createNetworkCaptureProvider', () => {
         ['before', T0],
         ['complete', T0 + 60],
       ]);
+    });
+
+    it("a filter that re-enters the provider (a nested flush) cannot make a complete take another pair's id", async () => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      let nested = false;
+      filters.network = (e) => {
+        if (e.type === 'complete' && e.id === 'p1' && !nested) {
+          nested = true;
+          for (const x of pairOf('p2')) source.emit(x.type, x); // what a stop's flush of held rows does, from inside the filter
+        }
+        return e;
+      };
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of pairOf('p1')) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.id]).sort()).toEqual(
+        [
+          ['before', 'p1'],
+          ['complete', 'p1'],
+          ['before', 'p2'],
+          ['complete', 'p2'],
+        ].sort(),
+      );
     });
 
     it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {

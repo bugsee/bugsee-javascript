@@ -2326,10 +2326,11 @@ describe('captureResourceTiming (worker)', () => {
     ]);
   });
 
-  it('is ON by default in workers (owner decision 2026-12-26), and `false` opts out', () => {
+  it('is ON by default in workers (owner decision 2026-12-26), and `false` opts out', async () => {
     stubObserver();
-    track('tok', baseOptions({ captureNetwork: true }));
+    const first = track('tok', baseOptions({ captureNetwork: true }));
     expect(observers).toHaveLength(1);
+    await first.stop(); // a second launch on the same carrier would return the running client without reading the option
     observers.length = 0;
     track('tok', baseOptions({ captureNetwork: true, captureResourceTiming: false }));
     expect(observers).toHaveLength(0);

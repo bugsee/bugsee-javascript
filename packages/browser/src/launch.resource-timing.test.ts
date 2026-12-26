@@ -115,6 +115,8 @@ describe('captureResourceTiming (browser)', () => {
   it('a heavy page (2,000 resources delivered at once) is bounded by the token bucket: the 100-resource burst, never half a pair', async () => {
     stubObserver();
     const { store } = await start({ captureNetwork: true });
+    // a frozen clock: the bucket cannot refill during the delivery, however slow the runner is
+    const frozen = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
     deliver(
       ...Array.from({ length: 2_000 }, (_, i) =>
         entry({ name: `https://cdn.example.com/img/${i}.png` }),
@@ -123,6 +125,7 @@ describe('captureResourceTiming (browser)', () => {
     const rows = (await networkRows(store)).filter((r) => r.mechanism === 'resource');
     expect(rows).toHaveLength(200); // burst 100 resources = 200 rows; the per-session cap (5,000 rows) and the maxDataSize share are unit-tested in resource-timing-source.test.ts
     expect(rows.filter((r) => r.type === 'before')).toHaveLength(100);
+    frozen.mockRestore();
   });
 
   it('captureResourceTiming:true writes redacted before+complete rows and never a bridge-only urlKey', async () => {

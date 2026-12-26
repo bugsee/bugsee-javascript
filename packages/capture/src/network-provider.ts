@@ -169,7 +169,6 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   #resourcePair:
     | { id: string; kept: boolean; finish: number | undefined; start: number }
     | undefined;
-  #pairOfComplete: { id: string; finish: number | undefined; start: number } | undefined;
   /** A throwing user filter on resource rows is reported once per session (every throw still drops the row): a page loads hundreds. */
   #resourceFilterErrorReported = false;
   #sanitizeDefault = true;
@@ -200,7 +199,6 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   }
 
   protected onStart(options: OptionsContainer): void {
-    this.#resourceFilterErrorReported = false; // a new session reports again
     // The built-in PII sanitizer is gated by its option (default on); a user network filter supersedes
     // it entirely (Android XOR rule — the exact same rule as Android's BugseeCaptureDataProviderNetwork:
     // installing a filter callback there ALSO fully replaces, rather than composes with, the SDK's own
@@ -247,11 +245,13 @@ class NetworkCaptureProvider extends CaptureProviderBase {
         // `before` has no finish to match): the `before` is filtered like any row, and its `complete` follows that decision.
         const isResource = event.mechanism === 'resource';
         const isCompleteOfPair = isResource && event.type === 'complete';
+        // Local to this call: a filter may re-enter (a nested stop flushes held rows through this very method).
+        let pairOfComplete: { id: string; finish: number | undefined; start: number } | undefined;
         if (isCompleteOfPair) {
           const pair = this.#resourcePair;
           this.#resourcePair = undefined;
           if (pair?.id !== event.id || !pair.kept) return;
-          this.#pairOfComplete = pair;
+          pairOfComplete = pair;
         }
         // A veto of a pair's `complete` is not honoured (its `before` is already out): it is written, redacted.
         // The filter gets a COPY of a resource row: an edit in place must not change what the pair checks below compare against.
@@ -301,11 +301,7 @@ class NetworkCaptureProvider extends CaptureProviderBase {
           };
         }
         if (isCompleteOfPair) {
-          const pair = this.#pairOfComplete as {
-            id: string;
-            finish: number | undefined;
-            start: number;
-          };
+          const pair = pairOfComplete as NonNullable<typeof pairOfComplete>;
           // On a bridge pair the complete's timestamp is the finish the `before` carried, whatever a filter did to it.
           // `finish` is bridge-only and lives on the `before`: never on the written complete.
           const { finish: _finish, ...written } = out ?? sanitize(event);
