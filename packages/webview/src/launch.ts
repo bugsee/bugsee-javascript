@@ -1265,9 +1265,7 @@ export function launchWithSeams(
       }
       torn = true;
       judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
-      // Contained: `torn` is already set, so a throw here (the page owns the timers `obscuring.stop()` clears) would otherwise skip `bye` and the
-      // slot cleanup for good, and a retried stop() would be turned away.
-      neverThrow(() => obscuring?.stop(), undefined); // detach the secure-area observers/listeners
+      obscuring?.stop(); // detach the secure-area observers/listeners (the channel guards it: a throwing page-owned clearTimeout cannot escape)
       clearShadowErrorSink(shadowSink);
       // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
       // launch in the same task must not leak the old incident into the new session's stream. Releasing hands it on synchronously.

@@ -1522,6 +1522,36 @@ describe('launch (webview)', () => {
           .filter((d) => d.name === name)
           .map((d) => d.value);
 
+      it('a page-owned clearTimeout that throws inside stop() is contained by the obscuring channel guard: the bye is posted, the slot is released and a new launch is accepted (a regression guard: it holds with or without a wrapper in stop())', async () => {
+        const fake = fakeGlobal();
+        const w = fakeWin();
+        const dom = fakeDomDocument();
+        Object.assign(dom.document, { visibilityState: 'visible' });
+        const carrier = {};
+        const a = launch(
+          'tok',
+          baseOptions({
+            global: fake.global,
+            window: w.win,
+            document: dom.document as unknown as Document,
+            carrier,
+          }),
+        );
+        const spy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {
+          throw new Error('hostile clearTimeout');
+        });
+        try {
+          await a.stop();
+          expect(spy).toHaveBeenCalled(); // the hostile clearTimeout really ran inside stop()
+        } finally {
+          spy.mockRestore();
+        }
+        expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1); // the teardown went on to the bye
+        const b = track('tok', baseOptions({ global: fake.global, carrier })); // the slot was released
+        b.event('alive');
+        expect(JSON.stringify(fake.msgs())).toContain('alive');
+      });
+
       it('does NOT write the host-owned displays trace, and streams timer-drift lag from the INJECTED window; none from a hidden page', async () => {
         stubSensors();
         vi.stubGlobal('screen', { width: 360, height: 640 });
