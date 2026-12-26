@@ -4998,6 +4998,42 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     ...over,
   });
 
+  it('held entries (hidden status, element initiator) are written on pagehide and on stop(), not lost with the 100 ms timer (#831)', async () => {
+    const heldEntry = (name: string) =>
+      entry({ name, initiatorType: 'img', responseStatus: 0, encodedBodySize: 0 });
+    for (const trigger of ['pagehide', 'stop'] as const) {
+      const o = stubObserver();
+      const fake = fakeGlobal();
+      const listeners = new Map<string, Array<(e: Event) => void>>();
+      const win = {
+        addEventListener: (t: string, l: (e: Event) => void) =>
+          listeners.set(t, [...(listeners.get(t) ?? []), l]),
+        removeEventListener: (t: string, l: (e: Event) => void) =>
+          listeners.set(
+            t,
+            (listeners.get(t) ?? []).filter((x) => x !== l),
+          ),
+      };
+      const client = track(
+        'tok',
+        baseOptions({
+          global: fake.global,
+          window: win as never,
+          captureNetwork: true,
+          captureResourceTiming: true,
+        }),
+      );
+      o.deliver(heldEntry(`https://cdn.example.com/${trigger}.png`));
+      expect(resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource')).toEqual([]);
+      if (trigger === 'pagehide')
+        for (const l of listeners.get('pagehide') ?? []) l(new Event('pagehide'));
+      else await client.stop();
+      const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
+      expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
+      if (trigger === 'stop') expect(listeners.get('pagehide')).toEqual([]);
+    }
+  });
+
   it('opted in (captureResourceTiming: true): before+complete rows with the marker, the initiator and the bridge-only urlKey', () => {
     const o = stubObserver();
     const fake = fakeGlobal();

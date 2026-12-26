@@ -1269,6 +1269,14 @@ export function launchWithSeams(
     obscuring?.start();
   }
 
+  // Entries still waiting out the failed-load hold (100 ms) are written when the page is hidden and when the client stops, as in the
+  // browser: otherwise the last failed loads of a navigation (the ones a report most needs) would be dropped with the timer (#831).
+  const flushHeldRows = (): void => {
+    neverThrow(() => network.resourceTiming?.source.flushHeld(), options.onError);
+  };
+  if (network.resourceTiming !== undefined) {
+    neverThrow(() => win?.addEventListener('pagehide', flushHeldRows), options.onError);
+  }
   // The public client. stop() clears the per-WebView carrier slot and makes the control global INERT — the
   // binding is non-configurable and cannot be removed, so a later launch() re-points the session
   // behind it rather than starting from a fresh binding.
@@ -1285,6 +1293,8 @@ export function launchWithSeams(
       if (releasing) {
         return stopCore(timeout);
       }
+      flushHeldRows(); // held sub-resource rows cross before the stream ends
+      neverThrow(() => win?.removeEventListener('pagehide', flushHeldRows), options.onError);
       torn = true;
       judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
       obscuring?.stop(); // detach the secure-area observers/listeners
