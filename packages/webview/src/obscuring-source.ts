@@ -84,6 +84,8 @@ export interface SecureDocument extends Pick<QueryRoot, 'querySelectorAll' | 'ac
   /** Resize-observed with `documentElement` (layout-only changes; a replaced body is picked up on the mutation); mutation observation is the document itself. */
   body?: unknown;
   documentElement?: unknown;
+  /** `document.head`: a batch whose every record lies inside it is coalesced onto the sampler (#848); without one every batch scans at once. */
+  head?: { contains?(node: unknown): boolean } | null;
   /** `document.fonts` (FontFaceSet): `ready` and `loadingdone` signal a layout-moving font swap. */
   fonts?: {
     ready?: PromiseLike<unknown>;
@@ -112,7 +114,11 @@ export type MutationObserverCtor = new (
     }>,
   ) => void,
 ) => MutationObserverLike;
-export type ResizeObserverCtor = new (callback: () => void) => MutationObserverLike;
+interface ResizeObserverLike extends MutationObserverLike {
+  /** Optional: a ResizeObserver has it, a minimal stand-in may not (then a let-go element simply stays observed until `disconnect`). */
+  unobserve?(target: unknown): void;
+}
+export type ResizeObserverCtor = new (callback: () => void) => ResizeObserverLike;
 
 /**
  * The answer when secure areas CANNOT be computed: obscure the whole frame.
@@ -448,15 +454,40 @@ export function createObscuringSource(opts: {
       characterData: true, // a text-node change can move/resize a secure element (legacy parity)
     };
     let observer: MutationObserverLike | undefined;
-    // The ResizeObserver watches the body that exists; a replaced body is a new element it has never seen (#829).
-    let resizer: MutationObserverLike | undefined;
-    let watchedBody: unknown;
-    const followBody = (): void => {
-      const body = document.body;
-      if (resizer !== undefined && body != null && body !== watchedBody) {
-        watchedBody = body;
-        resizer.observe(body); // the old one stays observed; a detached one reports at most one 0x0 resize, change-gated
+    // The ResizeObserver watches the <html> and <body> that exist NOW: a replaced one is a new element it has never seen, and the old one
+    // is let go (#829, #848).
+    let resizer: ResizeObserverLike | undefined;
+    const watchedRoots: { documentElement?: unknown; body?: unknown } = {};
+    const followRoots = (): void => {
+      if (resizer === undefined) {
+        return;
       }
+      for (const key of ['documentElement', 'body'] as const) {
+        const live = document[key] ?? undefined;
+        const seen = watchedRoots[key];
+        if (live !== seen) {
+          if (seen !== undefined) {
+            resizer.unobserve?.(seen);
+          }
+          if (live !== undefined) {
+            resizer.observe(live);
+          }
+          watchedRoots[key] = live;
+        }
+      }
+    };
+    /** Every record of the batch lies inside <head>: nothing there is a field or a frame, only a style / title / script that may move layout. */
+    const headOnly = (records: ArrayLike<{ target?: unknown }> | undefined): boolean => {
+      const head = document.head;
+      if (head?.contains === undefined || records === undefined || records.length === 0) {
+        return false;
+      }
+      for (const record of ArrayFrom(records)) {
+        if (!head.contains(record.target)) {
+          return false;
+        }
+      }
+      return true;
     };
     // A shadow tree is its own mutation scope: observing the document never reports a change inside one.
     // So every root the tracker knows — and every one it records later — gets observed too.
@@ -467,6 +498,12 @@ export function createObscuringSource(opts: {
     if (Observer !== undefined) {
       observer = new Observer((records) => {
         opts.onDomChange?.();
+        if (headOnly(records)) {
+          // A style / title / script in <head> can move layout but holds no secure field: ride the coalescing sampler (at most one
+          // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
+          pulse(0);
+          return;
+        }
         // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
         // knows it was secret. The replacement match below needs it latched to see the swap (#773).
         for (const record of ArrayFrom(records ?? [])) {
@@ -480,7 +517,7 @@ export function createObscuringSource(opts: {
             shadow.discover(node);
           }
         }
-        followBody();
+        followRoots();
         refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
       });
       // The DOCUMENT, not `body`: its subtree is every node in the page, so a field or frame appended under <html>, into a
@@ -534,12 +571,7 @@ export function createObscuringSource(opts: {
         pulse(0);
       });
       resizer = resize;
-      watchedBody = document.body;
-      for (const el of [document.documentElement, document.body]) {
-        if (el != null) {
-          resize.observe(el);
-        }
-      }
+      followRoots(); // the initial <html> and <body>
       detach.push(() => resize.disconnect());
     } else {
       const poll = setInterval(() => {
