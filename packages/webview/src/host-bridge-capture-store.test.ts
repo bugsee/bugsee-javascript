@@ -138,4 +138,21 @@ describe('createHostBridgeCaptureStore', () => {
     store.add(rec('network', resource('complete'))); // lone complete: own (5)
     expect(msgs().map((m) => m.mono)).toEqual([1, 1, 2, 3, 4, 5]);
   });
+
+  it('classifies a pair by the row itself, not by text inside a header or body (#831)', () => {
+    const { bridge, msgs } = recordingBridge();
+    let t = 0;
+    const store = createHostBridgeCaptureStore({ bridge, now: () => ++t, timeOrigin: 900 });
+    const headerRow = (type: 'before' | 'complete') =>
+      JSON.stringify({
+        mechanism: 'fetch',
+        type,
+        id: 'f1',
+        custom: { headers: { mechanism: 'resource' } },
+        body: '{"mechanism":"resource","type":"before"}',
+      });
+    store.add(rec('network', headerRow('before'))); // own (1)
+    store.add(rec('network', headerRow('complete'))); // own (2): not a pair
+    expect(msgs().map((m) => m.mono)).toEqual([1, 2]);
+  });
 });

@@ -17,7 +17,7 @@ import {
   sanitizeHeaders,
   sanitizeUrl,
 } from '@bugsee/protocol';
-import { NumberIsFinite, ObjectFreeze } from '@bugsee/util';
+import { MathMax, NumberIsFinite, ObjectFreeze } from '@bugsee/util';
 
 import { absolutizeUrl } from './absolutize-url';
 import { sanitizeServerText } from './server-text';
@@ -166,8 +166,10 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   readonly #sources: readonly NetworkSource[];
   #offs: Array<() => void> = [];
   /** The latest sub-resource pair's `before` decision (its two rows go out back to back). */
-  #resourcePair: { id: string; kept: boolean; finish: number | undefined } | undefined;
-  #pairOfComplete: { id: string; finish: number | undefined } | undefined;
+  #resourcePair:
+    | { id: string; kept: boolean; finish: number | undefined; start: number }
+    | undefined;
+  #pairOfComplete: { id: string; finish: number | undefined; start: number } | undefined;
   /** A throwing user filter on resource rows is reported once per session (every throw still drops the row): a page loads hundreds. */
   #resourceFilterErrorReported = false;
   #sanitizeDefault = true;
@@ -295,14 +297,25 @@ class NetworkCaptureProvider extends CaptureProviderBase {
             id: event.id,
             kept: out !== null,
             finish: bridge ? out?.finish : undefined,
+            start: out?.timestamp ?? event.timestamp,
           };
         }
         if (isCompleteOfPair) {
-          const pair = this.#pairOfComplete as { id: string; finish: number | undefined };
+          const pair = this.#pairOfComplete as {
+            id: string;
+            finish: number | undefined;
+            start: number;
+          };
           // On a bridge pair the complete's timestamp is the finish the `before` carried, whatever a filter did to it.
           // `finish` is bridge-only and lives on the `before`: never on the written complete.
           const { finish: _finish, ...written } = out ?? sanitize(event);
-          const timestamp = pair.finish ?? written.timestamp;
+          // A stored pair keeps its order: a rewritten complete time that is not a number, or earlier than the (possibly rewritten) before,
+          // falls back to the original complete time, never earlier than the before.
+          const own =
+            NumberIsFinite(written.timestamp) && written.timestamp >= pair.start
+              ? written.timestamp
+              : MathMax(event.timestamp, pair.start);
+          const timestamp = pair.finish ?? own;
           this.capture('network', timestamp, {
             ...written,
             id: pair.id,

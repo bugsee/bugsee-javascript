@@ -29,9 +29,17 @@ export interface HostBridgeCaptureStoreOptions {
 // The two rows of a sub-resource pair (#831) go out back to back with ONE `mono` reading: the `before` opens, the `complete` closes.
 // Only `mechanism: "resource"` network rows are paired; every other entry reads its own `mono`.
 const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | undefined => {
+  // A cheap text guard first (this runs for every network entry), then the row itself: a header or body that merely CONTAINS
+  // the text must not pair a fetch.
   if (type !== 'network' || !serialized.includes('"mechanism":"resource"')) return undefined;
-  if (serialized.includes('"type":"before"')) return 'open';
-  return serialized.includes('"type":"complete"') ? 'close' : undefined;
+  let row: { mechanism?: unknown; type?: unknown };
+  try {
+    row = JSON.parse(serialized) as typeof row;
+  } /* v8 ignore next 3 -- defensive: `serialized` is the capture store's own JSON.stringify output, always parseable */ catch {
+    return undefined;
+  }
+  if (row === null || typeof row !== 'object' || row.mechanism !== 'resource') return undefined;
+  return row.type === 'before' ? 'open' : row.type === 'complete' ? 'close' : undefined;
 };
 
 /** Build the streaming capture store that posts every entry across the WebView boundary. Delegates the

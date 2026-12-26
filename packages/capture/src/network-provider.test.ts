@@ -356,6 +356,41 @@ describe('createNetworkCaptureProvider', () => {
       expect(onError).toHaveBeenCalledTimes(4);
     });
 
+    it('a stored pair stays ordered whatever a filter does to its timestamps', async () => {
+      const ts = async (filter: (e: NetworkEvent) => NetworkEvent) =>
+        (await rowsOf(filter, storedPair())).map((r) => [r.type, r.timestamp]);
+      // a NaN on the complete, or an earlier-than-before time, falls back to the original complete time
+      expect(
+        await ts((e) => (e.type === 'complete' ? { ...e, timestamp: Number.NaN } : e)),
+      ).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      expect(await ts((e) => (e.type === 'complete' ? { ...e, timestamp: T0 - 5 } : e))).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      // an infinite time is not a time either
+      expect(
+        await ts((e) =>
+          e.type === 'complete' ? { ...e, timestamp: Number.POSITIVE_INFINITY } : e,
+        ),
+      ).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      // the before moved past the original complete: the complete is not left before it
+      expect(await ts((e) => (e.type === 'before' ? { ...e, timestamp: T0 + 80 } : e))).toEqual([
+        ['before', T0 + 80],
+        ['complete', T0 + 80],
+      ]);
+      // an honest rewrite of the complete's time is kept
+      expect(await ts((e) => (e.type === 'complete' ? { ...e, timestamp: T0 + 60 } : e))).toEqual([
+        ['before', T0],
+        ['complete', T0 + 60],
+      ]);
+    });
+
     it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {
       for (const tamper of [
         (e: NetworkEvent) => ({ ...e, finish: undefined }),

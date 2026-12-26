@@ -1928,8 +1928,19 @@ async function buildLaunchGuarded(
           })
         : undefined;
     if (resourceErrorSource !== undefined) {
+      // The timing provider (added first) activates this source and so takes its one-time replay of the failures from before
+      // `launch()`; this provider would miss them, so it reads what the activation replayed (#831).
       client.addCaptureProvider(
-        createNetworkSourceProvider('network-resource-errors', resourceErrorSource),
+        createNetworkSourceProvider(
+          'network-resource-errors',
+          network.resourceTiming !== undefined
+            ? withActivationReplay(
+                resourceErrorSource,
+                () => resourceErrorSource.activationReplay(),
+                true,
+              )
+            : resourceErrorSource,
+        ),
       );
       // A load that source reports as failed is not written a second time as a sub-resource row (#831).
       network.resourceTiming?.source.addFailureSource(resourceErrorSource);

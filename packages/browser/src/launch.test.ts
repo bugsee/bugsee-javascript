@@ -4194,6 +4194,35 @@ describe('launch', () => {
       ]);
     });
 
+    it('with captureResourceTiming on, a failure from before launch() still reaches the failed-resource provider (#831)', async () => {
+      const w = fakeWindow();
+      const store = memStore();
+      class PO {
+        static supportedEntryTypes = ['resource'];
+        observe(): void {}
+        disconnect(): void {}
+      }
+      vi.stubGlobal('PerformanceObserver', PO);
+      const launching = launchTracked(
+        'tok',
+        baseOptions({
+          window: w.win,
+          captureNetwork: true,
+          captureResourceTiming: true,
+          captureStore: store,
+        }),
+      );
+      w.emit('error', { target: brokenImg('https://cdn.test/early.png') });
+      await launching;
+      const net = ((await drain(store, 'network')) ?? []).map(
+        (e) => e.data as { url: string; type: string },
+      );
+      expect(net.map((e) => [e.type, e.url])).toEqual([
+        ['before', 'https://cdn.test/early.png'],
+        ['error', 'https://cdn.test/early.png'],
+      ]);
+    });
+
     it('an early failure is reported as it was when it failed, even if an onerror fallback rewrote the element', async () => {
       const w = fakeWindow();
       const store = memStore();
