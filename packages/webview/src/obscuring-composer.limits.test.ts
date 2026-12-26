@@ -24,9 +24,17 @@ function fakeDoc(bySelector: Record<string, unknown[]> = {}) {
     body: {},
   };
 }
+// Real frame windows have `parent === the embedding window`; fake child windows are created before
+// their embedding window, so they are adopted by the next fakeWin() (which becomes their parent).
+let pendingChildren: { parent?: unknown }[] = [];
+const childWindow = () => {
+  const w: { parent?: unknown } = {};
+  pendingChildren.push(w);
+  return w;
+};
 function fakeWin(scroll: { scrollX?: number; scrollY?: number } = {}) {
   const listeners = new Map<string, Set<(e: unknown) => void>>();
-  return {
+  const self = {
     ...scroll,
     parent: { postMessage: vi.fn() },
     addEventListener: (type: string, l: (e: unknown) => void) => {
@@ -37,6 +45,9 @@ function fakeWin(scroll: { scrollX?: number; scrollY?: number } = {}) {
       for (const l of [...(listeners.get(type) ?? [])]) l(e);
     },
   };
+  for (const w of pendingChildren) w.parent = self;
+  pendingChildren = [];
+  return self;
 }
 // placed child areas are clipped to the (100 x 100) frame (#793), so a fixture index wraps to stay inside it
 const area = (i: number): SecureArea => ({
@@ -50,7 +61,7 @@ const many = (n: number): SecureArea[] => Array.from({ length: n }, (_, i) => ar
 const bubble = (areas: unknown[]) => ({ __bugsee_secure_bubble: 1, areas });
 
 function topWith(children: number, own: unknown[] = [], at0 = false) {
-  const wins = Array.from({ length: children }, () => ({}));
+  const wins = Array.from({ length: children }, () => childWindow());
   const doc = fakeDoc({
     iframe: wins.map((w, i) => iframeEl(w, at0 ? 0 : 10 * (i + 1), at0 ? 0 : 20 * (i + 1))),
     [SECURE_INPUT_SELECTOR]: own,
@@ -114,7 +125,7 @@ describe('a child frame over the per-child cap', () => {
   });
 
   it('re-maps the collapsed rect with the iframe FRESH position', () => {
-    const w = {};
+    const w = childWindow();
     let top = 10;
     const doc = fakeDoc({
       iframe: [
@@ -223,7 +234,7 @@ describe('the composed total', () => {
     'bottom',
     'right',
   ] as const)('a non-finite %s (a huge child coordinate + a huge iframe offset) fails closed, never ships null', (field) => {
-    const w = {};
+    const w = childWindow();
     const rect = { top: 0, left: 0, bottom: 0, right: 0 };
     // the offset applied by compose is floor(rect.left) / floor(rect.top): left and top overflow through it, bottom
     // and right through the child's own huge coordinate plus the same offset
@@ -251,7 +262,7 @@ describe('the composed total', () => {
   });
 
   it('the push path (emit) is bounded the same way', () => {
-    const w = {};
+    const w = childWindow();
     const onCompose = vi.fn();
     const doc = fakeDoc({ iframe: [iframeEl(w, 0, 0)] });
     const win = fakeWin();
@@ -264,7 +275,7 @@ describe('the composed total', () => {
   });
 
   it('the top-frame PUSH fails closed on a non-finite coordinate too', () => {
-    const w = {};
+    const w = childWindow();
     const onCompose = vi.fn();
     const doc = fakeDoc({
       iframe: [
@@ -287,7 +298,7 @@ describe('the composed total', () => {
   });
 
   it('a CHILD frame fails closed on a non-finite coordinate: the bubble is the whole-frame rect, not a dropped area', () => {
-    const w = {};
+    const w = childWindow();
     const doc = fakeDoc({
       iframe: [
         {
@@ -311,7 +322,7 @@ describe('the composed total', () => {
   });
 
   it('a CHILD frame bounds what it bubbles up too', () => {
-    const w = {};
+    const w = childWindow();
     const doc = fakeDoc({ iframe: [iframeEl(w, 0, 0)] });
     const win = fakeWin();
     const c = createObscuringComposer({ document: doc, window: win, isTopFrame: false });
@@ -327,7 +338,7 @@ describe('the composed total', () => {
 
 describe('a frame masked whole for its transform counts as ONE area toward the total (#792)', () => {
   it('four full children plus a scaled one with 1,024 areas: only one child collapses', () => {
-    const wins = Array.from({ length: 5 }, () => ({}));
+    const wins = Array.from({ length: 5 }, () => childWindow());
     const els = wins.map((w, i) => ({
       ...iframeEl(w, 0, 0),
       // the last frame is scaled: its layout size is twice the bounding size
@@ -403,7 +414,7 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
     'right',
     'bottom',
   ] as const)('growing a collapsed child iframe IN PLACE (same left/top), by a FRACTION of a pixel in %s, posts a fresh set', (edge) => {
-    const w = {};
+    const w = childWindow();
     const rect = { top: 10, left: 20, bottom: 110, right: 120 };
     const doc = fakeDoc({
       iframe: [
@@ -444,7 +455,7 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
     'left',
     'top',
   ] as const)('moving a collapsed child iframe by a FRACTION of a pixel in %s (same integer) posts a fresh set', (edge) => {
-    const w = {};
+    const w = childWindow();
     const rect = { top: 10.7, left: 20.7, bottom: 110.7, right: 120.7 };
     const doc = fakeDoc({
       iframe: [{ contentWindow: w, getBoundingClientRect: () => ({ ...rect }) }],
@@ -477,7 +488,7 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
   });
 
   it('a non-finite coordinate keeps the keyboard signal when an input area held the focus', () => {
-    const w = {};
+    const w = childWindow();
     const field = { getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 1, right: 1 }) };
     const doc = {
       ...fakeDoc({
@@ -499,7 +510,7 @@ describe('the layout signature and the whole-frame fallback keep the freshness a
   });
 
   it('a non-finite coordinate keeps the keyboard signal when the ONLY focused area is in the middle of the list', () => {
-    const w = {};
+    const w = childWindow();
     const doc = fakeDoc({
       iframe: [
         {

@@ -432,8 +432,11 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     // A real sub-frame in the page; the top SDK is the receiving (top) frame.
     const iframe = document.createElement('iframe');
     document.body.appendChild(iframe);
-    const childWindow = iframe.contentWindow;
-    expect(childWindow).toBeTruthy();
+    expect(iframe.contentWindow).toBeTruthy();
+    // A browser guarantees `frame.contentWindow.parent === window` (a bubble is accepted from a DIRECT child, #784). jsdom does not:
+    // its `parent` is the Window object, which is not the global `window` the SDK holds here. Stand in a child that has the browser's identity.
+    const childWindow = { parent: window } as unknown as Window;
+    Object.defineProperty(iframe, 'contentWindow', { value: childWindow });
     // jsdom lays nothing out (a 0 x 0 box), and the top composer clips a child's areas to its frame box (#793): give the frame a real one.
     // jsdom also applies the iframe UA border (2px), which the composer adds to the placement, so it is cleared here.
     iframe.style.border = '0';

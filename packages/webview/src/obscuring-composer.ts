@@ -33,8 +33,9 @@ import { getShadowTracker, type QueryRoot, type ShadowTracker } from './shadow-r
 //     so an intermediate-frame scroll never goes stale) into its own viewport space, and folds it in;
 //   - the TOP frame adds the page scroll → DOCUMENT-ABSOLUTE → posts the `secure` message to native.
 // SECURITY: the bubble carries only NON-PII rect coordinates, so `targetOrigin:'*'` (required cross-origin) is
-// safe; a bubble is accepted ONLY from a window verified to be the `contentWindow` of one of this frame's
-// `<iframe>` / `<frame>` / `<object>` elements, or a DIRECT child that cannot be placed (masked whole). Other
+// safe; a bubble is accepted ONLY from a DIRECT child window (`source.parent === window`, readable cross-origin; every frame
+// element's `contentWindow` is one), or from a window that a frame element of this frame holds (a same-origin child may replace
+// its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed is masked whole. Other
 // windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak.
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
@@ -199,25 +200,71 @@ export function createObscuringComposer(opts: {
 
   const shadow = opts.shadow ?? getShadowTracker();
   /** Every frame element this frame can hold: `<iframe>`, `<frame>` (a frameset page) and `<object>`, in the document AND in every
-   *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). */
-  const frames = (force = false): ComposerElement[] => {
+   *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). Always a full scan:
+   *  it also REFILLS the admission cache below, since it just read every frame window. */
+  const scanFrames = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
-    if (!force && childAreas.size === 0) {
-      return out; // the common page: no child has bubbled, so nothing to place (and no queries to pay for)
-    }
     const roots = [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])];
     for (const root of roots) {
       for (const tag of FRAME_TAGS) {
         out.push(...(ArrayFrom(root.querySelectorAll(tag)) as unknown as ComposerElement[]));
       }
     }
+    const windows = new WeakSet<object>();
+    const waiting: ComposerElement[] = [];
+    for (const el of out) {
+      if (el.contentWindow != null) {
+        windows.add(el.contentWindow as object);
+      } else {
+        waiting.push(el); // an `<object>` that has no window YET: it gets one later with no mutation (and, in a shadow root, no `load` we can hear)
+      }
+    }
+    frameWindows = windows;
+    windowless = waiting;
+    framesDirty = false;
     return out;
   };
-  /** The frame element (in a list from {@link frames}) whose `contentWindow` is `win` (a verified child frame), or undefined. */
-  const frameIn = (list: readonly ComposerElement[], win: unknown): ComposerElement | undefined => {
-    if (win == null) {
-      return undefined; // a source-less message matches nothing (an `<object>` with no document has a null window)
+  const frames = (): ComposerElement[] => {
+    if (childAreas.size === 0) {
+      return []; // the common page: no child has bubbled, so nothing to place (and no queries to pay for)
     }
+    return scanFrames();
+  };
+  /** The `contentWindow` of every frame element, as of the last scan (#784). A bubble from a window whose `parent` is no longer this frame
+   *  (a same-origin child may replace its own replaceable `parent`) is still ITS child if a frame element holds it. Rebuilt only when dirty:
+   *  at start, on a DOM mutation or backstop poll (a frame added or removed), on any `load` heard at the document; so a forged message costs a set lookup
+   *  (plus a re-read of the window-less frames), and at most one scan after each such change. */
+  let frameWindows = new WeakSet<object>();
+  /** The frame elements the last scan found with no window yet (re-read on a miss: a few property reads, no query). */
+  let windowless: ComposerElement[] = [];
+  let framesDirty = true;
+  const isFrameWindow = (win: unknown): boolean => {
+    try {
+      if (framesDirty) {
+        framesDirty = false; // never a scan per message, even on a page whose scan keeps failing: the next change retries
+        scanFrames();
+      }
+      if (frameWindows.has(win as object)) {
+        return true;
+      }
+      // a miss: a window-less `<object>` may have got its window since (nothing reports that), so read just those again
+      windowless = windowless.filter((el) => {
+        const w = el.contentWindow;
+        if (w == null) {
+          return true;
+        }
+        frameWindows.add(w as object);
+        return false;
+      });
+    } catch (error) {
+      windowless = [];
+      reportCompose(error); // a root or element that cannot be read: reported once per episode
+    }
+    return frameWindows.has(win as object);
+  };
+  /** The frame element (in a list from {@link frames}) whose `contentWindow` is `win` (a stored child frame), or undefined. */
+  const frameIn = (list: readonly ComposerElement[], win: unknown): ComposerElement | undefined => {
+    // `win` is always a stored child window (a bubble is admitted only from a direct child or a frame element's window: never null)
     for (const el of list) {
       if (el.contentWindow === win) {
         return el;
@@ -601,16 +648,14 @@ export function createObscuringComposer(opts: {
     if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
       return; // not a current-version Bugsee bubble
     }
-    // SECURITY: only a verified child frame of THIS frame is accepted. A DIRECT child we cannot place on any frame
-    // element (a late-inserted one, an exotic tree, a scan that threw) must not be dropped: its fields would go
-    // unmasked. It is masked whole until it resolves. Any other window is foreign and ignored.
-    let placed = false;
-    try {
-      placed = frameIn(frames(true), e.source) !== undefined;
-    } catch (error) {
-      reportCompose(error); // a root that cannot be scanned: the direct-child check below decides
-    }
-    if (!placed && !isDirectChild(e.source)) {
+    // SECURITY: only a child window of THIS frame is accepted. The cheap test comes first: a DIRECT child (`parent` is readable
+    // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
+    // with a wrapper that still forwards its posts here: rejecting it would leave its secure fields out of the mask (fail OPEN), so a
+    // window that a frame element holds is admitted too, looked up in a cache that a scan rebuilds only when dirty: a forged bubble
+    // loop (the key is public) costs a set lookup, and at most one scan after each DOM change (#784).
+    // A direct child that cannot be placed (a late-inserted one, an exotic tree) must not be dropped, its fields would go
+    // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign and rejected.
+    if (!isDirectChild(e.source) && !isFrameWindow(e.source)) {
       return;
     }
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
@@ -659,6 +704,9 @@ export function createObscuringComposer(opts: {
 
   const source = createObscuringSource({
     signature: layoutSignature,
+    onDomChange: () => {
+      framesDirty = true; // a frame may have been added or removed
+    },
     document,
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
     onChange: (areas) => {
@@ -672,6 +720,7 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
+  let detachLoad: (() => void) | undefined;
   /** Did the last start() fail? The source may already be running (observer, listeners), so its own changes keep reaching compose(). */
   let startFailed = false;
   // Set from the FIRST moment stop() runs. Cleanup below can throw on a hostile page (a patched `removeEventListener`), and a composer that
@@ -712,6 +761,7 @@ export function createObscuringComposer(opts: {
       emit();
     },
     start(): void {
+      framesDirty = true; // what a frame holds is unknown until the next lookup
       try {
         ownAreas = source.snapshot();
         source.start();
@@ -719,6 +769,17 @@ export function createObscuringComposer(opts: {
           const handler = (e: unknown): void => onMessage(e);
           window.addEventListener('message', handler);
           detachMessage = (): void => window.removeEventListener('message', handler);
+        }
+        // An `<object>`'s window can change when it loads, with no mutation (an iframe keeps its window across navigation). `load` does not bubble: capture phase.
+        const onLoad = (): void => {
+          framesDirty = true;
+        };
+        try {
+          detachLoad?.(); // a restart: never two listeners, the older one would leak
+          document.addEventListener('load', onLoad, true);
+          detachLoad = (): void => document.removeEventListener('load', onLoad, true);
+        } catch (error) {
+          onError?.(error); // only the cache's freshness hint is lost (a page-patched listener API): never worth masking the whole frame
         }
       } catch (error) {
         // A swallowed start() failure used to leave `obscuring` declared while the bubble listener was never
@@ -745,7 +806,15 @@ export function createObscuringComposer(opts: {
         onError?.(error);
       }
       detachMessage = undefined;
+      try {
+        detachLoad?.();
+      } catch (error) {
+        onError?.(error);
+      }
+      detachLoad = undefined;
       childAreas.clear();
+      frameWindows = new WeakSet(); // frame elements are not kept alive by a stopped composer
+      windowless = [];
     },
   };
 }
