@@ -433,7 +433,7 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     const iframe = document.createElement('iframe');
     document.body.appendChild(iframe);
     expect(iframe.contentWindow).toBeTruthy();
-    // A browser guarantees `frame.contentWindow.parent === window` (a bubble is accepted from a DIRECT child only, #784). jsdom does not:
+    // A browser guarantees `frame.contentWindow.parent === window` (a bubble is accepted from a DIRECT child, #784). jsdom does not:
     // its `parent` is the Window object, which is not the global `window` the SDK holds here. Stand in a child that has the browser's identity.
     const childWindow = { parent: window } as unknown as Window;
     Object.defineProperty(iframe, 'contentWindow', { value: childWindow });

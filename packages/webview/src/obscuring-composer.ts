@@ -232,7 +232,8 @@ export function createObscuringComposer(opts: {
   };
   /** The `contentWindow` of every frame element, as of the last scan (#784). A bubble from a window whose `parent` is no longer this frame
    *  (a same-origin child may replace its own replaceable `parent`) is still ITS child if a frame element holds it. Rebuilt only when dirty:
-   *  at start, on a DOM mutation (a frame added or removed), on a frame `load`; so a forged message costs a set lookup, never a scan. */
+   *  at start, on a DOM mutation or backstop poll (a frame added or removed), on any `load` heard at the document; so a forged message costs a set lookup
+   *  (plus a re-read of the window-less frames), and at most one scan after each such change. */
   let frameWindows = new WeakSet<object>();
   /** The frame elements the last scan found with no window yet (re-read on a miss: a few property reads, no query). */
   let windowless: ComposerElement[] = [];
@@ -651,7 +652,7 @@ export function createObscuringComposer(opts: {
     // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
     // with a wrapper that still forwards its posts here: rejecting it would leave its secure fields out of the mask (fail OPEN), so a
     // window that a frame element holds is admitted too, looked up in a cache that a scan rebuilds only when dirty: a forged bubble
-    // loop (the key is public) costs a set lookup, not a scan (#784).
+    // loop (the key is public) costs a set lookup, and at most one scan after each DOM change (#784).
     // A direct child that cannot be placed (a late-inserted one, an exotic tree) must not be dropped, its fields would go
     // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign and rejected.
     if (!isDirectChild(e.source) && !isFrameWindow(e.source)) {
@@ -773,9 +774,13 @@ export function createObscuringComposer(opts: {
         const onLoad = (): void => {
           framesDirty = true;
         };
-        detachLoad?.(); // a restart: never two listeners, the older one would leak
-        document.addEventListener('load', onLoad, true);
-        detachLoad = (): void => document.removeEventListener('load', onLoad, true);
+        try {
+          detachLoad?.(); // a restart: never two listeners, the older one would leak
+          document.addEventListener('load', onLoad, true);
+          detachLoad = (): void => document.removeEventListener('load', onLoad, true);
+        } catch (error) {
+          onError?.(error); // only the cache's freshness hint is lost (a page-patched listener API): never worth masking the whole frame
+        }
       } catch (error) {
         // A swallowed start() failure used to leave `obscuring` declared while the bubble listener was never
         // attached — native stood its own masking down and every SUB-FRAME became invisible, with nothing
@@ -808,6 +813,8 @@ export function createObscuringComposer(opts: {
       }
       detachLoad = undefined;
       childAreas.clear();
+      frameWindows = new WeakSet(); // frame elements are not kept alive by a stopped composer
+      windowless = [];
     },
   };
 }

@@ -5,8 +5,8 @@ import type { SecureArea } from './protocol';
 // #784 (review): a bubble is admitted from a DIRECT child (`source.parent === window`, one property read), and, when that fails,
 // from a window that is the `contentWindow` of a frame element, looked up in a CACHED set. A same-origin child may replace its
 // own (replaceable) `window.parent` with a forwarding wrapper: rejecting it would leave its secure fields out of the mask
-// (fail OPEN), so it must be admitted by identity. The cache is rebuilt only when dirty (start, a DOM mutation, a frame `load`),
-// so a forged message costs a set lookup, never a scan.
+// (fail OPEN), so it must be admitted by identity. The cache is rebuilt only when dirty (start, a DOM mutation or backstop poll, any `load` heard at the document),
+// so a forged message costs a set lookup and at most one scan after each such change.
 
 const A: SecureArea = { type: 'text', top: 5, left: 6, bottom: 7, right: 8 };
 const FRAME_TAGS = ['iframe', 'frame', 'object'];
@@ -327,5 +327,69 @@ describe('an <object> that gets its window later, with no mutation and no load w
     const before = reads;
     for (let i = 0; i < 10; i++) s.send({ parent: {} });
     expect(reads).toBe(before); // not re-read per message
+  });
+});
+
+describe('the load listener is only a freshness hint for the cache', () => {
+  const failing = (which: 'add' | 'remove') => {
+    const msg = new Set<(e: unknown) => void>();
+    const onError = vi.fn();
+    const onCompose = vi.fn();
+    const win: Record<string, unknown> = {
+      addEventListener: (t: string, l: (e: unknown) => void) => {
+        if (t === 'message') msg.add(l);
+      },
+      removeEventListener: () => undefined,
+    };
+    win.parent = win;
+    const kid = { parent: win };
+    const c = createObscuringComposer({
+      document: {
+        querySelectorAll: (sel: string) =>
+          (FRAME_TAGS.includes(sel) ? [frameEl(kid, 30, 40)] : []) as never,
+        addEventListener: (t: string) => {
+          if (t === 'load' && which === 'add') throw new Error('page patched addEventListener');
+        },
+        removeEventListener: (t: string) => {
+          if (t === 'load' && which === 'remove')
+            throw new Error('page patched removeEventListener');
+        },
+        body: {},
+      } as never,
+      window: win as never,
+      isTopFrame: true,
+      onCompose,
+      onError,
+      mutationObserver: undefined,
+      shadow: {
+        roots: () => [],
+        all: () => [],
+        subscribe: () => () => undefined,
+        discover: () => undefined,
+        ensure: () => undefined,
+      } as never,
+    });
+    const send = () => {
+      for (const l of [...msg]) l({ data: { __bugsee_secure_bubble: 1, areas: [A] }, source: kid });
+    };
+    return { c, send, onError, onCompose };
+  };
+
+  it('a load listener that cannot be attached is reported, and does NOT mask the whole frame', () => {
+    const s = failing('add');
+    s.c.start();
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    s.send(); // the composer works: the child is placed, not the whole-frame rect
+    expect(s.c.snapshot()).toEqual([placed(30, 40)]);
+  });
+
+  it('a load listener that cannot be removed does not stop stop() from clearing the children', () => {
+    const s = failing('remove');
+    s.c.start();
+    s.send();
+    expect(s.c.snapshot()).toEqual([placed(30, 40)]);
+    expect(() => s.c.stop()).not.toThrow();
+    expect(s.onError).toHaveBeenCalledTimes(1);
+    expect(s.c.snapshot()).toEqual([]); // childAreas was cleared after the failed removal
   });
 });

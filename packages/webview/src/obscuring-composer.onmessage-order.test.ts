@@ -3,9 +3,9 @@ import { createObscuringComposer } from './obscuring-composer';
 import { FAIL_CLOSED_AREA } from './obscuring-source';
 import type { SecureArea } from './protocol';
 
-// #784: onMessage tests the cheap `isDirectChild(source)` first. A real frame element's contentWindow is always a
-// direct child, so `placed` implies `isDirectChild` and the (3 x (1 + shadow roots)) frame scan cannot change the
-// admission outcome: a forged bubble must be rejected WITHOUT paying for it.
+// #784: onMessage tests the cheap `isDirectChild(source)` first, and only then a cached lookup of the frame elements' windows (see
+// obscuring-composer.admission-cache.test.ts for a child that replaced its own `parent`). A forged bubble must be rejected WITHOUT
+// paying for a (3 x (1 + shadow roots)) frame scan, and these tests pin the admission outcomes of the common cases.
 
 const A: SecureArea = { type: 'text', top: 5, left: 6, bottom: 7, right: 8 };
 const FRAME_TAGS = ['iframe', 'frame', 'object'];
@@ -112,7 +112,7 @@ describe('a forged bubble costs no frame scan (#784)', () => {
   });
 });
 
-describe('admission outcomes are unchanged by the reordering (#784)', () => {
+describe('admission outcomes of the common cases (#784)', () => {
   it('placed direct child: admitted and placed at its frame offset', () => {
     const s = setup();
     const kid = s.child();

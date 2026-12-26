@@ -1,8 +1,8 @@
 // REAL-BROWSER e2e for WebView sub-frame composition (#784): the SHIPPED full bundle in the top frame, the SHIPPED sub-frame script in a
 // GENUINE same-origin iframe holding a password field, in headless Chromium, Firefox and WebKit. The top frame must compose the child's
-// bubble into its secure areas (placed by the iframe's offset). A bubble is accepted from a DIRECT child window only
-// (`source.parent === window`), which a browser guarantees and jsdom does not, so this is the test that proves the identity the unit
-// fakes and the jsdom conformance test have to stand in for. Controls: with no sub-frame script launched nothing is composed, and a
+// bubble into its secure areas (placed by the iframe's offset). A bubble is accepted from a DIRECT child window (`source.parent === window`),
+// which a browser guarantees and jsdom does not, or, when the child replaced its own `parent`, from a window a frame element holds. This is
+// the test that proves the identity the unit fakes and the jsdom conformance test have to stand in for. Controls: with no sub-frame script launched nothing is composed, and a
 // bubble forged from the top window itself is rejected.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

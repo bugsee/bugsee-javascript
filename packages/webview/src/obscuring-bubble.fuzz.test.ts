@@ -87,7 +87,7 @@ const composedAreas = (onCompose: ReturnType<typeof vi.fn>): SecureArea[] =>
 
 describe('obscuring bubble — untrusted message handling (fuzz)', () => {
   /**
-   * A bubble is only accepted from a DIRECT child window of THIS window (`source.parent === window`).
+   * A bubble is only accepted from a DIRECT child window of THIS window (`source.parent === window`) or a window a frame element holds.
    * Any other sender is ignored — that is the check the module marks SECURITY.
    */
   it('ignores a bubble from any window that is not a verified child iframe', () => {
