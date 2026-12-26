@@ -1,0 +1,306 @@
+import { installNetworkCapture } from '@bugsee/capture';
+import {
+  type CaptureAggregator,
+  type CaptureDataEntry,
+  type CaptureProviderInit,
+  createOptionsContainer,
+  neverThrow,
+} from '@bugsee/core';
+import { BugseeOption } from '@bugsee/protocol';
+import {
+  guardedSink,
+  MathFloor,
+  MathMax,
+  MathMin,
+  NumberIsFinite,
+  resolveTimeOrigin,
+} from '@bugsee/util';
+import { mintFrameId } from './frame-id';
+import { createFrameSink, type FrameSink, type FrameSinkTransport } from './frame-sink';
+import { encode, frameMessage } from './protocol';
+
+// NETWORK capture inside a sub-frame (#828), for the frame script. The SAME network providers as the top frame's (fetch, XHR, sendBeacon,
+// WebSocket, SSE, WebTransport, the default sanitizer, the body policy), with no client, bridge, handshake or control: each captured row
+// is encoded as a `frame` message and posted straight to native on the `BugseeFrame` sink, where native authenticates it by the platform's
+// frame info. The frame is never given a nonce or a token.
+//
+// Off unless native passes a `capture` object to `BugseeWebViewFrame.launch`; nothing here ever touches masking.
+
+/** What native bakes into the frame script's launch call (no secrets; plain JSON values). */
+export interface FrameCaptureOptions {
+  /** The sink native registered, declared and never probed. REQUIRED. */
+  transport: FrameSinkTransport;
+  captureNetwork?: boolean;
+  captureWebSocket?: boolean;
+  captureNetworkBodies?: boolean;
+  /** Bytes of one captured body (default 20480; 0 to 1 MiB). */
+  maxNetworkBodySize?: number;
+  captureNetworkBodyWithoutType?: boolean;
+  /** Redaction stays ON unless this is exactly `false`. */
+  captureNetworkDefaultSanitizer?: boolean;
+}
+
+/** The resolved, validated configuration of a frame's capture. */
+export interface FrameCaptureConfig {
+  readonly transport: FrameSinkTransport;
+  readonly captureWebSocket: boolean;
+  readonly captureBodies: boolean;
+  readonly maxBodyBytes: number;
+  readonly bodyWithoutType: boolean;
+  readonly sanitize: boolean;
+}
+
+/** The ceiling of one message (characters), derived from the body cap native passed: a body byte can take 6 JSON characters. */
+export const frameRowCeiling = (maxBodyBytes: number): number =>
+  MathMax(1_048_576, maxBodyBytes * 6 + 65_536);
+
+const DEFAULT_MAX_BODY_BYTES = 20480;
+const MAX_BODY_BYTES_LIMIT = 1_048_576;
+
+/** Sustained rows per second and burst of NEW requests a frame admits (advisory: native enforces its own). */
+export const FRAME_BUDGET = {
+  rowsPerSecond: 100,
+  burst: 200,
+  maxBytes: 32 * 1_048_576,
+  maxVerdicts: 4096,
+} as const;
+
+const readGuarded = <T>(read: () => T, onError?: (error: unknown) => void): T | undefined => {
+  try {
+    return read();
+  } catch (error) {
+    neverThrow(() => onError?.(error), undefined);
+    return undefined;
+  }
+};
+
+/**
+ * Validate what native passed. `undefined` means capture stays OFF: nothing passed (silent), or something unusable (reported). A value
+ * that is not a boolean turns that SOURCE off (fail closed), never redaction off; redaction is off only for an exact `false`.
+ */
+export function parseFrameCapture(
+  raw: unknown,
+  onError?: (error: unknown) => void,
+): FrameCaptureConfig | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const report = (message: string): void => {
+    neverThrow(() => onError?.(new Error(message)), undefined);
+  };
+  if (typeof raw !== 'object' || raw === null) {
+    report('BugseeWebViewFrame.launch: `capture` must be an object; sub-frame capture stays off');
+    return undefined;
+  }
+  const get = (key: string): unknown =>
+    readGuarded(() => (raw as Record<string, unknown>)[key], onError);
+  const transport = get('transport');
+  if (transport !== 'webkit' && transport !== 'android') {
+    report(
+      'BugseeWebViewFrame.launch: `capture.transport` must be "webkit" or "android"; sub-frame capture stays off',
+    );
+    return undefined;
+  }
+  // A capture switch: undefined keeps the default, anything but a real boolean turns the source OFF and is reported.
+  const flag = (key: string, fallback: boolean): boolean => {
+    const value = get(key);
+    if (value === undefined) {
+      return fallback;
+    }
+    if (typeof value !== 'boolean') {
+      report(`capture.${key} must be a boolean (got ${typeof value}); using false`);
+      return false;
+    }
+    return value;
+  };
+  if (!flag('captureNetwork', true)) {
+    return undefined;
+  }
+  const cap = get('maxNetworkBodySize');
+  let maxBodyBytes = DEFAULT_MAX_BODY_BYTES;
+  if (cap !== undefined) {
+    if (typeof cap === 'number' && NumberIsFinite(cap) && cap >= 0 && cap <= MAX_BODY_BYTES_LIMIT) {
+      maxBodyBytes = MathFloor(cap);
+    } else {
+      report(
+        `capture.maxNetworkBodySize must be a number from 0 to ${MAX_BODY_BYTES_LIMIT}; using ${DEFAULT_MAX_BODY_BYTES}`,
+      );
+    }
+  }
+  const sanitizer = get('captureNetworkDefaultSanitizer');
+  return {
+    transport,
+    captureWebSocket: flag('captureWebSocket', true),
+    captureBodies: flag('captureNetworkBodies', true),
+    maxBodyBytes,
+    // Only a real `true` enables it (the top frame's rule).
+    bodyWithoutType: get('captureNetworkBodyWithoutType') === true,
+    sanitize: sanitizer !== false,
+  };
+}
+
+/**
+ * Request-atomic admission. The first row seen for a request decides it, and the verdict is remembered by id: an admitted request keeps
+ * every later stage (complete, error, abort, amendments) even when the budget has since run out, and a refused one drops all of them, so a
+ * request is never split across the frame's own drops and never looks stuck. Streamed `message` rows of an admitted connection are the
+ * exception: they spend the budget one by one (dropping one leaves nothing half-finished).
+ */
+export function createRowAdmission(now: () => number): {
+  admit(id: string, stage: string, size: number): boolean;
+} {
+  const verdicts = new Map<string, boolean>();
+  let tokens: number = FRAME_BUDGET.burst;
+  let last = now();
+  let bytes = 0;
+  const spend = (size: number): boolean => {
+    const at = now();
+    tokens = MathMin(
+      FRAME_BUDGET.burst,
+      tokens + ((at - last) / 1000) * FRAME_BUDGET.rowsPerSecond,
+    );
+    last = at;
+    if (tokens < 1 || bytes + size > FRAME_BUDGET.maxBytes) {
+      return false;
+    }
+    tokens -= 1;
+    bytes += size;
+    return true;
+  };
+  const remember = (id: string, verdict: boolean): void => {
+    verdicts.set(id, verdict);
+    if (verdicts.size > FRAME_BUDGET.maxVerdicts) {
+      verdicts.delete(verdicts.keys().next().value as string);
+    }
+  };
+  return {
+    admit(id, stage, size) {
+      const known = verdicts.get(id);
+      if (stage === 'message') {
+        return known !== false && spend(size);
+      }
+      if (known !== undefined) {
+        if (known) {
+          bytes += size;
+        }
+        return known;
+      }
+      const verdict = spend(size);
+      remember(id, verdict);
+      return verdict;
+    },
+  };
+}
+
+/** The injectable seams (tests only; the page-reachable frame launch never forwards them). */
+export interface FrameCaptureSeams {
+  global?: unknown;
+  now?: () => number;
+  timeOrigin?: number;
+  frameId?: string;
+}
+
+/** A running frame capture. */
+export interface FrameCapture {
+  readonly frameId: string;
+  /** Stops recording. Hooks are released by the core's rules (a page library wrapped over ours keeps ours as an inert pass-through). */
+  stop(): void;
+}
+
+/** Start network capture in this frame: providers, row encoder, sink. Throws only on a programming error: callers wrap it. */
+export function startFrameCapture(
+  config: FrameCaptureConfig,
+  onError?: (error: unknown) => void,
+  seams: FrameCaptureSeams = {},
+): FrameCapture {
+  const sinkError = guardedSink(onError);
+  const global = seams.global ?? globalThis;
+  const perf = (global as { performance?: { now?: () => number; timeOrigin?: number } })
+    .performance;
+  const now =
+    seams.now ?? ((): number => (typeof perf?.now === 'function' ? perf.now() : Date.now()));
+  const timeOrigin = seams.timeOrigin ?? resolveTimeOrigin(perf);
+  const frameId = seams.frameId ?? mintFrameId(global);
+  const sink: FrameSink = createFrameSink({
+    global,
+    transport: config.transport,
+    ...(sinkError !== undefined ? { onError: sinkError } : {}),
+  });
+  const ceiling = frameRowCeiling(config.maxBodyBytes);
+  const admission = createRowAdmission(now);
+  let seq = 0;
+  let reportedOversize = false;
+
+  const addEntry = (entry: CaptureDataEntry): void => {
+    /* v8 ignore next 3 -- the network provider emits only `network` entries; this guards the contract */
+    if (entry.type !== 'network') {
+      return;
+    }
+    const data = entry.data as { id?: unknown; type?: unknown } | null | undefined;
+    const id = typeof data?.id === 'string' ? data.id : '';
+    const stage = typeof data?.type === 'string' ? data.type : '';
+    const payload = entry.serialize();
+    if (payload.length > ceiling) {
+      admission.admit(id, '', ceiling + 1); // a refused first stage refuses the request, whole
+      if (!reportedOversize) {
+        reportedOversize = true;
+        sinkError?.(new Error('a sub-frame network row exceeded its size ceiling and was dropped'));
+      }
+      return;
+    }
+    if (!admission.admit(id, stage, payload.length)) {
+      return;
+    }
+    sink.post(
+      encode(
+        frameMessage({
+          frameId,
+          seq: seq++,
+          timestamp: entry.timestamp,
+          mono: now(),
+          timeOrigin,
+          payload,
+          redacted: config.sanitize,
+        }),
+      ),
+    );
+  };
+  // The network provider only ever calls `addEntry`; the rest of the aggregator contract and the operation dispatcher are
+  // interface-completeness stubs it never reaches.
+  /* v8 ignore start -- contract stubs the network provider never calls */
+  const addEntries = (entries: readonly CaptureDataEntry[]): void => {
+    for (const entry of entries) {
+      neverThrow(() => addEntry(entry), sinkError);
+    }
+  };
+  const noop = (): undefined => undefined;
+  const observe = (): (() => undefined) => noop;
+  /* v8 ignore stop */
+  const aggregator: CaptureAggregator = {
+    addEntry: (entry) => neverThrow(() => addEntry(entry), sinkError),
+    addEntries,
+    clear: noop,
+  };
+  const network = installNetworkCapture({
+    captureBodies: config.captureBodies,
+    maxBodyBytes: config.maxBodyBytes,
+    ...(config.captureWebSocket ? {} : { captureWebSocket: false }),
+  });
+  network.provider.init({
+    captureAggregator: aggregator,
+    operations: { registerObserver: observe, onOperation: noop },
+  } as CaptureProviderInit);
+  network.provider.start(
+    createOptionsContainer({
+      [BugseeOption.CaptureNetworkBodies]: config.captureBodies,
+      [BugseeOption.CaptureNetworkBodySizeLimit]: config.maxBodyBytes,
+      [BugseeOption.CaptureNetworkBodyWithoutType]: config.bodyWithoutType,
+      [BugseeOption.CaptureNetworkDefaultSanitizer]: config.sanitize,
+    }),
+  );
+  return {
+    frameId,
+    stop(): void {
+      neverThrow(() => network.provider.stop(), sinkError);
+    },
+  };
+}
