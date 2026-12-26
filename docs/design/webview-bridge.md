@@ -254,7 +254,7 @@ fallback; the 1-entry-at-a-time vs `batch` choice is the SDK's, transparent to n
 ## 10. Lifecycle (Android)
 
 Inject at document-start → JS `hello` → native `control({config, session, timeBase})`. Re-inject + re-handshake
-on full navigation (bootstrap guards on `'BugseeWebView' in window`); SPA route changes are tracked in-SDK
+on full navigation (the Android bootstrap guards on `'BugseeWebView' in window`; the iOS one evaluates the bundle unguarded, see below); SPA route changes are tracked in-SDK
 (Navigation API). `pagehide` → JS flush + `bye`; native `flush`/`stop` before `WebView.destroy()`. Native app
 background → `pause`; foreground → `resume`; native session rotation → `setSession`.
 
@@ -263,9 +263,9 @@ background → `pause`; foreground → `resume`; native session rotation → `se
 Verified in real Chromium, WebKit and Firefox (`webview-second-copy.browser.e2e.ts`):
 - The second evaluation REPLACES the `BugseeWebView` global with a second copy, which bundles its own core. Its `launch`
   finds the first copy's client on the version-keyed carrier and is the existing repeat-launch no-op: no throw, no second
-  `hello`, the first copy's session continues. The second copy reports THREE `onError`s, in order: `Cannot redefine property: __bugsee_bridge` (it
+  `hello`, the first copy's session continues. The second copy reports THREE `onError`s, in order: the engine's redefine `TypeError` for `__bugsee_bridge` (it
   tries to define its own bridge before the repeat check; the first copy's is non-configurable), the `launch() called more than once`
-  notice, and `launch() was already called from another module copy; this call returns an inert client`. `sealCarrierLifecycleSlot` used to throw here (`Cannot redefine property: lifecycleListener`):
+  notice, and `launch() was already called from another module copy; this call returns an inert client`. `sealCarrierLifecycleSlot` used to throw here (the engine's redefine `TypeError` on `lifecycleListener`):
   it now starts its own private state and leaves the first copy's already-sealed accessors in place.
 - `__bugsee_bridge` (control/snapshot) stays the first copy's (frozen, non-configurable) and keeps working. The obscuring
   observers survive `document.open()`: masking follows the NEW content (rects of a field written by `document.write` are posted,

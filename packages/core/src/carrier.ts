@@ -385,8 +385,8 @@ export function getFilters(globalObj: object = globalThis): FilterStore | undefi
 
 // Lifecycle state of SEALED carriers. Module-private on purpose: a property on the carrier is page-
 // reachable in a WebView (the carrier is `window.__BUGSEE__`), and a listener there both observes the session
-// and receives events page script could forge. A WebView is one self-contained bundle, so one module copy
-// holds this; node/browser never seal and keep the cross-copy carrier slot.
+// and receives events page script could forge. A WebView normally runs one self-contained bundle, so one module copy
+// holds this (a second evaluation in the same document holds its own, see sealCarrierLifecycleSlot); node/browser never seal and keep the cross-copy carrier slot.
 const SEALED_LIFECYCLE = new WeakMap<
   BugseeCarrier,
   { listener: LifecycleEventsListener | null; delivery: LifecycleDeliveryState }
