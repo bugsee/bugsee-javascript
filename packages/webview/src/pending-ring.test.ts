@@ -213,3 +213,120 @@ describe('createPendingRing — ownership', () => {
     expect(ring.take(60_000)).toEqual({ rows: [], dropped: 3 });
   });
 });
+
+describe('createPendingRing — drain (#840)', () => {
+  it('returns oldest first within the budget, removes what it returns, and says more', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    const rows = [entry(1), entry(2), entry(3)];
+    for (const r of rows) ring.push(s1, r, 0);
+    const budget = (entry(1).length + 1) * 2;
+    expect(ring.drain(0, budget)).toEqual({
+      rows: [entry(1), entry(2)],
+      dropped: 0,
+      oversize: 0,
+      more: true,
+    });
+    expect(ring.size).toBe(1);
+    expect(ring.drain(0, budget)).toEqual({
+      rows: [entry(3)],
+      dropped: 0,
+      oversize: 0,
+      more: false,
+    });
+    expect(ring.drain(0, budget)).toEqual({ rows: [], dropped: 0, oversize: 0, more: false });
+  });
+
+  it('a row that is exactly the budget fits, one char over is dropped and counted, and the rest follows', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, `${entry(2)} `, 0); // one longer than the budget
+    ring.push(s1, entry(3), 0);
+    const r = ring.drain(0, entry(1).length);
+    expect(r).toEqual({ rows: [entry(1)], dropped: 0, oversize: 1, more: true });
+    const r2 = ring.drain(0, entry(1).length);
+    expect(r2).toEqual({ rows: [entry(3)], dropped: 0, oversize: 0, more: false });
+  });
+
+  it('applies the hold-time age drop, exempting hello/bye/blackout', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, '{"b":2,"k":"blackout","a":true}', 0);
+    ring.push(s1, entry(2), 59_000);
+    expect(ring.drain(60_000, 10_000)).toEqual({
+      rows: [hello, '{"b":2,"k":"blackout","a":true}', entry(2)],
+      dropped: 1,
+      oversize: 0,
+      more: false,
+    });
+  });
+
+  it('never mixes sessions: leftovers first (more true), then the new session starting with its hello', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, bye, 0);
+    const s2 = ring.beginSession('k');
+    ring.push(s2, hello, 0);
+    ring.push(s2, entry(1), 0);
+    expect(ring.drain(0, 10_000)).toEqual({
+      rows: [hello, bye],
+      dropped: 0,
+      oversize: 0,
+      more: true,
+    });
+    expect(ring.drain(0, 10_000)).toEqual({
+      rows: [hello, entry(1)],
+      dropped: 0,
+      oversize: 0,
+      more: false,
+    });
+  });
+
+  it('moves on to the next session when a whole session was stale, and stops at a row that does not fit yet', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    const s2 = ring.beginSession('k');
+    ring.push(s2, entry(2), 59_000);
+    expect(ring.drain(60_000, 10_000)).toEqual({
+      rows: [entry(2)],
+      dropped: 1,
+      oversize: 0,
+      more: false,
+    });
+  });
+
+  it('a single row that only just fits is still returned when it is first', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    expect(ring.drain(0, entry(1).length).rows).toEqual([entry(1)]);
+  });
+
+  it('the budget counts one separator per row: a budget one short of two rows (with separators) returns one', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, entry(2), 0);
+    const L = entry(1).length;
+    expect(ring.drain(0, 2 * L + 1).rows).toEqual([entry(1)]); // two rows cost 2L + 2 with their separators
+    expect(ring.drain(0, 2 * L + 1).rows).toEqual([entry(2)]);
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, entry(2), 0);
+    expect(ring.drain(0, 2 * L + 2).rows).toEqual([entry(1), entry(2)]);
+  });
+
+  it('drain ages by hold time at exactly 4000 ms (kept) and 4001 ms (dropped), also for a bye row kept regardless', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    expect(ring.drain(4000, 1000).rows).toEqual([entry(1)]);
+    ring.push(s1, entry(2), 0);
+    ring.push(s1, bye, 0);
+    expect(ring.drain(4001, 1000)).toEqual({ rows: [bye], dropped: 1, oversize: 0, more: false });
+  });
+});

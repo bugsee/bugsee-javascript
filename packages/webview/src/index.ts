@@ -38,6 +38,7 @@ export {
   type BridgeControlConfig,
   createBridgeControl,
 } from './host-bridge-control';
+export type { LatePortRejected } from './late-port';
 export { type Bugsee, type BugseeWebViewLaunchOptions, launch, launchWithSeams } from './launch';
 export {
   createObscuringChannel,

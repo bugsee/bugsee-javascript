@@ -1219,3 +1219,39 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.posted).toHaveLength(2);
   });
 });
+
+describe('createHostBridge — onHeld (#840)', () => {
+  it('fires once per empty to non-empty transition, not per held row, and never when a sink is attached', () => {
+    const global: { BugseeBridge?: { post(raw: string): void } } = {};
+    let held = 0;
+    const ring = createPendingRing();
+    const bridge = createHostBridge({
+      global,
+      ring,
+      setTimeout: () => 1,
+      onHeld: () => {
+        held += 1;
+      },
+    });
+    bridge.post('a');
+    bridge.post('b');
+    expect(held).toBe(1);
+    ring.drain(0, 1000); // a pull empties it: the next held row rings again
+    bridge.post('c');
+    expect(held).toBe(2);
+    global.BugseeBridge = { post: () => {} };
+    bridge.post('d');
+    expect(held).toBe(2);
+  });
+
+  it('a throwing onHeld is contained', () => {
+    const bridge = createHostBridge({
+      global: {},
+      setTimeout: () => 1,
+      onHeld: () => {
+        throw new Error('x');
+      },
+    });
+    expect(() => bridge.post('a')).not.toThrow();
+  });
+});
