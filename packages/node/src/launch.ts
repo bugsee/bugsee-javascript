@@ -1248,6 +1248,16 @@ function buildLaunch(
       () => createNodeHttpInterceptor({ captureBodies, maxBodyBytes }),
       carrier,
     );
+    // The interceptor is a process singleton: a relaunch gets the FIRST launch's instance back, so this launch's body policy is
+    // stated explicitly (the fetch/xhr leaves get the same `setBodyPolicy` seam, #837, so all three leaves agree).
+    (
+      nodeHttp as unknown as {
+        setBodyPolicy?: (p: { captureBodies: boolean; maxBodyBytes: number }) => void;
+      }
+    ).setBodyPolicy?.({
+      captureBodies,
+      maxBodyBytes,
+    });
     const network = installNetworkCapture({
       additionalSources: [nodeHttp],
       carrier,
