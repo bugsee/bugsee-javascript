@@ -1239,6 +1239,63 @@ async function runReportBlockScenario(launch: LaunchFn, collectorUrl: string): P
   await client.stop(20_000);
 }
 
+/**
+ * #839: the node:http interceptor is a process singleton; a relaunch used to keep the FIRST launch's body policy. Launch with the FIRST
+ * policy, stop, launch again with the SECOND, make one node:http POST (request body `e2e-request-body`) and file an error report whose
+ * network.json carries what the SECOND launch captured. BUGSEE_E2E_BODIES_FIRST / _SECOND = "on" | "off" (captureNetworkBodies),
+ * BUGSEE_E2E_LIMIT_FIRST / _SECOND = the byte cap (maxNetworkBodySize).
+ */
+async function runBodyPolicyRelaunchScenario(
+  launch: LaunchFn,
+  collectorUrl: string,
+): Promise<void> {
+  const policy = (which: 'FIRST' | 'SECOND'): BugseeLaunchOptions => ({
+    captureNetworkBodies: process.env[`BUGSEE_E2E_BODIES_${which}`] !== 'off',
+    ...(process.env[`BUGSEE_E2E_LIMIT_${which}`] !== undefined
+      ? { maxNetworkBodySize: Number(process.env[`BUGSEE_E2E_LIMIT_${which}`]) }
+      : {}),
+  });
+  const base = {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    onError: noteOnError,
+  };
+  const first = await launch('e2e-app-token', { ...base, ...policy('FIRST') });
+  await first.stop(20_000);
+  const client = await launch('e2e-app-token', { ...base, ...policy('SECOND') });
+  // `.default`: the patched CommonJS module object (the ESM namespace's named `request` is bound to the original at load)
+  const http = (await import('node:http')).default;
+  const server = http.createServer((req, res) => {
+    req.on('data', () => {});
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('e2e-response-body');
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request(
+      `http://127.0.0.1:${port}/e2e-body-policy`,
+      { method: 'POST', headers: { 'content-type': 'text/plain' } },
+      (res) => {
+        res.on('data', () => {});
+        res.on('end', () => resolve());
+      },
+    );
+    req.on('error', reject);
+    req.end('e2e-request-body');
+  });
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await sleep(200);
+  await client.logException(new Error('e2e body policy relaunch'));
+  await client.flush(20_000);
+  await client.stop(20_000);
+}
+
 /** Dispatch by the BUGSEE_E2E_SCENARIO the runner sets when spawning. */
 export async function runScenario(
   launch: LaunchFn,
@@ -1273,6 +1330,10 @@ export async function runScenario(
   }
   if (opts.scenario === 'native-server') {
     return runNativeServerScenario(launch, opts.collectorUrl);
+  }
+  if (opts.scenario === 'body-policy-relaunch') {
+    await runBodyPolicyRelaunchScenario(launch, opts.collectorUrl);
+    return;
   }
   if (opts.scenario === 'native-server-error') {
     return runNativeServerErrorScenario(launch, opts.collectorUrl);
