@@ -36,7 +36,9 @@ import { ArrayFrom, ReflectApply } from '@bugsee/util';
 //     in the latch: nothing can know it was a secret.
 // (2) a MutationObserver does not cross a shadow root or a frame: the open shadow roots (and the same-origin frames the caller
 //     opted in) found at start, at every restart (`rescan`) and in every node added later, are observed with the same observer and
-//     scanned the same way; a frame is re-reached on each `load` (its document is replaced by navigation). Every element is looked at
+//     scanned the same way; a frame is re-reached on each `load` (its document is replaced by navigation), and its own window gets
+//     the same `attachShadow` claim as the top one. `stop()` gives back every claim and `load` listener it took (frames are held
+//     weakly: a closed frame is not kept alive by a stamp). Every element is looked at
 //     (no bound: a bound is a fail-open). A root attached to an already-connected host
 //     (a custom element upgraded later) is reached at `attachShadow`, which the stamp wraps while it runs (closed roots too,
 //     when created after the install). NOT reachable: a closed root that existed before the install, and a cross-origin frame.
@@ -152,6 +154,7 @@ function stampAll(records: readonly StampRecord[], reachUnder: (node: unknown) =
 interface FrameLike {
   localName?: string;
   addEventListener?: (type: string, fn: () => void) => void;
+  removeEventListener?: (type: string, fn: () => void) => void;
   contentDocument?: object | null;
   shadowRoot?: object | null;
 }
@@ -226,6 +229,22 @@ function releaseAttachShadow(proto: ProtoLike | undefined, handle: ShadowHandle)
   }
 }
 
+interface WeakLike<T> {
+  deref(): T | undefined;
+}
+
+/** A weak reference, or `undefined` on a host without `WeakRef` (the claim is then simply never given back early). */
+function weak<T extends object>(value: T): WeakLike<T> | undefined {
+  const Ref = (globalThis as unknown as { WeakRef?: new <U extends object>(v: U) => WeakLike<U> })
+    .WeakRef;
+  return Ref === undefined ? undefined : new Ref(value);
+}
+
+/** Number of live handles on a window's wrapper (a test seam: pruning is otherwise unobservable). */
+export function attachShadowHandleCount(proto: object): number {
+  return shadowPatches.get(proto)?.handles.size ?? 0;
+}
+
 /** `Element.prototype` of the window a document belongs to (a cross-origin or detached document has none). */
 function elementProtoOf(doc: unknown): ProtoLike | undefined {
   try {
@@ -245,6 +264,7 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
   let observer: StampObserver;
   const reached = new WeakSet<object>();
   const hooked = new WeakSet<object>();
+  const cleanups: Array<() => void> = []; // what stop() gives back for frames (held weakly)
   // Only the host's own document patches windows: a test seam with a stand-in target never touches a global.
   const patchesWindows = env.target === undefined;
   const handle: ShadowHandle = { reach: (root) => reach(root), alive: true }; // alive from start to stop(): a listener or patch that outlives it does nothing
@@ -265,7 +285,11 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
       if (patchesWindows) {
         // a same-origin frame's own window: rrweb patches it, so the stamp hears of its roots there too
         const proto = elementProtoOf(root);
-        if (proto !== undefined) claimAttachShadow(proto, handle);
+        if (proto !== undefined) {
+          claimAttachShadow(proto, handle);
+          const ref = weak(proto);
+          if (ref !== undefined) cleanups.push(() => releaseAttachShadow(ref.deref(), handle));
+        }
       }
     }
     stampLatchedUnder(root);
@@ -293,6 +317,9 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
           }
         };
         node.addEventListener('load', onLoad);
+        const ref = weak(node);
+        if (ref !== undefined)
+          cleanups.push(() => ref.deref()?.removeEventListener?.('load', onLoad));
       }
     } catch {
       /* an element whose roots cannot be read costs only itself */
@@ -337,6 +364,13 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
         /* a host observer that cannot be drained still gets disconnected */
       }
       releaseAttachShadow(topProto, handle);
+      for (const undo of cleanups) {
+        try {
+          undo();
+        } catch {
+          /* a frame that refuses costs only its own listener */
+        }
+      }
       observer.disconnect();
     },
   };

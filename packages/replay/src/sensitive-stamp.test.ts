@@ -8,7 +8,7 @@ import {
   SENSITIVE_INPUT_SELECTOR,
 } from '@bugsee/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installSensitiveStamp } from './sensitive-stamp';
+import { attachShadowHandleCount, installSensitiveStamp } from './sensitive-stamp';
 
 afterEach(() => {
   forgetRecentReplacements(); // the cleanup below removes password fields: that must not bleed into the next test's swap
@@ -687,15 +687,20 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
       stamp.stop();
     });
 
-    it('a frame that navigated to a NEW window is wrapped there on load, and a stopped stamp leaves it forwarding nothing', async () => {
+    it('a frame that navigated to a window NOT reachable at install is claimed there on load; stop gives every claim back', async () => {
+      const stamp = installSensitiveStamp();
       const frame = document.createElement('iframe');
       document.body.append(frame);
+      stamp.drain(); // the frame is hooked and its first window claimed
       const other = document.createElement('iframe');
-      document.body.append(other); // stands for the window the frame navigated to
+      document.body.append(other); // not drained: nothing has reached its window (the realm the frame navigates to)
       const next = other.contentDocument as Document;
-      const stamp = installSensitiveStamp();
+      const nextProto = (next.defaultView as unknown as { Element: { prototype: object } }).Element
+        .prototype;
+      expect(attachShadowHandleCount(nextProto)).toBe(0);
       Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
       frame.dispatchEvent(new Event('load'));
+      expect(attachShadowHandleCount(nextProto)).toBe(1); // claimed at load, not before
       const h = next.createElement('div');
       next.body.append(h);
       const root = h.attachShadow({ mode: 'open' });
@@ -705,12 +710,43 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
       await settle();
       expect(stamped(el)).toBe(true);
       stamp.stop();
-      const h2 = next.createElement('div');
-      next.body.append(h2);
-      const observe = vi.spyOn(MutationObserver.prototype, 'observe');
-      h2.attachShadow({ mode: 'open' }); // the dead handle is pruned, nothing is reached
-      expect(observe).not.toHaveBeenCalled();
-      observe.mockRestore();
+      expect(attachShadowHandleCount(nextProto)).toBe(0); // given back at stop, not left for a later call to prune
+    });
+
+    it('stop removes the load listener it added to each frame, and a throwing removal costs only itself', () => {
+      const frame = document.createElement('iframe');
+      const hostile = document.createElement('iframe');
+      document.body.append(frame, hostile);
+      const remove = vi.spyOn(frame, 'removeEventListener');
+      vi.spyOn(hostile, 'removeEventListener').mockImplementation(() => {
+        throw new Error('refused');
+      });
+      const stamp = installSensitiveStamp();
+      expect(() => stamp.stop()).not.toThrow();
+      expect(remove.mock.calls.filter((c) => c[0] === 'load')).toHaveLength(1);
+    });
+
+    it('a host without WeakRef gives nothing back early: the dead handle is pruned by the next attachShadow, and a late load does nothing', () => {
+      vi.stubGlobal('WeakRef', undefined);
+      try {
+        const frame = document.createElement('iframe');
+        document.body.append(frame);
+        const doc = frame.contentDocument as Document;
+        const proto = (doc.defaultView as unknown as { Element: { prototype: object } }).Element
+          .prototype;
+        const stamp = installSensitiveStamp();
+        expect(attachShadowHandleCount(proto)).toBe(1);
+        expect(() => stamp.stop()).not.toThrow();
+        expect(attachShadowHandleCount(proto)).toBe(1); // dead, still listed
+        const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+        frame.dispatchEvent(new Event('load')); // the listener is still there: it does nothing
+        doc.createElement('div').attachShadow({ mode: 'open' });
+        expect(observe).not.toHaveBeenCalled(); // the dead handle reaches nothing ...
+        expect(attachShadowHandleCount(proto)).toBe(0); // ... and is pruned by that call
+        observe.mockRestore();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('a frame document whose window cannot be read (cross-origin style throw) is still observed', async () => {
