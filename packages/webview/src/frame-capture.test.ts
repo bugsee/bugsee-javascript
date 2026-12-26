@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  clampToDateRange,
   createRowAdmission,
   FRAME_BUDGET,
   frameRowCeiling,
@@ -237,6 +238,22 @@ describe('createRowAdmission (request-atomic)', () => {
       b.admit(`q${i}`, 'before', 1);
     }
     expect(b.admit('ws2', 'message', 1)).toBe(true); // requests exhausted, streamed rows still have their own budget
+  });
+
+  it('a real stream starts with `before` (mechanism ws/sse/webtransport): its verdict survives HTTP churn and releases only at close', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t);
+    expect(a.admit('ws', 'before', 1, true)).toBe(true);
+    expect(a.admit('ws', 'open', 1, true)).toBe(true);
+    for (let i = 0; i < FRAME_BUDGET.maxVerdicts + 10; i++) {
+      t += 1000;
+      a.admit(`h${i}`, 'before', 1);
+    }
+    for (let i = 0; i < FRAME_BUDGET.burst * 2; i++) {
+      a.admit(`drain${i}`, 'before', 1);
+    }
+    expect(a.admit('ws', 'close', 1, true)).toBe(true);
+    expect(a.admit('ws', 'close', 1, true)).toBe(false);
   });
 
   it('streams: an error is not the end (the close and an SSE reopen still pass); only close releases; HTTP churn and refusals never evict a live stream', () => {
@@ -575,6 +592,7 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
   });
 
   it('every emitted `ts` and `o` is finite and inside the JS date range, even when the page makes the clock hostile', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
     for (const hostileOrigin of [1e20, Number.NaN, Number.POSITIVE_INFINITY, -1e20]) {
       const rows: string[] = [];
       g.fetch = makeFetch();
@@ -591,13 +609,14 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
         const m = JSON.parse(raw) as { ts: number; o: number };
         expect(Number.isFinite(m.ts) && Math.abs(m.ts) <= MAX_DATE_MS).toBe(true);
         expect(Number.isFinite(m.o) && Math.abs(m.o) <= MAX_DATE_MS).toBe(true);
-        expect(m.o).toBeGreaterThan(1_600_000_000_000); // a real wall clock, not zero
+        expect(m.o).toBe(1_700_000_000_000 - 12.5); // wall clock at launch minus the page age: the SAME base as `mono`
       }
       delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
     }
   });
 
   it('a real origin and a real timestamp pass through untouched', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
     const rows: string[] = [];
     g.fetch = makeFetch();
     const capture = startFrameCapture(config(), undefined, {
@@ -609,7 +628,7 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     capture.stop();
     const m = JSON.parse(rows[0] as string) as { o: number; ts: number };
     expect(m.o).toBe(1_700_000_000_000);
-    expect(m.ts).toBeGreaterThan(1_600_000_000_000);
+    expect(m.ts).toBe(1_700_000_000_000);
   });
 
   it('an oversize COMPLETION is re-sent without its body (the top frame marker), so an admitted request is never left stuck', async () => {
@@ -678,5 +697,53 @@ describe('withoutBody', () => {
     expect(withoutBody('{"timestamp":1,"data":{"custom":{"body":null}}}')).toBeUndefined();
     expect(withoutBody('{"timestamp":1,"data":{"custom":null}}')).toBeUndefined();
     expect(withoutBody('not json')).toBeUndefined();
+  });
+});
+
+describe('startFrameCapture: an entry timestamp the page made unusable', () => {
+  it('is replaced by the wall clock in `ts` (the row is still sent)', async () => {
+    const rows: string[] = [];
+    (globalThis as { fetch?: unknown }).fetch = vi.fn(async () => ({
+      status: 200,
+      ok: true,
+      url: 'u',
+      statusText: 'OK',
+      headers: new Headers(),
+      clone() {
+        return this;
+      },
+      body: null,
+    }));
+    const capture = startFrameCapture(
+      {
+        transport: 'android',
+        captureWebSocket: true,
+        captureBodies: false,
+        maxBodyBytes: 0,
+        bodyWithoutType: false,
+        sanitize: true,
+      },
+      undefined,
+      { global: sinkGlobal(rows), timeOrigin: 1_700_000_000_000 },
+    );
+    let calls = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => (calls++ === 0 ? 1e20 : 1_700_000_000_000));
+    await (globalThis.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    const first = JSON.parse(rows[0] as string) as { ts: number; p: { timestamp: number } };
+    expect(first.p.timestamp).toBe(1e20); // the entry itself is untouched
+    expect(first.ts).toBe(1_700_000_000_000); // the envelope never carries what native drops
+  });
+});
+
+describe('clampToDateRange', () => {
+  it('keeps a usable date and replaces anything Date would refuse', () => {
+    expect(clampToDateRange(5, 9)).toBe(5);
+    expect(clampToDateRange(-8.64e15, 9)).toBe(-8.64e15);
+    expect(clampToDateRange(8.64e15, 9)).toBe(8.64e15);
+    for (const bad of [8.64e15 + 2, -8.64e15 - 2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(clampToDateRange(bad, 9)).toBe(9);
+    }
   });
 });
