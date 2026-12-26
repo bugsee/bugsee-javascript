@@ -421,6 +421,28 @@ describe('maskSilentFrames (#856)', () => {
     expect(errors).toHaveLength(1); // root2's failure, reported, did not skip the rest
   });
 
+  it('a shadow tracker that cannot list its roots at stop is reported, never thrown', () => {
+    const errors: unknown[] = [];
+    const real = getShadowTracker();
+    let broken = false;
+    const shadow = new Proxy(real, {
+      get(target, prop) {
+        if (prop === 'all' && broken) {
+          broken = false; // only the composer's own listing fails (the source's own stop is not under test)
+          return () => {
+            throw new Error('tracker gone');
+          };
+        }
+        const v = (target as never)[prop];
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const { c } = compose({ shadow, onError: (e: unknown) => errors.push(e) });
+    broken = true;
+    expect(() => c.stop()).not.toThrow();
+    expect(errors).toHaveLength(1);
+  });
+
   it('the shadow-root load listeners are removed at stop', () => {
     const root = document.body
       .appendChild(document.createElement('div'))
