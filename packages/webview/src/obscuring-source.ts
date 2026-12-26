@@ -462,18 +462,29 @@ export function createObscuringSource(opts: {
       if (resizer === undefined) {
         return;
       }
+      const live = {
+        documentElement: document.documentElement ?? undefined,
+        body: document.body ?? undefined,
+      };
+      const keep: unknown[] = [live.documentElement, live.body];
+      // Let go first, and only of what is live under NEITHER key (a body promoted to the root is still wanted); then take the new.
       for (const key of ['documentElement', 'body'] as const) {
-        const live = document[key] ?? undefined;
         const seen = watchedRoots[key];
-        if (live !== seen) {
-          if (seen !== undefined) {
-            resizer.unobserve?.(seen);
-          }
-          if (live !== undefined) {
-            resizer.observe(live);
-          }
-          watchedRoots[key] = live;
+        if (seen !== undefined && !keep.includes(seen)) {
+          resizer.unobserve?.(seen);
         }
+      }
+      for (const key of ['documentElement', 'body'] as const) {
+        const next = live[key];
+        const seen = watchedRoots[key];
+        if (
+          next !== undefined &&
+          next !== seen &&
+          !(watchedRoots.documentElement === next || watchedRoots.body === next)
+        ) {
+          resizer.observe(next);
+        }
+        watchedRoots[key] = next;
       }
     };
     /** Every record of the batch lies inside <head>: nothing there is a field or a frame, only a style / title / script that may move layout. */
@@ -523,7 +534,7 @@ export function createObscuringSource(opts: {
       // The DOCUMENT, not `body`: its subtree is every node in the page, so a field or frame appended under <html>, into a
       // body replaced after start, or into a replaced root element is reported (#829). One observer, one batch per
       // microtask, and the recompute behind it is the same one a body mutation already ran: no extra scan per record. A
-      // <head>/<html> mutation (a style, a title, a theme class) is now a batch too: still one bounded scan, change-gated post.
+      // <head>-only batch is coalesced onto the sampler (#848), an <html> attribute change (a theme class) is a normal batch.
       observer.observe(document, mutationOptions);
       detach.push(() => observer?.disconnect());
     }

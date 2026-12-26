@@ -164,7 +164,9 @@ describe.each(ENGINES)('obscuring observation root - real $name', (engine) => {
     }
   }, 60_000);
 
-  // #848: a replaced <html> element (the document's root swapped): a field inside the new one is posted, and one added to its body later.
+  // A replaced <html> element (the document's root swapped): a field inside the new one is posted, and one added to its body later. This
+  // is the MutationObserver path across a root replacement; the ResizeObserver following the new <html> (#848 item 3) is pinned in jsdom
+  // (`obscuring-source.followups.dom.test.ts`), as a layout-only size change of the new root cannot be driven reliably across engines.
   it('posts a field after the whole <html> element was replaced', async () => {
     await boot();
     try {

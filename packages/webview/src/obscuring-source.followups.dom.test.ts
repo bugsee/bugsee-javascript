@@ -92,6 +92,24 @@ describe('the ResizeObserver follows the live <html> and <body> (#848 items 2 an
     stop();
   });
 
+  it('a body promoted to the root stays observed (not let go as the old body)', async () => {
+    const { fake, stop } = bootResize();
+    const oldHtml = document.documentElement;
+    const oldBody = document.body;
+    document.replaceChild(oldBody, oldHtml);
+    await deliver();
+    expect(document.documentElement).toBe(oldBody);
+    expect(fake.unobserved).toEqual([oldHtml]); // only the element that is now neither
+    expect(fake.observed).toEqual([oldHtml, oldBody]); // the promoted element is not observed twice
+    document.documentElement.appendChild(document.createElement('i'));
+    await deliver();
+    expect(fake.unobserved).toEqual([oldHtml]);
+    expect(fake.observed).toEqual([oldHtml, oldBody]);
+    stop();
+    document.replaceChild(oldHtml, oldBody); // restore the document for the next test
+    oldHtml.appendChild(oldBody);
+  });
+
   it('observes each element once however many batches follow', async () => {
     const { fake, stop } = bootResize();
     for (let i = 0; i < 3; i++) {
