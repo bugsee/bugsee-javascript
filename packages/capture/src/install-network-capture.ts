@@ -68,6 +68,10 @@ export interface NetworkCapture {
   setWebSocketEnabled(enabled: boolean): void;
 }
 
+interface BodyPolicyTarget {
+  setBodyPolicy?: (policy: { captureBodies?: boolean; maxBodyBytes?: number }) => void;
+}
+
 export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}): NetworkCapture {
   const nowOpt = options.now !== undefined ? { now: options.now } : {};
   const httpOpts = {
@@ -88,20 +92,30 @@ export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}
     options.captureWebSocket === false
       ? undefined
       : leaf('websocket', () => createWebSocketInterceptor(nowOpt));
+  // The leaves are process singletons (the first caller's constructor options win), so the body policy of THIS launch is applied to
+  // an existing leaf explicitly: a relaunch with other options must not keep reading with the first launch's.
+  const withBodyPolicy = (source: NetworkUmbrella): NetworkUmbrella => {
+    (source as unknown as BodyPolicyTarget).setBodyPolicy?.(bodyOpts);
+    return source;
+  };
   const sources: NetworkUmbrella[] = [
-    leaf('fetch', () =>
-      createFetchInterceptor({
-        ...httpOpts,
-        ...(options.fetchTarget !== undefined ? { target: options.fetchTarget } : {}),
-        ...bodyOpts,
-      }),
+    withBodyPolicy(
+      leaf('fetch', () =>
+        createFetchInterceptor({
+          ...httpOpts,
+          ...(options.fetchTarget !== undefined ? { target: options.fetchTarget } : {}),
+          ...bodyOpts,
+        }),
+      ),
     ),
-    leaf('xhr', () =>
-      createXhrInterceptor({
-        ...httpOpts,
-        ...bodyOpts,
-        ...(options.xhrTarget !== undefined ? { target: options.xhrTarget } : {}),
-      }),
+    withBodyPolicy(
+      leaf('xhr', () =>
+        createXhrInterceptor({
+          ...httpOpts,
+          ...bodyOpts,
+          ...(options.xhrTarget !== undefined ? { target: options.xhrTarget } : {}),
+        }),
+      ),
     ),
     // A request/response transport like fetch/xhr (so it takes httpOpts), but with no response to read:
     // its body policy is the provider's shared gate, so it takes no bodyOpts.
