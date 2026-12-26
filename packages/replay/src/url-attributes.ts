@@ -23,7 +23,6 @@ import { sanitizeUrl } from '@bugsee/protocol';
 import type { eventWithTime } from '@bugsee/rrweb';
 import {
   ArrayIsArray,
-  MathMax,
   MathMin,
   NumberParseInt,
   ObjectEntries,
@@ -172,7 +171,6 @@ function scrubCssUrls(value: string): string {
   let out = '';
   let copied = 0;
   const closeParen = closeParenFinder(value); // for the start of each body (the positions only grow)
-  const spanCloseParen = closeParenFinder(value); // for a construct inside an unreadable span (its own sequence too)
   const farCloseParen = closeParenFinder(value); // for one body length further on (grows too, but is its own sequence)
   while (from >= 0) {
     const bodyStart = from + openLength;
@@ -196,7 +194,12 @@ function scrubCssUrls(value: string): string {
       const end = closingQuote(value, first);
       const bodyEnd = end < 0 ? value.length : end;
       const body = value.slice(first + 1, bodyEnd);
-      const next = scrubQuotedBody(body);
+      // a string that never closes, or that a newline ends (a bad string), is not a URL: replaced whole (fail closed), not read as one
+      const closed = end >= 0 && value[end] === quoteChar;
+      const next =
+        closed || DATA_OR_BLOB.test(body.slice(0, 64))
+          ? scrubQuotedBody(body)
+          : OVERSIZE_REPLACEMENT;
       if (next !== body) {
         out += `${value.slice(copied, first + 1)}${next}`;
         copied = bodyEnd;
@@ -205,6 +208,7 @@ function scrubCssUrls(value: string): string {
       continue;
     }
     let close = closeParen(bodyStart);
+    const firstClose = close;
     let unreadable = false; // true: where this body ends cannot be told, so one body length plus up to the next unescaped `)` is replaced, not read as a URL
     if (
       close !== -1 &&
@@ -247,8 +251,8 @@ function scrubCssUrls(value: string): string {
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
         from = find(bodyStart);
       } else {
-        // a url( / image-set( that opens inside the span is not part of it: it is read whole, from its opener
-        close = extendSpan(value, bodyStart, close, spanCloseParen);
+        // a token that starts inside the span and ends past it extends it
+        close = extendSpan(value, bodyStart, close, firstClose);
         out += `${value.slice(copied, bodyStart)}${OVERSIZE_REPLACEMENT}`;
         copied = close;
         from = find(close);
@@ -298,116 +302,147 @@ function closeParenFinder(value: string): (position: number) => number {
   };
 }
 
-/** The text before (and including) a `(` that makes it the paren of a `url(` / `image-set(` opener, escapes allowed. */
-const OPENER_TAIL = new RegExp(`(?:${URL_OPENER.source}|${IMAGE_SET_OPENER.source})$`, 'i');
-/** How far back from a `(` its opener can start: nine escaped letters of `image-set` at eight characters each, with room. */
-const OPENER_LOOKBACK = 96;
+const isCssNewline = (char: string | undefined): boolean =>
+  char === '\n' || char === '\r' || char === '\f';
+const isCssBlank = (char: string | undefined): boolean =>
+  char === ' ' || char === '\t' || isCssNewline(char);
+const isHexDigit = (char: string | undefined): boolean =>
+  char !== undefined && /^[0-9a-fA-F]$/.test(char);
+const isNameStart = (char: string | undefined): boolean =>
+  char !== undefined && (/^[A-Za-z_]$/.test(char) || char.charCodeAt(0) >= 0x80);
+const isNameChar = (char: string | undefined): boolean =>
+  isNameStart(char) || (char !== undefined && /^[0-9-]$/.test(char));
+/** A `\` that starts an escape (it does not before a newline or at the end of the text). */
+const isValidEscape = (value: string, at: number): boolean =>
+  value[at] === '\\' && at + 1 < value.length && !isCssNewline(value[at + 1]);
 
-/** One reading of the parens of a span: a stack of the open `(`, as positions (an opener's as is, any other as its bitwise complement). */
-interface ParenReader {
-  readonly quoteAware: boolean; // true: a quote inside an open opener starts a string whose parens pair with nothing
-  readonly stack: number[];
-  head: number; // the bottom of the stack: entries before it were evicted (older than the bound)
-  openers: number; // `url(` / `image-set(` openers on the stack
-  skipUntil: number; // true readers only: the end of the string being skipped
+/** After the `\` at `at - 1`: the character an escape stands for and where it ends (a hex escape takes up to six digits and one blank). */
+function readEscape(value: string, at: number): [string, number] {
+  if (!isHexDigit(value[at])) return [value[at] ?? '\ufffd', at + 1];
+  let end = at;
+  while (end < value.length && end - at < 6 && isHexDigit(value[end])) end += 1;
+  const code = NumberParseInt(value.slice(at, end), 16);
+  if (isCssBlank(value[end])) end += value[end] === '\r' && value[end + 1] === '\n' ? 2 : 1;
+  return [code > 0 && code <= 0x10ffff ? StringFromCodePoint(code) : '\ufffd', end];
+}
+
+/** The name (escapes decoded) that starts at `at`, and where it ends. */
+function readName(value: string, at: number): [string, number] {
+  let name = '';
+  let end = at;
+  while (end < value.length) {
+    if (isNameChar(value[end])) {
+      name += value[end];
+      end += 1;
+    } else if (isValidEscape(value, end)) {
+      const [char, next] = readEscape(value, end + 1);
+      name += char;
+      end = next;
+    } else break;
+  }
+  return [name, end];
+}
+
+/** Where a string token that opens at `open` ends: after its closing quote, before an unescaped newline (a bad string), or at the end of the text. */
+function stringTokenEnd(value: string, open: number): number {
+  const quote = value[open];
+  let at = open + 1;
+  while (at < value.length) {
+    const char = value[at];
+    if (char === quote) return at + 1;
+    if (isCssNewline(char)) return at;
+    if (char === '\\') {
+      if (at + 1 >= value.length) return value.length;
+      at += isCssNewline(value[at + 1])
+        ? value[at + 1] === '\r' && value[at + 2] === '\n'
+          ? 3
+          : 2
+        : readEscape(value, at + 1)[1] - at;
+    } else at += 1;
+  }
+  return value.length;
+}
+
+/** After the `(` of an unquoted `url(`: the end of its token. A good one and a bad one both end after the first unescaped `)` (or at the end of the text). */
+function unquotedUrlEnd(value: string, bodyStart: number): number {
+  let at = bodyStart;
+  while (at < value.length) {
+    if (value[at] === ')') return at + 1;
+    at += isValidEscape(value, at) ? readEscape(value, at + 1)[1] - at : 1;
+  }
+  return value.length;
 }
 
 /**
- * The end of a span `[start, end)` that is about to be replaced as unreadable or over-long. ONE forward scan with a
- * monotonically advancing position `at`; every character of `[start, result)` is redacted and every character is visited a
- * constant number of times.
- *
- * Invariant: when this returns `to`, no `url(` / `image-set(` opener that begins inside `[start, to)` is left open at `to`,
- * under EITHER reading of its parens: counted literally (a quote is a plain character, as inside an unquoted url) or with
- * quoted strings stepped over (as inside `url("...")` / `image-set("...")`); the two run side by side over the same
- * positions and `to` is the furthest either reaches (fail closed: the readings can only disagree about where a construct
- * ends, and the longer one covers the shorter). Each reading pairs parens with a stack (a `(` of any kind, so nesting is
- * right) and notes which entries are such openers. While an opener is open the scan goes on past `to` until it closes (`to`
- * becomes that `)`) or it has been open for more than `MAX_CSS_URL_CHARS` (it is then unreadable: its end is one body length
- * on, then up to the next `)`, via `closeAfter`). A string that opens inside an open opener is redacted to its closing quote, or to the end of the text when it never closes,
- * as the top-level path does. So `to` only ever grows: text already inside the span is never un-redacted, and text a later
- * construct covers past `to` is added, wherever the constructs open. The stacks keep only entries younger than the bound
- * (older ones are evicted from the bottom), so memory is bounded too.
- *
- * Known limit: a construct that stays open for more than `MAX_CSS_URL_CHARS` is unreadable, so what follows its fallback end is
- * not covered (for example `a:url(url(/p(1` + 9000 characters + `)?key=S)`, or an `image-set(` whose string is longer than the
- * bound followed by a second reading of the same quotes): a body that long is not a URL, and a single pass cannot read every
- * alternative parse of it within the bound.
+ * The end of the token that starts at `at` (CSS Syntax tokenization, enough of it): a comment, a string, an identifier or
+ * function name (an unquoted `url(` runs through its body), a number, or one character. A bad url and a quote inside an
+ * unquoted url body are read as the browser reads them: the url ends at its first `)`, and the quote is part of it.
  */
-function extendSpan(
-  value: string,
-  start: number,
-  end: number,
-  closeAfter: (position: number) => number,
-): number {
-  const length = value.length;
-  const readers: ParenReader[] = [false, true].map((quoteAware) => ({
-    quoteAware,
-    stack: [],
-    head: 0,
-    openers: 0,
-    skipUntil: 0,
-  }));
-  let to = end;
-  const fall = (position: number): void => {
-    const far = closeAfter(MathMin(length, position + MAX_CSS_URL_CHARS));
-    to = far === -1 ? length : MathMax(to, far);
-  };
-  let at = start;
-  let stringEnd = 0;
-  while (at < length && (at < to || readers[0]?.openers || readers[1]?.openers)) {
-    const char = value[at];
-    if (char === '\\') {
-      at += 2;
-      continue;
-    }
-    const isOpen =
-      char === '(' && OPENER_TAIL.test(value.slice(MathMax(0, at - OPENER_LOOKBACK), at + 1));
-    // a quote met while an opener is open (under either reading) opens a string whatever the other reading thinks: it is
-    // redacted to its closing quote, or to the end of the text when it never closes (as the top-level path does)
-    let quoteEnd = -1;
-    if (
-      at >= stringEnd &&
-      (char === '"' || char === "'") &&
-      (readers[0]?.openers || readers[1]?.openers)
-    ) {
-      quoteEnd = at + 1;
-      while (quoteEnd < length && value[quoteEnd] !== char)
-        quoteEnd += value[quoteEnd] === '\\' ? 2 : 1;
-      if (quoteEnd >= length) return length;
-      to = MathMax(to, quoteEnd + 1);
-      stringEnd = quoteEnd + 1; // quotes up to its closing one belong to it
-    }
-    for (const reader of readers) {
-      while (reader.head < reader.stack.length) {
-        const bottom = reader.stack[reader.head] as number;
-        const position = bottom < 0 ? ~bottom : bottom;
-        if (at - position <= MAX_CSS_URL_CHARS) break;
-        if (bottom >= 0) {
-          reader.openers -= 1;
-          fall(position);
-        }
-        reader.head += 1;
-      }
-      if (at < reader.skipUntil) continue;
-      if (quoteEnd >= 0) {
-        if (reader.quoteAware && reader.openers > 0) reader.skipUntil = quoteEnd + 1; // its parens pair with nothing
-      } else if (char === '(') {
-        reader.stack.push(isOpen ? at : ~at);
-        if (isOpen) reader.openers += 1;
-      } else if (char === ')' && reader.head < reader.stack.length) {
-        if ((reader.stack.pop() as number) >= 0) {
-          reader.openers -= 1;
-          to = MathMax(to, at);
-        }
-      }
-    }
-    at += 1;
+function tokenEnd(value: string, at: number, quoteIsString: boolean): number {
+  const char = value[at];
+  if (char === '/' && value[at + 1] === '*') {
+    const close = value.indexOf('*/', at + 2);
+    return close === -1 ? value.length : close + 2;
   }
-  for (const reader of readers) {
-    for (let rest = reader.head; rest < reader.stack.length; rest += 1) {
-      const entry = reader.stack[rest] as number;
-      if (entry >= 0) fall(entry);
+  if (char === '"' || char === "'") return quoteIsString ? stringTokenEnd(value, at) : at + 1;
+  const next = value[at + 1];
+  const startsNumber =
+    (char !== undefined && /^[0-9]$/.test(char)) ||
+    ((char === '+' || char === '-' || char === '.') && next !== undefined && /^[0-9]$/.test(next));
+  let nameAt = at;
+  if (startsNumber) {
+    nameAt = at + 1;
+    while (nameAt < value.length && /^[0-9.]$/.test(value[nameAt] as string)) nameAt += 1;
+    if (value[nameAt] === '%') return nameAt + 1;
+  }
+  const dash = value[nameAt] === '-';
+  const startsName =
+    isNameStart(value[nameAt]) ||
+    isValidEscape(value, nameAt) ||
+    (dash &&
+      (isNameStart(value[nameAt + 1]) ||
+        value[nameAt + 1] === '-' ||
+        isValidEscape(value, nameAt + 1)));
+  if (!startsName) return nameAt === at ? at + 1 : nameAt;
+  const [name, nameEnd] = readName(value, nameAt);
+  if (startsNumber || value[nameEnd] !== '(') return nameEnd;
+  if (name.toLowerCase() !== 'url') return nameEnd + 1;
+  let argument = nameEnd + 1;
+  while (argument < value.length && isCssBlank(value[argument])) argument += 1;
+  const quoted = value[argument] === '"' || value[argument] === "'";
+  return quoted ? nameEnd + 1 : unquotedUrlEnd(value, argument);
+}
+
+/**
+ * The end of a span `[start, end)` that is about to be replaced as unreadable or over-long. `to` grows to the end of every
+ * token that starts before it and ends after it (a string, a comment, a url( that opens inside the span and runs past it),
+ * so everything a browser could request that starts inside the span is inside it. Two tokenizations of the same text run, and
+ * `to` is the furthest either reaches: the BROWSER'S (from `firstClose`, the first unescaped `)` at or after `start`, which
+ * ends its reading of the url whose body is replaced: a quote inside that body is plain text there, so a quote that follows
+ * is the start of a string) and a plain one from `start` (as if that body were ordinary CSS: a url( inside it is read as a
+ * url( and its parens balance). A quote is never guessed to pair with another: each reading applies the tokenizer's rule.
+ * `to` only ever grows (text already inside the span is never un-redacted), each cursor only moves forward, and every
+ * character is read a constant number of times, with no state besides `to` and the two positions.
+ */
+function extendSpan(value: string, start: number, end: number, firstClose: number): number {
+  let to = end;
+  let browser = firstClose === -1 ? value.length : firstClose;
+  let plain = start;
+  let argument = false; // plain reading: the last token was a `url(` / `image-set(` that takes a string next
+  while (browser < to || plain < to) {
+    if (browser < to) {
+      browser = tokenEnd(value, browser, true);
+      if (browser > to) to = browser;
+    }
+    if (plain < to) {
+      const token = plain;
+      plain = tokenEnd(value, plain, argument);
+      if (plain > to) to = plain;
+      const text = value.slice(token, plain);
+      if (!isCssBlank(text[0]))
+        argument = /^(?:url|image-set|-webkit-image-set)\($/i.test(
+          text.replace(/[ \t\r\n\f]+$/, ''),
+        );
     }
   }
   return to;
@@ -438,7 +473,11 @@ function scrubImageSets(value: string): string {
         const bodyEnd = end < 0 ? value.length : end; // unclosed: a string token at the end of the text is still a request
         const body = value.slice(at + 1, bodyEnd);
         // over the bound: not read, so not trusted (replaced whole; a `data:` / `blob:` image is kept)
-        const next = scrubQuotedBody(body);
+        const closed = end >= 0 && value[end] === char; // a string that never closes or that a newline ends is replaced whole, as for a url()
+        const next =
+          closed || DATA_OR_BLOB.test(body.slice(0, 64))
+            ? scrubQuotedBody(body)
+            : OVERSIZE_REPLACEMENT;
         if (next !== body) {
           out += `${value.slice(copied, at + 1)}${next}`;
           copied = bodyEnd;
@@ -475,6 +514,7 @@ function closingQuote(value: string, open: number): number {
   for (let at = open + 1; at < value.length; at += 1) {
     if (value[at] === '\\') at += 1;
     else if (value[at] === quote) return at;
+    else if (isCssNewline(value[at])) return at; // a string ends at an unescaped newline (a bad string): it never pairs with a quote on a later line
   }
   return -1;
 }
@@ -505,6 +545,8 @@ function quotedSpan(
     } else if (char === quote) {
       end = at;
       break;
+    } else if (isCssNewline(char)) {
+      break; // a bad string: read by the unclosed-quote path below, which ends it at the newline
     }
   }
   if (end < 0) {

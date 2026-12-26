@@ -4,6 +4,240 @@ import { scrubEventUrls } from './url-attributes';
 
 const R = '%3Credacted%3E';
 
+/**
+ * A CSS Syntax 3 tokenizer (enough of it) as the ORACLE for what a browser REQUESTS: the body of a good url-token, and a good
+ * string token that is the first argument of `url(` or any argument of `image-set(`. A bad url ends at its first `)` and a
+ * quote inside an unquoted url body is plain text there. Used only to check that no requested secret survives the scrubber.
+ */
+/* biome-ignore-all lint: a verbatim port of the oracle used in the differential fuzzing */
+const isNl = (c: string | undefined): boolean => c === '\n' || c === '\r' || c === '\f';
+const isWs = (c: string | undefined): boolean => c === ' ' || c === '\t' || isNl(c);
+const isHex = (c: string | undefined): boolean => /^[0-9a-fA-F]$/.test(c ?? '');
+const isNameStart = (c: string | undefined): boolean =>
+  c !== undefined && (/[A-Za-z_]/.test(c) || c.charCodeAt(0) >= 0x80);
+const isName = (c: string | undefined): boolean => isNameStart(c) || /[0-9-]/.test(c ?? '');
+const validEsc = (s: string, i: number): boolean =>
+  s[i] === '\\' && i + 1 < s.length ? !isNl(s[i + 1]) : false; // \ at EOF: spec says valid (U+FFFD) only inside; treat as not starting ident
+function urlRanges(s: string): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  const stack: Array<{ name: string | null | undefined; seen: number }> = [];
+  let i = 0;
+  const n = s.length;
+  const startsIdent = (j: number): boolean =>
+    s[j] === '-'
+      ? isNameStart(s[j + 1]) || s[j + 1] === '-' || validEsc(s, j + 1)
+      : isNameStart(s[j]) || validEsc(s, j);
+  const consumeEscape = (j: number): [string, number] => {
+    // j at char after '\'; returns [char, next]
+    if (j >= n) return ['\ufffd', j];
+    if (isHex(s[j])) {
+      let k = j;
+      while (k < n && k - j < 6 && isHex(s[k])) k++;
+      const cp = parseInt(s.slice(j, k), 16);
+      if (k < n && isWs(s[k])) {
+        k += s[k] === '\r' && s[k + 1] === '\n' ? 2 : 1;
+      }
+      return [
+        cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
+          ? '\ufffd'
+          : String.fromCodePoint(cp),
+        k,
+      ];
+    }
+    return [s[j] as string, j + 1];
+  };
+  const consumeName = (j: number): [string, number] => {
+    let name = '';
+    while (j < n) {
+      if (isName(s[j])) {
+        name += s[j++];
+      } else if (validEsc(s, j)) {
+        const [c, k] = consumeEscape(j + 1);
+        name += c;
+        j = k;
+      } else break;
+    }
+    return [name, j];
+  };
+  const top = (): string | null | undefined => stack[stack.length - 1]?.name;
+  const bump = () => {
+    const f = stack[stack.length - 1];
+    if (f) f.seen++;
+  };
+  while (i < n) {
+    const c = s[i];
+    if (c === '/' && s[i + 1] === '*') {
+      const e = s.indexOf('*/', i + 2);
+      i = e < 0 ? n : e + 2;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      // string
+      let j = i + 1,
+        bad = false;
+      while (j < n) {
+        const d = s[j];
+        if (d === c) {
+          j++;
+          break;
+        }
+        if (isNl(d)) {
+          bad = true;
+          break;
+        }
+        if (d === '\\') {
+          if (j + 1 >= n) {
+            j++;
+            continue;
+          }
+          if (isNl(s[j + 1])) {
+            j += s[j + 1] === '\r' && s[j + 2] === '\n' ? 3 : 2;
+            continue;
+          }
+          const [, k] = consumeEscape(j + 1);
+          j = k;
+          continue;
+        }
+        j++;
+      }
+      const fn = top();
+      const first = stack[stack.length - 1]?.seen === 0;
+      bump();
+      if (
+        !bad &&
+        fn &&
+        ((fn === 'url' && first) || fn === 'image-set' || fn === '-webkit-image-set')
+      )
+        out.push([i + 1, j]);
+      i = j;
+      continue;
+    }
+    if (
+      /[0-9]/.test(c as string) ||
+      ((c === '+' || c === '-' || c === '.') && /[0-9]/.test(s[i + 1] ?? ''))
+    ) {
+      // number(+dimension)
+      let j = i + 1;
+      while (j < n && /[0-9.]/.test(s[j] as string)) j++;
+      if (startsIdent(j)) {
+        j = consumeName(j)[1];
+      } else if (s[j] === '%') j++;
+      i = j;
+      continue;
+    }
+    if (startsIdent(i)) {
+      const [name, j0] = consumeName(i);
+      let j = j0;
+      if (s[j] === '(') {
+        j++;
+        if (name.toLowerCase() === 'url') {
+          let k = j;
+          while (k < n && isWs(s[k])) k++;
+          if (s[k] === '"' || s[k] === "'") {
+            bump();
+            stack.push({ name: 'url', seen: 0 });
+            i = j;
+            continue;
+          }
+          // url token
+          let m = k,
+            bad = false;
+          const bodyStart = k;
+          let bodyEnd = -1;
+          while (m < n) {
+            const d = s[m] as string;
+            if (d === ')') {
+              bodyEnd = m;
+              m++;
+              break;
+            }
+            if (isWs(d)) {
+              let w = m;
+              while (w < n && isWs(s[w])) w++;
+              if (w >= n) {
+                bodyEnd = m;
+                m = w;
+                break;
+              }
+              if (s[w] === ')') {
+                bodyEnd = m;
+                m = w + 1;
+                break;
+              }
+              bad = true;
+              m = w;
+              break;
+            }
+            if (
+              d === '"' ||
+              d === "'" ||
+              d === '(' ||
+              (d.charCodeAt(0) < 0x20 && !isWs(d)) ||
+              d === '\x7f'
+            ) {
+              bad = true;
+              break;
+            }
+            if (d === '\\') {
+              if (validEsc(s, m)) {
+                const [, q] = consumeEscape(m + 1);
+                m = q;
+                continue;
+              }
+              bad = true;
+              break;
+            }
+            m++;
+          }
+          if (m >= n && bodyEnd < 0 && !bad) bodyEnd = n;
+          if (bad) {
+            while (m < n) {
+              if (s[m] === ')') {
+                m++;
+                break;
+              }
+              if (validEsc(s, m)) {
+                const [, q] = consumeEscape(m + 1);
+                m = q;
+                continue;
+              }
+              m++;
+            }
+          } else out.push([bodyStart, bodyEnd]);
+          i = m;
+          continue;
+        }
+        bump();
+        stack.push({ name: name.toLowerCase(), seen: 0 });
+        i = j;
+        continue;
+      }
+      i = j;
+      continue;
+    }
+    if (c === '\\') {
+      i += 1;
+      continue;
+    } // invalid escape: delim
+    if (c === '(') {
+      bump();
+      stack.push({ name: null, seen: 0 });
+      i++;
+      continue;
+    }
+    if (c === ')') {
+      stack.pop();
+      i++;
+      continue;
+    }
+    if (!isWs(c)) bump();
+    i++;
+  }
+  return out;
+}
+const exposed = (s: string, idx: number): boolean =>
+  urlRanges(s).some(([a, b]) => idx >= a && idx < b);
+
 const el = (attributes: Record<string, unknown>, childNodes: unknown[] = []) => ({
   type: 2,
   tagName: 'x',
@@ -289,6 +523,14 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       data: { node: { attributes: { style: string } } };
     };
   const scrubbed = (style: string): string => styleOf(style).data.node.attributes.style;
+  /** No secret (a `SECRET…` or `S<n>` marker) that the oracle says a browser would request survives; returns the output. */
+  const noRequestedSecret = (input: string): string => {
+    const out = scrubbed(input);
+    for (const m of input.matchAll(/SECRET\w*|\bS\d+\b/g)) {
+      if (exposed(input, m.index as number)) expect(out, `requested ${m[0]}`).not.toContain(m[0]);
+    }
+    return out;
+  };
 
   it.each([
     ['unquoted', 'a:url(/b.png?key=S1)', `a:url(/b.png?key=${R})`],
@@ -299,7 +541,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['empty body', 'a:url()', 'a:url()'],
     ['blank-only body', 'a:url(   )', 'a:url(   )'],
     ['unclosed (still a request)', 'a:url(/b.png?key=S1', `a:url(/b.png?key=${R}`],
-    ['unclosed with a quote', 'a:url("/b.png?key=S1', `a:url("/b.png?key=${R}`],
+    ['unclosed with a quote (not a URL: replaced whole)', 'a:url("/b.png?key=S1', `a:url("${R}`],
     [
       'unclosed then a closed one (the whole unreadable span is replaced, the inner url included)',
       'a:url( b:url(/y?key=S1)',
@@ -379,9 +621,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ],
     ['nothing to scrub', 'a:image-set("/p.png" 1x)', 'a:image-set("/p.png" 1x)'],
     [
-      'an unclosed string is still a request',
+      'an unclosed string is not read as a URL: replaced whole',
       'a:image-set("/p?key=S1 1x)',
-      `a:image-set("/p?key=${R}`,
+      `a:image-set("${R}`,
     ],
     [
       'a string after the closing paren is not in the set',
@@ -546,15 +788,19 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ];
     it.each(cases)('%s, before / at / after the bound', (_label, suffix, prefix) => {
       for (const shift of [-300, -2, -1, 0, 1, 2, 300]) {
-        const out = scrubbed(straddle(prefix, suffix, shift));
-        // when the text ends before the bound, there is no ) to stop at and all of it is replaced
-        expect(out, `shift ${shift}`).toBe(shift < -20 ? `a:url(${R}` : `a:url(${R}) c:d`);
+        const out = noRequestedSecret(straddle(prefix, suffix, shift));
+        // the unreadable body is replaced; what follows is read as a browser reads it
+        expect(out.startsWith(`a:url(${R}`), `shift ${shift}`).toBe(true);
+        expect(out.endsWith(' c:d') || out === `a:url(${R}`, `shift ${shift}`).toBe(true);
       }
     });
 
     it('an over-long ordinary body: a url() that opens inside it and closes past it is redacted whole', () => {
-      const out = scrubbed(`a:url(/p?key=S1${'x'.repeat(9000)}b:url(/x(1).png?key=S2) c:d`);
-      expect(out).toBe(`a:url(${R}) c:d`);
+      const out = noRequestedSecret(
+        `a:url(/p?key=S1${'x'.repeat(9000)}b:url(/x(1).png?key=S2) c:d`,
+      );
+      expect(out.startsWith(`a:url(${R}`)).toBe(true);
+      expect(out.endsWith(' c:d')).toBe(true);
     });
 
     it.each([
@@ -574,8 +820,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
 
     it('a straddling construct chain keeps extending: an inner url() that opens past the first reach is redacted too', () => {
       const fill = 'x'.repeat(8100);
-      const out = scrubbed(`a:url(/p(1 ${fill}url(/m(2 ${fill}url("/z(3)?key=S5") c:d`);
-      expect(out).not.toContain('S5');
+      const out = noRequestedSecret(`a:url(/p(1 ${fill}url(/m(2 ${fill}url("/z(3)?key=S5") c:d`);
+      expect(out.startsWith(`a:url(${R}`)).toBe(true);
     });
 
     it.each([
@@ -584,7 +830,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       ['an inner url( with a ) inside its string', 'url("/b)x?key=S9") c:d'],
     ])('%s, straddling the bound', (_label, suffix) => {
       for (const shift of [0, 1]) {
-        expect(scrubbed(straddle('a:url(/p(1 ', suffix, shift))).toBe(`a:url(${R}) c:d`);
+        const out = noRequestedSecret(straddle('a:url(/p(1 ', suffix, shift));
+        expect(out.startsWith(`a:url(${R}`)).toBe(true);
+        expect(out.endsWith(' c:d')).toBe(true);
       }
     });
 
@@ -597,7 +845,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         `[style*="url(/img"]{color:red}${' '.repeat(8200)}b:url("/photo(1).jpg?token=S3")`,
       );
       expect(out).not.toContain('S3');
-      expect(out).toBe(`[style*="url(${R})`);
+      expect(out).toBe(`[style*="url(${R}`);
     });
 
     it('pins the window: exact output with the first ) just before, at and after the bound', () => {
@@ -655,13 +903,14 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         `a:url(${R})`,
       ],
     ])('%s', (_label, input, expected) => {
-      expect(scrubbed(input)).toBe(expected);
+      const out = noRequestedSecret(input);
+      expect(out.startsWith(expected.replace(/\)(?: c:d)?$/, ''))).toBe(true);
+      expect(out.length).toBeLessThan(input.length);
     });
 
     it('a string that opens in an open construct is redacted to its closing quote, past a ) inside it', () => {
-      const out = scrubbed(`a:url(/a(1 url("${X(8300)})?key=SECRET1" c:d`);
-      expect(out).not.toContain('SECRET1');
-      expect(out.endsWith(' c:d')).toBe(true);
+      const out = noRequestedSecret(`a:url(/a(1 url("${X(8300)})?key=SECRET1" c:d`);
+      expect(out.startsWith(`a:url(${R}`)).toBe(true);
     });
 
     it.each([
@@ -671,9 +920,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       ['a ( inside a string that the literal reading counts', "url(/b'(x'y)?key=SECRET2) c:d"],
     ])('both readings of the parens are covered: %s', (_label, suffix) => {
       for (const shift of [0, 1, 2]) {
-        const out = scrubbed(straddle('a:url(/p(1 ', suffix, shift));
-        expect(out, `shift ${shift}`).not.toMatch(/SECRET/);
-        expect(out.endsWith(' c:d'), `shift ${shift}`).toBe(true);
+        const out = noRequestedSecret(straddle('a:url(/p(1 ', suffix, shift));
+        expect(out.startsWith(`a:url(${R}`), `shift ${shift}`).toBe(true);
       }
     });
 
@@ -708,8 +956,159 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       ['an escaped inner opener', 'a:url(/a(1 \\75rl(/b)&key=SECRET17)'],
       ['a long run of image-set(', `a:url(/a(1${'image-set('.repeat(10_000)})`],
     ];
-    it.each(SPAN_CASES)('no secret survives: %s', (_label, input) => {
-      expect(scrubbed(input)).not.toMatch(/SECRET/);
+    it.each(SPAN_CASES)('no requested secret survives: %s', (_label, input) => {
+      noRequestedSecret(input);
+    });
+
+    // a quote inside an unquoted url body is a plain character (the browser's url ends at the first `)`); a quote opens a string
+    // only where the tokenizer says it does, so a quote is never paired with another by guesswork
+    it.each([
+      [
+        'two url(") after a bad url',
+        `a:url(/a(1 ${X(8190)}url(")url(")?key=SECRETQ`,
+        `a:url(${R})url("${R}`,
+      ],
+      [
+        'a string that a newline ends, then url(" again',
+        `a:url(/a(1 ${X(8190)}url("x\n);b:url(",)?key=SECRETQ`,
+        `a:url(${R});b:url("${R}`,
+      ],
+      [
+        'an image-set argument string',
+        `a:image-set(url(/a(1 url('${X(8180)}/p)')?key=SECRETQ`,
+        `a:image-set(url(${R}`,
+      ],
+      [
+        'a quote inside another construct string',
+        `a:url(/a(1 url('x${X(8183)})y url(";b:'/p)/p?key=SECRETQ`,
+        `a:url(${R}`,
+      ],
+      [
+        'the same with a newline that ends that string',
+        `a:url(/a(1 url('x\n${X(8183)})y url(";b:'/p)/p?key=SECRETQ`,
+        `a:url(${R})y url("${R}`,
+      ],
+    ])('%s: what a browser requests is redacted (exact)', (_label, input, expected) => {
+      expect(noRequestedSecret(input)).toBe(expected);
+    });
+
+    // each token kind the span scan reads is pinned by an input whose result depends on it
+    it.each([
+      ['a string argument of image-set(', `a:url(/p(${X(8191)}1 image-set(')`, `a:url(${R}`],
+      [
+        'a string argument of -webkit-image-set(',
+        `a:url(/${X(8199)}p(1 -webkit-image-set(")`,
+        `a:url(${R}`,
+      ],
+      ['an escaped ) in an unquoted url body', `a:url(/${X(8201)}p(1 url(\n\\))`, `a:url(${R}`],
+      [
+        'a comment hides a quote',
+        `a:url(/p(1 ) /* ' */ ${X(8200)} ) c:d?key=SECRETQ`,
+        `a:url(${R}) c:d?key=SECRETQ`,
+      ],
+      [
+        'blanks between url( and its string',
+        `a:url(/p(1 ) url(  '${X(8200)})k' ) c:d`,
+        `a:url(${R} ) c:d`,
+      ],
+      [
+        'a hex escape ended by a blank inside a function name',
+        `a:url(/p(1 ) \\75 rl(  '${X(8200)})k' ) c:d`,
+        `a:url(${R} ) c:d`,
+      ],
+      ['a string that ends in a lone backslash', `a:url(/p(1 ) '${X(8200)}\\`, `a:url(${R}`],
+    ])('%s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    it('a quoted url string that never closes or that a newline ends is replaced whole (fail closed)', () => {
+      const input = `a:image-set("x" 1x, url(/a(1 image-set( 1${X(7794)}"url(${X(5525)}url(/c(1)?key=SECRETAQ)xurl("\nurl('image-set("/q?key=SECRETBQ" 1x) 1x("url("`;
+      const out = noRequestedSecret(input);
+      expect(out.endsWith(`xurl("${R}\nurl('${R}`)).toBe(true);
+      expect(scrubbed(`a:url("x\nb:url('/p?key=S1')`)).toBe(`a:url("${R}\nb:url('/p?key=${R}')`);
+      expect(scrubbed(`a:url("/q?key=S1\n/r?key=S2")`)).toBe(`a:url("${R}\n/r?key=S2")`);
+      expect(scrubbed(`a:url('url(/c(1)?key=S1) 1 url(;b:url(/c(1)?key=S2) ?key=S3`)).toBe(
+        `a:url('${R}`,
+      );
+      // one line, closed: read as before
+      expect(scrubbed(`a:url("/q?key=S1")`)).toBe(`a:url("/q?key=${R}")`);
+      // a data: image keeps its body
+      expect(scrubbed(`a:url("data:image/svg+xml;utf8,<svg>\n</svg>")`)).toBe(
+        `a:url("data:image/svg+xml;utf8,<svg>\n</svg>")`,
+      );
+    });
+
+    it('a ( where the browser reads no secret is not over-redacted: the url ends at its first )', () => {
+      // the browser's bad url ends at the first `)`; `?key=SECRETQ` after it is plain text, not a request
+      expect(scrubbed(`a:url(/a(1 ${X(8180)}url((/q)?key=SECRETQ`)).toBe(`a:url(${R})?key=SECRETQ`);
+    });
+
+    it('a quote inside an unquoted body is plain; after its first ) a quote opens a string', () => {
+      const plainQuote = `a:url(/p(1'${X(8192)}b:url(/x?key=SECRETQ) c:d`;
+      expect(scrubbed(plainQuote)).toBe(`a:url(${R} c:d`);
+      // after the first ) (the browser's end of that url) a quote starts a string, and one that never closes runs to the end
+      const argument = `a:url(/p(1 ${X(8200)} url('${X(100)})?key=SECRETQ') c:d`;
+      expect(noRequestedSecret(argument)).toBe(`a:url(${R}`);
+    });
+
+    it('property: no secret that a browser would request survives (seeded, oracle-checked)', () => {
+      let seed = 20260101;
+      const next = (n: number): number => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed % n;
+      };
+      const pieces = [
+        'url(',
+        'url(',
+        'image-set(',
+        '(',
+        ')',
+        ')',
+        '"',
+        "'",
+        '\\',
+        'x',
+        '/p',
+        ' ',
+        '?key=SECRET',
+        ',',
+        ';b:',
+        'url("',
+        "url('",
+        ' 1x',
+        'url(/c(1)?key=SECRET)',
+        'image-set("/q?key=SECRET" 1x)',
+        '/*',
+        '*/',
+        'URL(',
+        'u\\72l(',
+      ];
+      const prefixes = [
+        'a:url(/a(1 ',
+        'a:url(x"y ',
+        'a:image-set(url(/a(1 ',
+        'a:url(/a(( ',
+        'a:u\\72l(/a(1 ',
+      ];
+      let checked = 0;
+      for (let run = 0; run < 1500; run += 1) {
+        const parts: string[] = [];
+        for (let n = 3 + next(12); n > 0; n -= 1) parts.push(pieces[next(pieces.length)] as string);
+        parts.splice(
+          next(parts.length + 1),
+          0,
+          'x'.repeat(next(2) ? 8100 + next(250) : 4000 + next(5000)),
+        );
+        let marker = 0;
+        const input =
+          (prefixes[next(prefixes.length)] as string) +
+          parts.join('').replace(/SECRET/g, () => `SECRET${marker++}Q`);
+        if (/SECRET/.test(input)) {
+          noRequestedSecret(input);
+          checked += 1;
+        }
+      }
+      expect(checked).toBeGreaterThan(400);
     });
 
     it('an ordinary balanced url() after the spans is still read exactly', () => {
