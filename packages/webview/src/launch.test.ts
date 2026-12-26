@@ -3814,36 +3814,68 @@ describe('sub-frame obscuring failures never escape launch()', () => {
 });
 
 describe('a page that patches WeakMap.prototype (#859)', () => {
-  it('never sees the bridge slot (and so its held, nonce-stamped rows) through get/set', () => {
+  const patchWeakMap = () => {
     const proto = WeakMap.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
     const originals = {
       get: proto.get as (...a: unknown[]) => unknown,
       set: proto.set as (...a: unknown[]) => unknown,
+      delete: proto.delete as (...a: unknown[]) => unknown,
     };
-    let leaks = 0;
-    const isSlot = (value: unknown): boolean =>
-      typeof value === 'object' && value !== null && 'ring' in value;
-    const watch = (value: unknown): void => {
-      if (isSlot(value)) leaks += 1;
-    };
+    const seen: unknown[] = []; // every value that went in or came out of a map through the patched methods
     proto.get = function (this: WeakMap<object, unknown>, key: unknown): unknown {
       const result = originals.get.call(this, key);
-      watch(result);
+      seen.push(result);
       return result;
     };
     proto.set = function (this: WeakMap<object, unknown>, key: unknown, value: unknown): unknown {
-      watch(value);
+      seen.push(value);
       return originals.set.call(this, key, value);
     };
+    proto.delete = function (this: WeakMap<object, unknown>, key: unknown): unknown {
+      seen.push(key);
+      return originals.delete.call(this, key);
+    };
+    return {
+      seen,
+      restore: () => {
+        proto.get = originals.get;
+        proto.set = originals.set;
+        proto.delete = originals.delete;
+      },
+    };
+  };
+
+  it('never sees the bridge slot (and so its held, nonce-stamped rows) through get/set', () => {
+    const traps = patchWeakMap();
     try {
       const fake = fakeGlobal();
       track('tok', baseOptions({ global: fake.global }));
       track('tok', baseOptions({ global: fake.global })); // a repeat launch reads both maps again
     } finally {
-      proto.get = originals.get;
-      proto.set = originals.set;
+      traps.restore();
     }
-    expect(leaks).toBe(0);
+    const slots = traps.seen.filter((v) => typeof v === 'object' && v !== null && 'ring' in v);
+    expect(slots).toHaveLength(0);
+    expect(traps.seen.length).toBeGreaterThan(0); // the hooks were live
+  });
+
+  it('never sees the launched client (read on a repeat launch, deleted on stop) through get/set/delete', async () => {
+    const fake = fakeGlobal();
+    const carrier = {};
+    const traps = patchWeakMap();
+    let first: ReturnType<typeof track>;
+    let second: ReturnType<typeof track>;
+    try {
+      first = track('tok', baseOptions({ global: fake.global, carrier }));
+      second = track('tok', baseOptions({ global: fake.global, carrier })); // reads the first launch's map entry
+      await first.stop();
+      await second.stop(); // takes the entry back out
+    } finally {
+      traps.restore();
+    }
+    expect(traps.seen.includes(first)).toBe(false);
+    expect(traps.seen.includes(second)).toBe(false);
+    expect(traps.seen.length).toBeGreaterThan(0);
   });
 });
 

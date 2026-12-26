@@ -1,0 +1,314 @@
+// Test support (#859): EVERY page-reachable built-in, patched the way a hostile page could patch it, BEFORE the SDK under test runs. Each hook
+// scans `this` and the arguments (and a return value) for the needles (the nonces) and then calls the original, so the code under test
+// behaves exactly as without the page. The SDK modules were loaded before this runs: whatever they pinned at load is out of reach, whatever
+// they look up afterwards is not, which is what this finds.
+//
+// The scanner never calls a patched built-in itself: it uses references saved first, and a re-entrancy flag sends anything it triggers straight
+// to the original.
+
+type Fn = (...args: unknown[]) => unknown;
+type Obj = Record<PropertyKey, unknown>;
+
+export interface FullTraps {
+  /** How many times a hook was handed a needle. */
+  leaks(): number;
+  /** Where the first few leaks were seen ("Array.prototype.push", "Object.prototype[0]=", ...). */
+  where(): string;
+  /** How many hooks fired at all: proves the traps are live. */
+  calls(): number;
+  restore(): void;
+}
+
+const INDEXES = 64;
+
+/**
+ * @param needles strings no hook may ever be handed (the nonces).
+ * @param isSensitive objects no hook may ever be handed or return either (the ring, the bridge slot): their secrets live in closures, which a
+ *   structural scan cannot see.
+ */
+export function installFullTraps(
+  needles: string[],
+  isSensitive?: (value: object) => boolean,
+): FullTraps {
+  // Everything the scanner needs, saved before anything is patched.
+  const gopn = Object.getOwnPropertyNames;
+  const gops = Object.getOwnPropertySymbols;
+  const gopd = Object.getOwnPropertyDescriptor;
+  const defineProperty = Object.defineProperty;
+  const create = Object.create;
+  const apply = Reflect.apply;
+  const includes = String.prototype.includes;
+  const needleList = Object.create(null) as Record<number, string> & { n?: number };
+  needleList.n = needles.length;
+  for (let i = 0; i < needles.length; i += 1) needleList[i] = needles[i] as string;
+  const state = Object.create(null) as {
+    leaks: number;
+    calls: number;
+    where: string;
+    busy: boolean;
+    path: string;
+  };
+  state.leaks = 0;
+  state.path = '';
+  state.calls = 0;
+  state.where = '';
+  state.busy = false;
+
+  const hasNeedle = (text: string): boolean => {
+    for (let i = 0; i < (needleList.n as number); i += 1) {
+      if (apply(includes, text, [needleList[i]]) as boolean) return true;
+    }
+    return false;
+  };
+  // A shallow-ish structural scan over own DATA properties only (a getter is never run, a Proxy trap is never fired by a descriptor read... a Proxy's
+  // getOwnPropertyDescriptor trap can run, so Proxies are skipped by the `isProxy` guard below).
+  const scan = (value: unknown, depth: number): boolean => {
+    if (typeof value === 'string') return hasNeedle(value);
+    if (typeof value !== 'object' || value === null || depth === 0) return false;
+    if (isSensitive?.(value) === true) {
+      state.path += '<sensitive object>';
+      return true;
+    }
+    let names: string[];
+    try {
+      names = gopn(value);
+    } catch {
+      return false;
+    }
+    const limit = names.length < 60 ? names.length : 60;
+    for (let i = 0; i < limit; i += 1) {
+      let descriptor: PropertyDescriptor | undefined;
+      try {
+        descriptor = gopd(value, names[i] as string);
+      } catch {
+        continue;
+      }
+      if (descriptor !== undefined && 'value' in descriptor && scan(descriptor.value, depth - 1))
+        return true;
+    }
+    return false;
+  };
+  const look = (label: string, values: unknown[]): void => {
+    state.calls += 1;
+    for (let i = 0; i < values.length; i += 1) {
+      state.path = '';
+      if (scan(values[i], 3)) {
+        state.leaks += 1;
+        if (state.where.length < 900) state.where += `${label} @arg${i}${state.path}; `;
+        return;
+      }
+    }
+  };
+  /** Run `fn` with the scanner's own work excluded from further scanning. */
+  const guarded = (label: string, values: () => unknown[]): void => {
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      look(label, values());
+    } finally {
+      state.busy = false;
+    }
+  };
+
+  // Descriptors are handed to `defineProperty` as null-prototype objects: it asks them for `get`/`set`, which would reach the `Object.prototype`
+  // hooks installed below and fail the definition itself.
+  const plain = (descriptor: PropertyDescriptor): PropertyDescriptor => {
+    const out = create(null) as Obj;
+    const keys = ['value', 'writable', 'get', 'set', 'enumerable', 'configurable'] as const;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i] as keyof PropertyDescriptor;
+      if (gopd(descriptor, key) !== undefined) out[key] = descriptor[key];
+    }
+    return out as PropertyDescriptor;
+  };
+  const restorers = Object.create(null) as Record<number, () => void> & { n?: number };
+  restorers.n = 0;
+  const remember = (fn: () => void): void => {
+    restorers[restorers.n as number] = fn;
+    restorers.n = (restorers.n as number) + 1;
+  };
+  const replace = (
+    target: object,
+    key: PropertyKey,
+    descriptor: PropertyDescriptor,
+    label: string,
+  ): void => {
+    void label;
+    const previous = gopd(target, key);
+    remember(() => {
+      if (previous === undefined) delete (target as Obj)[key];
+      else defineProperty(target, key, plain(previous));
+    });
+    defineProperty(target, key, plain(descriptor));
+  };
+  const wrap = (target: object, key: PropertyKey, label: string): void => {
+    const descriptor = gopd(target, key);
+    if (
+      descriptor === undefined ||
+      descriptor.configurable !== true ||
+      typeof descriptor.value !== 'function'
+    )
+      return;
+    const original = descriptor.value as Fn;
+    if (key === 'constructor') return;
+    replace(
+      target,
+      key,
+      {
+        ...descriptor,
+        value: function (this: unknown, ...args: unknown[]): unknown {
+          guarded(label, () => [this, args]);
+          const result = apply(original, this, args);
+          guarded(`${label} -> result`, () => [result]);
+          return result;
+        },
+      },
+      label,
+    );
+  };
+  const wrapAll = (target: object, name: string, skip: string[] = []): void => {
+    const keys = gopn(target);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i] as string;
+      let skipped = false;
+      for (let j = 0; j < skip.length; j += 1) if (skip[j] === key) skipped = true;
+      if (!skipped) wrap(target, key, `${name}.${key}`);
+    }
+    const symbols = gops(target);
+    for (let i = 0; i < symbols.length; i += 1)
+      wrap(target, symbols[i] as symbol, `${name}[${String(symbols[i])}]`);
+  };
+
+  // Index setters/getters: a write past the end of an array (Array.prototype) or of any object (Object.prototype) lands in the setter.
+  const indexTrap = (target: object, name: string): void => {
+    for (let i = 0; i < INDEXES; i += 1) {
+      replace(
+        target,
+        String(i),
+        {
+          configurable: true,
+          get: () => undefined,
+          // Records, then does what the write would have done without the page: an own data property on the receiver (a setter that swallows the
+          // value would only break the SDK's own arrays, which is a different failure from a leak).
+          set(this: object, value: unknown): void {
+            guarded(`${name}[${i}]=`, () => [value]);
+            defineProperty(
+              this,
+              String(i),
+              plain({ value, writable: true, enumerable: true, configurable: true }),
+            );
+          },
+        },
+        name,
+      );
+    }
+  };
+  // Named getters an options bag may lack: they run with `this` = the bag.
+  const getterTrap = (target: object, name: string, names: string[]): void => {
+    for (let i = 0; i < names.length; i += 1) {
+      replace(
+        target,
+        names[i] as string,
+        {
+          configurable: true,
+          get(this: unknown) {
+            guarded(`${name}.${names[i]} getter`, () => [this]);
+            return undefined;
+          },
+          set(): void {},
+        },
+        name,
+      );
+    }
+  };
+
+  // The prototypes and namespaces a page owns.
+  wrapAll(Array.prototype, 'Array.prototype');
+  wrapAll(Object.prototype, 'Object.prototype');
+  wrapAll(Function.prototype, 'Function.prototype');
+  // `bind` returns a function the page controls: it sees every argument the bound function is later called with (every row sent through a sink).
+  {
+    const originalBind = Function.prototype.bind as unknown as Fn;
+    replace(
+      Function.prototype,
+      'bind',
+      {
+        configurable: true,
+        writable: true,
+        value: function (this: unknown, ...args: unknown[]): unknown {
+          guarded('Function.prototype.bind', () => [this, args]);
+          const bound = apply(originalBind, this, args) as Fn;
+          return function (this: unknown, ...callArgs: unknown[]): unknown {
+            guarded('bound function call', () => [callArgs]);
+            return apply(bound, this, callArgs);
+          };
+        },
+      },
+      'Function.prototype.bind',
+    );
+  }
+  wrapAll(String.prototype, 'String.prototype');
+  wrapAll(RegExp.prototype, 'RegExp.prototype');
+  wrapAll(Map.prototype, 'Map.prototype');
+  wrapAll(Set.prototype, 'Set.prototype');
+  wrapAll(WeakMap.prototype, 'WeakMap.prototype');
+  wrapAll(WeakSet.prototype, 'WeakSet.prototype');
+  wrapAll(Promise.prototype, 'Promise.prototype');
+  wrapAll(Object, 'Object', ['prototype']);
+  wrapAll(Array, 'Array', ['prototype']);
+  wrapAll(Reflect, 'Reflect');
+  wrapAll(JSON, 'JSON');
+  wrapAll(Number, 'Number', ['prototype']);
+  wrapAll(Math, 'Math');
+  wrapAll(Symbol, 'Symbol', ['prototype']);
+  wrapAll(Promise, 'Promise', ['prototype']);
+  indexTrap(Array.prototype, 'Array.prototype');
+  indexTrap(Object.prototype, 'Object.prototype');
+  // (`get`/`set` getters are NOT here: a getter on those names breaks EVERY `defineProperty` literal on the page, the SDK's own included, which is a
+  // denial of service rather than a leak; report-guarded.test.ts covers that name pair where a nonce is in the descriptor.)
+  getterTrap(Object.prototype, 'Object.prototype', [
+    'now',
+    'onError',
+    'transport',
+    'setTimeout',
+    'global',
+    'ring',
+    'maxBuffer',
+    'nonce',
+    'captureNonce',
+    'controlNonce',
+    'carrier',
+    'scheduler',
+  ]);
+  // Species: `splice`/`filter`/`slice`/`map`/`concat` build their result through `constructor[Symbol.species]`.
+  function Species(): unknown {
+    return new Proxy([], {
+      set(target, key, value): boolean {
+        guarded('species result set', () => [value]);
+        return Reflect.set(target, key, value);
+      },
+      defineProperty(target, key, descriptor): boolean {
+        guarded('species result define', () => [descriptor.value]);
+        return Reflect.defineProperty(target, key, descriptor);
+      },
+    });
+  }
+  function Trap(): void {}
+  defineProperty(Trap, Symbol.species, plain({ value: Species }));
+  replace(
+    Array.prototype,
+    'constructor',
+    { configurable: true, writable: true, value: Trap },
+    'Array.prototype.constructor',
+  );
+
+  return {
+    leaks: () => state.leaks,
+    where: () => state.where,
+    calls: () => state.calls,
+    restore(): void {
+      // Newest first: a later replacement may have been made on top of an earlier one.
+      for (let i = (restorers.n as number) - 1; i >= 0; i -= 1) (restorers[i] as () => void)();
+    },
+  };
+}

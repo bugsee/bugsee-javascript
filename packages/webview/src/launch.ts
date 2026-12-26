@@ -172,14 +172,16 @@ const launchedClients = new WeakMap<object, Bugsee>();
 const pinnedWeakGet = WeakMap.prototype.get;
 const pinnedWeakSet = WeakMap.prototype.set;
 const pinnedWeakDelete = WeakMap.prototype.delete;
-const weakGet = <V>(map: WeakMap<object, V>, key: object): V | undefined =>
-  ReflectApply(pinnedWeakGet, map, [key]) as V | undefined;
-const weakSet = <V>(map: WeakMap<object, V>, key: object, value: V): void => {
+// (function declarations, not generic arrows: a repo guard parses sources as TSX, where `<V>(` starts a JSX element)
+function weakGet<V>(map: WeakMap<object, V>, key: object): V | undefined {
+  return ReflectApply(pinnedWeakGet, map, [key]) as V | undefined;
+}
+function weakSet<V>(map: WeakMap<object, V>, key: object, value: V): void {
   ReflectApply(pinnedWeakSet, map, [key, value]);
-};
-const weakDelete = (map: WeakMap<object, unknown>, key: object): void => {
+}
+function weakDelete(map: WeakMap<object, unknown>, key: object): void {
   ReflectApply(pinnedWeakDelete, map, [key]);
-};
+}
 const carrierKey = (carrier: object | undefined): object => carrier ?? globalThis;
 
 // The capture FileTypes this SDK emits — declared in the hello. Native records them nowhere and they decide

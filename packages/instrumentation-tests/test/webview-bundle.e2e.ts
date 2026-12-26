@@ -352,7 +352,7 @@ const FRAME_RAW_BUDGET = 85 * KB; // (2026-12-26, #848 / #831 R5 / #856: see the
 // in the shared latch helper. The 6.75 KiB gzip limit (6,912 B) was exceeded by 11 B: gzip only, to 7 KiB (7,168 B, 245 B of headroom). Raw stays at 17 KiB (17,408 B, 345 B of headroom).
 // (2026-12-26, #803 item 3) gzip 7.75 to 8 KiB (8,192 B): 8,014 B measured, 178 B of headroom.
 // (2026-12-26, #803 item 8, after merging main aec566050 with #837): 69,140 B raw / 24,715 B gzip against 68,128 / 24,341 on main (+1,012 / +374): the ancestor walk and the platform-first read in the shared latch helper. gzip 24 to 25 KiB (25,600 B, 885 B of headroom); raw stays at 68 KiB (69,632 B, 492 B of headroom). Owner decision: no strict WebView cap, minification stays on.
-const FRAME_GZIP_BUDGET = 32 * KB; // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge) // (2026-12-27, #859, held rows out of page reach: main measured 322,046 B raw / 111,767 B gzip full, 84,696 / 30,734 frame; with this change 322,795 / 112,103 and 85,143 / 30,930; frame gzip headroom was 814 B so 32 KiB; the other three budgets keep their headroom)
+const FRAME_GZIP_BUDGET = 32 * KB; // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge) // (2026-12-27, #859, held rows out of page reach: main measured 322,046 B raw / 111,767 B gzip full, 84,696 / 30,734 frame; with this change 322,855 / 112,120 and 85,143 / 30,930; frame gzip headroom was 814 B so 32 KiB; the other three budgets keep their headroom)
 
 import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 

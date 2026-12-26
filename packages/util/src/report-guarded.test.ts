@@ -184,3 +184,71 @@ describe('withGuardedOnError (launch options whose onError is guarded once)', ()
     expect(Object.hasOwn(guarded, 'hidden')).toBe(false);
   });
 });
+
+describe('withGuardedOnError never hands the options (nonces included) to page-patchable code (#859)', () => {
+  it('survives a page that patches propertyIsEnumerable and the descriptor lookups (get/set/value)', () => {
+    const bag = Object.create(null) as Record<string, unknown>;
+    bag.captureNonce = 'NONCE-SECRET';
+    bag.controlNonce = 'CONTROL-SECRET';
+    bag.onError = (): void => {};
+    let seen = '';
+    const originals = {
+      isEnum: Object.prototype.propertyIsEnumerable,
+    };
+    const get = Object.getOwnPropertyDescriptor(Object.prototype, 'get');
+    const set = Object.getOwnPropertyDescriptor(Object.prototype, 'set');
+    const note = (value: unknown): void => {
+      if (typeof value === 'object' && value !== null) {
+        const v = (value as { value?: unknown }).value;
+        if (typeof v === 'string' && v.includes('SECRET')) seen += `${v};`;
+      }
+      if (typeof value === 'string' && value.includes('SECRET')) seen += `${value};`;
+    };
+    // Planted BEFORE the guarded copy is made, restored after.
+    Object.defineProperty(Object.prototype, 'propertyIsEnumerable', {
+      configurable: true,
+      writable: true,
+      value: function (this: unknown, key: PropertyKey): boolean {
+        note(this);
+        return Reflect.apply(originals.isEnum, this, [key]);
+      },
+    });
+    Object.defineProperty(Object.prototype, 'get', {
+      configurable: true,
+      get(this: unknown) {
+        note(this);
+        return undefined;
+      },
+      set() {},
+    });
+    Object.defineProperty(Object.prototype, 'set', {
+      configurable: true,
+      get(this: unknown) {
+        note(this);
+        return undefined;
+      },
+      set() {},
+    });
+    let copy: Record<string, unknown> | undefined;
+    try {
+      copy = withGuardedOnError(bag as { onError?: () => void });
+    } finally {
+      for (const [k, d] of [
+        ['get', get],
+        ['set', set],
+      ] as const) {
+        if (d === undefined) delete (Object.prototype as unknown as Record<string, unknown>)[k];
+        else Object.defineProperty(Object.prototype, k, d);
+      }
+      Object.defineProperty(Object.prototype, 'propertyIsEnumerable', {
+        configurable: true,
+        writable: true,
+        value: originals.isEnum,
+      });
+    }
+    expect(seen).toBe('');
+    expect(copy?.captureNonce).toBe('NONCE-SECRET');
+    expect(copy?.controlNonce).toBe('CONTROL-SECRET');
+    expect(copy?.onError).not.toBe(bag.onError);
+  });
+});
