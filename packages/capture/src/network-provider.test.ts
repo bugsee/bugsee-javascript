@@ -114,6 +114,65 @@ describe('createNetworkCaptureProvider', () => {
     expect(captured.custom?.headers).toEqual({ authorization: 'secret' }); // sanitizer NOT applied
   });
 
+  it('a published filter store whose network filter is null (the default) still applies the default sanitizer', async () => {
+    const store = mkStore();
+    const source = mkSource();
+    publishFilters(createFilterStore(vi.fn())); // network: null
+    const p = createNetworkCaptureProvider(source);
+    p.init(buildInit(store));
+    p.start(options);
+    source.emit('complete', netEvent({ url: 'https://api/x?api_key=QUERYAPIKEYSECRET&plain=v' }));
+    const captured = (await drainNetwork(store))?.[0]?.data as NetworkEvent;
+    expect(captured.url).toBe('https://api/x?api_key=%3Credacted%3E&plain=v');
+  });
+
+  describe('sub-resource pairs (#831) live and die together', () => {
+    const pairOf = (id: string) => [
+      netEvent({ id, sequence: id, mechanism: 'resource', type: 'before', url: 'https://x/a.js' }),
+      netEvent({
+        id,
+        sequence: id,
+        mechanism: 'resource',
+        type: 'complete',
+        url: 'https://x/a.js',
+      }),
+    ];
+    const run = async (
+      filter: ((e: NetworkEvent) => NetworkEvent | null) | undefined,
+      events: NetworkEvent[],
+    ) => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      if (filter) filters.network = filter;
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of events) source.emit(e.type, e);
+      return ((await drainNetwork(store)) ?? []).map((e) => (e.data as NetworkEvent).type);
+    };
+
+    it('writes both rows when nothing vetoes', async () => {
+      expect(await run(undefined, pairOf('p1'))).toEqual(['before', 'complete']);
+    });
+    it('a vetoed before takes its complete with it (never a lone complete)', async () => {
+      expect(await run((e) => (e.type === 'before' ? null : e), pairOf('p1'))).toEqual([]);
+    });
+    it('a vetoed complete is not honoured once its before is out (never a lone before)', async () => {
+      expect(await run((e) => (e.type === 'complete' ? null : e), pairOf('p1'))).toEqual([
+        'before',
+        'complete',
+      ]);
+    });
+    it('a complete without its before, or with another pair before it, is dropped', async () => {
+      const [, lone] = pairOf('p1');
+      expect(await run(undefined, [lone as NetworkEvent])).toEqual([]);
+      const [b2] = pairOf('p2');
+      expect(await run(undefined, [b2 as NetworkEvent, lone as NetworkEvent])).toEqual(['before']);
+    });
+  });
+
   it('drops a network event when the filter returns null', async () => {
     const store = mkStore();
     const source = mkSource();
@@ -222,10 +281,13 @@ describe('createNetworkCaptureProvider', () => {
     const p = createNetworkCaptureProvider(source);
     p.init(buildInit(store));
     p.start(options);
+    // A sub-resource `complete` without its `before` is dropped by design (#831), so that mechanism is exercised through its `before`.
+    const stage = mechanism === 'resource' ? 'before' : 'complete';
     source.emit(
-      'complete',
+      stage,
       netEvent({
         mechanism,
+        type: stage,
         custom: undefined,
         url: 'https://api/m;key=S1/x?Code=S2&%6Bey=S3&keyword=ok&redirect=https%3A%2F%2Fb%2Fcb%3Fcode%3DS4#code=S5&key=S6',
       }),

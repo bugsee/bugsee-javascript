@@ -787,10 +787,10 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
   it('each held entry gets the FULL 100 ms: a later one is not flushed with the remainder of an earlier batch', () => {
     const t = setup();
     t.push(entry({ name: 'https://x/one', responseStatus: 404 }));
-    t.state.clock += 95;
+    t.state.perfNow += 95;
     t.push(entry({ name: 'https://x/two', responseStatus: 404 }));
     const first = t.state.timers[0] as { cb: () => void; cleared: boolean };
-    t.state.clock = 10_100; // exactly 100 ms after the first entry, 5 ms after the second
+    t.state.perfNow = 5_100; // exactly 100 ms after the first entry, 5 ms after the second
     first.cleared = true;
     first.cb();
     expect(t.rows.map(([, r]) => r.url)).toEqual(['https://x/one', 'https://x/one']);
@@ -840,5 +840,96 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     f.push(entry({ name: 'https://api.example.com/s', initiatorType: 'other', startTime: 4_990 }));
     expect(rows).toEqual([]);
     off();
+  });
+
+  it('clampToSessionStart: a pair that completed before the session start is not written; a straddling load has only its before clamped', () => {
+    const t = setup({}, { clampToSessionStart: true }); // the session starts at perf 5000
+    t.push(entry({ name: 'https://x/old', startTime: 4_000, duration: 100, responseEnd: 4_100 }));
+    expect(t.rows).toEqual([]);
+    t.push(
+      entry({ name: 'https://x/straddle', startTime: 4_900, duration: 300, responseEnd: 5_200 }),
+    );
+    const [before, complete] = t.rows.map(([, r]) => r);
+    expect(before?.type).toBe('before');
+    expect(before?.timestamp).toBe(10_000); // the session start (wall clock 10000 at perf 5000), not 100 ms earlier
+    expect(complete?.timestamp).toBe(10_200); // keeps its own time
+  });
+
+  it('without clampToSessionStart (the browser) the buffered pre-launch pair keeps its own times', () => {
+    const t = setup();
+    t.push(entry({ name: 'https://x/old', startTime: 4_000, duration: 100, responseEnd: 4_100 }));
+    expect(t.rows.map(([, r]) => r.timestamp)).toEqual([9_000, 9_100]);
+  });
+
+  it('timing model: before.ts = timeOrigin + startTime, complete.ts = before.finish = timeOrigin + responseEnd, on ONE clock (a wall-clock jump changes nothing)', () => {
+    const t = setup({ timeOrigin: 1_000_000 });
+    t.state.clock += 3_600_000; // the page's wall clock is corrected by an hour: rows must not move
+    t.push(entry({ startTime: 4_900, duration: 50, responseEnd: 4_950 }));
+    const [before, complete] = t.rows.map(([, r]) => r);
+    expect(before?.timestamp).toBe(1_004_900);
+    expect(complete?.timestamp).toBe(1_004_950);
+    expect(before?.finish).toBe(complete?.timestamp);
+    expect(complete).not.toHaveProperty('finish');
+  });
+
+  it('never emits an invalid pair: finish is finite and never before the start, even for an entry whose end precedes its start', () => {
+    const t = setup();
+    t.push(
+      entry({ name: 'https://x/a', startTime: 4_900, duration: -50, responseEnd: 4_800 }),
+      entry({
+        name: 'https://x/b',
+        startTime: Number.NaN,
+        duration: Number.NaN,
+        responseEnd: Number.NaN,
+      }),
+    );
+    expect(t.rows.length).toBeGreaterThan(0);
+    for (let i = 0; i < t.rows.length; i += 2) {
+      const before = t.rows[i]?.[1] as NetworkEvent;
+      const complete = t.rows[i + 1]?.[1] as NetworkEvent;
+      expect(before.type).toBe('before');
+      expect(complete.type).toBe('complete');
+      expect(complete.id).toBe(before.id);
+      expect(Number.isFinite(before.timestamp) && Number.isFinite(before.finish as number)).toBe(
+        true,
+      );
+      expect(before.finish as number).toBeGreaterThanOrEqual(before.timestamp);
+      expect(complete.timestamp).toBe(before.finish);
+    }
+  });
+
+  it('under budget pressure only whole pairs go out (no lone before or complete), back to back', () => {
+    const t = setup({}, { burst: 3, ratePerSecond: 0.0001, maxPerSession: 8 });
+    t.push(...Array.from({ length: 20 }, (_, i) => entry({ name: `https://x/${i}` })));
+    const types = t.rows.map(([, r]) => r.type);
+    expect(types.length % 2).toBe(0);
+    expect(types).toEqual(types.map((_, i) => (i % 2 === 0 ? 'before' : 'complete')));
+    for (let i = 0; i < t.rows.length; i += 2) {
+      expect((t.rows[i]?.[1] as NetworkEvent).id).toBe((t.rows[i + 1]?.[1] as NetworkEvent).id);
+    }
+  });
+
+  it('a URL the failed-resource source reported does not make a later successful `other` load of it look claimed', () => {
+    const f = source('fetch');
+    const t = setup({}, { failureSources: [f.src] });
+    f.emit('before', { url: 'https://api.example.com/s' });
+    f.emit('error', { url: 'https://api.example.com/s' });
+    t.push(
+      entry({
+        name: 'https://api.example.com/s',
+        initiatorType: 'other',
+        startTime: 4_990,
+        responseStatus: 200,
+      }),
+    );
+    expect(t.rows).toHaveLength(2);
+  });
+
+  it('matches a claim written in a non-canonical form (host case, default port) against the browser canonical entry name', () => {
+    const c = source('sse');
+    const t = setup({}, { claims: [c.src] });
+    c.emit('before', { url: 'https://API.example.com:443/s' });
+    t.push(entry({ name: 'https://api.example.com/s', initiatorType: 'other', startTime: 4_990 }));
+    expect(t.rows).toEqual([]);
   });
 });

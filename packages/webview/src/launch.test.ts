@@ -4986,9 +4986,10 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
   const entry = (over: Record<string, unknown> = {}) => ({
     name: 'https://example.com/a.js?v=1&x=%20y#frag',
     initiatorType: 'script',
-    startTime: performance.now() - 50,
+    // Ends AFTER the SDK session start (a pair that finished before it is not sent), however fast the launch was.
+    startTime: performance.now(),
     duration: 40,
-    responseEnd: performance.now() - 10,
+    responseEnd: performance.now() + 40,
     responseStatus: 200,
     encodedBodySize: 123,
     ...over,
@@ -5003,6 +5004,36 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
     expect(rows[1]).toMatchObject({ initiator: 'script', status: 200, size: 123, method: 'GET' });
     expect((rows[1]?.custom as { urlKey: string }).urlKey).toBe('c93409be893f8e66'); // the spec vector
+  });
+
+  it('posts the pair back to back with ONE mono, ts on the origin clock, and finish on the before', () => {
+    const o = stubObserver();
+    const fake = fakeGlobal();
+    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    o.deliver(entry());
+    const envelopes = entriesOfType(fake.msgs(), 'network').filter(
+      (e) => (e.p as unknown as { data: { mechanism?: string } }).data.mechanism === 'resource',
+    );
+    expect(envelopes).toHaveLength(2);
+    const [b, c] = envelopes as unknown as Array<{
+      mono: number;
+      o: number;
+      ts: number;
+      p: { data: { finish?: number; type: string } };
+    }>;
+    expect(b?.mono).toBe(c?.mono); // read once for the pair, at send time
+    expect(b?.o).toBe(c?.o);
+    expect(b?.p.data.type).toBe('before');
+    expect(b?.p.data.finish).toBe(c?.ts);
+    expect(c?.ts).toBeGreaterThanOrEqual(b?.ts as number);
+  });
+
+  it('applies the session-start rule: a pair that completed before launch is not sent over the bridge', () => {
+    const o = stubObserver();
+    const fake = fakeGlobal();
+    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    o.deliver(entry({ startTime: 0, duration: 1, responseEnd: 1 }));
+    expect(resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource')).toEqual([]);
   });
 
   it('captureResourceTiming:false installs no observer', () => {

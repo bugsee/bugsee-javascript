@@ -179,10 +179,14 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
     // required only for the resource mechanism: a conditional, so every other mechanism stays valid without it
     const entry = schema.definitions.networkEntry as {
       if?: unknown;
-      then?: { required?: string[] };
+      then?: { required?: string[]; if?: unknown; then?: { required?: string[] } };
     };
     expect(entry.then?.required).toEqual(['initiator']);
     expect(JSON.stringify(entry.if)).toContain('"resource"');
+    // the `before` row of a resource also REQUIRES `finish` (the pair timing model, bugsee/specs network.md)
+    expect(props.finish?.type).toBe('number');
+    expect(JSON.stringify(entry.then?.if)).toContain('"before"');
+    expect(entry.then?.then?.required).toEqual(['finish']);
   });
 
   it('names a navigator.sendBeacon entry `beacon`, never `sendBeacon`', () => {

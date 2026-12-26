@@ -105,4 +105,27 @@ describe('createStreamingCaptureStore', () => {
     expect(() => store.add(entry('log', 1, 'a'))).not.toThrow();
     expect(posted).toHaveLength(1);
   });
+
+  it('sharedMonoTypes: entries of those types added in one synchronous run share one mono; later runs and other types read their own', async () => {
+    let t = 0;
+    const { store, encoded } = harness({
+      now: () => ++t,
+      sharedMonoTypes: (type) => type === 'network',
+    });
+    store.add(entry('network', 1, 'a'));
+    store.add(entry('network', 2, 'b'));
+    store.add(entry('log', 3, 'c'));
+    expect(encoded.map((e) => e.mono)).toEqual([1, 1, 2]);
+    await Promise.resolve();
+    store.add(entry('network', 4, 'd'));
+    expect(encoded[3]?.mono).toBe(3);
+  });
+
+  it('without sharedMonoTypes every entry reads its own mono', () => {
+    let t = 0;
+    const { store, encoded } = harness({ now: () => ++t });
+    store.add(entry('network', 1, 'a'));
+    store.add(entry('network', 2, 'b'));
+    expect(encoded.map((e) => e.mono)).toEqual([1, 2]);
+  });
 });

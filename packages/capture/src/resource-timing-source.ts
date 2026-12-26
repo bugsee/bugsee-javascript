@@ -50,8 +50,13 @@ interface ObserverCtor {
 /** The injected surfaces (the real globals by default; see {@link defaultResourceTimingEnv}). */
 export interface ResourceTimingEnv {
   PerformanceObserver?: ObserverCtor | undefined;
-  performance?: { now(): number } | undefined;
-  /** Wall clock shared with the other leaves. */
+  performance?: { now(): number; timeOrigin?: number } | undefined;
+  /**
+   * `performance.timeOrigin` (ms, epoch). Every row time is `timeOrigin + entry time`: ONE clock, so a page clock correction mid-process
+   * cannot reorder or shift rows. Default: the `performance` object's own, else derived once from `now() - performance.now()`.
+   */
+  timeOrigin?: number | undefined;
+  /** Wall clock (used only to derive a missing `timeOrigin`). */
   now: () => number;
   setTimer(callback: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -72,6 +77,12 @@ export interface ResourceTimingSourceOptions {
   maxPerSession?: number;
   /** WebView BRIDGE rows only: add `custom.urlKey` (never stored; see bugsee/specs network.md). Default false. */
   urlKey?: boolean;
+  /**
+   * Native hosts (the WebView bridge): a pair that completed BEFORE the source was created (the SDK session start) is not written, and
+   * a load that straddles it has its `before` clamped to the session start (`complete` keeps its own time). Default false: a browser
+   * keeps the page-load waterfall the buffered replay hands over (up to the recording window).
+   */
+  clampToSessionStart?: boolean;
   /** Called once when the per-session cap is reached. */
   onLimit?: (message: string) => void;
   onError?: (error: unknown) => void;
@@ -92,7 +103,8 @@ const AVERAGE_RESOURCE_BYTES = 800;
 const STORE_SHARE = 0.03;
 
 const SKIPPED_INITIATORS = new Set(['fetch', 'xmlhttprequest', 'beacon']);
-const CLAIMING_MECHANISMS = new Set(['sse', 'beacon', 'ws', 'webtransport']);
+// Only transports that DO show up in Resource Timing (a WebSocket / WebTransport never does).
+const CLAIMING_MECHANISMS = new Set(['sse', 'beacon']);
 const TIMING_KEYS = [
   'startTime',
   'duration',
@@ -144,13 +156,14 @@ export function isResourceTimingSupported(
 export function defaultResourceTimingEnv(now?: () => number): ResourceTimingEnv {
   const g = globalThis as unknown as {
     PerformanceObserver?: ObserverCtor;
-    performance?: { now(): number };
+    performance?: { now(): number; timeOrigin?: number };
     setTimeout(callback: () => void, ms: number): unknown;
     clearTimeout(handle: unknown): void;
   };
   return {
     PerformanceObserver: g.PerformanceObserver,
     performance: g.performance,
+    timeOrigin: g.performance?.timeOrigin,
     now: now ?? (() => Date.now()),
     setTimer: (callback, ms) => g.setTimeout(callback, ms),
     clearTimer: (handle) => g.clearTimeout(handle),
@@ -159,7 +172,15 @@ export function defaultResourceTimingEnv(now?: () => number): ResourceTimingEnv 
 
 /** Absolute URL without its fragment: the key both the claims and the entries are compared by. */
 const keyOf = (url: string): string => {
-  const absolute = absolutizeUrl(url);
+  let absolute = absolutizeUrl(url);
+  try {
+    // The browser's canonical form (Resource Timing `name`): host case, default port, percent-encoding. A URL that does not parse keeps its text.
+    absolute = new (globalThis as unknown as { URL: new (u: string) => { href: string } }).URL(
+      absolute,
+    ).href;
+  } catch {
+    /* not an absolute URL: compared as written */
+  }
   const hash = absolute.indexOf('#');
   return hash < 0 ? absolute : absolute.slice(0, hash);
 };
@@ -168,8 +189,8 @@ const num = (value: unknown): number | undefined =>
   typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
 
 interface Claim {
-  /** When this URL's first (or latest `before`) row was seen: an entry that STARTED before it is an older request. */
-  at: number;
+  /** When this URL's first (or latest `before`) row of a claiming transport was seen: an entry that STARTED before it is an older request. */
+  at?: number;
   /** When a failure source last reported this URL failed (an element `error` event), if it did. */
   failedAt?: number;
 }
@@ -197,6 +218,7 @@ class ResourceTimingSourceImpl
   readonly #claimSources: NetworkSource[] = [];
   readonly #failureSources: NetworkSource[] = [];
   readonly #claimOffs = new Map<NetworkSource, () => void>();
+  readonly #failureOffs = new Map<NetworkSource, () => void>();
   readonly #claims = new Map<string, Claim>();
   readonly #windowMs: number;
   readonly #rate: number;
@@ -207,6 +229,9 @@ class ResourceTimingSourceImpl
   /** Set on a RE-activation: entries that ended before it were already seen (or happened while capture was off). */
   #since: number | undefined;
   #activated = false;
+  /** The SDK session start on the performance clock (this source is created at launch). */
+  readonly #sessionStart: number;
+  readonly #timeOrigin: number;
   #timer: unknown;
   #counter = 0;
   /** Rows admitted this SESSION (survives stop/start of the source). */
@@ -224,6 +249,8 @@ class ResourceTimingSourceImpl
     this.#burst = options.burst ?? DEFAULT_BURST;
     this.#maxPerSession = options.maxPerSession ?? DEFAULT_MAX_PER_SESSION;
     this.#tokens = this.#burst;
+    this.#sessionStart = this.#now();
+    this.#timeOrigin = env.timeOrigin ?? env.performance?.timeOrigin ?? env.now() - this.#now();
     this.#claimSources.push(...(options.claims ?? []));
     this.#failureSources.push(...(options.failureSources ?? []));
   }
@@ -246,8 +273,9 @@ class ResourceTimingSourceImpl
       const at = list.indexOf(source);
       if (at < 0) return;
       list.splice(at, 1);
-      this.#claimOffs.get(source)?.();
-      this.#claimOffs.delete(source);
+      const offs = list === this.#failureSources ? this.#failureOffs : this.#claimOffs;
+      offs.get(source)?.();
+      offs.delete(source);
     };
   }
 
@@ -256,7 +284,8 @@ class ResourceTimingSourceImpl
   }
 
   #follow(source: NetworkSource, failures: boolean): void {
-    this.#claimOffs.set(
+    const offs = failures ? this.#failureOffs : this.#claimOffs;
+    offs.set(
       source,
       source.onAny((stage, event) => {
         if (typeof event.url !== 'string') return;
@@ -265,12 +294,15 @@ class ResourceTimingSourceImpl
         const previous = this.#claims.get(key);
         const now = this.#now();
         this.#claims.delete(key); // re-insert at the end: insertion order is the eviction order
-        // `at` is when the request began (a later message / close must not move it past an entry that started earlier).
-        const failedAt = failures && stage === 'error' ? now : previous?.failedAt;
-        this.#claims.set(key, {
-          at: previous === undefined || stage === 'before' ? now : previous.at,
-          ...(failedAt === undefined ? {} : { failedAt }),
-        });
+        const claim: Claim = { ...previous };
+        if (failures) {
+          // A failure source (#492) marks the URL failed; it never makes a later successful `other` load look like a claimed transport.
+          if (stage === 'error') claim.failedAt = now;
+        } else if (previous?.at === undefined || stage === 'before') {
+          // `at` is when the request began (a later message / close must not move it past an entry that started earlier).
+          claim.at = now;
+        }
+        this.#claims.set(key, claim);
         if (this.#claims.size > MAX_CLAIMS) {
           this.#claims.delete(this.#claims.keys().next().value as string);
         }
@@ -302,8 +334,9 @@ class ResourceTimingSourceImpl
   #release(): void {
     this.#observer?.disconnect();
     this.#observer = undefined;
-    for (const off of this.#claimOffs.values()) off();
+    for (const off of [...this.#claimOffs.values(), ...this.#failureOffs.values()]) off();
     this.#claimOffs.clear();
+    this.#failureOffs.clear();
     this.#claims.clear();
     if (this.#timer !== undefined) {
       this.#env.clearTimer(this.#timer);
@@ -339,26 +372,26 @@ class ResourceTimingSourceImpl
       return;
     }
     // Failed or status-hidden: the resource-error source may be about to report this URL (the order differs per engine).
-    this.#pending.push({ entry, due: this.#env.now() + HOLD_MS });
+    this.#pending.push({ entry, due: this.#now() + HOLD_MS });
     this.#arm();
   }
 
   #claimed(key: string, entry: ResourceEntryLike): boolean {
     const claim = this.#claims.get(key);
     const start = num(entry.startTime) ?? 0;
-    return claim !== undefined && start >= claim.at - CLAIM_SLACK_MS;
+    return claim?.at !== undefined && start >= claim.at - CLAIM_SLACK_MS;
   }
 
   /** One timer for the EARLIEST deadline among the held entries. */
   #arm(): void {
     if (this.#timer !== undefined || this.#pending.length === 0) return;
     const next = this.#pending[0] as Held;
-    this.#timer = this.#env.setTimer(() => this.#flush(), MathMax(0, next.due - this.#env.now()));
+    this.#timer = this.#env.setTimer(() => this.#flush(), MathMax(0, next.due - this.#now()));
   }
 
   #flush(): void {
     this.#timer = undefined;
-    const now = this.#env.now();
+    const now = this.#now();
     const held = this.#pending.filter((h) => h.due <= now).map((h) => h.entry);
     this.#pending = this.#pending.filter((h) => h.due > now);
     this.#arm();
@@ -415,10 +448,14 @@ class ResourceTimingSourceImpl
     const endTime =
       responseEnd !== undefined && responseEnd > 0 ? responseEnd : startTime + duration;
     // The entry's own (monotonic) times on the wall clock every other leaf stamps with.
-    const age = this.#now();
-    const wall = (t: number): number => this.#env.now() - (age - t);
-    const endWall = wall(endTime);
-    if (endWall < this.#env.now() - this.#windowMs) return;
+    const wall = (t: number): number => this.#timeOrigin + t;
+    if (endTime < this.#now() - this.#windowMs) return;
+    const clamp = this.#options.clampToSessionStart === true;
+    if (clamp && endTime < this.#sessionStart) return;
+    // The `before` row carries the FINISH time (== its complete's timestamp) so a native host judges each row alone; never earlier than its own time.
+    const beginTime = clamp ? MathMax(startTime, this.#sessionStart) : startTime;
+    const finishTime = MathMax(endTime, beginTime);
+    const endWall = wall(finishTime);
     if (!this.#admit()) return;
 
     const name = entry.name as string;
@@ -437,7 +474,8 @@ class ResourceTimingSourceImpl
 
     this.emit('before', {
       ...base,
-      timestamp: wall(startTime),
+      timestamp: wall(beginTime),
+      finish: endWall,
       type: 'before',
       ...(urlKey !== undefined ? { custom: { urlKey } } : {}),
     });

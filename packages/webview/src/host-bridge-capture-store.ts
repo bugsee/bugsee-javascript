@@ -26,6 +26,9 @@ export interface HostBridgeCaptureStoreOptions {
   redactedFor?: (type: FileType) => boolean;
 }
 
+// `network` rows added in one synchronous run share one `mono`: the two rows of a sub-resource pair go out back to back with the same reading (#831).
+const sharesMono = (type: FileType): boolean => type === 'network';
+
 /** Build the streaming capture store that posts every entry across the WebView boundary. Delegates the
  *  store logic to core's transport-agnostic `createStreamingCaptureStore`; the WebView specifics are the
  *  bridge sink + the WebView wire codec (`encode(entryMessage(...))`). */
@@ -40,5 +43,6 @@ export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions
     seq: opts.seq,
     paused: opts.paused,
     redactedFor: opts.redactedFor,
+    sharedMonoTypes: sharesMono,
   });
 }

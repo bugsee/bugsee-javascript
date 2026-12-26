@@ -25,6 +25,7 @@ interface NetworkEntry {
   method: string;
   type: string;
   initiator?: string;
+  finish?: number;
   status?: number;
   size?: number;
   customError?: string;
@@ -99,6 +100,9 @@ describe.each(ENGINES)('sub-resource rows - real $name', (engine) => {
     // a real duration, the viewer's requirement (a lone complete is drawn from the start of the recording)
     expect((rows[1]?.timestamp ?? 0) - (rows[0]?.timestamp ?? 0)).toBeGreaterThanOrEqual(0);
     expect(rows[1]?.custom?.timings?.startTime).toBeTypeOf('number');
+    // the pair timing model: the before carries the finish, equal to its complete's timestamp
+    expect(rows[0]?.finish).toBe(rows[1]?.timestamp);
+    expect(rows[1]).not.toHaveProperty('finish');
   });
 
   it('carries the 200 status where the engine exposes responseStatus (Chromium, Firefox); omits it on WebKit (never 0)', () => {

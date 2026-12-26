@@ -538,7 +538,8 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
       ...resolveResourceTimingInstall({
         value: options.captureResourceTiming,
         defaultOn: RESOURCE_TIMING_DEFAULT,
-        durationSec: resolved.options.get(BugseeOption.Duration, 60),
+        durationSec: maxRecordingTime,
+        maxDataSizeBytes: maxDataSize * 1024 * 1024,
         report: (error) => reportGuarded(options.onError, error),
       }),
     });

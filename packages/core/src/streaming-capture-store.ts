@@ -40,6 +40,12 @@ export interface StreamingCaptureStoreOptions {
   paused?: () => boolean;
   /** Redaction provenance per file type. Default no. */
   redactedFor?: (type: FileType) => boolean;
+  /**
+   * File types whose entries added in the same synchronous run share ONE `mono` reading (taken at the first of them). A pair of rows
+   * posted back to back (the two rows of a sub-resource) then carries identical `mono`, which a native host relies on to give both the
+   * same clock offset. Default none: every entry reads its own.
+   */
+  sharedMonoTypes?: (type: FileType) => boolean;
 }
 
 function ambientPerformance(): { now(): number; timeOrigin: number } {
@@ -70,6 +76,19 @@ export function createStreamingCaptureStore(opts: StreamingCaptureStoreOptions):
   const nextSeq = opts.seq ?? ((): number => internal++);
   const paused = opts.paused ?? ((): boolean => false);
   const redactedFor = opts.redactedFor ?? ((): boolean => false);
+  const shares = opts.sharedMonoTypes;
+  let sharedMono: number | undefined;
+  const monoFor = (type: FileType): number => {
+    if (shares === undefined || !shares(type)) return now();
+    if (sharedMono === undefined) {
+      sharedMono = now();
+      // The reading is valid for this synchronous run only.
+      (globalThis as unknown as { queueMicrotask(cb: () => void): void }).queueMicrotask(() => {
+        sharedMono = undefined;
+      });
+    }
+    return sharedMono;
+  };
 
   return {
     add(record: StoredEntry): void {
@@ -83,7 +102,7 @@ export function createStreamingCaptureStore(opts: StreamingCaptureStoreOptions):
           type: record.type,
           seq: nextSeq(),
           timestamp: record.timestamp,
-          mono: now(),
+          mono: monoFor(record.type),
           timeOrigin,
           payload: record.serialized,
           redacted: redactedFor(record.type),

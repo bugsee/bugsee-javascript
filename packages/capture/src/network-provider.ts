@@ -165,6 +165,8 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   readonly controllingOption = BugseeOption.CaptureNetwork;
   readonly #sources: readonly NetworkSource[];
   #offs: Array<() => void> = [];
+  /** The latest sub-resource pair's `before` decision (its two rows go out back to back). */
+  #resourcePair: { id: string; kept: boolean } | undefined;
   #sanitizeDefault = true;
   #captureBodies = true;
   #maxBodyBytes = 20480;
@@ -234,15 +236,28 @@ class NetworkCaptureProvider extends CaptureProviderBase {
         // "already vetoed this one") and return null from every stage's call, not just one.
         const event = absolutize(this.#gateBody(raw));
         const filters = getFilters();
-        if (filters?.network) {
-          const out = runFilter(filters.network, event, filters.onError);
-          if (out !== null) {
-            this.capture('network', out.timestamp, out);
-          }
-        } else if (this.#sanitizeDefault) {
+        // The two rows of a sub-resource pair (#831) live and die together (a native host drops a lone `complete`, and a lone
+        // `before` has no finish to match): the `before` is filtered like any row, and its `complete` follows that decision.
+        const isResource = event.mechanism === 'resource';
+        const isCompleteOfPair = isResource && event.type === 'complete';
+        if (isCompleteOfPair) {
+          const pair = this.#resourcePair;
+          this.#resourcePair = undefined;
+          if (pair?.id !== event.id || !pair.kept) return;
+        }
+        // A veto of a pair's `complete` is not honoured (its `before` is already out): it is written, redacted.
+        const out = filters?.network
+          ? runFilter(filters.network, event, filters.onError)
+          : this.#sanitizeDefault
+            ? sanitize(event)
+            : event;
+        if (isResource && event.type === 'before') {
+          this.#resourcePair = { id: event.id, kept: out !== null };
+        }
+        if (out !== null) {
+          this.capture('network', out.timestamp, out);
+        } else if (isCompleteOfPair) {
           this.capture('network', event.timestamp, sanitize(event));
-        } else {
-          this.capture('network', event.timestamp, event);
         }
       }),
     );

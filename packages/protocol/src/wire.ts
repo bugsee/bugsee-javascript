@@ -214,6 +214,8 @@ export interface NetworkEvent {
   channel?: string;
   /** Resource Timing `initiatorType` of a sub-resource row: REQUIRED when `mechanism` is `resource`, absent on every other row. */
   initiator?: string;
+  /** FINISH time of a sub-resource (ms epoch, the clock of `timestamp`; equals its `complete`'s timestamp): REQUIRED on a `resource` `before` row, absent otherwise. */
+  finish?: number;
   custom?: {
     headers?: Record<string, string>;
     body?: string | null;
