@@ -1207,6 +1207,90 @@ describe('replacements already returned survive the cap for the window (#803 ite
     return child;
   };
 
+  describe('an empty wrapper evicted by a burst of empties still anchors a later fill (#803 item 11)', () => {
+    /** The secret leaves `parent` and a skeleton is added where it left, then a burst of empties elsewhere evicts the skeleton. */
+    const evictedSkeleton = () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, skeleton)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]); // the burst: more than 64 empties
+      return { parent, skeleton };
+    };
+    const fill = (skeleton: Fake) => {
+      const next = input({ type: 'text' });
+      skeleton.inner.push(next);
+      skeleton.children.push(next);
+      latchSensitiveReplacements([addition(skeleton, next)]);
+      return next;
+    };
+
+    it('the real input appended into the evicted skeleton is latched', () => {
+      const { skeleton } = evictedSkeleton();
+      advance(300);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('the same fill into a wrapper that never sat where a secret left is not latched', () => {
+      evictedSkeleton();
+      const elsewhere = div();
+      const stranger = under(div(), elsewhere);
+      latchSensitiveReplacements([addition(elsewhere, stranger)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      expect(isLatchedSensitiveInput(fill(stranger))).toBe(false);
+    });
+
+    it('the anchor lasts the window and no longer', () => {
+      const { skeleton } = evictedSkeleton();
+      advance(1100);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(false);
+    });
+
+    it('an evicted wrapper that was never matched by place anchors nothing', () => {
+      const parent = div();
+      const elsewhere = div();
+      const stray = under(div(), elsewhere); // added elsewhere
+      latchSensitiveReplacements([addition(elsewhere, stray)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(stray))).toBe(false);
+    });
+
+    it('nothing is remembered for an evicted wrapper that was not matched by place', () => {
+      const elsewhere = div();
+      latchSensitiveReplacements([addition(elsewhere, under(div(), elsewhere))]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      expect(rememberedReplacementCount()).toBe(64); // the 64 empties kept, nothing else: not the evicted wrapper, no anchor
+    });
+
+    it('the anchor is not outlived by its loss: a skeleton added late in the window anchors nothing once the loss expired', () => {
+      const parent = div();
+      latchSensitiveReplacements([removal(parent, secret())]);
+      advance(600);
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]); // evicts it
+      advance(500); // the loss (t0) is over, the skeleton's own window is not
+      latchSensitiveReplacements([removal(div(), secret())]); // another, live loss: the expired one is gone, this one is not its parent
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(false);
+    });
+
+    it('a quiet page lets go of the anchor with the rest', () => {
+      evictedSkeleton();
+      expect(rememberedReplacementCount()).toBeGreaterThan(0);
+      advance(1200);
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(0);
+    });
+
+    it('an anchored fill is found through a deeper wrapper too (the live parent chain)', () => {
+      const { skeleton } = evictedSkeleton();
+      const inner = under(div(), skeleton);
+      skeleton.inner.push(inner);
+      skeleton.children.push(inner);
+      expect(isLatchedSensitiveInput(fill(inner))).toBe(true);
+    });
+  });
+
   it('R1: an input appended later, deep inside a wrapper added where the secret left, is matched', () => {
     const parent = div();
     const inner = div();

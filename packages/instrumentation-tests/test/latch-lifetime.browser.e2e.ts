@@ -469,4 +469,24 @@ describe('a toggle replaces a field row, not a form or a page (#803 item 3)', ()
     await wait(3000);
     expect(await masked('s5')).toBe(true);
   }, 30_000);
+
+  it('#803 item 11: an empty wrapper added where the secret left, evicted by a burst of >64 empties, still anchors the real field filled into it', async () => {
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="host"><input id="pw" type="password" value="${SECRET}"></div><div id="elsewhere"></div>'`,
+    );
+    await settle();
+    await page.evaluate(
+      `const h=document.getElementById('host');document.getElementById('pw').remove();const sk=document.createElement('div');sk.id='sk';h.appendChild(sk)`,
+    );
+    await settle();
+    await page.evaluate(
+      `const e=document.getElementById('elsewhere');for(let i=0;i<80;i++){e.appendChild(document.createElement('div'))}`,
+    );
+    await settle();
+    await page.evaluate(
+      `const n=document.createElement('input');n.id='filled';n.type='text';document.getElementById('sk').appendChild(n)`,
+    );
+    await settle();
+    expect(await masked('filled')).toBe(true);
+  }, 30_000);
 });

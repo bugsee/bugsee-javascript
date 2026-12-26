@@ -196,6 +196,12 @@ interface Loss {
 }
 interface Memory {
   lostParents: Map<unknown, number>;
+  /**
+   * Lost parents under which an empty wrapper matched by its place was evicted by the cap (a burst of empties): the input that
+   * later fills that wrapper cannot be tied to it any more, so ANY add beneath such a parent, reached by the live parent chain,
+   * counts as added where the secret left, for the window. Keyed by the lost parent, so as small as `lostParents` (#803 item 11).
+   */
+  evictedUnder: Map<unknown, number>;
   /** Per lost parent: was EVERYTHING its latest removing call took from it a lone secret field (see isLoneField)? A later call that removes from it decides afresh: the history of the window does not downgrade a toggle. */
   loneLoss: Map<unknown, Loss>;
   lostKeys: Map<string, number>;
@@ -232,6 +238,7 @@ export function rememberedReplacementCount(): number {
     : memory.adds.size +
         memory.returned.size +
         memory.lostParents.size +
+        memory.evictedUnder.size +
         memory.lostKeys.size +
         memory.lostFields.size;
 }
@@ -375,6 +382,9 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
       return add.parent;
     }
     at = add === undefined ? liveParentOf(at) : add.parent;
+    if (mem.evictedUnder.has(at) && mem.lostParents.has(at)) {
+      return at; // a wrapper the cap forgot sat under it: this add may be that wrapper's fill
+    }
   }
   return NO_LOSS;
 };
@@ -409,6 +419,9 @@ const trim = (mem: Memory): void => {
     } else {
       mem.adds.delete(node);
       mem.emptyCount -= 1;
+      if (entry.done === true) {
+        mem.evictedUnder.set(entry.lostAt, entry.at); // evicted oldest first: the latest eviction under a parent is the newest
+      }
     }
   }
   // 2. only then the holders, oldest first: what pass 1 reclassified cannot push out a newer field
@@ -444,6 +457,7 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
 /** Expire what is older than the window. `adds` and `returned` are in order of time, so they stop at the first live entry. */
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
+  expireMap(mem.evictedUnder, now);
   for (const parent of mem.loneLoss.keys()) {
     if (!mem.lostParents.has(parent)) {
       mem.loneLoss.delete(parent);
@@ -652,6 +666,7 @@ export function latchSensitiveReplacements(
   if (memory === undefined) {
     memory = {
       lostParents: new Map(),
+      evictedUnder: new Map(),
       loneLoss: new Map(),
       lostKeys: new Map(),
       lostFields: new Map(),
