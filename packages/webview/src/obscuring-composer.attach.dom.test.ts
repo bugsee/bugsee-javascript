@@ -471,6 +471,24 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     }
   });
 
+  it('without maskSilentFrames, a scripted document that replaces the attached one keeps its bubbled areas when the attachment is dropped', () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    frameBox(frame);
+    const d1 = document.implementation.createHTMLDocument('d1');
+    const field = d1.body.appendChild(d1.createElement('input'));
+    field.type = 'password';
+    field.getBoundingClientRect = () =>
+      ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+    Object.defineProperty(frame, 'contentDocument', { value: d1, configurable: true });
+    const { c } = compose();
+    expect(areasOf(c)).toHaveLength(1); // attached to D1
+    delete (frame as unknown as Record<string, unknown>).contentDocument; // the frame now shows D2, the real document
+    bubbleFrom(frame.contentWindow, [A]); // D2's own script reports (it stamps D2)
+    frame.dispatchEvent(new Event('load')); // the sync sees D1 gone and stops the old attachment
+    expect(areasOf(c)).toEqual([expect.objectContaining({ type: 'text' })]);
+    expect(JSON.stringify(c.snapshot())).not.toContain('hidden');
+  });
+
   it('without maskSilentFrames, an attached frame turning cross-origin forces no extra push (the next compose or pull masks it, as before)', () => {
     const { frame } = frameWithField();
     const pushed: unknown[] = [];
@@ -507,6 +525,24 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
       frame.dispatchEvent(new Event('load'));
       expect(pushed[pushed.length - 1]).toEqual([whole(frame)]);
+    });
+
+    it('a scripted document that replaces the attached one keeps its bubbled areas here too (D1 attached, D2 reports, the sync drops D1)', () => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frameBox(frame);
+      const d1 = document.implementation.createHTMLDocument('d1');
+      const field = d1.body.appendChild(d1.createElement('input'));
+      field.type = 'password';
+      field.getBoundingClientRect = () =>
+        ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+      Object.defineProperty(frame, 'contentDocument', { value: d1, configurable: true });
+      const { c } = silentCompose();
+      expect(areasOf(c)).toHaveLength(1);
+      delete (frame as unknown as Record<string, unknown>).contentDocument;
+      bubbleFrom(frame.contentWindow, [A]);
+      frame.dispatchEvent(new Event('load'));
+      expect(c.snapshot().some((x) => x.type === 'hidden')).toBe(false);
+      expect(areasOf(c)).toHaveLength(1);
     });
 
     it('a scripted frame that turns cross-origin loses its old areas: masked whole, not left with the stale ones', () => {

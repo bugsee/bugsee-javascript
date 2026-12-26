@@ -963,7 +963,12 @@ export function createObscuringComposer(opts: {
             child.stop();
             // our own feed is stale now (the frame is gone, turned unreadable, or its own script takes over and posts afresh): drop it, and
             // tell the next sync to push, so a frame that turned cross-origin is masked at once (not only on a pull)
-            childAreas.delete(win);
+            // what a script of a DIFFERENT (newer) document bubbled is not ours to drop: only our own feed (nothing scripted, or the script of the very
+            // document we were attached to, which posts afresh right after this) goes
+            const scripted = scriptedDocs.get(win as object);
+            if (scripted === undefined || scripted === doc) {
+              childAreas.delete(win);
+            }
             feedDropped = true;
           },
         };
