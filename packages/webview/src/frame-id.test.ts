@@ -79,6 +79,28 @@ describe('mintFrameId fallback determinism', () => {
     }
   });
 
+  it('a throwing `crypto` getter, a throwing `getRandomValues` getter, and a revoked proxy all fall back, never throw', () => {
+    const noCryptoGetter = {
+      get crypto(): never {
+        throw new Error('crypto getter');
+      },
+    };
+    const noMethodGetter = {
+      crypto: {
+        get getRandomValues(): never {
+          throw new Error('method getter');
+        },
+      },
+    };
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    for (const hostile of [noCryptoGetter, noMethodGetter, { crypto: proxy }, proxy]) {
+      expect(mintFrameId(hostile)).toMatch(FRAME_ID_PATTERN);
+    }
+    // and the fallback really ran (distinct from a CSPRNG draw): two mints differ by the counter
+    expect(mintFrameId(noCryptoGetter)).not.toBe(mintFrameId(noCryptoGetter));
+  });
+
   it('a throwing `Date.now` or `Math.random` is one input fewer, never a throw', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => {
       throw new Error('hostile clock');
