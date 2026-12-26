@@ -158,23 +158,35 @@ export function createRowAdmission(now: () => number): {
   const admitted = new Map<string, true>();
   const streams = new Map<string, true>();
   const refused = new Map<string, true>();
-  let tokens: number = FRAME_BUDGET.burst;
-  let last = now();
-  let bytes = 0;
-  const spend = (size: number): boolean => {
-    const at = now();
-    tokens = MathMin(
-      FRAME_BUDGET.burst,
-      tokens + ((at - last) / 1000) * FRAME_BUDGET.rowsPerSecond,
-    );
-    last = at;
-    if (tokens < 1 || bytes + size > FRAME_BUDGET.maxBytes) {
-      return false;
-    }
-    tokens -= 1;
-    bytes += size;
-    return true;
+  // Two independent budgets, so a chatty stream can never starve new requests (and the reverse): one for the first rows and amendments
+  // of requests, one for the streamed `message` rows of connections.
+  const makeBudget = (maxBytes: number) => {
+    let tokens: number = FRAME_BUDGET.burst;
+    let last = now();
+    let bytes = 0;
+    return {
+      spend(size: number): boolean {
+        const at = now();
+        tokens = MathMin(
+          FRAME_BUDGET.burst,
+          tokens + ((at - last) / 1000) * FRAME_BUDGET.rowsPerSecond,
+        );
+        last = at;
+        if (tokens < 1 || bytes + size > maxBytes) {
+          return false;
+        }
+        tokens -= 1;
+        bytes += size;
+        return true;
+      },
+      count(size: number): void {
+        bytes += size;
+      },
+    };
   };
+  const requests = makeBudget(FRAME_BUDGET.maxBytes);
+  const messages = makeBudget(FRAME_BUDGET.maxBytes);
+  const spend = requests.spend;
   const remember = (table: Map<string, true>, id: string): void => {
     table.set(id, true);
     if (table.size > FRAME_BUDGET.maxVerdicts) {
@@ -186,11 +198,11 @@ export function createRowAdmission(now: () => number): {
       const live = streams.has(id) || admitted.has(id);
       const known = live ? true : refused.has(id) ? false : undefined;
       if (stage === 'message') {
-        return known !== false && spend(size);
+        return known !== false && messages.spend(size);
       }
       if (known !== undefined) {
         if (known) {
-          bytes += size;
+          requests.count(size);
           if (stage === 'close') {
             streams.delete(id);
           }

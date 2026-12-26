@@ -218,6 +218,25 @@ describe('createRowAdmission (request-atomic)', () => {
     expect(admitted).toBe(FRAME_BUDGET.burst);
   });
 
+  it('a chatty stream cannot starve new requests (their own budgets), nor the reverse', () => {
+    const a = createRowAdmission(() => 0);
+    expect(a.admit('ws', 'open', 1)).toBe(true);
+    for (let i = 0; i < 500; i++) {
+      a.admit('ws', 'message', 1);
+    }
+    expect(a.admit('fresh', 'before', 1)).toBe(true);
+    for (let i = 0; i < FRAME_BUDGET.burst + 10; i++) {
+      a.admit(`q${i}`, 'before', 1); // drain the request bucket
+    }
+    expect(a.admit('late', 'before', 1)).toBe(false);
+    const b = createRowAdmission(() => 0);
+    b.admit('ws2', 'open', 1);
+    for (let i = 0; i < FRAME_BUDGET.burst + 10; i++) {
+      b.admit(`q${i}`, 'before', 1);
+    }
+    expect(b.admit('ws2', 'message', 1)).toBe(true); // requests exhausted, streamed rows still have their own budget
+  });
+
   it('streams: an error is not the end (the close and an SSE reopen still pass); only close releases; HTTP churn and refusals never evict a live stream', () => {
     let t = 0;
     const a = createRowAdmission(() => t);
@@ -270,7 +289,7 @@ describe('createRowAdmission (request-atomic)', () => {
         sent++;
       }
     }
-    expect(sent).toBe(FRAME_BUDGET.burst - 1); // the open row took one token
+    expect(sent).toBe(FRAME_BUDGET.burst); // streamed rows have their own budget; the open row spent none of it
     expect(a.admit('ws', 'close', 1)).toBe(true); // the end of an admitted connection is never refused
     t += 10_000;
     for (let i = 0; i < FRAME_BUDGET.burst; i++) {
