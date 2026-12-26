@@ -590,4 +590,26 @@ describe('a toggle replaces a field row, not a form or a page (#803 item 3)', ()
     await settle();
     expect(await innerMasked('b')).toBe(false);
   }, 30_000);
+
+  it('#803 item 4: the replacement element fills its open shadow root LATER (a microtask, a timer): still masked', async () => {
+    await page.evaluate(`
+      class LazyField extends HTMLElement {
+        constructor(){ super(); this.attachShadow({mode:'open'}); }
+        connectedCallback(){
+          const kind=this.getAttribute('kind')||'password';
+          setTimeout(()=>{ this.shadowRoot.innerHTML='<input id="inner" type="'+kind+'">'; }, 80);
+        }
+      }
+      customElements.define('lazy-field', LazyField);`);
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="slot"><lazy-field id="a"></lazy-field></div>'`,
+    );
+    await wait(200);
+    expect(await innerMasked('a')).toBe(true);
+    await page.evaluate(
+      `const n=document.createElement('lazy-field');n.id='b';n.setAttribute('kind','text');document.getElementById('slot').replaceChildren(n)`,
+    );
+    await wait(250);
+    expect(await innerMasked('b')).toBe(true);
+  }, 30_000);
 });
