@@ -175,6 +175,7 @@ export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebV
   // field and guarded again, by `parseFrameCapture`. No other member of `options` is read.
   const capture = hostRead(
     () => (options as { capture?: FrameCaptureOptions } | null | undefined)?.capture,
+    typeof onError === 'function' ? (error) => onError(error) : undefined,
   );
   if (capture !== undefined) {
     seams.capture = capture;

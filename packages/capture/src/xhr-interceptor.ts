@@ -97,8 +97,8 @@ class XhrInterceptor
   readonly #newId: () => string;
   readonly #isInternal: (url: string, headers: Record<string, string>) => boolean;
   readonly #target: XhrTarget;
-  readonly #captureBodies: boolean;
-  readonly #maxBodyBytes: number;
+  #captureBodies: boolean;
+  #maxBodyBytes: number;
   readonly #state = new WeakMap<object, XhrState>();
   readonly #hooks: { [K in keyof XhrMethods]: OwnedHook<XhrMethods[K]> };
   #counter = 0;
@@ -131,6 +131,16 @@ class XhrInterceptor
     };
     this.#captureBodies = options.captureBodies ?? true;
     this.#maxBodyBytes = options.maxBodyBytes ?? 20480;
+  }
+
+  /**
+   * Apply the CURRENT launch's body policy. The interceptor is a process singleton (the first caller's constructor options would win
+   * forever), so every `installNetworkCapture` re-states the policy here; an omitted field means the default (the policy of a launch
+   * that passes nothing), never the previous launch's value.
+   */
+  setBodyPolicy(policy: { captureBodies?: boolean; maxBodyBytes?: number }): void {
+    this.#captureBodies = policy.captureBodies ?? true;
+    this.#maxBodyBytes = policy.maxBodyBytes ?? 20480;
   }
 
   /** Register a request decorator (the transformer seam); returns an unsubscribe. Observe-only until one

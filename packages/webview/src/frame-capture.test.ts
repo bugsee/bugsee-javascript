@@ -4,8 +4,10 @@ import {
   createRowAdmission,
   FRAME_BUDGET,
   frameRowCeiling,
+  INFLIGHT_TTL_MS,
   MAX_DATE_MS,
   parseFrameCapture,
+  reducedRow,
   startFrameCapture,
   withoutBody,
 } from './frame-capture';
@@ -335,6 +337,77 @@ describe('createRowAdmission (request-atomic)', () => {
     }
     expect(a.admit('id0', 'complete', 1)).toBe(false);
     expect(a.admit(`id${FRAME_BUDGET.maxVerdicts}`, 'complete', 1)).toBe(true); // a recent one is kept
+  });
+});
+
+describe('createRowAdmission: a started request is never stranded to make room', () => {
+  it('a full table of in-flight requests refuses NEW starts (and their later stages); started ones keep every stage', () => {
+    const a = createRowAdmission(() => 0, 2);
+    expect(a.admit('r1', 'before', 1)).toBe(true);
+    expect(a.admit('r2', 'before', 1)).toBe(true);
+    expect(a.admit('r3', 'before', 1)).toBe(false); // fail closed for the new start
+    expect(a.admit('r3', 'complete', 1)).toBe(false); // and never a half request
+    expect(a.admit('r1', 'complete', 1)).toBe(true);
+    expect(a.admit('r2', 'complete', 1)).toBe(true);
+  });
+
+  it('a finished request is forgotten first to make room, never an in-flight one', () => {
+    const a = createRowAdmission(() => 0, 2);
+    a.admit('slow', 'before', 1); // stays in flight
+    a.admit('fast', 'before', 1);
+    a.admit('fast', 'complete', 1); // done: evictable
+    expect(a.admit('next', 'before', 1)).toBe(true); // took the slot of `fast`
+    expect(a.admit('fast', 'complete', 1)).toBe(false); // forgotten: judged as new, and the table is full of live entries
+    expect(a.admit('slow', 'complete', 1)).toBe(true); // the in-flight one was not evicted
+  });
+
+  it('error and abort finish a request like complete; a second complete (an amendment) keeps its verdict until it is evicted', () => {
+    for (const end of ['error', 'abort'] as const) {
+      const a = createRowAdmission(() => 0, 1);
+      a.admit('x', 'before', 1);
+      expect(a.admit('x', end, 1)).toBe(true);
+      expect(a.admit('y', 'before', 1)).toBe(true); // x was done: evicted for y
+    }
+    const a = createRowAdmission(() => 0, 5);
+    a.admit('x', 'before', 1);
+    a.admit('x', 'complete', 1);
+    expect(a.admit('x', 'complete', 1)).toBe(true);
+  });
+
+  it('an in-flight request silent for longer than the documented timeout can be forgotten; activity keeps it alive', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t, 2);
+    a.admit('quiet', 'before', 1);
+    a.admit('chatty', 'before', 1);
+    t += INFLIGHT_TTL_MS;
+    a.admit('chatty', 'timing', 1); // activity refreshes it
+    expect(a.admit('n1', 'before', 1)).toBe(false); // exactly at the timeout: not yet expired
+    t += 1;
+    expect(a.admit('n2', 'before', 1)).toBe(true); // quiet expired and made room
+    expect(a.admit('quiet', 'complete', 1)).toBe(false); // it was forgotten (the table is full of live entries)
+    expect(a.admit('chatty', 'complete', 1)).toBe(true);
+  });
+
+  it('streams are never expired or evicted by HTTP; a table full of live streams refuses a new connection; close releases the slot', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t, 2);
+    expect(a.admit('w1', 'before', 1, true)).toBe(true);
+    expect(a.admit('w2', 'before', 1, true)).toBe(true);
+    t += INFLIGHT_TTL_MS * 10;
+    expect(a.admit('w3', 'before', 1, true)).toBe(false);
+    expect(a.admit('h', 'before', 1)).toBe(true); // HTTP has its own table
+    expect(a.admit('w1', 'close', 1, true)).toBe(true);
+    expect(a.admit('w4', 'before', 1, true)).toBe(true);
+    expect(a.admit('w2', 'message', 1)).toBe(true);
+  });
+
+  it('the refusal table is bounded and forgets its oldest refusals', () => {
+    const a = createRowAdmission(() => 0, 2);
+    a.refuse('a');
+    a.refuse('b');
+    a.refuse('c'); // a is forgotten
+    expect(a.admit('b', 'complete', 1)).toBe(false);
+    expect(a.admit('a', 'before', 1)).toBe(true);
   });
 });
 
@@ -675,6 +748,103 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
   });
 });
 
+describe('startFrameCapture: a completion over the ceiling because of its headers is REDUCED, not dropped', () => {
+  it('the request still completes: status and size-too-large marker, no headers', async () => {
+    const rows: string[] = [];
+    (globalThis as { fetch?: unknown }).fetch = vi.fn(async () => ({
+      status: 204,
+      ok: true,
+      url: 'u',
+      statusText: 'No Content',
+      headers: new Headers({ 'content-type': 'text/plain', 'x-big': 'h'.repeat(5000) }),
+      clone() {
+        return this;
+      },
+      body: null,
+    }));
+    const capture = startFrameCapture(
+      {
+        transport: 'android',
+        captureWebSocket: true,
+        captureBodies: false,
+        maxBodyBytes: 0,
+        bodyWithoutType: false,
+        sanitize: true,
+      },
+      undefined,
+      { global: sinkGlobal(rows) },
+    );
+    const ceiling = frameRowCeiling(0);
+    const run = async (n: number): Promise<void> => {
+      rows.length = 0;
+      await (globalThis.fetch as (u: string) => Promise<unknown>)(
+        `https://api.test/${'a'.repeat(n)}`,
+      );
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await run(0);
+    const before0 = (rows.find((r) => r.includes('"before"')) as string).length;
+    await run(ceiling - before0 - 1000); // the start row fits; the completion with ~5 KB of headers does not
+    capture.stop();
+    const complete = rows.filter((r) => r.includes('"complete"')).map((r) => JSON.parse(r));
+    expect(rows.some((r) => r.includes('"before"'))).toBe(true);
+    expect(complete).toHaveLength(1);
+    expect(complete[0].p.data.status).toBe(204);
+    expect(complete[0].p.data.custom.headers).toBeUndefined();
+    expect(complete[0].p.data.custom.no_body_reason).toBe('size_too_large');
+    for (const r of rows) {
+      expect(r.length).toBeLessThanOrEqual(ceiling);
+    }
+  });
+});
+
+describe('reducedRow', () => {
+  it('keeps the scalar fields and the timings, drops headers, body and error, and marks the body size_too_large', () => {
+    const out = reducedRow(
+      JSON.stringify({
+        timestamp: 5,
+        data: {
+          id: 'a',
+          type: 'complete',
+          url: 'https://x/y',
+          status: 200,
+          statusText: 'OK',
+          custom: {
+            headers: { h: 'x'.repeat(10) },
+            body: 'b',
+            error: 'e',
+            timings: { duration: 7 },
+          },
+        },
+      }),
+    );
+    expect(JSON.parse(out as string)).toEqual({
+      timestamp: 5,
+      data: {
+        id: 'a',
+        type: 'complete',
+        url: 'https://x/y',
+        status: 200,
+        statusText: 'OK',
+        custom: { timings: { duration: 7 }, body: null, no_body_reason: 'size_too_large' },
+      },
+    });
+  });
+
+  it('works without timings, and is undefined for something that is not an entry', () => {
+    expect(
+      JSON.parse(reducedRow('{"timestamp":1,"data":{"id":"a"}}') as string).data.custom,
+    ).toEqual({
+      body: null,
+      no_body_reason: 'size_too_large',
+    });
+    expect(reducedRow('{"timestamp":1}')).toBeUndefined();
+    expect(reducedRow('{"timestamp":1,"data":null}')).toBeUndefined();
+    expect(reducedRow('{"timestamp":1,"data":3}')).toBeUndefined();
+    expect(reducedRow('nope')).toBeUndefined();
+  });
+});
+
 describe('withoutBody', () => {
   it('replaces a string body with the over-cap marker and leaves everything else', () => {
     const out = withoutBody(
@@ -744,6 +914,52 @@ describe('clampToDateRange', () => {
     expect(clampToDateRange(8.64e15, 9)).toBe(8.64e15);
     for (const bad of [8.64e15 + 2, -8.64e15 - 2, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(clampToDateRange(bad, 9)).toBe(9);
+    }
+  });
+});
+
+describe('startFrameCapture: a real WebSocket wrapper classifies connections as streams', () => {
+  it('sequential connections each release their slot at close, so a tiny table never refuses the next one', async () => {
+    const rows: string[] = [];
+    const listeners: Array<Record<string, Array<(e?: unknown) => void>>> = [];
+    class FakeWs {
+      constructor(_url: string) {
+        listeners.push({});
+      }
+      addEventListener(type: string, cb: (e?: unknown) => void): void {
+        const l = listeners[listeners.length - 1] as Record<string, Array<(e?: unknown) => void>>;
+        l[type] = [...(l[type] ?? []), cb];
+      }
+      send(): void {}
+    }
+    const g2 = globalThis as unknown as { WebSocket?: unknown; __BUGSEE__?: unknown };
+    const realWs = g2.WebSocket;
+    g2.WebSocket = FakeWs;
+    try {
+      const capture = startFrameCapture(
+        {
+          transport: 'android',
+          captureWebSocket: true,
+          captureBodies: false,
+          maxBodyBytes: 0,
+          bodyWithoutType: false,
+          sanitize: true,
+        },
+        undefined,
+        { global: sinkGlobal(rows), tableCapacity: 2 },
+      );
+      const Ws = g2.WebSocket as new (u: string) => unknown;
+      for (let i = 0; i < 4; i++) {
+        new Ws(`ws://x/${i}`);
+        for (const cb of listeners[i]?.close ?? []) cb({ code: 1000 });
+      }
+      capture.stop();
+      const befores = rows.filter((r) => r.includes('"before"'));
+      expect(befores).toHaveLength(4); // every connection was admitted: the stream table is released at each close
+      expect(rows.filter((r) => r.includes('"close"'))).toHaveLength(4);
+    } finally {
+      g2.WebSocket = realWs;
+      delete g2.__BUGSEE__;
     }
   });
 });
