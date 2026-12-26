@@ -1,10 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  isLatchedSensitiveInput,
-  isLatchLeased,
-  isSensitiveInput,
-  latchSensitiveInput,
-} from './sensitive-input';
+import { isLatchedSensitiveInput, isSensitiveInput, latchSensitiveInput } from './sensitive-input';
 import {
   forgetRecentReplacements,
   latchSensitiveReplacements,
@@ -412,68 +407,96 @@ describe('fail closed', () => {
       };
       return wrapper;
     };
-    const stubNative = (query: ((selector: string) => unknown[]) | undefined) =>
-      // a CONSTRUCTOR, as in a browser: vitest's own failure reporting does `error instanceof Element`, and a plain object there throws
-      // inside the worker (the "Worker exited unexpectedly" a failing assertion under this stub used to cause)
-      vi.stubGlobal(
-        'Element',
-        Object.assign(function Element() {}, { prototype: { querySelectorAll: query } }),
-      );
+    type Query = (this: unknown, selector: string) => unknown[];
+    /** The module as it loads on a host whose `Element.prototype.querySelectorAll` is `query` (the platform's method is bound at load). */
+    const loadWith = async (element: unknown) => {
+      vi.stubGlobal('Element', element);
+      vi.resetModules();
+      const replacement = await import('./sensitive-replacement');
+      const latch = await import('./sensitive-input');
+      replacement.useReplacementClock(() => tick);
+      return { ...replacement, ...latch };
+    };
+    // a CONSTRUCTOR, as in a browser: vitest's own failure reporting does `error instanceof Element`, and a plain object there throws
+    // inside the worker (the "Worker exited unexpectedly" a failing assertion under this stub used to cause)
+    const elementWith = (query: Query | undefined) =>
+      Object.assign(function Element() {}, { prototype: { querySelectorAll: query } });
     afterEach(() => vi.unstubAllGlobals());
 
-    it('latches each input it holds, for good, and returns it with the wrapper', () => {
+    it('latches each input it holds, for good, and returns it with the wrapper', async () => {
+      const m = await loadWith(
+        elementWith(function (this: unknown, selector: string) {
+          asked.push([this, selector]);
+          return [inner];
+        }),
+      );
       const parent = div();
       const wrapper = unreadableWrapper();
       const inner = input({ type: 'text' });
       const asked: unknown[] = [];
-      stubNative(function (this: unknown, selector: string) {
-        asked.push([this, selector]);
-        return [inner];
-      });
-      const out = latchSensitiveReplacements([
+      const out = m.latchSensitiveReplacements([
         removal(parent, secret()),
         addition(parent, wrapper),
       ]);
       expect(asked).toEqual([[wrapper, 'input']]);
       expect(out).toEqual([wrapper, inner]);
-      expect(isLatchedSensitiveInput(inner)).toBe(true);
-      expect(isLatchLeased(inner)).toBe(false); // for good: the wrapper's swap is not judged by position
-      expect(isLatchedSensitiveInput(wrapper)).toBe(true);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+      expect(m.isLatchLeased(inner)).toBe(false); // for good: the wrapper's swap is not judged by position
+      expect(m.isLatchedSensitiveInput(wrapper)).toBe(true);
     });
 
-    it('does not read an unreadable wrapper elsewhere in the page', () => {
+    it('uses the method the platform had at load: a page patching the prototype later cannot decoy it', async () => {
+      const inner = input({ type: 'text' });
+      const proto = { querySelectorAll: (() => [inner]) as Query };
+      const m = await loadWith(Object.assign(function Element() {}, { prototype: proto }));
+      proto.querySelectorAll = () => []; // the page's decoy, after the SDK loaded
+      const parent = div();
+      const out = m.latchSensitiveReplacements([
+        removal(parent, secret()),
+        addition(parent, unreadableWrapper()),
+      ]);
+      expect(out).toContain(inner);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+    });
+
+    it('does not read an unreadable wrapper elsewhere in the page', async () => {
       const query = vi.fn(() => [input({ type: 'text' })]);
-      stubNative(query);
-      latchSensitiveReplacements([removal(div(), secret()), addition(div(), unreadableWrapper())]);
+      const m = await loadWith(elementWith(query));
+      m.latchSensitiveReplacements([
+        removal(div(), secret()),
+        addition(div(), unreadableWrapper()),
+      ]);
       expect(query).not.toHaveBeenCalled();
     });
 
-    it('latches the wrapper alone when the platform read throws', () => {
+    it('latches the wrapper alone when the platform read throws', async () => {
+      const m = await loadWith(
+        elementWith(() => {
+          throw new Error('revoked');
+        }),
+      );
       const parent = div();
       const wrapper = unreadableWrapper();
-      stubNative(() => {
-        throw new Error('revoked');
-      });
       expect(
-        latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
       ).toEqual([wrapper]);
     });
 
-    it('latches the wrapper alone when the host has no Element', () => {
-      vi.stubGlobal('Element', undefined);
+    it('latches the wrapper alone when the host has no Element', async () => {
+      const m = await loadWith(undefined);
       const parent = div();
       const wrapper = unreadableWrapper();
       expect(
-        latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
       ).toEqual([wrapper]);
     });
 
-    it('latches the wrapper alone when Element has no querySelectorAll', () => {
-      stubNative(undefined);
+    it('latches the wrapper alone when Element has no querySelectorAll', async () => {
+      const m = await loadWith(elementWith(undefined));
       const parent = div();
       const wrapper = unreadableWrapper();
       expect(
-        latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
       ).toEqual([wrapper]);
     });
   });

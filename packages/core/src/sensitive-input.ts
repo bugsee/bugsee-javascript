@@ -122,9 +122,19 @@ const LATCH_OPT_OUT_SELECTOR = '.bugsee-show';
 const isObjectLike = (value: unknown): value is object =>
   (typeof value === 'object' && value !== null) || typeof value === 'function';
 
+/** Has a node other than an input ever been latched (a wrapper the swap latch could not open)? Until then no ancestor can be latched, and `isInsideLatchedSensitiveInput` does not climb. */
+let wrapperLatched = false;
+
 /** Remember `node` as a field that was secret. Anything that is not an object is ignored. */
 export function latchSensitiveInput(node: unknown): void {
   if (isObjectLike(node)) {
+    try {
+      if ((node as { localName?: unknown }).localName !== 'input') {
+        wrapperLatched = true; // a node that holds inputs, not one: what is inside it has to be asked about through it
+      }
+    } catch {
+      wrapperLatched = true; // unreadable: it may be one
+    }
     latched.add(node);
     leases.delete(node); // a permanent latch outranks a lease
   }
@@ -174,13 +184,19 @@ const MAX_LATCH_ANCESTORS = 10_000;
  * `parentNode`, and out of a shadow root through its `host`.
  */
 export function isInsideLatchedSensitiveInput(node: unknown): boolean {
-  let at: unknown = node;
-  for (let depth = 0; depth < MAX_LATCH_ANCESTORS && isObjectLike(at); depth += 1) {
-    if (isLatchedSensitiveInput(at)) return true;
-    const up = at as { parentNode?: unknown; host?: unknown };
-    at = up.parentNode ?? up.host;
+  if (!wrapperLatched) return isLatchedSensitiveInput(node); // the common page: no climb at all
+  try {
+    let at: unknown = node;
+    for (let depth = 0; depth < MAX_LATCH_ANCESTORS && isObjectLike(at); depth += 1) {
+      if (isLatchedSensitiveInput(at)) return true;
+      // `parentNode` first: an `<a>` / `<area>` has a string `host` of its own (the URL's), which is no way up
+      const up = at as { parentNode?: unknown; host?: unknown };
+      at = up.parentNode ?? up.host;
+    }
+    return false;
+  } catch {
+    return true; // a node that cannot be walked: fail closed (this input only)
   }
-  return false;
 }
 
 /** The part of a `MutationRecord` the latch reads (core has no DOM lib). */

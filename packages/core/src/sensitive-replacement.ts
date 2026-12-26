@@ -50,17 +50,16 @@ const inputsIn = (node: unknown): unknown[] => {
  * through the platform's own `Element.prototype.querySelectorAll` instead. Empty when the host has none or that throws too: the
  * wrapper alone is latched then, and a consumer asking per input asks `isInsideLatchedSensitiveInput`.
  */
-const nativeInputsIn = (node: unknown): unknown[] => {
-  const query = (
-    globalThis as unknown as {
-      Element?: { prototype?: { querySelectorAll?: (selector: string) => ArrayLike<unknown> } };
-    }
-  ).Element?.prototype?.querySelectorAll;
-  if (typeof query !== 'function') {
-    return [];
+const nativeQuery: ((selector: string) => ArrayLike<unknown>) | undefined = (
+  globalThis as unknown as {
+    Element?: { prototype?: { querySelectorAll?: (selector: string) => ArrayLike<unknown> } };
   }
+).Element?.prototype?.querySelectorAll; // bound at load: a page patching the prototype later cannot decoy it
+
+const nativeInputsIn = (node: unknown): unknown[] => {
   try {
-    return ArrayFrom(query.call(node, 'input'));
+    // (no platform method: `nativeQuery` is undefined, ArrayFrom of that throws, and it is caught below)
+    return ArrayFrom((nativeQuery as (selector: string) => ArrayLike<unknown>).call(node, 'input'));
   } catch {
     return [];
   }

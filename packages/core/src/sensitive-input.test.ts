@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
@@ -235,6 +235,50 @@ describe('isInsideLatchedSensitiveInput (a latched wrapper covers what it holds,
     for (let i = 0; i < 9_999; i += 1) node = child(node);
     expect(isInsideLatchedSensitiveInput(node)).toBe(true); // the 10,000th node up
     expect(isInsideLatchedSensitiveInput(child(node))).toBe(false); // one further: given up
+  });
+
+  it('climbs `parentNode` before `host`: an <a>/<area> has a string `host` of its own', () => {
+    const wrapper = child(null);
+    latchSensitiveInput(wrapper);
+    const link = child(wrapper, { host: 'example.com' as unknown as Tree });
+    expect(isInsideLatchedSensitiveInput(child(link))).toBe(true);
+  });
+
+  it('a node that cannot be walked (a throwing getter) counts as latched: fail closed', () => {
+    latchSensitiveInput(child(null)); // a wrapper latched: the walk is on
+    const hostile = {
+      get parentNode(): never {
+        throw new Error('hostile');
+      },
+    };
+    expect(isInsideLatchedSensitiveInput(hostile)).toBe(true);
+  });
+
+  it('does not climb at all until a node other than an input has been latched', async () => {
+    vi.resetModules();
+    const fresh = await import('./sensitive-input');
+    const field = { localName: 'input', parentNode: null as unknown };
+    fresh.latchSensitiveInput(field);
+    const inner = { localName: 'input', parentNode: field };
+    expect(fresh.isInsideLatchedSensitiveInput(field)).toBe(true);
+    expect(fresh.isInsideLatchedSensitiveInput(inner)).toBe(false); // no wrapper latched: no climb
+    fresh.latchSensitiveInput({ localName: 'span' });
+    expect(fresh.isInsideLatchedSensitiveInput(inner)).toBe(true); // a wrapper latched: the climb is on
+  });
+
+  it('a latched node whose localName cannot be read counts as a wrapper (the walk is on)', async () => {
+    vi.resetModules();
+    const fresh = await import('./sensitive-input');
+    const unreadable = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('revoked');
+        },
+      },
+    );
+    fresh.latchSensitiveInput(unreadable);
+    expect(fresh.isInsideLatchedSensitiveInput({ parentNode: unreadable })).toBe(true);
   });
 
   it('stops at a cyclic parent chain instead of looping, treating it as not latched', () => {

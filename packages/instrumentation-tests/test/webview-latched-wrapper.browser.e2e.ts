@@ -11,10 +11,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 const sourcePath = fileURLToPath(new URL('../../webview/src/obscuring-source.ts', import.meta.url));
 
+const corePath = fileURLToPath(new URL('../../core/src/index.ts', import.meta.url));
+
 const entry = `
+import { isSensitiveInput } from ${JSON.stringify(corePath)};
 import { createObscuringSource } from ${JSON.stringify(sourcePath)};
 const source = createObscuringSource({ document, window, onChange: () => {} });
 source.start();
+window.__secret = (id) => isSensitiveInput(document.getElementById(id));
 window.__areas = () => JSON.stringify(source.snapshot());
 `;
 
@@ -51,6 +55,19 @@ beforeEach(async () => {
   await page.addScriptTag({ content: script });
 }, 30_000);
 
+/** Swap the password field for an input inside a wrapper whose own querySelectorAll throws. */
+const swapIntoUnreadableWrapper = (): Promise<void> =>
+  page.evaluate(() => {
+    const wrapper = document.createElement('span');
+    wrapper.innerHTML =
+      '<input id="shown" type="text" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">';
+    Object.defineProperty(wrapper, 'querySelectorAll', {
+      value: () => {
+        throw new Error('unreadable');
+      },
+    });
+    document.getElementById('slot')!.replaceChildren(wrapper);
+  });
 const settle = (): Promise<void> => page.evaluate(() => new Promise((r) => setTimeout(r, 60)));
 interface Area {
   type: string;
@@ -66,21 +83,42 @@ describe('an input inside an unreadable replacement wrapper is obscured (#803 it
   });
 
   it('the revealed field inside a wrapper whose querySelectorAll throws stays a secure area', async () => {
-    await page.evaluate(() => {
-      const wrapper = document.createElement('span');
-      wrapper.innerHTML =
-        '<input id="shown" type="text" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">';
-      Object.defineProperty(wrapper, 'querySelectorAll', {
-        value: () => {
-          throw new Error('unreadable');
-        },
-      });
-      document.getElementById('slot')!.replaceChildren(wrapper);
-    });
+    await swapIntoUnreadableWrapper();
     await settle();
     const found = await areas();
     expect(found.length).toBe(1);
     expect(found[0]?.type).toBe('text');
+  }, 30_000);
+
+  it('the input itself is latched (read through the platform method), not only its wrapper', async () => {
+    await swapIntoUnreadableWrapper();
+    await settle();
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as { __secret(id: string): boolean }).__secret('shown'),
+      ),
+    ).toBe(true);
+  }, 30_000);
+
+  it('still a secure area when the platform read is unusable too (only the ancestor check can see it)', async () => {
+    await page.close();
+    page = await browser.newPage();
+    await page.setContent(PAGE);
+    // the platform method broken BEFORE the SDK loads, so it binds the broken one
+    await page.addScriptTag({
+      content: `Element.prototype.querySelectorAll = function () { throw new Error('broken'); };`,
+    });
+    await page.addScriptTag({ content: script });
+    await swapIntoUnreadableWrapper();
+    await settle();
+    const found = await areas();
+    expect(found.length).toBe(1);
+    expect(found[0]?.type).toBe('text');
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as { __secret(id: string): boolean }).__secret('shown'),
+      ),
+    ).toBe(false); // the input alone is NOT named: the per-input latch cannot see it, the walk does
   }, 30_000);
 
   it('an ordinary readable wrapper still works (control)', async () => {
