@@ -817,6 +817,7 @@ export function createObscuringComposer(opts: {
     }
     syncing = true;
     try {
+      syncedAt = Date.now();
       attachFailed = attachments.sync(attachCandidates());
     } catch (error) {
       attachFailed = true; // unreadable frames: unmasked ones. Fail closed
@@ -828,8 +829,13 @@ export function createObscuringComposer(opts: {
 
   /** The part of the composed output this frame's own rects do not capture: where each child frame sits now. */
   let unreadable = 0;
+  /** When the frames were last reconciled: the layout checks (a 100 ms motion sample, a scroll) re-scan at most this often (the O(page) scan is never for motion sampling). */
+  let syncedAt = -Infinity;
+  const SIGNATURE_SYNC_INTERVAL_MS = 250;
   const layoutSignature = (): string => {
-    syncAttachments(); // every check: a frame inside a shadow root hears no `load` at the document, and a pull must not see stale frames
+    if (Date.now() - syncedAt >= SIGNATURE_SYNC_INTERVAL_MS) {
+      syncAttachments(); // at most every 250 ms: a frame inside a shadow root hears no `load` at the document (a DOM change, a load, a start, a pull and a refresh sync at once)
+    }
     try {
       return readLayout();
     } catch (error) {

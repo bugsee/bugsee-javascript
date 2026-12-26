@@ -422,6 +422,55 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     c.stop();
   });
 
+  it('the layout checks (a resize of the page, a motion sample) re-scan the frames at most every 250 ms: no O(page) scan per tick', () => {
+    vi.useFakeTimers();
+    try {
+      frameWithField();
+      let fire: () => void = () => undefined;
+      let made = 0;
+      class FakeResizeObserver {
+        constructor(cb: () => void) {
+          if (made++ === 0) fire = cb; // this frame's own (an attached child makes one of its own after it)
+        }
+        observe() {}
+        disconnect() {}
+      }
+      let roots = 0; // one count per combined frame query on a tracked root
+      const root = {
+        querySelectorAll: (selector: string) => {
+          if (selector === 'iframe,frame,object') roots++;
+          return [];
+        },
+      };
+      compose({
+        resizeObserver: FakeResizeObserver,
+        shadow: {
+          roots: () => [root],
+          all: () => [],
+          subscribe: () => () => undefined,
+          discover: () => undefined,
+          ensure: () => undefined,
+        },
+      });
+      vi.advanceTimersByTime(1000); // settle the start
+      const check = (ms: number) => {
+        fire();
+        vi.advanceTimersByTime(ms);
+      };
+      const base = roots;
+      check(150); // a layout check past the interval: it scans
+      const first = roots;
+      expect(first).toBeGreaterThan(base);
+      check(120); // 120 ms later: inside the interval, no scan
+      expect(roots).toBe(first);
+      vi.advanceTimersByTime(2000);
+      check(150); // past it: it scans again
+      expect(roots).toBeGreaterThan(first);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a stop whose removeEventListener throws still withdraws the stamp: the probe answers false afterwards (never a stopped script that speaks for the document)', () => {
     const frameDoc = document.implementation.createHTMLDocument('x');
     const listeners = new Set<() => void>();

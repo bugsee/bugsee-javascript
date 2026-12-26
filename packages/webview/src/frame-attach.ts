@@ -76,7 +76,7 @@ export function createFrameAttachments(opts: {
   return {
     sync(frames) {
       const seen = new Set<unknown>();
-      let unattached = false;
+      const live: Array<{ win: unknown; read: { doc: unknown; root: unknown } }> = [];
       for (const frame of frames) {
         const win = frame.contentWindow;
         const read = win == null ? undefined : readDocument(frame);
@@ -84,6 +84,17 @@ export function createFrameAttachments(opts: {
           continue;
         }
         seen.add(win);
+        live.push({ win, read });
+      }
+      // the attachments of frames that are gone (or turned unreadable) go FIRST: a frame swapped for another in one batch at the cap must not
+      // count the leaving one against it
+      for (const win of ArrayFromKeys(entries)) {
+        if (!seen.has(win)) {
+          stopEntry(win);
+        }
+      }
+      let unattached = false;
+      for (const { win, read } of live) {
         const entry = entries.get(win);
         if (entry !== undefined) {
           if (entry.doc === read.doc && entry.root === read.root) {
@@ -104,11 +115,6 @@ export function createFrameAttachments(opts: {
           continue;
         }
         entries.set(win, { attachment, doc: read.doc, root: read.root });
-      }
-      for (const win of ArrayFromKeys(entries)) {
-        if (!seen.has(win)) {
-          stopEntry(win); // the frame is gone, or turned unreadable
-        }
       }
       return unattached;
     },

@@ -144,6 +144,15 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     expect(attachments.sync(frames.slice(0, MAX_ATTACHED_FRAMES))).toBe(false);
   });
 
+  it('a frame swapped for another in one batch at the cap is attached: the leaving one does not count against the cap', () => {
+    const { attachments, started } = make();
+    const frames = Array.from({ length: MAX_ATTACHED_FRAMES }, () => frame({}, doc()));
+    expect(attachments.sync(frames)).toBe(false);
+    const swapped = [...frames.slice(1), frame({}, doc())];
+    expect(attachments.sync(swapped)).toBe(false); // not reported as unattached
+    expect(started).toHaveLength(MAX_ATTACHED_FRAMES + 1);
+  });
+
   it('a start that returns nothing (it failed) leaves the frame unattached and is retried at the next sync', () => {
     let ok = false;
     const stop = vi.fn();
