@@ -26,7 +26,7 @@ const validate = new Ajv({ allErrors: true }).compile(schema);
 type Msg = Record<string, unknown> & { k: string };
 interface BootedWindow {
   BugseeBridge: { post(raw: string): void };
-  __bugsee_bridge?: { control(raw: string): void; snapshot(): string };
+  __bugsee_bridge?: { control(raw: string): void; snapshot(): string | null };
   BugseeWebView: {
     launch(
       token: string,
@@ -145,6 +145,26 @@ describe.each([
   // data was streamed as it happened (the zip assembler, whose sliced read the scheduler's `yield` paces on every other runtime, is a
   // lean stub here and this file asserts it is never reached). So what a report posts is independent of how much was captured: a
   // regression that re-sent the captured window, or assembled it, at report time would grow with the volume and fail here.
+  it('a launch that THROWS after the bridge was published leaves snapshot() === null (native masks the whole view), never "[]" ("nothing to mask")', () => {
+    const b = boot(floor);
+    // The page breaks `crypto` (the SDK mints its ids from it) AFTER the bundle evaluated: the launch dies half way, the binding already published.
+    Object.defineProperty(b.win, 'crypto', {
+      configurable: true,
+      get() {
+        throw new Error('crypto is gone');
+      },
+    });
+    expect(() => b.launch()).toThrow('crypto is gone');
+    expect(b.win.__bugsee_bridge?.snapshot()).toBeNull();
+    expect(() => b.control({ command: 'snapshot' })).not.toThrow();
+    b.close();
+    const healthy = boot(floor);
+    const client = healthy.launch();
+    expect(healthy.win.__bugsee_bridge?.snapshot()).toBe('[]'); // a launch that finished and has nothing sensitive to mask
+    void client.stop();
+    healthy.close();
+  });
+
   it('a report posts a small message, however much was captured before it (nothing to assemble, nothing to pace)', async () => {
     const reportBytes = async (captured: number): Promise<number> => {
       const b = boot(floor);

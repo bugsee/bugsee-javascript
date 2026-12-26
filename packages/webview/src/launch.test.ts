@@ -177,6 +177,114 @@ const baseOptions = (
   ...over,
 });
 
+describe('a bridge that outlives a launch that never finished fails CLOSED (snapshot() === null: native masks the whole view)', () => {
+  type Api = {
+    snapshot(): string | null;
+    control(raw: string): void;
+    sink(): string;
+    drain(secret?: unknown, max?: unknown): string | null;
+  };
+  const api = (g: object) => (g as { __bugsee_bridge: Api }).__bugsee_bridge;
+  /** Options whose `key` getter throws when read (once `after` reads have passed), so a launch dies at a chosen point. */
+  const throwing = (global: object, key: string, after = 0) => {
+    let reads = 0;
+    const options = { ...baseOptions({ global }), controlNonce: 'cn' } as Record<string, unknown>;
+    delete options.onError;
+    Object.defineProperty(options, key, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        if (reads > after) throw new Error(`boom ${key}`);
+        return undefined;
+      },
+    });
+    return options as BugseeWebViewLaunchOptions;
+  };
+
+  it('a launch that throws BEFORE its session is installed leaves snapshot() null, and every other entry answers without throwing', () => {
+    const { global } = fakeGlobal();
+    expect(() => launch('tok', throwing(global, 'captureNonce'))).toThrow('boom');
+    expect(api(global).snapshot()).toBeNull();
+    expect(() => api(global).control('{"command":"snapshot"}')).not.toThrow();
+    expect(() => api(global).control('garbage {')).not.toThrow();
+    expect(api(global).sink()).toBe('none');
+    expect(api(global).drain('anything')).toBeNull();
+    expect(api(global).drain(undefined, 5)).toBeNull();
+  });
+
+  it('a launch that throws AFTER its session was installed is taken back: snapshot() null again, not the half-built session', () => {
+    const { global } = fakeGlobal();
+    expect(() => launch('tok', throwing(global, 'latePortToken'))).toThrow('boom');
+    expect(api(global).snapshot()).toBeNull();
+  });
+
+  it("'[]' is for a session that RAN and stopped; a later launch that throws takes the slot back to null", async () => {
+    const { global } = fakeGlobal();
+    const first = launch('tok', baseOptions({ global, controlNonce: 'cn' }));
+    expect(api(global).snapshot()).toBe('[]'); // running, nothing sensitive to mask
+    await first.stop();
+    expect(api(global).snapshot()).toBe('[]'); // ran, then stopped
+    expect(() => launch('tok2', throwing(global, 'captureNonce'))).toThrow('boom');
+    expect(api(global).snapshot()).toBeNull(); // the second launch failed: unreadable, mask everything
+  });
+
+  it('a launch refused or cut short while a session is LIVE never takes the live answer away; one that dies with nothing live is null', () => {
+    // Make the SECOND launch die at each successive read of the shared carrier: wherever it dies, the first session keeps its live answer.
+    let diedAfterSlot = 0;
+    for (let nth = 1; nth <= 14; nth += 1) {
+      const { global } = fakeGlobal();
+      const real: Record<string, unknown> = {};
+      let armed = false;
+      let reads = 0;
+      const carrier = new Proxy(real, {
+        get(target, key, receiver) {
+          if (armed && (reads += 1) === nth) throw new Error(`carrier read ${nth}`);
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const live = launch('tok', baseOptions({ global, carrier, controlNonce: 'cn' }));
+      expect(api(global).snapshot()).toBe('[]');
+      armed = true;
+      try {
+        launch('tok', baseOptions({ global, carrier }));
+      } catch {
+        diedAfterSlot += 1;
+      }
+      armed = false;
+      expect(api(global).snapshot()).toBe('[]'); // the live session answered before and answers after
+      void live.stop();
+    }
+    expect(diedAfterSlot).toBeGreaterThan(0); // the loop really did cut the second launch short somewhere
+  });
+
+  it('while a launch is still in flight (its onError runs before the session is installed) a pull is already null', () => {
+    const { global } = fakeGlobal();
+    const seen: Array<string | null> = [];
+    const c = launch(
+      'tok',
+      baseOptions({
+        global,
+        captureObscuring: false, // reported through onError DURING the launch, before the session is installed
+        onError: () => seen.push(api(global).snapshot()),
+      } as Partial<BugseeWebViewLaunchOptions>),
+    );
+    expect(seen).toContain(null);
+    void c.stop();
+  });
+
+  it('a repeat launch that is merely ignored leaves the LIVE session alone', () => {
+    const { global } = fakeGlobal();
+    const carrier = {};
+    const live = launch('tok', baseOptions({ global, carrier, controlNonce: 'cn' }));
+    const rects = api(global).snapshot();
+    expect(rects).toBe('[]');
+    launch('tok', baseOptions({ global, carrier, onError: () => undefined }));
+    expect(api(global).snapshot()).toBe(rects);
+    void live.stop();
+  });
+});
+
 describe('launch (webview) goes through the ApplicationTracker registry', () => {
   const blockedDoc = () => {
     const doc = fakeEventTarget();

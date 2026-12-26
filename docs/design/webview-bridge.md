@@ -258,6 +258,10 @@ on full navigation (bootstrap guards on `'BugseeWebView' in window`); SPA route 
 (Navigation API). `pagehide` → JS flush + `bye`; native `flush`/`stop` before `WebView.destroy()`. Native app
 background → `pause`; foreground → `resume`; native session rotation → `setSession`.
 
+### Fail-closed pull before and after a failed launch
+
+`__bugsee_bridge` is published at the start of `launch()` and is immutable, so its session starts as NOT_LAUNCHED: `snapshot()` answers `null` (native: unreadable, mask the whole view), `control()` ignores, `sink()` is `"none"`, `drain()` is `null`. A launch swaps in its own session once it is built; a launch that throws puts the slot back to NOT_LAUNCHED (a session that was already live and is still current, as for a merely ignored repeat launch, is left alone). `"[]"` is only for a session that ran: running with nothing to mask, stopped, a finished sub-frame launch, a window without a DOM. Covered in `launch.test.ts` and `webview-shipped-boot.e2e.ts`.
+
 ## 11. Non-functional requirements
 
 - **Binary size:** the bundled IIFE adds fixed cost to the native binary (ships even when D8 is off). Strict size

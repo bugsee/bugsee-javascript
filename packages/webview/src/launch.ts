@@ -441,7 +441,8 @@ export interface BugseeWebViewLaunchOptions {
 /** What `__bugsee_bridge` forwards to for the CURRENT session (swapped on launch/stop). */
 interface BridgeSession {
   control(raw: string): void;
-  snapshot(): string;
+  /** The serialized secure rects, or `null` = UNREADABLE (no launch finished): native then masks the WHOLE view. */
+  snapshot(): string | null;
   /** Whether the native `BugseeBridge` sink is usable right now (`"bridge"`), else `"none"` (the slot upgrades it to `"port"`). */
   sink(): 'bridge' | 'none';
 }
@@ -452,6 +453,18 @@ interface BridgeSession {
 const INERT_SESSION: BridgeSession = {
   control: (): void => {},
   snapshot: (): string => '[]',
+  sink: (): 'none' => 'none',
+};
+
+/**
+ * No launch has finished on this binding: the slot is published EARLY (the binding is immutable), so a launch that throws between publishing it and
+ * installing its session would otherwise leave a bridge behind answering `'[]'` ("nothing to mask") and the page would be recorded unmasked. `null`
+ * is "unreadable" to native, which then masks the whole view. `'[]'` is only for a session that ran and was STOPPED ({@link INERT_SESSION}).
+ * Every other entry answers without throwing: `control` ignores, `sink` is `none`, `drain` is gated on a secret no launch has set.
+ */
+const NOT_LAUNCHED: BridgeSession = {
+  control: (): void => {},
+  snapshot: (): null => null,
   sink: (): 'none' => 'none',
 };
 
@@ -556,7 +569,7 @@ function bridgeSlotFor(
     return existing; // a previous launch already closed the binding on this global
   }
   const slot: BridgeSlot = {
-    session: INERT_SESSION,
+    session: NOT_LAUNCHED,
     installed: false,
     auth: { authenticated: false },
     ring: createPendingRing(),
@@ -566,7 +579,7 @@ function bridgeSlotFor(
   };
   const api = ObjectFreeze({
     control: (raw: string): void => slot.session.control(raw),
-    snapshot: (): string => slot.session.snapshot(),
+    snapshot: (): string | null => slot.session.snapshot(),
     // `"bridge"`: the native sink is attached; `"port"`: it is absent and a doorbell port was adopted; `"none"`: neither (#840).
     sink: (): string => {
       try {
@@ -671,6 +684,29 @@ export function launchWithSeams(
   appToken: string,
   rawOptions: BugseeWebViewLaunchOptions = {},
 ): Bugsee {
+  const progress: { slot?: BridgeSlot; before?: BridgeSession } = {};
+  try {
+    return launchCore(appToken, rawOptions, progress);
+  } catch (error) {
+    // A launch that dies after the binding was published must not leave a bridge saying "nothing to mask": whatever session it had installed (or the
+    // stopped one it found) goes back to NOT_LAUNCHED, whose snapshot is `null` (native masks the whole view). A LIVE session that was already there
+    // and is still the current one (a repeat launch that threw on its way out) is left alone.
+    const slot = progress.slot;
+    if (
+      slot !== undefined &&
+      (slot.session !== progress.before || progress.before === INERT_SESSION)
+    ) {
+      slot.session = NOT_LAUNCHED;
+    }
+    throw error;
+  }
+}
+
+function launchCore(
+  appToken: string,
+  rawOptions: BugseeWebViewLaunchOptions,
+  progress: { slot?: BridgeSlot; before?: BridgeSession },
+): Bugsee {
   // Idempotent. The IIFE entry already did this at evaluation; this is for every other way in (the npm entry, a test).
   getShadowTracker();
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
@@ -685,6 +721,8 @@ export function launchWithSeams(
   sealCarrierLifecycleSlot(carrier);
 
   const bridgeSlot = bridgeSlotFor(global, options.onError);
+  progress.slot = bridgeSlot;
+  progress.before = bridgeSlot.session;
 
   // The carrier holds the FACADE, so its presence is the "already launched" signal; the client to hand
   // back comes from module scope — RESTRICTED, because `launch` is a page global and a repeat call is
@@ -1014,6 +1052,9 @@ export function launchWithSeams(
     launchedClients.set(carrierKey(carrier), publicClient);
     launchedClients.set(global as object, publicClient);
     setCarrierClient(carrierFacadeFor(publicClient), carrier);
+    // A sub-frame launch FINISHED: it has no native rects to give (its masks bubble to the parent), so a pull answers `'[]'`, as before; only a launch that
+    // never finished is `null`.
+    bridgeSlot.session = INERT_SESSION;
     return publicClient;
   }
 
