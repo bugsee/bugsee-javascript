@@ -119,9 +119,11 @@ const latestSampleTime = (profile: CpuProfile): number | undefined => {
 };
 
 /**
- * Drop the samples at or before `after` (µs, the previous chunk's last sample time). Alternating rollovers start the next
+ * Drop the samples at or before `after` (µs, the previous chunk's latest sample time). Alternating rollovers start the next
  * profile BEFORE ending the live one, and V8 records every sample into every running profile, so the new chunk's first samples
- * duplicate the old chunk's last ones. The kept samples keep their absolute times (the first delta is rebased on `startTime`).
+ * duplicate the old chunk's last ones. Samples and times are filtered TOGETHER (V8's deltas can step back inside a chunk, so a
+ * later sample can also fall at or before the cut); the kept samples keep their absolute times (the first delta is rebased on
+ * `startTime`).
  */
 function withoutOverlap(profile: CpuProfile, after: number): CpuProfile {
   const { samples, timeDeltas } = profile;
@@ -129,20 +131,22 @@ function withoutOverlap(profile: CpuProfile, after: number): CpuProfile {
   if (samples === undefined || timeDeltas === undefined || timeDeltas.length !== samples.length)
     return profile;
   let t = profile.startTime;
-  let firstKept = samples.length;
-  const kept: number[] = [];
+  const keptSamples: number[] = [];
+  const keptTimes: number[] = [];
   for (let i = 0; i < samples.length; i += 1) {
     t += timeDeltas[i] as number;
     if (t > after) {
-      if (firstKept === samples.length) firstKept = i;
-      kept.push(t);
+      keptSamples.push(samples[i] as number);
+      keptTimes.push(t);
     }
   }
-  if (firstKept === 0) return profile;
+  if (keptSamples.length === samples.length) return profile;
   return {
     ...profile,
-    samples: samples.slice(firstKept),
-    timeDeltas: kept.map((at, i) => at - (i === 0 ? profile.startTime : (kept[i - 1] as number))),
+    samples: keptSamples,
+    timeDeltas: keptTimes.map(
+      (at, i) => at - (i === 0 ? profile.startTime : (keptTimes[i - 1] as number)),
+    ),
   };
 }
 
@@ -157,7 +161,9 @@ export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler
   // the interval), while STARTING a profile while another is live is cheap (the sampler is already running). So a rollover
   // never lets the sampler idle: it ALTERNATES which API owns the live profile, `Profiler.start`/`Profiler.stop` and
   // `console.profile`/`console.profileEnd` (which delivers its profile as the `Profiler.consoleProfileFinished` event), and
-  // starts the next profile BEFORE ending the live one (#737); the overlap is trimmed from the newer chunk. `alternating` is
+  // starts the next profile BEFORE ending the live one (#737); the overlap is trimmed from the newer chunk. Measured: V8 can still
+  // miss about ONE sampling interval at the seam (samples taken just before the new profile started but not yet processed when the old
+  // one ends land in neither), against the 45-60 ms blind spot of a Profiler.start restart. `alternating` is
   // decided once, by a probe at start(); it falls back to stop + start when the runtime cannot do it (no session events, no
   // console profile API, Bun: the event never comes) or when the console stops delivering. `live` says which API owns the
   // running profile.

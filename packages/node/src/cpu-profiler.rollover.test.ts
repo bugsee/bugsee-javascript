@@ -472,6 +472,18 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     expect(r.log).toEqual([expect.stringMatching(/^console\.profile:/), 'Profiler.stop']);
   });
 
+  it('a sample that steps back past the cut AFTER the first kept one is dropped with its own time: samples and timeDeltas stay aligned', async () => {
+    const r = rig({
+      profiles: [profileOf('c1', [10, 30], 5), profileOf('c2', [26, 30, 31, 29, 40], 25)],
+    });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    const second = await p.collect();
+    expect(second?.samples).toHaveLength(2); // 31 and 40 (26, 30 and the stepped-back 29 are at or before 30)
+    expect(second?.timeDeltas).toEqual([6, 9]); // 31 - 25, 40 - 31
+  });
+
   it('a chunk that is entirely overlap yields no samples, and a chunk without overlap is returned as the very same profile', async () => {
     const clear = profileOf('c3', [30], 25); // clear of it
     const r = rig({ profiles: [profileOf('c1', [10, 20], 5), profileOf('c2', [8, 20], 4), clear] });
@@ -574,7 +586,7 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
   // A REAL inspector, in a CHILD process (never in this one: see cpu-profiler.test.ts). Proves the premise the fakes encode: on Node a
   // console profile ends with a delivered `Profiler.consoleProfileFinished`, every rolled-over chunk is a full timestamped profile,
   // and the rollover no longer pays the `Profiler.start` re-registration.
-  it('rolls over a REAL inspector session: every chunk is a full profile, in order, and the rollover is cheap', async () => {
+  it('rolls over a REAL inspector session: every chunk is a full profile, no sample repeats across chunks, and the sampler is restarted only where it is cheap', async () => {
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const { fileURLToPath, pathToFileURL } = await import('node:url');
@@ -626,9 +638,10 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     expect(result.ok).toBe(true);
     expect(result.across).toBe(true); // no sample repeated across chunks, even though consecutive profiles overlap in V8
     expect(result.running).toBe(false);
-    // The point of #737, structurally (no timing on a shared host): the sampler is started ONCE for the whole run, never again at a rollover
-    // (each `Profiler.start` re-registers every compiled function), and the two stops are the protocol profile's (rollover 1 and the end).
-    expect(result.starts).toBe(7); // the initial one + one per console-to-protocol rollover (rollovers 2 and 4): each starts a profile WHILE one is live (cheap)
+    // The point of #737, structurally (no timing on a shared host): 12 rollovers take 7 Profiler.stop (the protocol profile's: rollover 1, 3, ... and the end)
+    // and 7 Profiler.start (the initial one + the 6 console-to-protocol rollovers), where each of those 6 starts a profile WHILE the
+    // console one is still live (cheap). The restart fallback would post 13 of each, every one of them a re-registration pause.
+    expect(result.starts).toBe(7);
     expect(result.stops).toBe(7);
   });
 });
