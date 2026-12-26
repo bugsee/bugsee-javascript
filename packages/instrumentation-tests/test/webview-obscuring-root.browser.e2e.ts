@@ -162,8 +162,7 @@ describe.each(ENGINES)('obscuring observation root - real $name', (engine) => {
       });
       const child = (await (await page.$('#child'))?.contentFrame()) ?? null;
       expect(child).not.toBeNull();
-      // the child replaces its own `parent`, so the top frame admits it only as the window a FRAME ELEMENT holds: the cache of
-      // frames must have been dirtied by the append under <html>
+      // the child replaces its own `parent`, so the top frame admits it only as the window a FRAME ELEMENT holds
       await child?.evaluate(() => {
         const real = window.parent;
         Object.defineProperty(window, 'parent', {

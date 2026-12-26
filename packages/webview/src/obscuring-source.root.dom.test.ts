@@ -97,23 +97,26 @@ describe('the obscuring source observes the whole document (#829)', () => {
     src.stop();
   });
 
-  it('one batch of N mutations is ONE refresh, not N (bounded cost)', async () => {
-    const onDomChange = vi.fn();
-    const src = createObscuringSource({
-      document: document as never,
-      onChange: () => undefined,
-      onDomChange,
-    });
+  it('one batch of N mutations is ONE page scan, not N (bounded cost)', async () => {
+    const spy = vi.spyOn(document, 'querySelectorAll');
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
     src.start();
+    spy.mockClear();
+    document.documentElement.appendChild(document.createElement('i'));
+    await tick();
+    const one = spy.mock.calls.length;
+    expect(one).toBeGreaterThan(0);
+    spy.mockClear();
     for (let i = 0; i < 200; i++) {
       document.documentElement.appendChild(document.createElement('i'));
     }
     await tick();
-    expect(onDomChange).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls.length).toBe(one);
     src.stop();
+    spy.mockRestore();
   });
 
-  it('stays fail-closed when the observer cannot be attached', () => {
+  it('a revoked observer is reported, never thrown out of start()', () => {
     const onError = vi.fn();
     class Bad {
       observe(): void {
@@ -128,7 +131,31 @@ describe('the obscuring source observes the whole document (#829)', () => {
       onError,
     });
     expect(() => src.start()).not.toThrow();
-    expect(onError).toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    src.stop();
+  });
+
+  it('resize-observes the NEW body after a replacement, once (layout-only changes there are seen)', async () => {
+    const observed: unknown[] = [];
+    class FakeResize {
+      observe(el: unknown): void {
+        observed.push(el);
+      }
+      disconnect(): void {}
+    }
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: () => undefined,
+      resizeObserver: FakeResize as never,
+    });
+    src.start();
+    expect(observed).toEqual([document.documentElement, document.body]);
+    const next = document.createElement('body');
+    document.documentElement.replaceChild(next, document.body);
+    await tick();
+    document.documentElement.appendChild(document.createElement('i'));
+    await tick();
+    expect(observed).toEqual([document.documentElement, observed[1], next]); // once, not per batch
     src.stop();
   });
 });
