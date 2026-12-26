@@ -1,7 +1,7 @@
 {
   "name": "@bugsee/rrweb-record",
-  "version": "2.4.1",
-  "description": "Prebuilt, record-only rrweb bundle (Bugsee hardened) for @bugsee/rrweb. Built from bugsee/rrweb (upstream rrweb 2.4.1 + the Bugsee line, P1-P30; P30 is fork PR #68).",
+  "version": "2.4.2",
+  "description": "Prebuilt, record-only rrweb bundle (Bugsee hardened) for @bugsee/rrweb. Built from bugsee/rrweb (upstream rrweb 2.4.2 + the Bugsee line, P1-P31; P31 is fork PR #71).",
   "license": "MIT",
   "type": "module",
   "main": "./record.js",
@@ -21,12 +21,12 @@
   ],
   "private": true,
   "devDependencies": {
-    "@rrweb/types": "^2.4.1",
-    "rrweb": "^2.4.1"
+    "@rrweb/types": "^2.4.2",
+    "rrweb": "^2.4.2"
   },
   "peerDependencies": {
-    "@rrweb/types": "^2.4.1",
-    "rrweb": "^2.4.1"
+    "@rrweb/types": "^2.4.2",
+    "rrweb": "^2.4.2"
   },
   "peerDependenciesMeta": {
     "@rrweb/types": { "optional": true },

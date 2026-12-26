@@ -30,7 +30,7 @@ import { bridgeSettled } from './support/browser-harness';
 const scenarioPath = fileURLToPath(new URL('../app/replay-cold-scenario.ts', import.meta.url));
 const CONTENT = 'COLD_LOAD_VISIBLE_CONTENT';
 
-// The Replayer the viewer runs is rrweb 2.2.x (`viewer/package.json`: "rrweb": "^2.2.0"); this repo carries rrweb 2.4.1 (the
+// The Replayer the viewer runs is rrweb 2.2.x (`viewer/package.json`: "rrweb": "^2.2.0"); this repo carries rrweb 2.4.2 (the
 // recorder wrapper's dev dependency). `E2E_VIEWER_RRWEB` points the test at another UMD build (e.g. the viewer's own install).
 const replayerBundle =
   process.env.E2E_VIEWER_RRWEB ??

@@ -1255,6 +1255,128 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
     });
   });
 
+  // ---------------------------------------------------------------------------------------------------------
+  // bugsee-javascript#699 (rrweb 2.4.2, #2103). An iframe's `srcdoc` attribute holds its WHOLE document as one
+  // string, so recording the attribute would bypass blocking and masking inside it. The recorder never records
+  // `srcdoc`; the document the iframe shows is recorded through the iframe path, where the rules apply.
+  // ---------------------------------------------------------------------------------------------------------
+  const SRCDOC =
+    '<p id="ft">SRCDOC_SECRET_TEXT</p><p class="bugsee-unmask">CONTROL_SRCDOC</p>' +
+    '<div class="cb">SRCDOC_SECRET_BLOCKED</div>' +
+    '<input id="fi" type="text" value="SRCDOC_SECRET_VALUE" placeholder="SRCDOC_SECRET_PH" title="SRCDOC_SECRET_TITLE">';
+
+  /** An unblocked iframe with a `srcdoc` (and a `src` next to it, which the browser ignores), waited until loaded. */
+  const mountSrcdocFrame = () =>
+    page.evaluate(async (doc) => {
+      const mount = document.getElementById('mount') as HTMLElement;
+      const f = document.createElement('iframe');
+      f.id = 'sd';
+      f.className = 'bugsee-show';
+      f.setAttribute('src', '/f1.html');
+      f.setAttribute('srcdoc', doc);
+      const loaded = new Promise<void>((resolve) =>
+        f.addEventListener('load', () => resolve(), { once: true }),
+      );
+      mount.appendChild(f);
+      await loaded;
+    }, SRCDOC);
+
+  for (const mode of ['raw', 'provider'] as const) {
+    it(`an iframe with srcdoc (${mode}): its document is recorded masked and blocked, the srcdoc attribute never is`, async () => {
+      await open();
+      await mountSrcdocFrame();
+      await start(mode, { blockSelector: '.cb' });
+      await settle(500);
+      // the srcdoc changes: the iframe loads the new document
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const f = document.getElementById('sd') as HTMLIFrameElement;
+            f.addEventListener('load', () => resolve(), { once: true });
+            f.setAttribute(
+              'srcdoc',
+              '<p>SRCDOC_SECRET_LATE</p><p class="bugsee-unmask">CONTROL_SRCDOC_LATE</p>',
+            );
+          }),
+      );
+      await settle(500);
+      const events = await dump();
+      // controls: the document the iframe shows IS recorded (an unmasked mark), so a harness that sees nothing fails
+      expect(events).toContain('CONTROL_SRCDOC');
+      // ... and so is the document it was changed to (its unmasked mark), whose text is masked
+      expect(events).toContain('CONTROL_SRCDOC_LATE');
+      // no text, value, attribute or blocked element of the srcdoc reaches the recording, and no srcdoc attribute
+      expect(events.match(/SRCDOC_SECRET[A-Z_]*/g) ?? []).toEqual([]);
+      expect(events).not.toContain('"srcdoc"');
+      // the src next to the srcdoc is not recorded (replay would load a page the browser never showed)
+      expect(events).not.toContain('/f1.html');
+    });
+  }
+
+  // rrweb 2.4.2 (#2088) reads a CSS `url()` with CSS whitespace inside the parentheses and a quoted file name that holds
+  // parentheses: the recorder now makes those absolute, so they reach the SDK's URL sanitizer (the provider's emit path; `raw` mode has none) in the form it scrubs.
+  // On the rrweb 2.4.1 bundle this fails (the old grammar cut `url( "/img/p(1).png?..." )` at the first `)`).
+  {
+    it(`a CSS url() with whitespace or parentheses (provider): a style attribute and a style element are scrubbed of their query secrets`, async () => {
+      await open();
+      await page.evaluate(() => {
+        const mount = document.getElementById('mount') as HTMLElement;
+        mount.insertAdjacentHTML(
+          'beforeend',
+          '<div id="u1" class="bugsee-unmask" style="background: url( &quot;/img/p(1).png?key=URLWS_SECRET_ATTR&quot; )">URL_CONTROL</div>' +
+            '<style id="u2">.x { background: url(\n\t\'/img/q(2).png?token=URLWS_SECRET_STYLE\'\n) }</style>',
+        );
+      });
+      await start('provider', {});
+      await settle(500);
+      await page.evaluate(() => {
+        (document.getElementById('u1') as HTMLElement).setAttribute(
+          'style',
+          'background: url(\f"/img/r(3).png?key=URLWS_SECRET_LATE"\f)',
+        );
+      });
+      await settle(500);
+      const events = await dump();
+      expect(events).toContain('URL_CONTROL');
+      // controls: the urls of the style attribute (both versions) and of the style element ARE recorded (made absolute, their
+      // query scrubbed), the harness sees them
+      expect(events).toContain('/img/p(1).png');
+      expect(events).toContain('/img/r(3).png');
+      expect(events).toContain('/img/q(2).png');
+      expect(events.match(/URLWS_SECRET[A-Z_]*/g) ?? []).toEqual([]);
+    });
+  }
+
+  // The SDK's own default refuses every iframe `src` (rrweb's `keepIframeSrcFn` default), so the `src` next to a `srcdoc` is
+  // only visible when a host keeps `src` values: with `keepIframeSrcFn: () => true` the 2.4.2 recorder (#2103) still leaves the
+  // inactive `src` of an iframe whose `srcdoc` document is recorded out of the recording (replay would load a page the browser
+  // never showed). Raw mode: the option goes straight to `record()`.
+  it('an iframe with srcdoc and a src, with every src kept (raw): the inactive src is not recorded', async () => {
+    await open();
+    await mountSrcdocFrame();
+    // control: an ordinary iframe (no srcdoc) keeps its src under the same option, so the switch does reach the recorder
+    await mountFrames({ id: 'plain', n: 2, attrs: 'class="bugsee-show"' });
+    await start('raw', { blockSelector: '.cb', __keepIframeSrc: true });
+    await settle(500);
+    const events = await dump();
+    expect(events).toContain('/f2.html');
+    expect(events).toContain('CONTROL_SRCDOC');
+    expect(events).not.toContain('"srcdoc"');
+    expect(events).not.toContain('/f1.html');
+  });
+
+  it('control: an iframe with srcdoc and masking switched off: the document is recorded in the clear, still never the attribute, the blocked element still blocked', async () => {
+    await open();
+    await mountSrcdocFrame();
+    await start('raw', { maskAllText: false, maskAllInputs: false, blockSelector: '.cb' });
+    await settle(500);
+    const events = await dump();
+    // the harness can fail: the text IS visible once nothing masks it
+    expect(events).toContain('SRCDOC_SECRET_TEXT');
+    expect(events).not.toContain('"srcdoc"');
+    expect(events).not.toContain('SRCDOC_SECRET_BLOCKED');
+  });
+
   it('control: with maskAllText and maskAllInputs switched off the same page DOES leak (the harness can fail)', async () => {
     await open();
     await mountFrames({ id: 'a', n: 3, attrs: 'class="bugsee-show"' });
