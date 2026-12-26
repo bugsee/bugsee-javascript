@@ -958,7 +958,6 @@ export function launchWithSeams(
       defaultOn: RESOURCE_TIMING_DEFAULT,
       durationSec: resolved.options.get(BugseeOption.Duration, 60),
       urlKey: true,
-      clampToSessionStart: true,
       report: (error) => reportGuarded(options.onError, error),
     }),
   });

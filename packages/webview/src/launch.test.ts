@@ -5055,7 +5055,7 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
   const entry = (over: Record<string, unknown> = {}) => ({
     name: 'https://example.com/a.js?v=1&x=%20y#frag',
     initiatorType: 'script',
-    // Ends AFTER the SDK session start (a pair that finished before it is not sent), however fast the launch was.
+    // Ends shortly after now (a pair that finished before launch is sent whole: native applies the session start).
     startTime: performance.now(),
     duration: 40,
     responseEnd: performance.now() + 40,
@@ -5142,7 +5142,7 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     expect(c?.ts).toBeGreaterThanOrEqual(b?.ts as number);
   });
 
-  it('applies the session-start rule: a pair that finished before launch is not sent; a straddler has only its before clamped', () => {
+  it('does NOT apply the session-start rule on the bridge: entries that finished before launch are sent whole (native applies session start)', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
     const beforeLaunch = performance.now();
@@ -5150,33 +5150,52 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
       'tok',
       baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
     );
-    const afterLaunch = performance.now();
     o.deliver(
-      // ended just before the launch began: not sent (a positive control for the straddler below)
       entry({
         name: 'https://x/old.js',
         startTime: beforeLaunch - 200,
         duration: 100,
         responseEnd: beforeLaunch - 100,
       }),
-      // started before the launch, ends after it
-      entry({
-        name: 'https://x/straddle.js',
-        startTime: beforeLaunch - 200,
-        duration: 400,
-        responseEnd: afterLaunch + 200,
-      }),
     );
     const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
     expect(rows.map((r) => [r.url, r.type])).toEqual([
-      ['https://x/straddle.js', 'before'],
-      ['https://x/straddle.js', 'complete'],
+      ['https://x/old.js', 'before'],
+      ['https://x/old.js', 'complete'],
     ]);
     const origin = performance.timeOrigin;
     const [b, c] = rows as unknown as Array<{ timestamp: number }>;
-    expect(b?.timestamp).toBeGreaterThanOrEqual(origin + beforeLaunch); // clamped to the session start, not 200 ms earlier
-    expect(b?.timestamp).toBeLessThanOrEqual(origin + afterLaunch + 1);
-    expect(c?.timestamp).toBeCloseTo(origin + afterLaunch + 200, 0); // the complete keeps its own time
+    expect(b?.timestamp).toBeCloseTo(origin + beforeLaunch - 200, 0); // its own start, not clamped
+    expect(c?.timestamp).toBeCloseTo(origin + beforeLaunch - 100, 0);
+  });
+
+  it('bounds an already-open page: 250 buffered entries emit the 100 NEWEST-finish pairs (the burst), 200 rows', () => {
+    const o = stubObserver();
+    const fake = fakeGlobal();
+    const beforeLaunch = performance.now();
+    track(
+      'tok',
+      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+    );
+    // oldest first, as a buffered replay arrives; entry i finishes at beforeLaunch - 1000 + i
+    o.deliver(
+      ...Array.from({ length: 250 }, (_, i) =>
+        entry({
+          name: `https://x/${i}.js`,
+          startTime: beforeLaunch - 1100 + i,
+          duration: 100,
+          responseEnd: beforeLaunch - 1000 + i,
+        }),
+      ),
+    );
+    const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
+    // The burst is 100 pairs (200 rows); the bucket refills 10/s on the real clock, so a slow machine may admit a pair or two more.
+    expect(rows.length).toBeGreaterThanOrEqual(200);
+    expect(rows.length).toBeLessThanOrEqual(210);
+    const urls = new Set(rows.map((r) => r.url));
+    for (let i = 150; i < 250; i++) expect(urls.has(`https://x/${i}.js`)).toBe(true); // the 100 newest
+    for (let i = 0; i < 140; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out
+    // later deliveries keep arrival order (only the first, buffered batch is re-ordered)
   });
 
   it('is OFF by default (native opts in): absent installs no observer, and no row is sent', () => {
