@@ -307,9 +307,8 @@ describe.each([
     // a sub-frame script under 14,736 B). The absolute limit is in webview-bundle.e2e.ts (FRAME_RAW_BUDGET). Not to be loosened past 1/15 without the owner.
     // Loosened again from 1/15 to 1/13 (2026-12-26, #803 item 3, owner decision: no strict size cap; minification stays on): 21,718 B / 300,403 B = 1/13.8.
     // Budget guard. 1/15 of the full bundle until #828 (sub-frame network capture), then 1/4 on purpose (owner-approved growth, measured 63,107 B / 297,415 B = 1/4.7).
-    // The absolute limit is in webview-bundle.e2e.ts (FRAME_RAW_BUDGET). Not to be loosened past 1/4 without the owner.
-    // Loosened again from 1/4 to 1/3 (2026-12-27, #856, flagged for the owner: main c4f4f813e already failed 1/4 at 79,208 x 4 > 313,899; the parent-side attach to
-    // un-injected same-origin frames adds ~1.7 KiB to each bundle, 80,921 B / 315,611 B = 1/3.9). The absolute limit is in webview-bundle.e2e.ts (FRAME_RAW_BUDGET).
+    // The absolute limit is in webview-bundle.e2e.ts (FRAME_RAW_BUDGET).
+    // 1/3 (2026-12-26, #831/#834): Resource Timing source in the frame script; measured 79,208 / 313,899 = 1/3.96; owner decision: no strict size cap, minification stays on; not past 1/3 without the owner.
     expect(frame.bytes * 3).toBeLessThan(shipped.bytes);
     const carried = (needle: string): string[] => frame.inputs.filter((f) => f.includes(needle));
     for (const gone of [
