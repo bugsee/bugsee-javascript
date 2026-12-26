@@ -1305,16 +1305,25 @@ describe('startFrameCapture: sub-resource rows (#831 R5)', () => {
     t.capture.stop();
   });
 
-  it('drops a pair whose time the frame would have to clamp (a broken time origin), never sending a pair with finish before ts', () => {
+  it('drops a pair whose BEFORE time the frame would have to clamp (an entry start far outside the date range), never sending finish before ts', () => {
+    const t = start();
+    t.f.deliver(entry(1, { startTime: -9e15, duration: 9e15 + 50, responseEnd: 4050 }));
+    expect(t.rows).toEqual([]);
+    t.capture.stop();
+  });
+
+  it('stamps rows on the frame own origin `o` (the envelope value), not on the source reading of performance', () => {
     const rows: string[] = [];
     const f = fakeEnv();
     const capture = startFrameCapture(base, undefined, {
       global: sinkGlobal(rows),
       timeOrigin: 1_700_000_000_000,
-      resourceTimingEnv: { ...f.env, timeOrigin: 1e18 } as never,
+      resourceTimingEnv: { ...f.env, timeOrigin: 5 } as never,
     });
     f.deliver(entry(1));
-    expect(rows).toEqual([]);
+    const first = JSON.parse(rows[0] as string) as { ts: number; o: number };
+    expect(first.o).toBe(1_700_000_000_000);
+    expect(first.ts).toBe(1_700_000_000_000 + 4001);
     capture.stop();
   });
 

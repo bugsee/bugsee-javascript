@@ -1,4 +1,8 @@
-import { installNetworkCapture, type ResourceTimingEnv } from '@bugsee/capture';
+import {
+  defaultResourceTimingEnv,
+  installNetworkCapture,
+  type ResourceTimingEnv,
+} from '@bugsee/capture';
 import {
   type CaptureAggregator,
   type CaptureDataEntry,
@@ -422,7 +426,7 @@ export function startFrameCapture(
       sinkError?.(new Error('a sub-frame network row exceeded its size ceiling and was dropped'));
     }
   };
-  let heldBefore: { id: string; payload: string; timestamp: number } | undefined;
+  let heldBefore: { id: string; payload: string; timestamp: number; raw: number } | undefined;
 
   const addEntry = (entry: CaptureDataEntry): void => {
     /* v8 ignore next 3 -- the network provider emits only `network` entries; this guards the contract */
@@ -461,18 +465,18 @@ export function startFrameCapture(
       // `complete` and the two are admitted as a unit (lowest priority) and posted consecutively: nothing of this frame between them,
       // the same `mono` read once, `s` increasing in SEND order whatever the back-dated `timestamp`.
       if (stage === 'before') {
-        heldBefore = { id, payload, timestamp };
+        heldBefore = { id, payload, timestamp, raw: entry.timestamp };
         return;
       }
       const before = heldBefore;
       heldBefore = undefined;
-      /* v8 ignore next 3 -- contract guard: the provider emits a resource's `before` and `complete` back to back, never a lone one */
+      /* v8 ignore next 3 -- contract guard: the provider emits a resource's `before` and `complete` back to back; only a re-entrant emit from a user network filter could break that, and then the pair is dropped whole */
       if (stage !== 'complete' || before === undefined || before.id !== id) {
         return;
       }
       // A row the frame would have to clamp (a broken `performance` origin put its time outside the JS date range) is not sent: the
       // pair would no longer satisfy `finish >= ts`.
-      if (!inDateRange(entry.timestamp) || !inDateRange(before.timestamp)) {
+      if (!inDateRange(entry.timestamp) || !inDateRange(before.raw)) {
         return;
       }
       const mono = now();
@@ -544,7 +548,8 @@ export function startFrameCapture(
           captureResourceTiming: true,
           // The frame has no `duration` option: the recording window is native's to apply, so the source's own is only a coarse bound.
           resourceTiming: {
-            ...(seams.resourceTimingEnv !== undefined ? { env: seams.resourceTimingEnv } : {}),
+            // The source stamps rows `timeOrigin + time` on the SAME origin the envelope carries (`o`), never its own reading of `performance`.
+            env: { ...(seams.resourceTimingEnv ?? defaultResourceTimingEnv()), timeOrigin },
             urlKey: true,
             recordingWindowMs: FRAME_RESOURCE_WINDOW_MS,
             burst: FRAME_RESOURCE_BUDGET.burstResources,
