@@ -81,7 +81,7 @@ type RectEl = RectElement;
 export interface SecureDocument extends Pick<QueryRoot, 'querySelectorAll' | 'activeElement'> {
   addEventListener(type: string, listener: () => void, options?: unknown): void;
   removeEventListener(type: string, listener: () => void, options?: unknown): void;
-  /** The mutation-observation root (defaults to the document itself when absent). */
+  /** Resize-observed with `documentElement` (layout-only changes); mutation observation is the document itself. */
   body?: unknown;
   documentElement?: unknown;
   /** `document.fonts` (FontFaceSet): `ready` and `loadingdone` signal a layout-moving font swap. */
@@ -472,7 +472,10 @@ export function createObscuringSource(opts: {
         }
         refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
       });
-      observer.observe(document.body ?? document, mutationOptions);
+      // The DOCUMENT, not `body`: its subtree is every node in the page, so a field or frame appended under <html>, into a
+      // body replaced after start, or into a replaced root element is reported (#829). One observer, one batch per
+      // microtask, and the recompute behind it is the same one a body mutation already ran: no extra scan per record.
+      observer.observe(document, mutationOptions);
       detach.push(() => observer?.disconnect());
     }
     // Roots that exist before this source does: the open ones by a one-off scan, every one the wrapper recorded.
