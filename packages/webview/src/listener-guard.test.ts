@@ -535,4 +535,53 @@ describe('the cross-copy marker', () => {
     expect(() => publishGuard(Object.freeze({}), guard)).not.toThrow();
     retireGuard(guard);
   });
+
+  it('supersede runs the running copy retire hook; with none, or after the guard was retired, it does nothing', () => {
+    const { win, guard } = guardOf();
+    const retire = vi.fn();
+    publishGuard(win, guard, retire);
+    findRunningGuard(win)?.supersede();
+    expect(retire).toHaveBeenCalledTimes(1);
+    retireGuard(guard); // the owner stopped: the hook is forgotten with the holder
+    const handle = (win as unknown as Record<string, { supersede(): void }>)[REARM_MARKER];
+    handle?.supersede();
+    expect(retire).toHaveBeenCalledTimes(1);
+    const { guard: bare } = guardOf();
+    publishGuard(win, bare); // no hook: supersede is a no-op, not an error
+    expect(() => findRunningGuard(win)?.supersede()).not.toThrow();
+    retireGuard(bare);
+  });
+
+  it('a later publish adopts the marker: the handle then answers for the NEW holder, and a malformed adopt is ignored', () => {
+    const { win, guard } = guardOf();
+    publishGuard(win, guard);
+    const handle = (
+      win as unknown as Record<string, { adopt(e: unknown): void; alive(): boolean }>
+    )[REARM_MARKER] as { adopt(e: unknown): void; alive(): boolean };
+    const before = handle.alive();
+    handle.adopt(null);
+    handle.adopt({ alive: () => false });
+    expect(handle.alive()).toBe(before); // nothing malformed took the slot
+    const entry = { alive: () => false, rearm: () => undefined, supersede: () => undefined };
+    handle.adopt(entry);
+    expect(handle.alive()).toBe(false);
+    expect(findRunningGuard(win)).toBeUndefined();
+  });
+
+  it('a planted marker (no adopt, or null) is left alone by publishGuard, and the page supersede is the page own', () => {
+    const win = {} as Record<string, unknown>;
+    const pageSupersede = vi.fn();
+    Object.defineProperty(win, REARM_MARKER, {
+      value: Object.freeze({ alive: () => true, rearm: () => undefined, supersede: pageSupersede }),
+    });
+    const { guard } = guardOf();
+    expect(() => publishGuard(win, guard)).not.toThrow();
+    findRunningGuard(win)?.supersede();
+    expect(pageSupersede).toHaveBeenCalledTimes(1);
+    retireGuard(guard);
+    const nullMarker = {} as Record<string, unknown>;
+    Object.defineProperty(nullMarker, REARM_MARKER, { value: null });
+    expect(() => publishGuard(nullMarker, guard)).not.toThrow();
+    retireGuard(guard);
+  });
 });

@@ -51,6 +51,20 @@ export interface GuardHandle {
   readonly alive: () => boolean;
   /** Re-attach the owning launch's listeners (idempotent). */
   readonly rearm: () => void;
+  /**
+   * Retire the owning copy's guard AND composer (a no-op when nothing live backs it). A newer copy calls this only AFTER its own composer and guard run, so
+   * there is no moment without masking; the retired copy's `alive` turns false.
+   */
+  readonly supersede: () => void;
+  /** Hand the marker over to a newer copy: later copies find, re-arm and supersede THAT copy. */
+  readonly adopt: (entry: GuardEntry) => void;
+}
+
+/** What one copy of the bundle exposes through the marker while it is the running one. */
+export interface GuardEntry {
+  readonly alive: () => boolean;
+  readonly rearm: () => void;
+  readonly supersede: () => void;
 }
 
 export interface ListenerGuard {
@@ -74,10 +88,21 @@ const captureOf = (options: unknown): boolean =>
     (options as { capture?: unknown }).capture === true);
 
 /** A holder `launch` shares with a second copy: the module's current guard, swapped as launches come and go. */
-const HOLDER: { current: ListenerGuard | undefined; alive: boolean } = {
+const HOLDER: {
+  current: ListenerGuard | undefined;
+  alive: boolean;
+  retire: (() => void) | undefined;
+} = {
   current: undefined,
   alive: false,
+  retire: undefined,
 };
+/** This copy's entry in the marker: its own holder, read live. */
+const ENTRY: GuardEntry = ObjectFreeze({
+  alive: () => HOLDER.alive,
+  rearm: () => HOLDER.current?.rearm(),
+  supersede: () => HOLDER.retire?.(),
+});
 
 export function createListenerGuard(
   win: EventTargetLike | undefined,
@@ -366,17 +391,31 @@ export function createListenerGuard(
  * Publish this launch's guard to a second copy of the bundle in the same window: a NON-CONFIGURABLE, non-writable property, so a page
  * cannot swap it afterwards (the same rule as `__bugsee_bridge`). The holder is the module's; it follows launches and stops of this copy.
  */
-export function publishGuard(win: object | undefined, guard: ListenerGuard): void {
+export function publishGuard(
+  win: object | undefined,
+  guard: ListenerGuard,
+  retire?: () => void,
+): void {
   HOLDER.current = guard;
   HOLDER.alive = true;
+  HOLDER.retire = retire;
   if (win === undefined) {
     return;
   }
   neverThrow(() => {
-    if (ObjectGetOwnPropertyDescriptor(win, REARM_MARKER) === undefined) {
+    const existing = ObjectGetOwnPropertyDescriptor(win, REARM_MARKER);
+    if (existing === undefined) {
+      // The first copy defines the marker; it delegates to a slot a later copy takes over with `adopt` (the property itself cannot be redefined).
+      let slot: GuardEntry = ENTRY;
       const handle: GuardHandle = {
-        alive: () => HOLDER.alive,
-        rearm: () => HOLDER.current?.rearm(),
+        alive: () => slot.alive(),
+        rearm: () => slot.rearm(),
+        supersede: () => slot.supersede(),
+        adopt: (entry) => {
+          if (isFn(entry?.alive) && isFn(entry.rearm) && isFn(entry.supersede)) {
+            slot = entry;
+          }
+        },
       };
       ObjectDefineProperty(win, REARM_MARKER, {
         value: ObjectFreeze(handle),
@@ -384,6 +423,12 @@ export function publishGuard(win: object | undefined, guard: ListenerGuard): voi
         configurable: false,
         enumerable: false,
       });
+    } else if (existing.value !== undefined && existing.value !== null) {
+      // A later copy: it was found alive, started its own launch and superseded the older one; now it is the one later copies find.
+      const handle = existing.value as { adopt?: unknown };
+      if (isFn(handle.adopt)) {
+        handle.adopt(ENTRY);
+      }
     }
   }, undefined);
 }
@@ -393,6 +438,7 @@ export function retireGuard(guard: ListenerGuard): void {
   if (HOLDER.current === guard) {
     HOLDER.current = undefined;
     HOLDER.alive = false;
+    HOLDER.retire = undefined;
   }
 }
 
@@ -407,6 +453,7 @@ export function findRunningGuard(win: object | undefined): GuardHandle | undefin
       handle !== null &&
       isFn(handle.alive) &&
       isFn(handle.rearm) &&
+      isFn(handle.supersede) &&
       handle.alive()
       ? handle
       : undefined;

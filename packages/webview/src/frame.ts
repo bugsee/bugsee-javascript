@@ -118,7 +118,7 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   // running copy is told to re-attach its window/document listeners, which the rewrite erased, and this copy starts NO network capture, so
   // fetch is wrapped once and `f` is minted once per document. It still starts its own masking: the marker is a claim by whatever sits on
   // `window` (a same-origin parent can plant one in an about:blank frame before navigating it, and a window is reused across that
-  // navigation), and a claim must never be able to switch masking off. A duplicate composer posts the same rects (the parent keeps the last set it received per child window), so the two cannot disagree.
+  // navigation), and a claim must never be able to switch masking off. The older copy's composer and guard are retired once this copy's are running (`supersede`), so a frame rewritten N times keeps ONE composer and one set of wrappers.
   const runningGuard = findRunningGuard(win);
   if (runningGuard !== undefined) {
     neverThrow(() => runningGuard.rearm(), onError);
@@ -165,7 +165,19 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       ? neverThrow(() => (seams.startCapture ?? startFrameCapture)(config, onError), onError)
       : undefined;
   guard.end();
-  publishGuard(win, guard);
+  // This copy's masking half: what an even newer copy retires (the network capture, if any, stays with the copy that started it).
+  const retireMasking = (): void => {
+    neverThrow(() => composer.stop(), onError);
+    guard.dispose();
+    retireGuard(guard);
+  };
+  // Handover, in this order: this copy's composer and guard are already running, THEN the older copy's are retired, so there is never a moment
+  // without masking (and a failed start above returned before this point, leaving the older copy in place). A planted marker's `supersede` is the
+  // page's own function: it retires nothing.
+  if (runningGuard !== undefined) {
+    neverThrow(() => runningGuard.supersede(), onError);
+  }
+  publishGuard(win, guard, retireMasking);
   let stopped = false;
   const frame: BugseeWebViewFrame = {
     active: true,
@@ -176,10 +188,8 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       }
       stopped = true;
       neverThrow(() => capture?.stop(), onError);
-      neverThrow(() => composer.stop(), onError);
+      retireMasking();
       clearShadowErrorSink(onError);
-      guard.dispose();
-      retireGuard(guard);
       running = undefined; // only the running frame can be stopped for the first time
     },
   };
