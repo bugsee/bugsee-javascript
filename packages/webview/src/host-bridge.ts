@@ -1,4 +1,7 @@
-import { JSONStringify } from '@bugsee/util';
+import { guardedSink, JSONStringify } from '@bugsee/util';
+import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
+
+export { DEFAULT_MAX_BUFFER };
 // The JS→native channel across the WebView boundary. Two host shapes
 // are supported, under the same interface name and the same wire: Android registers an `@JavascriptInterface`
 // object `window.BugseeBridge` whose `post(raw)` receives each wire string; iOS registers a
@@ -9,12 +12,24 @@ import { JSONStringify } from '@bugsee/util';
 // send failure routes to onError and NEVER throws into the embedded app (capture must not alter app behavior).
 // The WebMessageChannel (API 26+) fallback is a follow-up; this is the primary path.
 
-/** The default JS→native send buffer size (messages held while the bridge is not yet attached). */
-export const DEFAULT_MAX_BUFFER = 256;
+/** Reported through `onError` (a plain object, not an Error: it is a diagnostic) when a late-attach flush drops rows too old to be accepted. */
+export interface StaleRowsDropped {
+  readonly kind: 'stale_rows_dropped';
+  readonly count: number;
+}
+
+const RETRY_MS = 250;
+const RETRY_LIMIT = 40;
 
 // Pinned at module scope, before page script can run: a page that replaces `JSON.stringify` would
 // otherwise control how the nonce is serialized on every message we send.
 const jsonStringify = JSONStringify;
+
+/** What `createHostBridge` returns: the channel plus the end-of-session hook only the launcher uses. */
+export interface EndableHostBridge extends HostBridge {
+  /** The session this bridge served ended (after its `bye` was posted): held rows other than `hello`/`bye` are dropped and no retry runs for it. */
+  end(): void;
+}
 
 /** The JS→native channel: post a wire string; never throws. */
 export interface HostBridge {
@@ -54,6 +69,12 @@ export type HostBridgeTransport = 'android' | 'webkit';
 export function createHostBridge(opts?: {
   global?: object;
   maxBuffer?: number;
+  /** The held-rows ring. Pass the per-global one so it outlives this bridge; a private one is made otherwise. */
+  ring?: PendingRing;
+  /** Clock for the age of held rows (tests); `Date.now` by default. */
+  now?: () => number;
+  /** Timer seam for the late-attach retry (tests); the realm's `setTimeout` by default. */
+  setTimeout?: (fn: () => void, ms: number) => unknown;
   onError?: (error: unknown) => void;
   /**
    * The native-minted CAPTURE nonce (a different secret from the control nonce), stamped as `n` on every outgoing message so native can tell this SDK's
@@ -77,13 +98,14 @@ export function createHostBridge(opts?: {
    * construction and is exactly what declaring the transport exists to replace.
    */
   transport?: HostBridgeTransport;
-}): HostBridge {
+}): EndableHostBridge {
   const global = (opts?.global ?? globalThis) as HostBridgeGlobal;
-  const maxBuffer = opts?.maxBuffer ?? DEFAULT_MAX_BUFFER;
-  const onError = opts?.onError ?? ((): void => {});
+  const ring = opts?.ring ?? createPendingRing(opts?.maxBuffer ?? DEFAULT_MAX_BUFFER);
+  ring.beginSession();
+  const clock = opts?.now ?? ((): number => Date.now());
+  const onError = guardedSink(opts?.onError) ?? ((): void => {});
   const nonce = opts?.nonce;
   const transport = opts?.transport;
-  const buffer: string[] = [];
 
   // PINNED on first resolve.
   //
@@ -205,9 +227,62 @@ export function createHostBridge(opts?: {
 
   const send = (sink: (raw: string) => void, raw: string): void => {
     try {
-      sink(stamp(raw));
+      sink(raw);
     } catch (error) {
       onError(error);
+    }
+  };
+
+  // Held rows are STAMPED when they are pushed (not when they leave): the ring outlives this bridge, and a row held by an earlier
+  // launch must keep that launch's nonce.
+  const flush = (sink: (raw: string) => void): void => {
+    let dropped = 0;
+    for (let taken = ring.take(clock()); taken !== undefined; taken = ring.take(clock())) {
+      dropped += taken.dropped;
+      for (const raw of taken.rows) {
+        send(sink, raw);
+      }
+    }
+    if (dropped > 0) {
+      // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
+      onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
+    }
+  };
+
+  const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown };
+  const timer =
+    opts?.setTimeout ??
+    (typeof realm.setTimeout === 'function'
+      ? (fn: () => void, ms: number): unknown => {
+          // the page owns `setTimeout`: read it fresh, and never let a hostile replacement throw out of the SDK
+          try {
+            return realm.setTimeout?.(fn, ms);
+          } catch (error) {
+            onError(error);
+            return false; // not set: the caller must not believe one is pending
+          }
+        }
+      : undefined);
+  let armed = false;
+  let retries = 0;
+  let ended = false;
+  // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded and quiet:
+  // giving up is not an error (a host that never attaches is a valid host).
+  const retry = (): void => {
+    armed = false;
+    if (ended) {
+      return;
+    }
+    const sink = resolve();
+    if (sink !== undefined) {
+      flush(sink);
+      return;
+    }
+    arm();
+  };
+  const arm = (): void => {
+    if (ring.size > 0 && retries++ < RETRY_LIMIT && typeof timer === 'function') {
+      armed = timer(retry, RETRY_MS) !== false;
     }
   };
 
@@ -221,17 +296,20 @@ export function createHostBridge(opts?: {
     post(raw: string): void {
       const sink = resolve();
       if (sink === undefined) {
-        buffer.push(raw);
-        if (buffer.length > maxBuffer) {
-          buffer.shift(); // bounded ring — evict the oldest
+        ring.push(stamp(raw), clock());
+        if (!armed && !ended) {
+          retries = 0;
+          arm();
         }
         return;
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
-      while (buffer.length > 0) {
-        send(sink, buffer.shift() as string);
-      }
-      send(sink, raw);
+      flush(sink);
+      send(sink, stamp(raw));
+    },
+    end(): void {
+      ended = true;
+      ring.endSession();
     },
   };
 }
