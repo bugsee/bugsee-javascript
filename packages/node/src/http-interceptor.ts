@@ -271,8 +271,8 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
 
   /**
    * Apply the CURRENT launch's body policy. The interceptor is a process singleton (the first launch's constructor options would win
-   * forever, even across stop()), so every launch re-states the policy here: same name and semantics as the fetch / XHR leaves in
-   * `@bugsee/capture`. An omitted field means the default (what a launch that passes nothing gets), never the previous launch's value.
+   * forever, even across stop()), so every launch re-states the policy here: the same seam (name, signature, defaults) as the fetch / XHR leaves in
+   * `@bugsee/capture` (#837). An omitted field means the default (what a launch that passes nothing gets), never the previous launch's value.
    * Read per request, so it takes effect for the next request without re-patching.
    */
   setBodyPolicy(policy: { captureBodies?: boolean; maxBodyBytes?: number }): void {

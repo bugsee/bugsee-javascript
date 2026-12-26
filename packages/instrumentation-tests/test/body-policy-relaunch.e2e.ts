@@ -61,6 +61,8 @@ describe.each(targets)('node:http body policy across stop() + relaunch - $name',
     const text = await run({ BUGSEE_E2E_LIMIT_FIRST: '100000', BUGSEE_E2E_LIMIT_SECOND: '4' });
     expect(text).not.toContain('e2e-request-body');
     expect(text).toContain('size_too_large');
+    // the interceptor itself dropped it at the new cap: the network provider's own re-check would leave a `"body":null` behind
+    expect(text).not.toContain('"body":null');
   });
 
   it('a larger byte cap on the relaunch is honored', async () => {
