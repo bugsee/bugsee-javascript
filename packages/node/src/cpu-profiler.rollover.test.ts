@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type CpuProfile, createCpuProfiler, type ProfilerSession } from './cpu-profiler';
 
 // #737: a rollover must not pay V8's re-registration of every compiled function (`Profiler.start` ~20-60 ms). The profiler keeps
@@ -8,15 +8,17 @@ import { type CpuProfile, createCpuProfiler, type ProfilerSession } from './cpu-
 
 type Listener = (message: { params: { id: string; title: string; profile: CpuProfile } }) => void;
 
-const profileOf = (tag: string): CpuProfile => ({
+const profileOf = (tag: string, times: number[] = [2], startTime = 1): CpuProfile => ({
   nodes: [{ id: 1, tag }],
-  startTime: 1,
-  endTime: 2,
-  samples: [1],
-  timeDeltas: [0],
+  startTime,
+  endTime: (times.at(-1) ?? startTime) + 1,
+  samples: times.map(() => 1),
+  timeDeltas: times.map((t, i) => t - (i === 0 ? startTime : (times[i - 1] as number))),
 });
 
 /** An inspector Session that also emits events, plus a `console` whose profile/profileEnd drive them (as Node's does). */
+const deliverConsoleInit = (o: { deliverConsole?: boolean }): boolean => o.deliverConsole ?? true;
+
 function rig(
   opts: {
     events?: boolean; // session.on / removeListener exist (Bun-like when false)
@@ -24,13 +26,22 @@ function rig(
     consoleProfile?: boolean; // console.profile exists
     throwOnProfile?: boolean;
     failOn?: string;
+    /** Profiles handed out in order (protocol stop and console end alike); default: a one-sample profile tagged by origin. */
+    profiles?: CpuProfile[];
   } = {},
 ) {
-  const { events = true, deliverConsole = true, consoleProfile = true } = opts;
+  const state = {
+    deliver: deliverConsoleInit(opts),
+    throwProfile: opts.throwOnProfile === true,
+    foreign: false,
+  };
+  const queue = [...(opts.profiles ?? [])];
+  const { events = true, consoleProfile = true } = opts;
   const log: string[] = [];
   const listeners = new Set<Listener>();
   const running = new Set<string>(); // console profiles currently live
   let stops = 0;
+  let justBegan: string | undefined;
   let removed = 0;
   const session: ProfilerSession = {
     connect: () => void log.push('connect'),
@@ -38,10 +49,13 @@ function rig(
     post(method: string, p?: object | ((e: Error | null, r?: unknown) => void), cb?) {
       const callback = (typeof p === 'function' ? p : cb) as (e: Error | null, r?: unknown) => void;
       log.push(method);
+      justBegan = undefined;
       if (method === 'Profiler.stop') stops += 1;
       callback(
         opts.failOn === method ? new Error('boom') : null,
-        method === 'Profiler.stop' ? { profile: profileOf(`protocol-${stops}`) } : undefined,
+        method === 'Profiler.stop'
+          ? { profile: queue.shift() ?? profileOf(`protocol-${stops}`) }
+          : undefined,
       );
     },
     ...(events
@@ -64,23 +78,33 @@ function rig(
       ? {
           profile: (title: string) => {
             log.push(`console.profile:${title}`);
-            if (opts.throwOnProfile) throw new Error('wrapped');
+            if (state.throwProfile) throw new Error('wrapped');
             running.add(title);
+            justBegan = title;
           },
         }
       : {}),
     profileEnd: (title: string) => {
       log.push(`console.profileEnd:${title}`);
-      if (!running.delete(title) || !deliverConsole) return;
+      if (!running.delete(title) || !state.deliver) return;
       ends += 1;
+      const probing = justBegan === title; // the probe ends its profile with nothing in between
+      const shown = state.foreign ? 'someone-elses' : title;
       for (const l of [...listeners]) {
-        l({ params: { id: title, title, profile: profileOf(`console-${ends}`) } });
+        l({
+          params: {
+            id: shown,
+            title: shown,
+            profile: (probing ? undefined : queue.shift()) ?? profileOf(`console-${ends}`),
+          },
+        });
       }
     },
   };
   return {
     session,
     console,
+    state,
     log,
     running,
     listeners,
@@ -244,21 +268,34 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     expect(r.log).toEqual(['Profiler.stop', 'Profiler.start']);
   });
 
-  it('a console wrapped AFTER start (profileEnd delivers nothing): that chunk is reported lost, and every later rollover is stop + start', async () => {
+  it('a console that stops delivering AFTER start: that chunk is reported lost, and every later rollover is stop + start', async () => {
     const r = rig();
     const p = make(r);
     await p.start();
     await p.collect(); // console profile live
-    const real = r.console.profileEnd;
-    r.console.profileEnd = (title: string) => void r.log.push(`wrapped:${title}`);
+    r.state.deliver = false;
     r.log.length = 0;
     expect(await p.collect()).toBeUndefined(); // the chunk is lost, once
     expect(p.running).toBe(true); // and the profiler keeps running (the protocol profile started first)
-    expect(r.log).toEqual(['Profiler.start', expect.stringMatching(/^wrapped:/)]);
-    r.console.profileEnd = real;
+    expect(r.log).toEqual(['Profiler.start', expect.stringMatching(/^console\.profileEnd:/)]);
+    r.state.deliver = true;
     r.log.length = 0;
     expect(tag(await p.collect())).toBe('protocol-2');
     expect(r.log).toEqual(['Profiler.stop', 'Profiler.start']);
+  });
+
+  it('a host that REPLACES the console after start cannot strand our console profile: it is ended through the captured pair', async () => {
+    const r = rig();
+    const opts = { createSession: () => r.session, console: r.console };
+    const p = createCpuProfiler(opts);
+    await p.start();
+    await p.collect(); // ours is live
+    const stranded = r.running.size;
+    opts.console = { profile: undefined, profileEnd: undefined } as never; // e.g. `globalThis.console = new Console(...)`: no profile API
+    r.log.length = 0;
+    expect(tag(await p.collect())).toBe('console-2'); // still delivered: nothing leaked
+    expect(stranded).toBe(1);
+    expect(r.running.size).toBe(0);
   });
 
   it("another consumer's console profile finishing is never taken for ours", async () => {
@@ -266,11 +303,7 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     const p = make(r);
     await p.start();
     await p.collect(); // ours is live
-    r.console.profileEnd = () => {
-      for (const l of [...r.listeners]) {
-        l({ params: { id: 'x', title: 'someone-elses', profile: profileOf('foreign') } });
-      }
-    };
+    r.state.foreign = true;
     r.log.length = 0;
     expect(await p.collect()).toBeUndefined(); // ours never finished: the chunk is lost, not replaced by a foreign profile
     expect(p.running).toBe(true);
@@ -280,17 +313,177 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     const r = rig();
     const p = make(r);
     await p.start();
-    const real = r.console.profile;
-    r.console.profile = () => {
-      throw new Error('wrapped later');
-    };
+    r.state.throwProfile = true;
     r.log.length = 0;
     expect(tag(await p.collect())).toBe('protocol-1');
-    expect(r.log).toEqual(['Profiler.stop', 'Profiler.start']);
-    r.console.profile = real; // the console works again: the profiler does not go back (decided once, no console profile left dangling)
+    expect(r.log).toEqual([
+      expect.stringMatching(/^console\.profile:/),
+      'Profiler.stop',
+      'Profiler.start',
+    ]);
+    r.state.throwProfile = false; // the console works again: the profiler does not go back (decided once, no console profile left dangling)
+    r.log.length = 0;
+    await p.collect();
+    expect(r.log).toEqual(['Profiler.stop', 'Profiler.start']); // no console.profile at all
+  });
+
+  it('a session whose `on` throws only means stop + start (profiling stays on)', async () => {
+    const r = rig();
+    r.session.on = () => {
+      throw new Error('no events');
+    };
+    const p = make(r);
+    await p.start();
+    expect(p.running).toBe(true);
     r.log.length = 0;
     await p.collect();
     expect(r.log).toEqual(['Profiler.stop', 'Profiler.start']);
+  });
+
+  it('stop() during a console-to-protocol rollover makes no stray profileEnd (the title was captured, the session is gone)', async () => {
+    const r = rig();
+    const p = make(r);
+    await p.start();
+    await p.collect(); // console profile live
+    let release: (() => void) | undefined;
+    const post = r.session.post.bind(r.session);
+    r.session.post = ((method: string, ...rest: unknown[]) => {
+      if (method === 'Profiler.start') {
+        release = () => (post as (...a: unknown[]) => void)(method, ...rest);
+        return; // held: the rollover is suspended here
+      }
+      (post as (...a: unknown[]) => void)(method, ...rest);
+    }) as ProfilerSession['post'];
+    const rolling = p.collect();
+    r.log.length = 0;
+    await p.stop(); // ends the live console profile and disconnects
+    release?.();
+    expect(await rolling).toBeUndefined();
+    expect(r.log.filter((l) => l.startsWith('console.profileEnd:'))).toHaveLength(1); // stop()'s, not a second untitled one
+  });
+
+  it('start() again after stop() begins on the protocol profile (nothing of the old live state survives)', async () => {
+    const r = rig();
+    const p = make(r);
+    await p.start();
+    await p.collect(); // console profile live
+    await p.stop();
+    await p.start();
+    r.log.length = 0;
+    expect(tag(await p.collect())).toBe('protocol-2');
+    expect(r.log).toEqual([expect.stringMatching(/^console\.profile:/), 'Profiler.stop']);
+  });
+
+  it('two profilers in one thread never share a console profile title', async () => {
+    const a = rig();
+    const b = rig();
+    await make(a).start();
+    await make(b).start();
+    expect(a.titles()[0]).not.toBe(b.titles()[0]);
+  });
+
+  it('the next chunk never repeats a sample the previous one returned: the overlap is trimmed and the times stay absolute', async () => {
+    // chunk 1 ends at t=30; chunk 2 started earlier (the next profile starts BEFORE the live one ends), so it repeats 26 and 30
+    const r = rig({
+      profiles: [profileOf('c1', [10, 20, 30], 5), profileOf('c2', [26, 30, 40, 50], 25)],
+    });
+    const p = make(r);
+    await p.start();
+    const first = await p.collect();
+    const second = await p.collect();
+    expect(first?.timeDeltas).toEqual([5, 10, 10]);
+    expect(second?.samples).toHaveLength(2); // 40 and 50 only
+    expect(second?.startTime).toBe(25); // unchanged
+    expect(second?.timeDeltas).toEqual([15, 10]); // 40 - 25, then 50 - 40: absolute times 40, 50 preserved
+  });
+
+  it("the overlap cut is the previous chunk's LATEST sample time, not its last (V8's deltas can step back)", async () => {
+    const r = rig({ profiles: [profileOf('c1', [10, 30, 25], 5), profileOf('c2', [28, 40], 20)] });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    expect((await p.collect())?.timeDeltas).toEqual([20]); // 28 is at or before 30: cut; only 40 stays (40 - 20)
+  });
+
+  it('the cut keeps advancing: a third chunk is trimmed against the second, not only the first', async () => {
+    const r = rig({
+      profiles: [
+        profileOf('c1', [10, 20], 5),
+        profileOf('c2', [30, 40], 25),
+        profileOf('c3', [38, 50], 35),
+      ],
+    });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    await p.collect();
+    expect((await p.collect())?.timeDeltas).toEqual([15]); // 38 is at or before 40: cut; 50 - 35
+  });
+
+  it('a console replaced BEFORE the first rollover still starts our next profile through the captured pair', async () => {
+    const r = rig();
+    const opts = { createSession: () => r.session, console: r.console };
+    const p = createCpuProfiler(opts);
+    await p.start();
+    opts.console = { profile: undefined, profileEnd: undefined } as never;
+    r.log.length = 0;
+    await p.collect();
+    expect(r.log).toEqual([expect.stringMatching(/^console\.profile:/), 'Profiler.stop']);
+  });
+
+  it('a chunk that is entirely overlap yields no samples, and a chunk without overlap is returned as the very same profile', async () => {
+    const clear = profileOf('c3', [30], 25); // clear of it
+    const r = rig({ profiles: [profileOf('c1', [10, 20], 5), profileOf('c2', [8, 20], 4), clear] });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    expect((await p.collect())?.samples).toEqual([]); // all at or before 20
+    expect(await p.collect()).toBe(clear);
+  });
+
+  it('a restarted profiler starts with no cut: its first chunk is not trimmed by the previous run', async () => {
+    const r = rig({
+      profiles: [
+        profileOf('old', [100, 200], 50),
+        profileOf('stopped', [300], 250),
+        profileOf('new', [10, 20], 5),
+      ],
+    });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    await p.stop(); // ends the live console profile (the 'stopped' one)
+    await p.start();
+    expect((await p.collect())?.samples).toHaveLength(2); // 10 and 20 are before the old run's 200, and kept
+  });
+
+  it('with no `console` option it drives the live process console', async () => {
+    const r = rig();
+    const real = globalThis.console;
+    vi.stubGlobal('console', {
+      ...real,
+      profile: r.console.profile,
+      profileEnd: r.console.profileEnd,
+    });
+    try {
+      const p = createCpuProfiler({ createSession: () => r.session });
+      await p.start();
+      expect(tag(await p.collect())).toBe('protocol-1');
+      expect(r.running.size).toBe(1); // the live process console started our profile
+      await p.stop();
+      expect(r.running.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a profile without usable samples/timeDeltas passes through untouched', async () => {
+    const odd: CpuProfile = { nodes: [], startTime: 1, endTime: 2, samples: [1] }; // samples but no timeDeltas
+    const r = rig({ profiles: [profileOf('c1', [10]), odd] });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    expect(await p.collect()).toBe(odd);
   });
 
   it('a Profiler.start failure at rollover 2 tears the session down', async () => {
@@ -317,7 +510,7 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     const p = make(r);
     await p.start();
     await p.collect();
-    r.console.profileEnd = () => undefined;
+    r.state.deliver = false;
     expect(await p.stop()).toBeUndefined();
     expect(p.running).toBe(false);
   });
@@ -331,27 +524,39 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     const { fileURLToPath, pathToFileURL } = await import('node:url');
     const source = pathToFileURL(fileURLToPath(new URL('./cpu-profiler.ts', import.meta.url))).href;
     const script = `
+      import inspectorModule from 'node:inspector';
       import { createCpuProfiler } from ${JSON.stringify(source)};
       const fns = [];
       for (let i = 0; i < 20000; i++) fns.push(new Function('a', 'return a*' + i + '+' + i));
       let x = 0;
       for (const f of fns) x += f(1);
-      const profiler = createCpuProfiler({ samplingIntervalMicros: 1000 });
+      const posts = [];
+      const profiler = createCpuProfiler({
+        samplingIntervalMicros: 1000,
+        createSession: () => {
+          const s = new (inspectorModule.Session)();
+          const post = s.post.bind(s);
+          s.post = (method, ...rest) => { posts.push(method); return post(method, ...rest); };
+          return s;
+        },
+      });
       await profiler.start();
       const busy = (ms) => { const e = performance.now() + ms; while (performance.now() < e) for (const f of fns.slice(0, 50)) x += f(2); };
-      const chunks = []; const took = [];
+      const chunks = [];
       busy(40);
       for (let i = 0; i < 4; i++) {
-        const t = performance.now();
         chunks.push(await profiler.collect());
-        took.push(performance.now() - t);
         busy(40);
       }
       chunks.push(await profiler.stop());
+      const times = chunks.map((c) => { let t = c.startTime; return c.timeDeltas.map((d) => (t += d)); });
+      // V8's own deltas inside one chunk are not always monotonic (zero / small negative ones occur): the guarantee is ACROSS chunks
+      const across = times.every((ts, i) => i === 0 || Math.min(...ts) > Math.max(...times[i - 1]));
       console.log(JSON.stringify({
         ok: chunks.every((c) => Array.isArray(c?.samples) && c.samples.length > 0 && c.timeDeltas.length === c.samples.length),
-        ordered: chunks.every((c, i) => i === 0 || c.startTime >= chunks[i - 1].startTime),
-        worst: Math.max(...took),
+        across,
+        starts: posts.filter((m) => m === 'Profiler.start').length,
+        stops: posts.filter((m) => m === 'Profiler.stop').length,
         running: profiler.running,
         x: x > 0,
       }));
@@ -363,8 +568,11 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     );
     const result = JSON.parse(stdout.trim().split('\n').pop() as string);
     expect(result.ok).toBe(true);
-    expect(result.ordered).toBe(true);
+    expect(result.across).toBe(true); // no sample repeated across chunks, even though consecutive profiles overlap in V8
     expect(result.running).toBe(false);
-    expect(result.worst).toBeLessThan(15); // was 25-60 ms with stop + start on a loaded function table; a loose bound for shared CI hosts
+    // The point of #737, structurally (no timing on a shared host): the sampler is started ONCE for the whole run, never again at a rollover
+    // (each `Profiler.start` re-registers every compiled function), and the two stops are the protocol profile's (rollover 1 and the end).
+    expect(result.starts).toBe(3); // the initial one + one per console-to-protocol rollover (rollovers 2 and 4): each starts a profile WHILE one is live (cheap)
+    expect(result.stops).toBe(3);
   });
 });
