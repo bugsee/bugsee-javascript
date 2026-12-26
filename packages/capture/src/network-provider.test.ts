@@ -133,6 +133,7 @@ describe('createNetworkCaptureProvider', () => {
         id,
         sequence: id,
         mechanism: 'resource',
+        initiator: 'script',
         type: 'before',
         url: 'https://x/a.js',
         timestamp: T0,
@@ -142,6 +143,7 @@ describe('createNetworkCaptureProvider', () => {
         id,
         sequence: id,
         mechanism: 'resource',
+        initiator: 'script',
         type: 'complete',
         url: 'https://x/a.js',
         timestamp: T0 + 50,
@@ -232,6 +234,91 @@ describe('createNetworkCaptureProvider', () => {
         ['before', 'resource'],
         ['complete', 'resource'],
       ]);
+    });
+
+    const rowsOf = async (
+      filter: (e: NetworkEvent) => NetworkEvent | null,
+      events: NetworkEvent[],
+    ) => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = filter;
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of events) source.emit(e.type, e);
+      return ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+    };
+    const storedPair = () =>
+      pairOf('p1').map((e) => {
+        const { finish: _f, ...rest } = e;
+        return rest as NetworkEvent;
+      });
+    const edit = (e: NetworkEvent, change: (x: Record<string, unknown>) => void): NetworkEvent => {
+      change(e as unknown as Record<string, unknown>); // in place: the filter returns the very object it was given
+      return e;
+    };
+
+    it('a filter that edits the before IN PLACE cannot slip past the pair checks', async () => {
+      // deleting finish on a bridge pair, or changing the id or timestamp, drops the whole pair (never a lone row)
+      for (const change of [
+        (x: Record<string, unknown>) => {
+          x.finish = undefined;
+        },
+        (x: Record<string, unknown>) => {
+          x.id = 'other';
+        },
+        (x: Record<string, unknown>) => {
+          x.timestamp = Number.NaN;
+        },
+      ]) {
+        expect(
+          await rowsOf((e) => (e.type === 'before' ? edit(e, change) : e), pairOf('p1')),
+        ).toEqual([]);
+      }
+      // adding finish in place on a stored pair neither reaches the file nor bends the complete
+      const rows = await rowsOf(
+        (e) => (e.type === 'before' ? edit(e, (x) => (x.finish = T0 + 9_999)) : e),
+        storedPair(),
+      );
+      expect(rows.map((r) => [r.type, r.timestamp])).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('finish');
+    });
+
+    it('a filter cannot put finish on the written complete (stored or bridge)', async () => {
+      const add = (e: NetworkEvent) => (e.type === 'complete' ? { ...e, finish: T0 + 7 } : e);
+      const stored = await rowsOf(add, storedPair());
+      expect(stored).toHaveLength(2);
+      expect(JSON.stringify(stored)).not.toContain('finish');
+      const bridge = await rowsOf(add, pairOf('p1'));
+      expect(bridge.find((r) => r.type === 'complete')).not.toHaveProperty('finish');
+    });
+
+    it('a filter that turns the before into another kind of row drops the pair', async () => {
+      for (const tamper of [
+        (e: NetworkEvent) => ({ ...e, mechanism: 'fetch' as const }),
+        (e: NetworkEvent) => ({ ...e, type: 'complete' as const }),
+        (e: NetworkEvent) => ({ ...e, initiator: undefined }),
+      ]) {
+        expect(await rowsOf((e) => (e.type === 'before' ? tamper(e) : e), pairOf('p1'))).toEqual(
+          [],
+        );
+      }
+    });
+
+    it('a complete a filter stripped of its initiator gets it back from the resource', async () => {
+      const rows = await rowsOf(
+        (e) => (e.type === 'complete' ? { ...e, initiator: undefined } : e),
+        pairOf('p1'),
+      );
+      const before = rows.find((r) => r.type === 'before');
+      expect(rows.find((r) => r.type === 'complete')?.initiator).toBe(before?.initiator);
+      expect(before?.initiator).toBeTruthy();
     });
 
     it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {
@@ -386,7 +473,7 @@ describe('createNetworkCaptureProvider', () => {
       netEvent({
         mechanism,
         type: stage,
-        ...(mechanism === 'resource' ? { finish: Date.now() } : {}),
+        ...(mechanism === 'resource' ? { finish: Date.now(), initiator: 'script' } : {}),
         custom: undefined,
         url: 'https://api/m;key=S1/x?Code=S2&%6Bey=S3&keyword=ok&redirect=https%3A%2F%2Fb%2Fcb%3Fcode%3DS4#code=S5&key=S6',
       }),

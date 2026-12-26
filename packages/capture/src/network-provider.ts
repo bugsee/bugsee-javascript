@@ -249,8 +249,9 @@ class NetworkCaptureProvider extends CaptureProviderBase {
           this.#pairOfComplete = pair;
         }
         // A veto of a pair's `complete` is not honoured (its `before` is already out): it is written, redacted.
+        // The filter gets a COPY of a resource row: an edit in place must not change what the pair checks below compare against.
         let out = filters?.network
-          ? runFilter(filters.network, event, filters.onError)
+          ? runFilter(filters.network, isResource ? { ...event } : event, filters.onError)
           : this.#sanitizeDefault
             ? sanitize(event)
             : event;
@@ -262,6 +263,9 @@ class NetworkCaptureProvider extends CaptureProviderBase {
             const finish = out.finish;
             if (
               out.id !== event.id ||
+              out.type !== 'before' ||
+              out.mechanism !== 'resource' ||
+              typeof out.initiator !== 'string' ||
               !NumberIsFinite(out.timestamp) ||
               (bridge &&
                 (typeof finish !== 'number' || !NumberIsFinite(finish) || finish < out.timestamp))
@@ -283,13 +287,15 @@ class NetworkCaptureProvider extends CaptureProviderBase {
         if (isCompleteOfPair) {
           const pair = this.#pairOfComplete as { id: string; finish: number | undefined };
           // On a bridge pair the complete's timestamp is the finish the `before` carried, whatever a filter did to it.
-          const written = out ?? sanitize(event);
+          // `finish` is bridge-only and lives on the `before`: never on the written complete.
+          const { finish: _finish, ...written } = out ?? sanitize(event);
           const timestamp = pair.finish ?? written.timestamp;
           this.capture('network', timestamp, {
             ...written,
             id: pair.id,
             type: 'complete',
             mechanism: 'resource',
+            initiator: typeof written.initiator === 'string' ? written.initiator : event.initiator,
             timestamp,
           });
         } else if (out !== null) {

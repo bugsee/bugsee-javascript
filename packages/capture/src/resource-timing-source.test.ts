@@ -976,7 +976,7 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     expect(t.rows).toEqual([]);
   });
 
-  it('a stamp before the origin is ignored (observation time is used), and a stepped-back wall clock cannot hide a live failure', () => {
+  it('a stamp before the origin falls outside the window, but the observation time still claims the live failure', () => {
     const f = source('fetch');
     const t = setup({}, { failureSources: [f.src] }); // timeOrigin 5000
     t.push(entry({ responseStatus: 404 })); // start 4900 end 4950
@@ -985,5 +985,15 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     f.emit('error', { url: 'https://cdn.example.com/a.png?v=1', timestamp: 1 });
     t.fire();
     expect(t.rows).toEqual([]);
+  });
+  it('a failure stamp from the future is not trusted: it cannot claim an entry the observation time does not', () => {
+    const f = source('fetch');
+    const t = setup({}, { failureSources: [f.src] }); // timeOrigin 5000, now 5000
+    // a held (404) entry that starts after the failure was observed
+    t.push(entry({ responseStatus: 404, startTime: 5_100, responseEnd: 5_150, duration: 50 }));
+    // its own stamp lies in that entry's window, but is later than now (a clock stepped forward): not trusted
+    f.emit('error', { url: 'https://cdn.example.com/a.png?v=1', timestamp: 5_000 + 5_100 });
+    t.fire();
+    expect(t.rows.map(([stage]) => stage)).toEqual(['before', 'complete']);
   });
 });
