@@ -85,7 +85,6 @@ export const FRAME_RESOURCE_BUDGET = {
   maxRows: 1000,
   reserveTokens: 100,
   reserveBytesShare: 0.5,
-  maxInitiatorChars: 64,
 } as const;
 
 const FRAME_RESOURCE_WINDOW_MS = 15 * 60 * 1000;
@@ -417,6 +416,12 @@ export function startFrameCapture(
   const admission = createRowAdmission(now, seams.tableCapacity, seams.budgetBytes);
   let seq = 0;
   let reportedOversize = false;
+  const reportOversize = (): void => {
+    if (!reportedOversize) {
+      reportedOversize = true;
+      sinkError?.(new Error('a sub-frame network row exceeded its size ceiling and was dropped'));
+    }
+  };
   let heldBefore: { id: string; payload: string; timestamp: number } | undefined;
 
   const addEntry = (entry: CaptureDataEntry): void => {
@@ -465,10 +470,16 @@ export function startFrameCapture(
       if (stage !== 'complete' || before === undefined || before.id !== id) {
         return;
       }
+      // A row the frame would have to clamp (a broken `performance` origin put its time outside the JS date range) is not sent: the
+      // pair would no longer satisfy `finish >= ts`.
+      if (!inDateRange(entry.timestamp) || !inDateRange(before.timestamp)) {
+        return;
+      }
       const mono = now();
       const first = build(before.payload, before.timestamp, seq, mono);
       const second = build(payload, timestamp, seq + 1, mono);
       if (first.length > ceiling || second.length > ceiling) {
+        reportOversize();
         return;
       }
       if (!admission.admitResource(first.length + second.length)) {
@@ -498,10 +509,7 @@ export function startFrameCapture(
     }
     if (message.length > ceiling) {
       admission.refuse(id); // an unadmitted request whose first row cannot be sent is refused whole, at no cost to the budget
-      if (!reportedOversize) {
-        reportedOversize = true;
-        sinkError?.(new Error('a sub-frame network row exceeded its size ceiling and was dropped'));
-      }
+      reportOversize();
       return;
     }
     if (!admission.admit(id, stage, message.length, STREAM_MECHANISMS.has(mechanism))) {

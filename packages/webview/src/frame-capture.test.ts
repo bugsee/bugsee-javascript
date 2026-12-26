@@ -1292,6 +1292,80 @@ describe('startFrameCapture: sub-resource rows (#831 R5)', () => {
     t.capture.stop();
   });
 
+  it('refills at 10 resources per second: a drained burst admits exactly 10 more after one second', () => {
+    const t = start();
+    t.f.deliver(...Array.from({ length: 100 }, (_, i) => entry(i)));
+    expect(t.rows).toHaveLength(200);
+    t.f.deliver(...Array.from({ length: 20 }, (_, i) => entry(200 + i)));
+    expect(t.rows).toHaveLength(200); // no time has passed: nothing admitted
+    t.f.tick(1000);
+    monoTick += 1000;
+    t.f.deliver(...Array.from({ length: 20 }, (_, i) => entry(300 + i)));
+    expect(t.rows).toHaveLength(220); // 10 more pairs
+    t.capture.stop();
+  });
+
+  it('drops a pair whose time the frame would have to clamp (a broken time origin), never sending a pair with finish before ts', () => {
+    const rows: string[] = [];
+    const f = fakeEnv();
+    const capture = startFrameCapture(base, undefined, {
+      global: sinkGlobal(rows),
+      timeOrigin: 1_700_000_000_000,
+      resourceTimingEnv: { ...f.env, timeOrigin: 1e18 } as never,
+    });
+    f.deliver(entry(1));
+    expect(rows).toEqual([]);
+    capture.stop();
+  });
+
+  it('reports the first over-ceiling pair once through onError', () => {
+    const seen: unknown[] = [];
+    const rows: string[] = [];
+    const f = fakeEnv();
+    const capture = startFrameCapture(base, (e) => seen.push(e), {
+      global: sinkGlobal(rows),
+      timeOrigin: 1_700_000_000_000,
+      resourceTimingEnv: f.env as never,
+    });
+    const big = (i: number) =>
+      entry(i, { name: `https://cdn.test/${'a'.repeat(1_200_000)}${i}.js` });
+    f.deliver(big(1), big(2));
+    expect(seen).toHaveLength(1);
+    capture.stop();
+  });
+
+  it('stop() sends the entries still waiting out the failed-load hold, and so does pagehide (the handler is removed at stop)', () => {
+    const listeners: Array<() => void> = [];
+    const rows: string[] = [];
+    const f = fakeEnv();
+    const g = {
+      ...sinkGlobal(rows),
+      addEventListener: (type: string, h: () => void) => {
+        if (type === 'pagehide') listeners.push(h);
+      },
+      removeEventListener: (type: string, h: () => void) => {
+        if (type === 'pagehide') listeners.splice(listeners.indexOf(h), 1);
+      },
+    };
+    const capture = startFrameCapture(base, undefined, {
+      global: g,
+      timeOrigin: 1_700_000_000_000,
+      resourceTimingEnv: f.env as never,
+    });
+    expect(listeners).toHaveLength(1);
+    // a failed load is held (the timer never fires in this fake): pagehide writes it
+    f.deliver(entry(1, { responseStatus: 404 }));
+    expect(rows).toHaveLength(0);
+    listeners[0]?.();
+    expect(rows).toHaveLength(2);
+    // and stop() writes whatever is held then
+    f.deliver(entry(2, { responseStatus: 0 }));
+    expect(rows).toHaveLength(2);
+    capture.stop();
+    expect(rows).toHaveLength(4);
+    expect(listeners).toHaveLength(0);
+  });
+
   it('stop() releases the observer and flushes held rows; later entries are not sent', () => {
     const t = start();
     t.capture.stop();
