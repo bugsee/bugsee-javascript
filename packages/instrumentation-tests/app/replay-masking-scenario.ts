@@ -28,7 +28,12 @@ let provider: ReturnType<typeof createReplayCaptureProvider> | undefined;
 
 function startRaw(): void {
   // `__record` carries extra rrweb options that are not masking (e.g. the canvas config) straight to `record()`.
-  const { __record: extra, ...masking } = options as { __record?: Record<string, unknown> };
+  // `__keepIframeSrc` stands for `keepIframeSrcFn: () => true` (a function cannot cross `page.evaluate`).
+  const {
+    __record: extra,
+    __keepIframeSrc: keepIframeSrc,
+    ...masking
+  } = options as { __record?: Record<string, unknown>; __keepIframeSrc?: boolean };
   stopRaw = record({
     ...resolveReplayMaskingOptions(masking, {
       onError: (error) => {
@@ -36,6 +41,7 @@ function startRaw(): void {
       },
     }),
     ...extra,
+    ...(keepIframeSrc ? { keepIframeSrcFn: () => true } : {}),
     recordCrossOriginIframes: false,
     emit: (event: eventWithTime) => {
       w.__rm.events.push(event);

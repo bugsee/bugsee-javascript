@@ -21534,7 +21534,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  rrdom@2.4.1:
+  rrdom@2.4.2:
     dependencies:
       rrweb-snapshot: 2.4.2
 
@@ -21542,11 +21542,11 @@ snapshots:
 
   rrweb-cssom@0.8.0: {}
 
-  rrweb-snapshot@2.4.1:
+  rrweb-snapshot@2.4.2:
     dependencies:
       postcss: 8.5.34
 
-  rrweb@2.4.1:
+  rrweb@2.4.2:
     dependencies:
       '@rrweb/types': 2.4.2
       '@rrweb/utils': 2.4.2

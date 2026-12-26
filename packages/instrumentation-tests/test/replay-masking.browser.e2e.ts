@@ -1336,9 +1336,27 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       await settle(500);
       const events = await dump();
       expect(events).toContain('URL_CONTROL');
+      // controls: both urls of the style attribute ARE recorded (made absolute, their query scrubbed), the harness sees them
+      expect(events).toContain('/img/p(1).png');
+      expect(events).toContain('/img/r(3).png');
       expect(events.match(/URLWS_SECRET[A-Z_]*/g) ?? []).toEqual([]);
     });
   }
+
+  // The SDK's own default refuses every iframe `src` (rrweb's `keepIframeSrcFn` default), so the `src` next to a `srcdoc` is
+  // only visible when a host keeps `src` values: with `keepIframeSrcFn: () => true` the 2.4.2 recorder (#2103) still leaves the
+  // inactive `src` of an iframe whose `srcdoc` document is recorded out of the recording (replay would load a page the browser
+  // never showed). Raw mode: the option goes straight to `record()`.
+  it('an iframe with srcdoc and a src, with every src kept (raw): the inactive src is not recorded', async () => {
+    await open();
+    await mountSrcdocFrame();
+    await start('raw', { blockSelector: '.cb', __keepIframeSrc: true });
+    await settle(500);
+    const events = await dump();
+    expect(events).toContain('CONTROL_SRCDOC');
+    expect(events).not.toContain('"srcdoc"');
+    expect(events).not.toContain('/f1.html');
+  });
 
   it('control: an iframe with srcdoc and masking switched off: the document is recorded in the clear, still never the attribute, the blocked element still blocked', async () => {
     await open();
