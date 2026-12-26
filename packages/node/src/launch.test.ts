@@ -575,6 +575,98 @@ describe('launch', () => {
     }
   });
 
+  describe('a relaunch applies the CURRENT launch body policy to the node:http interceptor singleton (#839)', () => {
+    /** One loopback POST through the real (patched) node:http; resolves with the request body the capture recorded. */
+    async function postAndRead(
+      options: Partial<BugseeLaunchOptions>,
+      body: string,
+      relaunchFrom?: Partial<BugseeLaunchOptions>,
+    ): Promise<{ body: string | undefined; reason: string | undefined; read: boolean }> {
+      const server: Server = createServer((req, res) => {
+        req.on('data', () => {});
+        req.on('end', () => {
+          res.writeHead(200);
+          res.end('ok');
+        });
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        if (relaunchFrom !== undefined) {
+          // the FIRST launch: it creates the process-singleton interceptor with its policy, then stops
+          const first = launchTracked(
+            'tok',
+            baseOptions({ captureNetwork: true, captureStore: memStore(), ...relaunchFrom }),
+          );
+          await first.stop();
+        }
+        const store = memStore();
+        launchTracked(
+          'tok',
+          baseOptions({ captureNetwork: true, captureStore: store, ...options }),
+        );
+        await new Promise<void>((resolve, reject) => {
+          const req = http.request(
+            `${origin}/x`,
+            { method: 'POST', headers: { 'content-type': 'text/plain' } },
+            (res) => {
+              res.on('data', () => {});
+              res.on('end', () => resolve());
+            },
+          );
+          req.on('error', reject);
+          req.end(body);
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        const sent = (await drain(store, 'network'))?.find(
+          (e) => (e.data as { override?: boolean }).override === true,
+        )?.data as { custom?: { body?: string; no_body_reason?: string } } | undefined;
+        return {
+          body: sent?.custom?.body,
+          reason: sent?.custom?.no_body_reason,
+          read: sent !== undefined,
+        };
+      } finally {
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    }
+
+    it('on -> off: the relaunch that turns bodies OFF captures none (a privacy fail-open otherwise)', async () => {
+      const seen = await postAndRead({ captureNetworkBodies: false }, 'secret body', {
+        captureNetworkBodies: true,
+      });
+      expect(seen.body).toBeUndefined();
+      expect(seen.read).toBe(false); // not merely a blanked body: the interceptor never read one
+    });
+
+    it('off -> on: the relaunch that turns bodies ON captures them', async () => {
+      const seen = await postAndRead({ captureNetworkBodies: true }, 'now captured', {
+        captureNetworkBodies: false,
+      });
+      expect(seen.body).toBe('now captured');
+    });
+
+    it('a smaller read limit on the relaunch is honored (over-cap is dropped)', async () => {
+      const seen = await postAndRead({ maxNetworkBodySize: 5 }, 'way too long', {
+        maxNetworkBodySize: 1000,
+      });
+      expect(seen.body).toBeUndefined();
+      expect(seen.reason).toBe('size_too_large');
+    });
+
+    it('a larger read limit on the relaunch is honored', async () => {
+      const seen = await postAndRead({ maxNetworkBodySize: 1000 }, 'way too long', {
+        maxNetworkBodySize: 5,
+      });
+      expect(seen.body).toBe('way too long');
+    });
+
+    it('a relaunch that states nothing gets the defaults, not the previous launch policy', async () => {
+      const seen = await postAndRead({}, 'default policy', { captureNetworkBodies: false });
+      expect(seen.body).toBe('default policy');
+    });
+  });
+
   it('captures console output as log entries (captureLogs default on)', async () => {
     const store = memStore();
     launchTracked('tok', baseOptions({ captureStore: store }));
