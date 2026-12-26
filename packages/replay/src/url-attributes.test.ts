@@ -1196,6 +1196,44 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(scrubbed(parenAtCap)).toBe(`a:url(${R})${X(40)}*/ url(/q?key=${R}) c:d) e:f`);
     });
 
+    it('the comment-end memo: a cache hit needs the query inside the remembered window (pinned output)', () => {
+      expect(scrubbed(`x{b:url(a'(/*c*/url(")/*d*/))} .y{c:url(/q?key=SECRET)}"`)).toBe(
+        `x{b:url(${R}`,
+      );
+    });
+
+    it('the comment-end memo: a text with no terminator after a position answers "none" from that position on, not from 0', () => {
+      const s = (k: number) =>
+        `a:url(/a'(1 url("x)((((((((((((/*c*/"\n' /*) '${')'.repeat(k)} b{c:url(/p?key=S)}`;
+      expect(scrubbed(s(13))).toBe(`a:url(${R}) b{c:url(/p?key=${R})}`);
+      expect(scrubbed(s(14))).toBe(`a:url(${R})) b{c:url(/p?key=${R})}`);
+    });
+
+    it('the comment-end memo does not carry over from one text to the next', () => {
+      const a = `x{b:url(a'(/*c*/url(")/*d*/))} .y{c:url(/q?key=SECRET)}"`;
+      const unclosed = `a:url(/a'(1 /*)/*)/*)`;
+      const closed = `a:url(/a'(1 /*c*/ url(/q?key=SECRETZ)`;
+      const fresh = [scrubbed(a), scrubbed(unclosed), scrubbed(closed)];
+      expect([
+        scrubbed(unclosed),
+        scrubbed(closed),
+        scrubbed(a),
+        scrubbed(unclosed),
+        scrubbed(closed),
+      ]).toEqual([fresh[1], fresh[2], fresh[0], fresh[1], fresh[2]]);
+      expect(fresh[2]).not.toContain('SECRETZ');
+    });
+
+    it('known limit (#845, a head-only regression against main): a url( inside a top-level string is still read as a url, so the image-set( after the string is hidden', () => {
+      // `'url(()url("))'` is one string; the real `image-set("/p?key=SECRET" 1x)` follows it. main redacts it by luck.
+      expect(scrubbed(`'url(()url("))'image-set("/p?key=SECRET" 1x)`)).toBe(
+        `'url(${R}/p?key=SECRET" 1x)`,
+      );
+      expect(scrubbed('url(()"")"image-set(\\)("image-set("?key=SECRETDQ')).toBe(
+        `url(${R})"image-set(\\)("image-set("?key=SECRETDQ`,
+      );
+    });
+
     it('a long non-blank token is never a function opener: it resets the string-argument flag', () => {
       // url('...200 chars...') is a string argument; the later quote is then NOT one (the flag is false after the long string)
       expect(scrubbed(`a:url(/p(1 url('${X(200)}' "${X(8200)})k" c:d\n;e:f`)).toBe(

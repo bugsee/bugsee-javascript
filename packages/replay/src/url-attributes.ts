@@ -155,6 +155,7 @@ function scrubSrcset(value: string): string {
  * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes.
  */
 function scrubCssUrls(value: string): string {
+  resetCommentMemo();
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
   const open = URL_OPENER;
   open.lastIndex = 0;
@@ -421,7 +422,14 @@ function imageSetEnd(value: string, open: number): number {
   return value.length; // not closed within two body lengths: fail closed, the rest of the text is covered
 }
 
-const commentMemo = { value: '', none: Number.POSITIVE_INFINITY, lo: -1, idx: -1 };
+const commentMemo = { none: Number.POSITIVE_INFINITY, lo: -1, idx: -1 };
+
+/** The memo belongs to ONE text: it is cleared when a scan of a text starts and ends (it never keeps a stylesheet alive). */
+function resetCommentMemo(): void {
+  commentMemo.none = Number.POSITIVE_INFINITY;
+  commentMemo.lo = -1;
+  commentMemo.idx = -1;
+}
 
 /**
  * The index of the first comment terminator at or after `from` (-1: none). Remembers the last answer (and the earliest position known to have
@@ -429,12 +437,6 @@ const commentMemo = { value: '', none: Number.POSITIVE_INFINITY, lo: -1, idx: -1
  */
 function commentEnd(value: string, from: number): number {
   const memo = commentMemo;
-  if (memo.value !== value) {
-    memo.value = value;
-    memo.none = Number.POSITIVE_INFINITY;
-    memo.lo = -1;
-    memo.idx = -1;
-  }
   if (from >= memo.none) return -1;
   if (memo.idx >= from && from >= memo.lo) return memo.idx;
   const index = value.indexOf('*/', from);
@@ -526,7 +528,11 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */
 function scrubCss(value: string): string {
-  return scrubImageSets(scrubCssUrls(value));
+  try {
+    return scrubImageSets(scrubCssUrls(value));
+  } finally {
+    resetCommentMemo();
+  }
 }
 
 /**
@@ -535,6 +541,7 @@ function scrubCss(value: string): string {
  * characters, and the search for the next opener resumes where this scan stopped (nothing is read twice).
  */
 function scrubImageSets(value: string): string {
+  resetCommentMemo();
   const open = IMAGE_SET_OPENER;
   open.lastIndex = 0;
   let out = '';
