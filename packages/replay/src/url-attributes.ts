@@ -534,7 +534,11 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
   let nameAt = at;
   if (startsNumber) {
     nameAt = at + 1;
-    while (nameAt < value.length && (isDigit(value[nameAt]) || value[nameAt] === '.')) nameAt += 1;
+    while (isDigit(value[nameAt])) nameAt += 1;
+    if (value[nameAt] === '.' && isDigit(value[nameAt + 1])) {
+      nameAt += 1; // a `.` joins the number only before a digit (`1.image-set(` is `1`, `.`, then a function)
+      while (isDigit(value[nameAt])) nameAt += 1;
+    }
     if (value[nameAt] === '%') return nameAt + 1;
   }
   const dash = value[nameAt] === '-';

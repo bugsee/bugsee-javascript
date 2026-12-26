@@ -118,7 +118,11 @@ function urlRanges(s: string): Array<[number, number]> {
     ) {
       // number(+dimension)
       let j = i + 1;
-      while (j < n && /[0-9.]/.test(s[j] as string)) j++;
+      while (j < n && /[0-9]/.test(s[j] as string)) j++;
+      if (s[j] === '.' && /[0-9]/.test(s[j + 1] ?? '')) {
+        j++;
+        while (j < n && /[0-9]/.test(s[j] as string)) j++;
+      }
       if (startsIdent(j)) {
         j = consumeName(j)[1];
       } else if (s[j] === '%') j++;
@@ -1337,6 +1341,61 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       ],
     ])('#845 (exact): %s', (_label, input, expected) => {
       expect(scrubbed(input)).toBe(expected);
+    });
+
+    // an unquoted url( with a quote in it inside an image-set( is read the way a browser does: pass 1 must find the opener itself
+    // (pass 2's character scan pairs the quote as a string), so each character that may or may not start the name is pinned
+    const QUOTED_URL_IN_SET = 'url(a"b) "/q?key=S1" 1x)';
+    it.each([
+      '-webkit-image-set(',
+      'IMAGE-SET(',
+      'b/image-set(',
+      '@image-set(',
+      '[image-set(',
+      '`image-set(',
+      '{image-set(',
+      '^image-set(',
+      'x1.image-set(',
+      '\\\nimage-set(',
+      '/**/*image-set(',
+      'a:1.image-set(',
+    ])('#845: %j is an image-set( opener even with a quote-carrying url( inside', (opener) => {
+      expect(scrubbed(`${opener}${QUOTED_URL_IN_SET}`)).toBe(`${opener}url(a"b) "/q?key=${R}"`);
+    });
+
+    it.each([
+      '-\\image-set(',
+      '_image-set(',
+      'éimage-set(',
+    ])('#845: %j is part of a longer name, not an opener (nothing a browser requests)', (prefix) => {
+      expect(scrubbed(`${prefix}${QUOTED_URL_IN_SET}`)).toBe(`${prefix}url(a"b) "/q?key=S1"`);
+    });
+
+    it.each([
+      [
+        'a nested function inside the set',
+        'image-set(x(url(a"b)) "/q?key=S1" 1x)',
+        `image-set(x(url(a"b)) "/q?key=${R}"`,
+      ],
+      [
+        'an image-set( inside an image-set(',
+        'image-set(image-set(url(a"b) "/q?key=S2" 1x) "/q?key=S1" 1x)',
+        `image-set(image-set(url(a"b) "/q?key=${R}" 1x) "/q?key=${R}"`,
+      ],
+      [
+        'a hex escape that is not a hex digit ends the name',
+        '\\75Grl(/p?key=S1)',
+        '\\75Grl(/p?key=S1)',
+      ],
+    ])('#845 (exact): %s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    it('#845: a decimal number before an opener is one token, a lone . after a number is not part of it', () => {
+      expect(scrubbed('a:1.5 url(/p?key=S1) b:2.25px url(/q?key=S2)')).toBe(
+        `a:1.5 url(/p?key=${R}) b:2.25px url(/q?key=${R})`,
+      );
+      expect(scrubbed('a:1.5.url(/p?key=S1)')).toBe(`a:1.5.url(/p?key=${R})`);
     });
 
     it('#845: an opener at the very start of a body just over the bound is found by the search pass', () => {
