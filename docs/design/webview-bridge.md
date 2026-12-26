@@ -415,14 +415,14 @@ reuses the channel, discards one full drain (the stopped session's leftovers, it
 the channel is closed and the new document restarts at `sink()`.
 
 **The drain secret (amended 2026-12-26).** `drain` takes the CURRENT launch's `controlNonce` as its first argument, the same secret that
-guards `control()`: it reaches the bundle only from native (the injected options), is never posted and never leaves the closed
-`__bugsee_bridge` closure. The compare is constant time. A missing, wrong or non-string argument (the `latePortToken` included), or a launch
+guards `control()`: it reaches the bundle only from native (the injected options), is never posted and is held only in the bundle's closure
+(compared through intrinsics pinned at load, so a replaced `String.prototype.charCodeAt` does not see it). The compare is constant time. A missing, wrong or non-string argument (the `latePortToken` included), or a launch
 without a `controlNonce`, answers `null`, removes nothing and is reported once per launch through `onError` as `{kind:'drain_rejected'}`. The
-secret outlives `stop()` (native drains the stopped session's leftovers) and is replaced by the next launch's. `sink()` takes no argument.
+secret is the FIRST non-empty `controlNonce` of the global: it outlives `stop()` (native drains the stopped session's leftovers) and a later `launch` (a page's, with a nonce of its own) cannot replace it; native keeps one nonce per WebView across stop/launch. `sink()` takes no argument.
 
 **Stated limits.** A page that ran before the bundle may have tampered with built-ins or planted a fake `BugseeBridge` or
 `__bugsee_bridge` (already true for late injection). `sink()` is callable by any page script, like `snapshot()`, and only says which transport is in use; `drain` needs the `controlNonce`, so a page that
-has not seen the injected options cannot read or consume held rows (a page-planted sink on a late Android page could still receive new ones). Where the host declares a `webkit` transport the sink exists from the start and nothing is held, so there is nothing to drain. A forged doorbell costs one rate-limited read.
+has not seen the injected options cannot read or consume held rows, except a page that tampered with built-ins (`Object.keys` and the like) BEFORE the bundle was injected, which can see the options object as the bundle reads it (the stated limit above) (a page-planted sink on a late Android page could still receive new ones). Where the host declares a `webkit` transport the sink exists from the start and nothing is held, so there is nothing to drain. A forged doorbell costs one rate-limited read.
 
 ## 13. Deferred / open
 

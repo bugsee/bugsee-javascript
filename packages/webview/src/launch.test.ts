@@ -1428,21 +1428,56 @@ describe('launch (webview)', () => {
           void empty.stop();
         });
 
-        it("the secret is the CURRENT launch's controlNonce: it survives stop() for the leftovers and a relaunch replaces it", async () => {
+        it("the secret is the first launch's controlNonce: it survives stop() for the leftovers and a later launch (the page's) cannot replace it", async () => {
           const { global } = lateGlobal();
           const a = launch('tok', baseOptions({ controlNonce: NONCE, global, carrier: {} }));
           await a.stop();
+          track('tok', baseOptions({ controlNonce: 'page-chosen', global, carrier: {} }));
+          expect(api(global).drain('page-chosen')).toBeNull();
+          const out = JSON.parse(api(global).drain(NONCE) as string) as { m: Array<{ k: string }> };
+          expect(out.m.map((m) => m.k)).toContain('bye');
+          expect(out.m[0]?.k).toBe('hello');
+        });
+
+        it('an empty controlNonce is no secret: drain("") stays null, and a rejection is told again on the next launch', async () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const a = launch(
+            'tok',
+            baseOptions({ controlNonce: '', global, carrier: {}, onError: (e) => errors.push(e) }),
+          );
+          expect(api(global).drain('')).toBeNull();
+          await a.stop();
+          track(
+            'tok',
+            baseOptions({ controlNonce: '', global, carrier: {}, onError: (e) => errors.push(e) }),
+          );
+          expect(api(global).drain('')).toBeNull();
           expect(
-            (JSON.parse(api(global).drain(NONCE) as string) as { m: Array<{ k: string }> }).m.map(
-              (m) => m.k,
-            ),
-          ).toEqual(['hello', 'bye']);
-          track('tok', baseOptions({ controlNonce: 'second-nonce', global, carrier: {} }));
-          expect(api(global).drain(NONCE)).toBeNull(); // the old launch's secret no longer opens it
-          expect(
-            (JSON.parse(api(global).drain('second-nonce') as string) as { m: Array<{ k: string }> })
-              .m[0]?.k,
-          ).toBe('hello');
+            errors.filter((e) => (e as { kind?: string }).kind === 'drain_rejected'),
+          ).toHaveLength(2);
+        });
+
+        it('a page that replaces String.prototype.charCodeAt never sees the secret', () => {
+          const { global } = lateGlobal();
+          track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, latePortToken: TOKEN }),
+          );
+          const original = String.prototype.charCodeAt;
+          const seen: string[] = [];
+          String.prototype.charCodeAt = function (this: string, i: number): number {
+            seen.push(String(this));
+            return original.call(this, i);
+          };
+          try {
+            for (let n = 1; n <= NONCE.length + 1; n += 1) {
+              api(global).drain('a'.repeat(n));
+            }
+          } finally {
+            String.prototype.charCodeAt = original;
+          }
+          expect(seen).not.toContain(NONCE);
         });
 
         it('a launch whose controlNonce is not a string disables the pull', () => {

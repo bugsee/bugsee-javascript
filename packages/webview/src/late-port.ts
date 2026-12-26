@@ -55,6 +55,9 @@ export function ringDoorbell(
   }
 }
 
+/** Pinned at load: a page that replaces `String.prototype.charCodeAt` afterwards must not receive the secret as `this`. */
+const pinnedCharCodeAt = String.prototype.charCodeAt;
+
 /** Constant-time string comparison (equal length is not secret: the token's length is fixed). */
 export function sameToken(given: unknown, token: string): boolean {
   if (typeof given !== 'string' || given.length !== token.length) {
@@ -62,7 +65,9 @@ export function sameToken(given: unknown, token: string): boolean {
   }
   let difference = 0;
   for (let i = 0; i < token.length; i += 1) {
-    difference |= given.charCodeAt(i) ^ token.charCodeAt(i);
+    difference |=
+      (ReflectApply(pinnedCharCodeAt, given, [i]) as number) ^
+      (ReflectApply(pinnedCharCodeAt, token, [i]) as number);
   }
   return difference === 0;
 }

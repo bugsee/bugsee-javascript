@@ -462,9 +462,9 @@ interface BridgeSlot {
   /** What a pull has already told the host this launch: each diagnostic once, because the page picks how often it drains (and with what limit). */
   reported: { stale: boolean; oversize: boolean; rejected: boolean };
   /**
-   * The CURRENT launch's `controlNonce`: the secret `drain` requires. It reaches the bundle only from native (injected options), is never posted
+   * The `controlNonce` of this global's FIRST launch: the secret `drain` requires. It reaches the bundle only from native (injected options), is never posted
    * and is not on the page's event path; a page that does not have it gets `null` and removes nothing. It outlives `stop()` (native drains the
-   * stopped session's leftovers) and is replaced by the next launch's; a launch without one disables the pull.
+   * stopped session's leftovers) and a later launch (a page's) cannot replace it; no controlNonce at all disables the pull.
    */
   drainSecret?: string;
 }
@@ -707,10 +707,15 @@ export function launchWithSeams(
   // immediately (native is the ring + bundler). No transport / upload pipeline / bundle store / IndexedDB.
   bridgeSlot.report = options.onError;
   bridgeSlot.reported = { stale: false, oversize: false, rejected: false };
-  bridgeSlot.drainSecret =
-    typeof options.controlNonce === 'string' && options.controlNonce !== ''
-      ? options.controlNonce
-      : undefined;
+  // The first non-empty controlNonce of this global is the drain secret for good: a page that calls `launch` again after `stop()` with a nonce
+  // of its own must not be able to replace it (native keeps one nonce per WebView across stop/launch).
+  if (
+    bridgeSlot.drainSecret === undefined &&
+    typeof options.controlNonce === 'string' &&
+    options.controlNonce !== ''
+  ) {
+    bridgeSlot.drainSecret = options.controlNonce;
+  }
   const bridge = createHostBridge({
     global,
     ring: bridgeSlot.ring,
