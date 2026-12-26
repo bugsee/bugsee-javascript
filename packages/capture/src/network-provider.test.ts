@@ -321,6 +321,41 @@ describe('createNetworkCaptureProvider', () => {
       expect(before?.initiator).toBeTruthy();
     });
 
+    it('a throwing filter on resource rows reports ONCE per session, yet every row is still dropped safely', async () => {
+      const store = mkStore();
+      const source = mkSource();
+      const onError = vi.fn();
+      const filters = createFilterStore(onError);
+      filters.network = (e) => {
+        if (e.mechanism === 'resource') throw new Error('bad');
+        return e;
+      };
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const id of ['p1', 'p2', 'p3']) for (const e of pairOf(id)) source.emit(e.type, e);
+      // each throwing `before` drops its pair; each `complete` is then written through the sanitizer only when its before was kept: none
+      expect(await drainNetwork(store)).toBeUndefined();
+      expect(onError).toHaveBeenCalledTimes(1);
+      // an ordinary request's filter throw is unaffected: still reported each time
+      filters.network = () => {
+        throw new Error('other');
+      };
+      source.emit('complete', netEvent({ id: 'n1' }));
+      source.emit('complete', netEvent({ id: 'n2' }));
+      expect(onError).toHaveBeenCalledTimes(3);
+      // a new session (stop, start) reports again, once
+      filters.network = (e) => {
+        if (e.mechanism === 'resource') throw new Error('bad');
+        return e;
+      };
+      p.stop();
+      p.start(options);
+      for (const id of ['p4', 'p5']) for (const e of pairOf(id)) source.emit(e.type, e);
+      expect(onError).toHaveBeenCalledTimes(4);
+    });
+
     it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {
       for (const tamper of [
         (e: NetworkEvent) => ({ ...e, finish: undefined }),

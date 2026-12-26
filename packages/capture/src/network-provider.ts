@@ -168,6 +168,8 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   /** The latest sub-resource pair's `before` decision (its two rows go out back to back). */
   #resourcePair: { id: string; kept: boolean; finish: number | undefined } | undefined;
   #pairOfComplete: { id: string; finish: number | undefined } | undefined;
+  /** A throwing user filter on resource rows is reported once per session (every throw still drops the row): a page loads hundreds. */
+  #resourceFilterErrorReported = false;
   #sanitizeDefault = true;
   #captureBodies = true;
   #maxBodyBytes = 20480;
@@ -196,6 +198,7 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   }
 
   protected onStart(options: OptionsContainer): void {
+    this.#resourceFilterErrorReported = false; // a new session reports again
     // The built-in PII sanitizer is gated by its option (default on); a user network filter supersedes
     // it entirely (Android XOR rule — the exact same rule as Android's BugseeCaptureDataProviderNetwork:
     // installing a filter callback there ALSO fully replaces, rather than composes with, the SDK's own
@@ -251,7 +254,17 @@ class NetworkCaptureProvider extends CaptureProviderBase {
         // A veto of a pair's `complete` is not honoured (its `before` is already out): it is written, redacted.
         // The filter gets a COPY of a resource row: an edit in place must not change what the pair checks below compare against.
         let out = filters?.network
-          ? runFilter(filters.network, isResource ? { ...event } : event, filters.onError)
+          ? runFilter(
+              filters.network,
+              isResource ? { ...event } : event,
+              isResource
+                ? (error) => {
+                    if (this.#resourceFilterErrorReported) return;
+                    this.#resourceFilterErrorReported = true;
+                    filters.onError(error);
+                  }
+                : filters.onError,
+            )
           : this.#sanitizeDefault
             ? sanitize(event)
             : event;
