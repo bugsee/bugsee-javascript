@@ -1699,6 +1699,63 @@ describe('launch (webview)', () => {
           expect(seen).not.toContain(NONCE);
         });
 
+        it('a page that replaces Array.prototype.join/splice after load never receives the held rows as this', () => {
+          const { global } = lateGlobal();
+          track(
+            'tok',
+            baseOptions({ controlNonce: NONCE, global, carrier: {}, captureNonce: 'cap-nonce' }),
+          );
+          const origJoin = Array.prototype.join;
+          const origSplice = Array.prototype.splice;
+          const seen: unknown[][] = [];
+          Array.prototype.join = function (this: unknown[], sep?: string): string {
+            seen.push([...this]);
+            return origJoin.call(this, sep);
+          };
+          Array.prototype.splice = function (
+            this: unknown[],
+            ...args: [number, number]
+          ): unknown[] {
+            seen.push([...this]);
+            return origSplice.apply(this, args);
+          };
+          let answer: ReturnType<typeof drained>;
+          try {
+            answer = drained(global);
+          } finally {
+            Array.prototype.join = origJoin;
+            Array.prototype.splice = origSplice;
+          }
+          expect(answer.m.map((m) => m.k)).toContain('hello');
+          expect(
+            seen.filter((a) => JSON.stringify(a).includes('hello')),
+          ).toEqual([]);
+        });
+
+        it('a stopped sub-frame launch hears no more of what a page-driven drain reports (ownership-checked clear)', async () => {
+          const { global } = lateGlobal();
+          const win = fakeEventTarget();
+          Object.assign(win.target, {
+            self: win.target,
+            top: { other: true },
+            parent: { postMessage: vi.fn() },
+          });
+          const errors: unknown[] = [];
+          const sub = launch(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              window: win.target as unknown as WindowEvents,
+              onError: (e) => errors.push(e),
+            }),
+          );
+          await sub.stop();
+          api(global).drain('wrong');
+          expect(errors).toEqual([]);
+        });
+
         it('a launch whose controlNonce is not a string disables the pull', () => {
           const { global } = lateGlobal();
           track('tok', baseOptions({ controlNonce: 7 as never, global, carrier: {} }));

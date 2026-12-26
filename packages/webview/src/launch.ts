@@ -75,6 +75,7 @@ import {
 } from '@bugsee/core';
 import { BugseeOption, TraceName } from '@bugsee/protocol';
 import {
+  ArrayPrototypeJoin,
   JSONStringify,
   MathFloor,
   NumberIsFinite,
@@ -82,6 +83,7 @@ import {
   ObjectDefineProperty,
   ObjectFreeze,
   ObjectKeys,
+  ReflectApply,
   randomId,
   reportGuarded,
   withGuardedOnError,
@@ -511,7 +513,8 @@ function drainSlot(slot: BridgeSlot, secret: unknown, maxChars: unknown): string
     const asked =
       typeof maxChars === 'number' && NumberIsFinite(maxChars) ? MathFloor(maxChars) : 0;
     const limit = asked > DRAIN_ENVELOPE ? asked : DEFAULT_DRAIN_CHARS;
-    const drained = slot.ring.drain(slot.clock(), limit - DRAIN_ENVELOPE, JSONStringify);
+    // Nothing leaves the ring until the answer exists: a failure while building it must lose no row (peek, then commit).
+    const drained = slot.ring.peek(slot.clock(), limit - DRAIN_ENVELOPE, JSONStringify);
     if (drained.dropped > 0 && !slot.reported.stale) {
       slot.reported.stale = true;
       reportGuarded(slot.report, { kind: 'stale_rows_dropped', count: drained.dropped });
@@ -520,7 +523,9 @@ function drainSlot(slot: BridgeSlot, secret: unknown, maxChars: unknown): string
       slot.reported.oversize = true;
       reportGuarded(slot.report, { kind: 'drain_message_too_large', count: drained.oversize });
     }
-    return `{"m":[${drained.rows.join(',')}],"more":${drained.more}}`;
+    const answer = `{"m":[${ReflectApply(ArrayPrototypeJoin, drained.rows, [','])}],"more":${drained.more}}`;
+    drained.commit();
+    return answer;
     /* v8 ignore start -- defensive: nothing in the drain path throws (guarded clock, guarded report); native calls this through evaluateJavascript, so it must never throw */
   } catch {
     return EMPTY_DRAIN;
@@ -999,6 +1004,9 @@ export function launchWithSeams(
           neverThrow(() => stopping.stop(), options.onError);
         }
         clearShadowErrorSink(shadowSink);
+        if (bridgeSlot.report === options.onError) {
+          bridgeSlot.report = undefined; // as the top frame's stop: a stopped launch hears no more of what a page-driven pull reports
+        }
         return client.stop(timeout);
       },
     };

@@ -593,4 +593,42 @@ describe('createPendingRing — drain (#840)', () => {
     ring.push(s1, entry(3), 0);
     expect(ring.drain(undefined, 1000).rows).toEqual([entry(3)]);
   });
+
+  it('peek removes nothing until commit; a failure while building the answer keeps every row', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    for (const r of [entry(1), entry(2)]) ring.push(s1, r, 0);
+    expect(() =>
+      ring.peek(0, 1000, () => {
+        throw new Error('encoder failed');
+      }),
+    ).toThrow('encoder failed');
+    const peeked = ring.peek(0, 1000);
+    expect(peeked.rows).toEqual([entry(1), entry(2)]);
+    const again = ring.peek(0, 1000);
+    expect(again.rows).toEqual([entry(1), entry(2)]); // still held: nothing was committed
+    peeked.commit();
+    expect(ring.peek(0, 1000)).toMatchObject({ rows: [], more: false });
+  });
+
+  it('commit removes exactly the rows the answer accounted for, leaving the over-budget rest', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    for (const r of [entry(1), entry(2), entry(3)]) ring.push(s1, r, 0);
+    const budget = (entry(1).length + 1) * 2;
+    const peeked = ring.peek(0, budget);
+    expect(peeked).toMatchObject({ rows: [entry(1), entry(2)], more: true });
+    peeked.commit();
+    expect(ring.peek(0, 1000).rows).toEqual([entry(3)]);
+  });
+
+  it('aged and oversize rows count as accounted for and are removed by commit', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    const peeked = ring.peek(RING_MAX_AGE_MS + 1, 1000);
+    expect(peeked).toMatchObject({ rows: [], dropped: 1, more: false });
+    peeked.commit();
+    expect(ring.peek(0, 1000)).toMatchObject({ rows: [], dropped: 0, more: false });
+  });
 });

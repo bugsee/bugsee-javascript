@@ -81,3 +81,9 @@ export const JSONParse = JSON.parse;
 export const JSONStringify = JSON.stringify;
 export const StringFromCharCode = String.fromCharCode;
 export const StringFromCodePoint = String.fromCodePoint;
+
+// `this`-dependent prototype methods, pinned at load for the places that hold PRIVATE arrays of page-derived data (the WebView held-rows ring).
+// A page that replaces `Array.prototype.join`/`splice` AFTER the bundle loaded would otherwise receive the array as `this` on the next
+// call (the encoded rows carry the capture nonce). They are only ever called through `ReflectApply(ArrayPrototypeX, array, args)`.
+export const ArrayPrototypeJoin = Array.prototype.join;
+export const ArrayPrototypeSplice = Array.prototype.splice;

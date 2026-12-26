@@ -1,4 +1,4 @@
-import { ReflectApply } from '@bugsee/util';
+import { ArrayPrototypeSplice, ReflectApply } from '@bugsee/util';
 
 // The rows the top frame holds while the native sink is not attached yet (#838).
 //
@@ -64,6 +64,11 @@ export interface Drained {
   readonly more: boolean;
 }
 
+/** A drain not yet taken out of the ring: built first, removed by `commit()` once the caller holds the finished answer, so a failure loses nothing. */
+export interface Peeked extends Drained {
+  commit(): void;
+}
+
 export interface PendingRing {
   /**
    * Start a session. Rows held by an earlier session of a DIFFERENT transport key are dropped here: they were stamped for a sink the
@@ -86,6 +91,8 @@ export interface PendingRing {
    * itself). The returned `rows` are the encoded strings. A row whose encoding is longer than `maxChars` can never fit, so it is dropped and counted; a
    * row that merely does not fit NOW stays at the front for the next drain. Aged rows are dropped as in `take`.
    */
+  /** Like `drain`, but removes nothing until `commit()` is called: the caller assembles the whole answer first, and a failure on the way keeps every row. */
+  peek(now: number | undefined, maxChars: number, encode?: (raw: string) => string): Peeked;
   drain(now: number | undefined, maxChars: number, encode?: (raw: string) => string): Drained;
   readonly size: number;
 }
@@ -114,32 +121,59 @@ const kindOf = (raw: string): Kind => {
   }
 };
 
+// The held rows are page-derived data (stamped with the capture nonce) in an array the page can reach only through `Array.prototype`. Every
+// operation on it is done with indexed loops or with the methods pinned at load and called through `ReflectApply`, so a page that replaces
+// `Array.prototype.splice`/`shift`/`filter`/... afterwards never receives the array as `this`.
+const keep = (rows: readonly Held[], wanted: (row: Held, index: number) => boolean): Held[] => {
+  const out: Held[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (wanted(rows[i] as Held, i)) {
+      out[out.length] = rows[i] as Held;
+    }
+  }
+  return out;
+};
+const firstIndex = (
+  rows: readonly Held[],
+  found: (row: Held, index: number) => boolean,
+): number => {
+  for (let i = 0; i < rows.length; i += 1) {
+    if (found(rows[i] as Held, i)) {
+      return i;
+    }
+  }
+  return -1;
+};
+const removeAt = (rows: Held[], index: number, count: number): void => {
+  ReflectApply(ArrayPrototypeSplice, rows, [index, count]);
+};
+
 export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): PendingRing {
   let held: Held[] = [];
   let counter = 0;
-  return {
+  const ring: PendingRing = {
     get size(): number {
       return held.length;
     },
     beginSession(key): RingSession {
       counter += 1;
-      held = held.filter((row) => row.key === key);
+      held = keep(held, (row) => row.key === key);
       return { id: counter, key };
     },
     push(session, raw, at): boolean {
       const kind = kindOf(raw);
       if (kind === 'secure') {
-        held = held.filter((row) => row.session !== session.id || row.kind !== 'secure');
+        held = keep(held, (row) => row.session !== session.id || row.kind !== 'secure');
       }
-      held.push({ raw, at, session: session.id, key: session.key, kind });
+      held[held.length] = { raw, at, session: session.id, key: session.key, kind };
       if (held.length <= maxBuffer) {
         return false;
       }
       // Capture rows go first (the oldest is the one most likely already too old). `hello`, `blackout`, `report` and `secure` carry state native
       // cannot recover, so they are touched only when nothing else is left: then a `blackout` that a newer one supersedes (no state is lost), the newest `report` (the oldest are kept), a stopped session's `bye`, and last whatever is oldest (never the newest `blackout`'s state while anything else is left).
-      const ordinary = held.findIndex((row) => row.kind === 'row' || row.kind === 'input');
+      const ordinary = firstIndex(held, (row) => row.kind === 'row' || row.kind === 'input');
       if (ordinary !== -1) {
-        held.splice(ordinary, 1);
+        removeAt(held, ordinary, 1);
         return false;
       }
       // `blackout` is latest-wins state: an OLDER one is superseded by the newest, so it goes (coalescing, no state lost); the newest never does.
@@ -149,11 +183,12 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
           newestBlackout = i;
         }
       }
-      const superseded = held.findIndex(
+      const superseded = firstIndex(
+        held,
         (row, i) => row.kind === 'blackout' && i !== newestBlackout,
       );
       if (superseded !== -1) {
-        held.splice(superseded, 1);
+        removeAt(held, superseded, 1);
         return false;
       }
       let victim = -1;
@@ -166,17 +201,18 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         }
       }
       if (victim === -1) {
-        victim = held.findIndex((row) => row.kind === 'bye');
+        victim = firstIndex(held, (row) => row.kind === 'bye');
       }
       if (victim === -1) {
         // Nothing left but state: the oldest that is neither a `hello` nor the newest `blackout` (a `secure`, a `report`), else the oldest.
-        victim = held.findIndex((row, i) => row.kind !== 'hello' && i !== newestBlackout);
+        victim = firstIndex(held, (row, i) => row.kind !== 'hello' && i !== newestBlackout);
       }
-      held.splice(victim === -1 ? 0 : victim, 1);
+      removeAt(held, victim === -1 ? 0 : victim, 1);
       return true;
     },
     endSession(session): void {
-      held = held.filter(
+      held = keep(
+        held,
         (row) =>
           row.session !== session.id ||
           row.kind === 'hello' ||
@@ -184,15 +220,17 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
           row.kind === 'report',
       );
     },
-    drain(now, maxChars, encode = (raw: string): string => raw): Drained {
+    peek(now, maxChars, encode = (raw: string): string => raw): Peeked {
       let dropped = 0;
       let oversize = 0;
       const rows: string[] = [];
       let used = 0;
-      while (held.length > 0 && rows.length === 0) {
-        const first = (held[0] as Held).session;
-        while (held.length > 0 && (held[0] as Held).session === first) {
-          const row = held[0] as Held;
+      let consumed = 0; // how many held rows from the front this answer accounts for (sent, aged out or too large)
+      let more = false;
+      while (consumed < held.length && rows.length === 0) {
+        const first = (held[consumed] as Held).session;
+        while (consumed < held.length && (held[consumed] as Held).session === first) {
+          const row = held[consumed] as Held;
           if (isAged(row, now)) {
             dropped += 1;
           } else {
@@ -200,16 +238,39 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
             if (text.length > maxChars) {
               oversize += 1;
             } else if (used + text.length + 1 > maxChars && rows.length > 0) {
-              return { rows, dropped, oversize, more: true };
+              more = true;
+              break;
             } else {
-              rows.push(text);
+              rows[rows.length] = text;
               used += text.length + 1;
             }
           }
-          held.shift();
+          consumed += 1;
+        }
+        if (more) {
+          break;
         }
       }
-      return { rows, dropped, oversize, more: held.length > 0 };
+      const count = consumed;
+      return {
+        rows,
+        dropped,
+        oversize,
+        more: more || count < held.length,
+        commit: (): void => {
+          removeAt(held, 0, count);
+        },
+      };
+    },
+    drain(now, maxChars, encode): Drained {
+      const peeked = ring.peek(now, maxChars, encode);
+      peeked.commit();
+      return {
+        rows: peeked.rows,
+        dropped: peeked.dropped,
+        oversize: peeked.oversize,
+        more: peeked.more,
+      };
     },
     take(now): Taken | undefined {
       let dropped = 0;
@@ -219,11 +280,12 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         while (end < held.length && (held[end] as Held).session === first) {
           end += 1;
         }
-        const batch = held.splice(0, end);
+        const batch = ReflectApply(ArrayPrototypeSplice, held, [0, end]) as Held[];
         const rows: string[] = [];
-        for (const row of batch) {
+        for (let i = 0; i < batch.length; i += 1) {
+          const row = batch[i] as Held;
           if (!isAged(row, now)) {
-            rows.push(row.raw);
+            rows[rows.length] = row.raw;
           } else {
             dropped += 1;
           }
@@ -235,4 +297,5 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       return undefined;
     },
   };
+  return ring;
 }
