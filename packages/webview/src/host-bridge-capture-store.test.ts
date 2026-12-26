@@ -1,7 +1,8 @@
 import type { StoredEntry } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { HostBridge } from './host-bridge';
+import { createHostBridge, type HostBridge } from './host-bridge';
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
+import { createPendingRing, RING_MAX_AGE_MS } from './pending-ring';
 import type { EntryMessage } from './protocol';
 
 function recordingBridge() {
@@ -160,6 +161,30 @@ describe('createHostBridgeCaptureStore', () => {
     store.add(rec('network', wrapped('complete'))); // shares 3
     expect(msgs().map((m) => m.mono)).toEqual([1, 2, 3, 3]);
   });
+  it('a sub-resource pair the store posts while NO sink is attached is held whole and delivered however long it waited (the real wire shape, through the held-rows ring)', () => {
+    const ring = createPendingRing();
+    let clock = 0;
+    const real = createHostBridge({
+      global: {},
+      ring,
+      now: () => clock,
+      setTimeout: () => 1,
+      onError: () => undefined,
+    });
+    const store = createHostBridgeCaptureStore({ bridge: real, now: () => 5, timeOrigin: 900 });
+    const resource = (type: 'before' | 'complete') =>
+      JSON.stringify({ timestamp: 1, data: { mechanism: 'resource', type, id: 'p1' } });
+    store.add(rec('network', resource('before')));
+    clock = 1;
+    store.add(rec('network', resource('complete')));
+    store.add(rec('network', JSON.stringify({ mechanism: 'fetch', type: 'before', id: 'f1' })));
+    expect(ring.size).toBe(3);
+    const taken = ring.take(RING_MAX_AGE_MS + 10_000);
+    expect(taken?.dropped).toBe(1); // the ordinary fetch row aged out
+    expect(taken?.rows).toHaveLength(2); // both rows of the resource pair crossed
+    expect(taken?.rows.every((r) => r.includes('"mechanism":"resource"'))).toBe(true);
+  });
+
   describe('the envelope origin `o` (native drops every row without one)', () => {
     const originOf = (perf: unknown, opts: { now?: () => number; timeOrigin?: number } = {}) => {
       vi.stubGlobal('performance', perf);
