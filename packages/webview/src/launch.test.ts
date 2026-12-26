@@ -50,13 +50,14 @@ vi.mock('@bugsee/browser', async (importOriginal) => {
   return { ...actual, createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider) };
 });
 
-import type {
-  BatchMessage,
-  ByeMessage,
-  EntryMessage,
-  HelloMessage,
-  ReportMessage,
-  SecureMessage,
+import {
+  type BatchMessage,
+  type ByeMessage,
+  type EntryMessage,
+  type HelloMessage,
+  PROTOCOL_VERSION,
+  type ReportMessage,
+  type SecureMessage,
 } from './protocol';
 
 type AnyMsg =
@@ -844,7 +845,7 @@ describe('launch (webview)', () => {
         client.endBlackout();
         const msgs = blackoutMsgs(fake);
         expect(msgs.map((m) => m.a)).toEqual([false, true, false]); // the post-hello state, then the two changes
-        expect(msgs[1]?.b).toBe(1);
+        expect(msgs[1]?.b).toBe(PROTOCOL_VERSION);
         expect(typeof msgs[1]?.ts).toBe('number');
         expect(bridgeSchema.definitions.blackout.required).toEqual(['b', 'k', 'a', 'ts']);
       });
@@ -4403,10 +4404,11 @@ describe('secure views from a SUB-frame still reach native (the frame chain, thr
 
   it('composes the top frame’s own rects WITH a child frame’s bubbled rects into one `secure`', () => {
     const fake = fakeGlobal();
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const dom = topDocument(childWin);
     const win = fakeEventTarget();
     Object.assign(win.target, { self: win.target, top: win.target }); // this IS the top frame
+    childWin.parent = win.target; // a real child frame's parent is the composing window
     track(
       'tok',
       baseOptions({
@@ -4434,8 +4436,8 @@ describe('secure views from a SUB-frame still reach native (the frame chain, thr
   });
 
   it('ignores a bubble from a window that is NOT one of this frame’s iframes', () => {
-    // The security half: `BugseeBridge` aside, `postMessage` is reachable by anyone. Only a verified child
-    // iframe of THIS document may contribute rects — otherwise a hostile frame could inject or displace
+    // The security half: `BugseeBridge` aside, `postMessage` is reachable by anyone. Only a direct child
+    // window of THIS document may contribute rects — otherwise a hostile frame could inject or displace
     // the mask. (Removing rects is what would expose pixels.)
     const fake = fakeGlobal();
     const dom = topDocument({});

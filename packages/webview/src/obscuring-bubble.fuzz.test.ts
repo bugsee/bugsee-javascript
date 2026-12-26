@@ -66,8 +66,8 @@ const fakeDocument = (childWindow: unknown) => ({
 });
 
 const setup = () => {
-  const childWindow = { name: 'the-verified-child' };
   const win = fakeWindow();
+  const childWindow = { name: 'the-verified-child', parent: win }; // a real child frame's parent is this window
   const onCompose = vi.fn();
   const onError = vi.fn();
   const composer = createObscuringComposer({
@@ -87,7 +87,7 @@ const composedAreas = (onCompose: ReturnType<typeof vi.fn>): SecureArea[] =>
 
 describe('obscuring bubble — untrusted message handling (fuzz)', () => {
   /**
-   * A bubble is only accepted from a window that is the `contentWindow` of an iframe in THIS document.
+   * A bubble is only accepted from a DIRECT child window of THIS window (`source.parent === window`) or a window a frame element holds.
    * Any other sender is ignored — that is the check the module marks SECURITY.
    */
   it('ignores a bubble from any window that is not a verified child iframe', () => {
