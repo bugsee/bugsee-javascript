@@ -6,7 +6,9 @@
 // - every row is tagged with the SESSION it was posted in, and a take never mixes sessions: native can tell the leftovers of a
 //   stopped session from the new session's rows (whose first row is its `hello`) without a session id on the wire;
 // - a row older than `RING_MAX_AGE_MS` is dropped when it is taken, because native judges a row's age on arrival and would
-//   discard it (Android about 1-2 s, iOS 5 s); `hello` and `bye` are lifecycle messages and are never aged out.
+//   discard it (Android about 1-2 s, iOS 5 s); `hello`, `bye` and `blackout` are state messages and are never aged out (a dropped
+//   `blackout a:true` would leave native recording a page that asked to be dark). The age is HOLD time (the stamp taken when the row
+//   was pushed), never the row's own `ts`, so a legitimately back-dated row (a `resource` entry) is judged by how long it waited.
 
 /** Rows held while no sink is attached. */
 export const DEFAULT_MAX_BUFFER = 256;
@@ -14,12 +16,20 @@ export const DEFAULT_MAX_BUFFER = 256;
 /** A row older than this when it is taken is dropped, not sent: a 1 s margin under iOS's 5 s limit. */
 export const RING_MAX_AGE_MS = 4000;
 
-type Kind = 'hello' | 'bye' | 'row';
+type Kind = 'hello' | 'bye' | 'blackout' | 'row';
+
+/** One session's claim on the ring: the bridge that began it pushes and ends ONLY through it (a stale handle cannot touch a newer session). */
+export interface RingSession {
+  readonly id: number;
+  /** The declared transport of the bridge that began it (or `probe`): rows are never handed to a bridge of another transport. */
+  readonly key: string;
+}
 
 interface Held {
   readonly raw: string;
   readonly at: number;
   readonly session: number;
+  readonly key: string;
   readonly kind: Kind;
 }
 
@@ -30,42 +40,51 @@ export interface Taken {
 }
 
 export interface PendingRing {
-  /** Start a new session: rows pushed from now on belong to it. */
-  beginSession(): void;
-  /** Hold one row (already stamped) for the current session; the oldest non-`hello` row is evicted when full. */
-  push(raw: string, at: number): void;
-  /** The current session ended: its held rows other than `hello`/`bye` are dropped (native discards them anyway). */
-  endSession(): void;
+  /**
+   * Start a session. Rows held by an earlier session of a DIFFERENT transport key are dropped here: they were stamped for a sink the
+   * new bridge may not use, and handing them to it could carry the capture nonce to a page-planted sink.
+   */
+  beginSession(key: string): RingSession;
+  /** Hold one row (already stamped) for `session`; the oldest non-`hello` row is evicted when full. */
+  push(session: RingSession, raw: string, at: number): void;
+  /** `session` ended: its held rows other than `hello`/`bye` are dropped (native discards them anyway). A newer session is untouched. */
+  endSession(session: RingSession): void;
   /** Remove and return the oldest session's rows that are still fresh at `now`; `undefined` when nothing is held. */
   take(now: number): Taken | undefined;
   readonly size: number;
 }
 
 const kindOf = (raw: string): Kind => {
-  const match = /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(hello|bye)"/.exec(raw);
-  return match === null ? 'row' : (match[1] as Kind);
+  try {
+    const match = /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(hello|bye|blackout)"/.exec(raw);
+    return match === null ? 'row' : (match[1] as Kind);
+  } catch {
+    return 'row'; // the page owns RegExp.prototype: an ordinary row is the safe reading
+  }
 };
 
 export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): PendingRing {
   let held: Held[] = [];
-  let session = 0;
+  let counter = 0;
   return {
     get size(): number {
       return held.length;
     },
-    beginSession(): void {
-      session += 1;
+    beginSession(key): RingSession {
+      counter += 1;
+      held = held.filter((row) => row.key === key);
+      return { id: counter, key };
     },
-    push(raw, at): void {
-      held.push({ raw, at, session, kind: kindOf(raw) });
+    push(session, raw, at): void {
+      held.push({ raw, at, session: session.id, key: session.key, kind: kindOf(raw) });
       if (held.length > maxBuffer) {
         const victim = held.findIndex((row) => row.kind !== 'hello');
         held.splice(victim === -1 ? 0 : victim, 1);
       }
     },
-    endSession(): void {
+    endSession(session): void {
       held = held.filter(
-        (row) => row.session !== session || row.kind === 'hello' || row.kind === 'bye',
+        (row) => row.session !== session.id || row.kind === 'hello' || row.kind === 'bye',
       );
     },
     take(now): Taken | undefined {
@@ -86,7 +105,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
           }
         }
         if (rows.length > 0 || held.length === 0) {
-          return rows.length > 0 || dropped > 0 ? { rows, dropped } : undefined;
+          return { rows, dropped };
         }
       }
       return undefined;

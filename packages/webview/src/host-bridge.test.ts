@@ -794,7 +794,215 @@ describe('createHostBridge — late attach (#838)', () => {
     second.post('{"b":2,"k":"entry","i":"B"}');
     second.end();
     t.attach();
-    second.post('{"b":2,"k":"entry","i":"C"}');
+    t.make({ ring }).post('{"b":2,"k":"entry","i":"C"}');
     expect(t.posted).toEqual(['{"b":2,"k":"entry","i":"A"}', '{"b":2,"k":"entry","i":"C"}']);
+  });
+
+  it('a duplicate or late end() from a stopped bridge never touches a newer session', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const old = t.make({ ring });
+    old.end();
+    const fresh = t.make({ ring });
+    fresh.post('{"b":2,"k":"hello"}');
+    fresh.post('{"b":2,"k":"entry","i":"B"}');
+    old.post('{"b":2,"k":"bye","from":"old"}'); // a stale handle: nothing is held for it
+    old.end();
+    old.end();
+    t.attach();
+    fresh.post('{"b":2,"k":"entry","i":"C"}');
+    expect(t.posted).toEqual([
+      '{"b":2,"k":"hello"}',
+      '{"b":2,"k":"entry","i":"B"}',
+      '{"b":2,"k":"entry","i":"C"}',
+    ]);
+  });
+
+  it('a stopped bridge with a sink sends straight through without flushing the shared ring', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const old = t.make({ ring, nonce: 'old' });
+    old.end();
+    const fresh = t.make({ ring, nonce: 'new' });
+    fresh.post('{"b":2,"k":"entry","i":"B"}');
+    t.attach();
+    old.post('{"b":2,"k":"bye"}');
+    expect(t.posted).toEqual(['{"n":"old","b":2,"k":"bye"}']);
+    expect(ring.size).toBe(1);
+  });
+
+  it('rows held under one declared transport are never handed to a bridge of another transport', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const declared = t.make({ ring, transport: 'android', nonce: 'secret' });
+    declared.post('{"b":2,"k":"hello"}');
+    declared.end();
+    const probing = t.make({ ring });
+    t.attach();
+    probing.post('{"b":2,"k":"entry"}');
+    expect(t.posted).toEqual(['{"b":2,"k":"entry"}']);
+    expect(JSON.stringify(t.posted)).not.toContain('secret');
+  });
+
+  it('rows held under the same declared transport are still delivered across a relaunch', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const first = t.make({ ring, transport: 'android' });
+    first.post('{"b":2,"k":"hello"}');
+    first.end();
+    const second = t.make({ ring, transport: 'android' });
+    t.attach();
+    second.post('{"b":2,"k":"entry"}');
+    expect(t.posted).toHaveLength(2);
+  });
+
+  it('a row is aged by how long it was HELD, not by its own ts: a back-dated row posts, a long-held one does not', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post(
+      '{"b":2,"k":"entry","t":"network","ts":1,"mono":1,"o":1,"red":false,"p":{"mechanism":"resource"}}',
+    );
+    t.attach();
+    bridge.post('{"b":2,"k":"entry","i":"now"}');
+    expect(t.posted).toHaveLength(2);
+    expect(t.errors).toEqual([]);
+  });
+
+  it('a blackout row is never aged out', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('{"b":2,"k":"blackout","a":true}');
+    t.tick(60_000);
+    t.attach();
+    bridge.post('{"b":2,"k":"entry"}');
+    expect(t.posted[0]).toBe('{"b":2,"k":"blackout","a":true}');
+  });
+
+  it('a page that makes Date.now throw or answer NaN cannot throw out of post nor age rows out', () => {
+    const t = setup();
+    let mode: 'ok' | 'throw' | 'nan' = 'ok';
+    const bridge = createHostBridge({
+      global: t.global,
+      now: () => {
+        if (mode === 'throw') {
+          throw new Error('hostile');
+        }
+        return mode === 'nan' ? Number.NaN : 100;
+      },
+      setTimeout: () => 1,
+    });
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    mode = 'throw';
+    expect(() => bridge.post('{"b":2,"k":"entry","i":2}')).not.toThrow();
+    mode = 'nan';
+    expect(() => bridge.post('{"b":2,"k":"entry","i":3}')).not.toThrow();
+    t.attach();
+    bridge.post('{"b":2,"k":"entry","i":4}');
+    expect(t.posted).toHaveLength(4);
+  });
+
+  it('gives up after exactly 40 timers for the life of the bridge, and a later post does not restart it', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('a');
+    let fired = 0;
+    while (t.timers.length > 0) {
+      t.timers.shift()?.();
+      fired += 1;
+    }
+    expect(fired).toBe(40);
+    bridge.post('b');
+    expect(t.timers).toHaveLength(0);
+  });
+
+  it('several posts while a timer is pending schedule one', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('a');
+    bridge.post('b');
+    bridge.post('c');
+    expect(t.timers).toHaveLength(1);
+  });
+
+  it('a timer that was set but never fires is replaced once it is long overdue', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('a');
+    t.tick(1001);
+    bridge.post('b');
+    expect(t.timers).toHaveLength(2);
+    t.tick(10);
+    bridge.post('c');
+    expect(t.timers).toHaveLength(2);
+  });
+
+  it('a timer seam that answers undefined or false leaves the next post free to try again', () => {
+    for (const answer of [undefined, false]) {
+      const t = setup();
+      let calls = 0;
+      const bridge = createHostBridge({
+        global: t.global,
+        setTimeout: () => {
+          calls += 1;
+          return answer;
+        },
+      });
+      bridge.post('a');
+      bridge.post('b');
+      expect(calls).toBe(2);
+    }
+  });
+
+  it('a timer that fires synchronously does not wedge the retry', () => {
+    const t = setup();
+    let calls = 0;
+    const bridge = createHostBridge({
+      global: t.global,
+      setTimeout: (fn) => {
+        calls += 1;
+        if (calls === 1) {
+          fn(); // re-arms from inside the call
+        }
+        return 1;
+      },
+    });
+    bridge.post('a');
+    expect(calls).toBe(2);
+    bridge.post('b');
+    expect(calls).toBe(2); // a timer is pending: no third
+  });
+
+  it('a sink that re-enters post during a flush does not interleave: the new row waits its turn', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const bridge = t.make({ ring });
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    bridge.post('{"b":2,"k":"entry","i":2}');
+    let reentered = false;
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        t.posted.push(raw);
+        if (!reentered) {
+          reentered = true;
+          bridge.post('{"b":2,"k":"entry","i":"re"}');
+        }
+      },
+    };
+    bridge.post('{"b":2,"k":"entry","i":3}');
+    expect(t.posted.map((r) => /"i":("?\w+"?)/.exec(r)?.[1])).toEqual(['1', '2', '"re"', '3']);
+  });
+
+  it('reports the stale drop once for a flush that spans several sessions', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const first = t.make({ ring });
+    first.post('{"b":2,"k":"entry","i":1}');
+    first.end();
+    const second = t.make({ ring });
+    second.post('{"b":2,"k":"entry","i":2}');
+    t.tick(6000);
+    t.attach();
+    second.post('{"b":2,"k":"entry","i":3}');
+    expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 1 }]);
   });
 });
