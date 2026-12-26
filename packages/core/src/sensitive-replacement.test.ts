@@ -814,19 +814,19 @@ describe('replacements already returned survive the cap for the window (#803 ite
     expect(scanned).toHaveBeenCalled(); // the older empty is still remembered (and matched): only holders were evicted
   });
 
-  it('the remembered input-bearing adds have a generous bound (2048, oldest out), pinned exactly', () => {
+  it('the remembered input-bearing adds have a generous bound (256, oldest out), pinned exactly', () => {
     const parent = div();
-    const adds = Array.from({ length: 2150 }, () => input({ type: 'text' }));
+    const adds = Array.from({ length: 300 }, () => input({ type: 'text' }));
     latchSensitiveReplacements([addition(parent, ...adds)]); // no loss yet: only the adds remember them
     const out = latchSensitiveReplacements([removal(parent, secret())]);
-    expect(out).toHaveLength(2048);
-    expect(out).toContain(adds[102]); // the oldest kept
-    expect(out).not.toContain(adds[101]); // the newest evicted
+    expect(out).toHaveLength(256);
+    expect(out).toContain(adds[44]); // the oldest kept
+    expect(out).not.toContain(adds[43]); // the newest evicted
   });
 
   it.each([
-    [2048, true],
-    [2049, false],
+    [256, true],
+    [257, false],
   ])('%i remembered holders: the oldest is kept: %s', (count, kept) => {
     const parent = div();
     const adds = Array.from({ length: count }, () => input({ type: 'text' }));
@@ -836,7 +836,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
 
   it('an id set after the insertion is caught by an attribute-only call, with a crowd remembered (WebView)', () => {
     const next = input({ type: 'text' });
-    const crowd = Array.from({ length: 2000 }, () => input({ type: 'text' }));
+    const crowd = Array.from({ length: 250 }, () => input({ type: 'text' }));
     latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'pw' }))]);
     latchSensitiveReplacements([addition(div(), next, ...crowd)]);
     next.attrs.id = 'pw';
@@ -855,11 +855,11 @@ describe('replacements already returned survive the cap for the window (#803 ite
   it('empties are not counted against the input-bearing bound', () => {
     const parent = div();
     const empty = empties(64);
-    const adds = Array.from({ length: 2048 }, () => input({ type: 'text' }));
+    const adds = Array.from({ length: 256 }, () => input({ type: 'text' }));
     latchSensitiveReplacements([addition(parent, ...empty, ...adds)]);
     const out = latchSensitiveReplacements([removal(parent, secret())]);
-    expect(out).toHaveLength(2048);
-    expect(out).toContain(adds[0]); // nothing evicted: 64 empties + 2048 holders is within both bounds
+    expect(out).toHaveLength(256);
+    expect(out).toContain(adds[0]); // nothing evicted: 64 empties + 256 holders is within both bounds
   });
 
   it('an input appended to a remembered empty wrapper later is still matched, even after the empties were classified (no stale answer)', () => {
@@ -886,17 +886,28 @@ describe('replacements already returned survive the cap for the window (#803 ite
     expect(reads).not.toHaveBeenCalled();
   });
 
-  it('while a loss is live, an unrelated remembered add is read once, not on every call (per-call cost)', () => {
-    const other = Array.from({ length: 50 }, () => input({ type: 'tel', id: `f${Math.random()}` }));
-    const reads = other.map((o) => vi.spyOn(o, 'getAttribute'));
+  it('an add that is neither where a secret left nor matchable by key is not read at all (per-call cost)', () => {
+    const other = Array.from({ length: 50 }, () => input({ type: 'tel', id: 'f' }));
+    const attrs = other.map((o) => vi.spyOn(o, 'getAttribute'));
+    const queries = other.map((o) => vi.spyOn(o, 'querySelectorAll'));
     latchSensitiveReplacements([addition(div(), ...other)]);
-    latchSensitiveReplacements([removal(div(), secret())]); // a loss elsewhere: matched by key once
+    latchSensitiveReplacements([removal(div(), secret())]); // a keyless loss elsewhere
     for (let i = 0; i < 20; i += 1) latchSensitiveReplacements([]);
-    const total = reads.reduce((n, spy) => n + spy.mock.calls.length, 0);
-    expect(total).toBeLessThanOrEqual(50 * 3); // at most the three key attributes each, once
+    expect(attrs.reduce((n, spy) => n + spy.mock.calls.length, 0)).toBe(0);
+    expect(queries.reduce((n, spy) => n + spy.mock.calls.length, 0)).toBe(0);
   });
 
-  it('a key lost after an add was read still matches it (matched again only when a key is newly lost)', () => {
+  it('while a KEY is lost every call reads the adds again (an id set after the insertion is caught at once)', () => {
+    const other = Array.from({ length: 5 }, () => input({ type: 'tel', id: 'f' }));
+    const attrs = other.map((o) => vi.spyOn(o, 'getAttribute'));
+    latchSensitiveReplacements([addition(div(), ...other)]);
+    latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'zz' }))]);
+    const first = attrs.reduce((n, spy) => n + spy.mock.calls.length, 0);
+    latchSensitiveReplacements([]);
+    expect(attrs.reduce((n, spy) => n + spy.mock.calls.length, 0)).toBeGreaterThan(first);
+  });
+
+  it('a key lost after the add still matches it', () => {
     const next = input({ type: 'text', id: 'later' });
     latchSensitiveReplacements([addition(div(), next)]);
     latchSensitiveReplacements([removal(div(), input({ type: 'password', id: 'other' }))]); // another key
@@ -969,9 +980,70 @@ describe('replacements already returned survive the cap for the window (#803 ite
     for (const [i, c] of chain.entries()) under(c, i === 0 ? lost : (chain[i - 1] as Fake));
     const next = under(input({ type: 'text' }), chain[6] as Fake);
     chain[6]?.inner.push(next);
+    latchSensitiveReplacements([addition(lost, chain[0] as Fake)]); // the wrapper is the remembered add; the rest is live DOM
     latchSensitiveReplacements([addition(chain[6] as Fake, next)]);
     latchSensitiveReplacements([removal(lost, secret())]);
     expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('R3c: twenty levels deep under a remembered wrapper (the walk is not short)', () => {
+    const lost = div();
+    const chain = Array.from({ length: 20 }, () => div());
+    for (const [i, c] of chain.entries()) under(c, i === 0 ? lost : (chain[i - 1] as Fake));
+    latchSensitiveReplacements([addition(lost, chain[0] as Fake)]);
+    const next = under(input({ type: 'text' }), chain[19] as Fake);
+    latchSensitiveReplacements([addition(chain[19] as Fake, next)]);
+    latchSensitiveReplacements([removal(lost, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+  });
+
+  it('a body-level modal removed does not make every later input in the document a replacement', () => {
+    const body = div();
+    const modalPassword = input({ type: 'password', id: 'p' });
+    latchSensitiveReplacements([removal(body, modalPassword)]); // the portal leaves `body` itself
+    const page = under(div(), body);
+    const later = under(input({ type: 'text' }), page);
+    page.inner.push(later);
+    latchSensitiveReplacements([addition(page, later)]); // elsewhere in the document
+    expect(isLatchedSensitiveInput(later)).toBe(false);
+    const direct = input({ type: 'text' });
+    latchSensitiveReplacements([addition(body, direct)]); // but what is added to `body` itself IS where it left
+    expect(isLatchedSensitiveInput(direct)).toBe(true);
+  });
+
+  it('an input in a node that is not an add, below a lost parent, is not a replacement (main breadth)', () => {
+    const lost = div();
+    const plain = under(div(), lost);
+    const next = under(input({ type: 'text' }), plain);
+    latchSensitiveReplacements([addition(plain, next)]);
+    latchSensitiveReplacements([removal(lost, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  it('the empty count follows an empty that got an input (re-check before evicting)', () => {
+    const parent = div();
+    const first = div();
+    latchSensitiveReplacements([addition(parent, first)]); // classified empty
+    first.inner.push(input({ type: 'text' }));
+    const second = div();
+    second.querySelector = (() => null) as never;
+    const scanned = vi.spyOn(second, 'querySelectorAll');
+    const others = Array.from({ length: 63 }, () => {
+      const e = div();
+      e.querySelector = (() => null) as never;
+      return e;
+    });
+    latchSensitiveReplacements([addition(parent, second, ...others)]); // 65 empties: `first` is asked again, becomes a holder
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(scanned).toHaveBeenCalled(); // the 64 empties stayed
+  });
+
+  it('a holder at exactly the bound is kept while empties are over theirs', () => {
+    const parent = div();
+    const holders = Array.from({ length: 256 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([addition(parent, ...holders)]);
+    latchSensitiveReplacements([addition(parent, ...empties(70))]);
+    expect(latchSensitiveReplacements([removal(parent, secret())])).toContain(holders[0]);
   });
 
   it('R3b: a chain known only from the remembered adds (a detached wrapper) is followed too', () => {
@@ -1041,7 +1113,8 @@ describe('replacements already returned survive the cap for the window (#803 ite
     const parent = div();
     const root = div();
     const host = under(div(), parent);
-    (root as unknown as { host: unknown }).host = host;
+    (root as unknown as { host: unknown; nodeType: number }).host = host;
+    (root as unknown as { nodeType: number }).nodeType = 11;
     latchSensitiveReplacements([removal(parent, secret()), addition(parent, host)]);
     const next = input({ type: 'text' });
     latchSensitiveReplacements([addition(root, next)]);
@@ -1077,7 +1150,7 @@ describe('replacements already returned survive the cap for the window (#803 ite
   });
 
   it('the holder count follows the expiry: a crowd that expired does not make the next field look evicted', () => {
-    const crowd = Array.from({ length: 2048 }, () => input({ type: 'text' }));
+    const crowd = Array.from({ length: 256 }, () => input({ type: 'text' }));
     latchSensitiveReplacements([addition(div(), ...crowd)]);
     advance(1100);
     latchSensitiveReplacements([]);

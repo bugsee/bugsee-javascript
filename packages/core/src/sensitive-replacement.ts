@@ -101,11 +101,11 @@ const SWAP_WINDOW_MS = 1000;
 const MAX_REMEMBERED_ADDS = 64;
 /**
  * Bound on the remembered added nodes that DO hold an input, oldest out (after the empties). The new field of a swap is one of
- * them, so a crowd of other input-bearing nodes must not push it out: the bound is generous (a virtualized list adds a thousand or
+ * them, so a crowd of other input-bearing nodes must not push it out: the bound is generous (a virtualized list adds a hundred or
  * so in a second) yet keeps the work of a call, which reads every remembered add while a loss is live, small. The
  * already-returned replacements have no count bound, only the window.
  */
-const MAX_REMEMBERED_INPUT_ADDS = 2048;
+const MAX_REMEMBERED_INPUT_ADDS = 256;
 /** How far up the parent chain of a node is followed looking for a parent a secret left (a guard against a cycle in a fake DOM). */
 const MAX_DEPTH = 512;
 
@@ -179,24 +179,33 @@ const holdsInput = (node: unknown): boolean => {
   }
 };
 
-/** The parent of a node as far as can be known: the live DOM first, the remembered add after (a detached wrapper). Never throws. */
-const parentOf = (mem: Memory, node: unknown): unknown => {
+/** The live parent of a node: its `parentNode`, or the host of a shadow root. Never throws. */
+const liveParentOf = (node: unknown): unknown => {
   try {
-    const live = (node as { parentNode?: unknown } | null)?.parentNode;
-    return live ?? (node as { host?: unknown } | null)?.host ?? mem.adds.get(node)?.parent; // a shadow root's parent is its host
+    const n = node as { parentNode?: unknown; nodeType?: unknown; host?: unknown };
+    return n.parentNode ?? (n.nodeType === 11 ? n.host : undefined);
   } catch {
     return undefined;
   }
 };
 
-/** Is `start` or an ancestor of it a node `hit` accepts? (`parentOf` never throws; the depth guard ends a cycle in a fake DOM.) */
-const chainReaches = (mem: Memory, start: unknown, hit: (node: unknown) => boolean): boolean => {
-  let at = start;
+/**
+ * Was `entry` added where a secret left? Its recorded parent is a lost parent; or it sits (however deep) inside a REMEMBERED add
+ * whose recorded parent is one (a wrapper filled in a later batch). The climb goes up the live chain from nodes that are not
+ * remembered adds and up the recorded parents from those that are, and a lost parent counts only as the entry's own parent or an
+ * add's: a modal removed from `body` does not make everything in the document a replacement.
+ */
+const addedWhereLost = (mem: Memory, entry: Added): boolean => {
+  if (mem.lostParents.has(entry.parent)) {
+    return true;
+  }
+  let at = entry.parent;
   for (let depth = 0; at !== undefined && at !== null && depth < MAX_DEPTH; depth += 1) {
-    if (hit(at)) {
+    const add = mem.adds.get(at);
+    if (add !== undefined && mem.lostParents.has(add.parent)) {
       return true;
     }
-    at = parentOf(mem, at);
+    at = add === undefined ? liveParentOf(at) : add.parent;
   }
   return false;
 };
@@ -358,10 +367,10 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   if (entry.done === true) {
     return;
   }
-  const where =
-    mem.lostParents.size > 0 &&
-    (mem.lostParents.has(entry.parent) ||
-      chainReaches(mem, entry.parent, (node) => mem.lostParents.has(node)));
+  const where = mem.lostParents.size > 0 && addedWhereLost(mem, entry);
+  if (!where && mem.lostKeys.size === 0) {
+    return; // nothing to match it by: not read at all
+  }
   let inputs: unknown[];
   try {
     inputs = inputsIn(entry.node);
@@ -377,9 +386,6 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
       take(mem, input, now);
     }
     entry.done = true;
-    return;
-  }
-  if (mem.lostKeys.size === 0) {
     return;
   }
   for (const input of inputs) {
