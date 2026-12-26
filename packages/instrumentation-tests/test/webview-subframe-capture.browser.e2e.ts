@@ -197,11 +197,9 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     const forged = rows.filter((r) => r.msg.p.data.id === 'forged');
     expect(forged).toHaveLength(1);
     expect(forged[0]?.frameUrl).toContain(`${portB}/frame-forger`); // native keys by (webView, origin, f): the forger cannot reach a victim's key
-    expect(
-      rows
-        .filter((r) => r.frameUrl.includes('/frame-same'))
-        .some((r) => r.msg.f === 'aaaaaaaaaaaaaaaa'),
-    ).toBe(false);
+    const victim = rows.filter((r) => r.frameUrl.includes('/frame-same'));
+    expect(victim.length).toBeGreaterThan(0); // the SDK really captured the victim, under its own random id
+    expect(victim.some((r) => r.msg.f === 'aaaaaaaaaaaaaaaa')).toBe(false);
     await context.close();
   });
 
