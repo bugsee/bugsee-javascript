@@ -1,3 +1,4 @@
+import { latchSensitiveInput } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   collectSecureAreas,
@@ -30,6 +31,25 @@ function fakeDoc(bySelector: Record<string, ReturnType<typeof el>[]>) {
 // The auto-detect secure-input selector EXCLUDES `.bugsee-show` (the legacy opt-out keeps such a field visible).
 const SECURE_INPUT = SECURE_INPUT_SELECTOR;
 const HIDE = '.bugsee-hide';
+
+describe('collectSecureAreas: an input inside a latched wrapper (#803 item 8)', () => {
+  const LATCH = 'input:not(.bugsee-show)';
+  const inside = (top: number, parent: unknown) => ({ ...el(top), parentNode: parent });
+
+  it('is a secure area when only its wrapper (one the SDK could not read) is latched', () => {
+    const wrapper = { parentNode: {} };
+    latchSensitiveInput(wrapper);
+    const doc = fakeDoc({ [LATCH]: [inside(30, wrapper) as never] });
+    expect(collectSecureAreas(doc)).toEqual([
+      { type: 'text', top: 30, left: 31, bottom: 32, right: 33 },
+    ]);
+  });
+
+  it('is not one when nothing around it is latched', () => {
+    const doc = fakeDoc({ [LATCH]: [inside(30, { parentNode: {} }) as never] });
+    expect(collectSecureAreas(doc)).toEqual([]);
+  });
+});
 
 describe('collectSecureAreas', () => {
   it('collects secure inputs (text) + .bugsee-hide elements (hidden) with viewport rects', () => {
