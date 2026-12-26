@@ -329,6 +329,22 @@ background → `pause`; foreground → `resume`; native session rotation → `se
    SUPERSEDED — D-A7: native masks regardless and unions both sources.) We supply the
    conformance harness + this spec.
 
+## 12a. Rows held while the sink is absent (#838)
+
+When `BugseeBridge` (or the iOS handler) is not attached at post time, every wire message is STAMPED (capture nonce) and held in a
+256-row FIFO (`packages/webview/src/pending-ring.ts`). Rules:
+
+- **Delivery.** A retry timer (250 ms, at most 40 tries, quiet when it gives up) flushes the ring as soon as the sink appears, even if
+  the page never posts again; a post flushes it too. A timer that cannot be set does not wedge the ring (the next post re-arms).
+- **Age.** Native judges a row's age on arrival (Android about 1-2 s, iOS 5 s), so a held row older than 4 s (`RING_MAX_AGE_MS`) is
+  DROPPED when it is taken, not sent. `hello` and `bye` are lifecycle messages and are never aged out. The drop count is reported
+  once per flush through `onError` as the plain object `{kind:'stale_rows_dropped', count}` (a diagnostic, not an `Error`).
+- **Per-global, session-tagged.** The ring lives on the per-global bridge slot (`launch.ts` `BridgeSlot.ring`), so it outlives
+  `stop()` and a later `launch()`. Every row carries the session it was posted in; a take returns rows of ONE session only
+  (oldest first), so the leftovers of a stopped session and the next session's rows (whose first row is its `hello`) are never in
+  the same take. On `stop()`, after `bye`, the stopped session's held rows other than `hello`/`bye` are dropped (native discards them).
+- Eviction when full: the oldest non-`hello` row.
+
 ## 13. Deferred / open
 
 - **Cordova, HarmonyOS** receivers + channels (D6). The **iOS (WKScriptMessageHandler) channel is BUILT on the

@@ -99,6 +99,7 @@ import {
   type ComposerWindow,
   createObscuringComposer,
 } from './obscuring-composer';
+import { createPendingRing, type PendingRing } from './pending-ring';
 import { blackoutMessage, byeMessage, encode, helloMessage } from './protocol';
 import { createRedactionProvenance } from './redaction-provenance';
 import { clearShadowErrorSink, getShadowTracker, setShadowErrorSink } from './shadow-roots';
@@ -435,6 +436,8 @@ interface BridgeSlot {
   session: BridgeSession;
   installed: boolean;
   auth: { authenticated: boolean };
+  /** Rows held while the native sink is absent. On the slot, not the bridge: it survives `stop()` and a relaunch (#838, #840). */
+  readonly ring: PendingRing;
 }
 
 const BRIDGE_SLOTS = new WeakMap<object, BridgeSlot>();
@@ -462,6 +465,7 @@ function bridgeSlotFor(
     session: INERT_SESSION,
     installed: false,
     auth: { authenticated: false },
+    ring: createPendingRing(),
   };
   const api = ObjectFreeze({
     control: (raw: string): void => slot.session.control(raw),
@@ -619,6 +623,7 @@ export function launchWithSeams(
   // immediately (native is the ring + bundler). No transport / upload pipeline / bundle store / IndexedDB.
   const bridge = createHostBridge({
     global,
+    ring: bridgeSlot.ring,
     // Stamped on every outgoing message so native can distinguish this SDK's capture from a page script's
     // A SEPARATE secret from `controlNonce`, deliberately: this one necessarily travels the wire,
     // so a script that shadowed `BugseeBridge` before we pinned it (the page-ready fallback) reads it. That
@@ -1275,6 +1280,7 @@ export function launchWithSeams(
       }
       byePosted = true; // from here nothing reports across (see the report pipeline's guard)
       bridge.post(encode(byeMessage())); // signal teardown so native can finalize this WebView's stream
+      bridge.end(); // rows still held for the stopped session are dropped; its `hello`/`bye` stay
       // Ownership-checked: a late or duplicate stop from a stale handle must not clear the slot, or
       // the module's `launchedClients` entry, of a NEWER launch that has since taken them.
       if (getCarrierClient<unknown>(carrier) === facade) {

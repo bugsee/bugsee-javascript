@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHostBridge } from './host-bridge';
+import { createPendingRing } from './pending-ring';
 
 // A fake Android @JavascriptInterface global: `window.BugseeBridge.post(raw)`.
 const withBridge = (post: (raw: string) => void) => ({ BugseeBridge: { post } });
@@ -601,5 +602,199 @@ describe('nonce stamping', () => {
     createHostBridge({ global: s.global }).post('{"b":1,"k":"entry"}');
 
     expect(s.got[0]).toBe('{"b":1,"k":"entry"}');
+  });
+});
+
+describe('createHostBridge — late attach (#838)', () => {
+  const setup = () => {
+    const global: { BugseeBridge?: { post(raw: string): void } } = {};
+    let clock = 0;
+    const timers: Array<() => void> = [];
+    const posted: string[] = [];
+    const errors: unknown[] = [];
+    const make = (extra: object = {}) =>
+      createHostBridge({
+        global,
+        now: () => clock,
+        setTimeout: (fn) => {
+          timers.push(fn);
+          return 1;
+        },
+        onError: (e) => errors.push(e),
+        ...extra,
+      });
+    const attach = () => {
+      global.BugseeBridge = { post: (raw) => void posted.push(raw) };
+    };
+    return {
+      global,
+      make,
+      attach,
+      posted,
+      errors,
+      timers,
+      tick: (ms: number) => {
+        clock += ms;
+      },
+    };
+  };
+
+  it('delivers held rows from the retry timer when the page never posts again', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('a');
+    t.attach();
+    t.timers.shift()?.();
+    expect(t.posted).toEqual(['a']);
+  });
+
+  it('keeps retrying until the sink appears, and gives up quietly after the limit', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('a');
+    for (let i = 0; i < 40; i += 1) {
+      t.timers.shift()?.();
+    }
+    expect(t.timers).toHaveLength(0);
+    expect(t.errors).toEqual([]);
+    expect(bridge.available).toBe(false);
+  });
+
+  it('a late attach after 1 s flushes everything', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('a');
+    bridge.post('b');
+    t.tick(1000);
+    t.attach();
+    bridge.post('c');
+    expect(t.posted).toEqual(['a', 'b', 'c']);
+    expect(t.errors).toEqual([]);
+  });
+
+  it('a late attach after 6 s sends only fresh rows and reports the drop count once, as a non-error', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('old1');
+    bridge.post('old2');
+    t.tick(6000);
+    bridge.post('fresh');
+    t.attach();
+    bridge.post('now');
+    bridge.post('later');
+    expect(t.posted).toEqual(['fresh', 'now', 'later']);
+    expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 2 }]);
+  });
+
+  it('a timer that cannot be set does not wedge the ring: the next post re-arms', () => {
+    const t = setup();
+    let fail = true;
+    const timers: Array<() => void> = [];
+    const bridge = createHostBridge({
+      global: t.global,
+      setTimeout: (fn) => {
+        if (fail) {
+          return false;
+        }
+        timers.push(fn);
+        return 1;
+      },
+    });
+    bridge.post('a');
+    fail = false;
+    bridge.post('b');
+    expect(timers).toHaveLength(1);
+  });
+
+  it('a throwing page setTimeout is contained and reported', () => {
+    const errors: unknown[] = [];
+    const boom = new Error('x');
+    const bridge = createHostBridge({
+      global: {
+        setTimeout: () => {
+          throw boom;
+        },
+      },
+      onError: (e) => errors.push(e),
+    });
+    expect(() => bridge.post('a')).not.toThrow();
+    expect(errors).toEqual([boom]);
+  });
+
+  it('works without any setTimeout on the global', () => {
+    const bridge = createHostBridge({ global: {} });
+    expect(() => bridge.post('a')).not.toThrow();
+  });
+
+  it('uses the realm setTimeout by default', () => {
+    const scheduled: number[] = [];
+    const bridge = createHostBridge({
+      global: { setTimeout: (_fn: () => void, ms: number) => scheduled.push(ms) },
+    });
+    bridge.post('a');
+    expect(scheduled).toEqual([250]);
+  });
+
+  it('a stamped row keeps the nonce of the bridge that held it, across bridges sharing a ring', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const first = t.make({ ring, nonce: 'one' });
+    first.post('{"b":2,"k":"hello"}');
+    first.end();
+    const second = t.make({ ring, nonce: 'two' });
+    second.post('{"b":2,"k":"hello"}');
+    t.attach();
+    second.post('{"b":2,"k":"entry"}');
+    expect(t.posted.map((r) => /"n":"(\w+)"/.exec(r)?.[1])).toEqual(['one', 'two', 'two']);
+  });
+
+  it('end() drops the stopped session rows, keeps hello/bye, and silences its retry', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const bridge = t.make({ ring });
+    bridge.post('{"b":2,"k":"hello"}');
+    bridge.post('{"b":2,"k":"entry"}');
+    bridge.post('{"b":2,"k":"bye"}');
+    bridge.end();
+    t.attach();
+    t.timers.shift()?.();
+    expect(t.posted).toEqual([]);
+    expect(ring.size).toBe(2);
+    bridge.post('{"b":2,"k":"entry"}'); // a stale handle posting after end: delivered or held, never re-arming
+    expect(t.timers).toHaveLength(0);
+  });
+
+  it('after a relaunch the new bridge flushes leftovers then its own rows, in session order', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const first = t.make({ ring });
+    first.post('{"b":2,"k":"hello","i":1}');
+    first.post('{"b":2,"k":"entry","i":1}');
+    first.post('{"b":2,"k":"bye"}');
+    first.end();
+    const second = t.make({ ring });
+    second.post('{"b":2,"k":"hello","i":2}');
+    t.attach();
+    for (const fire of t.timers.splice(0)) {
+      fire();
+    }
+    expect(t.posted).toEqual([
+      '{"b":2,"k":"hello","i":1}',
+      '{"b":2,"k":"bye"}',
+      '{"b":2,"k":"hello","i":2}',
+    ]);
+  });
+
+  it('each bridge starts its own session on a shared ring: ending one never drops an earlier session', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const first = t.make({ ring });
+    first.post('{"b":2,"k":"entry","i":"A"}');
+    const second = t.make({ ring });
+    second.post('{"b":2,"k":"entry","i":"B"}');
+    second.end();
+    t.attach();
+    second.post('{"b":2,"k":"entry","i":"C"}');
+    expect(t.posted).toEqual(['{"b":2,"k":"entry","i":"A"}', '{"b":2,"k":"entry","i":"C"}']);
   });
 });
