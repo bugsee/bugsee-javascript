@@ -1193,13 +1193,16 @@ describe('startFrameCapture: sub-resource rows (#831 R5)', () => {
       expect(msgs[i]?.mono).toBe(msgs[i + 1]?.mono); // read once for the pair
       expect(b.data.initiator).toBe('script');
       expect(c.data.initiator).toBe('script');
-      expect(msgs[i]?.ts).toBe(1_700_000_000_000 + 4000 + (i / 2 + 1)); // the before is stamped at the entry's start
+      expect(msgs[i]?.ts).toBe(1_700_000_000_000 + 4000 + (3 - i / 2)); // the before is stamped at the entry's start (newest first)
       expect(b.data.finish).toBe(msgs[i + 1]?.ts);
       expect(c.data).not.toHaveProperty('finish');
       expect(msgs[i + 1]?.ts).toBeGreaterThanOrEqual(msgs[i]?.ts as number);
     }
     // back-dated ts (the entries' own times, before `now`) never reorders `s`
     expect(Math.max(...msgs.map((m) => m.ts))).toBeLessThan(1_700_000_005_000);
+    // the first (buffered) batch is sent newest-finish first, so the back-dated `ts` DEcreases while `s` still increases
+    const starts = msgs.filter((_, i) => i % 2 === 0).map((m) => m.ts);
+    expect(starts).toEqual([...starts].sort((x, y) => y - x));
     t.capture.stop();
   });
 
