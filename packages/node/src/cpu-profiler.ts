@@ -32,6 +32,15 @@ export interface ProfilerSession {
     params: object,
     callback?: (err: Error | null, result?: unknown) => void,
   ): void;
+  /** Inspector events (optional: without them the profiler restarts the sampler on every rollover). */
+  on?(event: string, listener: (message: { params?: unknown }) => void): unknown;
+  removeListener?(event: string, listener: (message: { params?: unknown }) => void): unknown;
+}
+
+/** The `console` surface the alternating rollover drives (Node's own is live on a connected inspector session). */
+export interface ProfilerConsole {
+  profile?: (title: string) => void;
+  profileEnd?: (title: string) => void;
 }
 
 export interface CpuProfiler {
@@ -54,6 +63,8 @@ export interface CpuProfilerOptions {
   createSession?: () => ProfilerSession | undefined;
   /** Sampling interval in MICROseconds. Default 1000 (1ms). Lower = higher resolution + more overhead. */
   samplingIntervalMicros?: number;
+  /** The `console` whose `profile`/`profileEnd` carry the alternating rollover. Default: the live `globalThis.console`, read at each use. */
+  console?: ProfilerConsole;
 }
 
 const DEFAULT_INTERVAL_MICROS = 1000;
@@ -90,19 +101,90 @@ const post = (session: ProfilerSession, method: string, params?: object): Promis
 const profileOf = (result: unknown): CpuProfile | undefined =>
   (result as { profile?: CpuProfile }).profile;
 
+const FINISHED = 'Profiler.consoleProfileFinished';
+
 export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler {
   const createSession = options.createSession ?? newInspectorSession;
   const interval = options.samplingIntervalMicros ?? DEFAULT_INTERVAL_MICROS;
+  const consoleOf = (): ProfilerConsole =>
+    options.console ?? (globalThis as unknown as { console: ProfilerConsole }).console;
   let session: ProfilerSession | undefined;
+
+  // The rolling window. V8 re-registers EVERY compiled function on each `Profiler.start` (~20-60 ms on the main thread, whatever
+  // the interval), while STARTING a profile while another is live is cheap (the sampler is already running). So a rollover
+  // never lets the sampler idle: it ALTERNATES which API owns the live profile, `Profiler.start`/`Profiler.stop` and
+  // `console.profile`/`console.profileEnd` (which delivers its profile as the `Profiler.consoleProfileFinished` event), and
+  // starts the next profile BEFORE ending the live one (#737). `alternating` is decided once, by a probe at start(); it falls
+  // back to stop + start when the runtime cannot do it (no session events, no console profile API, Bun: the event never comes) or
+  // when the host later wraps the console. `live` says which API owns the running profile.
+  let alternating = false;
+  let live: { kind: 'protocol' } | { kind: 'console'; title: string } = { kind: 'protocol' };
+  let titles = 0;
+  // The last finished console profile (a slot, not a map: one is delivered per profileEnd, and nothing else is retained).
+  let finished: { title: string; profile: CpuProfile | undefined } | undefined;
+  const onFinished = (message: { params?: unknown }): void => {
+    const params = message.params as { title?: string; profile?: CpuProfile } | undefined;
+    if (typeof params?.title === 'string')
+      finished = { title: params.title, profile: params.profile };
+  };
+  const nextTitle = (): string => {
+    titles += 1;
+    return `__bugsee_cpu_${titles}`;
+  };
+
+  // `console.profile`, guarded: false when it is missing or throws (a wrapped console).
+  const beginConsole = (title: string): boolean => {
+    try {
+      const c = consoleOf();
+      if (typeof c.profile !== 'function') return false;
+      c.profile(title);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // `console.profileEnd` and the profile it delivered (synchronously on Node), or undefined when nothing came.
+  const endConsole = (title: string): { delivered: boolean; profile?: CpuProfile } => {
+    try {
+      const c = consoleOf();
+      if (typeof c.profileEnd !== 'function') return { delivered: false };
+      c.profileEnd(title);
+    } catch {
+      return { delivered: false };
+    }
+    const got = finished?.title === title ? finished : undefined;
+    finished = undefined;
+    return {
+      delivered: got !== undefined,
+      ...(got?.profile !== undefined ? { profile: got.profile } : {}),
+    };
+  };
 
   // Drop the session and disconnect it (best-effort — the runtime may have already torn it down).
   const teardown = (s: ProfilerSession): void => {
     session = undefined;
+    alternating = false;
+    live = { kind: 'protocol' };
+    finished = undefined;
+    try {
+      s.removeListener?.(FINISHED, onFinished);
+    } catch {
+      // nothing to remove
+    }
     try {
       s.disconnect();
     } catch {
       // session already gone — nothing to do
     }
+  };
+
+  // The probe: can this runtime run a console profile alongside the live one and hand its profile back at once?
+  const probe = (s: ProfilerSession): boolean => {
+    if (typeof s.on !== 'function') return false;
+    s.on(FINISHED, onFinished);
+    const title = nextTitle();
+    if (!beginConsole(title)) return false;
+    return endConsole(title).delivered;
   };
 
   const start = async (): Promise<void> => {
@@ -120,6 +202,7 @@ export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler
           await post(s, 'Profiler.setSamplingInterval', { interval });
           await post(s, 'Profiler.start');
           session = s;
+          alternating = probe(s);
         } catch {
           teardown(s);
         }
@@ -127,13 +210,33 @@ export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler
     }
   };
 
+  // The classic rollover: stop the profile, then restart sampling (the pause V8 charges for re-registering every function).
+  const restartRollover = async (s: ProfilerSession): Promise<CpuProfile | undefined> => {
+    const profile = profileOf(await post(s, 'Profiler.stop'));
+    await post(s, 'Profiler.start'); // restart for the next rolling window
+    return profile;
+  };
+
   const collect = async (): Promise<CpuProfile | undefined> => {
     const s = session;
     if (s) {
       try {
-        const profile = profileOf(await post(s, 'Profiler.stop'));
-        await post(s, 'Profiler.start'); // restart for the next rolling window
-        return profile;
+        if (!alternating) return await restartRollover(s);
+        if (live.kind === 'protocol') {
+          const title = nextTitle();
+          if (!beginConsole(title)) {
+            alternating = false; // the console was wrapped: this round is a plain restart, and so is every later one
+            return await restartRollover(s);
+          }
+          const profile = profileOf(await post(s, 'Profiler.stop'));
+          live = { kind: 'console', title };
+          return profile;
+        }
+        await post(s, 'Profiler.start'); // the next profile is running BEFORE the live console profile ends
+        const ended = endConsole(live.title);
+        live = { kind: 'protocol' };
+        if (!ended.delivered) alternating = false; // the console stopped delivering: this chunk is lost, later rollovers restart
+        return ended.profile;
       } catch {
         teardown(s);
       }
@@ -145,6 +248,7 @@ export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler
     const s = session;
     if (s) {
       try {
+        if (live.kind === 'console') return endConsole(live.title).profile;
         return profileOf(await post(s, 'Profiler.stop'));
       } catch {
         // fall through to undefined
