@@ -82,7 +82,8 @@ const isDocumentNode = (node: unknown): boolean => {
         : nativeNodeType.call(node)) === 9
     );
   } catch {
-    return (node as { nodeType?: unknown }).nodeType === 9;
+    // Unreadable: not a Document, so the position handover stays (fails closed).
+    return false;
   }
 };
 

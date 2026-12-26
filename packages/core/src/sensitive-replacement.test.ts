@@ -276,6 +276,18 @@ describe('what is NOT a replacement (no over-masking)', () => {
       expect(laterAttrs.reduce((n, spy) => n + spy.mock.calls.length, 0)).toBe(0); // expired: an add is not read at all
     });
 
+    it('a target whose nodeType cannot be read is not taken for a Document: the position handover stays (fails closed)', () => {
+      const parent = div();
+      Object.defineProperty(parent, 'nodeType', {
+        get: () => {
+          throw new Error('hostile');
+        },
+      });
+      const next = input({ type: 'text', id: 't' });
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    });
+
     it('an element parent is still a swap (the position handover stays for a field replaced in place)', () => {
       const parent = div();
       const next = input({ type: 'text', id: 't' });
