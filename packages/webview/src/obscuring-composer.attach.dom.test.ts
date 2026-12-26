@@ -471,6 +471,17 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     }
   });
 
+  it('without maskSilentFrames, an attached frame turning cross-origin forces no extra push (the next compose or pull masks it, as before)', () => {
+    const { frame } = frameWithField();
+    const pushed: unknown[] = [];
+    const { c } = compose({ onCompose: (a: never) => void pushed.push(a) });
+    expect(areasOf(c)).toHaveLength(1);
+    const before = pushed.length;
+    Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    expect(pushed.length).toBe(before);
+  });
+
   describe('with maskSilentFrames', () => {
     const silentCompose = () => {
       const pushed: Array<

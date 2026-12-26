@@ -587,6 +587,35 @@ describe('maskSilentFrames (#856)', () => {
     expect(pushed[pushed.length - 1]).toEqual([{ type: 'text', ...rect, focused: true }]);
   });
 
+  it('focus moving between ordinary page fields (blur/focus events, no frame involved) pushes nothing; leaving the frame pushes again', async () => {
+    const { el } = crossOrigin();
+    (el as HTMLElement).tabIndex = 0;
+    const input = document.body.appendChild(document.createElement('input'));
+    const { pushed } = compose();
+    (el as HTMLElement).focus();
+    window.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 20));
+    const afterFrame = pushed.length;
+    expect(pushed[afterFrame - 1]).toEqual([{ type: 'text', ...rect, focused: true }]);
+    window.dispatchEvent(new Event('focus')); // the same holder: nothing changed
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pushed.length).toBe(afterFrame);
+    input.focus();
+    window.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pushed.length).toBeGreaterThan(afterFrame);
+    const settle = async () => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    await settle(); // the source's own listener may re-post once (its baseline was forgotten by the push above)
+    const settled = pushed.length;
+    await settle();
+    await settle();
+    expect(pushed.length).toBe(settled); // ordinary field focus: no push per event
+  });
+
   it('listens for BOTH blur and focus on the window (focus moving into a frame fires the blur of the top window)', () => {
     crossOrigin();
     const types: string[] = [];

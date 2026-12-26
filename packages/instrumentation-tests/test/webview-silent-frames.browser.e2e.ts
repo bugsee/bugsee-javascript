@@ -77,7 +77,7 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
       res.end(
         req.url === '/slow'
           ? FRAME_PAGE('slow').replace('</body>', '<img src="/hang"></body>')
-          : FRAME_PAGE(req.url ?? '/'),
+          : FRAME_PAGE(req.url === '/embed' ? 'embed' : 'page'), // never reflect the request (a fixed set of titles)
       );
     });
     await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));

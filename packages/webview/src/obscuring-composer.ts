@@ -477,6 +477,19 @@ export function createObscuringComposer(opts: {
     }
     return out;
   };
+  let lastFocused = '';
+  /** Which frame / embed elements hold the focus of their own tree, as a signature (the cheap part of the layout check: no compose). */
+  const focusedFrames = (): string => {
+    let out = '';
+    let i = 0;
+    for (const el of [...frames(), ...silentEmbeds()]) {
+      if (isActiveElement(el)) {
+        out += `${i},`;
+      }
+      i++;
+    }
+    return out;
+  };
   /** Is this frame element the focused element of its own tree (the document, or the shadow root it sits in)? Then the soft keyboard may be up for a field inside it. */
   const isActiveElement = (el: ComposerElement): boolean => {
     try {
@@ -979,8 +992,10 @@ export function createObscuringComposer(opts: {
       syncedAt = Date.now();
       hookShadowLoads();
       attachFailed = attachments.sync(attachCandidates());
-      if (feedDropped) {
-        feedDropped = false;
+      const dropped = feedDropped;
+      feedDropped = false;
+      if (dropped && silent) {
+        // (silent mode only: a default-mode page keeps its old behaviour, the next compose or pull masks a frame that turned cross-origin)
         source.invalidate(); // this post is the new baseline for the change gate
         emit();
       }
@@ -1120,6 +1135,7 @@ export function createObscuringComposer(opts: {
     },
     start(): void {
       framesDirty = true; // what a frame holds is unknown until the next lookup
+      lastFocused = '';
       if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
         try {
           // a script of the child's own (not a parent-side attachment): the stamp is its liveness probe
@@ -1220,7 +1236,13 @@ export function createObscuringComposer(opts: {
         if (silent && window !== undefined) {
           const onFocusMoved = (): void => {
             setTimeout(() => {
-              if (!stopped) {
+              // only a CHANGE of which frame element holds the focus is worth a push (every in-page field focus fires these events too)
+              if (stopped) {
+                return;
+              }
+              const now = focusedFrames();
+              if (now !== lastFocused) {
+                lastFocused = now;
                 source.invalidate();
                 emit();
               }
