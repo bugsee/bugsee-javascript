@@ -1,4 +1,6 @@
 import { guardedSink } from '@bugsee/util';
+import { bindSink } from './pinned-bind';
+import { createSlotList } from './slot-list';
 
 // The JS-to-native channel of a SUB-FRAME's capture rows (#828): the `BugseeFrame` sink, never `BugseeBridge`.
 //
@@ -51,7 +53,8 @@ export function createFrameSink(opts: {
   const global = opts.global as FrameGlobal | undefined;
   const maxBuffer = opts.maxBuffer ?? FRAME_SINK_RING;
   const onError = guardedSink(opts.onError);
-  const ring: Array<{ raw: string; at: number }> = [];
+  // Held rows live in a list the page cannot reach (no `Array.prototype` setter, species or patched method sees them: #859).
+  const ring = createSlotList<{ raw: string; at: number }>();
   const clock = opts.now ?? ((): number => Date.now());
   let armed = false;
   let pinned: ((raw: string) => void) | undefined;
@@ -62,12 +65,12 @@ export function createFrameSink(opts: {
       if (opts.transport === 'android') {
         const object = global?.BugseeFrame;
         return typeof object?.postMessage === 'function'
-          ? object.postMessage.bind(object)
+          ? bindSink(object.postMessage, object)
           : undefined;
       }
       const handler = global?.webkit?.messageHandlers?.BugseeFrame;
       return typeof handler?.postMessage === 'function'
-        ? handler.postMessage.bind(handler)
+        ? bindSink(handler.postMessage, handler)
         : undefined;
     } catch (error) {
       // One report per sink: the page can make this getter throw on every post.
@@ -90,7 +93,7 @@ export function createFrameSink(opts: {
   const drain = (sink: (raw: string) => void): void => {
     const at = clock();
     while (ring.length > 0) {
-      const row = ring.shift() as { raw: string; at: number };
+      const row = ring.removeAt(0);
       if (at - row.at <= FRAME_RING_MAX_AGE_MS) {
         send(sink, row.raw); // an older row is dropped: native would discard it, and a stale row must not look current
       }
@@ -139,7 +142,7 @@ export function createFrameSink(opts: {
         const at = clock();
         ring.push({ raw, at });
         if (ring.length > maxBuffer) {
-          ring.shift();
+          ring.removeAt(0);
         }
         if (!armed && typeof timer === 'function') {
           retries = 0;

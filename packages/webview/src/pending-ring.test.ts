@@ -1,10 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPendingRing, RING_INPUT_MAX_AGE_MS, RING_MAX_AGE_MS } from './pending-ring';
+import {
+  createPendingRing as createRealRing,
+  type PendingRing,
+  RING_INPUT_MAX_AGE_MS,
+  RING_MAX_AGE_MS,
+  type Taken,
+} from './pending-ring';
 import { encode, entryMessage } from './protocol';
 
 const hello = '{"b":2,"k":"hello","sdk":"x"}';
 const bye = '{"b":2,"k":"bye"}';
 const entry = (n: number): string => `{"b":2,"k":"entry","s":${n}}`;
+
+/** The ring under test, with `take` answered as a plain array so the existing assertions stay readable (the real answer is a SlotList). */
+const plain = (t: Taken | undefined): { rows: string[]; dropped: number } | undefined => {
+  if (t === undefined) return undefined;
+  const rows: string[] = [];
+  for (let i = 0; i < t.rows.length; i += 1) rows.push(t.rows.get(i));
+  return { rows, dropped: t.dropped };
+};
+const createPendingRing = (
+  max?: number,
+): Omit<PendingRing, 'take'> & {
+  take(now: number | undefined, limit?: number): ReturnType<typeof plain>;
+} => {
+  const ring = createRealRing(max);
+  return {
+    get size() {
+      return ring.size;
+    },
+    beginSession: (key) => ring.beginSession(key),
+    push: (session, raw, at) => ring.push(session, raw, at),
+    endSession: (session) => ring.endSession(session),
+    countUpTo: (limit) => ring.countUpTo(limit),
+    take: (now, limit) => plain(ring.take(now, limit)),
+  };
+};
 
 describe('createPendingRing', () => {
   it('returns held rows oldest first and then nothing', () => {

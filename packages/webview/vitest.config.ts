@@ -18,7 +18,13 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts', 'build/**/*.ts'],
-      exclude: ['src/**/*.test.ts', 'build/**/*.test.ts', 'src/**/*.test-d.ts', 'src/**/*.d.ts'],
+      exclude: [
+        'src/**/*.test.ts',
+        'build/**/*.test.ts',
+        'src/**/*.test-d.ts',
+        'src/**/*.d.ts',
+        'src/page-array-traps.ts' /* test support: hostile-page simulation, exercised only by tests */,
+      ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },
   },

@@ -1,5 +1,6 @@
 import { guardedSink, JSONStringify, NumberIsFinite, ReflectApply } from '@bugsee/util';
 import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
+import { bindSink } from './pinned-bind';
 
 export { DEFAULT_MAX_BUFFER };
 // The JS→native channel across the WebView boundary. Two host shapes
@@ -185,7 +186,7 @@ export function createHostBridge(opts?: {
   const androidSink = (): ((raw: string) => void) | undefined =>
     guarded(() => {
       const android = global.BugseeBridge;
-      return typeof android?.post === 'function' ? android.post.bind(android) : undefined;
+      return typeof android?.post === 'function' ? bindSink(android.post, android) : undefined;
     });
 
   /** The iOS `WKScriptMessageHandler` sink, bound — `webkit.messageHandlers.X` is a host object too. */
@@ -193,7 +194,7 @@ export function createHostBridge(opts?: {
     guarded(() => {
       const handler = global.webkit?.messageHandlers?.BugseeBridge;
       return typeof handler?.postMessage === 'function'
-        ? handler.postMessage.bind(handler)
+        ? bindSink(handler.postMessage, handler)
         : undefined;
     });
 
@@ -306,8 +307,9 @@ export function createHostBridge(opts?: {
         taken = ring.take(clock(), session.id)
       ) {
         dropped += taken.dropped;
-        for (const raw of taken.rows) {
-          send(sink, raw);
+        // A counted loop over the list (never `for...of`, which reads the page-owned `Array.prototype[Symbol.iterator]`: #859).
+        for (let i = 0; i < taken.rows.length; i += 1) {
+          send(sink, taken.rows.get(i));
         }
         budget -= taken.rows.length + taken.dropped;
         if (budget <= 0) {

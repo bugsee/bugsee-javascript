@@ -1,4 +1,5 @@
 import { JSONParse, ReflectApply } from '@bugsee/util';
+import { createSlotList, type SlotList } from './slot-list';
 
 // The rows the top frame holds while the native sink is not attached yet (#838).
 //
@@ -52,7 +53,8 @@ interface Held {
 
 /** What one take returns: rows of a SINGLE session, oldest first, and how many aged rows were dropped on the way. */
 export interface Taken {
-  readonly rows: string[];
+  /** A {@link SlotList}, never an array (#859): the rows carry the capture nonce and a page can patch `Array.prototype`. */
+  readonly rows: SlotList<string>;
   readonly dropped: number;
 }
 
@@ -134,21 +136,24 @@ const kindOf = (raw: string): Kind => {
 };
 
 export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): PendingRing {
-  let held: Held[] = [];
+  // Held rows carry the capture nonce: they live in a list the page cannot reach (see slot-list.ts), and nothing below builds an array or
+  // calls an array method (#859).
+  const held: SlotList<Held> = createSlotList<Held>();
   let counter = 0;
+  const heldAt = (i: number): Held => held.get(i);
   return {
     get size(): number {
       return held.length;
     },
     beginSession(key): RingSession {
       counter += 1;
-      held = held.filter((row) => row.key === key);
+      held.retain((row) => row.key === key);
       return { id: counter, key };
     },
     push(session, raw, at): boolean {
       const kind = kindOf(raw);
       if (kind === 'secure') {
-        held = held.filter((row) => row.session !== session.id || row.kind !== 'secure');
+        held.retain((row) => row.session !== session.id || row.kind !== 'secure');
       }
       held.push({
         raw,
@@ -163,46 +168,44 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       }
       // Capture rows go first (the oldest is the one most likely already too old). `hello`, `blackout`, `report` and `secure` carry state native
       // cannot recover, so they are touched only when nothing else is left: then a `blackout` that a newer one supersedes (no state is lost), the newest `report` (the oldest are kept), a stopped session's `bye`, and last whatever is oldest (never the newest `blackout`'s state while anything else is left).
-      const ordinary = held.findIndex((row) => row.kind === 'row' || row.kind === 'input');
+      const ordinary = held.firstIndex((row) => row.kind === 'row' || row.kind === 'input');
       if (ordinary !== -1) {
-        held.splice(ordinary, 1);
+        held.removeAt(ordinary);
         return false;
       }
       // `blackout` is latest-wins state: an OLDER one is superseded by the newest, so it goes (coalescing, no state lost); the newest never does.
       let newestBlackout = -1;
       for (let i = held.length - 1; i >= 0 && newestBlackout === -1; i -= 1) {
-        if ((held[i] as Held).kind === 'blackout') {
+        if (heldAt(i).kind === 'blackout') {
           newestBlackout = i;
         }
       }
-      const superseded = held.findIndex(
+      const superseded = held.firstIndex(
         (row, i) => row.kind === 'blackout' && i !== newestBlackout,
       );
       if (superseded !== -1) {
-        held.splice(superseded, 1);
+        held.removeAt(superseded);
         return false;
       }
       let victim = -1;
-      if (victim === -1) {
-        for (let i = held.length - 1; i >= 0; i -= 1) {
-          if ((held[i] as Held).kind === 'report') {
-            victim = i;
-            break;
-          }
+      for (let i = held.length - 1; i >= 0; i -= 1) {
+        if (heldAt(i).kind === 'report') {
+          victim = i;
+          break;
         }
       }
       if (victim === -1) {
-        victim = held.findIndex((row) => row.kind === 'bye');
+        victim = held.firstIndex((row) => row.kind === 'bye');
       }
       if (victim === -1) {
         // Nothing left but state: the oldest that is neither a `hello` nor the newest `blackout` (a `secure`, a `report`), else the oldest.
-        victim = held.findIndex((row, i) => row.kind !== 'hello' && i !== newestBlackout);
+        victim = held.firstIndex((row, i) => row.kind !== 'hello' && i !== newestBlackout);
       }
-      held.splice(victim === -1 ? 0 : victim, 1);
+      held.removeAt(victim === -1 ? 0 : victim);
       return true;
     },
     endSession(session): void {
-      held = held.filter(
+      held.retain(
         (row) =>
           row.session !== session.id ||
           row.kind === 'hello' ||
@@ -213,7 +216,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
     countUpTo(limit): number {
       let count = 0;
       for (let i = 0; i < held.length; i += 1) {
-        if ((held[i] as Held).session <= limit) {
+        if (heldAt(i).session <= limit) {
           count += 1;
         }
       }
@@ -222,17 +225,17 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
     take(now, limit): Taken | undefined {
       let dropped = 0;
       while (held.length > 0) {
-        const first = (held[0] as Held).session;
+        const first = heldAt(0).session;
         if (limit !== undefined && first > limit) {
-          return dropped > 0 ? { rows: [], dropped } : undefined; // the rest is a newer session's: its own bridge takes it
+          return dropped > 0 ? { rows: createSlotList<string>(), dropped } : undefined; // the rest is a newer session's: its own bridge takes it
         }
         let end = 0;
-        while (end < held.length && (held[end] as Held).session === first) {
+        while (end < held.length && heldAt(end).session === first) {
           end += 1;
         }
-        const batch = held.splice(0, end);
-        const rows: string[] = [];
-        for (const row of batch) {
+        const rows = createSlotList<string>();
+        for (let i = 0; i < end; i += 1) {
+          const row = held.removeAt(0);
           if (!isAged(row, now)) {
             rows.push(row.raw);
           } else {

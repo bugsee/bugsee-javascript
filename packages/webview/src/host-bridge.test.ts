@@ -1428,7 +1428,7 @@ describe('createHostBridge — late attach (#838)', () => {
     );
     expect(kinds).toEqual(['hello:A']); // B's hello never crossed A's sink (A's own bye was dropped when B, another transport, began)
     expect(ring.size).toBe(1); // B's hello is still held, for B's own sink
-    expect(ring.take(0)?.rows[0]).toContain('"session":"B"');
+    expect(ring.take(0)?.rows.get(0)).toContain('"session":"B"');
   });
 
   it('a stop from inside onError during a flush still delivers the bye held behind the rest', () => {
