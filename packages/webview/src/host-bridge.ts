@@ -1,4 +1,4 @@
-import { guardedSink, JSONStringify } from '@bugsee/util';
+import { guardedSink, JSONStringify, NumberIsFinite } from '@bugsee/util';
 import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
 
 export { DEFAULT_MAX_BUFFER };
@@ -7,10 +7,11 @@ export { DEFAULT_MAX_BUFFER };
 // object `window.BugseeBridge` whose `post(raw)` receives each wire string; iOS registers a
 // `WKScriptMessageHandler` reached at `window.webkit.messageHandlers.BugseeBridge.postMessage(raw)`. The bridge
 // is usually attached before the page script runs (native registers it on the WebView/configuration first), but
-// to be robust it tolerates a not-yet-attached window: it BUFFERS (a bounded FIFO ring — the richer analog of
-// the legacy 50-entry network-only fallback) and flushes the backlog the moment the bridge appears. A native
+// to be robust it tolerates a not-yet-attached window: it HOLDS rows in a bounded, session-tagged ring (pending-ring.ts, on the
+// per-global slot) and flushes them from a bounded retry timer (or the next post) once the bridge appears, dropping rows held longer
+// than 4 s because native would discard them (#838). A native
 // send failure routes to onError and NEVER throws into the embedded app (capture must not alter app behavior).
-// The WebMessageChannel (API 26+) fallback is a follow-up; this is the primary path.
+// The late-page transport for Android pages loaded before the bridge existed is #840; this is the primary path.
 
 /** Reported through `onError` (a plain object, not an Error: it is a diagnostic) when a late-attach flush drops rows too old to be accepted. */
 export interface StaleRowsDropped {
@@ -101,11 +102,25 @@ export function createHostBridge(opts?: {
 }): EndableHostBridge {
   const global = (opts?.global ?? globalThis) as HostBridgeGlobal;
   const ring = opts?.ring ?? createPendingRing(opts?.maxBuffer ?? DEFAULT_MAX_BUFFER);
-  ring.beginSession();
-  const clock = opts?.now ?? ((): number => Date.now());
+  // The page owns `Date.now`: a throwing or non-finite reading must not throw out of `post` or age every held row, so the last good
+  // reading stands in (capture must never alter the host app).
+  const readClock = opts?.now ?? ((): number => Date.now());
+  let lastClock = 0;
+  const clock = (): number => {
+    try {
+      const reading = readClock();
+      if (NumberIsFinite(reading)) {
+        lastClock = reading;
+      }
+    } catch {
+      // keep the last good reading
+    }
+    return lastClock;
+  };
   const onError = guardedSink(opts?.onError) ?? ((): void => {});
   const nonce = opts?.nonce;
   const transport = opts?.transport;
+  const session = ring.beginSession(transport ?? 'probe');
 
   // PINNED on first resolve.
   //
@@ -235,13 +250,22 @@ export function createHostBridge(opts?: {
 
   // Held rows are STAMPED when they are pushed (not when they leave): the ring outlives this bridge, and a row held by an earlier
   // launch must keep that launch's nonce.
+  let flushing = false;
   const flush = (sink: (raw: string) => void): void => {
+    if (ring.size === 0) {
+      return;
+    }
+    flushing = true;
     let dropped = 0;
-    for (let taken = ring.take(clock()); taken !== undefined; taken = ring.take(clock())) {
-      dropped += taken.dropped;
-      for (const raw of taken.rows) {
-        send(sink, raw);
+    try {
+      for (let taken = ring.take(clock()); taken !== undefined; taken = ring.take(clock())) {
+        dropped += taken.dropped;
+        for (const raw of taken.rows) {
+          send(sink, raw);
+        }
       }
+    } finally {
+      flushing = false;
     }
     if (dropped > 0) {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
@@ -264,10 +288,12 @@ export function createHostBridge(opts?: {
         }
       : undefined);
   let armed = false;
+  let armedAt = 0;
   let retries = 0;
   let ended = false;
-  // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded and quiet:
-  // giving up is not an error (a host that never attaches is a valid host).
+  // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded for the LIFE of this
+  // bridge (a host that never attaches is valid, and must not keep a timer running as long as the page posts) and quiet: giving up is
+  // not an error. After it, a held row still leaves with the next post once the sink exists.
   const retry = (): void => {
     armed = false;
     if (ended) {
@@ -281,8 +307,14 @@ export function createHostBridge(opts?: {
     arm();
   };
   const arm = (): void => {
-    if (ring.size > 0 && retries++ < RETRY_LIMIT && typeof timer === 'function') {
-      armed = timer(retry, RETRY_MS) !== false;
+    if (ring.size > 0 && retries < RETRY_LIMIT && typeof timer === 'function') {
+      retries += 1;
+      armed = true; // before the call: a timer that fires synchronously re-arms from inside it
+      armedAt = clock();
+      const handle = timer(retry, RETRY_MS);
+      if (handle === false || handle === undefined) {
+        armed = false; // no timer is pending: the next post may try again
+      }
     }
   };
 
@@ -295,10 +327,19 @@ export function createHostBridge(opts?: {
     },
     post(raw: string): void {
       const sink = resolve();
-      if (sink === undefined) {
-        ring.push(stamp(raw), clock());
-        if (!armed && !ended) {
-          retries = 0;
+      if (ended) {
+        // A stopped session (a late or duplicate stop from a stale handle): nothing is held for it and the shared ring is not its to
+        // flush; with a sink the message goes straight through, as before.
+        if (sink !== undefined) {
+          send(sink, stamp(raw));
+        }
+        return;
+      }
+      if (sink === undefined || flushing) {
+        // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
+        ring.push(session, stamp(raw), clock());
+        // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
+        if (sink === undefined && (!armed || clock() - armedAt > RETRY_MS * 4)) {
           arm();
         }
         return;
@@ -308,8 +349,10 @@ export function createHostBridge(opts?: {
       send(sink, stamp(raw));
     },
     end(): void {
-      ended = true;
-      ring.endSession();
+      if (!ended) {
+        ended = true;
+        ring.endSession(session);
+      }
     },
   };
 }

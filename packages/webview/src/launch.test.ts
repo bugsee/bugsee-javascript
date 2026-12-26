@@ -946,6 +946,20 @@ describe('launch (webview)', () => {
         expect(JSON.stringify(events)).toContain('held-by-second');
       });
 
+      it("a duplicate stop() from an old handle, with no sink yet, never wipes the newer session's held rows", async () => {
+        const posted: string[] = [];
+        const global: { BugseeBridge?: { post(raw: string): void } } = {};
+        const a = launch('tok', baseOptions({ global, carrier: {} }));
+        await a.stop();
+        const b = track('tok', baseOptions({ global, carrier: {} }));
+        b.event('kept-by-second');
+        await a.stop(); // a late stop from a stale handle
+        global.BugseeBridge = { post: (r) => void posted.push(r) };
+        b.event('direct');
+        expect(posted.join('\n')).toContain('kept-by-second');
+        expect(posted.filter((r) => r.includes('"k":"bye"'))).toHaveLength(1);
+      });
+
       it('a launch without any bridge posts nothing and warns about nothing for an inactive blackout', () => {
         const errors: unknown[] = [];
         track('tok', baseOptions({ global: {}, onError: (e) => errors.push(e) }));
