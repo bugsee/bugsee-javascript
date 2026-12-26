@@ -83,12 +83,41 @@ const isElementNode = (node: object): boolean => {
   }
 };
 
+/** The platform's `Element.prototype.shadowRoot` getter, bound at load (a page can shadow the property on an element). */
+const nativeShadowRoot: ((this: unknown) => unknown) | undefined = (() => {
+  try {
+    const proto = (globalThis as unknown as { Element?: { prototype?: object } }).Element
+      ?.prototype;
+    return proto === undefined
+      ? undefined
+      : (ObjectGetOwnPropertyDescriptor(proto, 'shadowRoot')?.get as (() => unknown) | undefined);
+  } catch {
+    return undefined;
+  }
+})();
+
+/** The OPEN shadow root an element hosts (a closed one answers `null`: it cannot be read from outside), or undefined. Never throws. */
+const openShadowRootOf = (el: unknown): unknown => {
+  try {
+    if (nativeShadowRoot !== undefined) {
+      return nativeShadowRoot.call(el) ?? undefined; // the platform's answer is the truth: a closed root is `null`
+    }
+  } catch {
+    // not an Element (the getter rejects it): the property, below
+  }
+  try {
+    return (el as { shadowRoot?: unknown }).shadowRoot ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
- * The inputs a node is or holds. Read the platform's way first (a wrapper whose own `querySelectorAll` was redefined, to return
- * nothing or to throw, cannot hide them), then through the node's own method (a node that is not an Element, a fake). Throws if
- * neither can read it.
+ * The inputs of a node's LIGHT tree: the node itself if it is one, and what it holds. Read the platform's way first (a wrapper
+ * whose own `querySelectorAll` was redefined, to return nothing or to throw, cannot hide them), then through the node's own method
+ * (a node that is not an Element, a shadow root, a fake). Throws if neither can read it.
  */
-const inputsIn = (node: unknown): unknown[] => {
+const lightInputsIn = (node: unknown): unknown[] => {
   if (typeof node !== 'object' || node === null) {
     return [];
   }
@@ -102,6 +131,99 @@ const inputsIn = (node: unknown): unknown[] => {
   }
   const query = (node as NodeLike).querySelectorAll;
   return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
+};
+
+/** Most elements INSPECTED for open shadow roots in one `inputsIn` (the `*` query still lists the subtree once): a removed page root costs this many reads and no more. */
+const MAX_SHADOW_SCAN = 4096;
+/** Most shadow levels followed (a root inside a root inside a root ...). */
+const MAX_SHADOW_DEPTH = 8;
+/** Most elements read for shadow roots in one `latchSensitiveReplacements` call, over every node it reads (the per-walk bound alone would reset for each remembered add). */
+const MAX_SHADOW_BATCH = 16384;
+/**
+ * The same for the MATCHING of the remembered adds, which is a budget of its own: it is reset once the removals are read. Matching
+ * re-reads every remembered add of the last second while a lost key is live, oldest first, and a shared budget would let a page that
+ * keeps adding rows (a live table) starve the one add that matters, the toggle's replacement, which comes last.
+ */
+const MAX_SHADOW_MATCH = 65536;
+let shadowBatchLeft = MAX_SHADOW_BATCH;
+
+/**
+ * The inputs inside the OPEN shadow roots of a node and of what it holds, however nested (bounded: MAX_SHADOW_SCAN elements,
+ * MAX_SHADOW_DEPTH levels). A custom element swapped for another is a swap of two hosts, and the field lives in a shadow root that
+ * no light query enters (#803 item 4). A closed root, an unreadable one, and what lies past the bounds are not seen: a known limit.
+ */
+const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): void => {
+  const start = MathMin(MAX_SHADOW_SCAN, shadowBatchLeft);
+  let budget = start;
+  const look = (el: unknown, depth: number): void => {
+    const root = openShadowRootOf(el);
+    if (root === undefined || depth >= MAX_SHADOW_DEPTH) {
+      return;
+    }
+    onRoot(root);
+    scan(root, depth + 1);
+  };
+  const scan = (scope: unknown, depth: number): void => {
+    if (budget <= 0) {
+      return; // spent: do not even list the subtree
+    }
+    let list: ArrayLike<unknown>;
+    try {
+      // the platform's read first, as `lightInputsIn` does: a scope whose own method was redefined cannot hide the hosts below it
+      const query = (scope as NodeLike).querySelectorAll;
+      list =
+        nativeQuery !== undefined && isElementNode(scope as object)
+          ? nativeQuery.call(scope, '*')
+          : typeof query === 'function'
+            ? query.call(scope, '*')
+            : [];
+    } catch {
+      return;
+    }
+    for (let i = 0; i < list.length && budget > 0; i += 1) {
+      budget -= 1;
+      look(list[i], depth);
+    }
+  };
+  if (typeof node === 'object' && node !== null) {
+    if (isElementNode(node)) {
+      budget -= 1;
+      look(node, 0); // (the host itself may be the node)
+    }
+    scan(node, 0);
+  }
+  shadowBatchLeft -= start - budget;
+};
+
+const shadowInputsIn = (node: unknown): unknown[] => {
+  const out: unknown[] = [];
+  walkOpenShadowRoots(node, (root) => {
+    try {
+      for (const input of lightInputsIn(root)) {
+        out.push(input);
+      }
+    } catch {
+      // an unreadable root: its inputs are not seen
+    }
+  });
+  return out;
+};
+
+/**
+ * The open shadow roots of a node and of what it holds (bounded like the input walk), for an observer that has to watch them: a
+ * mutation inside a shadow root is never reported to an observer of the document (#803 item 4). Never throws.
+ */
+export function openShadowRootsIn(node: unknown): unknown[] {
+  const roots: unknown[] = [];
+  shadowBatchLeft = MAX_SHADOW_BATCH;
+  walkOpenShadowRoots(node, (root) => roots.push(root));
+  return roots;
+}
+
+/** The inputs a node is or holds, in its light tree and in the open shadow roots below it. Throws if the light tree cannot be read. */
+const inputsIn = (node: unknown): unknown[] => {
+  const light = lightInputsIn(node);
+  return typeof node === 'object' && node !== null ? [...light, ...shadowInputsIn(node)] : light;
 };
 
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
@@ -281,10 +403,16 @@ const holdsInput = (node: unknown): boolean => {
     if (isInput(node)) {
       return true;
     }
+    // (the LIGHT tree, and the node's OWN shadow root: a probe of every open root below it would make each add cost its whole
+    // subtree. A host with a root counts as holding, so a burst of empties cannot push out a custom element filled at creation;
+    // a root deeper down classifies as empty, but still anchors a later fill through `evicted`)
+    if (openShadowRootOf(node) !== undefined) {
+      return true;
+    }
     const query = (node as NodeLike).querySelector;
     return typeof query === 'function'
       ? query.call(node, 'input') !== null
-      : inputsIn(node).length > 0;
+      : lightInputsIn(node).length > 0;
   } catch {
     return true;
   }
@@ -724,6 +852,7 @@ export function latchSensitiveReplacements(
   records: readonly ReplacementRecord[],
 ): readonly unknown[] {
   const now = clockNow();
+  shadowBatchLeft = MAX_SHADOW_BATCH;
   if (memory === undefined) {
     memory = {
       lostParents: new Map(),
@@ -824,6 +953,7 @@ export function latchSensitiveReplacements(
     // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
     // (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
     // bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
+    shadowBatchLeft = MAX_SHADOW_MATCH;
     for (const entry of mem.adds.values()) {
       matchEntry(mem, entry, now);
     }

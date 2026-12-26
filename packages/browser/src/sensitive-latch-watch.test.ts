@@ -208,3 +208,123 @@ describe('watchSensitiveTypeFlips', () => {
     expect(instances).toHaveLength(1);
   });
 });
+
+describe('open shadow roots (#803 item 4)', () => {
+  /** A fake element hosting an OPEN shadow root (no native Element in this env: the property is read). */
+  const host = () => {
+    const root = { querySelectorAll: () => [] as unknown[] };
+    return {
+      root,
+      node: { nodeType: 1, shadowRoot: root, querySelectorAll: () => [] as unknown[] },
+    };
+  };
+
+  it('observes the open shadow roots already under the target when it starts', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    const target = { querySelectorAll: () => [h.node] };
+    watchSensitiveTypeFlips({ target, observer: Observer as never });
+    expect(instances[0]?.observe).toHaveBeenCalledTimes(2);
+    expect(instances[0]?.observe).toHaveBeenLastCalledWith(
+      h.root,
+      expect.objectContaining({ childList: true, subtree: true }),
+    );
+  });
+
+  it('observes the open shadow root of a node ADDED later, once, however often it is added again', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const record = { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] };
+    instances[0]?.deliver([record] as never);
+    instances[0]?.deliver([record] as never);
+    expect(instances[0]?.observe).toHaveBeenCalledTimes(2); // the target + the new root, once
+    expect(instances[0]?.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
+  });
+
+  it('a record whose target is inside the observed shadow root latches like one from the document (a flip inside a custom element)', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    const f = field('text');
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const inst = instances[0];
+    inst?.deliver([
+      { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] },
+    ] as never);
+    expect(inst?.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
+    inst?.deliver([{ attributeName: 'type', oldValue: 'password', target: f }] as never);
+    expect(isSensitiveInput(f)).toBe(true);
+  });
+
+  it('looks at no more than 64 added nodes per delivery', () => {
+    const { Observer, instances } = fakeObserver();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const hosts = Array.from({ length: 70 }, () => host());
+    instances[0]?.deliver([
+      { type: 'childList', target: {}, addedNodes: hosts.map((h) => h.node), removedNodes: [] },
+    ] as never);
+    expect(instances[0]?.observe).toHaveBeenCalledTimes(1 + 64);
+  });
+
+  it('drains and releases with the roots too (the pending records of the last stop are still latched)', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const inst = instances[0];
+    if (inst === undefined) throw new Error('no observer');
+    inst.pending = [
+      { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] },
+    ] as never;
+    drainSensitiveTypeFlips();
+    expect(inst.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
+    release();
+    expect(inst.disconnect).toHaveBeenCalledTimes(1);
+    // a fresh watch has its own set: the same root is observed again
+    watchSensitiveTypeFlips({
+      target: { querySelectorAll: () => [h.node] },
+      observer: Observer as never,
+    });
+    expect(instances[1]?.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
+  });
+
+  it('a root the observer refuses is skipped, not thrown', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const inst = instances[0];
+    if (inst === undefined) throw new Error('no observer');
+    inst.observe.mockImplementation(() => {
+      throw new Error('refused');
+    });
+    expect(() =>
+      inst.deliver([
+        { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] },
+      ] as never),
+    ).not.toThrow();
+  });
+
+  it('a root the observer refuses does not stop the others, and is tried again at the next sight', () => {
+    const { Observer, instances } = fakeObserver();
+    const bad = host();
+    const good = host();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const inst = instances[0];
+    if (inst === undefined) throw new Error('no observer');
+    let refuse = true;
+    inst.observe.mockImplementation((t: unknown) => {
+      if (refuse && t === bad.root) throw new Error('refused');
+    });
+    const record = {
+      type: 'childList',
+      target: {},
+      addedNodes: [bad.node, good.node],
+      removedNodes: [],
+    };
+    inst.deliver([record] as never);
+    expect(inst.observe).toHaveBeenCalledWith(good.root, expect.anything());
+    refuse = false;
+    inst.deliver([record] as never);
+    expect(inst.observe.mock.calls.filter(([t]) => t === bad.root)).toHaveLength(2);
+    expect(inst.observe.mock.calls.filter(([t]) => t === good.root)).toHaveLength(1);
+  });
+});
