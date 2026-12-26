@@ -47,6 +47,8 @@ import {
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
 const BUBBLE_KEY = '__bugsee_secure_bubble';
+/** The farewell (pagehide) message: its OWN key, never `BUBBLE_KEY`, so a parent bundle from before the farewell existed (whose acceptance rule is `BUBBLE_KEY === 1 && areas is an array`) ignores it instead of reading it as an empty report that clears the frame's areas. */
+const BYE_KEY = '__bugsee_secure_bubble_bye';
 const BUBBLE_VERSION = 1;
 /** Every element that frames a window: `<iframe>`, `<frame>` inside a frameset, and `<object>` holding a document (queried one tag at a time). */
 const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
@@ -810,16 +812,13 @@ export function createObscuringComposer(opts: {
     }
     const e = event as { data?: unknown; source?: unknown };
     const data = e.data as
-      | { [BUBBLE_KEY]?: unknown; areas?: unknown; n?: unknown; q?: unknown; bye?: unknown }
+      | { [BUBBLE_KEY]?: unknown; [BYE_KEY]?: unknown; areas?: unknown; n?: unknown; q?: unknown }
       | null
       | undefined;
     if (data == null || typeof data !== 'object') {
       return; // not an object
     }
-    if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
-      return; // not a current-version Bugsee bubble
-    }
-    if ((data as { bye?: unknown }).bye === true) {
+    if (data[BYE_KEY] === BUBBLE_VERSION) {
       // A farewell: the frame's document is going away, whatever comes next is unknown until it reports. Its `source` is the window of a document
       // that is being unloaded (cross-process in Chromium it fails the admission below), so it is matched by the instance id it carries
       // instead. That can only mask MORE (a forged farewell makes a frame stale, which its own next report lifts), never less.
@@ -836,6 +835,9 @@ export function createObscuringComposer(opts: {
         }
       }
       return;
+    }
+    if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
+      return; // not a current-version Bugsee bubble
     }
     // SECURITY: only a child window of THIS frame is accepted. The cheap test comes first: a DIRECT child (`parent` is readable
     // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
@@ -1211,10 +1213,7 @@ export function createObscuringComposer(opts: {
             }
             farewell = true;
             try {
-              window.parent?.postMessage(
-                { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [], n: instance, q: nextSeq(), bye: true },
-                '*',
-              );
+              window.parent?.postMessage({ [BYE_KEY]: BUBBLE_VERSION, n: instance }, '*');
             } catch (error) {
               reportCompose(error);
             }

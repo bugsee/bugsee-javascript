@@ -53,13 +53,14 @@ const compose = (extra: Record<string, unknown> = {}) => {
 };
 const bubble = (source: unknown, areas: unknown[] = [], n?: string, q?: number, bye = false) => {
   const event = new MessageEvent('message', {
-    data: {
-      __bugsee_secure_bubble: 1,
-      areas,
-      ...(n !== undefined ? { n } : {}),
-      ...(q !== undefined ? { q } : {}),
-      ...(bye ? { bye: true } : {}),
-    },
+    data: bye
+      ? { __bugsee_secure_bubble_bye: 1, ...(n !== undefined ? { n } : {}) }
+      : {
+          __bugsee_secure_bubble: 1,
+          areas,
+          ...(n !== undefined ? { n } : {}),
+          ...(q !== undefined ? { q } : {}),
+        },
   });
   Object.defineProperty(event, 'source', { value: source });
   window.dispatchEvent(event);
@@ -478,7 +479,7 @@ describe('maskSilentFrames (#856)', () => {
     expect(errors.length).toBeGreaterThan(0);
   });
 
-  it('a frame script says goodbye on pagehide (same instance, a later counter, bye) and speaks again when restored from the bfcache', () => {
+  it('a frame script says goodbye on pagehide (its own message key, the same instance) and speaks again when restored from the bfcache', () => {
     const { win, posts, listeners } = scriptWindow();
     const doc = document.implementation.createHTMLDocument('x');
     Object.defineProperty(doc, 'readyState', { value: 'complete' });
@@ -491,14 +492,14 @@ describe('maskSilentFrames (#856)', () => {
     c.start();
     const first = posts[0] as { n: string; q: number };
     for (const l of listeners.pagehide ?? []) l();
-    const bye = posts[posts.length - 1] as {
-      n: string;
-      q: number;
-      bye?: boolean;
-      areas: unknown[];
-    };
-    expect(bye).toMatchObject({ bye: true, n: first.n, areas: [] });
-    expect(bye.q).toBeGreaterThan(first.q);
+    const bye = posts[posts.length - 1] as Record<string, unknown>;
+    // its own key, no bubble key and no areas: an OLDER parent's acceptance rule (`bubble key === 1 && areas is an array`) must reject it,
+    // or it would read the farewell as an empty report and clear the frame's areas
+    const oldParserAccepts = (d: Record<string, unknown>): boolean =>
+      d.__bugsee_secure_bubble === 1 && Array.isArray(d.areas);
+    expect(bye).toEqual({ __bugsee_secure_bubble_bye: 1, n: first.n });
+    expect(oldParserAccepts(bye)).toBe(false);
+    expect(oldParserAccepts(first as unknown as Record<string, unknown>)).toBe(true); // the rule itself accepts a real report
     const count = posts.length;
     for (const l of listeners.pageshow ?? []) l({ persisted: false });
     expect(posts.length).toBe(count); // a plain show says nothing
