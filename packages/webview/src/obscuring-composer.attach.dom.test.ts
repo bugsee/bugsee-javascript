@@ -1,0 +1,227 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createObscuringComposer } from './obscuring-composer';
+import { getShadowTracker } from './shadow-roots';
+
+// #856 against a REAL DOM: a same-origin child frame no script bubbled for is attached to by its parent.
+getShadowTracker();
+
+const made: Array<{ stop(): void }> = [];
+afterEach(() => {
+  for (const c of made.splice(0)) c.stop();
+  document.body.innerHTML = '';
+});
+const frameBox = (el: HTMLElement) => {
+  el.getBoundingClientRect = () => ({ top: 50, left: 40, bottom: 350, right: 340 }) as DOMRect;
+  Object.defineProperty(el, 'offsetWidth', { value: 300 });
+  Object.defineProperty(el, 'offsetHeight', { value: 300 });
+};
+/** A same-origin iframe (jsdom: about:blank) holding a password field whose box is stubbed (jsdom lays nothing out). */
+const frameWithField = (box = { top: 10, left: 20, bottom: 40, right: 120 }) => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  frameBox(frame);
+  const doc = frame.contentDocument as Document;
+  const field = doc.body.appendChild(doc.createElement('input'));
+  field.type = 'password';
+  field.getBoundingClientRect = () => ({ ...box, width: 100, height: 30, x: 20, y: 10 }) as DOMRect;
+  return { frame, doc, field };
+};
+const compose = (extra: Record<string, unknown> = {}) => {
+  const errors: unknown[] = [];
+  const c = createObscuringComposer({
+    document: document as never,
+    window: window as never,
+    isTopFrame: true,
+    onError: (e) => errors.push(e),
+    ...extra,
+  });
+  made.push(c);
+  c.start();
+  return { c, errors };
+};
+const areasOf = (c: { snapshot(): Array<{ type: string }> }) =>
+  c.snapshot().filter((a) => a.type === 'text');
+
+describe('attaching to a same-origin child frame no script bubbled for (#856)', () => {
+  it('masks the field of a frame that exists at start, placed through the frame element', () => {
+    frameWithField();
+    const { c } = compose();
+    // the content origin is the border box (50, 40) plus jsdom's default 2px iframe border
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+  });
+
+  it('attaches to a frame added after start (a DOM mutation) and follows the child', async () => {
+    const { c } = compose();
+    expect(areasOf(c)).toEqual([]);
+    const { field } = frameWithField();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(areasOf(c)).toHaveLength(1);
+    field.remove();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(areasOf(c)).toEqual([]);
+  });
+
+  it('drops the mask when the frame is removed (its attachment is stopped)', async () => {
+    const { frame } = frameWithField();
+    const { c } = compose();
+    expect(areasOf(c)).toHaveLength(1);
+    frame.remove();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('a bubble from the child (a script of its own) hands off: the attachment stops and the bubbled rects stand alone', () => {
+    const { frame } = frameWithField();
+    const { c } = compose();
+    expect(areasOf(c)).toHaveLength(1);
+    const event = new MessageEvent('message', {
+      data: {
+        __bugsee_secure_bubble: 1,
+        areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
+      },
+    });
+    Object.defineProperty(event, 'source', { value: frame.contentWindow });
+    window.dispatchEvent(event);
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 53, left: 44, bottom: 55, right: 46 }]);
+  });
+
+  it('a frame whose document cannot be read (a cross-origin one answers null) is left to native', () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    frameBox(frame);
+    Object.defineProperty(frame, 'contentDocument', { value: null });
+    const { c } = compose();
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('a readable child that cannot be attached masks THIS frame whole (fails closed) and is reported', () => {
+    const { frame } = frameWithField();
+    // a child window whose listener API throws: the child composer cannot start
+    Object.defineProperty(frame.contentWindow, 'addEventListener', {
+      value: () => {
+        throw new Error('hostile');
+      },
+    });
+    const { c, errors } = compose();
+    // the child's own start failed closed: its whole-frame answer is placed in the frame, clipped to its content box
+    expect(c.snapshot()).toEqual([{ type: 'hidden', top: 52, left: 42, bottom: 350, right: 340 }]);
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it('a stopped composer stops its attachments: the child no longer reports', () => {
+    const { field } = frameWithField();
+    const { c } = compose();
+    c.stop();
+    const spy = vi.spyOn(field, 'getBoundingClientRect');
+    field.setAttribute('type', 'password');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('a throwing frame scan fails closed: the frame is masked whole', () => {
+    frameWithField();
+    const { c } = compose({
+      shadow: {
+        roots: () => {
+          throw new Error('scan');
+        },
+        all: () => [],
+        subscribe: () => () => undefined,
+        discover: () => undefined,
+        ensure: () => undefined,
+      },
+    });
+    expect(c.snapshot().some((a) => a.type === 'hidden' && a.right - a.left > 1000)).toBe(true);
+  });
+
+  it('a child whose realm cannot be read (its Element getter throws) is left UNATTACHED: this frame is masked whole and it is reported', () => {
+    const { frame } = frameWithField();
+    Object.defineProperty(frame.contentWindow, 'Element', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    const { c, errors } = compose();
+    expect(c.snapshot().some((a) => a.type === 'hidden' && a.right - a.left > 1000)).toBe(true);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('a frame inside the attached child is attached to as well (nested), placed through both frame elements', () => {
+    const { frame, doc } = frameWithField();
+    const inner = doc.body.appendChild(doc.createElement('iframe'));
+    inner.getBoundingClientRect = () =>
+      ({ top: 100, left: 100, bottom: 200, right: 200 }) as DOMRect;
+    Object.defineProperty(inner, 'offsetWidth', { value: 100 });
+    Object.defineProperty(inner, 'offsetHeight', { value: 100 });
+    const innerDoc = inner.contentDocument as Document;
+    const deep = innerDoc.body.appendChild(innerDoc.createElement('input'));
+    deep.type = 'password';
+    deep.getBoundingClientRect = () =>
+      ({ top: 5, left: 5, bottom: 25, right: 45, width: 40, height: 20, x: 5, y: 5 }) as DOMRect;
+    const { c } = compose();
+    expect(frame.contentDocument).toBe(doc);
+    expect(areasOf(c)).toContainEqual({
+      type: 'text',
+      top: 159,
+      left: 149,
+      bottom: 179,
+      right: 189,
+    });
+  });
+
+  const bubbleFrom = (win: unknown, areas: unknown[]) => {
+    const event = new MessageEvent('message', { data: { __bugsee_secure_bubble: 1, areas } });
+    Object.defineProperty(event, 'source', { value: win });
+    window.dispatchEvent(event);
+  };
+  const A = { type: 'text', top: 1, left: 2, bottom: 3, right: 4 };
+
+  it('after the hand-off the stopped attachment no longer feeds: a later change in the child leaves the bubbled rects alone', async () => {
+    const { frame, field } = frameWithField();
+    const { c } = compose();
+    bubbleFrom(frame.contentWindow, [A]);
+    field.getBoundingClientRect = () => ({ top: 70, left: 70, bottom: 90, right: 90 }) as DOMRect;
+    field.setAttribute('data-x', '1');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 53, left: 44, bottom: 55, right: 46 }]);
+  });
+
+  it('a child that bubbled BEFORE the parent noticed its frame is never attached to', async () => {
+    const { c } = compose();
+    const { frame, field } = frameWithField();
+    bubbleFrom(frame.contentWindow, [A]);
+    field.setAttribute('data-x', '1');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 53, left: 44, bottom: 55, right: 46 }]);
+  });
+
+  it('a frame added after start is attached by the DOM mutation alone (no load event is heard)', async () => {
+    const original = document.addEventListener.bind(document);
+    const spy = vi
+      .spyOn(document, 'addEventListener')
+      .mockImplementation(((t: string, ...rest: unknown[]) =>
+        t === 'load' ? undefined : (original as (...a: unknown[]) => void)(t, ...rest)) as never);
+    const { c } = compose();
+    spy.mockRestore();
+    frameWithField();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(areasOf(c)).toHaveLength(1);
+  });
+
+  it('a frame that becomes readable with no DOM mutation (a load) is attached on the load event', () => {
+    const { frame, doc } = frameWithField();
+    Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+    const { c } = compose();
+    expect(c.snapshot()).toEqual([]);
+    Object.defineProperty(frame, 'contentDocument', { value: doc, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    expect(areasOf(c)).toHaveLength(1);
+  });
+
+  it('stopping the composer removes the listeners the attached child took on its window', () => {
+    const { frame } = frameWithField();
+    const win = frame.contentWindow as Window;
+    const removed = vi.spyOn(win, 'removeEventListener');
+    const { c } = compose();
+    c.stop();
+    expect(removed).toHaveBeenCalled();
+  });
+});

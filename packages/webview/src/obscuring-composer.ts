@@ -11,6 +11,7 @@ import {
   NumberParseFloat,
   ObjectFreeze,
 } from '@bugsee/util';
+import { createFrameAttachments } from './frame-attach';
 import {
   createObscuringSource,
   FAIL_CLOSED_AREA,
@@ -21,7 +22,12 @@ import {
   type SecureWindow,
 } from './obscuring-source';
 import type { SecureArea } from './protocol';
-import { getShadowTracker, type QueryRoot, type ShadowTracker } from './shadow-roots';
+import {
+  createShadowTracker,
+  getShadowTracker,
+  type QueryRoot,
+  type ShadowTracker,
+} from './shadow-roots';
 
 // Sub-frame secure-rect COMPOSITION.
 // A WebView can host (cross-origin) sub-frames, each injected with its own SDK. The native mask is composed over
@@ -43,6 +49,7 @@ const BUBBLE_KEY = '__bugsee_secure_bubble';
 const BUBBLE_VERSION = 1;
 /** Every element that frames a window: `<iframe>`, `<frame>` inside a frameset, and `<object>` holding a document (queried one tag at a time). */
 const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
+const FRAME_SELECTOR = FRAME_TAGS.join(',');
 
 /**
  * The native limits a composed snapshot must stay under (Android and iOS alike): at most 4,096 areas, and at
@@ -72,6 +79,8 @@ const COLLAPSED = ObjectFreeze([]) as readonly SecureArea[];
 interface ComposerElement {
   /** Present on frame elements (`<iframe>`, `<frame>`, `<object>`; null on an `<object>` with no document) — the framed window (matched against a bubble's `event.source`). */
   contentWindow?: unknown;
+  /** The framed document (same-origin only; null otherwise): read to run the obscuring on a child no script bubbled for (#856). */
+  contentDocument?: unknown;
   getBoundingClientRect(): {
     readonly top: number;
     readonly left: number;
@@ -393,7 +402,7 @@ export function createObscuringComposer(opts: {
     }
     const list = frames();
     const hosts = lazyHosts();
-    let wholeFrame = false;
+    let wholeFrame = attachFailed; // a readable child we could not attach to is an unmasked one
     let wholeFocus = false; // an unplaced child held (or, never read, may have held) the focused field
     const kids: Array<{
       areas: readonly SecureArea[];
@@ -658,13 +667,101 @@ export function createObscuringComposer(opts: {
     if (!isDirectChild(e.source) && !isFrameWindow(e.source)) {
       return;
     }
+    attachments.handoff(e.source); // a script of the child's own is running: the parent-side attachment (#856) steps aside
+    acceptBubble(e.source, data.areas);
+  };
+  /** Store a child's areas (a bubble from its script, or the feed of an attachment) and re-emit. */
+  const acceptBubble = (win: unknown, areas: readonly unknown[]): void => {
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
     childAreas.set(
-      e.source,
-      data.areas.length > MAX_CHILD_AREAS ? COLLAPSED : sanitize(data.areas), // drop malformed/non-finite rects before composing
+      win,
+      areas.length > MAX_CHILD_AREAS ? COLLAPSED : sanitize(areas), // drop malformed/non-finite rects before composing
     );
     source.invalidate(); // this post is the new baseline for the change gate
     emit();
+  };
+
+  // A same-origin child that no script bubbled for (a script-created about:blank filled by document.write, a srcdoc frame native did not
+  // inject into): run the obscuring on its document from here, as its own script would, and place its areas through its frame element
+  // exactly like a bubbled child's (#856). A cross-origin child stays native's job.
+  /** True while a readable child frame is left unattached (over the cap, or the attach failed): this frame is then masked whole. */
+  let attachFailed = false;
+  let syncing = false;
+  const attachments = createFrameAttachments({
+    hasScript: (win) => childAreas.has(win),
+    start: (win, doc) => {
+      try {
+        const w = win as {
+          addEventListener(type: string, listener: (e: unknown) => void, options?: unknown): void;
+          removeEventListener(
+            type: string,
+            listener: (e: unknown) => void,
+            options?: unknown,
+          ): void;
+          getComputedStyle?: ComposerWindow['getComputedStyle'];
+          Element?: { prototype?: object };
+        };
+        const childWindow: ComposerWindow = {
+          addEventListener: (t, l, o) => w.addEventListener(t, l, o),
+          removeEventListener: (t, l, o) => w.removeEventListener(t, l, o),
+          getComputedStyle: (el) => w.getComputedStyle?.(el),
+          parent: {
+            postMessage: (message) => {
+              const data = message as { areas?: unknown } | null;
+              acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : []);
+              syncAttachments(); // a re-opened document is noticed from its first change
+            },
+          },
+        };
+        // the child's realm has its own `Element.prototype`: its shadow roots are tracked through its own `attachShadow`
+        const tracker = createShadowTracker({
+          ...(w.Element?.prototype !== undefined ? { proto: w.Element.prototype } : {}),
+          ...(onError !== undefined ? { onError } : {}),
+        });
+        tracker.ensure();
+        const child = createObscuringComposer({
+          document: doc as ComposerDocument,
+          window: childWindow,
+          isTopFrame: false,
+          shadow: tracker,
+          ...(opts.mutationObserver !== undefined
+            ? { mutationObserver: opts.mutationObserver }
+            : {}),
+          ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
+          ...(onError !== undefined ? { onError } : {}),
+        });
+        child.start();
+        return { stop: () => child.stop() };
+      } catch (error) {
+        reportCompose(error);
+        return undefined;
+      }
+    },
+  });
+  /** Every frame element this frame holds (document and known shadow roots), by ONE combined query per root: it leaves the admission cache's own scan, and its dirty flag, alone. */
+  const attachCandidates = (): ComposerElement[] => {
+    const out: ComposerElement[] = [];
+    for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
+      out.push(
+        ...(ArrayFrom(root.querySelectorAll(FRAME_SELECTOR)) as unknown as ComposerElement[]),
+      );
+    }
+    return out;
+  };
+  /** Reconcile the attachments with the frames now in the page. Never throws; a nested call (an attach emits at once) does nothing. */
+  const syncAttachments = (): void => {
+    if (syncing || stopped || startFailed) {
+      return;
+    }
+    syncing = true;
+    try {
+      attachFailed = attachments.sync(attachCandidates());
+    } catch (error) {
+      attachFailed = true; // unreadable frames: unmasked ones. Fail closed
+      reportCompose(error);
+    } finally {
+      syncing = false;
+    }
   };
 
   /** The part of the composed output this frame's own rects do not capture: where each child frame sits now. */
@@ -706,6 +803,7 @@ export function createObscuringComposer(opts: {
     signature: layoutSignature,
     onDomChange: () => {
       framesDirty = true; // a frame may have been added or removed
+      syncAttachments();
     },
     document,
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
@@ -773,6 +871,7 @@ export function createObscuringComposer(opts: {
         // An `<object>`'s window can change when it loads, with no mutation (an iframe keeps its window across navigation). `load` does not bubble: capture phase.
         const onLoad = (): void => {
           framesDirty = true;
+          syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
         };
         try {
           detachLoad?.(); // a restart: never two listeners, the older one would leak
@@ -791,6 +890,7 @@ export function createObscuringComposer(opts: {
         return;
       }
       startFailed = false;
+      syncAttachments(); // the child frames already in the page
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
       // after `load` never pushed at all.
@@ -798,6 +898,7 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
+      attachments.stopAll();
       source.stop(); // guards its own listener removal
       // A page-patched `removeEventListener` can throw here: told through onError, not thrown past the caller.
       try {

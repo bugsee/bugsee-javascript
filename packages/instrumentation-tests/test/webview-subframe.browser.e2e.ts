@@ -127,8 +127,7 @@ describe.each(ENGINES)('WebView sub-frame composition - real $name', (engine) =>
           return f.contentWindow?.parent === window;
         }),
       ).toBe(true);
-      // control: before the sub-frame script runs, nothing of the child is composed
-      expect(await snapshot()).toEqual([]);
+      // (a readable srcdoc child is masked by the parent from the start, #856; the child's own script then bubbles the same rect)
       await launchChild();
       await expect
         .poll(snapshot, { timeout: 15_000 })
@@ -182,7 +181,12 @@ describe.each(ENGINES)('WebView sub-frame composition - real $name', (engine) =>
         );
       });
       await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300))); // the message is delivered asynchronously
-      expect(await snapshot()).toEqual([]);
+      // the page's own child is masked by the parent-side attachment (#856); the forged rect is not among the areas
+      const areas = await snapshot();
+      expect(areas).not.toContainEqual(
+        expect.objectContaining({ top: 1, left: 2, bottom: 3, right: 4 }),
+      );
+      expect(areas).toEqual([expect.objectContaining({ type: 'text', ...FIELD })]);
     } finally {
       await page.close();
     }
