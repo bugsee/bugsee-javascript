@@ -26,6 +26,7 @@ afterEach(() => useReplacementClock(undefined));
 
 type Attrs = Record<string, string>;
 interface Fake {
+  nodeType: number;
   localName: string;
   type: string;
   attrs: Attrs;
@@ -51,6 +52,7 @@ const evaluate = (attrs: Attrs, selector: string): boolean =>
     return hay === needle;
   });
 const make = (localName: string, attrs: Attrs = {}, inner: Fake[] = []): Fake => ({
+  nodeType: 1,
   localName,
   type: attrs.type ?? '',
   attrs,
@@ -397,6 +399,217 @@ describe('fail closed', () => {
     };
     const out = latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
     expect(out).toEqual([wrapper]);
+  });
+
+  describe('the inputs of an unreadable wrapper, read the platform way (#803 item 8)', () => {
+    const unreadableWrapper = () => {
+      const wrapper = div();
+      wrapper.querySelectorAll = () => {
+        throw new Error('unreadable');
+      };
+      return wrapper;
+    };
+    type Query = (this: unknown, selector: string) => unknown[];
+    /** The module as it loads on a host whose `Element.prototype.querySelectorAll` is `query` (the platform's method is bound at load). */
+    const loadWith = async (element: unknown) => {
+      vi.stubGlobal('Element', element);
+      vi.resetModules();
+      const replacement = await import('./sensitive-replacement');
+      const latch = await import('./sensitive-input');
+      replacement.useReplacementClock(() => tick);
+      return { ...replacement, ...latch };
+    };
+    // a CONSTRUCTOR, as in a browser: vitest's own failure reporting does `error instanceof Element`, and a plain object there throws
+    // inside the worker (the "Worker exited unexpectedly" a failing assertion under this stub used to cause)
+    const elementWith = (query: Query | undefined) =>
+      Object.assign(function Element() {}, { prototype: { querySelectorAll: query } });
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** A platform read that answers for the wrapper only (any other node: no inputs). */
+    const platformReadOf = (
+      wrapper: () => unknown,
+      inner: unknown,
+      asked: [unknown, string][] = [],
+    ): Query =>
+      function (this: unknown, selector: string) {
+        asked.push([this, selector]);
+        return this === wrapper() ? [inner] : [];
+      };
+
+    it('reads the inputs of a wrapper whose own query throws the platform way, and latches them for good', async () => {
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      const inner = input({ type: 'text' });
+      const asked: [unknown, string][] = [];
+      const m = await loadWith(elementWith(platformReadOf(() => wrapper, inner, asked)));
+      const out = m.latchSensitiveReplacements([
+        removal(parent, secret()),
+        addition(parent, wrapper),
+      ]);
+      expect(asked.some(([node, sel]) => node === wrapper && sel === 'input')).toBe(true);
+      expect(out).toEqual([inner]);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+      expect(m.isLatchLeased(inner)).toBe(false); // a lone field for a lone field: a toggle, for good
+    });
+
+    it('a wrapper whose own query was redefined to answer nothing cannot hide its inputs', async () => {
+      const parent = div();
+      const wrapper = div();
+      wrapper.querySelectorAll = () => []; // the decoy: does not throw
+      const inner = input({ type: 'text' });
+      const m = await loadWith(elementWith(platformReadOf(() => wrapper, inner)));
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+    });
+
+    it('uses the method the platform had at load: a page patching the prototype later cannot decoy it', async () => {
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      const inner = input({ type: 'text' });
+      const proto = { querySelectorAll: platformReadOf(() => wrapper, inner) };
+      const m = await loadWith(Object.assign(function Element() {}, { prototype: proto }));
+      proto.querySelectorAll = () => []; // the page's decoy, after the SDK loaded
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+    });
+
+    it('does not call the platform method on a node that is not an element (a removed text node would throw every time)', async () => {
+      const query = vi.fn(() => []);
+      const m = await loadWith(elementWith(query));
+      const text = { nodeType: 3, data: 'hello' };
+      m.latchSensitiveReplacements([removal(div(), text), addition(div(), text)]);
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('reads an element through the platform getter of nodeType when the host has one', async () => {
+      const query = vi.fn(() => []);
+      vi.stubGlobal(
+        'Node',
+        class {
+          get nodeType() {
+            return 1;
+          }
+        },
+      );
+      const m = await loadWith(elementWith(query));
+      const el = Object.create({}, {});
+      Object.setPrototypeOf(
+        el,
+        (globalThis as unknown as { Node: { prototype: object } }).Node.prototype,
+      );
+      Object.defineProperty(el, 'nodeType', { value: 3 }); // a page's own property: the getter is the truth
+      m.latchSensitiveReplacements([removal(div(), el)]);
+      expect(query.mock.contexts).toContain(el);
+    });
+
+    it('a node the platform nodeType getter rejects (not a Node) is judged by its own nodeType property', async () => {
+      const inner = input({ type: 'text' });
+      const query = vi.fn(function (this: unknown) {
+        return this === wrapper ? [inner] : [];
+      });
+      vi.stubGlobal(
+        'Node',
+        class {
+          get nodeType(): number {
+            throw new TypeError('Illegal invocation');
+          }
+        },
+      );
+      const wrapper = unreadableWrapper(); // nodeType 1 of its own
+      const m = await loadWith(elementWith(query));
+      const parent = div();
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      expect(query.mock.contexts).toContain(wrapper);
+    });
+
+    it('falls back to the own method of a node the platform method cannot read (not an Element)', async () => {
+      const parent = div();
+      const inner = input({ type: 'text' });
+      const wrapper = div(inner); // a fake with its own working query
+      const m = await loadWith(
+        elementWith(() => {
+          throw new TypeError('Illegal invocation');
+        }),
+      );
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+    });
+
+    it('reading Node at load throws: the module still loads and judges elements by their own nodeType', async () => {
+      Object.defineProperty(globalThis, 'Node', {
+        configurable: true,
+        get() {
+          throw new Error('no Node for you');
+        },
+      });
+      try {
+        const inner = input({ type: 'text' });
+        const wrapper = unreadableWrapper();
+        const m = await loadWith(elementWith(() => [inner]));
+        m.latchSensitiveReplacements([
+          removal(div(), secret()),
+          addition(div(), wrapper), // elsewhere: nothing to read
+        ]);
+        const parent = div();
+        m.forgetRecentReplacements();
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+        expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+      } finally {
+        delete (globalThis as { Node?: unknown }).Node;
+      }
+    });
+
+    it('reading Element at load throws: the module still loads and reads the own method', async () => {
+      Object.defineProperty(globalThis, 'Element', {
+        configurable: true,
+        get() {
+          throw new Error('no Element for you');
+        },
+      });
+      vi.resetModules();
+      try {
+        const m = await import('./sensitive-replacement');
+        const l = await import('./sensitive-input');
+        m.useReplacementClock(() => tick);
+        const parent = div();
+        const inner = input({ type: 'text' });
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, div(inner))]);
+        expect(l.isLatchedSensitiveInput(inner)).toBe(true);
+      } finally {
+        delete (globalThis as { Element?: unknown }).Element;
+      }
+    });
+
+    it('latches the wrapper alone when the platform read throws', async () => {
+      const m = await loadWith(
+        elementWith(() => {
+          throw new Error('revoked');
+        }),
+      );
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      expect(
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+      ).toEqual([wrapper]);
+    });
+
+    it('latches the wrapper alone when the host has no Element', async () => {
+      const m = await loadWith(undefined);
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      expect(
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+      ).toEqual([wrapper]);
+    });
+
+    it('latches the wrapper alone when Element has no querySelectorAll', async () => {
+      const m = await loadWith(elementWith(undefined));
+      const parent = div();
+      const wrapper = unreadableWrapper();
+      expect(
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]),
+      ).toEqual([wrapper]);
+    });
   });
 
   it('an added wrapper whose query throws, elsewhere in the page: left alone', () => {
@@ -994,6 +1207,311 @@ describe('replacements already returned survive the cap for the window (#803 ite
     return child;
   };
 
+  describe('an empty wrapper evicted by a burst of empties still anchors a later fill (#803 item 11)', () => {
+    /** The secret leaves `parent` and a skeleton is added where it left, then a burst of empties elsewhere evicts the skeleton. */
+    const evictedSkeleton = () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, skeleton)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]); // the burst: more than 64 empties
+      return { parent, skeleton };
+    };
+    const fill = (skeleton: Fake) => {
+      const next = input({ type: 'text' });
+      skeleton.inner.push(next);
+      skeleton.children.push(next);
+      latchSensitiveReplacements([addition(skeleton, next)]);
+      return next;
+    };
+
+    it('the real input appended into the evicted skeleton is latched', () => {
+      const { skeleton } = evictedSkeleton();
+      advance(300);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('the same fill into a wrapper that never sat where a secret left is not latched', () => {
+      evictedSkeleton();
+      const elsewhere = div();
+      const stranger = under(div(), elsewhere);
+      latchSensitiveReplacements([addition(elsewhere, stranger)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      expect(isLatchedSensitiveInput(fill(stranger))).toBe(false);
+    });
+
+    it('the anchor lasts the window and no longer', () => {
+      const { skeleton } = evictedSkeleton();
+      advance(1100);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(false);
+    });
+
+    it('an evicted wrapper that was never matched by place anchors nothing', () => {
+      const parent = div();
+      const elsewhere = div();
+      const stray = under(div(), elsewhere); // added elsewhere
+      latchSensitiveReplacements([addition(elsewhere, stray)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(stray))).toBe(false);
+    });
+
+    it('the anchor is the wrapper itself: a pre-existing sibling under the lost parent is not latched by the burst (no over-masking)', () => {
+      const parent = div();
+      const sibling = under(div(), parent); // there before the secret left
+      const { skeleton } = (() => {
+        const sk = under(div(), parent);
+        latchSensitiveReplacements([removal(parent, secret()), addition(parent, sk)]);
+        latchSensitiveReplacements([addition(div(), ...empties(70))]);
+        return { skeleton: sk };
+      })();
+      advance(300);
+      expect(isLatchedSensitiveInput(fill(sibling))).toBe(false);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('add first (an animated swap): a wrapper evicted BEFORE the secret leaves still anchors its fill, burst in a later batch', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]); // evicts it, no loss yet
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('add first, wrapper and burst in ONE batch, the loss in the next', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton), addition(div(), ...empties(70))]);
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('the holder cap keeps the anchor too: a wrapper holding a checkbox, pushed out by 300 input-bearing adds, still anchors its fill', () => {
+      const parent = div();
+      const box = under(div(input({ type: 'checkbox' })), parent);
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, box)]);
+      latchSensitiveReplacements([
+        addition(div(), ...Array.from({ length: 300 }, () => div(input({ type: 'text' })))),
+      ]);
+      expect(isLatchedSensitiveInput(fill(box))).toBe(true);
+    });
+
+    it('past 1024 evicted adds nothing is forgotten silently: the oldest leave a trace under their lost parent (over-matching, fail closed)', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, skeleton)]);
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(div(), ...empties(70))]); // 17 x ~70 evictions: well past 1024
+      }
+      const sibling = under(div(), parent);
+      // 64 adds kept + 1024 evicted kept (the bound) + 5 small entries (the lost parent, the secret, its keys, the one trace)
+      expect(rememberedReplacementCount()).toBe(64 + 1024 + 5);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true); // the wrapper itself was pushed out of the books
+      expect(isLatchedSensitiveInput(fill(sibling))).toBe(true); // and so is anything under the parent: over-matching, by design
+    });
+
+    /** Push the books past MAX_EVICTED_ADDS: 17 bursts of 70 empties under an unrelated parent. */
+    const overflow = () => {
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      }
+    };
+
+    it('the trace keeps the NEWEST time: an older add pushed out later does not cut it short', () => {
+      const parent = div();
+      const holder = under(div(input({ type: 'checkbox' })), parent); // older, input-bearing: evicted after the empties
+      latchSensitiveReplacements([addition(parent, holder)]);
+      advance(500);
+      const skeleton = under(div(), parent); // newer, empty: evicted first
+      latchSensitiveReplacements([addition(parent, skeleton)]);
+      latchSensitiveReplacements([
+        addition(
+          div(),
+          ...empties(70),
+          ...Array.from({ length: 300 }, () => div(input({ type: 'text' }))),
+        ),
+      ]);
+      overflow();
+      advance(800); // t = 1300: the holder's window is over, the skeleton's is not
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('the trace map is bounded (1024): the oldest trace is let go', () => {
+      for (let i = 0; i < 40; i += 1) {
+        // 100 adds, each under its OWN parent: all pushed through the books, each overflow leaves one trace
+        const parents = Array.from({ length: 100 }, () => div());
+        latchSensitiveReplacements(parents.map((p) => addition(p, div())));
+      }
+      expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
+    });
+
+    it('traces and evicted adds, out of order or not, are all let go by the timer sweep', () => {
+      vi.useFakeTimers();
+      try {
+        const parent = div();
+        latchSensitiveReplacements([
+          addition(parent, under(div(input({ type: 'checkbox' })), parent)),
+        ]);
+        advance(500);
+        latchSensitiveReplacements([
+          addition(
+            div(),
+            ...empties(70),
+            ...Array.from({ length: 300 }, () => div(input({ type: 'text' }))),
+          ),
+        ]);
+        overflow();
+        expect(rememberedReplacementCount()).toBeGreaterThan(1024);
+        advance(1500);
+        vi.advanceTimersByTime(1500);
+        expect(rememberedReplacementCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the sweep reschedules for the evicted adds and traces that are still within the window, then lets them go', () => {
+      vi.useFakeTimers();
+      try {
+        latchSensitiveReplacements([addition(div(), div())]); // t = 0: the first sweep is due at 1050
+        advance(600);
+        vi.advanceTimersByTime(600);
+        overflow(); // t = 600: evicted adds and traces, newer than the first sweep
+        advance(450);
+        vi.advanceTimersByTime(450); // t = 1050: the sweep runs, finds them live, and sets the next one
+        expect(rememberedReplacementCount()).toBeGreaterThan(1024);
+        advance(700);
+        vi.advanceTimersByTime(700); // t = 1750: past their window
+        expect(rememberedReplacementCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the evicted books expire in steps, each when due (the oldest is tracked, and tracked again after a step)', () => {
+      overflow(); // t = 0
+      advance(400);
+      overflow(); // t = 400
+      advance(400);
+      overflow(); // t = 800
+      const full = rememberedReplacementCount();
+      advance(300); // t = 1100: what came at t = 0 is due, the rest is not
+      latchSensitiveReplacements([]);
+      const afterFirst = rememberedReplacementCount();
+      expect(afterFirst).toBeLessThan(full);
+      advance(100); // t = 1200: nothing is due (t = 400 is due at 1400): the books are as they were
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(afterFirst);
+      advance(250); // t = 1450: what came at t = 400 is due
+      latchSensitiveReplacements([]);
+      const afterSecond = rememberedReplacementCount();
+      expect(afterSecond).toBeLessThan(afterFirst);
+      advance(400); // t = 1850: the last is due
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(0);
+    });
+
+    it('an unreadable wrapper matched by its place, pushed out of every book, still leaves its trace under the lost parent', () => {
+      const parent = div();
+      const wrapper = under(div(), parent);
+      wrapper.querySelectorAll = () => {
+        throw new Error('unreadable');
+      };
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      for (let i = 0; i < 6; i += 1) {
+        // 6 x 250 input-bearing adds: past the holder cap, then past the evicted bound
+        latchSensitiveReplacements([
+          addition(div(), ...Array.from({ length: 250 }, () => div(input({ type: 'text' })))),
+        ]);
+      }
+      const fresh = under(div(), parent);
+      expect(isLatchedSensitiveInput(fill(fresh))).toBe(true);
+    });
+
+    it('a trace names the LOST parent of a nested add: a new wrapper under it is still anchored after the overflow', () => {
+      const parent = div();
+      const outer = under(div(input({ type: 'checkbox' })), parent); // a holder: stays in the books
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, outer)]);
+      const inner = under(div(), outer); // empty, matched through `outer`; evicted, and then pushed out of the evicted books
+      latchSensitiveReplacements([addition(outer, inner)]);
+      overflow();
+      const fresh = under(div(), parent);
+      expect(isLatchedSensitiveInput(fill(fresh))).toBe(true);
+    });
+
+    it('a trace under a parent that is NOT lost matches nothing', () => {
+      const quiet = div();
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(quiet, ...empties(70))]); // overflow, each under `quiet`
+      }
+      latchSensitiveReplacements([removal(div(), secret())]); // a loss elsewhere
+      const child = under(div(), quiet);
+      expect(isLatchedSensitiveInput(fill(child))).toBe(false);
+    });
+
+    it('an add that was NOT matched by place leaves its trace under its own parent: the loss that comes later still finds the fill', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton)]); // no loss yet
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      }
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('an add pushed out of the overflow with no parent to name leaves no trace (and does not throw)', () => {
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(undefined, ...empties(70))]);
+      }
+      expect(rememberedReplacementCount()).toBe(64 + 1024); // no trace for a parent that is nothing
+      latchSensitiveReplacements([removal(undefined, secret())]);
+      expect(() => latchSensitiveReplacements([])).not.toThrow();
+    });
+
+    it('a quiet page lets go of evicted adds by the timer sweep too', () => {
+      vi.useFakeTimers();
+      try {
+        evictedSkeleton();
+        expect(rememberedReplacementCount()).toBeGreaterThan(0);
+        advance(1200);
+        vi.advanceTimersByTime(1200);
+        expect(rememberedReplacementCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the anchor is not outlived by its loss: a skeleton added late in the window anchors nothing once the loss expired', () => {
+      const parent = div();
+      latchSensitiveReplacements([removal(parent, secret())]);
+      advance(600);
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]); // evicts it
+      advance(500); // the loss (t0) is over, the skeleton's own window is not
+      latchSensitiveReplacements([removal(div(), secret())]); // another, live loss: the expired one is gone, this one is not its parent
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(false);
+    });
+
+    it('a quiet page lets go of the anchor with the rest', () => {
+      evictedSkeleton();
+      expect(rememberedReplacementCount()).toBeGreaterThan(0);
+      advance(1200);
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(0);
+    });
+
+    it('an anchored fill is found through a deeper wrapper too (the live parent chain)', () => {
+      const { skeleton } = evictedSkeleton();
+      const inner = under(div(), skeleton);
+      skeleton.inner.push(inner);
+      skeleton.children.push(inner);
+      expect(isLatchedSensitiveInput(fill(inner))).toBe(true);
+    });
+  });
+
   it('R1: an input appended later, deep inside a wrapper added where the secret left, is matched', () => {
     const parent = div();
     const inner = div();
@@ -1382,6 +1900,21 @@ describe('replacements already returned survive the cap for the window (#803 ite
       latchSensitiveReplacements([addition(div(), input({ type: 'text' }))]);
       expect(unref).toHaveBeenCalledTimes(1);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('the sweep escapes the zone: it starts with the ORIGINAL timer zone.js keeps, not the patched one (#803 item 10)', () => {
+    const patched = vi.fn(() => 1);
+    const original = vi.fn(() => 2);
+    vi.stubGlobal('setTimeout', patched);
+    (globalThis as { __zone_symbol__setTimeout?: unknown }).__zone_symbol__setTimeout = original;
+    try {
+      latchSensitiveReplacements([addition(div(), input({ type: 'text' }))]);
+      expect(original).toHaveBeenCalledTimes(1);
+      expect(patched).not.toHaveBeenCalled();
+    } finally {
+      delete (globalThis as { __zone_symbol__setTimeout?: unknown }).__zone_symbol__setTimeout;
       vi.unstubAllGlobals();
     }
   });

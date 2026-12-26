@@ -105,4 +105,27 @@ describe('createStreamingCaptureStore', () => {
     expect(() => store.add(entry('log', 1, 'a'))).not.toThrow();
     expect(posted).toHaveLength(1);
   });
+
+  it('pairedMono: a close reuses the mono its open read, once; anything unmarked reads its own and breaks the pair', () => {
+    let t = 0;
+    const { store, encoded } = harness({
+      now: () => ++t,
+      pairedMono: (_type, s) => (s === 'open' ? 'open' : s === 'close' ? 'close' : undefined),
+    });
+    store.add(entry('network', 1, 'open')); // 1
+    store.add(entry('network', 2, 'close')); // shares 1
+    store.add(entry('network', 3, 'close')); // no open pending: its own (2)
+    store.add(entry('network', 4, 'open')); // 3
+    store.add(entry('network', 5, 'plain')); // its own (4), breaks the pair
+    store.add(entry('network', 6, 'close')); // no open pending: its own (5)
+    expect(encoded.map((e) => e.mono)).toEqual([1, 1, 2, 3, 4, 5]);
+  });
+
+  it('without pairedMono every entry reads its own mono', () => {
+    let t = 0;
+    const { store, encoded } = harness({ now: () => ++t });
+    store.add(entry('network', 1, 'a'));
+    store.add(entry('network', 2, 'b'));
+    expect(encoded.map((e) => e.mono)).toEqual([1, 2]);
+  });
 });

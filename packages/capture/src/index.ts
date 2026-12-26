@@ -50,6 +50,7 @@ export {
   type InstallNetworkCaptureOptions,
   installNetworkCapture,
   type NetworkCapture,
+  type ResourceTimingCapture,
 } from './install-network-capture';
 export { createLogCaptureProvider } from './log-provider';
 export { createNetworkInterceptor } from './network-interceptor';
@@ -72,6 +73,18 @@ export {
   type RequestDecorator,
   type RequestDecoratorRegistry,
 } from './request-decorator';
+export {
+  type ResourceTimingInstallInput,
+  resolveResourceTimingInstall,
+} from './resource-timing-options';
+export {
+  createResourceTimingSource,
+  isResourceTimingSupported,
+  type ResourceTimingEnv,
+  type ResourceTimingSource,
+  type ResourceTimingSourceOptions,
+  resourceRowsPerSecond,
+} from './resource-timing-source';
 export { ScreenProducer, type ScreenSource } from './screen-producer';
 export { sanitizeServerText } from './server-text';
 // `createSendBeaconInterceptor`/`SendBeaconInterceptorOptions`/`SendBeaconTarget` (./send-beacon-interceptor)

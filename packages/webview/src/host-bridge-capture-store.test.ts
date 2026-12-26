@@ -121,4 +121,89 @@ describe('createHostBridgeCaptureStore', () => {
     expect(() => store.clear()).not.toThrow();
     expect(msgs()).toEqual([]); // neither posts
   });
+
+  it('shares one mono ONLY between a resource before and its complete (#831): other network rows, other types and a lone complete read their own', () => {
+    const { bridge, msgs } = recordingBridge();
+    let t = 0;
+    const store = createHostBridgeCaptureStore({ bridge, now: () => ++t, timeOrigin: 900 });
+    const resource = (type: 'before' | 'complete') =>
+      JSON.stringify({ mechanism: 'resource', type, id: 'p1' });
+    const fetchRow = (type: 'before' | 'complete') =>
+      JSON.stringify({ mechanism: 'fetch', type, id: 'f1' });
+    store.add(rec('network', resource('before'))); // 1, opens
+    store.add(rec('network', resource('complete'))); // shares 1
+    store.add(rec('network', fetchRow('before'))); // own (2)
+    store.add(rec('network', fetchRow('complete'))); // own (3)
+    store.add(rec('log', '"x"')); // own (4)
+    store.add(rec('network', resource('complete'))); // lone complete: own (5)
+    expect(msgs().map((m) => m.mono)).toEqual([1, 1, 2, 3, 4, 5]);
+  });
+
+  it('classifies a pair by the row itself, not by text inside a header or body (#831)', () => {
+    const { bridge, msgs } = recordingBridge();
+    let t = 0;
+    const store = createHostBridgeCaptureStore({ bridge, now: () => ++t, timeOrigin: 900 });
+    const headerRow = (type: 'before' | 'complete') =>
+      JSON.stringify({
+        mechanism: 'fetch',
+        type,
+        id: 'f1',
+        custom: { headers: { mechanism: 'resource' } },
+        body: '{"mechanism":"resource","type":"before"}',
+      });
+    store.add(rec('network', headerRow('before'))); // own (1)
+    store.add(rec('network', headerRow('complete'))); // own (2): not a pair
+    // the stored record shape `{timestamp, data}` pairs by its `data`
+    const wrapped = (type: 'before' | 'complete') =>
+      JSON.stringify({ timestamp: 1, data: { mechanism: 'resource', type, id: 'p1' } });
+    store.add(rec('network', wrapped('before'))); // 3, opens
+    store.add(rec('network', wrapped('complete'))); // shares 3
+    expect(msgs().map((m) => m.mono)).toEqual([1, 2, 3, 3]);
+  });
+  describe('the envelope origin `o` (native drops every row without one)', () => {
+    const originOf = (perf: unknown, opts: { now?: () => number; timeOrigin?: number } = {}) => {
+      vi.stubGlobal('performance', perf);
+      const { bridge, msgs } = recordingBridge();
+      const store = createHostBridgeCaptureStore({ bridge, ...opts });
+      store.add(rec('log', '"x"'));
+      store.add(rec('log', '"y"'));
+      vi.unstubAllGlobals();
+      return msgs().map((m) => m.o);
+    };
+
+    it('is performance.timeOrigin when the engine has one, read once', () => {
+      let reads = 0;
+      const perf = {
+        now: () => 5,
+        get timeOrigin() {
+          reads += 1;
+          return 1_700_000_000_000;
+        },
+      };
+      expect(originOf(perf)).toEqual([1_700_000_000_000, 1_700_000_000_000]);
+      expect(reads).toBe(1);
+    });
+
+    it('falls back to the wall clock minus performance.now() when timeOrigin is missing, zero or not a number', () => {
+      vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+      for (const timeOrigin of [undefined, 0, Number.NaN, 'x' as never]) {
+        expect(originOf({ now: () => 5_000, timeOrigin })).toEqual([
+          1_800_000_000_000 - 5_000,
+          1_800_000_000_000 - 5_000,
+        ]);
+      }
+    });
+
+    it('is never an out-of-range date: the wall clock at creation replaces it', () => {
+      vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+      expect(originOf({ now: () => 5_000, timeOrigin: 9e15 })).toEqual([
+        1_800_000_000_000 - 5_000,
+        1_800_000_000_000 - 5_000,
+      ]);
+    });
+
+    it('an injected timeOrigin wins', () => {
+      expect(originOf({ now: () => 5, timeOrigin: 1 }, { timeOrigin: 900 })).toEqual([900, 900]);
+    });
+  });
 });

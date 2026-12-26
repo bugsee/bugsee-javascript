@@ -576,6 +576,85 @@ describe('createNodeHttpInterceptor — request body', () => {
     expect(events.some((e) => e.override)).toBe(false);
   });
 
+  describe('setBodyPolicy (the process singleton takes the CURRENT launch policy, #839)', () => {
+    type Policy = { setBodyPolicy(p: { captureBodies?: boolean; maxBodyBytes?: number }): void };
+    const resOverride = (events: NetworkEvent[]) =>
+      events.find((e) => e.override === true && e.type === 'complete');
+    const policyOf = (i: unknown): Policy['setBodyPolicy'] => (i as Policy).setBodyPolicy.bind(i);
+
+    it('turns request-body capture off for the next request (on -> off)', () => {
+      const { interceptor, target, last, events } = harness();
+      policyOf(interceptor)({ captureBodies: false });
+      target.http.request('http://api.test/x');
+      (last() as FakeReq).end('secret');
+      expect(override(events)).toBeUndefined();
+    });
+
+    it('turns request-body capture on for the next request (off -> on)', () => {
+      const { interceptor, target, last, events } = harness({ captureBodies: false });
+      policyOf(interceptor)({ captureBodies: true });
+      target.http.request('http://api.test/x');
+      (last() as FakeReq).end('now seen');
+      expect(override(events)?.custom?.body).toBe('now seen');
+    });
+
+    it('turns response-body capture off / on', () => {
+      const off = harness();
+      policyOf(off.interceptor)({ captureBodies: false });
+      const res = mkRes();
+      off.target.http.request('http://api.test/x');
+      off.last().fire('response', res);
+      res.push(Buffer.from('payload'));
+      res.push(null);
+      expect(resOverride(off.events)).toBeUndefined();
+
+      const on = harness({ captureBodies: false });
+      policyOf(on.interceptor)({ captureBodies: true });
+      const res2 = mkRes();
+      on.target.http.request('http://api.test/x');
+      on.last().fire('response', res2);
+      res2.push(Buffer.from('payload'));
+      res2.push(null);
+      expect(resOverride(on.events)?.custom?.body).toBe('payload');
+    });
+
+    it('applies the byte cap to the next request, both ways', () => {
+      const { interceptor, target, last, events } = harness({ maxBodyBytes: 1000 });
+      policyOf(interceptor)({ maxBodyBytes: 5 });
+      target.http.request('http://api.test/x');
+      (last() as FakeReq).end('way too long');
+      expect(override(events)?.custom?.no_body_reason).toBe('size_too_large');
+      events.length = 0;
+      policyOf(interceptor)({ maxBodyBytes: 1000 });
+      target.http.request('http://api.test/y');
+      (last() as FakeReq).end('way too long');
+      expect(override(events)?.custom?.body).toBe('way too long');
+    });
+
+    it('the default byte cap is exactly 20480: that many bytes are kept, one more is dropped', () => {
+      const { interceptor, target, last, events } = harness({ maxBodyBytes: 5 });
+      policyOf(interceptor)({});
+      target.http.request('http://api.test/x');
+      (last() as FakeReq).end('a'.repeat(20480));
+      expect(override(events)?.custom?.body).toBe('a'.repeat(20480));
+      events.length = 0;
+      target.http.request('http://api.test/y');
+      (last() as FakeReq).end('a'.repeat(20481));
+      expect(override(events)?.custom?.no_body_reason).toBe('size_too_large');
+    });
+
+    it('an omitted field means the DEFAULT (on, 20480), never the previous policy', () => {
+      const { interceptor, target, last, events } = harness({
+        captureBodies: false,
+        maxBodyBytes: 5,
+      });
+      policyOf(interceptor)({});
+      target.http.request('http://api.test/x');
+      (last() as FakeReq).end('a body longer than five');
+      expect(override(events)?.custom?.body).toBe('a body longer than five');
+    });
+  });
+
   it('drops an over-cap request body as size_too_large', () => {
     const { target, last, events } = harness({ maxBodyBytes: 5 });
     target.http.request('http://api.test/x');

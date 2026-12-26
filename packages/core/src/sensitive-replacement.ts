@@ -1,4 +1,10 @@
-import { ArrayFrom } from '@bugsee/util';
+import {
+  ArrayFrom,
+  MathMax,
+  MathMin,
+  ObjectGetOwnPropertyDescriptor,
+  startQuietTimer,
+} from '@bugsee/util';
 import {
   isLatchLeased,
   isSensitiveInput,
@@ -35,12 +41,65 @@ interface NodeLike {
 const isInput = (node: unknown): boolean =>
   typeof node === 'object' && node !== null && (node as NodeLike).localName === 'input';
 
-/** The inputs a node is or holds. Throws if the node cannot be queried. */
+/**
+ * The platform's own `Element.prototype.querySelectorAll`, bound at load: a page that patches the prototype later, or redefines the
+ * method on a wrapper, cannot decoy what is read through it. Undefined where the host has none (not a DOM, or reading `Element`
+ * fails): the node's own method is read then.
+ */
+const nativeQuery: ((selector: string) => ArrayLike<unknown>) | undefined = (() => {
+  try {
+    return (
+      globalThis as unknown as {
+        Element?: { prototype?: { querySelectorAll?: (selector: string) => ArrayLike<unknown> } };
+      }
+    ).Element?.prototype?.querySelectorAll;
+  } catch {
+    return undefined;
+  }
+})();
+
+/** The platform's `Node.prototype.nodeType` getter, bound at load (a page can shadow the property on a node it hands us). */
+const nativeNodeType: ((this: unknown) => unknown) | undefined = (() => {
+  try {
+    const proto = (globalThis as unknown as { Node?: { prototype?: object } }).Node?.prototype;
+    return proto === undefined
+      ? undefined
+      : (ObjectGetOwnPropertyDescriptor(proto, 'nodeType')?.get as (() => unknown) | undefined);
+  } catch {
+    return undefined;
+  }
+})();
+
+/** Is it an element (`nodeType` 1)? A text node has no query: asking the platform one throws, caught, for every removed text node of a page. */
+const isElementNode = (node: object): boolean => {
+  try {
+    return (
+      (nativeNodeType === undefined
+        ? (node as { nodeType?: unknown }).nodeType
+        : nativeNodeType.call(node)) === 1
+    );
+  } catch {
+    return (node as { nodeType?: unknown }).nodeType === 1;
+  }
+};
+
+/**
+ * The inputs a node is or holds. Read the platform's way first (a wrapper whose own `querySelectorAll` was redefined, to return
+ * nothing or to throw, cannot hide them), then through the node's own method (a node that is not an Element, a fake). Throws if
+ * neither can read it.
+ */
 const inputsIn = (node: unknown): unknown[] => {
   if (typeof node !== 'object' || node === null) {
     return [];
   }
   const found = isInput(node) ? [node] : [];
+  if (nativeQuery !== undefined && isElementNode(node)) {
+    try {
+      return [...found, ...ArrayFrom(nativeQuery.call(node, 'input'))];
+    } catch {
+      // not an Element (a text node, a fragment) or revoked: the node's own method, below
+    }
+  }
   const query = (node as NodeLike).querySelectorAll;
   return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
 };
@@ -114,6 +173,8 @@ const MAX_LOST_FIELDS = 64;
 const SWAP_WINDOW_MS = 1000;
 /** Bound on the remembered added nodes that hold NO input (a burst of empty elements): oldest out. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
 const MAX_REMEMBERED_ADDS = 64;
+/** Bound on the evicted adds kept for the window (see Memory.evicted); the oldest leave a coarse trace (Memory.evictedUnder). */
+const MAX_EVICTED_ADDS = 1024;
 /**
  * Bound on the remembered added nodes that DO hold an input, oldest out (after the empties). The new field of a swap is one of
  * them, so a crowd of other input-bearing nodes must not push it out: the bound is generous (a virtualized list adds a hundred or
@@ -143,6 +204,23 @@ interface Loss {
 }
 interface Memory {
   lostParents: Map<unknown, number>;
+  /**
+   * The adds the caps evicted, kept for the window (oldest evicted first) so that an input filled into an evicted wrapper is still
+   * tied to where the wrapper was added: the ancestor walk reads them like `adds`, matched or not (the loss may come after, an
+   * animated swap). Bounded by MAX_EVICTED_ADDS (#803 item 11).
+   */
+  evicted: Map<unknown, Added>;
+  /**
+   * The overflow of `evicted`, so that nothing is ever forgotten silently: the parents (the lost one for an add matched by its
+   * place, else the add's own) under which an add was pushed out, for the window. An add whose live ancestors reach such a parent
+   * that is LOST counts as added where the secret left: it over-matches rather than lets a revealed secret go (fail closed). The
+   * match is judged like any other (a lone loss under that parent latches for good), so on a page that churns more than 1088 adds
+   * in a second under a container that then loses a lone field, an unrelated new field under it can be latched for good: rare,
+   * fail closed, and why the trace map is bounded and short-lived.
+   */
+  evictedUnder: Map<unknown, number>;
+  /** The oldest `at` held by `evicted` and `evictedUnder` (so `expireAll` does not scan them while nothing in them is due). */
+  evictedOldest?: number;
   /** Per lost parent: was EVERYTHING its latest removing call took from it a lone secret field (see isLoneField)? A later call that removes from it decides afresh: the history of the window does not downgrade a toggle. */
   loneLoss: Map<unknown, Loss>;
   lostKeys: Map<string, number>;
@@ -179,6 +257,8 @@ export function rememberedReplacementCount(): number {
     : memory.adds.size +
         memory.returned.size +
         memory.lostParents.size +
+        memory.evicted.size +
+        memory.evictedUnder.size +
         memory.lostKeys.size +
         memory.lostFields.size;
 }
@@ -317,13 +397,36 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
   }
   let at = entry.parent;
   for (let depth = 0; at !== undefined && at !== null && depth < MAX_DEPTH; depth += 1) {
-    const add = mem.adds.get(at);
+    const add = mem.adds.get(at) ?? mem.evicted.get(at);
     if (add !== undefined && mem.lostParents.has(add.parent)) {
       return add.parent;
     }
     at = add === undefined ? liveParentOf(at) : add.parent;
+    if (mem.evictedUnder.has(at) && mem.lostParents.has(at)) {
+      return at; // the evicted adds overflowed under it: this add may be the fill of one of them
+    }
   }
   return NO_LOSS;
+};
+
+/** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
+const keepEvicted = (mem: Memory, node: unknown, entry: Added): void => {
+  mem.evicted.set(node, entry);
+  mem.evictedOldest = MathMin(entry.at, mem.evictedOldest ?? entry.at);
+  if (mem.evicted.size <= MAX_EVICTED_ADDS) {
+    return;
+  }
+  const [oldNode, old] = mem.evicted.entries().next().value as [unknown, Added];
+  mem.evicted.delete(oldNode);
+  const under = old.done === true ? old.lostAt : old.parent;
+  if (under !== undefined && under !== null) {
+    // the newest time wins: the evicted adds are not in time order (empties go before holders), and an older one must not cut a trace short
+    mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
+    mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
+    if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
+      mem.evictedUnder.delete(mem.evictedUnder.keys().next().value as unknown); // bounded: past this the oldest trace is let go
+    }
+  }
 };
 
 /**
@@ -356,6 +459,7 @@ const trim = (mem: Memory): void => {
     } else {
       mem.adds.delete(node);
       mem.emptyCount -= 1;
+      keepEvicted(mem, node, entry);
     }
   }
   // 2. only then the holders, oldest first: what pass 1 reclassified cannot push out a newer field
@@ -366,6 +470,7 @@ const trim = (mem: Memory): void => {
     if (entry.holds === true) {
       mem.adds.delete(node);
       mem.holderCount -= 1;
+      keepEvicted(mem, node, entry);
     }
   }
 };
@@ -391,6 +496,22 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
 /** Expire what is older than the window. `adds` and `returned` are in order of time, so they stop at the first live entry. */
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
+  if (mem.evictedOldest !== undefined && now - mem.evictedOldest > SWAP_WINDOW_MS) {
+    // something in the evicted books is due (they are bounded, but not in order of time, and a call is made per mutation batch)
+    expireMap(mem.evictedUnder, now);
+    let oldest: number | undefined;
+    for (const [node, entry] of mem.evicted) {
+      if (now - entry.at > SWAP_WINDOW_MS) {
+        mem.evicted.delete(node);
+      } else {
+        oldest = MathMin(entry.at, oldest ?? entry.at);
+      }
+    }
+    for (const at of mem.evictedUnder.values()) {
+      oldest = MathMin(at, oldest ?? at);
+    }
+    mem.evictedOldest = oldest;
+  }
   for (const parent of mem.loneLoss.keys()) {
     if (!mem.lostParents.has(parent)) {
       mem.loneLoss.delete(parent);
@@ -422,6 +543,12 @@ const oldestEntry = (mem: Memory): number | undefined => {
     }
   };
   consider(mem.adds.values().next().value?.at);
+  for (const entry of mem.evicted.values()) {
+    consider(entry.at);
+  }
+  for (const at of mem.evictedUnder.values()) {
+    consider(at);
+  }
   consider(mem.returned.values().next().value);
   for (const at of mem.lostParents.values()) {
     consider(at);
@@ -439,26 +566,11 @@ const oldestEntry = (mem: Memory): number | undefined => {
  * Nothing expires until the next call, and a quiet page makes none: a timer (never keeping a process alive) lets go of the
  * remembered nodes, and with them the detached subtrees they pin, once the window has passed.
  */
-/** Start a timer that never keeps a process alive; `undefined` where the host has none. */
-const startTimer = (run: () => void, delay: number): unknown => {
-  const timers = globalThis as unknown as {
-    setTimeout?: (fn: () => void, ms: number) => { unref?: () => void } | number;
-  };
-  if (typeof timers.setTimeout !== 'function') {
-    return undefined;
-  }
-  const handle = timers.setTimeout(run, delay);
-  if (typeof handle === 'object' && typeof handle.unref === 'function') {
-    handle.unref();
-  }
-  return handle;
-};
-
 const scheduleSweep = (mem: Memory, delay: number = SWAP_WINDOW_MS + 50): void => {
   if (mem.sweep !== undefined) {
     return;
   }
-  mem.sweep = startTimer(() => {
+  mem.sweep = startQuietTimer(() => {
     mem.sweep = undefined;
     if (memory !== mem) {
       return;
@@ -557,6 +669,7 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
     if (where) {
       take(mem, entry.node, now, true); // unreadable, added where a secret left: latch it
       entry.done = true;
+      entry.lostAt = lostAt; // so that, pushed out of the books, it still leaves its trace under the lost parent
     }
     return;
   }
@@ -614,6 +727,8 @@ export function latchSensitiveReplacements(
   if (memory === undefined) {
     memory = {
       lostParents: new Map(),
+      evicted: new Map(),
+      evictedUnder: new Map(),
       loneLoss: new Map(),
       lostKeys: new Map(),
       lostFields: new Map(),
@@ -680,6 +795,7 @@ export function latchSensitiveReplacements(
       }
       const known = mem.adds.get(node);
       if (known === undefined) {
+        mem.evicted.delete(node); // added again after the cap pushed it out: a new entry, one place in the books
         const entry: Added = { parent: record.target, node, at: now };
         mem.adds.set(node, entry);
         mem.unclassified.push(entry);
@@ -706,6 +822,8 @@ export function latchSensitiveReplacements(
   }
   if (mem.lostParents.size > 0) {
     // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
+    // (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
+    // bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
     for (const entry of mem.adds.values()) {
       matchEntry(mem, entry, now);
     }
