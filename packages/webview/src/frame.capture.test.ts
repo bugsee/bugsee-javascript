@@ -236,6 +236,27 @@ describe('launchFrame (page-reachable) and capture', () => {
     }
   });
 
+  it('a throwing `capture` getter is REPORTED through onError (capture off, masking on)', () => {
+    const { w } = subWindow();
+    (w as { document?: unknown }).document = fakeDoc();
+    const restore = setGlobal('window', w);
+    try {
+      const told: unknown[] = [];
+      const frame = launchFrame({
+        onError: (e: unknown) => told.push(e),
+        get capture(): never {
+          throw new Error('capture getter');
+        },
+      } as never);
+      live.push(frame);
+      expect(frame.active).toBe(true);
+      expect(frame.capturing).toBe(false);
+      expect((told[0] as Error).message).toBe('capture getter');
+    } finally {
+      restore();
+    }
+  });
+
   it('survives a hostile `capture` getter and a revoked proxy: masking is unaffected', () => {
     const { w } = subWindow();
     (w as { document?: unknown }).document = fakeDoc();

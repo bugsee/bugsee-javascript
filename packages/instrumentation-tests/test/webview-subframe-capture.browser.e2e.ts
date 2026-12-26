@@ -5,6 +5,8 @@
 // Covers: same-origin, cross-origin and nested frames; sibling frames never colliding; a page that forges the sink getting only its own
 // frame's identity; the top frame's own message listener seeing no capture traffic (the privacy reason for the direct sink); masking being
 // independent of capture (a capture start made to throw leaves masking running); a frame without the `capture` option staying silent.
+
+import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -70,7 +72,7 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
           const base = location.origin;
           await fetch(base + '/api/${kind}?token=hunter2');
           const x = new XMLHttpRequest(); x.open('GET', base + '/api/${kind}-xhr'); x.send();
-          if (${kind === '"nest"'}) {}
+          ${kind === 'same' ? `new WebSocket('ws://127.0.0.1:${portA}/ws');` : ''}
         })();
       </script>
       ${kind === 'outer' ? `<iframe src="http://127.0.0.1:${portA}/frame-nested"></iframe>` : ''}
@@ -93,6 +95,22 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
       } else {
         res.writeHead(200, { 'content-type': 'text/html' }).end(frameBody('same'));
       }
+    });
+    // A minimal RFC 6455 server on origin A: accept, send one text message, then close (enough to see create/open/message/close).
+    servers[servers.length - 1]?.on('upgrade', (req, socket) => {
+      const key = String(req.headers['sec-websocket-key'] ?? '');
+      const accept = createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      socket.write(Buffer.from([0x81, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f])); // text frame "hello"
+      setTimeout(() => {
+        socket.write(Buffer.from([0x88, 0x02, 0x03, 0xe8])); // close, code 1000
+        socket.end();
+      }, 200);
+      socket.on('error', () => undefined);
     });
     portB = await listen((req, res) => {
       const url = req.url ?? '/';
@@ -178,6 +196,25 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     await context.close();
   });
 
+  it('captures a real WebSocket in a frame: before, open, message and close rows under the frame id, as one admitted stream', async () => {
+    const rows: Row[] = [];
+    const { context } = await open(CAPTURE, rows);
+    const ws = rows.filter(
+      (r) =>
+        r.frameUrl.includes(`${portA}/frame-same`) &&
+        (r.msg.p.data as { mechanism?: string }).mechanism === 'ws',
+    );
+    const stages = ws.map((r) => r.msg.p.data.type);
+    for (const stage of ['before', 'open', 'message', 'close']) {
+      expect(stages, `no ${stage} row for the WebSocket`).toContain(stage);
+    }
+    expect(new Set(ws.map((r) => r.msg.p.data.id)).size).toBe(1); // one connection id
+    expect(new Set(ws.map((r) => r.msg.f)).size).toBe(1);
+    const seqs = ws.map((r) => r.msg.s);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    await context.close();
+  });
+
   it('sibling frames of one origin mint different frame ids, and each frame counts its own sequence from 0', async () => {
     const rows: Row[] = [];
     const { context } = await open(CAPTURE, rows);
@@ -249,6 +286,26 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     await page.waitForTimeout(1500);
     const tops = await page.evaluate(() => (window as unknown as { __tops: string[] }).__tops);
     expect(tops.some((t) => t.includes('__bugsee_secure_bubble'))).toBe(true); // masking kept going
+    // ... and is STILL alive after the capture failure: a new secure field makes it post a FRESH bubble (not the initial one)
+    const bubbles = (): Promise<number> =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __tops: string[] }).__tops.filter((t) =>
+            t.includes('__bugsee_secure_bubble'),
+          ).length,
+      );
+    const before = await bubbles();
+    await page
+      .frames()
+      .find((f) => f.url().includes('/frame-same'))
+      ?.evaluate(() => {
+        const input = document.createElement('input');
+        input.type = 'password';
+        input.style.cssText = 'display:block;width:120px;height:24px';
+        document.body.appendChild(input);
+      });
+    await page.waitForTimeout(1000);
+    expect(await bubbles()).toBeGreaterThan(before);
     const told = await page
       .frames()
       .find((f) => f.url().includes('/frame-same'))
