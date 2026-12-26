@@ -142,7 +142,7 @@ afterEach(() => vi.unstubAllGlobals());
 /**
  * `pending`, failed FAST when it has not settled within `ms` of real time (round 20, item 8). Recovery here runs over fake-indexeddb, a
  * few ms; a regression that makes it wait for the late answer (`recoverDeadSiblings` awaiting it) or for a second deadline (a load that
- * re-waits while IndexedDB is still silent) hung each test until vitest's 30 s timeout, or the whole run for minutes.
+ * re-waits while IndexedDB is still silent) hung each test until vitest's 120 s timeout, or the whole run for minutes.
  */
 const within = <T>(pending: Promise<T>, what: string, ms = 2_000): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
