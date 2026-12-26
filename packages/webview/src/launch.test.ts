@@ -239,7 +239,10 @@ describe('a bridge that outlives a launch that never finished fails CLOSED (snap
       let reads = 0;
       const carrier = new Proxy(real, {
         get(target, key, receiver) {
-          if (armed && (reads += 1) === nth) throw new Error(`carrier read ${nth}`);
+          if (armed) {
+            reads += 1;
+            if (reads === nth) throw new Error(`carrier read ${nth}`);
+          }
           return Reflect.get(target, key, receiver);
         },
       });
