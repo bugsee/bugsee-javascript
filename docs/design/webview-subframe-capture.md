@@ -69,6 +69,12 @@ The existing sink is `@JavascriptInterface` (`android:BridgeJsListener.java:21-3
 
 **Degradation.** A host where `WEB_MESSAGE_LISTENER` is unsupported, or where no tier (androidx, boundary reflection) can register the listener, does not pass the `capture` option, and the frame script then captures and posts nothing. No fallback to `BugseeBridge` and no fallback to the parent chain, by design (the fallbacks are exactly the leaky or unauthenticated paths).
 
+**Android notes agreed with the Android session (against `origin/main`).**
+1. **Tiers.** For `addWebMessageListener` only two tiers are promised: the androidx tier and the boundary-interface reflection tier. The third tier (impl-class reflection) is best-effort for one-way calls and the listener callback is NOT built on it. Without one of the first two, sub-frame capture stays off.
+2. **Order and the ring.** The frame script pins `window.BugseeFrame` at document start, so the listener object must exist before the script runs; Android verifies that order on an emulator (the boundary-interface tier included). The frame script keeps a small ring (64 rows) for a not-yet-attached object as the fallback and flushes it when the object appears after launch; the JS tests an object that appears after launch.
+3. **Stop and relaunch on a loaded page.** Android keeps one listener per WebView (it does not remove and re-add it), so a frame may keep posting while the SDK is stopped, and native drops those rows. `BugseeFrame` is one-way: the JS never treats silence or a missing acknowledgement as an error, and has no path that waits for one.
+4. **Defence in depth on Android.** Rejecting non-main frames on `BugseeBridge` is impossible (1.4). Kind `frame` arriving on `BugseeBridge` is rejected implicitly as an unknown kind and stays so.
+
 **Android threading.** `onPostMessage` runs on the main thread: parse, check and enqueue only; do the capture-store write off-thread. This is the flood cost to budget for.
 
 ### 1.5 Threat model
