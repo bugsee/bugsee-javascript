@@ -1,20 +1,64 @@
-import { JSONStringify } from '@bugsee/util';
+import { guardedSink, JSONStringify, NumberIsFinite, ReflectApply } from '@bugsee/util';
+import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
+
+export { DEFAULT_MAX_BUFFER };
 // The JS→native channel across the WebView boundary. Two host shapes
 // are supported, under the same interface name and the same wire: Android registers an `@JavascriptInterface`
 // object `window.BugseeBridge` whose `post(raw)` receives each wire string; iOS registers a
 // `WKScriptMessageHandler` reached at `window.webkit.messageHandlers.BugseeBridge.postMessage(raw)`. The bridge
 // is usually attached before the page script runs (native registers it on the WebView/configuration first), but
-// to be robust it tolerates a not-yet-attached window: it BUFFERS (a bounded FIFO ring — the richer analog of
-// the legacy 50-entry network-only fallback) and flushes the backlog the moment the bridge appears. A native
+// to be robust it tolerates a not-yet-attached window: it HOLDS rows in a bounded, session-tagged ring (pending-ring.ts, on the
+// per-global slot) and flushes them from a bounded retry timer (or the next post) once the bridge appears, dropping rows held longer
+// than their bound (4 s; `input` 1 s) because native would discard them (#838). A native
 // send failure routes to onError and NEVER throws into the embedded app (capture must not alter app behavior).
-// The WebMessageChannel (API 26+) fallback is a follow-up; this is the primary path.
+// The late-page transport for Android pages loaded before the bridge existed is #840; this is the primary path.
 
-/** The default JS→native send buffer size (messages held while the bridge is not yet attached). */
-export const DEFAULT_MAX_BUFFER = 256;
+/** Reported through `onError` (a plain object, not an Error: it is a diagnostic) when a late-attach flush drops rows too old to be accepted. */
+export interface StaleRowsDropped {
+  readonly kind: 'stale_rows_dropped';
+  readonly count: number;
+}
+
+/** Reported (once per bridge) when the ring was full of rows that must never be dropped and one of them had to be (a flood of `report`s). */
+export interface HeldRowsOverflow {
+  readonly kind: 'held_rows_overflow';
+}
+
+const RETRY_MS = 250;
+const RETRY_LIMIT = 40;
 
 // Pinned at module scope, before page script can run: a page that replaces `JSON.stringify` would
 // otherwise control how the nonce is serialized on every message we send.
 const jsonStringify = JSONStringify;
+// Likewise the clock that judges a held row's age.
+const pinnedDateNow = Date.now;
+// The string methods stamping uses, pinned for the same reason: a page that replaces them after load must neither steer the splice nor see a row.
+const pinnedStartsWith = String.prototype.startsWith;
+const pinnedSlice = String.prototype.slice;
+
+/**
+ * A clock that never throws. The default is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A
+ * reading that fails (it throws, or is not a finite number) is UNKNOWN (`undefined`), not zero: a row stamped then is of unknown age and is never
+ * aged out, and nothing is aged while the clock cannot be read. Capture must never alter the host app, so nothing here throws.
+ */
+export function createGuardedClock(
+  read: () => number | undefined = (): number => ReflectApply(pinnedDateNow, Date, []) as number,
+): () => number | undefined {
+  return (): number | undefined => {
+    try {
+      const reading = read();
+      return NumberIsFinite(reading) ? reading : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+/** What `createHostBridge` returns: the channel plus the end-of-session hook only the launcher uses. */
+export interface EndableHostBridge extends HostBridge {
+  /** The session this bridge served ended (after its `bye` was posted): held rows other than `hello`/`bye` are dropped and no retry runs for it. */
+  end(): void;
+}
 
 /** The JS→native channel: post a wire string; never throws. */
 export interface HostBridge {
@@ -54,6 +98,14 @@ export type HostBridgeTransport = 'android' | 'webkit';
 export function createHostBridge(opts?: {
   global?: object;
   maxBuffer?: number;
+  /** The held-rows ring. Pass the per-global one so it outlives this bridge; a private one is made otherwise. */
+  ring?: PendingRing;
+  /** Clock for the age of held rows (tests); `Date.now` by default. */
+  now?: () => number | undefined;
+  /** Called after a row was HELD into an EMPTY ring (the launcher's doorbell: rows now wait for a pull). */
+  onHeld?: () => void;
+  /** Timer seam for the late-attach retry (tests); the realm's `setTimeout` by default. */
+  setTimeout?: (fn: () => void, ms: number) => unknown;
   onError?: (error: unknown) => void;
   /**
    * The native-minted CAPTURE nonce (a different secret from the control nonce), stamped as `n` on every outgoing message so native can tell this SDK's
@@ -77,13 +129,15 @@ export function createHostBridge(opts?: {
    * construction and is exactly what declaring the transport exists to replace.
    */
   transport?: HostBridgeTransport;
-}): HostBridge {
+}): EndableHostBridge {
   const global = (opts?.global ?? globalThis) as HostBridgeGlobal;
-  const maxBuffer = opts?.maxBuffer ?? DEFAULT_MAX_BUFFER;
-  const onError = opts?.onError ?? ((): void => {});
+  const ring = opts?.ring ?? createPendingRing(opts?.maxBuffer ?? DEFAULT_MAX_BUFFER);
+  // The clock: see `createGuardedClock` (the pinned `Date.now`; a failed reading is UNKNOWN, never zero).
+  const clock = createGuardedClock(opts?.now);
+  const onError = guardedSink(opts?.onError) ?? ((): void => {});
   const nonce = opts?.nonce;
   const transport = opts?.transport;
-  const buffer: string[] = [];
+  const session = ring.beginSession(transport ?? 'probe');
 
   // PINNED on first resolve.
   //
@@ -199,15 +253,181 @@ export function createHostBridge(opts?: {
    * rather than corrupted into `{"n":"…",}`.
    */
   const stamp = (raw: string): string =>
-    nonce === undefined || !raw.startsWith('{"b":')
+    nonce === undefined || !(ReflectApply(pinnedStartsWith, raw, ['{"b":']) as boolean)
       ? raw
-      : `{"n":${jsonStringify(nonce)},${raw.slice(1)}`;
+      : `{"n":${jsonStringify(nonce)},${ReflectApply(pinnedSlice, raw, [1]) as string}`;
+
+  // The page owns `String.prototype`, so stamping can fail. It is inside the same boundary as the send: the failure goes to `onError` (once per
+  // bridge, because the page can make every post fail) and the row is NOT sent unstamped. Native would drop it as forged anyway; not sending
+  // it keeps an un-nonced row off the wire altogether.
+  let stampReported = false;
+  const stampOrDrop = (raw: string): string | undefined => {
+    try {
+      return stamp(raw);
+    } catch (error) {
+      if (!stampReported) {
+        stampReported = true;
+        onError(error);
+      }
+      return undefined;
+    }
+  };
 
   const send = (sink: (raw: string) => void, raw: string): void => {
     try {
-      sink(stamp(raw));
+      sink(raw);
     } catch (error) {
       onError(error);
+    }
+  };
+
+  /** A row that is not stamped yet: stamp, then send, both inside the boundary. */
+  const sendNew = (sink: (raw: string) => void, raw: string): void => {
+    const text = stampOrDrop(raw);
+    if (text !== undefined) {
+      send(sink, text);
+    }
+  };
+
+  // Held rows are STAMPED when they are pushed (not when they leave): the ring outlives this bridge, and a row held by an earlier
+  // launch must keep that launch's nonce.
+  const notifyHeld = (): void => {
+    try {
+      opts?.onHeld?.();
+    } catch {
+      // the doorbell is best-effort
+    }
+  };
+  let flushing = false;
+  const flush = (sink: (raw: string) => void, inFlight?: { raw: string | undefined }): void => {
+    // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
+    // posted again) waits for the next flush instead of being retaken here, which would never end.
+    // Only this bridge's own sessions (and earlier ones): a replacement session's rows (another transport, a sink that is not there yet) are
+    // for ITS bridge, and this sink must never carry them.
+    let budget = ring.countUpTo(session.id);
+    if (budget === 0) {
+      return;
+    }
+    if (flushing) {
+      // A retry that fired from inside the sink (a page timer run synchronously): a nested flush would take the next session's rows while this
+      // one's batch is still being sent and interleave them. It is dropped, not queued: what it would send is what the outer flush is sending,
+      // and rows that arrive meanwhile were armed by the `post` that held them.
+      return;
+    }
+    flushing = true;
+    let dropped = 0;
+    try {
+      for (
+        let taken = ring.take(clock(), session.id);
+        taken !== undefined;
+        taken = ring.take(clock(), session.id)
+      ) {
+        dropped += taken.dropped;
+        for (const raw of taken.rows) {
+          send(sink, raw);
+        }
+        budget -= taken.rows.length + taken.dropped;
+        if (budget <= 0) {
+          break;
+        }
+      }
+    } finally {
+      flushing = false;
+    }
+    if (dropped > 0) {
+      // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
+      onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
+    }
+    if (ended && inFlight?.raw !== undefined) {
+      // The flush ran `onError`, which stopped this session: the row whose post started it goes out NOW, before the queued `bye` below.
+      const row = inFlight.raw;
+      inFlight.raw = undefined;
+      sendNew(sink, row);
+    }
+    // What is left is judged for THIS bridge's sessions only: a newer session's held rows are not a reason to retry or to loop here.
+    if (ring.countUpTo(session.id) === 0) {
+      leftoverTries = 0;
+    } else if (ended) {
+      flush(sink); // a stop from inside this flush: its `bye` (held behind the rest) must still reach native
+    } else if (!armed) {
+      // A page timer run synchronously by the sink can fire the timer a post armed during this flush while the nested flush was refused:
+      // nothing would be pending for the rows that are left.
+      arm(true);
+    }
+    // (rows that arrived DURING the flush were armed by the `post` that pushed them: a flush has no other way to leave rows behind)
+  };
+
+  let timerReported = false;
+  const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown };
+  // The page owns `setTimeout` and a getter on it can throw: it is read inside the guard, at the moment a timer is wanted, never at construction.
+  const timer =
+    opts?.setTimeout ??
+    ((fn: () => void, ms: number): unknown => {
+      try {
+        const set = realm.setTimeout;
+        return typeof set === 'function' ? ReflectApply(set, realm, [fn, ms]) : false; // absent: not set, the caller must not believe one is pending
+      } catch (error) {
+        if (!timerReported) {
+          timerReported = true; // a throwing getter would otherwise report on every arm (the page can make every arm fail)
+          onError(error);
+        }
+        return false;
+      }
+    });
+  let armed = false;
+  let armedAt = 0;
+  let generation = 0;
+  let retries = 0;
+  let leftoverTries = 0;
+  let overflowReported = false;
+  /** Hold one row; a ring that had to sacrifice a protected row (`report`, `secure`, ...) is told once through onError. */
+  const hold = (raw: string): void => {
+    const text = stampOrDrop(raw);
+    if (text === undefined) {
+      return;
+    }
+    if (ring.push(session, text, clock()) && !overflowReported) {
+      overflowReported = true;
+      onError({ kind: 'held_rows_overflow' } satisfies HeldRowsOverflow);
+    }
+  };
+  let ended = false;
+  // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded for the LIFE of this
+  // bridge (a host that never attaches is valid, and must not keep a timer running as long as the page posts) and quiet: giving up is
+  // not an error. After it, a held row still leaves with the next post once the sink exists.
+  const retry = (mine: number): void => {
+    if (mine !== generation) {
+      return; // a chain replaced by a newer one (it was only delayed): one chain at a time
+    }
+    armed = false;
+    if (ended) {
+      return;
+    }
+    const sink = resolve();
+    if (sink !== undefined) {
+      flush(sink);
+      return;
+    }
+    arm();
+  };
+  // `leftover`: rows a flush left behind WITH a sink present. They are outside the late-attach budget (a sink that appeared after the tries
+  // were spent must still get them), with a budget of their own that only a clean flush refills, so a sink that keeps failing cannot spin.
+  const arm = (leftover = false): void => {
+    const room = leftover ? leftoverTries < RETRY_LIMIT : retries < RETRY_LIMIT;
+    if (ring.size > 0 && room) {
+      if (leftover) {
+        leftoverTries += 1;
+      } else {
+        retries += 1;
+      }
+      armed = true; // before the call: a timer that fires synchronously re-arms from inside it
+      armedAt = clock() ?? armedAt;
+      generation += 1;
+      const mine = generation;
+      const handle = timer(() => retry(mine), RETRY_MS);
+      if (handle === false || handle === undefined) {
+        armed = false; // no timer is pending: the next post may try again
+      }
     }
   };
 
@@ -220,18 +440,52 @@ export function createHostBridge(opts?: {
     },
     post(raw: string): void {
       const sink = resolve();
-      if (sink === undefined) {
-        buffer.push(raw);
-        if (buffer.length > maxBuffer) {
-          buffer.shift(); // bounded ring — evict the oldest
+      if (ended) {
+        // A stopped session (a late or duplicate stop from a stale handle): nothing is held for it and the shared ring is not its to
+        // flush; with a sink the message goes straight through, as before.
+        if (sink !== undefined) {
+          sendNew(sink, raw);
+        }
+        return;
+      }
+      if (sink === undefined || flushing) {
+        // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
+        const wasEmpty = ring.size === 0;
+        hold(raw);
+        if (wasEmpty) {
+          notifyHeld();
+        }
+        // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
+        const now = clock();
+        if (!armed || (now !== undefined && now - armedAt > RETRY_MS * 4)) {
+          arm(sink !== undefined);
         }
         return;
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
-      while (buffer.length > 0) {
-        send(sink, buffer.shift() as string);
+      // A flush that stops this session from `onError` sends THIS row itself, ahead of the `bye` it queued: it was posted before the stop,
+      // and neither held (a newer session's take would carry it over ITS transport) nor sent after the end marker.
+      const inFlight = { raw: raw as string | undefined };
+      flush(sink, inFlight);
+      if (inFlight.raw === undefined) {
+        return;
       }
-      send(sink, raw);
+      if (ring.size > 0) {
+        // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
+        hold(raw);
+        return;
+      }
+      sendNew(sink, raw);
+    },
+    end(): void {
+      if (!ended) {
+        ended = true;
+        ring.endSession(session);
+        const sink = resolve();
+        if (sink !== undefined && !flushing) {
+          flush(sink); // a bye (or hello) still held for a sink that has since appeared goes out now: no later post is promised
+        }
+      }
     },
   };
 }

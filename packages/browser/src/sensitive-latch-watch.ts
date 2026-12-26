@@ -1,6 +1,7 @@
 import {
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
+  openShadowRootsIn,
   type ReplacementRecord,
   type TypeFlipRecord,
 } from '@bugsee/core';
@@ -35,6 +36,8 @@ export interface SensitiveLatchWatchEnv {
 
 interface Watch {
   readonly observer: FlipObserver;
+  /** The shadow roots already under this observer (a root is observed once). */
+  readonly roots: WeakSet<object>;
   count: number;
 }
 
@@ -49,9 +52,48 @@ const OPTIONS = {
   subtree: true,
 };
 
-const latchAll = (records: readonly WatchRecord[]): void => {
+/** Most added nodes looked at for shadow roots per delivery (the rest of a huge render is not looked at, and nothing retries: see the limits below). */
+const MAX_ADDED_LOOKED = 64;
+
+/**
+ * Put the observer on the open shadow roots of `node` and of what it holds: a mutation inside a shadow root is never reported to an
+ * observer of the document, so a field swapped inside a custom element, or a custom element replaced and filled later, would go unseen
+ * (#803 item 4). Observe-only, never throws, and a root is observed once.
+ *
+ * KNOWN LIMITS, fail-OPEN for what THIS watch alone guards, and nothing retries them: a root attached AFTER start to an element already
+ * in the page (a custom element upgraded when its lazy chunk defines it) is no mutation and is not seen; a closed root cannot be read;
+ * the roots found at start or under one added node are bounded by the core walk (4096 elements, 8 levels), and added nodes past
+ * MAX_ADDED_LOOKED in one delivery are not looked at. The replay stamp (`attachShadow` hook) and the WebView source (shadow tracker)
+ * have no such gaps, and nothing in the browser SDK reads an input inside a shadow root through this latch today (the input and
+ * breadcrumb sources describe `event.target`, which is the host).
+ */
+const observeShadowRoots = (watch: Watch, node: unknown): void => {
+  try {
+    for (const root of openShadowRootsIn(node)) {
+      if (typeof root !== 'object' || root === null || watch.roots.has(root)) continue;
+      try {
+        watch.observer.observe(root, OPTIONS);
+        watch.roots.add(root); // only once it is observed: a root that refused is tried again at the next sight of it
+      } catch {
+        /* a root that cannot be observed is left to the read-time latch; the others still are */
+      }
+    }
+  } catch {
+    /* the roots could not be listed */
+  }
+};
+
+const latchAll = (records: readonly WatchRecord[], watch: Watch): void => {
   for (const record of ArrayFrom(records)) latchSensitiveTypeFlip(record);
   latchSensitiveReplacements(ArrayFrom(records));
+  let looked = 0;
+  for (const record of ArrayFrom(records)) {
+    for (const added of ArrayFrom(record.addedNodes ?? [])) {
+      if (looked >= MAX_ADDED_LOOKED) return; // a bounded cost per delivery: a huge render is left to the read-time latch
+      looked += 1;
+      observeShadowRoots(watch, added);
+    }
+  }
 };
 
 /**
@@ -68,10 +110,13 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
   if (watch === undefined) {
     try {
       // A host without `MutationObserver` makes `Ctor` undefined: the `new` throws and lands in the catch below.
-      const observer = new (Ctor as FlipObserverCtor)(latchAll);
+      let current = undefined as unknown as Watch; // set below, before the observer can deliver
+      const observer = new (Ctor as FlipObserverCtor)((records) => latchAll(records, current));
       observer.observe(target, OPTIONS);
-      watch = { observer, count: 0 };
+      watch = { observer, roots: new WeakSet(), count: 0 };
+      current = watch;
       watches.set(target, watch);
+      observeShadowRoots(watch, target); // the roots already there
     } catch {
       return () => undefined;
     }
@@ -87,7 +132,7 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
       watches.delete(target);
       // `disconnect()` discards queued records: latch the ones still pending first (a flip in the stop's own task).
       try {
-        latchAll(joined.observer.takeRecords());
+        latchAll(joined.observer.takeRecords(), joined);
       } catch {
         /* a host observer that cannot be drained still gets disconnected */
       }
@@ -98,9 +143,9 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
 
 /** Latch every flip already recorded but not yet delivered. Observe-only: never throws. */
 export function drainSensitiveTypeFlips(): void {
-  for (const { observer } of watches.values()) {
+  for (const watch of watches.values()) {
     try {
-      latchAll(observer.takeRecords());
+      latchAll(watch.observer.takeRecords(), watch);
     } catch {
       /* a host observer that cannot be drained: the delivered records still latch */
     }

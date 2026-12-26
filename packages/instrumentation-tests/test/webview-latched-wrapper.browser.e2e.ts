@@ -177,4 +177,37 @@ describe('an input inside an unreadable replacement wrapper is obscured (#803 it
     await settle();
     expect((await areas()).length).toBe(1); // only the password field
   }, 30_000);
+
+  // #803 item 4: a custom element with a password in its OPEN shadow root, replaced by one whose inner input is type=text.
+  it('a custom element swapped for another: the revealed field in the new open shadow root stays a secure area', async () => {
+    await page.evaluate(() => {
+      class PwField extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: 'open' });
+        }
+        connectedCallback() {
+          if (this.shadowRoot!.firstChild === null) {
+            this.shadowRoot!.innerHTML =
+              `<input id="inner" type="${this.getAttribute('kind') ?? 'password'}" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">`;
+          }
+        }
+      }
+      customElements.define('pw-field', PwField);
+      document.getElementById('slot')!.replaceChildren(document.createElement('pw-field'));
+    });
+    await settle();
+    expect((await areas()).length).toBe(1); // the control: the live secret in the shadow root
+    // let the light field's own loss (the fixture's `#pw`) lapse, so only the shadow root's secret can carry the latch
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 1300)));
+    await page.evaluate(() => {
+      const next = document.createElement('pw-field');
+      next.setAttribute('kind', 'text');
+      document.getElementById('slot')!.replaceChildren(next);
+    });
+    await settle();
+    const found = await areas();
+    expect(found.length).toBe(1);
+    expect(found[0]?.type).toBe('text');
+  }, 30_000);
 });

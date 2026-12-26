@@ -24,8 +24,11 @@ export {
 export {
   createHostBridge,
   DEFAULT_MAX_BUFFER,
+  type EndableHostBridge,
+  type HeldRowsOverflow,
   type HostBridge,
   type HostBridgeTransport,
+  type StaleRowsDropped,
 } from './host-bridge';
 export {
   createHostBridgeCaptureStore,
@@ -36,6 +39,7 @@ export {
   type BridgeControlConfig,
   createBridgeControl,
 } from './host-bridge-control';
+export type { LatePortRejected } from './late-port';
 export { type Bugsee, type BugseeWebViewLaunchOptions, launch, launchWithSeams } from './launch';
 export {
   createObscuringChannel,

@@ -152,6 +152,26 @@ describe('installSensitiveStamp (real DOM + real MutationObserver)', () => {
     stamp.stop();
   });
 
+  it('stamps the input in the OPEN shadow root of a replacement custom element (#803 item 4)', async () => {
+    const stamp = installSensitiveStamp();
+    const mount = (type: string): HTMLElement => {
+      const host = document.createElement('div');
+      host.attachShadow({ mode: 'open' }).innerHTML = `<input type="${type}">`;
+      return host;
+    };
+    document.body.innerHTML = '<div id="row"></div>';
+    const row = document.getElementById('row') as HTMLElement;
+    const old = mount('password');
+    row.append(old);
+    await settle();
+    old.remove();
+    const next = mount('text');
+    row.append(next);
+    await settle();
+    expect(stamped((next.shadowRoot as ShadowRoot).querySelector('input') as Element)).toBe(true);
+    stamp.stop();
+  });
+
   it('stamps an ADD-FIRST swap although the browser watch latched it in the removal batch (#773)', async () => {
     const first = new MutationObserver((records) => latchSensitiveReplacements(records as never));
     first.observe(document, { childList: true, subtree: true });

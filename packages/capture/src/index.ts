@@ -79,6 +79,7 @@ export {
 } from './resource-timing-options';
 export {
   createResourceTimingSource,
+  defaultResourceTimingEnv,
   isResourceTimingSupported,
   type ResourceTimingEnv,
   type ResourceTimingSource,
