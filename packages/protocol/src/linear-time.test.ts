@@ -192,11 +192,15 @@ describe('measurePair', () => {
 
     // Segregated ordering puts every 'small' before every 'large'; interleaved cannot.
     expect(order.lastIndexOf('small')).toBeGreaterThan(order.indexOf('large'));
-    expect(order.length).toBeGreaterThanOrEqual(4); // several alternations, not one block each
+    // On the virtual clock every sample is exactly one large call then a matched small batch, so the order is EXACTLY alternating: this also
+    // rejects the large-first block ordering (`['large','small']`), which the check above lets through.
+    expect(order).toStrictEqual(
+      Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? 'large' : 'small')),
+    );
   });
 
   it('survives a COARSE clock (cheap work reads zero until a huge batch) with bounded memory in the recorder (#864)', () => {
-    // The CI failure: a clock that reads 0 for a no-op makes `timePerCall` scale x8 per step up to the iteration cap. The measured
+    // The CI failure: a clock that reads 0 for a no-op makes `timePerCall` keep scaling x8 per step (towards the iteration cap) until the clock finally reads non-zero. The measured
     // functions here only count and record transitions, so nothing grows with the call count; the clock turns non-zero after a million calls.
     const order: string[] = [];
     let total = 0;
