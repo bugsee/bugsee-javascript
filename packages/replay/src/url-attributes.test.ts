@@ -970,6 +970,22 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       `a{b:url(/a)/@scope/pkg}`,
       `a{b:url(/a)/@scope/pkg}`,
     ],
+    [
+      'a glued piece starting with // : the part after the host is scanned',
+      `a{b:url(/a)//S1secret.host/token=S2/x.png}`,
+      `a{b:url(/a)//S1secret.host/token=${R}/x.png}`,
+    ],
+    ['a glued //host/?key=', `a{b:url(/a)//host/?key=S1}`, `a{b:url(/a)//host/?key=${R}}`],
+    [
+      'a glued //host with a query and more css',
+      `a{b:url(/a)//host.com/x?key=S1;c:d}`,
+      `a{b:url(/a)//host.com/x?key=${R};c:d}`,
+    ],
+    [
+      'a glued // piece: the host position is a host, as for a plain url (not a secret to the sanitizer)',
+      `a{b:url(/a)//S1secret/x.png}`,
+      `a{b:url(/a)//S1secret/x.png}`,
+    ],
     ['stray ) after it, then glued text', 'a:url(/a))?key=S1;b:c', `a:url(/a))?key=${R};b:c`],
     [
       'a run of stray ) after it, then glued text',
