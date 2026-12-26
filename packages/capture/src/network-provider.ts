@@ -17,7 +17,7 @@ import {
   sanitizeHeaders,
   sanitizeUrl,
 } from '@bugsee/protocol';
-import { ObjectFreeze } from '@bugsee/util';
+import { NumberIsFinite, ObjectFreeze } from '@bugsee/util';
 
 import { absolutizeUrl } from './absolutize-url';
 import { sanitizeServerText } from './server-text';
@@ -166,7 +166,8 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   readonly #sources: readonly NetworkSource[];
   #offs: Array<() => void> = [];
   /** The latest sub-resource pair's `before` decision (its two rows go out back to back). */
-  #resourcePair: { id: string; kept: boolean } | undefined;
+  #resourcePair: { id: string; kept: boolean; finish: number } | undefined;
+  #pairOfComplete: { id: string; finish: number } | undefined;
   #sanitizeDefault = true;
   #captureBodies = true;
   #maxBodyBytes = 20480;
@@ -234,6 +235,7 @@ class NetworkCaptureProvider extends CaptureProviderBase {
         // other stage of the same logical request. A filter that wants to veto a WHOLE request (e.g. by
         // URL) must recognize it on every stage it sees (matching by `event.id` if it wants to remember
         // "already vetoed this one") and return null from every stage's call, not just one.
+        // EXCEPTION: the two rows of a sub-resource pair (`mechanism: 'resource'`, #831) are one unit (see below).
         const event = absolutize(this.#gateBody(raw));
         const filters = getFilters();
         // The two rows of a sub-resource pair (#831) live and die together (a native host drops a lone `complete`, and a lone
@@ -244,20 +246,40 @@ class NetworkCaptureProvider extends CaptureProviderBase {
           const pair = this.#resourcePair;
           this.#resourcePair = undefined;
           if (pair?.id !== event.id || !pair.kept) return;
+          this.#pairOfComplete = pair;
         }
         // A veto of a pair's `complete` is not honoured (its `before` is already out): it is written, redacted.
-        const out = filters?.network
+        let out = filters?.network
           ? runFilter(filters.network, event, filters.onError)
           : this.#sanitizeDefault
             ? sanitize(event)
             : event;
         if (isResource && event.type === 'before') {
-          this.#resourcePair = { id: event.id, kept: out !== null };
+          // A filter that rewrote the `before` into an invalid one (no finite `finish`, one before its own start, a changed id) drops the pair.
+          const finish = out?.finish;
+          if (
+            out !== null &&
+            (out.id !== event.id ||
+              typeof finish !== 'number' ||
+              !NumberIsFinite(finish) ||
+              !NumberIsFinite(out.timestamp) ||
+              finish < out.timestamp)
+          ) {
+            out = null;
+          }
+          this.#resourcePair = {
+            id: event.id,
+            kept: out !== null,
+            finish: out?.finish ?? 0,
+          };
         }
-        if (out !== null) {
+        if (isCompleteOfPair) {
+          const pair = this.#pairOfComplete as { id: string; finish: number };
+          // The complete's timestamp is the finish the `before` carried, whatever a filter did to it.
+          const written = out ?? sanitize(event);
+          this.capture('network', pair.finish, { ...written, id: pair.id, timestamp: pair.finish });
+        } else if (out !== null) {
           this.capture('network', out.timestamp, out);
-        } else if (isCompleteOfPair) {
-          this.capture('network', event.timestamp, sanitize(event));
         }
       }),
     );
@@ -281,7 +303,8 @@ class NetworkCaptureProvider extends CaptureProviderBase {
  *    top of it (XOR, not AND).
  *  - A filter's veto (returning `null`) applies to the ONE stage-entry it was called with (`before`,
  *    `complete`, `error`, …), not the whole logical request — a request that emits multiple stages
- *    needs the filter to veto each of them.
+ *    needs the filter to veto each of them. EXCEPTION: a sub-resource pair (`mechanism: 'resource'`) is vetoed
+ *    by its `before` (the `complete` follows; a veto of the `complete` alone is ignored).
  */
 export function createNetworkCaptureProvider(...sources: NetworkSource[]): CaptureProvider {
   return new NetworkCaptureProvider('network', sources);

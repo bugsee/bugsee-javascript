@@ -5011,10 +5011,13 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     const fake = fakeGlobal();
     track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
     o.deliver(entry());
-    const envelopes = entriesOfType(fake.msgs(), 'network').filter(
+    const all = fake.msgs();
+    const envelopes = entriesOfType(all, 'network').filter(
       (e) => (e.p as unknown as { data: { mechanism?: string } }).data.mechanism === 'resource',
     );
     expect(envelopes).toHaveLength(2);
+    // back to back: nothing else between the two rows on the sink
+    expect(all.indexOf(envelopes[1] as never) - all.indexOf(envelopes[0] as never)).toBe(1);
     const [b, c] = envelopes as unknown as Array<{
       mono: number;
       o: number;
@@ -5028,12 +5031,38 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     expect(c?.ts).toBeGreaterThanOrEqual(b?.ts as number);
   });
 
-  it('applies the session-start rule: a pair that completed before launch is not sent over the bridge', () => {
+  it('applies the session-start rule: a pair that finished before launch is not sent; a straddler has only its before clamped', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
+    const beforeLaunch = performance.now();
     track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
-    o.deliver(entry({ startTime: 0, duration: 1, responseEnd: 1 }));
-    expect(resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource')).toEqual([]);
+    const afterLaunch = performance.now();
+    o.deliver(
+      // ended just before the launch began: not sent (a positive control for the straddler below)
+      entry({
+        name: 'https://x/old.js',
+        startTime: beforeLaunch - 200,
+        duration: 100,
+        responseEnd: beforeLaunch - 100,
+      }),
+      // started before the launch, ends after it
+      entry({
+        name: 'https://x/straddle.js',
+        startTime: beforeLaunch - 200,
+        duration: 400,
+        responseEnd: afterLaunch + 200,
+      }),
+    );
+    const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
+    expect(rows.map((r) => [r.url, r.type])).toEqual([
+      ['https://x/straddle.js', 'before'],
+      ['https://x/straddle.js', 'complete'],
+    ]);
+    const origin = performance.timeOrigin;
+    const [b, c] = rows as unknown as Array<{ timestamp: number }>;
+    expect(b?.timestamp).toBeGreaterThanOrEqual(origin + beforeLaunch); // clamped to the session start, not 200 ms earlier
+    expect(b?.timestamp).toBeLessThanOrEqual(origin + afterLaunch + 1);
+    expect(c?.timestamp).toBeCloseTo(origin + afterLaunch + 200, 0); // the complete keeps its own time
   });
 
   it('captureResourceTiming:false installs no observer', () => {

@@ -12,8 +12,8 @@ import type { NetworkSource } from './network-provider';
 //
 // DEDUPE is by initiator, never by time (a 2 ms window missed 40 % of WebKit pairs, measured): `fetch`, `xmlhttprequest` and `beacon`
 // entries are the transports the SDK intercepts and are skipped outright (known loss: a fetch the SDK could not intercept goes
-// unreported). An `other` entry (SSE, and sendBeacon on Firefox/WebKit) is matched against the URLs the SDK's own sse/beacon/ws/
-// webtransport leaves reported. Entries that look failed (status >= 400, or hidden) are held 100 ms so the resource-error source
+// unreported). An `other` entry (SSE, and sendBeacon on Firefox/WebKit) is matched against the URLs the SDK's own sse/beacon
+// leaves reported (a WebSocket / WebTransport never appears in Resource Timing). Entries that look failed (status >= 400, or hidden) are held 100 ms so the resource-error source
 // (#492), whose `error` event races the observer differently per engine, can claim them: an entry it reported as failed is dropped,
 // whatever its status (that failure is already a row; a refused connection is status 0 in Chromium, a cross-origin one is hidden everywhere).
 // An unclaimed hidden-status entry stays a `complete` with NO status, which the viewer shows as n/a, never as success or error.
@@ -63,7 +63,7 @@ export interface ResourceTimingEnv {
 }
 
 export interface ResourceTimingSourceOptions {
-  /** Sources whose rows mark a URL as already reported (sse, sendBeacon, ws, webtransport leaves, via the umbrella). */
+  /** Sources whose rows mark a URL as already reported (the sse and sendBeacon leaves, via the umbrella). */
   claims?: readonly NetworkSource[];
   /** Sources that report FAILED loads (the #492 resource-error source): any `error` row marks the URL failed. */
   failureSources?: readonly NetworkSource[];

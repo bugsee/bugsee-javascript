@@ -127,14 +127,24 @@ describe('createNetworkCaptureProvider', () => {
   });
 
   describe('sub-resource pairs (#831) live and die together', () => {
+    const T0 = Date.now();
     const pairOf = (id: string) => [
-      netEvent({ id, sequence: id, mechanism: 'resource', type: 'before', url: 'https://x/a.js' }),
+      netEvent({
+        id,
+        sequence: id,
+        mechanism: 'resource',
+        type: 'before',
+        url: 'https://x/a.js',
+        timestamp: T0,
+        finish: T0 + 50,
+      }),
       netEvent({
         id,
         sequence: id,
         mechanism: 'resource',
         type: 'complete',
         url: 'https://x/a.js',
+        timestamp: T0 + 50,
       }),
     ];
     const run = async (
@@ -165,6 +175,34 @@ describe('createNetworkCaptureProvider', () => {
         'complete',
       ]);
     });
+    it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {
+      for (const tamper of [
+        (e: NetworkEvent) => ({ ...e, finish: undefined }),
+        (e: NetworkEvent) => ({ ...e, finish: Number.NaN }),
+        (e: NetworkEvent) => ({ ...e, finish: e.timestamp - 1 }),
+        (e: NetworkEvent) => ({ ...e, id: 'other' }),
+      ]) {
+        expect(await run((e) => (e.type === 'before' ? tamper(e) : e), pairOf('p1'))).toEqual([]);
+      }
+    });
+
+    it('the written complete keeps the finish the before carried, whatever a filter did to its timestamp or id', async () => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = (e) => (e.type === 'complete' ? { ...e, timestamp: 9, id: 'x' } : e);
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of pairOf('p1')) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.id, r.timestamp])).toEqual([
+        ['before', 'p1', T0],
+        ['complete', 'p1', T0 + 50],
+      ]);
+    });
+
     it('a complete without its before, or with another pair before it, is dropped', async () => {
       const [, lone] = pairOf('p1');
       expect(await run(undefined, [lone as NetworkEvent])).toEqual([]);
@@ -288,6 +326,7 @@ describe('createNetworkCaptureProvider', () => {
       netEvent({
         mechanism,
         type: stage,
+        ...(mechanism === 'resource' ? { finish: Date.now() } : {}),
         custom: undefined,
         url: 'https://api/m;key=S1/x?Code=S2&%6Bey=S3&keyword=ok&redirect=https%3A%2F%2Fb%2Fcb%3Fcode%3DS4#code=S5&key=S6',
       }),

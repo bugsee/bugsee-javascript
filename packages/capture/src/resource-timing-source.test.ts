@@ -345,7 +345,7 @@ describe('createResourceTimingSource: dedupe', () => {
     };
   }
 
-  it('skips an other entry whose URL an SSE/beacon/ws/webtransport leaf already reported (fragment and relative form normalised)', () => {
+  it('skips an other entry whose URL an SSE/beacon leaf already reported (fragment and relative form normalised)', () => {
     const c = claimSource();
     const t = setup({}, { claims: [c.src] });
     c.emit('open', { url: 'https://api.example.com/stream#x' });
@@ -883,7 +883,7 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
         responseEnd: Number.NaN,
       }),
     );
-    expect(t.rows.length).toBeGreaterThan(0);
+    expect(t.rows).toHaveLength(4);
     for (let i = 0; i < t.rows.length; i += 2) {
       const before = t.rows[i]?.[1] as NetworkEvent;
       const complete = t.rows[i + 1]?.[1] as NetworkEvent;

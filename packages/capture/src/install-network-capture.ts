@@ -151,7 +151,7 @@ export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}
     if (isResourceTimingSupported(env)) {
       const source = createResourceTimingSource(env, {
         ...rest,
-        // The umbrella's sse / sendBeacon / ws / webtransport rows mark their URLs as already reported (it filters by mechanism).
+        // The umbrella's sse / sendBeacon rows mark their URLs as already reported (it filters by mechanism).
         claims: [interceptor, ...(rest.claims ?? [])],
       });
       resourceTiming = {

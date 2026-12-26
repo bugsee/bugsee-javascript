@@ -41,11 +41,11 @@ export interface StreamingCaptureStoreOptions {
   /** Redaction provenance per file type. Default no. */
   redactedFor?: (type: FileType) => boolean;
   /**
-   * File types whose entries added in the same synchronous run share ONE `mono` reading (taken at the first of them). A pair of rows
-   * posted back to back (the two rows of a sub-resource) then carries identical `mono`, which a native host relies on to give both the
-   * same clock offset. Default none: every entry reads its own.
+   * Two entries posted back to back that must carry ONE `mono` reading (the two rows of a sub-resource: a native host gives both the same
+   * clock offset). `'open'` reads `mono` fresh and keeps it for the next entry; `'close'` reuses the kept reading (once) when there is one.
+   * Anything else (the default) reads its own. Nothing is shared with an entry that is not marked, however close in time.
    */
-  sharedMonoTypes?: (type: FileType) => boolean;
+  pairedMono?: (type: FileType, serialized: string) => 'open' | 'close' | undefined;
 }
 
 function ambientPerformance(): { now(): number; timeOrigin: number } {
@@ -76,18 +76,21 @@ export function createStreamingCaptureStore(opts: StreamingCaptureStoreOptions):
   const nextSeq = opts.seq ?? ((): number => internal++);
   const paused = opts.paused ?? ((): boolean => false);
   const redactedFor = opts.redactedFor ?? ((): boolean => false);
-  const shares = opts.sharedMonoTypes;
-  let sharedMono: number | undefined;
-  const monoFor = (type: FileType): number => {
-    if (shares === undefined || !shares(type)) return now();
-    if (sharedMono === undefined) {
-      sharedMono = now();
-      // The reading is valid for this synchronous run only.
-      (globalThis as unknown as { queueMicrotask(cb: () => void): void }).queueMicrotask(() => {
-        sharedMono = undefined;
-      });
+  const pairing = opts.pairedMono;
+  let openMono: number | undefined;
+  const monoFor = (record: StoredEntry): number => {
+    const role = pairing?.(record.type, record.serialized);
+    if (role === 'open') {
+      openMono = now();
+      return openMono;
     }
-    return sharedMono;
+    if (role === 'close' && openMono !== undefined) {
+      const shared = openMono;
+      openMono = undefined;
+      return shared;
+    }
+    openMono = undefined; // an unpaired entry in between breaks the pair
+    return now();
   };
 
   return {
@@ -102,7 +105,7 @@ export function createStreamingCaptureStore(opts: StreamingCaptureStoreOptions):
           type: record.type,
           seq: nextSeq(),
           timestamp: record.timestamp,
-          mono: monoFor(record.type),
+          mono: monoFor(record),
           timeOrigin,
           payload: record.serialized,
           redacted: redactedFor(record.type),
