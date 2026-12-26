@@ -68,7 +68,7 @@ export interface ResourceTimingSourceOptions {
   ratePerSecond?: number;
   /** Token-bucket burst. Default 100. */
   burst?: number;
-  /** Hard cap of resources per session (not per activation). Default 5 000. */
+  /** Hard cap of ROWS per session (not per activation; a resource writes two). Default 5 000. */
   maxPerSession?: number;
   /** WebView BRIDGE rows only: add `custom.urlKey` (never stored; see bugsee/specs network.md). Default false. */
   urlKey?: boolean;
@@ -77,6 +77,7 @@ export interface ResourceTimingSourceOptions {
   onError?: (error: unknown) => void;
 }
 
+const ROWS_PER_RESOURCE = 2; // before + complete
 const DEFAULT_RATE = 10;
 const DEFAULT_BURST = 100;
 const DEFAULT_MAX_PER_SESSION = 5000;
@@ -167,8 +168,16 @@ const num = (value: unknown): number | undefined =>
   typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
 
 interface Claim {
+  /** When this URL's first (or latest `before`) row was seen: an entry that STARTED before it is an older request. */
   at: number;
-  failed: boolean;
+  /** When a failure source last reported this URL failed (an element `error` event), if it did. */
+  failedAt?: number;
+}
+
+interface Held {
+  entry: ResourceEntryLike;
+  /** Wall time (the env clock) at which the hold ends: every entry gets the full hold, not the remainder of a batch's. */
+  due: number;
 }
 
 export interface ResourceTimingSource extends InterceptorBase<Record<NetworkStage, NetworkEvent>> {
@@ -194,10 +203,13 @@ class ResourceTimingSourceImpl
   readonly #burst: number;
   readonly #maxPerSession: number;
   #observer: ObserverLike | undefined;
-  #pending: ResourceEntryLike[] = [];
+  #pending: Held[] = [];
+  /** Set on a RE-activation: entries that ended before it were already seen (or happened while capture was off). */
+  #since: number | undefined;
+  #activated = false;
   #timer: unknown;
   #counter = 0;
-  /** Resources admitted this SESSION (survives stop/start of the source). */
+  /** Rows admitted this SESSION (survives stop/start of the source). */
   #admitted = 0;
   #limitReported = false;
   #tokens: number;
@@ -225,12 +237,15 @@ class ResourceTimingSourceImpl
   }
 
   #addSource(list: NetworkSource[], source: NetworkSource): () => void {
+    if (list.includes(source)) return () => undefined;
     list.push(source);
     if (this.#observer !== undefined) {
       this.#follow(source, list === this.#failureSources);
     }
     return () => {
-      list.splice(list.indexOf(source), 1);
+      const at = list.indexOf(source);
+      if (at < 0) return;
+      list.splice(at, 1);
       this.#claimOffs.get(source)?.();
       this.#claimOffs.delete(source);
     };
@@ -247,11 +262,14 @@ class ResourceTimingSourceImpl
         if (typeof event.url !== 'string') return;
         if (!failures && !CLAIMING_MECHANISMS.has(event.mechanism)) return;
         const key = keyOf(event.url);
-        const failed = failures && stage === 'error';
+        const previous = this.#claims.get(key);
+        const now = this.#now();
         this.#claims.delete(key); // re-insert at the end: insertion order is the eviction order
+        // `at` is when the request began (a later message / close must not move it past an entry that started earlier).
+        const failedAt = failures && stage === 'error' ? now : previous?.failedAt;
         this.#claims.set(key, {
-          at: this.#now(),
-          failed: failed || (this.#claims.get(key)?.failed ?? false),
+          at: previous === undefined || stage === 'before' ? now : previous.at,
+          ...(failedAt === undefined ? {} : { failedAt }),
         });
         if (this.#claims.size > MAX_CLAIMS) {
           this.#claims.delete(this.#claims.keys().next().value as string);
@@ -263,6 +281,8 @@ class ResourceTimingSourceImpl
   protected onActivate(): void {
     const Observer = this.#env.PerformanceObserver;
     if (Observer === undefined || !isResourceTimingSupported(this.#env)) return;
+    if (this.#activated) this.#since = this.#now();
+    this.#activated = true;
     for (const source of this.#claimSources) this.#follow(source, false);
     for (const source of this.#failureSources) this.#follow(source, true);
     try {
@@ -307,6 +327,10 @@ class ResourceTimingSourceImpl
     const initiator = entry.initiatorType;
     if (typeof initiator !== 'string' || SKIPPED_INITIATORS.has(initiator)) return;
     if (typeof entry.name !== 'string' || entry.name === '') return;
+    if (this.#since !== undefined) {
+      const finished = (num(entry.startTime) ?? 0) + (num(entry.duration) ?? 0);
+      if (finished < this.#since) return;
+    }
     const key = keyOf(entry.name);
     if (initiator === 'other' && this.#claimed(key, entry)) return;
     const status = num(entry.responseStatus);
@@ -315,10 +339,8 @@ class ResourceTimingSourceImpl
       return;
     }
     // Failed or status-hidden: the resource-error source may be about to report this URL (the order differs per engine).
-    this.#pending.push(entry);
-    if (this.#timer === undefined) {
-      this.#timer = this.#env.setTimer(() => this.#flush(), HOLD_MS);
-    }
+    this.#pending.push({ entry, due: this.#env.now() + HOLD_MS });
+    this.#arm();
   }
 
   #claimed(key: string, entry: ResourceEntryLike): boolean {
@@ -327,10 +349,19 @@ class ResourceTimingSourceImpl
     return claim !== undefined && start >= claim.at - CLAIM_SLACK_MS;
   }
 
+  /** One timer for the EARLIEST deadline among the held entries. */
+  #arm(): void {
+    if (this.#timer !== undefined || this.#pending.length === 0) return;
+    const next = this.#pending[0] as Held;
+    this.#timer = this.#env.setTimer(() => this.#flush(), MathMax(0, next.due - this.#env.now()));
+  }
+
   #flush(): void {
     this.#timer = undefined;
-    const held = this.#pending;
-    this.#pending = [];
+    const now = this.#env.now();
+    const held = this.#pending.filter((h) => h.due <= now).map((h) => h.entry);
+    this.#pending = this.#pending.filter((h) => h.due > now);
+    this.#arm();
     for (const entry of held) {
       try {
         const key = keyOf(entry.name as string);
@@ -339,9 +370,9 @@ class ResourceTimingSourceImpl
         // The failure is reported at about the entry's END (an element `error` event), after its start and not long after its end.
         const end = start + (num(entry.duration) ?? 0);
         const failedClaim =
-          claim?.failed === true &&
-          claim.at >= start - CLAIM_SLACK_MS &&
-          claim.at <= end + FAILURE_WINDOW_MS;
+          claim?.failedAt !== undefined &&
+          claim.failedAt >= start - CLAIM_SLACK_MS &&
+          claim.failedAt <= end + FAILURE_WINDOW_MS;
         // The failed-resource source (#492) already wrote this failure, with richer detail: not a second row for it, whatever the
         // status (a refused connection is status 0 in Chromium, and a cross-origin one is hidden everywhere).
         if (failedClaim) continue;
@@ -354,11 +385,11 @@ class ResourceTimingSourceImpl
 
   /** Token bucket + session cap; true when a resource may be written. */
   #admit(): boolean {
-    if (this.#admitted >= this.#maxPerSession) {
+    if (this.#admitted + ROWS_PER_RESOURCE > this.#maxPerSession) {
       if (!this.#limitReported) {
         this.#limitReported = true;
         this.#options.onLimit?.(
-          `Bugsee: resource-timing rows stopped at the per-session cap of ${this.#maxPerSession} resources`,
+          `Bugsee: resource-timing rows stopped at the per-session cap of ${this.#maxPerSession} rows`,
         );
       }
       return false;
@@ -373,7 +404,7 @@ class ResourceTimingSourceImpl
     this.#refilledAt = now;
     if (this.#tokens < 1) return false;
     this.#tokens -= 1;
-    this.#admitted += 1;
+    this.#admitted += ROWS_PER_RESOURCE;
     return true;
   }
 

@@ -226,3 +226,5 @@ Specs PR: bugsee/specs#122 (merges first). Supersedes sections 3 and 6 where the
 - **Default.** One constant per launcher: `captureResourceTiming` default `true` in the WebView; `false` in browser, Electron renderer and workers until the owner confirms (one-line flip).
 - **Caps** as approved: bucket burst 100 / 10 per s, 5,000 rows per session, about 3 % of `maxDataSize` per window; the cap is reported once via the SDK internal logger.
 - **Frames (R5).** `s` increases in SEND order regardless of the backdated `ts` (native drops `s <= last s`); a test pins it.
+
+- **Review round 1 amendments (2026-12-26).** (a) The 5,000 cap counts ROWS (two per resource). (b) The cap message goes through the launcher `onError` (capture has no internal logger); bucket drops are silent. (c) A claim keeps the time its request began (`at`, reset only by a new `before`) and a failure keeps its own `failedAt`, so a long-lived EventSource stays claimed. (d) Every held entry has its own 100 ms deadline. (e) A re-activation (WebView runtime switch off/on) ignores buffered entries that ended before it.

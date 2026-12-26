@@ -54,8 +54,14 @@ function fakeEnv(over: Partial<ResourceTimingEnv> = {}) {
   const push = (...entries: Entry[]): void => {
     for (const o of state.observers) if (!o.disconnected) o.cb({ getEntries: () => entries });
   };
+  // Runs the armed timers once, as a real clock would: time moves on by the timer's delay, and a fired timer is spent.
   const fire = (): void => {
-    for (const t of state.timers) if (!t.cleared) t.cb();
+    for (const t of state.timers.filter((x) => !x.cleared)) {
+      t.cleared = true;
+      state.clock += t.ms;
+      state.perfNow += t.ms;
+      t.cb();
+    }
   };
   return { env, state, push, fire };
 }
@@ -573,7 +579,7 @@ describe('createResourceTimingSource: budgets', () => {
       {
         ratePerSecond: 1_000_000,
         burst: 1_000_000,
-        maxPerSession: 5,
+        maxPerSession: 10,
         onLimit: (m) => logged.push(m),
       },
     );
@@ -581,7 +587,7 @@ describe('createResourceTimingSource: budgets', () => {
     t.push(entry({ name: 'https://x/again' }));
     expect(t.rows).toHaveLength(10);
     expect(logged).toHaveLength(1);
-    expect(logged[0]).toContain('5');
+    expect(logged[0]).toContain('10 rows');
   });
 
   it('the per-session count survives a stop and a restart of the source (a session, not an activation)', () => {
@@ -589,7 +595,7 @@ describe('createResourceTimingSource: budgets', () => {
     const source = createResourceTimingSource(f.env, {
       ratePerSecond: 1_000_000,
       burst: 1_000_000,
-      maxPerSession: 2,
+      maxPerSession: 4,
     });
     const rows: Row[] = [];
     let off = source.onAny((s, e) => rows.push([s, e]));
@@ -702,5 +708,137 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     handlers[0]?.('complete', { mechanism: 'sse', url: undefined });
     t.push(entry({ initiatorType: 'other' }));
     expect(t.rows).toHaveLength(2); // nothing was claimed, so the `other` entry is still written
+  });
+
+  function source(mechanism: string) {
+    const handlers: Array<(stage: NetworkStage, e: NetworkEvent) => void> = [];
+    const src = {
+      onAny: (h: (stage: NetworkStage, e: NetworkEvent) => void) => {
+        handlers.push(h);
+        return () => {
+          handlers.splice(handlers.indexOf(h), 1);
+        };
+      },
+    } as never;
+    const emit = (stage: NetworkStage, e: Partial<NetworkEvent>): void => {
+      for (const h of [...handlers]) {
+        h(stage, {
+          timestamp: 1,
+          id: 'x',
+          sequence: 'x',
+          mechanism,
+          url: '',
+          method: 'GET',
+          type: stage,
+          ...e,
+        } as NetworkEvent);
+      }
+    };
+    return { src, handlers, emit };
+  }
+
+  it('a long-lived stream stays claimed: a later message or close must not move the claim past the entry that started earlier', () => {
+    const c = source('sse');
+    const t = setup({}, { claims: [c.src] });
+    c.emit('before', { url: 'https://api.example.com/sse' }); // perf 5000
+    t.state.perfNow += 5_000;
+    c.emit('message', { url: 'https://api.example.com/sse' });
+    t.state.perfNow += 5_000;
+    c.emit('close', { url: 'https://api.example.com/sse' });
+    t.push(
+      entry({
+        name: 'https://api.example.com/sse',
+        initiatorType: 'other',
+        startTime: 5_001,
+        duration: 10_000,
+        responseEnd: 15_001,
+      }),
+    );
+    expect(t.rows).toEqual([]);
+  });
+
+  it('a NEW request to the same URL (a fresh before) is not claimed by the old one', () => {
+    const c = source('sse');
+    const t = setup({}, { claims: [c.src] });
+    c.emit('before', { url: 'https://api.example.com/sse' });
+    t.state.perfNow += 5_000;
+    c.emit('before', { url: 'https://api.example.com/sse' });
+    t.push(
+      entry({
+        name: 'https://api.example.com/sse',
+        initiatorType: 'other',
+        startTime: 5_001,
+        duration: 100,
+      }),
+    );
+    expect(t.rows).toHaveLength(2);
+  });
+
+  it('a failure stays recorded when another row for the same URL follows it', () => {
+    const e = source('fetch');
+    const t = setup({}, { failureSources: [e.src] });
+    t.push(entry({ responseStatus: 404 }));
+    e.emit('error', { url: 'https://cdn.example.com/a.png?v=1' });
+    e.emit('complete', { url: 'https://cdn.example.com/a.png?v=1' });
+    t.fire();
+    expect(t.rows).toEqual([]);
+  });
+
+  it('each held entry gets the FULL 100 ms: a later one is not flushed with the remainder of an earlier batch', () => {
+    const t = setup();
+    t.push(entry({ name: 'https://x/one', responseStatus: 404 }));
+    t.state.clock += 95;
+    t.push(entry({ name: 'https://x/two', responseStatus: 404 }));
+    const first = t.state.timers[0] as { cb: () => void; cleared: boolean };
+    t.state.clock = 10_100; // exactly 100 ms after the first entry, 5 ms after the second
+    first.cleared = true;
+    first.cb();
+    expect(t.rows.map(([, r]) => r.url)).toEqual(['https://x/one', 'https://x/one']);
+    expect(t.state.timers.filter((x) => !x.cleared)).toHaveLength(1);
+    expect(t.state.timers.at(-1)?.ms).toBe(95);
+    t.fire();
+    expect(t.rows.map(([, r]) => r.url)).toContain('https://x/two');
+    expect(t.rows).toHaveLength(4);
+  });
+
+  it('a re-activation does not re-send what the buffered replay hands over again, but does take what ended after it', () => {
+    const f = fakeEnv();
+    const source = createResourceTimingSource(f.env, {});
+    const rows: Row[] = [];
+    let off = source.onAny((s, e) => rows.push([s, e]));
+    f.push(entry({ name: 'https://x/old' }));
+    expect(rows).toHaveLength(2);
+    off();
+    f.state.perfNow += 1_000;
+    off = source.onAny((s, e) => rows.push([s, e]));
+    f.push(entry({ name: 'https://x/old' })); // the replay of the same, already-seen entry
+    expect(rows).toHaveLength(2);
+    f.push(entry({ name: 'https://x/new', startTime: 6_100, duration: 10, responseEnd: 6_110 }));
+    expect(rows).toHaveLength(4);
+    off();
+  });
+
+  it('adding a source twice follows it once, and removing it twice leaves the other sources registered across a restart', () => {
+    const a = source('sse');
+    const b = source('sse');
+    const f = fakeEnv();
+    const src = createResourceTimingSource(f.env, { claims: [a.src] });
+    const rows: Row[] = [];
+    let off = src.onAny((s, e) => rows.push([s, e]));
+    const offB = src.addClaimSource(b.src);
+    const again = src.addClaimSource(b.src);
+    expect(b.handlers).toHaveLength(1);
+    offB();
+    offB(); // idempotent: the second call must not unregister `a`
+    again();
+    expect(b.handlers).toHaveLength(0);
+    off();
+    off = src.onAny((s, e) => rows.push([s, e])); // a restart re-follows the registered sources
+    expect(a.handlers).toHaveLength(1);
+    expect(b.handlers).toHaveLength(0);
+    a.emit('open', { url: 'https://api.example.com/s' });
+    f.push(entry({ name: 'https://api.example.com/s', initiatorType: 'other', startTime: 4_990 }));
+    expect(rows).toEqual([]);
+    off();
   });
 });

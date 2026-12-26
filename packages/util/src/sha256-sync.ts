@@ -1,3 +1,5 @@
+import { MathFloor } from './intrinsics';
+
 // A SYNCHRONOUS SHA-256 for SHORT strings (URLs), returning the first 16 hex chars (64 bits).
 //
 // Why not `sha256Hex` (./sha256.ts): that one is async and needs `crypto.subtle`, which an insecure (http) page does not have and which
@@ -46,7 +48,7 @@ export function sha256HexSyncShort(text: string): string {
   const bitLength = bytes.length * 8;
   bytes.push(0x80);
   while (bytes.length % 64 !== 56) bytes.push(0);
-  const high = Math.floor(bitLength / 0x100000000);
+  const high = MathFloor(bitLength / 0x100000000);
   for (let shift = 24; shift >= 0; shift -= 8) bytes.push((high >>> shift) & 255);
   for (let shift = 24; shift >= 0; shift -= 8) bytes.push((bitLength >>> shift) & 255);
 
