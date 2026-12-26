@@ -8,7 +8,13 @@
 // checkable JSON Schema (`packages/webview/bridge-protocol.schema.json`), and (b) the exact semantic round-trips
 // native must implement. The schema + this scenario together define the wire contract the native receiver
 // consumes; if this is green, a conforming native receiver can be written against the same schema.
-import { type Bugsee, launchWithSeams as launch } from '@bugsee/webview';
+import {
+  type Bugsee,
+  encode,
+  frameMessage,
+  launchWithSeams as launch,
+  PROTOCOL_VERSION,
+} from '@bugsee/webview';
 import { Ajv } from 'ajv';
 import { afterEach, describe, expect, it } from 'vitest';
 // The machine-checkable JSON Schema (the cross-language artifact handed to the native team). Imported directly so
@@ -122,7 +128,7 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     const hello = rx.messages()[0];
     expect(hello?.k).toBe('hello');
     expect(validateMessage(hello)).toBe(true);
-    expect(hello).toMatchObject({ b: 1, sdk: expect.any(String) });
+    expect(hello).toMatchObject({ b: PROTOCOL_VERSION, sdk: expect.any(String) });
     // jsdom provides a real top-frame DOM, so obscuring is declared alongside the capture caps.
     expect(hello?.caps).toEqual(
       expect.arrayContaining([
@@ -566,7 +572,7 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     const { client, rx } = boot();
     await client.stop();
     const bye = rx.byKind('bye')[0];
-    expect(bye).toEqual({ b: 1, k: 'bye', n: CAPTURE_NONCE });
+    expect(bye).toEqual({ b: PROTOCOL_VERSION, k: 'bye', n: CAPTURE_NONCE });
     // The control entry sits on a NON-CONFIGURABLE binding — a removable global was a
     // replaceable one, which is the defect — so teardown makes it inert instead of deleting it.
     const before = rx.messages().length;
@@ -603,7 +609,7 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     expect(blackouts.map((m) => m.a)).toEqual([false, true, false]);
     for (const message of blackouts) {
       expect(validateMessage(message), JSON.stringify(validateMessage.errors)).toBe(true);
-      expect(message).toMatchObject({ b: 1, k: 'blackout', n: CAPTURE_NONCE });
+      expect(message).toMatchObject({ b: PROTOCOL_VERSION, k: 'blackout', n: CAPTURE_NONCE });
       expect(typeof message.ts).toBe('number');
     }
     rx.assertAllConform(); // every message (blackout included) validates AND carries the capture nonce
@@ -630,5 +636,51 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     ).toBe(false); // bad FileType
     expect(validateMessage({ b: 1, k: 'bye', extra: true })).toBe(false); // additionalProperties
     expect(validateMessage({ b: 1, k: 'unknown-kind' })).toBe(false); // no matching kind
+  });
+
+  it('a sub-frame `frame` message round-trips: the real encoder output validates, and the schema discriminates (#828)', () => {
+    const wire = encode(
+      frameMessage({
+        frameId: '9f3c1a0b7d2e44a1',
+        seq: 4,
+        timestamp: 1766700000123,
+        mono: 812.4,
+        timeOrigin: 1766699999000.5,
+        payload: '{"timestamp":1766700000123,"data":{"url":"https://a.test/x","method":"GET"}}',
+        redacted: false,
+      }),
+    );
+    const message = JSON.parse(wire) as Record<string, unknown>;
+    expect(validateMessage(message), JSON.stringify(validateMessage.errors)).toBe(true);
+    expect(message).toMatchObject({
+      b: PROTOCOL_VERSION,
+      k: 'frame',
+      t: 'network',
+      f: '9f3c1a0b7d2e44a1',
+      s: 4,
+    });
+    expect('n' in message).toBe(false); // a frame is never given a nonce
+    // the schema rejects what native must reject
+    expect(validateMessage({ ...message, t: 'log' })).toBe(false); // only network in v1
+    expect(validateMessage({ ...message, t: 'crash' })).toBe(false);
+    expect(validateMessage({ ...message, f: '9F3C1A0B7D2E44A1' })).toBe(false); // lowercase hex only
+    expect(validateMessage({ ...message, f: '9f3c1a0b7d2e44a' })).toBe(false); // 16 characters
+    for (const required of ['b', 'k', 'f', 't', 's', 'ts', 'mono', 'o', 'red', 'p']) {
+      const { [required]: _dropped, ...without } = message;
+      expect(validateMessage(without), `a frame message without \`${required}\``).toBe(false);
+    }
+    expect(validateMessage({ ...message, n: 'a-nonce' })).toBe(false); // never a nonce
+    expect(validateMessage({ ...message, s: -1 })).toBe(false);
+    expect(validateMessage({ ...message, s: 1.5 })).toBe(false);
+    expect(validateMessage({ ...message, red: 'no' })).toBe(false);
+    expect(validateMessage({ ...message, ts: '1' })).toBe(false);
+    expect(validateMessage({ ...message, mono: '1' })).toBe(false);
+    expect(validateMessage({ ...message, o: '1' })).toBe(false);
+    expect(validateMessage({ ...message, f: 1234567890123456 })).toBe(false); // f is a string
+    expect(validateMessage({ ...message, b: 2.5 })).toBe(false); // b is an integer
+    expect(validateMessage({ ...message, k: 'entry' })).toBe(false); // the kind decides the shape
+    expect(validateMessage({ ...message, extra: 1 })).toBe(false); // additionalProperties
+    expect(validateMessage({ ...message, b: 1 })).toBe(false); // a frame message exists from version 2
+    expect(validateMessage({ ...message, p: 'text' })).toBe(false); // p is an inline object
   });
 });

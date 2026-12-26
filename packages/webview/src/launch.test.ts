@@ -49,13 +49,14 @@ vi.mock('@bugsee/browser', async (importOriginal) => {
   return { ...actual, createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider) };
 });
 
-import type {
-  BatchMessage,
-  ByeMessage,
-  EntryMessage,
-  HelloMessage,
-  ReportMessage,
-  SecureMessage,
+import {
+  type BatchMessage,
+  type ByeMessage,
+  type EntryMessage,
+  type HelloMessage,
+  PROTOCOL_VERSION,
+  type ReportMessage,
+  type SecureMessage,
 } from './protocol';
 
 type AnyMsg =
@@ -843,7 +844,7 @@ describe('launch (webview)', () => {
         client.endBlackout();
         const msgs = blackoutMsgs(fake);
         expect(msgs.map((m) => m.a)).toEqual([false, true, false]); // the post-hello state, then the two changes
-        expect(msgs[1]?.b).toBe(1);
+        expect(msgs[1]?.b).toBe(PROTOCOL_VERSION);
         expect(typeof msgs[1]?.ts).toBe('number');
         expect(bridgeSchema.definitions.blackout.required).toEqual(['b', 'k', 'a', 'ts']);
       });

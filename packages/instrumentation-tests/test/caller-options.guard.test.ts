@@ -395,6 +395,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/webview:batchMessage#entries',
     '@bugsee/webview:encode#message',
     '@bugsee/webview:entryMessage#opts',
+    '@bugsee/webview:frameMessage#opts',
     '@bugsee/webview:helloMessage#opts',
     '@bugsee/webview:reportMessage#opts',
     '@bugsee/webview:secureMessage#opts',
