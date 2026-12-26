@@ -240,6 +240,15 @@ export function createHostBridge(opts?: {
       ? raw
       : `{"n":${jsonStringify(nonce)},${raw.slice(1)}`;
 
+  /** `stamp` that never throws: the page owns `String.prototype`. An unstamped row is dropped by native as forged, which fails closed. */
+  const stampSafe = (raw: string): string => {
+    try {
+      return stamp(raw);
+    } catch {
+      return raw;
+    }
+  };
+
   const send = (sink: (raw: string) => void, raw: string): void => {
     try {
       sink(raw);
@@ -278,9 +287,12 @@ export function createHostBridge(opts?: {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
       onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
     }
-    if (ring.size > 0 && !ended && !armed) {
-      arm(); // rows that arrived during the flush still leave even if the page posts no more
+    if (ring.size === 0) {
+      leftoverTries = 0;
+    } else if (ended) {
+      flush(sink); // a stop from inside this flush: its `bye` (held behind the rest) must still reach native
     }
+    // (rows that arrived DURING the flush were armed by the `post` that pushed them: a flush has no other way to leave rows behind)
   };
 
   const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown };
@@ -301,6 +313,7 @@ export function createHostBridge(opts?: {
   let armedAt = 0;
   let generation = 0;
   let retries = 0;
+  let leftoverTries = 0;
   let ended = false;
   // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded for the LIFE of this
   // bridge (a host that never attaches is valid, and must not keep a timer running as long as the page posts) and quiet: giving up is
@@ -320,9 +333,16 @@ export function createHostBridge(opts?: {
     }
     arm();
   };
-  const arm = (): void => {
-    if (ring.size > 0 && retries < RETRY_LIMIT && typeof timer === 'function') {
-      retries += 1;
+  // `leftover`: rows a flush left behind WITH a sink present. They are outside the late-attach budget (a sink that appeared after the tries
+  // were spent must still get them), with a budget of their own that only a clean flush refills, so a sink that keeps failing cannot spin.
+  const arm = (leftover = false): void => {
+    const room = leftover ? leftoverTries < RETRY_LIMIT : retries < RETRY_LIMIT;
+    if (ring.size > 0 && room && typeof timer === 'function') {
+      if (leftover) {
+        leftoverTries += 1;
+      } else {
+        retries += 1;
+      }
       armed = true; // before the call: a timer that fires synchronously re-arms from inside it
       armedAt = clock();
       generation += 1;
@@ -347,16 +367,16 @@ export function createHostBridge(opts?: {
         // A stopped session (a late or duplicate stop from a stale handle): nothing is held for it and the shared ring is not its to
         // flush; with a sink the message goes straight through, as before.
         if (sink !== undefined) {
-          send(sink, stamp(raw));
+          send(sink, stampSafe(raw));
         }
         return;
       }
       if (sink === undefined || flushing) {
         // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
-        ring.push(session, stamp(raw), clock());
+        ring.push(session, stampSafe(raw), clock());
         // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
-        if (sink === undefined && (!armed || clock() - armedAt > RETRY_MS * 4)) {
-          arm();
+        if (!armed || clock() - armedAt > RETRY_MS * 4) {
+          arm(sink !== undefined);
         }
         return;
       }
@@ -364,15 +384,19 @@ export function createHostBridge(opts?: {
       flush(sink);
       if (ring.size > 0) {
         // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
-        ring.push(session, stamp(raw), clock());
+        ring.push(session, stampSafe(raw), clock());
         return;
       }
-      send(sink, stamp(raw));
+      send(sink, stampSafe(raw));
     },
     end(): void {
       if (!ended) {
         ended = true;
         ring.endSession(session);
+        const sink = resolve();
+        if (sink !== undefined && !flushing) {
+          flush(sink); // a bye (or hello) still held for a sink that has since appeared goes out now: no later post is promised
+        }
       }
     },
   };
