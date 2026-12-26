@@ -6404,31 +6404,35 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
   it('bounds an already-open page: 250 buffered entries emit the 100 NEWEST-finish pairs (the burst), 200 rows', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
-    const beforeLaunch = performance.now();
-    track(
-      'tok',
-      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
-    );
-    // oldest first, as a buffered replay arrives; entry i finishes at beforeLaunch - 1000 + i
-    o.deliver(
-      ...Array.from({ length: 250 }, (_, i) =>
-        entry({
-          name: `https://x/${i}.js`,
-          startTime: beforeLaunch - 1100 + i,
-          duration: 100,
-          responseEnd: beforeLaunch - 1000 + i,
-        }),
-      ),
-    );
+    // a FROZEN page clock: the bucket refills 10/s on `performance.now()`, so a stalled (slow, coverage-instrumented) runner would admit extra pairs
+    // between the first and the last of the 250 entries. Frozen, the burst is exact.
+    const frozen = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(frozen);
+    try {
+      const beforeLaunch = frozen;
+      track(
+        'tok',
+        baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+      );
+      // oldest first, as a buffered replay arrives; entry i finishes at beforeLaunch - 1000 + i
+      o.deliver(
+        ...Array.from({ length: 250 }, (_, i) =>
+          entry({
+            name: `https://x/${i}.js`,
+            startTime: beforeLaunch - 1100 + i,
+            duration: 100,
+            responseEnd: beforeLaunch - 1000 + i,
+          }),
+        ),
+      );
+    } finally {
+      clock.mockRestore();
+    }
     const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
-    // The burst is 100 pairs (200 rows); the bucket refills 10/s on the REAL clock, so a slow, coverage-instrumented CI machine can admit
-    // several more pairs (a 1 s stall = 10 pairs). Unbounded would be 500 rows: the bound is still proven well below that.
-    expect(rows.length).toBeGreaterThanOrEqual(200);
-    expect(rows.length).toBeLessThanOrEqual(300);
+    expect(rows).toHaveLength(200); // the burst: 100 pairs, never the 500 an unbounded replay would send
     const urls = new Set(rows.map((r) => r.url));
     for (let i = 150; i < 250; i++) expect(urls.has(`https://x/${i}.js`)).toBe(true); // the 100 newest
-    for (let i = 0; i < 100; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out (refill may reach a little below 150)
-    // later deliveries keep arrival order (only the first, buffered batch is re-ordered)
+    for (let i = 0; i < 150; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out
   });
 
   it('is OFF by default (native opts in): absent installs no observer, and no row is sent', () => {
