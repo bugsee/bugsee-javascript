@@ -8,6 +8,7 @@ import {
   MAX_DATE_MS,
   parseFrameCapture,
   reducedRow,
+  STREAM_TTL_MS,
   startFrameCapture,
   withoutBody,
 } from './frame-capture';
@@ -408,6 +409,52 @@ describe('createRowAdmission: a started request is never stranded to make room',
     a.refuse('c'); // a is forgotten
     expect(a.admit('b', 'complete', 1)).toBe(false);
     expect(a.admit('a', 'before', 1)).toBe(true);
+  });
+});
+
+describe('createRowAdmission: rows that end something already forgotten hold no slot', () => {
+  it('a repeated close() of an SSE (a first-seen close) is admitted but never recorded: it cannot leak a stream slot', () => {
+    const a = createRowAdmission(() => 0, 1);
+    for (let i = 0; i < 20; i++) {
+      expect(a.admit(`gone${i}`, 'close', 1, true)).toBe(true); // 20 closes of connections nobody remembers
+    }
+    expect(a.admit('live', 'before', 1, true)).toBe(true); // the one-slot table is still free
+  });
+
+  it('a first-seen close needs no room (a full table of live streams does not refuse it), but still passes the budget', () => {
+    const t = 0;
+    const a = createRowAdmission(() => t, 1);
+    a.admit('w', 'before', 1, true);
+    expect(a.admit('late', 'close', 1, true)).toBe(true);
+    expect(a.admit('later', 'close', FRAME_BUDGET.maxBytes + 1, true)).toBe(false); // over the byte budget
+  });
+
+  it('a first-seen completion (an amendment whose entry was forgotten) is recorded as FINISHED: the next start evicts it', () => {
+    const a = createRowAdmission(() => 0, 1);
+    expect(a.admit('late', 'complete', 1)).toBe(true);
+    expect(a.admit('next', 'before', 1)).toBe(true); // it made room: not held in flight
+    const b = createRowAdmission(() => 0, 1);
+    b.admit('x', 'error', 1);
+    expect(b.admit('y', 'before', 1)).toBe(true);
+    const c = createRowAdmission(() => 0, 1);
+    c.admit('x', 'abort', 1);
+    expect(c.admit('y', 'before', 1)).toBe(true);
+    const d = createRowAdmission(() => 0, 1);
+    d.admit('x', 'timing', 1); // a first-seen non-ending row stays in flight
+    expect(d.admit('y', 'before', 1)).toBe(false);
+  });
+
+  it('a connection silent for longer than STREAM_TTL_MS (an SSE that failed for good) can be forgotten; activity keeps it alive', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t, 2);
+    a.admit('dead', 'before', 1, true);
+    a.admit('chatty', 'before', 1, true);
+    t += STREAM_TTL_MS;
+    a.admit('chatty', 'message', 1);
+    expect(a.admit('n1', 'before', 1, true)).toBe(false);
+    t += 1;
+    expect(a.admit('n2', 'before', 1, true)).toBe(true);
+    expect(a.admit('chatty', 'message', 1)).toBe(true);
   });
 });
 
