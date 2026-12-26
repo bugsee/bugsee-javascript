@@ -65,17 +65,18 @@ function fallbackBytes(globalObject: unknown): Uint8Array {
  * @param globalObject the global to read `crypto` and `performance` from (injected for tests; default `globalThis`).
  */
 export function mintFrameId(globalObject: unknown = globalThis): string {
-  const crypto = (globalObject as { crypto?: CryptoLike } | undefined)?.crypto;
-  if (typeof crypto?.getRandomValues === 'function') {
-    const bytes = new Uint8Array(ID_BYTES);
-    try {
+  // Every read of the page-reachable `crypto` is inside the guard: a throwing getter degrades to the fallback like a throwing call.
+  try {
+    const crypto = (globalObject as { crypto?: CryptoLike } | undefined)?.crypto;
+    if (typeof crypto?.getRandomValues === 'function') {
+      const bytes = new Uint8Array(ID_BYTES);
       crypto.getRandomValues(bytes);
       if (bytes.some((b) => b !== 0)) {
         return toHex(bytes);
       }
-    } catch {
-      // a hostile `crypto` degrades to the fallback, never to a thrown launch
     }
+  } catch {
+    // a hostile `crypto` degrades to the fallback, never to a thrown launch
   }
   return toHex(fallbackBytes(globalObject));
 }
