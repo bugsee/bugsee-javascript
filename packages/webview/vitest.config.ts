@@ -23,7 +23,7 @@ export default defineConfig({
         'build/**/*.test.ts',
         'src/**/*.test-d.ts',
         'src/**/*.d.ts',
-        'src/page-array-traps.ts' /* test support: hostile-page simulation, exercised only by tests */,
+        'src/**/*.test-helper.ts' /* hostile-page simulation used only by tests */,
       ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },

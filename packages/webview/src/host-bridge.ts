@@ -1,4 +1,11 @@
-import { guardedSink, JSONStringify, NumberIsFinite, ReflectApply } from '@bugsee/util';
+import {
+  guardedSink,
+  JSONStringify,
+  NumberIsFinite,
+  ObjectCreate,
+  ObjectKeys,
+  ReflectApply,
+} from '@bugsee/util';
 import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
 import { bindSink } from './pinned-bind';
 
@@ -77,6 +84,20 @@ interface HostBridgeGlobal {
  */
 export type HostBridgeTransport = 'android' | 'webkit';
 
+type HostBridgeOptions = NonNullable<Parameters<typeof createHostBridge>[0]>;
+
+/** The own members of `opts` in a null-prototype bag: nothing it lacks is looked up on `Object.prototype`. */
+const ownOptions = (opts: HostBridgeOptions | undefined): Partial<HostBridgeOptions> => {
+  const bag = ObjectCreate(null) as Record<string, unknown>;
+  if (opts !== undefined) {
+    const names = ObjectKeys(opts);
+    for (let i = 0; i < names.length; i += 1) {
+      bag[names[i] as string] = (opts as Record<string, unknown>)[names[i] as string];
+    }
+  }
+  return bag as Partial<HostBridgeOptions>;
+};
+
 /** Build the host bridge over a global (default `globalThis`); buffers until the native bridge attaches. */
 export function createHostBridge(opts?: {
   global?: object;
@@ -111,12 +132,15 @@ export function createHostBridge(opts?: {
    */
   transport?: HostBridgeTransport;
 }): EndableHostBridge {
-  const global = (opts?.global ?? globalThis) as HostBridgeGlobal;
-  const ring = opts?.ring ?? createPendingRing(opts?.maxBuffer ?? DEFAULT_MAX_BUFFER);
+  // `opts` is an ordinary object, so a key it does not hold (`now`, `onError`, `transport`, `setTimeout`...) is looked up on `Object.prototype`, which the page
+  // owns: a getter planted there runs with `this === opts` and reads `this.nonce` (#859). Only the own keys are copied, into a prototype-less bag.
+  const options = ownOptions(opts);
+  const global = (options.global ?? globalThis) as HostBridgeGlobal;
+  const ring = options.ring ?? createPendingRing(options.maxBuffer ?? DEFAULT_MAX_BUFFER);
   // The clock is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A reading that fails (throws,
   // or is not a finite number) is UNKNOWN: a row stamped then is of unknown age and is never aged out, and nothing is aged while the
   // clock cannot be read. Capture must never alter the host app, so nothing here throws.
-  const readClock = opts?.now ?? ((): number => ReflectApply(pinnedDateNow, Date, []) as number);
+  const readClock = options.now ?? ((): number => ReflectApply(pinnedDateNow, Date, []) as number);
   const clock = (): number | undefined => {
     try {
       const reading = readClock();
@@ -125,9 +149,9 @@ export function createHostBridge(opts?: {
       return undefined;
     }
   };
-  const onError = guardedSink(opts?.onError) ?? ((): void => {});
-  const nonce = opts?.nonce;
-  const transport = opts?.transport;
+  const onError = guardedSink(options.onError) ?? ((): void => {});
+  const nonce = options.nonce;
+  const transport = options.transport;
   const session = ring.beginSession(transport ?? 'probe');
 
   // PINNED on first resolve.
@@ -346,7 +370,7 @@ export function createHostBridge(opts?: {
   const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown };
   // The page owns `setTimeout` and a getter on it can throw: it is read inside the guard, at the moment a timer is wanted, never at construction.
   const timer =
-    opts?.setTimeout ??
+    options.setTimeout ??
     ((fn: () => void, ms: number): unknown => {
       try {
         const set = realm.setTimeout;

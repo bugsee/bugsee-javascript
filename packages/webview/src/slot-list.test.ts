@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { installArrayTraps } from './page-array-traps';
+import { installArrayTraps } from './page-array-traps.test-helper';
 import { createSlotList } from './slot-list';
 
 const items = (list: ReturnType<typeof createSlotList<string>>): string => {
@@ -27,6 +27,7 @@ describe('createSlotList', () => {
     expect(list.removeAt(1)).toBe('d');
     expect(items(list)).toBe('b,');
     expect(list.length).toBe(1);
+    expect(list.get(1)).toBeUndefined(); // the vacated slots are cleared
     list.push('z');
     expect(items(list)).toBe('b,z,'); // a removed slot is reusable
   });
@@ -37,8 +38,11 @@ describe('createSlotList', () => {
     expect(items(list)).toBe('a,c,');
     list.retain(() => true);
     expect(items(list)).toBe('a,c,');
+    list.retain((s) => s === 'a');
+    expect(list.get(1)).toBeUndefined(); // dropped tail slots are cleared
     list.retain(() => false);
     expect(list.length).toBe(0);
+    expect(list.get(0)).toBeUndefined();
     list.push('x');
     expect(items(list)).toBe('x,');
   });
@@ -52,7 +56,7 @@ describe('createSlotList', () => {
   });
 
   it('is invisible to a page that patches Array.prototype (setters, species, methods, iterator)', () => {
-    const traps = installArrayTraps((t) => t.includes('SECRET'));
+    const traps = installArrayTraps((t) => t.includes('SECRET'), { objectPrototype: true });
     let out = '';
     try {
       const list = createSlotList<string>();

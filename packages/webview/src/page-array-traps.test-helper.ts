@@ -22,7 +22,7 @@ const METHODS =
 
 export function installArrayTraps(
   isLeak: (text: string) => boolean,
-  options: { bind?: boolean } = {},
+  options: { bind?: boolean; objectPrototype?: boolean } = {},
 ): ArrayTraps {
   const proto = Array.prototype as unknown as Obj;
   const state = Object.create(null) as { leaks: number; calls: number };
@@ -49,10 +49,13 @@ export function installArrayTraps(
   const saved = Object.create(null) as Record<string, PropertyDescriptor | undefined>;
   const own = (key: PropertyKey): PropertyDescriptor | undefined =>
     Object.getOwnPropertyDescriptor(Array.prototype, key);
-  const keys: string[] = [];
+  // Key lists are null-prototype records with a counter, never arrays: a `push` here would itself run into the hooks being installed.
+  const keys = Object.create(null) as Record<number, string> & { n?: number };
+  keys.n = 0;
   const keep = (key: string): void => {
     saved[key] = own(key);
-    keys.push(key);
+    keys[keys.n as number] = key;
+    keys.n = (keys.n as number) + 1;
   };
 
   // 1. index setters/getters on 0..N: a write past the end of any array walks the prototype chain into these.
@@ -135,17 +138,56 @@ export function installArrayTraps(
     });
   }
 
+  // 6. `Object.prototype`: an index setter (a null-prototype store is the only thing that stops a write past the end from reaching it) and
+  // getters for names an options bag may LACK (they run with `this` = the bag, and read the nonce off it).
+  const objectKeys = Object.create(null) as Record<number, string> & { n?: number };
+  objectKeys.n = 0;
+  const objectSaved = Object.create(null) as Record<string, PropertyDescriptor | undefined>;
+  if (options.objectPrototype === true) {
+    const hook = (key: string, descriptor: PropertyDescriptor): void => {
+      objectSaved[key] = Object.getOwnPropertyDescriptor(Object.prototype, key);
+      objectKeys[objectKeys.n as number] = key;
+      objectKeys.n = (objectKeys.n as number) + 1;
+      Object.defineProperty(Object.prototype, key, { configurable: true, ...descriptor });
+    };
+    for (let i = 0; i < INDEXES; i += 1) {
+      hook(String(i), { get: () => undefined, set: (value: unknown) => look(value) });
+    }
+    const names = 'now onError transport setTimeout global ring maxBuffer nonce'.split(' ');
+    for (let i = 0; i < names.length; i += 1) {
+      hook(names[i] as string, {
+        get(this: unknown): unknown {
+          // Only a bag that holds a nonce is of interest (`this` may be `globalThis` or anything else that lacks the name).
+          if (typeof this === 'object' && this !== null && Object.hasOwn(this, 'nonce')) {
+            look((this as { nonce: unknown }).nonce);
+          }
+          return undefined;
+        },
+        set(): void {},
+      });
+    }
+  }
+
   return {
     leaks: () => state.leaks,
     calls: () => state.calls,
     restore(): void {
-      for (let i = 0; i < keys.length; i += 1) {
+      for (let i = 0; i < (keys.n as number); i += 1) {
         const key = keys[i] as string;
         const descriptor = saved[key];
         if (descriptor === undefined) {
           delete (Array.prototype as unknown as Obj)[key];
         } else {
           Object.defineProperty(Array.prototype, key, descriptor);
+        }
+      }
+      for (let i = 0; i < (objectKeys.n as number); i += 1) {
+        const key = objectKeys[i] as string;
+        const descriptor = objectSaved[key];
+        if (descriptor === undefined) {
+          delete (Object.prototype as unknown as Obj)[key];
+        } else {
+          Object.defineProperty(Object.prototype, key, descriptor);
         }
       }
       if (originalBind !== undefined) {

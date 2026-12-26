@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { createFrameSink } from './frame-sink';
 import { createHostBridge } from './host-bridge';
-import { installArrayTraps } from './page-array-traps';
+import { installArrayTraps } from './page-array-traps.test-helper';
 import { createPendingRing } from './pending-ring';
 
 const NONCE = 'NONCE-SECRET-7f3a';
@@ -54,6 +54,7 @@ function ringScenario(): string {
   b.push(s2, bye, 0);
   b.push(s2, report(3), 0);
   out += `[size${b.size}]`;
+  take(b, 0);
   // 3. endSession, a replacement session of another key, limited takes
   const c = createPendingRing();
   const s3 = c.beginSession('k');
@@ -78,7 +79,7 @@ describe('a page that patches Array.prototype and Function.prototype.bind (#859)
   it('the pending ring: no row or nonce is seen, and the behaviour equals an unpatched page', () => {
     const expected = ringScenario();
     expect(expected).toContain(ROW); // the scenario really moves rows
-    const traps = installArrayTraps(leak, { bind: true });
+    const traps = installArrayTraps(leak, { bind: true, objectPrototype: true });
     let actual = '';
     try {
       actual = ringScenario();
@@ -93,7 +94,9 @@ describe('a page that patches Array.prototype and Function.prototype.bind (#859)
   for (const transport of transports) {
     it(`the ${transport} host bridge: held, stamped rows are flushed to the sink with no row or nonce seen by the page`, () => {
       const run = (patched: boolean): string => {
-        const traps = patched ? installArrayTraps(leak, { bind: true }) : undefined;
+        const traps = patched
+          ? installArrayTraps(leak, { bind: true, objectPrototype: true })
+          : undefined;
         let out = '';
         let timer: (() => void) | undefined;
         try {
@@ -135,7 +138,9 @@ describe('a page that patches Array.prototype and Function.prototype.bind (#859)
 
   it('the frame sink: held rows are delivered when the object appears, with nothing seen by the page', () => {
     const run = (patched: boolean): string => {
-      const traps = patched ? installArrayTraps(leak, { bind: true }) : undefined;
+      const traps = patched
+        ? installArrayTraps(leak, { bind: true, objectPrototype: true })
+        : undefined;
       let out = '';
       let timer: (() => void) | undefined;
       try {
@@ -166,6 +171,33 @@ describe('a page that patches Array.prototype and Function.prototype.bind (#859)
     const expected = run(false);
     expect(expected).toContain(ROW);
     expect(run(true)).toBe(expected);
+  });
+
+  it('control: the iterator, bind and Object.prototype hooks each fire on their own', () => {
+    const traps = installArrayTraps(leak, { bind: true, objectPrototype: true });
+    let seen = 0;
+    try {
+      const plain: string[] = [`{"n":"${NONCE}"}`];
+      for (const row of plain) {
+        if (row !== '') seen += 1;
+      }
+      const afterIterator = traps.leaks();
+      const sink = (raw: string): void => void raw;
+      sink.bind(undefined)(`{"n":"${NONCE}"}`);
+      const afterBind = traps.leaks();
+      const bag: Record<string, unknown> = { nonce: NONCE };
+      void bag.onError; // a name the bag lacks: looked up on Object.prototype
+      const afterGetter = traps.leaks();
+      const holder = {} as Record<number, string>;
+      holder[0] = `{"n":"${NONCE}"}`;
+      expect(afterIterator).toBeGreaterThan(0);
+      expect(afterBind).toBeGreaterThan(afterIterator);
+      expect(afterGetter).toBeGreaterThan(afterBind);
+      expect(traps.leaks()).toBeGreaterThan(afterGetter);
+    } finally {
+      traps.restore();
+    }
+    expect(seen).toBe(1);
   });
 
   it('control: the same traps DO see a nonce-stamped row in a plain array', () => {
