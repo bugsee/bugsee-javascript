@@ -736,10 +736,16 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
   });
 
   it.each([
-    ['a quote that hides a ( from a string reader', "a:url(/files/O'Brien (copy'2).png?key=S1)"],
-    ['a double quote around a (', 'a:url(/a"("x).png?key=S1)'],
     ['a single quote pairing the parens early', "a:url(/a'(')x).png?key=S1)"],
     ['a double quote pairing the parens early', 'a:url(/a"(")x).png?key=S1)'],
+  ])('%s: the url ends at its first ) (what follows is plain text), so only the body is scrubbed', (_label, input) => {
+    // the browser's bad url ends at the first `)`; the text after it is not a request. The span stops where the parens balance.
+    expect(noRequestedSecret(input.replace('S1', 'SECRET1'))).toMatch(/^a:url\(%3Credacted%3E\)/);
+  });
+
+  it.each([
+    ['a quote that hides a ( from a string reader', "a:url(/files/O'Brien (copy'2).png?key=S1)"],
+    ['a double quote around a (', 'a:url(/a"("x).png?key=S1)'],
     ['a single quote around a (', "a:url(/a'('x).png?key=S1)"],
     ['a comment around a (', 'a:url(/a/*(*/x).png?key=S1)'],
   ])('%s: parentheses are counted literally, so the secret is still scrubbed', (_label, input) => {
@@ -1113,19 +1119,22 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     });
 
     it('blanks between url( and its string keep it a string argument (before the first ))', () => {
-      expect(scrubbed(`a:url(/p(1 url(  '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
-      expect(scrubbed(`a:url(/p(1 url( \n '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
+      expect(scrubbed(`a:url(/p(1 url(  '${X(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
+      expect(scrubbed(`a:url(/p(1 url( \n '${X(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
     });
 
     it('a url( / image-set( that opens between the first ) and the balancing ) is a request of its own: the span is not read as one url', () => {
       for (const [input, expected] of [
-        ['background:url(a(1)?x=1;background:url(h/p?key=SECRET1))', `background:url(${R}`],
-        ['background:url(a(1) b?foo=1 ; background:url(h/p?key=SECRET2) c)', `background:url(${R}`],
-        ['a:url(a(1)x;b:url("h/p?key=SECRET3"))', `a:url(${R}`],
-        ['a:url(a(1)x;b:image-set("/p?key=SECRET4" 1x))', `a:url(${R}`],
-        ['a:url(a(1)x;b:URL(h/p?key=SECRET5))', `a:url(${R}`],
-        ['a:url(a(1)x;b:\\75rl(h/p?key=SECRET6))', `a:url(${R}`],
-        ['b:url(a(?x=1;)url(h/p?key=SECRETA))', `b:url(${R}`],
+        ['background:url(a(1)?x=1;background:url(h/p?key=SECRET1))', `background:url(${R})`],
+        [
+          'background:url(a(1) b?foo=1 ; background:url(h/p?key=SECRET2) c)',
+          `background:url(${R})`,
+        ],
+        ['a:url(a(1)x;b:url("h/p?key=SECRET3"))', `a:url(${R})`],
+        ['a:url(a(1)x;b:image-set("/p?key=SECRET4" 1x))', `a:url(${R})`],
+        ['a:url(a(1)x;b:URL(h/p?key=SECRET5))', `a:url(${R})`],
+        ['a:url(a(1)x;b:\\75rl(h/p?key=SECRET6))', `a:url(${R})`],
+        ['b:url(a(?x=1;)url(h/p?key=SECRETA))', `b:url(${R})`],
         ['b:\\75\r\nrl(h/p?key=SECRETB)', `b:\\75\r\nrl(h/p?key=${R})`],
         ['b:u\\72\r\nl(h/p?key=SECRETC)', `b:u\\72\r\nl(h/p?key=${R})`],
         ['b:\\75 rl(h/p?key=SECRETD)', `b:\\75 rl(h/p?key=${R})`],
@@ -1137,6 +1146,21 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       // no opener there: still read as one balanced url, exactly
       expect(scrubbed('a:url(/img/a(1).png?key=S1);c:d')).toBe(`a:url(/img/a(1).png?key=${R});c:d`);
       expect(scrubbed('a:url(a(1)xx(2)?key=S1);c:d')).toBe(`a:url(a(1)xx(2)?key=${R});c:d`);
+    });
+
+    it('a lone quote or an unclosed comment in a url does not take the rest of the stylesheet with it', () => {
+      const tail = '} .b{color:red} .c{margin:0} /*x*/ .d{background:url(/ok.png)}';
+      // the review repro: an apostrophe and a paren in an unquoted url
+      expect(scrubbed(`a{b:url(/img/Bob's(1).png)${tail}`)).toBe(
+        `a{b:url(${R})${tail.replace('/ok.png', `/ok.png`)}`,
+      );
+      // an over-long unquoted body with /* or a quote in it
+      for (const body of ['https://h/p/*', "https://h/it's", 'https://h/say"hi']) {
+        const out = noRequestedSecret(`a{b:url(${body}${X(9000)}?key=S1)${tail}`);
+        expect(out).toBe(`a{b:url(${R})${tail}`);
+      }
+      // a comment or a string that does close is read to its end, as before
+      expect(scrubbed(`a{b:url(/p/*c*/(1 ${X(8200)})${tail}`)).toBe(`a{b:url(${R})${tail}`);
     });
 
     it('a long non-blank token is never a function opener: it resets the string-argument flag', () => {

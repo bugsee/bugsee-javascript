@@ -226,7 +226,10 @@ function scrubCssUrls(value: string): string {
       ) {
         // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( that opens inside it and reaches past it extends it below
         const further = farCloseParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
-        close = further === -1 ? value.length : further;
+        // no `)` past one body length: the text is shorter than that, so the span ends where the parens balance when quotes are
+        // not read (`url(/img/Bob's(1).png)` ends at its last `)`; the rest of a stylesheet is kept), else it runs to the end
+        const literal = further === -1 ? balancedClose(value, bodyStart, true) : -1;
+        close = further !== -1 ? further : literal !== -1 ? literal : value.length;
         unreadable = true;
       } else {
         close = balanced;
@@ -272,13 +275,13 @@ function scrubCssUrls(value: string): string {
  * that takes it for a string pairs the parens differently): the body is then unreadable. O(1) memory, and the caller
  * consumes everything scanned here, so a whole text is still read once.
  */
-function balancedClose(value: string, bodyStart: number): number {
+function balancedClose(value: string, bodyStart: number, quoteBlind = false): number {
   const limit = MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS + 1);
   let depth = 1;
   for (let at = bodyStart; at < limit; at += 1) {
     const char = value[at];
     if (char === '\\') at += 1;
-    else if (char === '"' || char === "'") return -1;
+    else if (!quoteBlind && (char === '"' || char === "'")) return -1;
     else if (char === '(') depth += 1;
     else if (char === ')') {
       depth -= 1;
@@ -379,6 +382,26 @@ function unquotedUrlEnd(value: string, bodyStart: number): number {
 }
 
 /**
+ * `tokenEnd` for the plain reading, where a string or comment that never closes, or that closes only far away (a lone quote or
+ * a `/*` in what may well be a path: `url(/img/Bob's(1).png)`) would take the rest of a stylesheet with it. One that is unclosed
+ * ends at the first `)` at or after its start, one longer than a body length at the first `)` at or after one body length into
+ * it (the browser reading stays the authority past that).
+ */
+function cappedTokenEnd(value: string, at: number, quoteIsString: boolean): number {
+  const end = tokenEnd(value, at, quoteIsString);
+  const char = value[at];
+  const quoted = quoteIsString && (char === '"' || char === "'");
+  const comment = char === '/' && value[at + 1] === '*';
+  if (!quoted && !comment) return end;
+  const closed = quoted
+    ? end - at >= 2 && value[end - 1] === char
+    : end - at >= 4 && value[end - 1] === '/' && value[end - 2] === '*';
+  if (closed && end - at <= MAX_CSS_URL_CHARS) return end;
+  const paren = value.indexOf(')', closed ? at + MAX_CSS_URL_CHARS : at + 1);
+  return paren === -1 ? end : MathMin(end, paren); // the `)` itself stays outside it
+}
+
+/**
  * The end of an `image-set(` whose `(` is at `open`: after its balancing `)`, or the end of the text when no `)` balances it within two body lengths (fail closed). Its
  * arguments are strings a browser requests, so a span that swallows its opener must cover them all.
  */
@@ -460,7 +483,7 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
     }
     if (plain < to) {
       const token = plain;
-      plain = tokenEnd(value, plain, argument);
+      plain = cappedTokenEnd(value, plain, argument);
       if (plain > to) to = plain;
       // blanks between a function and its string keep `argument`; only a short token can be a function opener (the test is on a bounded text, never on a long comment or string)
       if (!isCssBlank(value[token]))
