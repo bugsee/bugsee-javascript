@@ -236,7 +236,7 @@ describe('captureResourceTiming (browser)', () => {
       expect(seen.timers).toContain(100);
     });
 
-    it("a window without timers of its own falls back to the host's: the hold still releases the row, and stop() clears the pending one", async () => {
+    it("a window without timers of its own falls back to the host's: the hold releases the row, and stop() clears a pending hold's handle on the host", async () => {
       stubObserver();
       const t0 = Date.now();
       const { win, seen } = otherWindow({
@@ -244,7 +244,13 @@ describe('captureResourceTiming (browser)', () => {
         clearTimeout: undefined,
         performance: { timeOrigin: 1_000, now: () => 5_000 + (Date.now() - t0) }, // a clock that advances: the hold ages out
       });
+      const hostSet = vi.spyOn(globalThis, 'setTimeout');
+      const hostClear = vi.spyOn(globalThis, 'clearTimeout');
       const { client, store } = await start({ window: win, captureNetwork: true });
+      const holdTimers = () =>
+        hostSet.mock.calls
+          .map((c, i) => ({ ms: c[1], handle: hostSet.mock.results[i]?.value }))
+          .filter((t) => t.ms === 100);
       deliverTo(
         seen,
         entry({
@@ -254,7 +260,8 @@ describe('captureResourceTiming (browser)', () => {
           responseStatus: 0,
         }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 150)); // the 100 ms hold, on the host timer
+      expect(holdTimers()).toHaveLength(1); // the hold ran on the HOST timer
+      await new Promise((resolve) => setTimeout(resolve, 150));
       expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toHaveLength(2);
       deliverTo(
         seen,
@@ -265,12 +272,14 @@ describe('captureResourceTiming (browser)', () => {
           responseStatus: 0,
         }),
       );
-      const hostClear = vi.spyOn(globalThis, 'clearTimeout');
-      await client.stop(); // flushes the held row and clears its timer on the host
-      expect(hostClear).toHaveBeenCalled();
-      hostClear.mockRestore();
+      const pending = holdTimers().at(-1)?.handle;
+      expect(pending).toBeDefined();
+      await client.stop();
+      expect(hostClear).toHaveBeenCalledWith(pending); // the pending hold's own handle was cleared on the host
+      expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toHaveLength(4); // and its row was flushed
       expect(seen.timers).toEqual([]);
-      expect(seen.cleared).toBe(0);
+      hostSet.mockRestore();
+      hostClear.mockRestore();
     });
 
     it("clears a pending hold on the injected window's clearTimeout", async () => {
@@ -334,7 +343,7 @@ describe('captureResourceTiming (browser)', () => {
       await client.stop();
     });
 
-    it("never reads the injected window's performance.timeOrigin (only bridge rows use it): a throwing getter changes nothing", async () => {
+    it('a throwing performance.timeOrigin getter is reported once and the source still exists (stored rows never need the origin)', async () => {
       const errors: unknown[] = [];
       const { win, seen } = otherWindow({
         performance: {
@@ -350,8 +359,83 @@ describe('captureResourceTiming (browser)', () => {
         onError: (e: unknown) => errors.push(e),
       });
       expect(seen.observers).toHaveLength(1);
-      expect(errors.filter((e) => /hostile-to/.test(String((e as Error).message)))).toHaveLength(0);
+      expect(errors.filter((e) => /hostile-to/.test(String((e as Error).message)))).toHaveLength(1);
       await client.stop();
+    });
+
+    it('a performance.now() that throws when CALLED never fails the launch and is reported once', async () => {
+      const errors: unknown[] = [];
+      const { win, seen } = otherWindow({
+        performance: {
+          timeOrigin: 1_000,
+          now: () => {
+            throw new Error('hostile-now');
+          },
+        },
+      });
+      const { client } = await start({
+        window: win,
+        captureNetwork: true,
+        onError: (e: unknown) => errors.push(e),
+      });
+      expect(seen.observers).toHaveLength(1);
+      deliverTo(
+        seen,
+        entry({ name: 'https://cdn.example.com/n.png', startTime: 1, responseEnd: 2 }),
+      );
+      deliverTo(
+        seen,
+        entry({ name: 'https://cdn.example.com/m.png', startTime: 1, responseEnd: 2 }),
+      );
+      expect(errors.filter((e) => /hostile-now/.test(String((e as Error).message)))).toHaveLength(
+        1,
+      );
+      await client.stop();
+    });
+
+    it('reads supportedEntryTypes once: a getter that works once and throws afterwards cannot fail the launch', async () => {
+      const errors: unknown[] = [];
+      const { win, seen } = otherWindow();
+      let reads = 0;
+      Object.defineProperty(
+        (win as unknown as { PerformanceObserver: object }).PerformanceObserver,
+        'supportedEntryTypes',
+        {
+          get() {
+            reads += 1;
+            if (reads > 1) throw new Error('hostile-later');
+            return ['resource'];
+          },
+        },
+      );
+      const { client } = await start({
+        window: win,
+        captureNetwork: true,
+        onError: (e: unknown) => errors.push(e),
+      });
+      expect(reads).toBe(1);
+      expect(seen.observers).toHaveLength(1); // still observing
+      expect(errors.filter((e) => /hostile-later/.test(String((e as Error).message)))).toHaveLength(
+        0,
+      );
+      await client.stop();
+    });
+
+    it("with network capture off, an injected window never touches the host's Resource Timing globals", async () => {
+      let hostReads = 0;
+      class HostPO {
+        static get supportedEntryTypes(): string[] {
+          hostReads += 1;
+          return ['resource'];
+        }
+        observe(): void {}
+        disconnect(): void {}
+      }
+      vi.stubGlobal('PerformanceObserver', HostPO);
+      const { win } = otherWindow();
+      const { client } = await start({ window: win, captureNetwork: false });
+      await client.stop();
+      expect(hostReads).toBe(0);
     });
 
     it('a throwing setTimeout getter is reported once, however many holds follow, and the host timer is used', async () => {
