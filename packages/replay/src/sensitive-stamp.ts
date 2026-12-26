@@ -1,10 +1,10 @@
 import {
-  isLatchedSensitiveInput,
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
   PASSWORD_STAMP_ATTRIBUTE,
   type ReplacementRecord,
   type TypeFlipRecord,
+  wasLatchedSensitiveInput,
 } from '@bugsee/core';
 import { ArrayFrom } from '@bugsee/util';
 
@@ -35,8 +35,9 @@ import { ArrayFrom } from '@bugsee/util';
 //     roots below) for inputs the latch holds and stamps them BEFORE the first snapshot. A reveal nothing ever observed is not
 //     in the latch: nothing can know it was a secret.
 // (2) a MutationObserver does not cross a shadow root or a frame: the open shadow roots (and the same-origin frames the caller
-//     opted in) found at start, and in every node added later, are observed with the same observer, and scanned the same way.
-//     A CLOSED shadow root, a cross-origin frame and a root attached to an element long after it was added (nothing was added) are not reachable.
+//     opted in) found at start, at every restart (`rescan`) and in every node added later, are observed with the same observer and
+//     scanned the same way; a frame is re-reached on each `load` (its document is replaced by navigation). Every element is looked at
+//     (no bound: a bound is a fail-open). A CLOSED shadow root and a cross-origin frame are not reachable.
 // (3) a flip made while the element was detached leaves no record for jsdom-like hosts: an input ADDED to the document that the latch
 //     holds is stamped on the way in.
 // A flip nothing observed and the latch never held stays unstamped.
@@ -59,6 +60,8 @@ export interface SensitiveStampEnv {
 export interface SensitiveStamp {
   /** Stamp every flip already recorded but not yet delivered. Never throws. */
   drain(): void;
+  /** Scan the document again for what the latch holds and for roots not reached yet (a restart's opening snapshot). Never throws. */
+  rescan(): void;
   stop(): void;
 }
 
@@ -70,7 +73,11 @@ const OPTIONS = {
   attributeOldValue: true,
   subtree: true,
 };
-const INERT: SensitiveStamp = { drain: () => undefined, stop: () => undefined };
+const INERT: SensitiveStamp = {
+  drain: () => undefined,
+  rescan: () => undefined,
+  stop: () => undefined,
+};
 
 /** Is it stamped already? A node that cannot be read is NOT taken for stamped: the stamp is then attempted (fail closed). */
 function isStamped(el: Element): boolean {
@@ -90,63 +97,35 @@ function stamp(el: Element): void {
   }
 }
 
-/** The inputs under (or being) `node`. Never throws; a node that cannot be queried has none to offer. */
-function inputsOf(node: unknown): Element[] {
+/** Call `fn` with `node` and every element under it, by index (no array is built for a large subtree). Never throws. */
+function eachElement(node: unknown, fn: (el: Element) => void): void {
   try {
-    const found: Element[] = [];
-    const el = node as Element;
-    if (el.localName === 'input') found.push(el);
-    return [...found, ...ArrayFrom((el.querySelectorAll?.('input') ?? []) as ArrayLike<Element>)];
+    fn(node as Element);
+    const all = (node as Element).querySelectorAll?.('*');
+    if (all === undefined) return;
+    for (let i = 0; i < all.length; i += 1) fn(all[i] as Element);
   } catch {
-    return [];
+    /* a node that cannot be queried offers nothing more */
   }
 }
 
-/** Stamp the inputs under `node` that the latch holds (a reveal this observer was not running for, or never saw). */
+/** Stamp the inputs under (or being) `node` that the latch holds: a reveal this observer was not running for, or never saw. */
 function stampLatchedUnder(node: unknown): void {
-  for (const el of inputsOf(node)) {
-    try {
-      if (isLatchedSensitiveInput(el)) stamp(el);
-    } catch {
-      /* an input that cannot be asked about costs only itself */
-    }
-  }
-}
-
-/** A document the observer cannot see into: the open shadow root of an element, or the document of a same-origin frame. */
-function innerRootOf(el: unknown): object | undefined {
   try {
-    const node = el as { shadowRoot?: object | null; contentDocument?: object | null };
-    return node.shadowRoot ?? node.contentDocument ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** How many elements of one added subtree are looked at for a root to observe (a bound on the work of one batch). */
-const MAX_ROOT_SCAN = 2000;
-
-/** The roots (shadow, frame) in `node` and under it, nested ones included. */
-function rootsIn(node: unknown): object[] {
-  const found: object[] = [];
-  const direct = innerRootOf(node);
-  if (direct !== undefined) found.push(direct);
-  try {
-    const all = ArrayFrom(
-      ((node as Element).querySelectorAll?.('*') ?? []) as ArrayLike<Element>,
-    ).slice(0, MAX_ROOT_SCAN);
-    for (const el of all) {
-      const root = innerRootOf(el);
-      if (root !== undefined) found.push(root);
+    if ((node as Element).localName === 'input' && wasLatchedSensitiveInput(node))
+      stamp(node as Element);
+    const inputs = (node as Element).querySelectorAll?.('input');
+    if (inputs === undefined) return;
+    for (let i = 0; i < inputs.length; i += 1) {
+      if (wasLatchedSensitiveInput(inputs[i])) stamp(inputs[i] as Element);
     }
   } catch {
-    /* a node that cannot be queried has no roots to offer */
+    /* a node that cannot be queried costs only itself */
   }
-  return found;
 }
 
 /** Stamp the target of a record whose old `type` was sensitive. A throwing node costs only its own stamp. */
-function stampAll(records: readonly StampRecord[], reach: (root: object) => void): void {
+function stampAll(records: readonly StampRecord[], reachUnder: (node: unknown) => void): void {
   for (const record of ArrayFrom(records)) {
     try {
       if (latchSensitiveTypeFlip(record)) {
@@ -157,7 +136,7 @@ function stampAll(records: readonly StampRecord[], reach: (root: object) => void
     }
     for (const added of ArrayFrom(record.addedNodes ?? [])) {
       stampLatchedUnder(added); // (3) a node that arrives carrying a latched input
-      for (const root of rootsIn(added)) reach(root); // (2) a shadow root / frame that arrives
+      reachUnder(added); // (2) a shadow root / frame that arrives
     }
   }
   // the inputs that replaced a secret field in this batch (#773): latched, and stamped so rrweb masks them as well
@@ -168,6 +147,14 @@ function stampAll(records: readonly StampRecord[], reach: (root: object) => void
   }
 }
 
+interface FrameLike {
+  localName?: string;
+  addEventListener?: (type: string, fn: () => void) => void;
+  removeEventListener?: (type: string, fn: () => void) => void;
+  contentDocument?: object | null;
+  shadowRoot?: object | null;
+}
+
 /** Start stamping. Inert (never throws) on a host with no document or `MutationObserver`. */
 export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveStamp {
   const target = env.target ?? (globalThis as { document?: object }).document;
@@ -176,6 +163,8 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
   if (target === undefined) return INERT;
   let observer: StampObserver;
   const reached = new WeakSet<object>();
+  const hooked = new WeakSet<object>();
+  const unhook: Array<() => void> = [];
   const reach = (root: object): void => {
     if (reached.has(root)) return;
     reached.add(root);
@@ -184,10 +173,38 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
     } catch {
       /* a root that cannot be observed stays as unreachable as before */
     }
-    stampLatchedUnder(root); // (1)/(2) what was revealed in it before this observer was there
-    for (const inner of rootsIn(root)) reach(inner);
+    stampLatchedUnder(root);
+    reachUnder(root);
   };
-  const deliver = (records: readonly StampRecord[]): void => stampAll(records, reach);
+  /** The open shadow root or same-origin frame document of one element; a frame is also re-reached on each `load`. */
+  const reachElement = (el: Element): void => {
+    try {
+      const node = el as FrameLike;
+      const inner = node.shadowRoot ?? node.contentDocument ?? undefined;
+      if (inner !== undefined) reach(inner);
+      if (
+        typeof node.addEventListener === 'function' &&
+        (node.localName === 'iframe' || node.localName === 'frame') &&
+        !hooked.has(node)
+      ) {
+        hooked.add(node);
+        const onLoad = (): void => {
+          try {
+            const doc = node.contentDocument;
+            if (doc !== null && doc !== undefined) reach(doc);
+          } catch {
+            /* a frame that went cross-origin is not reachable */
+          }
+        };
+        node.addEventListener('load', onLoad);
+        unhook.push(() => node.removeEventListener?.('load', onLoad));
+      }
+    } catch {
+      /* an element whose roots cannot be read costs only itself */
+    }
+  };
+  const reachUnder = (node: unknown): void => eachElement(node, reachElement);
+  const deliver = (records: readonly StampRecord[]): void => stampAll(records, reachUnder);
   try {
     // A host without `MutationObserver` makes `Ctor` undefined: the `new` throws and lands in the catch below.
     observer = new (Ctor as StampObserverCtor)(deliver);
@@ -195,9 +212,11 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
   } catch {
     return INERT;
   }
-  // (1) a reveal before this start, or since the last stop: the latch holds it, the page does not yet carry the stamp
-  stampLatchedUnder(target);
-  for (const root of rootsIn(target)) reach(root);
+  const scan = (): void => {
+    stampLatchedUnder(target);
+    reachUnder(target);
+  };
+  scan(); // (1) a reveal before this start, or since the last stop: the latch holds it, the page does not yet carry the stamp
   return {
     drain() {
       try {
@@ -206,6 +225,7 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
         /* a host observer that cannot be drained: delivered records still stamp */
       }
     },
+    rescan: scan,
     stop() {
       // `disconnect()` discards queued records: stamp the ones still pending first.
       try {
@@ -214,6 +234,7 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
         /* a host observer that cannot be drained still gets disconnected */
       }
       observer.disconnect();
+      for (const off of unhook) off();
     },
   };
 }

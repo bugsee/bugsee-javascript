@@ -409,6 +409,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     });
     // A show-password flip recorded but not yet delivered must be stamped before this snapshot reads the page.
     this.#stamp?.drain();
+    // ... and a root the observer cannot see (a shadow root attached after its host was added, a frame that loaded) is looked at again, as is
+    // whatever the latch holds: this snapshot is the one that must already carry the stamps.
+    this.#stamp?.rescan();
     const stop = this.#record({
       ...this.#masking,
       // Opt-in canvas options (recordCanvas / sampling.canvas / dataURLOptions); nothing when DOM-only.

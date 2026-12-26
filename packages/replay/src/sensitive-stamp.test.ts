@@ -338,7 +338,109 @@ describe('a reveal the stamp observer was not running for (#782 gap 1)', () => {
   });
 });
 
+describe('a latched `.bugsee-show` field (replay has no input opt-out)', () => {
+  it('is stamped at the start although the browser sources release it', () => {
+    const el = input('<input type="text" class="bugsee-show bugsee-unmask">');
+    latchSensitiveInput(el);
+    const stamp = installSensitiveStamp();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('and when it arrives in the document', () => {
+    const stamp = installSensitiveStamp();
+    const el = document.createElement('input');
+    el.className = 'bugsee-show';
+    latchSensitiveInput(el);
+    document.body.append(el);
+    stamp.drain();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+});
+
+describe('rescan (a restart: roots the observer could not see)', () => {
+  it('reaches a shadow root attached AFTER its host was added, and stamps what the latch holds in it', () => {
+    const stamp = installSensitiveStamp();
+    const h = document.createElement('div');
+    document.body.append(h);
+    stamp.drain(); // the host is added: it had no shadow root yet
+    const root = h.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input type="text">';
+    const el = root.querySelector('input') as HTMLInputElement;
+    latchSensitiveInput(el);
+    expect(stamped(el)).toBe(false);
+    stamp.rescan();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('an inert stamp (an observer that cannot be built) rescans nothing and never throws', () => {
+    const Broken = class {
+      constructor() {
+        throw new Error('no observer');
+      }
+    };
+    expect(() =>
+      installSensitiveStamp({ target: {}, observer: Broken as never }).rescan(),
+    ).not.toThrow();
+  });
+});
+
 describe('open shadow roots and frames (#782 gap 2)', () => {
+  it('a frame whose document is REPLACED by navigation is reached again on `load`', async () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const stamp = installSensitiveStamp();
+    const next = document.implementation.createHTMLDocument('next');
+    next.body.innerHTML = '<input type="tel">';
+    Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    const el = next.querySelector('input') as HTMLInputElement;
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('a frame that went cross-origin (contentDocument throws, or is null) on load costs nothing', () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const stamp = installSensitiveStamp();
+    Object.defineProperty(frame, 'contentDocument', {
+      get() {
+        throw new Error('cross-origin');
+      },
+      configurable: true,
+    });
+    expect(() => frame.dispatchEvent(new Event('load'))).not.toThrow();
+    Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+    expect(() => frame.dispatchEvent(new Event('load'))).not.toThrow();
+    stamp.stop();
+  });
+
+  it('a <frame> element is hooked the same way', () => {
+    const frame = document.createElement('frame');
+    document.body.append(frame);
+    const add = vi.spyOn(frame, 'addEventListener');
+    const stamp = installSensitiveStamp();
+    expect(add.mock.calls.filter((c) => c[0] === 'load')).toHaveLength(1);
+    stamp.stop();
+  });
+
+  it('a frame is hooked once however often it is reached, and stop removes the listener', () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const add = vi.spyOn(frame, 'addEventListener');
+    const remove = vi.spyOn(frame, 'removeEventListener');
+    const stamp = installSensitiveStamp();
+    stamp.rescan();
+    stamp.rescan();
+    expect(add.mock.calls.filter((c) => c[0] === 'load')).toHaveLength(1);
+    stamp.stop();
+    expect(remove.mock.calls.filter((c) => c[0] === 'load')).toHaveLength(1);
+  });
+
   const host = (): { host: HTMLElement; root: ShadowRoot } => {
     const h = document.createElement('div');
     document.body.append(h);
@@ -528,19 +630,26 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
     stamp.stop();
   });
 
-  it('the roots looked at in one added subtree are bounded', () => {
-    const stamp = installSensitiveStamp();
+  it('EVERY element is looked at: a host past 2,500 siblings is reached at the start and when added (no bound)', async () => {
     const wrap = document.createElement('div');
-    for (let i = 0; i < 2100; i += 1) wrap.append(document.createElement('span'));
+    for (let i = 0; i < 2500; i += 1) wrap.append(document.createElement('span'));
     const late = document.createElement('div');
-    wrap.append(late); // past the bound
+    wrap.append(late);
     const root = late.attachShadow({ mode: 'open' });
-    root.innerHTML = '<input type="text">';
-    latchSensitiveInput(root.querySelector('input'));
-    document.body.append(wrap);
-    stamp.drain();
-    expect(stamped(root.querySelector('input') as Element)).toBe(false);
+    root.innerHTML = '<input type="tel">';
+    const el = root.querySelector('input') as HTMLInputElement;
+    latchSensitiveInput(el);
+    document.body.append(wrap); // present at the start
+    const stamp = installSensitiveStamp();
+    expect(stamped(el)).toBe(true);
     stamp.stop();
+    document.body.removeChild(wrap);
+    el.removeAttribute(PASSWORD_STAMP_ATTRIBUTE);
+    const again = installSensitiveStamp();
+    document.body.append(wrap); // added after the start
+    again.drain();
+    expect(stamped(el)).toBe(true);
+    again.stop();
   });
 });
 

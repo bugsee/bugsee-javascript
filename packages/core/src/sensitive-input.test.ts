@@ -10,6 +10,7 @@ import {
   RRWEB_MARKER_SELECTOR,
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
+  wasLatchedSensitiveInput,
 } from './sensitive-input';
 
 /** A duck-typed element whose `matches` is a real (tiny) selector evaluator over the fixture's attrs. */
@@ -157,6 +158,21 @@ const live = (type: string, show = false) => {
   };
   return node;
 };
+
+describe('wasLatchedSensitiveInput (the raw membership, no opt-out)', () => {
+  it('is false for a node never latched and for a primitive', () => {
+    expect(wasLatchedSensitiveInput(live('text'))).toBe(false);
+    expect(wasLatchedSensitiveInput('x')).toBe(false);
+    expect(wasLatchedSensitiveInput(undefined)).toBe(false);
+  });
+
+  it('is true once latched, `.bugsee-show` or not (replay has no input opt-out)', () => {
+    const field = live('text', true);
+    latchSensitiveInput(field);
+    expect(isLatchedSensitiveInput(field)).toBe(false); // the opt-out releases it for the browser sources
+    expect(wasLatchedSensitiveInput(field)).toBe(true); // replay still holds it
+  });
+});
 
 describe('the show-password latch', () => {
   it('keeps a password field sensitive after its type flips to text', () => {

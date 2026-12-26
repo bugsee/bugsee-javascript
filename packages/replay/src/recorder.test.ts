@@ -1789,7 +1789,7 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
 
 describe('createReplayCaptureProvider — the show-password stamp (#770)', () => {
   /** An observer that logs its lifecycle, so the ORDER against `record()` / `takeFullSnapshot()` / `flush()` is visible. */
-  const watched = () => {
+  const watched = (target: object = {}) => {
     const calls: string[] = [];
     class Observer {
       observe() {
@@ -1817,7 +1817,7 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
     const provider = createReplayCaptureProvider({
       record,
       masking: resolveReplayMaskingOptions(),
-      sensitiveStamp: { target: {}, observer: Observer as never },
+      sensitiveStamp: { target, observer: Observer as never },
       adaptiveCheckout: { maxEveryNms: 500 },
       checkoutEveryNms: 10,
     });
@@ -1832,6 +1832,20 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
     calls.length = 0;
     provider.checkout();
     expect(calls).toEqual(['drain', 'record']);
+  });
+
+  it('scans the page for latched reveals and unreached roots at the install AND again before the recorder starts (#782)', () => {
+    const scans: string[] = [];
+    const target = {
+      querySelectorAll: (selector: string) => {
+        scans.push(selector);
+        return [];
+      },
+    };
+    const { provider, calls } = watched(target);
+    provider.start(options());
+    expect(calls).toEqual(['observe', 'drain', 'record']);
+    expect(scans).toEqual(['input', '*', 'input', '*']); // install, then #begin's rescan (after the drain, before record)
   });
 
   it('drains on every event the recorder emits (rrweb takes its own static checkout right after its emit)', () => {
