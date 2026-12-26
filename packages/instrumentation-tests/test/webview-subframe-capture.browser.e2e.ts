@@ -191,7 +191,7 @@ describe.each(ENGINES)('sub-frame network capture - real $name', (engine) => {
     await context.close();
   });
 
-  it('a hostile frame replaying another frame id is still attributed to ITS OWN frame url by the platform, never to the victim', async () => {
+  it('a replayed frame id arrives attributed (by the platform frame info the test models) to the forger own frame, while the victim frame keeps rows of its own id; native keys by (webView, origin, f)', async () => {
     const rows: Row[] = [];
     const { context } = await open(CAPTURE, rows);
     const forged = rows.filter((r) => r.msg.p.data.id === 'forged');
