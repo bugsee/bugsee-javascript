@@ -305,7 +305,8 @@ describe.each([
     expect(frame.externalImports).toEqual([]);
     // Budget guard. Loosened from 1/20 to 1/15 of the full bundle (2026-12-25, #773, measured: 16,446 B / 294,737 B = 1/17.9; 1/20 needed
     // a sub-frame script under 14,736 B). The absolute limit is in webview-bundle.e2e.ts (FRAME_RAW_BUDGET). Not to be loosened past 1/15 without the owner.
-    expect(frame.bytes * 15).toBeLessThan(shipped.bytes);
+    // Loosened again from 1/15 to 1/14 (2026-12-26, #803 item 3, owner decision: no strict size cap; minification stays on): 20,129 B / 298,784 B = 1/14.8.
+    expect(frame.bytes * 14).toBeLessThan(shipped.bytes);
     const carried = (needle: string): string[] => frame.inputs.filter((f) => f.includes(needle));
     for (const gone of [
       'core/src/client',

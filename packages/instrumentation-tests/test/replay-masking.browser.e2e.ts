@@ -1312,40 +1312,34 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       expect(events).not.toContain('/f1.html');
     });
   }
-
-  // rrweb 2.4.2 (#2088) reads a CSS `url()` with CSS whitespace inside the parentheses and a quoted file name that holds
-  // parentheses: the recorder now makes those absolute, so they reach the SDK's URL sanitizer (the provider's emit path; `raw` mode has none) in the form it scrubs.
-  // On the rrweb 2.4.1 bundle this fails (the old grammar cut `url( "/img/p(1).png?..." )` at the first `)`).
-  {
-    it(`a CSS url() with whitespace or parentheses (provider): a style attribute and a style element are scrubbed of their query secrets`, async () => {
-      await open();
-      await page.evaluate(() => {
-        const mount = document.getElementById('mount') as HTMLElement;
-        mount.insertAdjacentHTML(
-          'beforeend',
-          '<div id="u1" class="bugsee-unmask" style="background: url( &quot;/img/p(1).png?key=URLWS_SECRET_ATTR&quot; )">URL_CONTROL</div>' +
-            '<style id="u2">.x { background: url(\n\t\'/img/q(2).png?token=URLWS_SECRET_STYLE\'\n) }</style>',
-        );
-      });
-      await start('provider', {});
-      await settle(500);
-      await page.evaluate(() => {
-        (document.getElementById('u1') as HTMLElement).setAttribute(
-          'style',
-          'background: url(\f"/img/r(3).png?key=URLWS_SECRET_LATE"\f)',
-        );
-      });
-      await settle(500);
-      const events = await dump();
-      expect(events).toContain('URL_CONTROL');
-      // controls: the urls of the style attribute (both versions) and of the style element ARE recorded (made absolute, their
-      // query scrubbed), the harness sees them
-      expect(events).toContain('/img/p(1).png');
-      expect(events).toContain('/img/r(3).png');
-      expect(events).toContain('/img/q(2).png');
-      expect(events.match(/URLWS_SECRET[A-Z_]*/g) ?? []).toEqual([]);
+  it(`a CSS url() with whitespace or parentheses (provider): a style attribute and a style element are scrubbed of their query secrets`, async () => {
+    await open();
+    await page.evaluate(() => {
+      const mount = document.getElementById('mount') as HTMLElement;
+      mount.insertAdjacentHTML(
+        'beforeend',
+        '<div id="u1" class="bugsee-unmask" style="background: url( &quot;/img/p(1).png?key=URLWS_SECRET_ATTR&quot; )">URL_CONTROL</div>' +
+          '<style id="u2">.x { background: url(\n\t\'/img/q(2).png?token=URLWS_SECRET_STYLE\'\n) }</style>',
+      );
     });
-  }
+    await start('provider', {});
+    await settle(500);
+    await page.evaluate(() => {
+      (document.getElementById('u1') as HTMLElement).setAttribute(
+        'style',
+        'background: url(\f"/img/r(3).png?key=URLWS_SECRET_LATE"\f)',
+      );
+    });
+    await settle(500);
+    const events = await dump();
+    expect(events).toContain('URL_CONTROL');
+    // controls: the urls of the style attribute (both versions) and of the style element ARE recorded (made absolute, their
+    // query scrubbed), the harness sees them
+    expect(events).toContain('/img/p(1).png');
+    expect(events).toContain('/img/r(3).png');
+    expect(events).toContain('/img/q(2).png');
+    expect(events.match(/URLWS_SECRET[A-Z_]*/g) ?? []).toEqual([]);
+  });
 
   // The SDK's own default refuses every iframe `src` (rrweb's `keepIframeSrcFn` default), so the `src` next to a `srcdoc` is
   // only visible when a host keeps `src` values: with `keepIframeSrcFn: () => true` the 2.4.2 recorder (#2103) still leaves the
