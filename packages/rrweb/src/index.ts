@@ -4,7 +4,7 @@
 // record-only bundle with the replay player tree-shaken out (~60 KB gzip with the Bugsee line). It is a BUILD-time
 // dependency that tsup inlines into this package's dist: as a runtime dependency it was a git ref on
 // a private repository, which no customer can install. Swapping the source touches ONLY this file —
-// @bugsee/replay stays untouched. The record bundle (labelled 2.4.1) lives in vendor/rrweb-record until bugsee/rrweb
+// @bugsee/replay stays untouched. The record bundle (labelled 2.4.2) lives in vendor/rrweb-record until bugsee/rrweb
 // has a bugsee-dist branch.
 //
 // The event/option TYPES still come from the published rrweb/@rrweb/types type surface (they match the

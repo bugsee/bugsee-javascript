@@ -14,11 +14,11 @@ describe('@bugsee/rrweb wrapper', () => {
     expect(typeof record).toBe('function');
   });
 
-  it('is wired to the 2.4.1-labelled record-only bundle', () => {
+  it('is wired to the 2.4.2-labelled record-only bundle', () => {
     const pkg = JSON.parse(
       readFileSync(join(dirname(require.resolve('@bugsee/rrweb-record')), 'package.json'), 'utf8'),
     ) as { version: string };
-    expect(pkg.version).toBe('2.4.1');
+    expect(pkg.version).toBe('2.4.2');
   });
 
   // Dev-env guard (#383): a `file:` dependency is installed as a COPY, so editing/pulling a change to the
@@ -40,7 +40,7 @@ describe('@bugsee/rrweb wrapper', () => {
   it('pins the vendored record.js by sha256', () => {
     const file = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');
     const sha = createHash('sha256').update(readFileSync(file)).digest('hex');
-    expect(sha).toBe('7219234ba571f0ff17b8d9010cd00adb9b517f9037932d59ee4fadc48ff7c4ac');
+    expect(sha).toBe('e951b80f7ff4838dce2d20b5780444d2b9921f7dd2630eefd482369b53b90743');
   });
 
   it('records media interaction for a <video> inside an iframe (cross-realm nodeName check)', async () => {
