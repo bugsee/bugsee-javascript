@@ -4989,7 +4989,7 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
   const entry = (over: Record<string, unknown> = {}) => ({
     name: 'https://example.com/a.js?v=1&x=%20y#frag',
     initiatorType: 'script',
-    // Ends AFTER the SDK session start (a pair that finished before it is not sent), however fast the launch was.
+    // Ends shortly after now (a pair that finished before launch is sent whole: native applies the session start).
     startTime: performance.now(),
     duration: 40,
     responseEnd: performance.now() + 40,

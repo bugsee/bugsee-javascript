@@ -68,18 +68,6 @@ describe('resolveResourceTimingInstall', () => {
     expect(out.resourceTiming?.ratePerSecond).toBe(10);
   });
 
-  it('passes clampToSessionStart through only when asked (the WebView bridge)', () => {
-    const on = resolveResourceTimingInstall({
-      value: true,
-      defaultOn: true,
-      durationSec: 60,
-      clampToSessionStart: true,
-    });
-    expect(on.resourceTiming?.clampToSessionStart).toBe(true);
-    const off = resolveResourceTimingInstall({ value: true, defaultOn: true, durationSec: 60 });
-    expect(off.resourceTiming).not.toHaveProperty('clampToSessionStart');
-  });
-
   it('the cap report is a NOTICE, distinguishable from an SDK failure (name, code, kind); an invalid option is a plain error', () => {
     const got: Error[] = [];
     const out = resolveResourceTimingInstall({

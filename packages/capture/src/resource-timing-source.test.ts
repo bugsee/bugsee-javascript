@@ -844,20 +844,7 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     off();
   });
 
-  it('clampToSessionStart: a pair that completed before the session start is not written; a straddling load has only its before clamped', () => {
-    const t = setup({}, { clampToSessionStart: true }); // the session starts at perf 5000
-    t.push(entry({ name: 'https://x/old', startTime: 4_000, duration: 100, responseEnd: 4_100 }));
-    expect(t.rows).toEqual([]);
-    t.push(
-      entry({ name: 'https://x/straddle', startTime: 4_900, duration: 300, responseEnd: 5_200 }),
-    );
-    const [before, complete] = t.rows.map(([, r]) => r);
-    expect(before?.type).toBe('before');
-    expect(before?.timestamp).toBe(10_000); // the session start (wall clock 10000 at perf 5000), not 100 ms earlier
-    expect(complete?.timestamp).toBe(10_200); // keeps its own time
-  });
-
-  it('without clampToSessionStart (the browser) the buffered pre-launch pair keeps its own times', () => {
+  it('the buffered pre-launch pair keeps its own times (no session-start rule in the source)', () => {
     const t = setup();
     t.push(entry({ name: 'https://x/old', startTime: 4_000, duration: 100, responseEnd: 4_100 }));
     expect(t.rows.map(([, r]) => r.timestamp)).toEqual([9_000, 9_100]);
