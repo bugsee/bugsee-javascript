@@ -1392,10 +1392,18 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     });
 
     it('#845: a decimal number before an opener is one token, a lone . after a number is not part of it', () => {
-      expect(scrubbed('a:1.5 url(/p?key=S1) b:2.25px url(/q?key=S2)')).toBe(
-        `a:1.5 url(/p?key=${R}) b:2.25px url(/q?key=${R})`,
+      // image-set( with a quote-carrying url( inside: only pass 1 finds it, so the number scan decides the output
+      for (const prefix of ['1.5 ', '2.25px ', '1.5.', '1.']) {
+        expect(scrubbed(`a:${prefix}image-set(url(a"b) "/q?key=S1" 1x)`)).toBe(
+          `a:${prefix}image-set(url(a"b) "/q?key=${R}"`,
+        );
+      }
+    });
+
+    it('#845: a dimension that ends in a name is not an opener', () => {
+      expect(scrubbed('image-set(1url(a"b) "/q?key=S1" 1x)')).toBe(
+        'image-set(1url(a"b) "/q?key=S1"',
       );
-      expect(scrubbed('a:1.5.url(/p?key=S1)')).toBe(`a:1.5.url(/p?key=${R})`);
     });
 
     it('#845: an opener at the very start of a body just over the bound is found by the search pass', () => {
