@@ -74,14 +74,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     const { frame } = frameWithField();
     const { c } = compose();
     expect(areasOf(c)).toHaveLength(1);
-    const event = new MessageEvent('message', {
-      data: {
-        __bugsee_secure_bubble: 1,
-        areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
-      },
-    });
-    Object.defineProperty(event, 'source', { value: frame.contentWindow });
-    window.dispatchEvent(event);
+    bubbleFrom(frame.contentWindow, [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]);
     expect(areasOf(c)).toEqual([{ type: 'text', top: 53, left: 44, bottom: 55, right: 46 }]);
   });
 
@@ -326,6 +319,58 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
   });
 
+  it('an unstamped bubble never overwrites the areas of the attachment: the pull straight after it still holds the field (no mutation needed)', () => {
+    const { frame } = frameWithField();
+    const { c } = compose();
+    bubbleFrom(frame.contentWindow, [], false); // a stale or forged bubble, an empty list
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+  });
+
+  it('a stamp that no longer matches the document root (document.open() kept the Document, dropped the script) does not count: the parent attaches', () => {
+    const { frame, doc } = frameWithField();
+    (doc as unknown as Record<symbol, unknown>)[STAMP] = doc.documentElement; // a script ran on THIS root ...
+    const { c } = compose();
+    // ... which a bubble of that script announces
+    const event = new MessageEvent('message', { data: { __bugsee_secure_bubble: 1, areas: [] } });
+    Object.defineProperty(event, 'source', { value: frame.contentWindow });
+    window.dispatchEvent(event);
+    expect(areasOf(c)).toEqual([]); // the script speaks for the document: handed off
+    doc.replaceChild(doc.createElement('html'), doc.documentElement); // document.open(): a new root
+    const field = (
+      doc.documentElement.appendChild(doc.createElement('body')) as HTMLElement
+    ).appendChild(doc.createElement('input'));
+    field.type = 'password';
+    field.getBoundingClientRect = () =>
+      ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+    frame.dispatchEvent(new Event('load'));
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+  });
+
+  it('a script that started before any root existed is stamped `true` and counts for the document', () => {
+    const frameDoc = document.implementation.createDocument(null, null);
+    expect(frameDoc.documentElement).toBeNull();
+    const child = createObscuringComposer({
+      document: frameDoc as never,
+      window: window as never,
+      isTopFrame: false,
+    });
+    child.start();
+    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBe(true);
+    child.stop();
+  });
+
+  it('a stop that cannot remove the stamp (the document was frozen meanwhile) does not throw', () => {
+    const frameDoc = document.implementation.createHTMLDocument('x');
+    const child = createObscuringComposer({
+      document: frameDoc as never,
+      window: window as never,
+      isTopFrame: false,
+    });
+    child.start();
+    Object.freeze(frameDoc);
+    expect(() => child.stop()).not.toThrow();
+  });
+
   it('a frame script stamps the document it runs on; a parent-side attachment does not', () => {
     const { doc } = frameWithField();
     const { c } = compose();
@@ -338,8 +383,9 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       isTopFrame: false,
     });
     child.start();
-    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBe(true);
+    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBe(frameDoc.documentElement);
     child.stop();
+    expect((frameDoc as unknown as Record<symbol, unknown>)[STAMP]).toBeUndefined(); // a stopped script no longer speaks for it
   });
 
   it('a frozen document cannot be stamped: the start still works', () => {

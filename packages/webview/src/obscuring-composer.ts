@@ -53,9 +53,18 @@ const FRAME_TAGS = ['iframe', 'frame', 'object'] as const;
 const childTrackers = new WeakMap<object, ShadowTracker>();
 /** Stamped on the document a frame script runs on: a window outlives its documents, and a bubble is credited to a document only if that one carries it. */
 const FRAME_SCRIPT_STAMP = Symbol.for('__bugsee_frame_script');
+/**
+ * The stamp is the document's ROOT ELEMENT at the time: `document.open()` keeps the Document object (and its stamp) but drops the window
+ * listeners of the script, so a stamp that no longer matches the root means the script is half-dead and the parent must attach. `true` when
+ * there was no root yet (a script at the very start of the document).
+ */
 const hasFrameScript = (doc: unknown): boolean => {
   try {
-    return doc != null && (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] === true;
+    const stamp = doc == null ? undefined : (doc as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP];
+    return (
+      stamp === true ||
+      (stamp != null && stamp === (doc as { documentElement?: unknown }).documentElement)
+    );
   } catch {
     return false;
   }
@@ -408,6 +417,7 @@ export function createObscuringComposer(opts: {
    *  A direct child that has no frame element yet is masked WHOLE (fail closed) until it is placed or its window closes.
    *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
+  let stamped = false;
   const compose = (): SecureArea[] => {
     if (startFailed) {
       // start() failed after the source attached (#785): no child bubble can ever arrive, so the frame's own rects alone would leave every
@@ -687,7 +697,10 @@ export function createObscuringComposer(opts: {
     // a script of the child's own is running IN ITS CURRENT DOCUMENT: the parent-side attachment (#856) steps aside. A script belongs to a
     // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
     const doc = documentOf(e.source);
-    scriptedDocs.set(e.source, doc);
+    if (attachments.has(e.source) && !hasFrameScript(doc)) {
+      return; // the attachment is the authority on this document: a bubble from a script of an older one (or a forged one) must not overwrite it
+    }
+    scriptedDocs.set(e.source as object, doc);
     if (hasFrameScript(doc)) {
       attachments.handoff(e.source, doc); // (a bubble from a script of an OLDER document of the reused window carries no stamp on the new one)
     }
@@ -711,7 +724,7 @@ export function createObscuringComposer(opts: {
   let attachFailed = false;
   let syncing = false;
   /** The document each bubbling window had when its script last bubbled (undefined for an unreadable one): a window with a NEW document has no script yet. */
-  const scriptedDocs = new Map<unknown, unknown>();
+  const scriptedDocs = new WeakMap<object, unknown>();
   const documentOf = (win: unknown): unknown => {
     try {
       return (win as { document?: unknown }).document ?? undefined;
@@ -720,7 +733,7 @@ export function createObscuringComposer(opts: {
     }
   };
   const attachments = createFrameAttachments({
-    hasScript: (win, doc) => scriptedDocs.get(win) === doc && hasFrameScript(doc),
+    hasScript: (win, doc) => scriptedDocs.get(win as object) === doc && hasFrameScript(doc),
     start: (win, doc) => {
       try {
         const w = win as {
@@ -774,7 +787,7 @@ export function createObscuringComposer(opts: {
         return {
           stop: () => {
             child.stop();
-            if (!scriptedDocs.has(win)) {
+            if (!scriptedDocs.has(win as object)) {
               childAreas.delete(win); // our own feed: stale now (the frame is gone, or turned unreadable: native's job)
             }
           },
@@ -912,7 +925,9 @@ export function createObscuringComposer(opts: {
       framesDirty = true; // what a frame holds is unknown until the next lookup
       if (!isTopFrame && opts.selfWindow === undefined) {
         try {
-          (document as unknown as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] = true; // a script of the child's own (not a parent-side attachment)
+          (document as unknown as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP] =
+            (document as unknown as { documentElement?: unknown }).documentElement ?? true;
+          stamped = true; // a script of the child's own (not a parent-side attachment)
         } catch {
           // a frozen document: the parent attaches as well (finer masking is never lost)
         }
@@ -955,6 +970,14 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
+      if (stamped) {
+        stamped = false;
+        try {
+          delete (document as unknown as Record<symbol, unknown>)[FRAME_SCRIPT_STAMP]; // a stopped script no longer speaks for the document
+        } catch {
+          // a frozen document: it was never stamped
+        }
+      }
       attachments.stopAll();
       source.stop(); // guards its own listener removal
       // A page-patched `removeEventListener` can throw here: told through onError, not thrown past the caller.
