@@ -48,4 +48,5 @@ export { resolveFlushTimeout } from './resolve-flush-timeout';
 export { type SettleThenReportOptions, settleThenReport } from './settle-then-report';
 export { sha256Hex } from './sha256';
 export { resolveTimeOrigin } from './time-origin';
+export { startQuietTimer } from './unpatched-timer';
 export { utf8ByteLength } from './utf8-byte-length';
