@@ -422,6 +422,48 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     c.stop();
   });
 
+  it('a stop whose removeEventListener throws still withdraws the stamp: the probe answers false afterwards (never a stopped script that speaks for the document)', () => {
+    const frameDoc = document.implementation.createHTMLDocument('x');
+    const listeners = new Set<() => void>();
+    const win = {
+      addEventListener: (t: string, l: () => void) => {
+        if (t === '__bugsee_frame_ping') listeners.add(l);
+      },
+      removeEventListener: () => {
+        throw new Error('patched');
+      },
+      dispatchEvent: () => {
+        for (const l of listeners) l();
+        return true;
+      },
+    };
+    const c = createObscuringComposer({
+      document: frameDoc as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    c.start();
+    const rec = frameDoc as unknown as Record<symbol, unknown>;
+    const probe = rec[STAMP] as () => boolean;
+    expect(probe()).toBe(true);
+    c.stop();
+    expect(rec[STAMP]).toBeUndefined();
+    expect(probe()).toBe(false); // even a reference kept before the stop
+  });
+
+  it('a probe that answers truthy but not `true` does not count, and the probe runs once per bubble', () => {
+    const { frame, doc } = frameWithField();
+    let calls = 0;
+    (doc as unknown as Record<symbol, unknown>)[STAMP] = () => {
+      calls++;
+      return 1;
+    };
+    const { c } = compose();
+    bubbleFrom(frame.contentWindow, [], false);
+    expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+    expect(calls).toBe(1);
+  });
+
   it('a restart replaces the stamp instead of stacking a second listener', () => {
     const frameDoc = document.implementation.createHTMLDocument('x');
     let adds = 0;

@@ -698,11 +698,12 @@ export function createObscuringComposer(opts: {
     // a script of the child's own is running IN ITS CURRENT DOCUMENT: the parent-side attachment (#856) steps aside. A script belongs to a
     // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
     const doc = documentOf(e.source);
-    if (attachments.has(e.source) && !hasFrameScript(doc)) {
+    const alive = hasFrameScript(doc); // asked ONCE: a probe is a call into the page
+    if (attachments.has(e.source) && !alive) {
       return; // the attachment is the authority on this document: a bubble from a script of an older one (or a forged one) must not overwrite it
     }
     scriptedDocs.set(e.source as object, doc);
-    if (hasFrameScript(doc)) {
+    if (alive) {
       attachments.handoff(e.source, doc); // (a bubble from a script of an OLDER document of the reused window carries no stamp on the new one)
     }
     acceptBubble(e.source, data.areas);
@@ -928,6 +929,7 @@ export function createObscuringComposer(opts: {
         try {
           // a script of the child's own (not a parent-side attachment): the stamp is its liveness probe
           let heard = false;
+          let live = true;
           const ear = (): void => {
             heard = true;
           };
@@ -936,13 +938,20 @@ export function createObscuringComposer(opts: {
           unstamp?.(); // a restart: never two stamps
           const rec = document as unknown as Record<symbol, unknown>;
           rec[FRAME_SCRIPT_STAMP] = (): boolean => {
+            if (!live) {
+              return false;
+            }
             heard = false;
             win.dispatchEvent?.(new Event(FRAME_PING));
             return heard;
           };
           unstamp = (): void => {
-            win.removeEventListener(FRAME_PING, ear);
-            delete rec[FRAME_SCRIPT_STAMP]; // a stopped script no longer speaks for the document
+            live = false; // first: whatever fails below, a stopped script never speaks for the document again
+            try {
+              delete rec[FRAME_SCRIPT_STAMP];
+            } finally {
+              win.removeEventListener(FRAME_PING, ear); // a page-patched listener API may throw: the stamp is already withdrawn
+            }
           };
         } catch {
           // a frozen document or a patched listener API: the parent attaches as well (finer masking is never lost)
