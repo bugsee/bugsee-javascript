@@ -3,6 +3,7 @@ import {
   createRowAdmission,
   FRAME_BUDGET,
   frameRowCeiling,
+  MAX_DATE_MS,
   parseFrameCapture,
   startFrameCapture,
 } from './frame-capture';
@@ -570,5 +571,43 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     await new Promise((r) => setTimeout(r, 0));
     capture.stop();
     expect(rows.some((r) => r.includes('api.test/small'))).toBe(true);
+  });
+
+  it('every emitted `ts` and `o` is finite and inside the JS date range, even when the page makes the clock hostile', async () => {
+    for (const hostileOrigin of [1e20, Number.NaN, Number.POSITIVE_INFINITY, -1e20]) {
+      const rows: string[] = [];
+      g.fetch = makeFetch();
+      const global = {
+        ...sinkGlobal(rows),
+        performance: { now: () => 12.5, timeOrigin: hostileOrigin },
+      };
+      const capture = startFrameCapture(config(), undefined, { global });
+      await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+      await new Promise((r) => setTimeout(r, 0));
+      capture.stop();
+      expect(rows.length).toBeGreaterThan(0);
+      for (const raw of rows) {
+        const m = JSON.parse(raw) as { ts: number; o: number };
+        expect(Number.isFinite(m.ts) && Math.abs(m.ts) <= MAX_DATE_MS).toBe(true);
+        expect(Number.isFinite(m.o) && Math.abs(m.o) <= MAX_DATE_MS).toBe(true);
+        expect(m.o).toBeGreaterThan(1_600_000_000_000); // a real wall clock, not zero
+      }
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+    }
+  });
+
+  it('a real origin and a real timestamp pass through untouched', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config(), undefined, {
+      global: sinkGlobal(rows),
+      timeOrigin: 1_700_000_000_000,
+    });
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    const m = JSON.parse(rows[0] as string) as { o: number; ts: number };
+    expect(m.o).toBe(1_700_000_000_000);
+    expect(m.ts).toBeGreaterThan(1_600_000_000_000);
   });
 });
