@@ -140,6 +140,61 @@ describe.each(ENGINES)('obscuring observation root - real $name', (engine) => {
     }
   }, 60_000);
 
+  // #848: a <head>-only batch rides the coalescing sampler instead of a scan per microtask. It must still be POSTED: a stylesheet added to
+  // <head> moves an absolutely positioned secure field (no body mutation, no <html>/<body> size change), and the new rect reaches native.
+  it('posts the new rect of a field moved by a stylesheet added to <head> (coalesced, never dropped)', async () => {
+    await boot();
+    try {
+      await page.evaluate((style) => {
+        const input = document.createElement('input');
+        input.type = 'password';
+        input.id = 'pw';
+        input.setAttribute('style', `${style};top:40px;left:20px`);
+        document.body.appendChild(input);
+      }, FIELD_STYLE);
+      await expect.poll(lastPosted, { timeout: 15_000 }).toContainEqual(at(40, 20));
+      await page.evaluate(() => {
+        const css = document.createElement('style');
+        css.textContent = '#pw{top:150px !important}';
+        document.head.appendChild(css);
+      });
+      await expect.poll(lastPosted, { timeout: 15_000 }).toContainEqual(at(150, 20));
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  // A replaced <html> element (the document's root swapped): a field inside the new one is posted, and one added to its body later. This
+  // is the MutationObserver path across a root replacement; the ResizeObserver following the new <html> (#848 item 3) is pinned in jsdom
+  // (`obscuring-source.followups.dom.test.ts`), as a layout-only size change of the new root cannot be driven reliably across engines.
+  it('posts a field after the whole <html> element was replaced', async () => {
+    await boot();
+    try {
+      await page.evaluate((style) => {
+        const html = document.createElement('html');
+        const body = document.createElement('body');
+        body.setAttribute('style', 'margin:0');
+        const input = document.createElement('input');
+        input.type = 'password';
+        input.setAttribute('style', `${style};top:70px;left:15px`);
+        body.appendChild(input);
+        html.appendChild(document.createElement('head'));
+        html.appendChild(body);
+        document.replaceChild(html, document.documentElement);
+      }, FIELD_STYLE);
+      await expect.poll(lastPosted, { timeout: 15_000 }).toContainEqual(at(70, 15));
+      await page.evaluate((style) => {
+        const input = document.createElement('input');
+        input.type = 'password';
+        input.setAttribute('style', `${style};top:130px;left:25px`);
+        document.body.appendChild(input);
+      }, FIELD_STYLE);
+      await expect.poll(lastPosted, { timeout: 15_000 }).toContainEqual(at(130, 25));
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   // End-to-end composition through a frame element living under <html>. The frame's `load` also recomputes, so this alone does not
   // pin the observation root: that is the unit test that a mutation outside the body notifies `onDomChange` (the cache invalidation).
   it('composes a same-origin iframe appended to <html> that holds a password field', async () => {
