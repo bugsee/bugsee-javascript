@@ -1400,6 +1400,30 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       }
     });
 
+    it('#845: a number with an exponent and a name after it is ONE dimension (1e3url( is not a url( function)', () => {
+      for (const number of ['1e3', '1E3', '1e-3', '1e+3', '1.5e3', '.5e-2', '1e', '1ex']) {
+        expect(scrubbed(`a:${number}image-set(url(a"b) "/q?key=S1" 1x)`)).toBe(
+          `a:${number}image-set(url(a"b) "/q?key=S1"`,
+        );
+        expect(scrubbed(`a:${number}url(/p?key=S1)`)).toBe(`a:${number}url(/p?key=${R})`); // still scrubbed as text by the search pass
+      }
+    });
+
+    it('#845: an escaped ( does not open a nesting level in an image-set(; an escaped backslash before one does', () => {
+      expect(scrubbed('a:image-set(\\( "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(\\( "/q?key=${R}" 1x) , "/o?key=S2"`,
+      );
+      expect(scrubbed('a:image-set(a\\( "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(a\\( "/q?key=${R}" 1x) , "/o?key=S2"`,
+      );
+      expect(scrubbed('a:image-set(a\\\\( "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(a\\\\( "/q?key=${R}" 1x) , "/o?key=${R}"`,
+      );
+      expect(scrubbed('a:image-set(x() "/q?key=S1" 1x) , "/o?key=S2"')).toBe(
+        `a:image-set(x() "/q?key=${R}" 1x) , "/o?key=S2"`,
+      );
+    });
+
     it('#845: a dimension that ends in a name is not an opener', () => {
       expect(scrubbed('image-set(1url(a"b) "/q?key=S1" 1x)')).toBe(
         'image-set(1url(a"b) "/q?key=S1"',

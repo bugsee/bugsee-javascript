@@ -424,6 +424,14 @@ function cappedTokenEnd(
   return paren === -1 ? end : MathMin(end, paren); // the `)` itself stays outside it
 }
 
+/** True when the token `[start, end)` ends in a `(` that opens a group (a `(` or a function opener), not one an escape (`a\(`) swallowed. */
+function opensGroup(value: string, start: number, end: number): boolean {
+  if (value[end - 1] !== '(') return false;
+  let at = end - 1;
+  while (at > start && value[at - 1] === '\\') at -= 1; // the backslashes right before it: an odd run escapes it
+  return (end - 1 - at) % 2 === 0;
+}
+
 /**
  * The end of an `image-set(` whose `(` is at `open`: after its balancing `)`, or the end of the text when no `)` balances it within two body lengths (fail closed). Its
  * arguments are strings a browser requests, so a span that swallows its opener must cover them all.
@@ -435,7 +443,7 @@ function imageSetEnd(value: string, open: number): number {
   while (at < limit) {
     const end = tokenEnd(value, at, true, true);
     if (end === at + 1 && value[at] === ')') depth -= 1;
-    else if (value[end - 1] === '(') depth += 1; // a ( or a function opener (a bad string that ends in one only makes this longer)
+    else if (opensGroup(value, at, end)) depth += 1; // a ( or a function opener (a bad string that ends in one only makes this longer)
     at = end;
     if (depth === 0) return at;
   }
@@ -539,6 +547,7 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
       nameAt += 1; // a `.` joins the number only before a digit (`1.image-set(` is `1`, `.`, then a function)
       while (isDigit(value[nameAt])) nameAt += 1;
     }
+    // no exponent scan: `1e3url(` is the dimension `1e3url` then `(` in CSS, and here `1` then the dimension `e3url`: no opener either way
     if (value[nameAt] === '%') return nameAt + 1;
   }
   const dash = value[nameAt] === '-';
@@ -683,7 +692,7 @@ function scrubImageSets(value: string, search: boolean): string {
         if (char === ')') {
           if (depth === 0) break;
           depth -= 1;
-        } else if (value[end - 1] === '(') {
+        } else if (opensGroup(value, at, end)) {
           depth += 1;
         }
         at = end - 1;
