@@ -19,8 +19,9 @@ import {
 // depend on the document-start script being run again (Chromium/Android do not), and a second evaluation of the bundle (WebKit re-runs the script)
 // reaches it through the {@link REARM_MARKER}.
 //
-// Known limits: a listener the SDK attaches to the window or document AFTER `end()` (a runtime option toggle) is not recorded; a listener removed
-// by the SDK before the rewrite is only forgotten at `dispose()`.
+// Known limits: a listener the SDK attaches to the window or document AFTER `end()` (a runtime option toggle) is not recorded; a listener the SDK
+// REMOVES after `end()` (a capture switch turned off) is still re-added by a later rewrite until `dispose()`: the removal is not tracked, because a
+// remove wrapper that outlived the launch would pin the `removeEventListener` of launch time and skip anything patched onto the prototype later.
 
 /** The non-configurable window property through which a second copy of the bundle finds the running one (see {@link findRunningGuard}). */
 export const REARM_MARKER = '__bugsee_guard';
@@ -181,8 +182,6 @@ export function createListenerGuard(
     }
   };
 
-  const readyStateOf = (): unknown => neverThrow(() => doc?.readyState, onError);
-
   const wrapDocument = (): void => {
     if (doc === undefined || docWrapped) {
       return;
@@ -195,15 +194,10 @@ export function createListenerGuard(
       }
       docOwn[name] = ObjectGetOwnPropertyDescriptor(doc, name);
       const wrapper = function (this: unknown, ...args: unknown[]): unknown {
-        // A `write`/`writeln` while the document is still loading is the parser's own business and erases nothing: only a loaded document
-        // is reopened by it. `open` and `close` are always checked.
-        const loaded = name === 'open' || name === 'close' || readyStateOf() !== 'loading';
         try {
           return ReflectApply(orig, this, args);
         } finally {
-          if (loaded) {
-            check();
-          }
+          check();
         }
       };
       docWrappers[name] = wrapper;
@@ -313,12 +307,15 @@ export function createListenerGuard(
       }
       neverThrow(wrapDocument, onError);
       neverThrow(observeDocument, onError);
-      // Safety net: `launch` is synchronous, so if it throws before calling `end()` the wrapper window is closed at the next microtask.
+      // Safety net: `launch` is synchronous, so a guard still recording at the next microtask belongs to a launch that threw before `end()`:
+      // nothing will ever stop it, so it is torn down whole (wrappers, observer, records).
       neverThrow(
         () =>
-          (globalThis as { queueMicrotask?: (cb: () => void) => void }).queueMicrotask?.(() =>
-            guard.end(),
-          ),
+          (globalThis as { queueMicrotask?: (cb: () => void) => void }).queueMicrotask?.(() => {
+            if (recording) {
+              guard.dispose();
+            }
+          }),
         onError,
       );
     },
@@ -332,9 +329,12 @@ export function createListenerGuard(
         if (saved === undefined) {
           continue;
         }
-        // Only the ADD wrapper goes: the remove wrapper stays until `dispose()`, so a listener the SDK detaches later (a capture switch turned off)
-        // is forgotten and not brought back by a rewrite.
+        // Both wrappers go: a wrapper that outlived the launch would pin the `removeEventListener` of launch time and skip anything patched onto
+        // the prototype later (zone.js), and stay visible to the page for the whole session.
         restore(target, 'addEventListener', saved.own.add);
+        if (saved.remove !== undefined) {
+          restore(target, 'removeEventListener', saved.own.remove);
+        }
       }
     },
     rearm,
@@ -344,12 +344,6 @@ export function createListenerGuard(
       }
       guard.end();
       disposed = true;
-      for (const target of targets) {
-        const saved = originals.get(target);
-        if (saved?.remove !== undefined && target.removeEventListener !== saved.remove) {
-          neverThrow(() => restore(target, 'removeEventListener', saved.own.remove), onError);
-        }
-      }
       unwrapDocument();
       neverThrow(() => observer?.disconnect(), onError);
       observer = undefined;

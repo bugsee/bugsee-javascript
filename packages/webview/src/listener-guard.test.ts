@@ -200,9 +200,7 @@ describe('createListenerGuard', () => {
     guard.end(); // idempotent
     expect(Object.hasOwn(win, 'addEventListener')).toBe(false);
     expect(win.addEventListener).toBe(protoAdd);
-    expect(Object.hasOwn(win, 'removeEventListener')).toBe(true); // stays until dispose(): later removals are still forgotten
-    guard.dispose();
-    expect(Object.hasOwn(win, 'removeEventListener')).toBe(false);
+    expect(Object.hasOwn(win, 'removeEventListener')).toBe(false); // neither wrapper outlives the launch window
     win.addEventListener('late', (() => {}) as never); // after end: not recorded
     doc.open();
     expect(win.count('late')).toBe(0);
@@ -398,15 +396,15 @@ describe('createListenerGuard', () => {
 });
 
 describe('createListenerGuard - lifecycle edges', () => {
-  it('a listener the SDK removes AFTER end() is forgotten: a rewrite does not bring it back', () => {
+  it('a listener the SDK removes DURING the launch window is forgotten; one removed after end() is a known limit (re-added until stop)', () => {
     const { win, doc } = dom();
     const guard = createListenerGuard(win as never, doc as never);
     guard.begin();
-    const listener = vi.fn();
-    win.addEventListener('visibilitychange', listener as never);
+    const gone = vi.fn();
+    win.addEventListener('visibilitychange', gone as never);
+    win.removeEventListener('visibilitychange', gone as never);
     win.addEventListener('error', (() => {}) as never);
     guard.end();
-    win.removeEventListener('visibilitychange', listener as never);
     doc.open();
     expect(win.count('visibilitychange')).toBe(0);
     expect(win.count('error')).toBe(1);
@@ -415,10 +413,14 @@ describe('createListenerGuard - lifecycle edges', () => {
   it('closes the recording window by itself when launch threw before calling end()', async () => {
     const { win, doc } = dom();
     const guard = createListenerGuard(win as never, doc as never);
+    const open = doc.open;
     guard.begin(); // ... and `launch` throws here, never reaching end()
     expect(Object.hasOwn(win, 'addEventListener')).toBe(true);
+    expect(doc.open).not.toBe(open);
     await Promise.resolve();
     expect(Object.hasOwn(win, 'addEventListener')).toBe(false);
+    expect(doc.open).toBe(open); // torn down whole: nothing of a failed launch stays on the page
+    expect(FakeObserver.all.every((o) => o.disconnected)).toBe(true);
     win.addEventListener('page', (() => {}) as never); // not recorded
     win.erase();
     guard.rearm();
@@ -453,27 +455,6 @@ describe('createListenerGuard - lifecycle edges', () => {
     doc.close(); // still wrapped by the second guard
     expect(doc.count('focusin')).toBe(1);
     second.dispose();
-  });
-
-  it('a write while the document is still loading is not checked (it erases nothing); a write after load is', () => {
-    const { win, doc } = dom();
-    const guard = createListenerGuard(win as never, doc as never);
-    guard.begin();
-    sdkListeners(win, doc);
-    guard.end();
-    const state = { v: 'loading' };
-    Object.defineProperty(doc, 'readyState', { get: () => state.v });
-    const dispatch = vi.spyOn(doc, 'dispatchEvent');
-    dispatch.mockClear();
-    doc.write();
-    expect(dispatch).not.toHaveBeenCalled();
-    state.v = 'complete';
-    doc.write();
-    expect(dispatch).toHaveBeenCalled();
-    state.v = 'loading';
-    dispatch.mockClear();
-    doc.close(); // close is always checked
-    expect(dispatch).toHaveBeenCalled();
   });
 });
 

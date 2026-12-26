@@ -109,11 +109,16 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   if (win === undefined || doc === undefined || isTopFrame(win, onError)) {
     return INERT;
   }
+  // Reserve the frame BEFORE any host callback can run: `setShadowErrorSink` replays buffered tracker errors into the host's
+  // sink synchronously, and a sink that launches again must find the frame taken (it gets the restricted handle), not start
+  // a second composer that nothing owns.
+  running = RESTRICTED; // held until the real handle replaces it: a re-entrant launch is a repeat
+
   // A second evaluation of this script in the same window (WebKit and Android re-run a document-start script after `document.open()`): the
   // running copy is told to re-attach its window/document listeners, which the rewrite erased, and this copy starts NO network capture, so
   // fetch is wrapped once and `f` is minted once per document. It still starts its own masking: the marker is a claim by whatever sits on
   // `window` (a same-origin parent can plant one in an about:blank frame before navigating it, and a window is reused across that
-  // navigation), and a claim must never be able to switch masking off. A duplicate composer posts the same rects the parent already merges.
+  // navigation), and a claim must never be able to switch masking off. A duplicate composer posts the same rects (the parent keeps the last set it received per child window), so the two cannot disagree.
   const runningGuard = findRunningGuard(win);
   if (runningGuard !== undefined) {
     neverThrow(() => runningGuard.rearm(), onError);
@@ -133,10 +138,6 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
     onError,
   );
   guard.begin();
-  // Reserve the frame BEFORE any host callback can run: `setShadowErrorSink` replays buffered tracker errors into the host's
-  // sink synchronously, and a sink that launches again must find the frame taken (it gets the restricted handle), not start
-  // a second composer that nothing owns.
-  running = RESTRICTED; // held until the real handle replaces it: a re-entrant launch is a repeat
   let composer: ReturnType<typeof createObscuringComposer>;
   try {
     // The tracker's failures (an `attachShadow` it cannot wrap) go to the host's sink, as the full bundle's do.

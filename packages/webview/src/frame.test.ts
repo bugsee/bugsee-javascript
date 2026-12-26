@@ -296,6 +296,28 @@ describe('the sub-frame script', () => {
       expect(postMessage).toHaveBeenCalled(); // masking runs: its rects went to the parent
     });
 
+    it('a launch nested in the repeat notice finds the frame already reserved: it builds nothing', async () => {
+      const { w, d, postMessage } = live2();
+      live.push(launchFrameWithSeams({ window: w, document: d }));
+      vi.resetModules();
+      const copy = await import('./frame');
+      let nested: { active: boolean; stop(): void } | undefined;
+      let reenter = true;
+      const onError = vi.fn(() => {
+        if (reenter) {
+          reenter = false;
+          nested = copy.launchFrameWithSeams({ window: w, document: d });
+        }
+      });
+      const posts = postMessage.mock.calls.length;
+      const outer = copy.launchFrameWithSeams({ window: w, document: d, onError });
+      expect(nested?.active).toBe(true); // the restricted handle: it cannot stop anything
+      nested?.stop();
+      expect(outer.active).toBe(true);
+      expect(postMessage.mock.calls.length).toBeGreaterThan(posts);
+      outer.stop();
+    });
+
     it('after the first copy stopped, a new copy launches for real (it captures)', async () => {
       const { w, d } = live2();
       const first = launchFrameWithSeams({ window: w, document: d });
