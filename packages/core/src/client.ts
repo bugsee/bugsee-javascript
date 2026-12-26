@@ -46,6 +46,7 @@ import {
   limitAttachmentsForMarker,
   normalizeReportAttachments,
   reportChangeSignature,
+  signatureHasOverLimit,
 } from './attachments';
 import { type BlackoutState, BlackoutToken, createBlackoutState } from './blackout';
 import type { BundleAssemblyContext } from './bundle-assembler';
@@ -1777,11 +1778,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // Only when `after` actually changed the request (its source included): an unreadable one counts as changed.
       // A rewrite that fails REMOVES the marker (round 14): the one written at submit holds what `after` may have scrubbed, and the
       // next launch would upload it. The incident is then no longer recoverable after a crash, which is the lesser loss.
+      const afterSignature =
+        afterHandler !== undefined ? reportChangeSignature(request) : undefined;
       if (
         afterHandler !== undefined &&
         (beforeAfter === undefined ||
           afterSent !== request ||
-          beforeAfter !== reportChangeSignature(request))
+          beforeAfter !== afterSignature ||
+          // An over-limit attachment is signed by its length alone, so an equal-length edit of it compares equal: never "unchanged" (#809).
+          signatureHasOverLimit(afterSignature as string))
       ) {
         rewriteMarker(request, identity, sent);
       }

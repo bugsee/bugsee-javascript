@@ -245,8 +245,9 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const lane = jobs['unit-node24'] as Job;
     const setup = lane.steps.find((step) => step.uses === './.github/actions/setup');
     expect(setup?.with?.['node-version']).toBe('24');
+    // Default turbo concurrency (#806): the tests no longer need the packages serialised. A re-pinned `--concurrency=1` would hide a regression.
     expect(lane.steps.map((step) => step.run).filter(Boolean)).toEqual([
-      'pnpm exec turbo run test --concurrency=1',
+      'pnpm exec turbo run test',
     ]);
     for (const [id, job] of Object.entries(jobs)) {
       if (id === 'unit-node24') continue;

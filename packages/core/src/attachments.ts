@@ -288,7 +288,10 @@ function crashFingerprint(crash: Report['crash']): unknown {
 // A 32-bit FNV-1a over the content plus its length: O(n), allocation-free, so a same-length rewrite (mask with
 // `*`, `fill(0)`) cannot hide behind an unchanged size. A collision needs an edit that keeps both the length
 // and the hash (about 1 in 4 billion); the cost of one is a marker that keeps the pre-edit attachment.
-function contentHash(data: unknown): string {
+//
+// Over `max` (the size the list's attachments are accepted at) the content is signed by its LENGTH only (#806): assembly refuses such an attachment
+// whatever it holds, so a same-length edit cannot change what the report sends, and walking it cost 0.9 s for 68 MiB (twice with an `after` handler).
+function contentHash(data: unknown, max: number): string {
   // Only real bytes or text are hashed (round 18): a look-alike (a Proxy answering `byteLength` 2^53) is never walked. Round 20: the
   // bytes are located by the intrinsic getters ({@link byteView}), so a real Uint8Array whose own `byteLength` lies is hashed by what
   // it holds, and an ArrayBuffer, a DataView or any typed array is hashed as the bytes it is sent as.
@@ -297,6 +300,7 @@ function contentHash(data: unknown): string {
   let hash = 0x811c9dc5;
   // `content` is a string or the SDK's own view: its `length` is the real one.
   const length = content.length;
+  if (length > max) return `${length}${OVER_LIMIT}`;
   for (let i = 0; i < length; i += 1) {
     const unit = typeof content === 'string' ? content.charCodeAt(i) : (content[i] as number);
     hash = MathImul(hash ^ unit, 0x01000193);
@@ -304,11 +308,24 @@ function contentHash(data: unknown): string {
   return `${length}:${(hash >>> 0).toString(36)}`;
 }
 
+/** The tail of an over-limit attachment's signature (its length, then this): see {@link signatureHasOverLimit}. */
+const OVER_LIMIT = ':over-limit';
+
+/**
+ * Whether a {@link reportChangeSignature} holds an attachment signed by its length alone (it is over the size it is accepted at). Two
+ * different payloads of one length compare EQUAL there, so such a signature must never be read as "unchanged": the caller rewrites the
+ * recovery marker, which would otherwise keep what the live report dropped (#809). A false positive (any text of the report that says
+ * `:over-limit`) only rewrites the marker once more.
+ */
+export function signatureHasOverLimit(signature: string): boolean {
+  return signature.includes(OVER_LIMIT);
+}
+
 /**
  * A cheap signature of what a report-handler can change and the recovery marker carries: the source (its type, mechanism and origin),
  * summary, description, email, severity, labels, attributes, signatures, the whole crash, and every attachment's name, type and
  * CONTENT (a length plus a 32-bit FNV-1a hash: an edit that keeps the size, such as redacting with `*` or zero-filling, is still a
- * change). Covers both the application's `userAttachments` and the SDK's own `attachments` (a `.dmp`), including their removal.
+ * change) up to the size the attachment is accepted at; one over that size is signed by its length alone, as it is dropped anyway (#806). Covers both the application's `userAttachments` and the SDK's own `attachments` (a `.dmp`), including their removal.
  * `undefined` when the request cannot be read (a hostile getter, a value JSON cannot hold), which callers treat as "changed" so the
  * marker is rewritten.
  */
@@ -325,11 +342,14 @@ export function reportChangeSignature(request: ReportingRequest): string | undef
     };
     const attachments = listed(report.userAttachments).map((a) => [
       a.name,
-      contentHash(a.data),
+      contentHash(a.data, MAX_USER_ATTACHMENT_BYTES),
       a.mimeType,
       a.fileName,
     ]);
-    const sdkAttachments = listed(report.attachments).map((a) => [a.name, contentHash(a.data)]);
+    const sdkAttachments = listed(report.attachments).map((a) => [
+      a.name,
+      contentHash(a.data, MAX_REPORT_ATTACHMENT_BYTES),
+    ]);
     // In bounded work (`jsonTree`, round 15): a shared part of a crash or an attribute bag is re-expanded by JSON at every reference.
     // Over the budget throws: "changed", so the marker is rewritten (by `encodeRequestForMarker`, bounded too).
     return JSONStringify(
