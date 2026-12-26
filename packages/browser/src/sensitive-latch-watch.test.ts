@@ -208,3 +208,75 @@ describe('watchSensitiveTypeFlips', () => {
     expect(instances).toHaveLength(1);
   });
 });
+
+describe('open shadow roots (#803 item 4)', () => {
+  /** A fake element hosting an OPEN shadow root (no native Element in this env: the property is read). */
+  const host = () => {
+    const root = { querySelectorAll: () => [] as unknown[] };
+    return {
+      root,
+      node: { nodeType: 1, shadowRoot: root, querySelectorAll: () => [] as unknown[] },
+    };
+  };
+
+  it('observes the open shadow roots already under the target when it starts', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    const target = { querySelectorAll: () => [h.node] };
+    watchSensitiveTypeFlips({ target, observer: Observer as never });
+    expect(instances[0]?.observe).toHaveBeenCalledTimes(2);
+    expect(instances[0]?.observe).toHaveBeenLastCalledWith(
+      h.root,
+      expect.objectContaining({ childList: true, subtree: true }),
+    );
+  });
+
+  it('observes the open shadow root of a node ADDED later, once, however often it is added again', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const record = { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] };
+    instances[0]?.deliver([record] as never);
+    instances[0]?.deliver([record] as never);
+    expect(instances[0]?.observe).toHaveBeenCalledTimes(2); // the target + the new root, once
+    expect(instances[0]?.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
+  });
+
+  it('a record from the observed shadow root latches like one from the document (a flip inside a custom element)', () => {
+    const { Observer, instances } = fakeObserver();
+    const f = field('text');
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    instances[0]?.deliver([{ attributeName: 'type', oldValue: 'password', target: f }] as never);
+    expect(isSensitiveInput(f)).toBe(true);
+  });
+
+  it('drains and releases with the roots too (the pending records of the last stop are still latched)', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    const release = watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const inst = instances[0];
+    if (inst === undefined) throw new Error('no observer');
+    inst.pending = [
+      { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] },
+    ] as never;
+    drainSensitiveTypeFlips();
+    expect(inst.observe).toHaveBeenLastCalledWith(h.root, expect.anything());
+    release();
+  });
+
+  it('a root the observer refuses is skipped, not thrown', () => {
+    const { Observer, instances } = fakeObserver();
+    const h = host();
+    watchSensitiveTypeFlips({ target: {}, observer: Observer as never });
+    const inst = instances[0];
+    if (inst === undefined) throw new Error('no observer');
+    inst.observe.mockImplementation(() => {
+      throw new Error('refused');
+    });
+    expect(() =>
+      inst.deliver([
+        { type: 'childList', target: {}, addedNodes: [h.node], removedNodes: [] },
+      ] as never),
+    ).not.toThrow();
+  });
+});

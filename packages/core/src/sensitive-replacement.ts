@@ -83,12 +83,41 @@ const isElementNode = (node: object): boolean => {
   }
 };
 
+/** The platform's `Element.prototype.shadowRoot` getter, bound at load (a page can shadow the property on an element). */
+const nativeShadowRoot: ((this: unknown) => unknown) | undefined = (() => {
+  try {
+    const proto = (globalThis as unknown as { Element?: { prototype?: object } }).Element
+      ?.prototype;
+    return proto === undefined
+      ? undefined
+      : (ObjectGetOwnPropertyDescriptor(proto, 'shadowRoot')?.get as (() => unknown) | undefined);
+  } catch {
+    return undefined;
+  }
+})();
+
+/** The OPEN shadow root an element hosts (a closed one answers `null`: it cannot be read from outside), or undefined. Never throws. */
+const openShadowRootOf = (el: unknown): unknown => {
+  try {
+    if (nativeShadowRoot !== undefined) {
+      return nativeShadowRoot.call(el) ?? undefined; // the platform's answer is the truth: a closed root is `null`
+    }
+  } catch {
+    // not an Element (the getter rejects it): the property, below
+  }
+  try {
+    return (el as { shadowRoot?: unknown }).shadowRoot ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
- * The inputs a node is or holds. Read the platform's way first (a wrapper whose own `querySelectorAll` was redefined, to return
- * nothing or to throw, cannot hide them), then through the node's own method (a node that is not an Element, a fake). Throws if
- * neither can read it.
+ * The inputs of a node's LIGHT tree: the node itself if it is one, and what it holds. Read the platform's way first (a wrapper
+ * whose own `querySelectorAll` was redefined, to return nothing or to throw, cannot hide them), then through the node's own method
+ * (a node that is not an Element, a shadow root, a fake). Throws if neither can read it.
  */
-const inputsIn = (node: unknown): unknown[] => {
+const lightInputsIn = (node: unknown): unknown[] => {
   if (typeof node !== 'object' || node === null) {
     return [];
   }
@@ -102,6 +131,78 @@ const inputsIn = (node: unknown): unknown[] => {
   }
   const query = (node as NodeLike).querySelectorAll;
   return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
+};
+
+/** Most elements read for open shadow roots in one `inputsIn`, over the node and every root reached: a removed page root costs this much and no more. */
+const MAX_SHADOW_SCAN = 4096;
+/** Most shadow levels followed (a root inside a root inside a root ...). */
+const MAX_SHADOW_DEPTH = 8;
+
+/**
+ * The inputs inside the OPEN shadow roots of a node and of what it holds, however nested (bounded: MAX_SHADOW_SCAN elements,
+ * MAX_SHADOW_DEPTH levels). A custom element swapped for another is a swap of two hosts, and the field lives in a shadow root that
+ * no light query enters (#803 item 4). A closed root, an unreadable one, and what lies past the bounds are not seen: a known limit.
+ */
+const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): void => {
+  let budget = MAX_SHADOW_SCAN;
+  const look = (el: unknown, depth: number): void => {
+    const root = openShadowRootOf(el);
+    if (root === undefined || depth >= MAX_SHADOW_DEPTH) {
+      return;
+    }
+    onRoot(root);
+    scan(root, depth + 1);
+  };
+  const scan = (scope: unknown, depth: number): void => {
+    let list: ArrayLike<unknown>;
+    try {
+      const query = (scope as NodeLike).querySelectorAll;
+      list = typeof query === 'function' ? query.call(scope, '*') : [];
+    } catch {
+      return;
+    }
+    for (let i = 0; i < list.length && budget > 0; i += 1) {
+      budget -= 1;
+      look(list[i], depth);
+    }
+  };
+  if (typeof node === 'object' && node !== null) {
+    if (isElementNode(node)) {
+      budget -= 1;
+      look(node, 0); // (the host itself may be the node)
+    }
+    scan(node, 0);
+  }
+};
+
+const shadowInputsIn = (node: unknown): unknown[] => {
+  const out: unknown[] = [];
+  walkOpenShadowRoots(node, (root) => {
+    try {
+      for (const input of lightInputsIn(root)) {
+        out.push(input);
+      }
+    } catch {
+      // an unreadable root: its inputs are not seen
+    }
+  });
+  return out;
+};
+
+/**
+ * The open shadow roots of a node and of what it holds (bounded like the input walk), for an observer that has to watch them: a
+ * mutation inside a shadow root is never reported to an observer of the document (#803 item 4). Never throws.
+ */
+export function openShadowRootsIn(node: unknown): unknown[] {
+  const roots: unknown[] = [];
+  walkOpenShadowRoots(node, (root) => roots.push(root));
+  return roots;
+}
+
+/** The inputs a node is or holds, in its light tree and in the open shadow roots below it. Throws if the light tree cannot be read. */
+const inputsIn = (node: unknown): unknown[] => {
+  const light = lightInputsIn(node);
+  return typeof node === 'object' && node !== null ? [...light, ...shadowInputsIn(node)] : light;
 };
 
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
@@ -281,10 +382,13 @@ const holdsInput = (node: unknown): boolean => {
     if (isInput(node)) {
       return true;
     }
+    // (the LIGHT tree only: this runs for every new add, and a probe of the open shadow roots below it would make each one cost
+    // its whole subtree. A host that holds an input only in its shadow root classifies as empty: if a burst pushes it out of the
+    // books, it still anchors a later fill through `evicted`, but the input it already holds is not matched: a known limit)
     const query = (node as NodeLike).querySelector;
     return typeof query === 'function'
       ? query.call(node, 'input') !== null
-      : inputsIn(node).length > 0;
+      : lightInputsIn(node).length > 0;
   } catch {
     return true;
   }
