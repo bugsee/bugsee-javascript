@@ -186,7 +186,7 @@ describe('createObscuringSource', () => {
     const src = createObscuringSource({ document: doc, onChange, mutationObserver: MO as never });
     src.start();
     expect(observe).toHaveBeenCalledTimes(1); // observing on start
-    expect(observe.mock.calls[0]?.[0]).toBe(doc.body); // observes the body when present
+    expect(observe.mock.calls[0]?.[0]).toBe(doc); // observes the whole document, not just its body (#829)
     expect(observe.mock.calls[0]?.[1]).toEqual({
       childList: true,
       subtree: true,
@@ -296,21 +296,21 @@ describe('createObscuringSource', () => {
     src.stop();
   });
 
-  it('observes document.body when present, else the document itself (no-body fallback)', () => {
+  it('observes the document itself even when a body exists, so nodes outside it are seen (#829)', () => {
     const observe = vi.fn();
     class MO {
       observe = observe;
       disconnect = vi.fn();
     }
-    // A document with NO `body` (the optional field omitted) → the source falls back to observing it directly.
-    const { body: _drop, ...docNoBody } = fakeDoc({});
+    const doc = fakeDoc({});
     createObscuringSource({
-      document: docNoBody,
+      document: doc,
       onChange: () => {},
       mutationObserver: MO as never,
     }).start();
     expect(observe).toHaveBeenCalledTimes(1);
-    expect(observe.mock.calls[0]?.[0]).toBe(docNoBody); // observed the document itself
+    expect(observe.mock.calls[0]?.[0]).toBe(doc);
+    expect(observe.mock.calls[0]?.[0]).not.toBe(doc.body);
   });
 
   it('degrades when no MutationObserver is available (no throw; events still work)', () => {

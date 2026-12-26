@@ -374,6 +374,13 @@ function seam(over: Partial<SecureDocument> = {}): SecureDocument {
   };
 }
 
+/** The seam is a plain object, which a real MutationObserver refuses (it needs a Node): observe the real document for it (a root is a Node and passes through). */
+class SeamMutationObserver extends MutationObserver {
+  override observe(target: Node, options?: MutationObserverInit): void {
+    super.observe(target instanceof Node ? target : document, options);
+  }
+}
+
 class FakeResize {
   static instances: FakeResize[] = [];
   observed: unknown[] = [];
@@ -409,6 +416,7 @@ describe('createObscuringSource: layout-only freshness', () => {
       onChange,
       shadow: tracker,
       resizeObserver: FakeResize as never,
+      mutationObserver: SeamMutationObserver as never,
       ...over,
     });
 
@@ -475,6 +483,7 @@ describe('createObscuringSource: layout-only freshness', () => {
 
   it('with no ResizeObserver a slow poll catches a layout-only move, and stop() ends it', () => {
     const src = createObscuringSource({
+      mutationObserver: SeamMutationObserver as never,
       document: seam(),
       window,
       onChange,
@@ -522,6 +531,7 @@ describe('createObscuringSource: layout-only freshness', () => {
       removeEventListener: () => undefined,
     };
     const src = createObscuringSource({
+      mutationObserver: SeamMutationObserver as never,
       document: seam({ fonts }),
       window,
       onChange,
@@ -615,7 +625,13 @@ describe('createObscuringSource: layout-only freshness', () => {
     vi.useRealTimers();
     const h = document.createElement('div'); // detached when the source starts
     const root = h.attachShadow({ mode: 'closed' });
-    const src = createObscuringSource({ document: seam(), window, onChange, shadow: tracker });
+    const src = createObscuringSource({
+      mutationObserver: SeamMutationObserver as never,
+      document: seam(),
+      window,
+      onChange,
+      shadow: tracker,
+    });
     src.start();
     document.body.appendChild(h);
     await flush();
@@ -754,7 +770,13 @@ describe('createObscuringSource: layout-only freshness', () => {
   it('uses the ambient ResizeObserver when none is injected', () => {
     (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResize;
     try {
-      const src = createObscuringSource({ document: seam(), window, onChange, shadow: tracker });
+      const src = createObscuringSource({
+        mutationObserver: SeamMutationObserver as never,
+        document: seam(),
+        window,
+        onChange,
+        shadow: tracker,
+      });
       src.start();
       expect(FakeResize.instances).toHaveLength(1);
       src.stop();
