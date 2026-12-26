@@ -1218,46 +1218,52 @@ function resourceEnvOf(
 }
 
 /**
- * The Resource Timing environment of the BOUND window (#849): its own `PerformanceObserver`, `performance` and timers, read through
- * `hostRead` (a throwing getter costs only these rows). The host's globals are never used for the observer or the clock: a source
- * built from them would describe the host document while the failed-resource source listens on the injected window, so failure
- * claims could not match. A window without them gets no sub-resource rows (the install helper checks support). Timers carry no
- * document data, so a window without its own falls back to the host's.
+ * The Resource Timing environment of the BOUND window (#849): its own `PerformanceObserver`, `performance` and timers, every
+ * property read ONCE through `hostRead` (a throwing getter costs only these rows and is reported once; the capture source never
+ * touches the window's objects again, so a getter that throws later cannot fail the launch). The host's globals are never used for
+ * the observer or the clock: a source built from them would describe the host document while the failed-resource source listens on
+ * the injected window, so failure claims could not match. A window without them gets no sub-resource rows (the install helper
+ * checks support). Timers carry no document data, so a window without its own falls back to the host's.
+ * `performance` is passed in already read (the resource-error env reads it too: one read, one report).
  */
 function resourceTimingEnvOf(
   win: object,
+  performance: { now?: () => number } | undefined,
   onError: BugseeLaunchOptions['onError'],
 ): ResourceTimingEnv {
   type Timers = {
     setTimeout?: (callback: () => void, ms: number) => unknown;
     clearTimeout?: (handle: unknown) => void;
   };
-  const target = win as Partial<ResourceTimingEnv> & {
-    performance?: ResourceTimingEnv['performance'];
-  } & Timers;
-  const performance = hostRead(() => target.performance, onError);
+  const target = win as { PerformanceObserver?: ResourceTimingEnv['PerformanceObserver'] } & Timers;
+  const observer = hostRead(() => target.PerformanceObserver, onError);
+  // `supportedEntryTypes` is read here, guarded: an observer whose static getter throws is treated as absent (the support check
+  // in the install helper would otherwise read it unguarded).
+  const supported =
+    observer === undefined ? undefined : hostRead(() => observer.supportedEntryTypes, onError);
+  const now = hostRead(() => performance?.now, onError);
+  const set = hostRead(() => target.setTimeout, onError);
+  const clear = hostRead(() => target.clearTimeout, onError);
   return {
-    PerformanceObserver: hostRead(() => target.PerformanceObserver, onError),
-    performance,
+    PerformanceObserver: supported === undefined ? undefined : observer,
+    performance: typeof now === 'function' ? { now: () => now.call(performance) } : undefined,
     now: () => Date.now(),
-    setTimer: (callback, ms) => {
-      const set = hostRead(() => target.setTimeout, onError);
-      return typeof set === 'function' ? set.call(win, callback, ms) : setTimeout(callback, ms);
-    },
+    setTimer: (callback, ms) =>
+      typeof set === 'function' ? set.call(win, callback, ms) : setTimeout(callback, ms),
     clearTimer: (handle) => {
-      const clear = hostRead(() => target.clearTimeout, onError);
       if (typeof clear === 'function') clear.call(win, handle);
       else clearTimeout(handle as Parameters<typeof clearTimeout>[0]);
     },
   };
 }
 
-/** Add the window-bound `env` to the resolved Resource Timing install options (the budgets stay as resolved). */
-function withResourceTimingEnv<T extends { resourceTiming?: object }>(
-  resolved: T,
-  env: ResourceTimingEnv,
-): T {
-  return { ...resolved, resourceTiming: { ...resolved.resourceTiming, env } };
+/** Add the window-bound `env` (built only when the source will exist) to the resolved Resource Timing install options. */
+function withResourceTimingEnv<
+  T extends { captureResourceTiming?: boolean; resourceTiming?: object },
+>(resolved: T, wanted: boolean, env: () => ResourceTimingEnv): T {
+  return resolved.captureResourceTiming === true && wanted
+    ? { ...resolved, resourceTiming: { ...resolved.resourceTiming, env: env() } }
+    : resolved;
 }
 
 const noop = (): void => {};
@@ -1943,6 +1949,7 @@ async function buildLaunchGuarded(
     client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
     const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
     const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
+    const resourceEnv = resourceEnvOf(win, options.onError);
     const network = installNetworkCapture({
       carrier,
       captureBodies,
@@ -1956,7 +1963,8 @@ async function buildLaunchGuarded(
             resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB) * 1024 * 1024,
           report: (error) => reportGuarded(options.onError, error),
         }),
-        resourceTimingEnvOf(win, options.onError),
+        resolved.options.get(BugseeOption.CaptureNetwork, true),
+        () => resourceTimingEnvOf(win, resourceEnv.performance, options.onError),
       ),
     });
     client.addCaptureProvider(network.provider);
@@ -1967,7 +1975,6 @@ async function buildLaunchGuarded(
     // Failed <img>/<script>/<link>/media loads fire a NON-bubbling `error` on the element: a capture-phase window listener
     // (#492) feeds a SECOND network provider, so they take the same option/redaction/filter path as fetch/xhr but never
     // reach the umbrella (its http-error detector and APM spans would take them for real fetch requests).
-    const resourceEnv = resourceEnvOf(win, options.onError);
     const resourceErrorSource =
       resourceEnv.addEventListener !== undefined
         ? createResourceErrorSource(resourceEnv as ResourceErrorEnv, {

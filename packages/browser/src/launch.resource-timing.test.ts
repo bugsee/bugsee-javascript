@@ -265,7 +265,10 @@ describe('captureResourceTiming (browser)', () => {
           responseStatus: 0,
         }),
       );
+      const hostClear = vi.spyOn(globalThis, 'clearTimeout');
       await client.stop(); // flushes the held row and clears its timer on the host
+      expect(hostClear).toHaveBeenCalled();
+      hostClear.mockRestore();
       expect(seen.timers).toEqual([]);
       expect(seen.cleared).toBe(0);
     });
@@ -305,6 +308,123 @@ describe('captureResourceTiming (browser)', () => {
         .filter((r) => r.mechanism === 'resource')
         .map((r) => r.url);
       expect(urls).toEqual(['https://cdn.example.com/old.png', 'https://cdn.example.com/old.png']);
+    });
+
+    it('a throwing supportedEntryTypes getter costs only the sub-resource rows: launch succeeds, reported once', async () => {
+      const errors: unknown[] = [];
+      const { win, seen } = otherWindow();
+      Object.defineProperty(
+        (win as unknown as { PerformanceObserver: object }).PerformanceObserver,
+        'supportedEntryTypes',
+        {
+          get() {
+            throw new Error('hostile-set');
+          },
+        },
+      );
+      const { client } = await start({
+        window: win,
+        captureNetwork: true,
+        onError: (e: unknown) => errors.push(e),
+      });
+      expect(seen.observers).toHaveLength(0);
+      expect(errors.filter((e) => /hostile-set/.test(String((e as Error).message)))).toHaveLength(
+        1,
+      );
+      await client.stop();
+    });
+
+    it("never reads the injected window's performance.timeOrigin (only bridge rows use it): a throwing getter changes nothing", async () => {
+      const errors: unknown[] = [];
+      const { win, seen } = otherWindow({
+        performance: {
+          now: () => 5_000,
+          get timeOrigin(): number {
+            throw new Error('hostile-to');
+          },
+        },
+      });
+      const { client } = await start({
+        window: win,
+        captureNetwork: true,
+        onError: (e: unknown) => errors.push(e),
+      });
+      expect(seen.observers).toHaveLength(1);
+      expect(errors.filter((e) => /hostile-to/.test(String((e as Error).message)))).toHaveLength(0);
+      await client.stop();
+    });
+
+    it('a throwing setTimeout getter is reported once, however many holds follow, and the host timer is used', async () => {
+      const errors: unknown[] = [];
+      const t0 = Date.now();
+      const { win, seen } = otherWindow({
+        performance: { now: () => 5_000 + (Date.now() - t0) },
+      });
+      Object.defineProperty(win, 'setTimeout', {
+        get() {
+          throw new Error('hostile-timer');
+        },
+      });
+      const { store } = await start({
+        window: win,
+        captureNetwork: true,
+        onError: (e: unknown) => errors.push(e),
+      });
+      for (const n of ['a', 'b', 'c']) {
+        deliverTo(
+          seen,
+          entry({
+            name: `https://cdn.example.com/${n}.png`,
+            startTime: 4_950,
+            responseEnd: 4_990,
+            responseStatus: 0,
+          }),
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toHaveLength(6);
+      expect(errors.filter((e) => /hostile-timer/.test(String((e as Error).message)))).toHaveLength(
+        1,
+      );
+    });
+
+    it('the timing env adds no report of a throwing window.performance getter: the count equals the feature-off count', async () => {
+      const count = async (captureResourceTiming: boolean): Promise<number> => {
+        const errors: unknown[] = [];
+        const { win } = otherWindow();
+        Object.defineProperty(win, 'performance', {
+          get() {
+            throw new Error('hostile-perf');
+          },
+        });
+        const { client } = await start({
+          window: win,
+          captureNetwork: true,
+          captureResourceTiming,
+          onError: (e: unknown) => errors.push(e),
+        });
+        await client.stop();
+        return errors.filter((e) => /hostile-perf/.test(String((e as Error).message))).length;
+      };
+      const off = await count(false);
+      expect(off).toBeGreaterThan(0);
+      expect(await count(true)).toBe(off);
+    });
+
+    it("does not read the window's Resource Timing surfaces when the feature is off, or when network capture is off", async () => {
+      for (const over of [{ captureResourceTiming: false }, { captureNetwork: false }]) {
+        let reads = 0;
+        const { win } = otherWindow();
+        Object.defineProperty(win, 'PerformanceObserver', {
+          get() {
+            reads += 1;
+            return undefined;
+          },
+        });
+        const { client } = await start({ window: win, captureNetwork: true, ...over });
+        await client.stop();
+        expect(reads).toBe(0);
+      }
     });
 
     it("a window with no PerformanceObserver gets no sub-resource rows, and never borrows the host's", async () => {
