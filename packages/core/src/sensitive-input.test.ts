@@ -6,6 +6,7 @@ import {
   isSensitiveInput,
   isSensitiveInputType,
   latchSensitiveInput,
+  latchSensitiveInputWhile,
   latchSensitiveTypeFlip,
   RRWEB_MARKER_SELECTOR,
   SENSITIVE_INPUT_MATCHERS,
@@ -266,5 +267,66 @@ describe('the show-password latch', () => {
     const fn = Object.assign(() => undefined, { type: 'text' });
     latchSensitiveInput(fn);
     expect(isLatchedSensitiveInput(fn)).toBe(true);
+  });
+});
+
+describe('a latch under a lease (#803 item 3)', () => {
+  it('holds while the predicate says so, and is released the first time it does not (both reads agree)', () => {
+    let stays = true;
+    const field = live('text');
+    latchSensitiveInputWhile(field, () => stays);
+    expect(isLatchedSensitiveInput(field)).toBe(true);
+    expect(wasLatchedSensitiveInput(field)).toBe(true);
+    stays = false;
+    expect(isLatchedSensitiveInput(field)).toBe(false);
+    expect(wasLatchedSensitiveInput(field)).toBe(false);
+    stays = true;
+    expect(isLatchedSensitiveInput(field)).toBe(false); // released for good: the predicate is not asked again
+  });
+
+  it('a predicate that throws keeps the latch (fail closed)', () => {
+    const field = live('text');
+    latchSensitiveInputWhile(field, () => {
+      throw new Error('unreadable');
+    });
+    expect(isLatchedSensitiveInput(field)).toBe(true);
+  });
+
+  it('a permanent latch outranks a lease, whichever came first', () => {
+    const a = live('text');
+    latchSensitiveInput(a);
+    latchSensitiveInputWhile(a, () => false);
+    expect(isLatchedSensitiveInput(a)).toBe(true); // the lease did not downgrade it
+    const b = live('text');
+    latchSensitiveInputWhile(b, () => false);
+    latchSensitiveInput(b);
+    expect(isLatchedSensitiveInput(b)).toBe(true); // the lease is gone
+  });
+
+  it('a newer lease replaces the older predicate', () => {
+    const field = live('text');
+    latchSensitiveInputWhile(field, () => false);
+    latchSensitiveInputWhile(field, () => true);
+    expect(isLatchedSensitiveInput(field)).toBe(true);
+  });
+
+  it('a type flip record, or a live secret type, makes a leased latch permanent', () => {
+    const flipped = live('text');
+    latchSensitiveInputWhile(flipped, () => false);
+    expect(
+      latchSensitiveTypeFlip({ attributeName: 'type', oldValue: 'password', target: flipped }),
+    ).toBe(true);
+    expect(isLatchedSensitiveInput(flipped)).toBe(true);
+    const turned = live('text');
+    latchSensitiveInputWhile(turned, () => false);
+    turned.type = 'password';
+    expect(isSensitiveInput(turned)).toBe(true); // asking latches it for good
+    turned.type = 'text';
+    expect(isLatchedSensitiveInput(turned)).toBe(true);
+  });
+
+  it('ignores a primitive', () => {
+    latchSensitiveInputWhile('x', () => true);
+    expect(isLatchedSensitiveInput('x')).toBe(false);
   });
 });
