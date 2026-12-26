@@ -178,7 +178,8 @@ export function getOrCreateInterceptor<StageMap>(
  */
 export function nextCarrierId(prefix: string, globalObj: object = globalThis): string {
   const carrier = getCarrier(globalObj);
-  const counters = (carrier.idCounters ??= new Map<string, number>());
+  carrier.idCounters ??= new Map<string, number>();
+  const counters = carrier.idCounters;
   const next = (counters.get(prefix) ?? 0) + 1;
   counters.set(prefix, next);
   return `${prefix}${next}`;
