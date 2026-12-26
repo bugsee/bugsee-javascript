@@ -262,20 +262,23 @@ describe('maskSilentFrames (#856)', () => {
     expect(posts.length).toBe(sent + 1);
   });
 
-  it('a focus scan that throws is reported and still pushes (unknown is never unchanged)', async () => {
-    const { el } = crossOrigin();
+  it('a focus scan that throws is reported and pushes every time it fails (unknown is never unchanged)', async () => {
+    crossOrigin();
     const errors: unknown[] = [];
     const { pushed } = compose({ onError: (e: unknown) => errors.push(e) });
-    const before = pushed.length;
     const spy = vi.spyOn(document, 'querySelectorAll').mockImplementation(() => {
       throw new Error('patched');
     });
+    const before = pushed.length;
     window.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 20));
+    const afterOne = pushed.length;
+    window.dispatchEvent(new Event('focus'));
     await new Promise((r) => setTimeout(r, 20));
     spy.mockRestore();
     expect(errors.length).toBeGreaterThan(0);
-    expect(pushed.length).toBeGreaterThan(before);
-    void el;
+    expect(afterOne).toBeGreaterThan(before);
+    expect(pushed.length).toBeGreaterThan(afterOne); // the second failure pushes too
   });
 
   it('a farewell is matched by its instance id even when its source fails admission (the window of an unloading cross-process document)', () => {
@@ -414,11 +417,21 @@ describe('maskSilentFrames (#856)', () => {
       }
       return (original2 as (...a: unknown[]) => void)(t, ...rest);
     }) as never;
+    const host3 = document.body.appendChild(document.createElement('div'));
+    const root3 = host3.attachShadow({ mode: 'open' });
+    crossOrigin(root3);
+    const removed3: string[] = [];
+    const original3 = root3.removeEventListener.bind(root3);
+    root3.removeEventListener = ((t: string, ...rest: unknown[]) => {
+      removed3.push(t);
+      return (original3 as (...a: unknown[]) => void)(t, ...rest);
+    }) as never;
     const { c } = compose({ onError: (e: unknown) => errors.push(e) });
     host.remove(); // disconnected: `roots()` no longer lists it, `all()` still does
     c.stop();
     expect(removed).toContain('load');
     expect(errors).toHaveLength(1); // root2's failure, reported, did not skip the rest
+    expect(removed3).toContain('load'); // a root AFTER the failing one is still cleaned
   });
 
   it('a shadow tracker that cannot list its roots at stop is reported, never thrown', () => {
