@@ -1042,6 +1042,41 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(order).toEqual(['a1', 'a2', 'b1', 'b2']);
   });
 
+  it('a rejected nested flush leaves a timer for the rows still held (a page timer fired synchronously by the sink)', () => {
+    const t = setup();
+    const bridge = t.make();
+    bridge.post('{"b":2,"k":"entry","i":1}');
+    let reentered = false;
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        t.posted.push(raw);
+        if (!reentered) {
+          reentered = true;
+          bridge.post('{"b":2,"k":"entry","i":2}'); // held (flushing), arms a timer
+          for (const fire of t.timers.splice(0)) {
+            fire(); // the page runs it at once: its nested flush is refused
+          }
+        }
+      },
+    };
+    bridge.post('{"b":2,"k":"entry","i":3}');
+    expect(t.timers.length).toBeGreaterThan(0); // the rows left behind are not stranded
+  });
+
+  it('a setTimeout getter that throws on every arm is reported once per bridge', () => {
+    const errors: unknown[] = [];
+    const global = {
+      get setTimeout(): never {
+        throw new Error('hostile getter');
+      },
+    } as unknown as { BugseeBridge?: { post(raw: string): void } };
+    const bridge = createHostBridge({ global, onError: (e) => errors.push(e) });
+    for (let i = 0; i < 10; i += 1) {
+      bridge.post('{"b":2,"k":"entry"}');
+    }
+    expect(errors).toHaveLength(1);
+  });
+
   it('gives up after exactly 40 timers for the life of the bridge, and a later post does not restart it', () => {
     const t = setup();
     const bridge = t.make();

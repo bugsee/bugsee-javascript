@@ -52,7 +52,7 @@ export interface PendingRing {
   beginSession(key: string): RingSession;
   /**
    * Hold one row (already stamped) for `session`. A `secure` replaces the session's earlier `secure`. When full the oldest capture row is
-   * evicted; only if none is left a protected row goes (the oldest `blackout`, then the NEWEST `report` so the oldest are kept, then a `bye`, ...).
+   * evicted; only if none is left a protected row goes (a `blackout` a newer one supersedes (coalesced, no overflow), then the NEWEST `report` so the oldest are kept, then a `bye`, ...).
    * Returns true when such a protected row was sacrificed (an overflow the host reports); false otherwise.
    */
   push(session: RingSession, raw: string, at: number | undefined): boolean;
@@ -78,7 +78,7 @@ const kindOf = (raw: string): Kind => {
     return match === null ? 'row' : (match[1] as Kind);
     /* v8 ignore start -- defensive: the pinned exec on a literal pattern and a string cannot throw */
   } catch {
-    // Defensive (the pinned exec does not throw): an unreadable row is kept like a state message (never aged, never first to be evicted).
+    // Defensive (the pinned exec does not throw): an unreadable row is kept like a state message (never aged).
     return 'blackout';
     /* v8 ignore stop */
   }

@@ -376,7 +376,7 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   during or right after it queues behind them to keep the order. Only one retry chain runs: an overdue replacement retires the old one. A retry that fires from INSIDE a flush (a page timer run
   synchronously by the sink) does not flush again, so a second session's rows never interleave with the batch being sent. A `stop()` from
   inside a flush does not recall the rows that flush already took: they are still delivered, ahead of the `bye` that waits behind them. The
-  retry timer of a stopped bridge is cancelled by `end()` (old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
+  retry chain of a stopped bridge ends at its next tick (`retry` returns once `end()` ran; old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
   once from `end()` when a sink exists.
 
 ## 13. Deferred / open

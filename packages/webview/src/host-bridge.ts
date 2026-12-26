@@ -316,10 +316,15 @@ export function createHostBridge(opts?: {
       leftoverTries = 0;
     } else if (ended) {
       flush(sink); // a stop from inside this flush: its `bye` (held behind the rest) must still reach native
+    } else if (!armed) {
+      // A page timer run synchronously by the sink can fire the timer a post armed during this flush while the nested flush was refused:
+      // nothing would be pending for the rows that are left.
+      arm(true);
     }
     // (rows that arrived DURING the flush were armed by the `post` that pushed them: a flush has no other way to leave rows behind)
   };
 
+  let timerReported = false;
   const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown };
   // The page owns `setTimeout` and a getter on it can throw: it is read inside the guard, at the moment a timer is wanted, never at construction.
   const timer =
@@ -327,9 +332,12 @@ export function createHostBridge(opts?: {
     ((fn: () => void, ms: number): unknown => {
       try {
         const set = realm.setTimeout;
-        return typeof set === 'function' ? set.call(realm, fn, ms) : false; // absent: not set, the caller must not believe one is pending
+        return typeof set === 'function' ? ReflectApply(set, realm, [fn, ms]) : false; // absent: not set, the caller must not believe one is pending
       } catch (error) {
-        onError(error);
+        if (!timerReported) {
+          timerReported = true; // a throwing getter would otherwise report on every arm (the page can make every arm fail)
+          onError(error);
+        }
         return false;
       }
     });
