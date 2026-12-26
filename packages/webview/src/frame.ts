@@ -118,7 +118,7 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   // running copy is told to re-attach its window/document listeners, which the rewrite erased, and this copy starts NO network capture, so
   // fetch is wrapped once and `f` is minted once per document. It still starts its own masking: the marker is a claim by whatever sits on
   // `window` (a same-origin parent can plant one in an about:blank frame before navigating it, and a window is reused across that
-  // navigation), and a claim must never be able to switch masking off. The older copy's composer and guard are retired once this copy's are running (`supersede`), so a frame rewritten N times keeps ONE composer and one set of wrappers.
+  // navigation), and a claim must never be able to switch masking off. The older copy's composer and guard stay alive (nothing on `window` may retire masking, so there is no way for a newer copy to ask): a frame rewritten N times carries N+1 composers, each posting the same rects, and N wrappers on `document.open`/`write` (measured in docs/design/webview-bridge.md section 10).
   const runningGuard = findRunningGuard(win);
   if (runningGuard !== undefined) {
     neverThrow(() => runningGuard.rearm(), onError);
@@ -165,19 +165,7 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       ? neverThrow(() => (seams.startCapture ?? startFrameCapture)(config, onError), onError)
       : undefined;
   guard.end();
-  // This copy's masking half: what an even newer copy retires (the network capture, if any, stays with the copy that started it).
-  const retireMasking = (): void => {
-    neverThrow(() => composer.stop(), onError);
-    guard.dispose();
-    retireGuard(guard);
-  };
-  // Handover, in this order: this copy's composer and guard are already running, THEN the older copy's are retired, so there is never a moment
-  // without masking (and a failed start above returned before this point, leaving the older copy in place). A planted marker's `supersede` is the
-  // page's own function: it retires nothing.
-  if (runningGuard !== undefined) {
-    neverThrow(() => runningGuard.supersede(), onError);
-  }
-  publishGuard(win, guard, retireMasking);
+  publishGuard(win, guard);
   let stopped = false;
   const frame: BugseeWebViewFrame = {
     active: true,
@@ -188,8 +176,10 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       }
       stopped = true;
       neverThrow(() => capture?.stop(), onError);
-      retireMasking();
+      neverThrow(() => composer.stop(), onError);
       clearShadowErrorSink(onError);
+      guard.dispose();
+      retireGuard(guard);
       running = undefined; // only the running frame can be stopped for the first time
     },
   };

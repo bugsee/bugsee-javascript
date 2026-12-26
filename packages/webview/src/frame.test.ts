@@ -289,7 +289,7 @@ describe('the sub-frame script', () => {
       });
       expect(second.active).toBe(true);
       expect(second.capturing).toBe(false);
-      expect(total()).toBe(attached); // ONE composer: the first copy's were re-armed, then retired when the second copy's own masking was running
+      expect(total()).toBe(attached * 2); // the first copy's listeners are back (re-armed) AND the second copy's own masking is attached
       expect(startCapture2).not.toHaveBeenCalled();
       expect(startCapture.mock.calls.length).toBe(startedAt);
       expect(postMessage.mock.calls.length).toBeGreaterThan(posts); // masking started again: a claim on the window never switches it off
@@ -301,71 +301,106 @@ describe('the sub-frame script', () => {
       second.stop();
     });
 
-    it('a frame rewritten N times keeps ONE composer and one live set of probes, and a rect is posted before the older copy is retired', async () => {
-      const { w, d, postMessage, total, erase, dispatches, removals } = live2();
+    it('a frame rewritten N times carries N+1 composers (documented cost): each posts, the older ones stay live, and the marker follows the newest copy', async () => {
+      const { w, d, total, erase, dispatches } = live2();
       const first = launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() });
       live.push(first);
       const attached = total();
-      d.write('x'); // one probe pair (window + document) per live guard
-      const baseline = dispatches.mock.calls.length;
-      expect(baseline).toBe(2);
-      let latest: { stop(): void } = first;
-      for (let n = 0; n < 4; n += 1) {
-        erase(); // the rewrite erased every listener
-        removals.length = 0;
-        const postsBefore = postMessage.mock.calls.length;
+      d.write('x');
+      expect(dispatches.mock.calls.length).toBe(2); // one live guard: one probe on window, one on document
+      for (let n = 1; n <= 3; n += 1) {
+        erase(); // the rewrite erased every listener...
+        d.write('x'); // ...and each live copy's own document wrapper notices and re-attaches its own (the new copy re-arms only the newest older one)
         vi.resetModules();
         const copy = await import('./frame');
-        latest = copy.launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() });
-        live.push(latest);
-        expect(total()).toBe(attached); // one composer's listeners, however many rewrites
-        // fail closed: the NEW copy had already posted its rects when the older copy's composer let go of the window
-        const firstRemoval = removals.find(([type]) => type === 'message');
-        expect(firstRemoval).toBeDefined();
-        expect(Number(firstRemoval?.[1])).toBeGreaterThan(postsBefore);
+        live.push(copy.launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() }));
+        expect(total()).toBe(attached * (n + 1)); // the older composers were re-armed and a new one added: nobody retires an older copy
         dispatches.mockClear();
         d.write('x');
-        expect(dispatches.mock.calls.length).toBe(2); // retired copies' wrappers probe nothing
+        expect(dispatches.mock.calls.length).toBe(2 * (n + 1)); // each live guard probes once per write
       }
-      latest.stop();
     });
 
-    it('a copy that fails to start its masking leaves the older copy running (never fewer than one)', async () => {
+    it('nothing reachable through window.__bugsee_guard can stop masking: the handle has no retire door, and calling every member leaves the composer listening', async () => {
+      const { w, d, total } = live2();
+      live.push(launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() }));
+      const attached = total();
+      const handle = (w as Record<string, Record<string, unknown>>).__bugsee_guard as Record<
+        string,
+        unknown
+      >;
+      expect(Object.keys(handle).sort()).toEqual(['adopt', 'alive', 'rearm']);
+      for (const name of Object.keys(handle)) {
+        if (typeof handle[name] === 'function' && name !== 'adopt') (handle[name] as () => void)();
+      }
+      expect(total()).toBe(attached);
+      // a page handing the handle its own entry takes over the marker only: masking keeps running
+      (handle.adopt as (e: unknown) => void)({ alive: () => true, rearm: () => undefined });
+      expect(total()).toBe(attached);
+    });
+
+    it('a marker planted BEFORE launch with its own adopt is handed an entry that can only report alive and re-arm, never stop anything', () => {
+      const { w, d, total } = live2();
+      let received: Record<string, unknown> | undefined;
+      Object.defineProperty(w, '__bugsee_guard', {
+        value: Object.freeze({
+          alive: () => true,
+          rearm: () => undefined,
+          adopt: (entry: Record<string, unknown>) => {
+            received = entry;
+          },
+        }),
+        configurable: false,
+        writable: false,
+      });
+      live.push(launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() }));
+      const attached = total();
+      expect(attached).toBeGreaterThan(0); // masking runs despite the claim
+      expect(Object.keys(received ?? {}).sort()).toEqual(['alive', 'rearm']);
+      for (const fn of Object.values(received ?? {})) (fn as () => void)();
+      expect(total()).toBe(attached);
+    });
+
+    it('a copy whose composer cannot be created leaves the older copy untouched (returns inert, re-armed, nothing retired)', async () => {
       const { w, d, total, erase } = live2();
       live.push(launchFrameWithSeams({ window: w, document: d }));
       const attached = total();
       erase();
       vi.resetModules();
-      const copy = await import('./frame');
-      const broken = Object.assign(Object.create(d), {
-        querySelectorAll: () => {
-          throw new Error('boom');
+      vi.doMock('./obscuring-composer', async (original) => ({
+        ...(await original<typeof import('./obscuring-composer')>()),
+        createObscuringComposer: () => {
+          throw new Error('no composer');
         },
-      });
-      const second = copy.launchFrameWithSeams({ window: w, document: broken, onError: vi.fn() });
-      live.push(second);
-      // whatever the second did, the first copy's listeners were re-armed and nothing retired them
-      expect(total()).toBeGreaterThanOrEqual(attached);
+      }));
+      try {
+        const copy = await import('./frame');
+        const onError = vi.fn();
+        const second = copy.launchFrameWithSeams({ window: w, document: d, onError });
+        expect(second.active).toBe(false);
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'no composer' }));
+        expect(total()).toBe(attached); // the older copy was re-armed and is the only composer
+      } finally {
+        vi.doUnmock('./obscuring-composer');
+        vi.resetModules();
+      }
     });
 
-    it('stop() then a later copy: the marker is adopted by the new launch (a stopped copy leaves no dead marker behind)', async () => {
+    it('stop() then a later copy: the marker is adopted, so a third copy re-arms the SECOND (not the dead first)', async () => {
       const { w, d, total, erase } = live2();
       const first = launchFrameWithSeams({ window: w, document: d });
       const attached = total();
       first.stop();
-      erase();
+      expect(total()).toBe(0);
       vi.resetModules();
       const copy = await import('./frame');
-      const second = copy.launchFrameWithSeams({ window: w, document: d });
-      live.push(second);
+      live.push(copy.launchFrameWithSeams({ window: w, document: d })); // finds the dead marker: a full launch, then adopts it
       expect(total()).toBe(attached);
-      // a THIRD copy re-arms and supersedes the second one: the marker follows the running copy
       erase();
       vi.resetModules();
       const copy3 = await import('./frame');
-      const third = copy3.launchFrameWithSeams({ window: w, document: d });
-      live.push(third);
-      expect(total()).toBe(attached);
+      live.push(copy3.launchFrameWithSeams({ window: w, document: d }));
+      expect(total()).toBe(attached * 2); // the second copy was found alive and re-armed (it would be 1x if adoption were missing)
     });
 
     it('a marker planted by page script (the right shape, claiming to be alive) cannot switch masking off', () => {

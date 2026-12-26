@@ -51,12 +51,9 @@ export interface GuardHandle {
   readonly alive: () => boolean;
   /** Re-attach the owning launch's listeners (idempotent). */
   readonly rearm: () => void;
-  /**
-   * Retire the owning copy's guard AND composer (a no-op when nothing live backs it). A newer copy calls this only AFTER its own composer and guard run, so
-   * there is no moment without masking; the retired copy's `alive` turns false.
-   */
-  readonly supersede: () => void;
-  /** Hand the marker over to a newer copy: later copies find, re-arm and supersede THAT copy. */
+  // There is deliberately NO way to retire or stop anything through this handle: it sits on the page's `window`, so whatever it offers the page can call
+  // (a same-origin parent can reach a child frame's), and a claim on `window` must never be able to switch masking off.
+  /** Hand the marker over to a newer copy: later copies find and re-arm THAT copy. */
   readonly adopt: (entry: GuardEntry) => void;
 }
 
@@ -64,7 +61,6 @@ export interface GuardHandle {
 export interface GuardEntry {
   readonly alive: () => boolean;
   readonly rearm: () => void;
-  readonly supersede: () => void;
 }
 
 export interface ListenerGuard {
@@ -88,20 +84,14 @@ const captureOf = (options: unknown): boolean =>
     (options as { capture?: unknown }).capture === true);
 
 /** A holder `launch` shares with a second copy: the module's current guard, swapped as launches come and go. */
-const HOLDER: {
-  current: ListenerGuard | undefined;
-  alive: boolean;
-  retire: (() => void) | undefined;
-} = {
+const HOLDER: { current: ListenerGuard | undefined; alive: boolean } = {
   current: undefined,
   alive: false,
-  retire: undefined,
 };
 /** This copy's entry in the marker: its own holder, read live. */
 const ENTRY: GuardEntry = ObjectFreeze({
   alive: () => HOLDER.alive,
   rearm: () => HOLDER.current?.rearm(),
-  supersede: () => HOLDER.retire?.(),
 });
 
 export function createListenerGuard(
@@ -391,14 +381,9 @@ export function createListenerGuard(
  * Publish this launch's guard to a second copy of the bundle in the same window: a NON-CONFIGURABLE, non-writable property, so a page
  * cannot swap it afterwards (the same rule as `__bugsee_bridge`). The holder is the module's; it follows launches and stops of this copy.
  */
-export function publishGuard(
-  win: object | undefined,
-  guard: ListenerGuard,
-  retire?: () => void,
-): void {
+export function publishGuard(win: object | undefined, guard: ListenerGuard): void {
   HOLDER.current = guard;
   HOLDER.alive = true;
-  HOLDER.retire = retire;
   if (win === undefined) {
     return;
   }
@@ -410,9 +395,8 @@ export function publishGuard(
       const handle: GuardHandle = {
         alive: () => slot.alive(),
         rearm: () => slot.rearm(),
-        supersede: () => slot.supersede(),
         adopt: (entry) => {
-          if (isFn(entry?.alive) && isFn(entry.rearm) && isFn(entry.supersede)) {
+          if (isFn(entry?.alive) && isFn(entry.rearm)) {
             slot = entry;
           }
         },
@@ -424,7 +408,7 @@ export function publishGuard(
         enumerable: false,
       });
     } else if (existing.value !== undefined && existing.value !== null) {
-      // A later copy: it was found alive, started its own launch and superseded the older one; now it is the one later copies find.
+      // A later copy: it started its own launch; now it is the one later copies find and re-arm.
       const handle = existing.value as { adopt?: unknown };
       if (isFn(handle.adopt)) {
         handle.adopt(ENTRY);
@@ -438,7 +422,6 @@ export function retireGuard(guard: ListenerGuard): void {
   if (HOLDER.current === guard) {
     HOLDER.current = undefined;
     HOLDER.alive = false;
-    HOLDER.retire = undefined;
   }
 }
 
@@ -453,7 +436,6 @@ export function findRunningGuard(win: object | undefined): GuardHandle | undefin
       handle !== null &&
       isFn(handle.alive) &&
       isFn(handle.rearm) &&
-      isFn(handle.supersede) &&
       handle.alive()
       ? handle
       : undefined;
