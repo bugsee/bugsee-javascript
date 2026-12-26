@@ -54,6 +54,16 @@ export interface Taken {
   readonly dropped: number;
 }
 
+/** What one drain returns: rows of a SINGLE session within the character budget, plus what was dropped and whether more is held. */
+export interface Drained {
+  readonly rows: string[];
+  /** Rows dropped for age (hold time) on the way. */
+  readonly dropped: number;
+  /** Rows dropped because one row alone was longer than the whole budget (a count). */
+  readonly oversize: number;
+  readonly more: boolean;
+}
+
 export interface PendingRing {
   /**
    * Start a session. Rows held by an earlier session of a DIFFERENT transport key are dropped here: they were stamped for a sink the
@@ -70,6 +80,13 @@ export interface PendingRing {
   endSession(session: RingSession): void;
   /** Remove and return the oldest session's rows that are still fresh at `now`; `undefined` when nothing is held. */
   take(now: number | undefined): Taken | undefined;
+  /**
+   * The pull flavour of {@link PendingRing.take} (#840): oldest first, rows of ONE session, at most `maxChars` characters of row text
+   * (each row costs the length of `encode(row)`, the form it is handed out in, plus one for the separator; `encode` defaults to the row
+   * itself). The returned `rows` are the encoded strings. A row whose encoding is longer than `maxChars` can never fit, so it is dropped and counted; a
+   * row that merely does not fit NOW stays at the front for the next drain. Aged rows are dropped as in `take`.
+   */
+  drain(now: number | undefined, maxChars: number, encode?: (raw: string) => string): Drained;
   readonly size: number;
 }
 
@@ -166,6 +183,33 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
           row.kind === 'bye' ||
           row.kind === 'report',
       );
+    },
+    drain(now, maxChars, encode = (raw: string): string => raw): Drained {
+      let dropped = 0;
+      let oversize = 0;
+      const rows: string[] = [];
+      let used = 0;
+      while (held.length > 0 && rows.length === 0) {
+        const first = (held[0] as Held).session;
+        while (held.length > 0 && (held[0] as Held).session === first) {
+          const row = held[0] as Held;
+          if (isAged(row, now)) {
+            dropped += 1;
+          } else {
+            const text = encode(row.raw);
+            if (text.length > maxChars) {
+              oversize += 1;
+            } else if (used + text.length + 1 > maxChars && rows.length > 0) {
+              return { rows, dropped, oversize, more: true };
+            } else {
+              rows.push(text);
+              used += text.length + 1;
+            }
+          }
+          held.shift();
+        }
+      }
+      return { rows, dropped, oversize, more: held.length > 0 };
     },
     take(now): Taken | undefined {
       let dropped = 0;

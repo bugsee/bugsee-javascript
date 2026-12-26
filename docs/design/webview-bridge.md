@@ -390,6 +390,87 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   retry chain of a stopped bridge ends at its next tick (`retry` returns once `end()` ran; old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
   once from `end()` when a sink exists.
 
+## 12b. The late transport: pull + doorbell (#840)
+
+**Problem.** On Android `addJavascriptInterface` and `addWebMessageListener` only take effect at the NEXT page load. When the SDK first
+sees a page that is already loaded, native injects the bundle with `evaluateJavascript` but `BugseeBridge` never appears in that
+document, so there is no sink to flush the held rows (12a) to. Wire frozen 2026-12-26 with the Android and iOS sessions (iOS has no need:
+its handler works at any time). Rows never travel over a port: a page listener registered before ours can see native's handshake event
+first, call `stopImmediatePropagation` and post the same token with its own port, and `isTrusted` is true for page-posted events too.
+
+**Bundle API** (on the closed `__bugsee_bridge` binding, next to `control` and `snapshot`):
+
+- `sink()` returns `"bridge"` (the native sink is attached; after `stop()` the session is inert and it answers `"none"` or `"port"`), `"port"` (it is absent and a doorbell port was adopted) or `"none"`. Never throws.
+- `drain(controlNonce, maxChars)` (amended 2026-12-26) returns the JSON text `{"m":["<wire message>",...],"more":<bool>}`, oldest first,
+  REMOVING what it returns. **Every element of `m` is a JSON STRING** that holds the exact text `BugseeBridge.post` would have received
+  (capture nonce included), so native hands each element to its post receiver UNPARSED (same size limit, same nonce check). Example (one
+  `hello` and one `blackout`; the elements are strings, so the quotes inside them are escaped):
+
+  ```
+  {"m":["{\"n\":\"N\",\"b\":2,\"k\":\"hello\",\"sdk\":\"0.1.0\",\"caps\":[\"log\"],\"session\":\"S\"}","{\"n\":\"N\",\"b\":2,\"k\":\"blackout\",\"a\":false,\"ts\":1}"],"more":false}
+  ```
+
+  A committed answer of the REAL drain with hostile text (quotes, backslashes, newline, an emoji, a raw U+2028) is
+  `packages/webview/fixtures/late-drain-answer.json`; a test regenerates it and compares. `maxChars` bounds the WHOLE answer: the envelope
+  (`{"m":[` and `],"more":false}`, 21 characters at most) plus every element AS ENCODED (the quotes and escapes count) plus one comma between
+  elements is at most `maxChars`; the re-quoting `evaluateJavascript` applies to its own result comes on top. Native passes 262144; a
+  missing, non-finite or non-number value means 262144, and so does one that floors to 21 or less. A `maxChars` that cannot hold the envelope (21 or less) is not a limit: it means 262144. A single message whose encoding does not
+  fit with the envelope can never be returned: it is dropped and reported
+  (`onError({kind:'drain_message_too_large', count})`, told ONCE per launch: the page chooses how often it drains). That drop applies to
+  `hello`, `bye`, `blackout`, `report` and `secure` too (a native that passes a small `maxChars` loses them). `more` is true when rows remain. A drain **never mixes sessions**: it returns the
+  oldest session's rows only (the leftovers of a stopped session, then the new session whose first row is its `hello`), so native keeps
+  `hello` rows by kind when it discards a drain after a relaunch. The 4 s hold-time age drop (12a) is applied at drain, only capture rows age out (`hello`, `bye`,
+  `blackout`, `report` and `secure` are exempt), and the first drop is reported as `{kind:'stale_rows_dropped', count}` (once per launch). A stopped launch
+  hears no more reports from a pull. It never throws (an error answers
+  `{"m":[],"more":false}`).
+- The queue is the 12a ring. It exists whenever `BugseeBridge` is absent, with or without a token; the control token stays withheld from
+  `hello` there (12a; `webview-bridge-auth.md` D-A1, "Withheld when no sink is attached").
+
+**Handshake and doorbell.** Launch option `latePortToken` (a one-time 128-bit base64url string) appears ONLY in the copy native injects
+with `evaluateJavascript`, never in a document-start script; absent means no listener and no port. While no sink is attached the bundle
+listens (capture phase; and only while the bundle owns `__bugsee_bridge`, so a page-planted binding gets no doorbell) for a window `message` whose data is EXACTLY the token (constant-time compare), whose `origin` is `""`, whose
+`source` is `null` and that carries a port. The first such event is adopted, its propagation stopped (listeners after ours do not see the token or the port), the listener removed, and the token is worthless; there is
+no second adoption on that page (the port survives `stop()` and a relaunch: one handshake per page). `origin === "" && source === null` is
+a cheap filter, NOT security (a page can read the token if it listens first). An event that carries the token but fails the filter is
+reported once per launch (`{kind:'late_port_rejected', reason}`) and the bundle keeps listening; any other page message is ignored
+silently. The bundle never reads from the port. It posts the string `"1"` through a `MessagePort.prototype.postMessage` PINNED at module
+load when the queue goes from empty to non-empty (re-armed by a drain that empties it), and at once at adoption if rows are waiting. No
+rows, no nonce and no secret ever go over the port; control stays on `evaluateJavascript`.
+
+**Native.** After injecting the bundle it calls `sink()`: `"bridge"` is done; `"none"` means create a `WebMessageChannel` and
+`postWebMessage(token, [port1])` to the main frame (API 26+). On a doorbell it drains repeatedly while `more` (at most about 4 reads a
+second, parsing off the main thread). It ALSO drains on a slow timer (about 1 s, under the 4 s age drop) while `sink()` is `"port"` or
+`"none"`, so a hijacked or blocked doorbell costs latency only and API < 26 gets row capture with no channel. On `stop` native ignores
+doorbells and stops polling but keeps the channel. If a host relaunches the bundle that is still in the page, `sink()` is `"port"`, native
+reuses the channel, discards one full drain (the stopped session's leftovers, its `bye` included) and goes on; the relaunch emits a fresh
+`hello` with a new session id, which a drain returns in a separate read. Android does not relaunch a running bundle. On a document change
+the channel is closed and the new document restarts at `sink()`.
+
+**The drain secret (amended 2026-12-26).** `drain` takes a `controlNonce` as its first argument, the secret that guards `control()`: it
+reaches the bundle only from native (the injected options), is never posted and is held only in the bundle's closure (compared through
+intrinsics pinned at load, so a replaced `String.prototype.charCodeAt` does not see it). The compare is constant time. A missing, wrong or
+non-string argument (the `latePortToken` included), or a document with no accepted launch that carried a non-empty `controlNonce`, answers `null`, removes nothing
+and is reported once per launch through `onError` as `{kind:'drain_rejected'}`.
+
+*Which nonce.* The secret is the `controlNonce` of the FIRST launch of the document that the bundle ACCEPTED with a non-empty nonce, pinned
+for the life of the document: it outlives `stop()` (native drains the stopped session's leftovers) and a later `launch` (the page's, or a
+relaunch with another nonce) cannot replace it. A second copy of the bundle in the same document (an `evaluateJavascript` copy next to the
+document-start copy, each given its OWN nonce) does not change that, and it is NOT a working second SDK. Each copy bundles its own core, but
+the carrier (`window.__BUGSEE__`, keyed by SDK version) is shared: the second copy's first `launch` THROWS `TypeError: Cannot redefine
+property: lifecycleListener` (the carrier's lifecycle slot is already sealed by the first copy) before its options are read, so its nonce is
+never adopted, and `__bugsee_bridge` (a non-configurable binding) stays the first copy's. So native passes to `drain` the nonce it gave the
+copy whose launch ran FIRST in that document: with the document-start copy first and an injected copy later, the document-start copy's
+nonce (the injected copy's own nonce gets `null` and `{kind:'drain_rejected'}` on the first copy's `onError`); with an injected copy first
+(no document-start copy ran), the injected copy's. If the first copy was stopped and the second copy launches again (a retry after the
+throw), that launch runs live but its rows land in its own private ring and can never be drained: `__bugsee_bridge`, `drain`, `control` and
+`sink` stay the first copy's (stopped, inert) session. Native must not inject a second copy to restart capture in a document whose first
+copy was stopped; a navigation (a new document, new bundle state) is the way. The bundle assumes one drain nonce per DOCUMENT, not per
+WebView and not per copy. `control()` uses the current launch's token, which is the same nonce while native does not relaunch with another.
+
+**Stated limits.** `drain` encodes with the `JSON.stringify` the bundle captured when it was evaluated: on a late page a `JSON.stringify` the page replaced BEFORE injection can make it fail (the answer is then the empty one while rows remain). A page that ran before the bundle may have tampered with built-ins or planted a fake `BugseeBridge` or
+`__bugsee_bridge` (already true for late injection). `sink()` is callable by any page script, like `snapshot()`, and only says which transport is in use; `drain` needs the `controlNonce`, so a page that
+has not seen the injected options cannot read or consume held rows, except a page that tampered with built-ins (`Object.keys` and the like) BEFORE the bundle was injected, which can see the options object as the bundle reads it (the stated limit above) (a page-planted sink on a late Android page could still receive new ones). Where the host declares a `webkit` transport the sink exists from the start and nothing is held, so there is nothing to drain. A forged doorbell costs one rate-limited read.
+
 ## 13. Deferred / open
 
 - **Cordova, HarmonyOS** receivers + channels (D6). The **iOS (WKScriptMessageHandler) channel is BUILT on the
