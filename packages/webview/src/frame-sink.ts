@@ -16,6 +16,13 @@ export type FrameSinkTransport = 'webkit' | 'android';
 export const FRAME_SINK_RING = 64;
 
 const RETRY_MS = 250;
+
+/**
+ * A buffered row older than this when the sink appears is DROPPED, not sent: native discards a frame row whose `ts` is more than 5 s old
+ * (except `resource` rows), and a row is posted at the moment it is captured, so its age is its time in the ring. 4 s leaves a 1 s
+ * margin for the post itself.
+ */
+export const FRAME_RING_MAX_AGE_MS = 4000;
 const RETRY_LIMIT = 40;
 
 /** A write-only channel: post a wire string. Never throws. */
@@ -33,6 +40,8 @@ export function createFrameSink(opts: {
   global: unknown;
   transport: FrameSinkTransport;
   maxBuffer?: number;
+  /** Clock for the age of buffered rows (tests); `Date.now` by default. */
+  now?: () => number;
   /** Timer seam for the late-attach retry (tests); the realm's `setTimeout` by default. */
   setTimeout?: (fn: () => void, ms: number) => unknown;
   onError?: (error: unknown) => void;
@@ -40,7 +49,9 @@ export function createFrameSink(opts: {
   const global = opts.global as FrameGlobal | undefined;
   const maxBuffer = opts.maxBuffer ?? FRAME_SINK_RING;
   const onError = guardedSink(opts.onError);
-  const ring: string[] = [];
+  const ring: Array<{ raw: string; at: number }> = [];
+  const clock = opts.now ?? ((): number => Date.now());
+  let armed = false;
   let pinned: ((raw: string) => void) | undefined;
   let reportedProbeError = false;
 
@@ -75,8 +86,12 @@ export function createFrameSink(opts: {
   };
 
   const drain = (sink: (raw: string) => void): void => {
+    const at = clock();
     while (ring.length > 0) {
-      send(sink, ring.shift() as string);
+      const row = ring.shift() as { raw: string; at: number };
+      if (at - row.at <= FRAME_RING_MAX_AGE_MS) {
+        send(sink, row.raw); // an older row is dropped: native would discard it, and a stale row must not look current
+      }
     }
   };
   const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown } | undefined;
@@ -97,12 +112,14 @@ export function createFrameSink(opts: {
   // Rows buffered before the object exists are delivered when it appears, even if the frame never posts again (a frame that only
   // fetches at load). Bounded and quiet: giving up is not an error (the sink is one-way, silence means nothing).
   const retry = (): void => {
+    armed = false;
     pinned ??= find();
     if (pinned !== undefined) {
       drain(pinned);
       return;
     }
     if (ring.length > 0 && retries++ < RETRY_LIMIT && typeof timer === 'function') {
+      armed = true;
       timer(retry, RETRY_MS);
     }
   };
@@ -114,11 +131,14 @@ export function createFrameSink(opts: {
     post(raw: string): void {
       pinned ??= find();
       if (pinned === undefined) {
-        ring.push(raw);
+        const at = clock();
+        ring.push({ raw, at });
         if (ring.length > maxBuffer) {
           ring.shift();
         }
-        if (ring.length === 1 && typeof timer === 'function') {
+        if (!armed && typeof timer === 'function') {
+          armed = true;
+          retries = 0;
           timer(retry, RETRY_MS);
         }
         return;
