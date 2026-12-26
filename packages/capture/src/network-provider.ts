@@ -257,9 +257,9 @@ class NetworkCaptureProvider extends CaptureProviderBase {
         if (isResource && event.type === 'before') {
           // A filter that rewrote the `before` into an invalid one (a changed id, a non-finite time, and on a bridge row a missing or
           // earlier-than-start `finish`) drops the pair.
+          const bridge = event.finish !== undefined;
           if (out !== null) {
             const finish = out.finish;
-            const bridge = event.finish !== undefined;
             if (
               out.id !== event.id ||
               !NumberIsFinite(out.timestamp) ||
@@ -269,14 +269,29 @@ class NetworkCaptureProvider extends CaptureProviderBase {
               out = null;
             }
           }
-          this.#resourcePair = { id: event.id, kept: out !== null, finish: out?.finish };
+          if (out !== null && !bridge) {
+            // `finish` is bridge-only: a stored `before` never carries it, whatever a filter added.
+            const { finish: _drop, ...stored } = out;
+            out = stored;
+          }
+          this.#resourcePair = {
+            id: event.id,
+            kept: out !== null,
+            finish: bridge ? out?.finish : undefined,
+          };
         }
         if (isCompleteOfPair) {
           const pair = this.#pairOfComplete as { id: string; finish: number | undefined };
           // On a bridge pair the complete's timestamp is the finish the `before` carried, whatever a filter did to it.
           const written = out ?? sanitize(event);
           const timestamp = pair.finish ?? written.timestamp;
-          this.capture('network', timestamp, { ...written, id: pair.id, timestamp });
+          this.capture('network', timestamp, {
+            ...written,
+            id: pair.id,
+            type: 'complete',
+            mechanism: 'resource',
+            timestamp,
+          });
         } else if (out !== null) {
           this.capture('network', out.timestamp, out);
         }

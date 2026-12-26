@@ -194,12 +194,53 @@ describe('createNetworkCaptureProvider', () => {
       expect(JSON.stringify(rows)).not.toContain('finish');
     });
 
+    it('a filter cannot put finish on a stored pair, nor bend the complete via a made-up one (bridge-only)', async () => {
+      const stored = pairOf('p1').map((e) => {
+        const { finish: _f, ...rest } = e;
+        return rest as NetworkEvent;
+      });
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = (e) => (e.type === 'before' ? { ...e, finish: Number.NaN } : e);
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of stored) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.timestamp])).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('finish');
+    });
+
+    it('the written complete stays a resource complete whatever a filter did to its type or mechanism', async () => {
+      const store = mkStore();
+      const source = mkSource();
+      const filters = createFilterStore(vi.fn());
+      filters.network = (e) =>
+        e.type === 'complete' ? { ...e, type: 'error', mechanism: 'fetch' } : e;
+      publishFilters(filters);
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of pairOf('p1')) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.mechanism])).toEqual([
+        ['before', 'resource'],
+        ['complete', 'resource'],
+      ]);
+    });
+
     it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {
       for (const tamper of [
         (e: NetworkEvent) => ({ ...e, finish: undefined }),
         (e: NetworkEvent) => ({ ...e, finish: Number.NaN }),
         (e: NetworkEvent) => ({ ...e, finish: e.timestamp - 1 }),
         (e: NetworkEvent) => ({ ...e, id: 'other' }),
+        (e: NetworkEvent) => ({ ...e, timestamp: Number.NaN }),
       ]) {
         expect(await run((e) => (e.type === 'before' ? tamper(e) : e), pairOf('p1'))).toEqual([]);
       }

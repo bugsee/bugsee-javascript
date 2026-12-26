@@ -196,6 +196,8 @@ interface Claim {
   at?: number;
   /** When a failure source last reported this URL failed (an element `error` event), if it did. */
   failedAt?: number;
+  /** The failure's own stamp on the performance clock, when the source gave a plausible one. */
+  failedOwnAt?: number;
 }
 
 interface Held {
@@ -300,12 +302,15 @@ class ResourceTimingSourceImpl
         const claim: Claim = { ...previous };
         if (failures) {
           // A failure source (#492) marks the URL failed; it never makes a later successful `other` load look like a claimed transport.
-          // The failure's OWN time when the source stamped one on the performance clock's epoch (a failure replayed after launch from the
-          // early buffer was observed long after it happened); the observation time otherwise.
-          const own =
-            typeof event.timestamp === 'number' ? event.timestamp - this.#timeOrigin : Number.NaN;
-          if (stage === 'error')
-            claim.failedAt = NumberIsFinite(own) && own >= 0 && own <= now ? own : now;
+          // Two times: when it was OBSERVED, and the failure's OWN stamp when the source gave a plausible one on the performance clock's
+          // epoch (a failure replayed after launch from the early buffer was observed long after it happened). An entry is claimed when
+          // EITHER falls in its window, so a stepped wall clock cannot hide a live failure and a late replay is still matched.
+          if (stage === 'error') {
+            claim.failedAt = now;
+            const own =
+              typeof event.timestamp === 'number' ? event.timestamp - this.#timeOrigin : Number.NaN;
+            if (NumberIsFinite(own) && own <= now) claim.failedOwnAt = own; // a stamp from the future is not trusted
+          }
         } else if (previous?.at === undefined || stage === 'before') {
           // `at` is when the request began (a later message / close must not move it past an entry that started earlier).
           claim.at = now;
@@ -410,10 +415,9 @@ class ResourceTimingSourceImpl
         const start = num(entry.startTime) ?? 0;
         // The failure is reported at about the entry's END (an element `error` event), after its start and not long after its end.
         const end = start + (num(entry.duration) ?? 0);
-        const failedClaim =
-          claim?.failedAt !== undefined &&
-          claim.failedAt >= start - CLAIM_SLACK_MS &&
-          claim.failedAt <= end + FAILURE_WINDOW_MS;
+        const within = (at: number | undefined): boolean =>
+          at !== undefined && at >= start - CLAIM_SLACK_MS && at <= end + FAILURE_WINDOW_MS;
+        const failedClaim = within(claim?.failedAt) || within(claim?.failedOwnAt);
         // The failed-resource source (#492) already wrote this failure, with richer detail: not a second row for it, whatever the
         // status (a refused connection is status 0 in Chromium, and a cross-origin one is hidden everywhere).
         if (failedClaim) continue;

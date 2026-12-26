@@ -975,4 +975,15 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     t.fire();
     expect(t.rows).toEqual([]);
   });
+
+  it('a stamp before the origin is ignored (observation time is used), and a stepped-back wall clock cannot hide a live failure', () => {
+    const f = source('fetch');
+    const t = setup({}, { failureSources: [f.src] }); // timeOrigin 5000
+    t.push(entry({ responseStatus: 404 })); // start 4900 end 4950
+    // an own stamp BEFORE the origin (negative on the performance clock) and a stamp stepped far back both fall outside the window,
+    // but the observation time still claims the live failure
+    f.emit('error', { url: 'https://cdn.example.com/a.png?v=1', timestamp: 1 });
+    t.fire();
+    expect(t.rows).toEqual([]);
+  });
 });

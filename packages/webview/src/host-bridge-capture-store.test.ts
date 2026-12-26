@@ -121,4 +121,21 @@ describe('createHostBridgeCaptureStore', () => {
     expect(() => store.clear()).not.toThrow();
     expect(msgs()).toEqual([]); // neither posts
   });
+
+  it('shares one mono ONLY between a resource before and its complete (#831): other network rows, other types and a lone complete read their own', () => {
+    const { bridge, msgs } = recordingBridge();
+    let t = 0;
+    const store = createHostBridgeCaptureStore({ bridge, now: () => ++t, timeOrigin: 900 });
+    const resource = (type: 'before' | 'complete') =>
+      JSON.stringify({ mechanism: 'resource', type, id: 'p1' });
+    const fetchRow = (type: 'before' | 'complete') =>
+      JSON.stringify({ mechanism: 'fetch', type, id: 'f1' });
+    store.add(rec('network', resource('before'))); // 1, opens
+    store.add(rec('network', resource('complete'))); // shares 1
+    store.add(rec('network', fetchRow('before'))); // own (2)
+    store.add(rec('network', fetchRow('complete'))); // own (3)
+    store.add(rec('log', '"x"')); // own (4)
+    store.add(rec('network', resource('complete'))); // lone complete: own (5)
+    expect(msgs().map((m) => m.mono)).toEqual([1, 1, 2, 3, 4, 5]);
+  });
 });
