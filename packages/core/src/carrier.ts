@@ -124,6 +124,8 @@ export interface BugseeCarrier {
   liveInstanceRoots?: Map<string, number>;
   /** Service manifests contributed by extensions / other packages; run against the launched container. */
   serviceManifests?: ServiceManifest[];
+  /** Per-prefix id counters of {@link nextCarrierId}. */
+  idCounters?: Map<string, number>;
 }
 
 type CarrierHost = { [CARRIER_PROPERTY]?: Record<string, BugseeCarrier> };
@@ -168,6 +170,18 @@ export function getOrCreateInterceptor<StageMap>(
   const created = factory();
   interceptors.set(name, created as Interceptor<unknown>);
   return created;
+}
+
+/**
+ * The next id of a per-realm sequence (`p1`, `p2`, ...): the counter lives on the carrier, so a stop() and a later launch() in the
+ * same document never repeat an id (the interceptors' own counters live on their carrier singletons and behave the same way).
+ */
+export function nextCarrierId(prefix: string, globalObj: object = globalThis): string {
+  const carrier = getCarrier(globalObj);
+  const counters = (carrier.idCounters ??= new Map<string, number>());
+  const next = (counters.get(prefix) ?? 0) + 1;
+  counters.set(prefix, next);
+  return `${prefix}${next}`;
 }
 
 /**

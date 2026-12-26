@@ -160,4 +160,50 @@ describe('createHostBridgeCaptureStore', () => {
     store.add(rec('network', wrapped('complete'))); // shares 3
     expect(msgs().map((m) => m.mono)).toEqual([1, 2, 3, 3]);
   });
+  describe('the envelope origin `o` (native drops every row without one)', () => {
+    const originOf = (perf: unknown, opts: { now?: () => number; timeOrigin?: number } = {}) => {
+      vi.stubGlobal('performance', perf);
+      const { bridge, msgs } = recordingBridge();
+      const store = createHostBridgeCaptureStore({ bridge, ...opts });
+      store.add(rec('log', '"x"'));
+      store.add(rec('log', '"y"'));
+      vi.unstubAllGlobals();
+      return msgs().map((m) => m.o);
+    };
+
+    it('is performance.timeOrigin when the engine has one, read once', () => {
+      let reads = 0;
+      const perf = {
+        now: () => 5,
+        get timeOrigin() {
+          reads += 1;
+          return 1_700_000_000_000;
+        },
+      };
+      expect(originOf(perf)).toEqual([1_700_000_000_000, 1_700_000_000_000]);
+      expect(reads).toBe(1);
+    });
+
+    it('falls back to the wall clock minus performance.now() when timeOrigin is missing, zero or not a number', () => {
+      vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+      for (const timeOrigin of [undefined, 0, Number.NaN, 'x' as never]) {
+        expect(originOf({ now: () => 5_000, timeOrigin })).toEqual([
+          1_800_000_000_000 - 5_000,
+          1_800_000_000_000 - 5_000,
+        ]);
+      }
+    });
+
+    it('is never an out-of-range date: the wall clock at creation replaces it', () => {
+      vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+      expect(originOf({ now: () => 5_000, timeOrigin: 9e15 })).toEqual([
+        1_800_000_000_000 - 5_000,
+        1_800_000_000_000 - 5_000,
+      ]);
+    });
+
+    it('an injected timeOrigin wins', () => {
+      expect(originOf({ now: () => 5, timeOrigin: 1 }, { timeOrigin: 900 })).toEqual([900, 900]);
+    });
+  });
 });

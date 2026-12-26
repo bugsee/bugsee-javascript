@@ -1,6 +1,7 @@
 import { type CaptureStore, createStreamingCaptureStore } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
-import { JSONParse } from '@bugsee/util';
+import { JSONParse, MathAbs, resolveTimeOrigin } from '@bugsee/util';
+import { MAX_DATE_MS } from './frame-capture';
 import type { HostBridge } from './host-bridge';
 import { encode, entryMessage } from './protocol';
 
@@ -53,12 +54,23 @@ const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | unde
  *  bridge sink + the WebView wire codec (`encode(entryMessage(...))`). */
 export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions): CaptureStore {
   const { bridge } = opts;
+  // The envelope's `o` is read ONCE, and native drops every row that has none: an engine without `performance.timeOrigin` (or with a zero or
+  // non-number one) gets the wall clock minus `performance.now()`, and a value outside the JS date range is replaced the same way (as the
+  // sub-frame sink does).
+  const perf = (
+    globalThis as unknown as { performance?: { now?: () => number; timeOrigin?: unknown } }
+  ).performance;
+  const resolved = opts.timeOrigin ?? resolveTimeOrigin(perf);
+  const timeOrigin =
+    MathAbs(resolved) <= MAX_DATE_MS
+      ? resolved
+      : Date.now() - (opts.now?.() ?? (typeof perf?.now === 'function' ? perf.now() : 0));
   return createStreamingCaptureStore({
     post: (raw) => bridge.post(raw),
     // Provenance (`redacted`) is carried through by the core store per the injected redactedFor.
     encodeEntry: (e) => encode(entryMessage(e)),
     now: opts.now,
-    timeOrigin: opts.timeOrigin,
+    timeOrigin,
     seq: opts.seq,
     paused: opts.paused,
     redactedFor: opts.redactedFor,

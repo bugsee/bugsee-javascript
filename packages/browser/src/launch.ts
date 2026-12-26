@@ -1925,6 +1925,7 @@ async function buildLaunchGuarded(
       resourceEnv.addEventListener !== undefined
         ? createResourceErrorSource(resourceEnv as ResourceErrorEnv, {
             ...(earlyResources !== undefined ? { early: earlyResources } : {}),
+            ...(carrier !== undefined ? { carrier } : {}),
           })
         : undefined;
     if (resourceErrorSource !== undefined) {

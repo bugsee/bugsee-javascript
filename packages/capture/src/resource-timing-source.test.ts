@@ -1165,4 +1165,18 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     t.fire();
     expect(t.rows).toEqual([]);
   });
+  it('ids continue across a relaunch on the same carrier (a stop and a launch in one document never repeat p1)', () => {
+    const carrier = {};
+    const idsOf = (): string[] => {
+      const t = setup({}, { carrier });
+      t.push(entry({ responseStatus: 200 }));
+      t.off();
+      return t.rows.map(([, e]) => e.id);
+    };
+    expect(idsOf()).toEqual(['p1', 'p1']);
+    expect(idsOf()).toEqual(['p2', 'p2']);
+    const other = setup({}, { carrier: {} });
+    other.push(entry({ responseStatus: 200 }));
+    expect(other.rows[0]?.[1].id).toBe('p1');
+  });
 });

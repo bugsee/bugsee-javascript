@@ -1,4 +1,4 @@
-import { InterceptorBase } from '@bugsee/core';
+import { InterceptorBase, nextCarrierId } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { MathMax, MathMin, NumberIsFinite, sha256HexSyncShort } from '@bugsee/util';
 import { absolutizeUrl } from './absolutize-url';
@@ -64,6 +64,8 @@ export interface ResourceTimingEnv {
 }
 
 export interface ResourceTimingSourceOptions {
+  /** The realm carrier the `p<n>` ids count on (default `globalThis`): a relaunch in the same document continues the sequence. */
+  carrier?: object;
   /** Sources whose rows mark a URL as already reported (the sse and sendBeacon leaves, via the umbrella). */
   claims?: readonly NetworkSource[];
   /** Sources that report FAILED loads (the #492 resource-error source): any `error` row marks the URL failed. */
@@ -259,7 +261,6 @@ class ResourceTimingSourceImpl
   readonly #sessionStart: number;
   readonly #timeOrigin: number;
   #timer: unknown;
-  #counter = 0;
   /** Rows admitted this SESSION (survives stop/start of the source). */
   #admitted = 0;
   #limitReported = false;
@@ -524,8 +525,7 @@ class ResourceTimingSourceImpl
     if (!this.#admit()) return;
 
     const name = entry.name as string;
-    this.#counter += 1;
-    const id = `p${this.#counter}`;
+    const id = nextCarrierId('p', this.#options.carrier);
     const base = {
       id,
       sequence: id,
