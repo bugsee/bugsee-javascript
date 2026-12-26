@@ -1,5 +1,7 @@
 import { type CaptureStore, createStreamingCaptureStore } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
+import { JSONParse, MathAbs, resolveTimeOrigin } from '@bugsee/util';
+import { MAX_DATE_MS } from './frame-capture';
 import type { HostBridge } from './host-bridge';
 import { encode, entryMessage } from './protocol';
 
@@ -26,19 +28,52 @@ export interface HostBridgeCaptureStoreOptions {
   redactedFor?: (type: FileType) => boolean;
 }
 
+// The two rows of a sub-resource pair (#831) go out back to back with ONE `mono` reading: the `before` opens, the `complete` closes.
+// Only `mechanism: "resource"` network rows are paired; every other entry reads its own `mono`.
+const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | undefined => {
+  // A cheap text guard first (this runs for every network entry), then the row itself: a header or body that merely CONTAINS
+  // the text must not pair a fetch.
+  if (type !== 'network' || !serialized.includes('"mechanism":"resource"')) return undefined;
+  let parsed: { data?: unknown };
+  try {
+    parsed = JSONParse(serialized) as typeof parsed;
+  } /* v8 ignore next 3 -- defensive: `serialized` is the capture store's own JSON.stringify output, always parseable (and the parser is the pinned intrinsic) */ catch {
+    return undefined;
+  }
+  // The stored record is `{timestamp, data}` (the row is its `data`); a bare row is read as itself.
+  const row = (parsed?.data !== undefined ? parsed.data : parsed) as {
+    mechanism?: unknown;
+    type?: unknown;
+  } | null;
+  if (row === null || typeof row !== 'object' || row.mechanism !== 'resource') return undefined;
+  return row.type === 'before' ? 'open' : row.type === 'complete' ? 'close' : undefined;
+};
+
 /** Build the streaming capture store that posts every entry across the WebView boundary. Delegates the
  *  store logic to core's transport-agnostic `createStreamingCaptureStore`; the WebView specifics are the
  *  bridge sink + the WebView wire codec (`encode(entryMessage(...))`). */
 export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions): CaptureStore {
   const { bridge } = opts;
+  // The envelope's `o` is read ONCE, and native drops every row that has none: an engine without `performance.timeOrigin` (or with a zero or
+  // non-number one) gets the wall clock minus `performance.now()`, and a value outside the JS date range is replaced the same way (as the
+  // sub-frame sink does).
+  const perf = (
+    globalThis as unknown as { performance?: { now?: () => number; timeOrigin?: unknown } }
+  ).performance;
+  const resolved = opts.timeOrigin ?? resolveTimeOrigin(perf);
+  const timeOrigin =
+    MathAbs(resolved) <= MAX_DATE_MS
+      ? resolved
+      : Date.now() - (opts.now?.() ?? (typeof perf?.now === 'function' ? perf.now() : 0));
   return createStreamingCaptureStore({
     post: (raw) => bridge.post(raw),
     // Provenance (`redacted`) is carried through by the core store per the injected redactedFor.
     encodeEntry: (e) => encode(entryMessage(e)),
     now: opts.now,
-    timeOrigin: opts.timeOrigin,
+    timeOrigin,
     seq: opts.seq,
     paused: opts.paused,
     redactedFor: opts.redactedFor,
+    pairedMono,
   });
 }

@@ -161,6 +161,7 @@ const RESET_OPTIONS: readonly string[] = [
   'captureLogs',
   'captureLogsLevel',
   'captureNetwork',
+  'captureResourceTiming',
   'captureNetworkBodies',
   'captureNetworkBodyWithoutType',
   'captureNetworkDefaultSanitizer',
