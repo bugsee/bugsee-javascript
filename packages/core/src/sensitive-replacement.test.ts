@@ -1310,6 +1310,106 @@ describe('replacements already returned survive the cap for the window (#803 ite
       expect(isLatchedSensitiveInput(fill(sibling))).toBe(true); // and so is anything under the parent: over-matching, by design
     });
 
+    /** Push the books past MAX_EVICTED_ADDS: 17 bursts of 70 empties under an unrelated parent. */
+    const overflow = () => {
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      }
+    };
+
+    it('the trace keeps the NEWEST time: an older add pushed out later does not cut it short', () => {
+      const parent = div();
+      const holder = under(div(input({ type: 'checkbox' })), parent); // older, input-bearing: evicted after the empties
+      latchSensitiveReplacements([addition(parent, holder)]);
+      advance(500);
+      const skeleton = under(div(), parent); // newer, empty: evicted first
+      latchSensitiveReplacements([addition(parent, skeleton)]);
+      latchSensitiveReplacements([
+        addition(
+          div(),
+          ...empties(70),
+          ...Array.from({ length: 300 }, () => div(input({ type: 'text' }))),
+        ),
+      ]);
+      overflow();
+      advance(800); // t = 1300: the holder's window is over, the skeleton's is not
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('the trace map is bounded (1024): the oldest trace is let go', () => {
+      for (let i = 0; i < 40; i += 1) {
+        // 100 adds, each under its OWN parent: all pushed through the books, each overflow leaves one trace
+        const parents = Array.from({ length: 100 }, () => div());
+        latchSensitiveReplacements(parents.map((p) => addition(p, div())));
+      }
+      expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
+    });
+
+    it('traces and evicted adds, out of order or not, are all let go by the timer sweep', () => {
+      vi.useFakeTimers();
+      try {
+        const parent = div();
+        latchSensitiveReplacements([
+          addition(parent, under(div(input({ type: 'checkbox' })), parent)),
+        ]);
+        advance(500);
+        latchSensitiveReplacements([
+          addition(
+            div(),
+            ...empties(70),
+            ...Array.from({ length: 300 }, () => div(input({ type: 'text' }))),
+          ),
+        ]);
+        overflow();
+        expect(rememberedReplacementCount()).toBeGreaterThan(1024);
+        advance(1500);
+        vi.advanceTimersByTime(1500);
+        expect(rememberedReplacementCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the sweep reschedules for the evicted adds and traces that are still within the window, then lets them go', () => {
+      vi.useFakeTimers();
+      try {
+        latchSensitiveReplacements([addition(div(), div())]); // t = 0: the first sweep is due at 1050
+        advance(600);
+        vi.advanceTimersByTime(600);
+        overflow(); // t = 600: evicted adds and traces, newer than the first sweep
+        advance(450);
+        vi.advanceTimersByTime(450); // t = 1050: the sweep runs, finds them live, and sets the next one
+        expect(rememberedReplacementCount()).toBeGreaterThan(1024);
+        advance(700);
+        vi.advanceTimersByTime(700); // t = 1750: past their window
+        expect(rememberedReplacementCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a trace names the LOST parent of a nested add: a new wrapper under it is still anchored after the overflow', () => {
+      const parent = div();
+      const outer = under(div(input({ type: 'checkbox' })), parent); // a holder: stays in the books
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, outer)]);
+      const inner = under(div(), outer); // empty, matched through `outer`; evicted, and then pushed out of the evicted books
+      latchSensitiveReplacements([addition(outer, inner)]);
+      overflow();
+      const fresh = under(div(), parent);
+      expect(isLatchedSensitiveInput(fill(fresh))).toBe(true);
+    });
+
+    it('a trace under a parent that is NOT lost matches nothing', () => {
+      const quiet = div();
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(quiet, ...empties(70))]); // overflow, each under `quiet`
+      }
+      latchSensitiveReplacements([removal(div(), secret())]); // a loss elsewhere
+      const child = under(div(), quiet);
+      expect(isLatchedSensitiveInput(fill(child))).toBe(false);
+    });
+
     it('an add that was NOT matched by place leaves its trace under its own parent: the loss that comes later still finds the fill', () => {
       const parent = div();
       const skeleton = under(div(), parent);

@@ -1,4 +1,4 @@
-import { ArrayFrom, ObjectGetOwnPropertyDescriptor, startQuietTimer } from '@bugsee/util';
+import { ArrayFrom, MathMax, ObjectGetOwnPropertyDescriptor, startQuietTimer } from '@bugsee/util';
 import {
   isLatchLeased,
   isSensitiveInput,
@@ -408,7 +408,11 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added): void => {
   mem.evicted.delete(oldNode);
   const under = old.done === true ? old.lostAt : old.parent;
   if (under !== undefined && under !== null) {
-    mem.evictedUnder.set(under, old.at);
+    // the newest time wins: the evicted adds are not in time order (empties go before holders), and an older one must not cut a trace short
+    mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
+    if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
+      mem.evictedUnder.delete(mem.evictedUnder.keys().next().value as unknown); // bounded: past this the oldest trace is let go
+    }
   }
 };
 
@@ -481,10 +485,10 @@ const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
   expireMap(mem.evictedUnder, now);
   for (const [node, entry] of mem.evicted) {
-    if (now - entry.at <= SWAP_WINDOW_MS) {
-      break;
+    // (the whole map, bounded: pushed out empties-first, it is not in order of time)
+    if (now - entry.at > SWAP_WINDOW_MS) {
+      mem.evicted.delete(node);
     }
-    mem.evicted.delete(node);
   }
   for (const parent of mem.loneLoss.keys()) {
     if (!mem.lostParents.has(parent)) {
@@ -517,7 +521,9 @@ const oldestEntry = (mem: Memory): number | undefined => {
     }
   };
   consider(mem.adds.values().next().value?.at);
-  consider(mem.evicted.values().next().value?.at);
+  for (const entry of mem.evicted.values()) {
+    consider(entry.at);
+  }
   for (const at of mem.evictedUnder.values()) {
     consider(at);
   }
@@ -766,6 +772,7 @@ export function latchSensitiveReplacements(
       }
       const known = mem.adds.get(node);
       if (known === undefined) {
+        mem.evicted.delete(node); // added again after the cap pushed it out: a new entry, one place in the books
         const entry: Added = { parent: record.target, node, at: now };
         mem.adds.set(node, entry);
         mem.unclassified.push(entry);
@@ -792,6 +799,8 @@ export function latchSensitiveReplacements(
   }
   if (mem.lostParents.size > 0) {
     // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
+    // (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
+    // bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
     for (const entry of mem.adds.values()) {
       matchEntry(mem, entry, now);
     }
