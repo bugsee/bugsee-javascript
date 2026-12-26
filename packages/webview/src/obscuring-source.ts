@@ -474,14 +474,10 @@ export function createObscuringSource(opts: {
           resizer.unobserve?.(seen);
         }
       }
+      const before = [watchedRoots.documentElement, watchedRoots.body]; // what was observed BEFORE this pass
       for (const key of ['documentElement', 'body'] as const) {
         const next = live[key];
-        const seen = watchedRoots[key];
-        if (
-          next !== undefined &&
-          next !== seen &&
-          !(watchedRoots.documentElement === next || watchedRoots.body === next)
-        ) {
+        if (next !== undefined && !before.includes(next)) {
           resizer.observe(next);
         }
         watchedRoots[key] = next;
@@ -509,12 +505,6 @@ export function createObscuringSource(opts: {
     if (Observer !== undefined) {
       observer = new Observer((records) => {
         opts.onDomChange?.();
-        if (headOnly(records)) {
-          // A style / title / script in <head> can move layout but holds no secure field: ride the coalescing sampler (at most one
-          // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
-          pulse(0);
-          return;
-        }
         // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
         // knows it was secret. The replacement match below needs it latched to see the swap (#773).
         for (const record of ArrayFrom(records ?? [])) {
@@ -522,6 +512,13 @@ export function createObscuringSource(opts: {
         }
         // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
         latchSensitiveReplacements(ArrayFrom(records ?? []));
+        // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
+        if (headOnly(records)) {
+          // A style / title / script in <head> can move layout but renders no secure field (one staged there is latched above): ride the coalescing sampler (at most one
+          // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
+          pulse(0);
+          return;
+        }
         // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in).
         for (const record of ArrayFrom(records ?? [])) {
           for (const node of ArrayFrom(record.addedNodes ?? [])) {

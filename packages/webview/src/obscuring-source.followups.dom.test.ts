@@ -327,4 +327,77 @@ describe('a <head>-only batch is coalesced, not scanned per microtask (#848 item
     src.stop();
     spy.mockRestore();
   });
+
+  it('a password field staged in <head>, flipped to text in the same batch and moved into the body, stays masked (latch before the coalescing)', async () => {
+    const posted: SecureArea[][] = [];
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: (areas) => posted.push(areas),
+    });
+    src.start();
+    const input = document.createElement('input');
+    input.type = 'password';
+    document.head.appendChild(input); // a head-only batch: only its records know it was secret
+    await deliver();
+    input.type = 'text';
+    document.head.appendChild(document.createElement('style'));
+    await deliver();
+    document.body.appendChild(input); // now rendered, and no longer matching by its live type
+    await deliver();
+    vi.advanceTimersByTime(200);
+    expect(posted.at(-1)).toHaveLength(1);
+    expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
+  it('a field whose type flips to text WITHIN a head-only batch is latched from the record', async () => {
+    const input = document.createElement('input');
+    input.type = 'password';
+    document.head.appendChild(input);
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    input.type = 'text'; // the batch holds only this attribute record, whose target is inside <head>
+    await deliver();
+    document.body.appendChild(input);
+    await deliver();
+    expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
+
+  it('followRoots: a root <body> that becomes the body of a new <html> is not observed twice', async () => {
+    const { fake, stop } = bootResize();
+    const oldHtml = document.documentElement;
+    const oldBody = document.body;
+    document.replaceChild(oldBody, oldHtml); // the body is now the root
+    await deliver();
+    const html = document.createElement('html');
+    document.replaceChild(html, oldBody); // a new root ...
+    html.appendChild(oldBody); // ... with the old body as its body
+    await deliver();
+    expect(document.body).toBe(oldBody);
+    expect(fake.observed.filter((e) => e === oldBody)).toHaveLength(1);
+    stop();
+    // restore
+    document.replaceChild(oldHtml, html);
+    oldHtml.appendChild(oldBody);
+  });
+
+  it('a secret input REPLACED by a text one inside a head-only batch hands over the latch (#773 across the coalescing)', async () => {
+    const holder = document.head.appendChild(document.createElement('div'));
+    const secret = holder.appendChild(document.createElement('input'));
+    secret.type = 'password';
+    secret.id = 'pw';
+    const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+    src.start();
+    const swapped = document.createElement('input');
+    swapped.type = 'text';
+    swapped.id = 'pw';
+    secret.remove(); // never read while it was a password: only the records know
+    holder.appendChild(swapped);
+    await deliver();
+    document.body.appendChild(swapped);
+    await deliver();
+    expect(src.snapshot()).toHaveLength(1);
+    src.stop();
+  });
 });
