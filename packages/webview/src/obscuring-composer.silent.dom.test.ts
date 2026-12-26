@@ -687,6 +687,41 @@ describe('maskSilentFrames (#856)', () => {
     expect(pushed[pushed.length - 1]).toEqual([{ type: 'text', ...rect, focused: true }]);
   });
 
+  it('a frame that already holds the focus at launch: leaving it is pushed with the focused flag cleared (the baseline is seeded at start)', async () => {
+    const { el } = crossOrigin();
+    Object.defineProperty(document, 'activeElement', { value: el, configurable: true }); // focused BEFORE the composer starts
+    try {
+      const { pushed } = compose();
+      expect(pushed[pushed.length - 1]).toEqual([{ type: 'text', ...rect, focused: true }]);
+      const before = pushed.length;
+      Object.defineProperty(document, 'activeElement', {
+        value: document.body,
+        configurable: true,
+      });
+      window.dispatchEvent(new Event('blur')); // only the window hears focus leaving a cross-origin frame
+      await new Promise((r) => setTimeout(r, 20));
+      expect(pushed.length).toBeGreaterThan(before);
+      expect(pushed[pushed.length - 1]).toEqual([{ type: 'hidden', ...rect }]);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).activeElement;
+    }
+  });
+
+  it('a throwing focus read at start is reported once and leaves the baseline unknown (the first focus event after it works still pushes)', async () => {
+    crossOrigin();
+    const errors: unknown[] = [];
+    const spy = vi.spyOn(document, 'querySelectorAll').mockImplementation(() => {
+      throw new Error('patched');
+    });
+    const { pushed } = compose({ onError: (e: unknown) => errors.push(e) });
+    spy.mockRestore(); // the page works again: the scan now answers '' (nothing focused)
+    expect(errors.length).toBeGreaterThan(0);
+    const before = pushed.length;
+    window.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pushed.length).toBeGreaterThan(before); // '' is not the unknown baseline
+  });
+
   it('focus moving between ordinary page fields (blur/focus events, no frame involved) pushes nothing; leaving the frame pushes again', async () => {
     const { el } = crossOrigin();
     (el as HTMLElement).tabIndex = 0;

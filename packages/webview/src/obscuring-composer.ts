@@ -1286,6 +1286,14 @@ export function createObscuringComposer(opts: {
       }
       startFailed = false;
       syncAttachments(); // the child frames already in the page
+      if (silent) {
+        try {
+          lastFocused = focusedFrames(); // the baseline is what the first compose below publishes: a blur out of a frame focused at launch must push
+        } catch (error) {
+          reportCompose(error);
+          lastFocused = `!${focusFailures++}`; // unknown: the first focus event pushes
+        }
+      }
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
       // after `load` never pushed at all.
