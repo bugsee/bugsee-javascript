@@ -945,6 +945,31 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       `a:url(/a)blob:x\\26 token=S1?a`,
       `a:url(/a)blob:x\\26 token=${R}?a`,
     ],
+    [
+      'a glued piece starting with / keeps its first segment scanned',
+      `a{b:url(/a)/token=S1/x.png}`,
+      `a{b:url(/a)/token=${R}/x.png}`,
+    ],
+    [
+      'a glued piece starting with / and an & pair',
+      `a{b:url(/a)/&key=S1/.png}`,
+      `a{b:url(/a)/&key=${R}/.png}`,
+    ],
+    [
+      'a glued piece starting with / and a password pair',
+      `a{b:url(/a)/password=S3)}`,
+      `a{b:url(/a)/password=${R})}`,
+    ],
+    [
+      'a glued piece starting with // keeps its userinfo redacted',
+      `a{b:url(/a)//u:S2@h/x}`,
+      `a{b:url(/a)//u:${R}@h/x}`,
+    ],
+    [
+      'a glued scoped-package path is not over-redacted',
+      `a{b:url(/a)/@scope/pkg}`,
+      `a{b:url(/a)/@scope/pkg}`,
+    ],
     ['stray ) after it, then glued text', 'a:url(/a))?key=S1;b:c', `a:url(/a))?key=${R};b:c`],
     [
       'a run of stray ) after it, then glued text',

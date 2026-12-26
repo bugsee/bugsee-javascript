@@ -206,9 +206,12 @@ function scrubCssUrls(value: string, search: boolean): string {
     if (glued > close + 1) {
       const piece = value.slice(close + 1, glued);
       // glued text is a continuation of the path, never an inline image (nor a decoded `data:` one): a leading `/` makes it read as a path, and goes
-      // away again when the text is kept (a replaced text starts with the marker's own `%`, never with `/`)
-      const prefixed = scrubCssUrl(`/${piece}`);
-      const scrubbedPiece = prefixed.startsWith('/') ? prefixed.slice(1) : prefixed;
+      // away again when the text is kept (a replaced text starts with the marker's own `%`, never with `/`). A piece that already starts with `/` is
+      // read as it is: one more `/` would make it a protocol-relative `//host`, whose first segment is not scanned for secrets
+      const prefix = piece.startsWith('/') ? '' : '/';
+      const prefixed = scrubCssUrl(`${prefix}${piece}`);
+      const scrubbedPiece =
+        prefix !== '' && prefixed.startsWith('/') ? prefixed.slice(1) : prefixed;
       if (scrubbedPiece !== piece) {
         out += `${value.slice(copied, close + 1)}${scrubbedPiece}`;
         copied = glued;
