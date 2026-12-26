@@ -489,4 +489,46 @@ describe('a toggle replaces a field row, not a form or a page (#803 item 3)', ()
     await settle();
     expect(await masked('filled')).toBe(true);
   }, 30_000);
+
+  it('#803 item 11, add first (animated swap): a wrapper evicted before the secret leaves still anchors its fill', async () => {
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="host"><input id="pw" type="password" value="${SECRET}"></div><div id="elsewhere"></div>'`,
+    );
+    await settle();
+    await page.evaluate(
+      `const sk=document.createElement('div');sk.id='sk';document.getElementById('host').appendChild(sk)`,
+    );
+    await settle();
+    await page.evaluate(
+      `const e=document.getElementById('elsewhere');for(let i=0;i<80;i++){e.appendChild(document.createElement('div'))}`,
+    );
+    await settle();
+    await page.evaluate(`document.getElementById('pw').remove()`);
+    await settle();
+    await page.evaluate(
+      `const n=document.createElement('input');n.id='filled';n.type='text';document.getElementById('sk').appendChild(n)`,
+    );
+    await settle();
+    expect(await masked('filled')).toBe(true);
+  }, 30_000);
+
+  it('#803 item 11: the anchor is the wrapper, not the parent: a field added into a PRE-EXISTING sibling is released after the window', async () => {
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="host"><input id="pw" type="password" value="${SECRET}"><div id="search"></div></div><div id="elsewhere"></div>'`,
+    );
+    await settle();
+    await page.evaluate(
+      `document.getElementById('pw').remove();const sk=document.createElement('div');document.getElementById('host').appendChild(sk)`,
+    );
+    await settle();
+    await page.evaluate(
+      `const e=document.getElementById('elsewhere');for(let i=0;i<80;i++){e.appendChild(document.createElement('div'))}`,
+    );
+    await settle();
+    await page.evaluate(
+      `const n=document.createElement('input');n.id='q';n.type='text';document.getElementById('search').appendChild(n)`,
+    );
+    await wait(2600);
+    expect(await masked('q')).toBe(false);
+  }, 30_000);
 });

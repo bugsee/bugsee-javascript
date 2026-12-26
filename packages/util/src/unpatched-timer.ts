@@ -6,18 +6,16 @@ type TimerFn = (run: () => void, delay: number) => unknown;
  * Start a one-shot timer for the SDK's own housekeeping: it never keeps a process alive (`unref` where the handle has one), and
  * where zone.js has patched `setTimeout` it uses the ORIGINAL (zone.js keeps it at `__zone_symbol__setTimeout`), so the sweep is no
  * Angular macrotask: no change-detection tick, no unstable zone for the length of the delay.
- * Read at call time (the host's timers may be replaced after load: fake timers, a polyfill). Returns the handle, or `undefined`
- * where the host has no timer. Not an intrinsic alias: it must see whatever the host's timer is NOW.
+ * The saved name honours `__Zone_symbol_prefix` (zone.js lets a page change the `__zone_symbol__` prefix). Read at call time (the
+ * host's timers may be replaced after load; where zone.js has patched, a fake-timer library installed later is bypassed by design:
+ * the housekeeping is no app task). Returns the handle, or `undefined` where the host has no timer. Not an intrinsic alias.
  */
 export function startQuietTimer(run: () => void, delay: number): unknown {
-  const host = globalThis as unknown as {
-    setTimeout?: unknown;
-    __zone_symbol__setTimeout?: unknown;
-  };
-  const timer =
-    typeof host.__zone_symbol__setTimeout === 'function'
-      ? host.__zone_symbol__setTimeout
-      : host.setTimeout;
+  const host = globalThis as unknown as Record<string, unknown>;
+  const prefix =
+    typeof host.__Zone_symbol_prefix === 'string' ? host.__Zone_symbol_prefix : '__zone_symbol__';
+  const saved = host[`${prefix}setTimeout`];
+  const timer = typeof saved === 'function' ? saved : host.setTimeout;
   if (typeof timer !== 'function') {
     return undefined;
   }

@@ -1255,11 +1255,92 @@ describe('replacements already returned survive the cap for the window (#803 ite
       expect(isLatchedSensitiveInput(fill(stray))).toBe(false);
     });
 
-    it('nothing is remembered for an evicted wrapper that was not matched by place', () => {
-      const elsewhere = div();
-      latchSensitiveReplacements([addition(elsewhere, under(div(), elsewhere))]);
-      latchSensitiveReplacements([addition(div(), ...empties(70))]);
-      expect(rememberedReplacementCount()).toBe(64); // the 64 empties kept, nothing else: not the evicted wrapper, no anchor
+    it('the anchor is the wrapper itself: a pre-existing sibling under the lost parent is not latched by the burst (no over-masking)', () => {
+      const parent = div();
+      const sibling = under(div(), parent); // there before the secret left
+      const { skeleton } = (() => {
+        const sk = under(div(), parent);
+        latchSensitiveReplacements([removal(parent, secret()), addition(parent, sk)]);
+        latchSensitiveReplacements([addition(div(), ...empties(70))]);
+        return { skeleton: sk };
+      })();
+      advance(300);
+      expect(isLatchedSensitiveInput(fill(sibling))).toBe(false);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('add first (an animated swap): a wrapper evicted BEFORE the secret leaves still anchors its fill, burst in a later batch', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton)]);
+      latchSensitiveReplacements([addition(div(), ...empties(70))]); // evicts it, no loss yet
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('add first, wrapper and burst in ONE batch, the loss in the next', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton), addition(div(), ...empties(70))]);
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('the holder cap keeps the anchor too: a wrapper holding a checkbox, pushed out by 300 input-bearing adds, still anchors its fill', () => {
+      const parent = div();
+      const box = under(div(input({ type: 'checkbox' })), parent);
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, box)]);
+      latchSensitiveReplacements([
+        addition(div(), ...Array.from({ length: 300 }, () => div(input({ type: 'text' })))),
+      ]);
+      expect(isLatchedSensitiveInput(fill(box))).toBe(true);
+    });
+
+    it('past 1024 evicted adds nothing is forgotten silently: the oldest leave a trace under their lost parent (over-matching, fail closed)', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([removal(parent, secret()), addition(parent, skeleton)]);
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(div(), ...empties(70))]); // 17 x ~70 evictions: well past 1024
+      }
+      const sibling = under(div(), parent);
+      // 64 adds kept + 1024 evicted kept (the bound) + 5 small entries (the lost parent, the secret, its keys, the one trace)
+      expect(rememberedReplacementCount()).toBe(64 + 1024 + 5);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true); // the wrapper itself was pushed out of the books
+      expect(isLatchedSensitiveInput(fill(sibling))).toBe(true); // and so is anything under the parent: over-matching, by design
+    });
+
+    it('an add that was NOT matched by place leaves its trace under its own parent: the loss that comes later still finds the fill', () => {
+      const parent = div();
+      const skeleton = under(div(), parent);
+      latchSensitiveReplacements([addition(parent, skeleton)]); // no loss yet
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(div(), ...empties(70))]);
+      }
+      latchSensitiveReplacements([removal(parent, secret())]);
+      expect(isLatchedSensitiveInput(fill(skeleton))).toBe(true);
+    });
+
+    it('an add pushed out of the overflow with no parent to name leaves no trace (and does not throw)', () => {
+      for (let i = 0; i < 17; i += 1) {
+        latchSensitiveReplacements([addition(undefined, ...empties(70))]);
+      }
+      expect(rememberedReplacementCount()).toBe(64 + 1024); // no trace for a parent that is nothing
+      latchSensitiveReplacements([removal(undefined, secret())]);
+      expect(() => latchSensitiveReplacements([])).not.toThrow();
+    });
+
+    it('a quiet page lets go of evicted adds by the timer sweep too', () => {
+      vi.useFakeTimers();
+      try {
+        evictedSkeleton();
+        expect(rememberedReplacementCount()).toBeGreaterThan(0);
+        advance(1200);
+        vi.advanceTimersByTime(1200);
+        expect(rememberedReplacementCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('the anchor is not outlived by its loss: a skeleton added late in the window anchors nothing once the loss expired', () => {

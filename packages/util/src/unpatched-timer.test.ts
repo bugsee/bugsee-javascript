@@ -42,6 +42,22 @@ describe('startQuietTimer', () => {
     expect(seen).toBe(globalThis);
   });
 
+  it('honours a custom zone.js symbol prefix (__Zone_symbol_prefix)', () => {
+    const custom = vi.fn(() => 5);
+    vi.stubGlobal(
+      'setTimeout',
+      vi.fn(() => 1),
+    );
+    (host as Record<string, unknown>).__Zone_symbol_prefix = '__my_zone__';
+    (host as Record<string, unknown>).__my_zone__setTimeout = custom;
+    try {
+      expect(startQuietTimer(() => {}, 1)).toBe(5);
+    } finally {
+      delete (host as Record<string, unknown>).__Zone_symbol_prefix;
+      delete (host as Record<string, unknown>).__my_zone__setTimeout;
+    }
+  });
+
   it('falls back to the global setTimeout when the saved one is not a function', () => {
     host.__zone_symbol__setTimeout = 'not a function';
     const patched = vi.fn(() => 3);

@@ -167,6 +167,8 @@ const MAX_LOST_FIELDS = 64;
 const SWAP_WINDOW_MS = 1000;
 /** Bound on the remembered added nodes that hold NO input (a burst of empty elements): oldest out. Applied AFTER a batch is matched, so a swap inside ONE batch is never cut by it. */
 const MAX_REMEMBERED_ADDS = 64;
+/** Bound on the evicted adds kept for the window (see Memory.evicted); the oldest leave a coarse trace (Memory.evictedUnder). */
+const MAX_EVICTED_ADDS = 1024;
 /**
  * Bound on the remembered added nodes that DO hold an input, oldest out (after the empties). The new field of a swap is one of
  * them, so a crowd of other input-bearing nodes must not push it out: the bound is generous (a virtualized list adds a hundred or
@@ -197,9 +199,15 @@ interface Loss {
 interface Memory {
   lostParents: Map<unknown, number>;
   /**
-   * Lost parents under which an empty wrapper matched by its place was evicted by the cap (a burst of empties): the input that
-   * later fills that wrapper cannot be tied to it any more, so ANY add beneath such a parent, reached by the live parent chain,
-   * counts as added where the secret left, for the window. Keyed by the lost parent, so as small as `lostParents` (#803 item 11).
+   * The adds the caps evicted, kept for the window (oldest evicted first) so that an input filled into an evicted wrapper is still
+   * tied to where the wrapper was added: the ancestor walk reads them like `adds`, matched or not (the loss may come after, an
+   * animated swap). Bounded by MAX_EVICTED_ADDS (#803 item 11).
+   */
+  evicted: Map<unknown, Added>;
+  /**
+   * The overflow of `evicted`, so that nothing is ever forgotten silently: the parents (the lost one for an add matched by its
+   * place, else the add's own) under which an add was pushed out, for the window. An add whose live ancestors reach such a parent
+   * that is LOST counts as added where the secret left: it over-matches rather than lets a revealed secret go (fail closed).
    */
   evictedUnder: Map<unknown, number>;
   /** Per lost parent: was EVERYTHING its latest removing call took from it a lone secret field (see isLoneField)? A later call that removes from it decides afresh: the history of the window does not downgrade a toggle. */
@@ -238,6 +246,7 @@ export function rememberedReplacementCount(): number {
     : memory.adds.size +
         memory.returned.size +
         memory.lostParents.size +
+        memory.evicted.size +
         memory.evictedUnder.size +
         memory.lostKeys.size +
         memory.lostFields.size;
@@ -377,16 +386,30 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
   }
   let at = entry.parent;
   for (let depth = 0; at !== undefined && at !== null && depth < MAX_DEPTH; depth += 1) {
-    const add = mem.adds.get(at);
+    const add = mem.adds.get(at) ?? mem.evicted.get(at);
     if (add !== undefined && mem.lostParents.has(add.parent)) {
       return add.parent;
     }
     at = add === undefined ? liveParentOf(at) : add.parent;
     if (mem.evictedUnder.has(at) && mem.lostParents.has(at)) {
-      return at; // a wrapper the cap forgot sat under it: this add may be that wrapper's fill
+      return at; // the evicted adds overflowed under it: this add may be the fill of one of them
     }
   }
   return NO_LOSS;
+};
+
+/** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
+const keepEvicted = (mem: Memory, node: unknown, entry: Added): void => {
+  mem.evicted.set(node, entry);
+  if (mem.evicted.size <= MAX_EVICTED_ADDS) {
+    return;
+  }
+  const [oldNode, old] = mem.evicted.entries().next().value as [unknown, Added];
+  mem.evicted.delete(oldNode);
+  const under = old.done === true ? old.lostAt : old.parent;
+  if (under !== undefined && under !== null) {
+    mem.evictedUnder.set(under, old.at);
+  }
 };
 
 /**
@@ -419,9 +442,7 @@ const trim = (mem: Memory): void => {
     } else {
       mem.adds.delete(node);
       mem.emptyCount -= 1;
-      if (entry.done === true) {
-        mem.evictedUnder.set(entry.lostAt, entry.at); // evicted oldest first: the latest eviction under a parent is the newest
-      }
+      keepEvicted(mem, node, entry);
     }
   }
   // 2. only then the holders, oldest first: what pass 1 reclassified cannot push out a newer field
@@ -432,6 +453,7 @@ const trim = (mem: Memory): void => {
     if (entry.holds === true) {
       mem.adds.delete(node);
       mem.holderCount -= 1;
+      keepEvicted(mem, node, entry);
     }
   }
 };
@@ -458,6 +480,12 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
   expireMap(mem.evictedUnder, now);
+  for (const [node, entry] of mem.evicted) {
+    if (now - entry.at <= SWAP_WINDOW_MS) {
+      break;
+    }
+    mem.evicted.delete(node);
+  }
   for (const parent of mem.loneLoss.keys()) {
     if (!mem.lostParents.has(parent)) {
       mem.loneLoss.delete(parent);
@@ -489,6 +517,10 @@ const oldestEntry = (mem: Memory): number | undefined => {
     }
   };
   consider(mem.adds.values().next().value?.at);
+  consider(mem.evicted.values().next().value?.at);
+  for (const at of mem.evictedUnder.values()) {
+    consider(at);
+  }
   consider(mem.returned.values().next().value);
   for (const at of mem.lostParents.values()) {
     consider(at);
@@ -666,6 +698,7 @@ export function latchSensitiveReplacements(
   if (memory === undefined) {
     memory = {
       lostParents: new Map(),
+      evicted: new Map(),
       evictedUnder: new Map(),
       loneLoss: new Map(),
       lostKeys: new Map(),
