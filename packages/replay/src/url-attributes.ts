@@ -151,7 +151,7 @@ function scrubSrcset(value: string): string {
  * styles). Each `)` is looked up once (the next one is cached until the scan passes it), and a body longer than
  * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone. An UNQUOTED body with parentheses of its own
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
- * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced for one body length.
+ * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on, cut back to the start of the last `url(` / `image-set(` opener inside that span so a url() that opens in it is read whole.
  */
 function scrubCssUrls(value: string): string {
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
@@ -170,17 +170,8 @@ function scrubCssUrls(value: string): string {
   }
   let out = '';
   let copied = 0;
-  let nextClose = -2; // -2: not looked up yet, -1: there is none
-  /** The next UNESCAPED `)` at or after `position`, looked up once per `)` (the answer is cached until the scan passes it). */
-  const closeParen = (position: number): number => {
-    if (nextClose !== -1 && nextClose < position) {
-      nextClose = value.indexOf(')', position);
-      while (nextClose !== -1 && isEscaped(value, nextClose)) {
-        nextClose = value.indexOf(')', nextClose + 1);
-      }
-    }
-    return nextClose;
-  };
+  const closeParen = closeParenFinder(value); // for the start of each body (the positions only grow)
+  const farCloseParen = closeParenFinder(value); // for one body length further on (grows too, but is its own sequence)
   while (from >= 0) {
     const bodyStart = from + openLength;
     let first = bodyStart;
@@ -212,7 +203,7 @@ function scrubCssUrls(value: string): string {
       continue;
     }
     let close = closeParen(bodyStart);
-    let unreadable = false; // true: where this body ends cannot be told, so one body length (up to the next `)`) is replaced, not read as a URL
+    let unreadable = false; // true: where this body ends cannot be told, so one body length plus up to the next unescaped `)` is replaced, not read as a URL
     if (
       close !== -1 &&
       value.slice(bodyStart, close).includes('(') &&
@@ -220,12 +211,12 @@ function scrubCssUrls(value: string): string {
     ) {
       // `url(/img/a(1).png?key=S)`: not a valid unquoted url, but its text is still a URL-shaped value carrying a secret. Read
       // to the `)` that BALANCES this `url(`. With none (an unbalanced `(`), or with a quote in the body (a reader that takes it
-      // for a string pairs the parens differently), one body length of text, up to the next `)`, is REPLACED (fail closed: it is not a URL, so the URL sanitizer cannot be trusted to find a secret in it), and scanning resumes after it. An
+      // for a string pairs the parens differently), one body length of text plus up to the next unescaped `)` is REPLACED (fail closed: it is not a URL, so the URL sanitizer cannot be trusted to find a secret in it), and scanning resumes after it. An
       // inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
       const balanced = balancedClose(value, bodyStart);
       if (balanced === -1) {
-        // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one)
-        const further = closeParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
+        // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( inside it is cut off below
+        const further = farCloseParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
         close = further === -1 ? value.length : further;
         unreadable = true;
       } else {
@@ -254,6 +245,8 @@ function scrubCssUrls(value: string): string {
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
         from = find(bodyStart);
       } else {
+        // a url( / image-set( that opens inside the span is not part of it: it is read whole, from its opener
+        close = cutAtLastOpener(value, bodyStart, close);
         out += `${value.slice(copied, bodyStart)}${OVERSIZE_REPLACEMENT}`;
         copied = close;
         from = find(close);
@@ -284,6 +277,41 @@ function balancedClose(value: string, bodyStart: number): number {
     }
   }
   return -1;
+}
+
+/**
+ * A lookup of the next UNESCAPED `)` at or after a position, answered once per `)` (the answer is cached until the queries pass
+ * it). The positions asked MUST NOT go backwards on one finder; two sequences that interleave need one finder each.
+ */
+function closeParenFinder(value: string): (position: number) => number {
+  let next = -2; // -2: not looked up yet, -1: there is none
+  return (position) => {
+    if (next !== -1 && next < position) {
+      next = value.indexOf(')', position);
+      while (next !== -1 && isEscaped(value, next)) {
+        next = value.indexOf(')', next + 1);
+      }
+    }
+    return next;
+  };
+}
+
+/**
+ * Where a span `[start, end)` that is about to be replaced as unreadable or over-long really ends: at the start of the LAST
+ * `url(` / `image-set(` opener inside it, so a url() that opens in the span and runs past `end` is read whole afterwards,
+ * not cut in half (its tail would be left in clear). `end` when no opener is inside. Reads only the span (a slice), and the
+ * caller resumes at the result, so every span advances.
+ */
+function cutAtLastOpener(value: string, start: number, end: number): number {
+  const span = value.slice(start, end);
+  let last = -1;
+  for (const opener of [URL_OPENER, IMAGE_SET_OPENER]) {
+    opener.lastIndex = 0;
+    for (let match = opener.exec(span); match !== null; match = opener.exec(span)) {
+      if (match.index > last) last = match.index;
+    }
+  }
+  return last === -1 ? end : start + last;
 }
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */

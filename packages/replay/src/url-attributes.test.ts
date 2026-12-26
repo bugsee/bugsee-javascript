@@ -301,9 +301,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['unclosed (still a request)', 'a:url(/b.png?key=S1', `a:url(/b.png?key=${R}`],
     ['unclosed with a quote', 'a:url("/b.png?key=S1', `a:url("/b.png?key=${R}`],
     [
-      'unclosed then a closed one (the rest of the text is replaced)',
+      'unclosed then a closed one (the unreadable part is replaced, the inner url read)',
       'a:url( b:url(/y?key=S1)',
-      `a:url(${R}`,
+      `a:url(${R}url(/y?key=${R})`,
     ],
     ['a lone opening quote', 'a:url("/b.png?key=S1)', 'a:url("/b.png?key=S1)'],
   ])('%s', (_label, input, expected) => {
@@ -505,7 +505,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
   });
 
   it('a quote in a body with parentheses replaces what follows (exact), and an unbalanced ( at the end too', () => {
-    expect(scrubbed("a:url(/a(1)'.png?key=S1);b:url(/z?key=S2)")).toBe(`a:url(${R}`);
+    expect(scrubbed("a:url(/a(1)'.png?key=S1);b:url(/z?key=S2)")).toBe(
+      `a:url(${R}url(/z?key=${R})`,
+    );
     expect(scrubbed("a:url(/a(1)b'c.png?key=S1);b:c")).toBe(`a:url(${R}`);
     // no ) at all: an unclosed url( at the end of the text is read as a URL
     expect(scrubbed('a:url(/a(1.png?key=S1')).toBe(`a:url(/a(1.png?key=${R}`);
@@ -528,6 +530,95 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     const long = scrubbed(`a:url(/p(1)${'x'.repeat(9000)}?key=S1) b:c`);
     expect(long).not.toContain('S1');
     expect(long.endsWith(' b:c')).toBe(true);
+  });
+
+  describe('an unreadable or over-long body never cuts a later url() in half', () => {
+    const BOUND = 6 + 8192; // 'a:url(' + one body length
+    /** `prefix` + filler + `suffix`, the filler sized so the first `)` of `suffix` sits `shift` characters from the bound. */
+    const straddle = (prefix: string, suffix: string, shift: number): string => {
+      const fill = BOUND + shift - prefix.length - suffix.indexOf(')');
+      return `${prefix}${'x'.repeat(fill)}${suffix}`;
+    };
+    const cases: Array<[string, string, string, string]> = [
+      [
+        'an unquoted url with a pair',
+        'b:url(/x(1).png?key=S2) c:d',
+        `url(/x(1).png?key=${R}) c:d`,
+        'a:url(/p(1 ',
+      ],
+      [
+        'a quoted url with a pair',
+        'b:url("/photo(1).jpg?key=S2") c:d',
+        `url("/photo(1).jpg?key=${R}") c:d`,
+        'a:url(/p(1 ',
+      ],
+      [
+        'an image-set string with a pair',
+        'b:image-set("/p(1).png?key=S2" 1x) c:d',
+        `image-set("/p(1).png?key=${R}" 1x) c:d`,
+        'a:url(/p(1 ',
+      ],
+      [
+        'a quote in the unreadable body',
+        'b:url(/x(1).png?key=S2) c:d',
+        `url(/x(1).png?key=${R}) c:d`,
+        "a:url(/p(1'",
+      ],
+    ];
+    it.each(cases)('%s, before / at / after the bound', (_label, suffix, expected, prefix) => {
+      for (const shift of [-300, -2, -1, 0, 1, 2, 300]) {
+        const out = scrubbed(straddle(prefix, suffix, shift));
+        expect(out, `shift ${shift}`).not.toContain('S2');
+        expect(out.startsWith(`a:url(${R}`), `shift ${shift}`).toBe(true);
+        expect(out.endsWith(expected), `shift ${shift}`).toBe(true);
+      }
+    });
+
+    it('an over-long ordinary body: a url() that opens inside it is read whole', () => {
+      const out = scrubbed(`a:url(/p?key=S1${'x'.repeat(9000)}b:url(/x(1).png?key=S2) c:d`);
+      expect(out).toBe(`a:url(${R}url(/x(1).png?key=${R}) c:d`);
+    });
+
+    it('the selector-in-a-stylesheet fixture followed by a quoted url', () => {
+      const out = scrubbed(
+        `[style*="url(/img"]{color:red}${' '.repeat(8200)}b:url("/photo(1).jpg?token=S3")`,
+      );
+      expect(out).not.toContain('S3');
+      expect(out.endsWith(`url("/photo(1).jpg?token=${R}")`)).toBe(true);
+    });
+
+    it('pins the window: exact output with the first ) just before, at and after the bound', () => {
+      const head = "a:url(/p(1'";
+      const at = (close: number): string => {
+        const fill = close - head.length;
+        return `${head}${'x'.repeat(fill)})y) c:d`;
+      };
+      // the first ) at or after the bound ends the replaced span; that ) is kept
+      expect(scrubbed(at(BOUND - 1))).toBe(`a:url(${R}) c:d`);
+      expect(scrubbed(at(BOUND))).toBe(`a:url(${R})y) c:d`);
+      expect(scrubbed(at(BOUND + 1))).toBe(`a:url(${R})y) c:d`);
+    });
+  });
+
+  it('paren balancing is linear: CPU time grows with the input, not with its square', () => {
+    const cpu = (): number => {
+      const usage = (process.threadCpuUsage ?? process.cpuUsage)();
+      return usage.user + usage.system;
+    };
+    const measure = (style: string): number => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let run = 0; run < 3; run += 1) {
+        const start = cpu();
+        scrubbed(style);
+        best = Math.min(best, cpu() - start);
+      }
+      return best;
+    };
+    // every url( holds a ( and none balances (each unit leaves one open): each window scans its own length; an unbounded scan reads the whole rest of the text per window
+    const small = measure('url(a(x)'.repeat(15_000));
+    const large = measure('url(a(x)'.repeat(150_000));
+    // linear is about 10x; quadratic is about 100x
+    expect(large / Math.max(small, 1)).toBeLessThan(40);
   });
 
   it('a balanced body of exactly the bound is read, one character more is replaced', () => {
