@@ -34,6 +34,7 @@ function rig(
     deliver: deliverConsoleInit(opts),
     throwProfile: opts.throwOnProfile === true,
     foreign: false,
+    throwEnd: false,
   };
   const queue = [...(opts.profiles ?? [])];
   const { events = true, consoleProfile = true } = opts;
@@ -86,6 +87,10 @@ function rig(
       : {}),
     profileEnd: (title: string) => {
       log.push(`console.profileEnd:${title}`);
+      if (state.throwEnd) {
+        running.delete(title); // a wrapper that forwards the call, then throws
+        throw new Error('wrapped');
+      }
       if (!running.delete(title) || !state.deliver) return;
       ends += 1;
       const probing = justBegan === title; // the probe ends its profile with nothing in between
@@ -236,26 +241,62 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     expect(r.listeners.size).toBe(1); // still listening: harmless, removed at stop
   });
 
-  it('a console without profileEnd, or whose profileEnd throws, is not alternated', async () => {
-    for (const break_ of [
-      (c: Record<string, unknown>) => {
-        c.profileEnd = undefined;
-      },
-      (c: Record<string, unknown>) => {
-        c.profileEnd = () => {
-          throw new Error('wrapped');
-        };
-      },
-    ]) {
-      const r = rig();
-      break_(r.console as Record<string, unknown>);
-      const p = make(r);
-      await p.start();
-      expect(p.running).toBe(true);
-      r.log.length = 0;
-      expect(tag(await p.collect())).toBe('protocol-1');
-      expect(r.log).toEqual(['Profiler.stop', 'Profiler.start']);
-    }
+  it('a console without profileEnd is not alternated: stop + start', async () => {
+    const r = rig();
+    (r.console as Record<string, unknown>).profileEnd = undefined;
+    const p = make(r);
+    await p.start();
+    expect(p.running).toBe(true);
+    r.log.length = 0;
+    expect(tag(await p.collect())).toBe('protocol-1');
+    expect(r.log).toEqual(['Profiler.stop', 'Profiler.start']);
+  });
+
+  it('a profileEnd that throws in the probe leaves a profile nothing can end: profiling is switched off and the session dropped', async () => {
+    const r = rig();
+    r.state.throwEnd = true;
+    const p = make(r);
+    await p.start();
+    expect(p.running).toBe(false);
+    expect(r.log.at(-1)).toBe('disconnect');
+  });
+
+  it('a profileEnd that starts throwing at a rollover tears the session down rather than leave our console profile running', async () => {
+    const r = rig();
+    const p = make(r);
+    await p.start();
+    await p.collect(); // console profile live
+    r.state.throwEnd = true;
+    expect(await p.collect()).toBeUndefined();
+    expect(p.running).toBe(false);
+    expect(r.log.at(-1)).toBe('disconnect');
+  });
+
+  it('stop() whose profileEnd throws still disconnects and returns undefined', async () => {
+    const r = rig();
+    const p = make(r);
+    await p.start();
+    await p.collect(); // console profile live
+    r.state.throwEnd = true;
+    expect(await p.stop()).toBeUndefined();
+    expect(p.running).toBe(false);
+  });
+
+  it('a host that wraps/replaces console.profile and profileEnd ON THE SAME OBJECT cannot strand our profile either', async () => {
+    const r = rig();
+    const p = make(r);
+    await p.start();
+    await p.collect(); // ours is live
+    (r.console as Record<string, unknown>).profile = undefined;
+    (r.console as Record<string, unknown>).profileEnd = () => {
+      throw new Error('a logger wrapper that does not forward');
+    };
+    expect(tag(await p.collect())).toBe('console-2'); // ended through the functions captured at the probe
+    expect(r.running.size).toBe(0);
+    (r.console as Record<string, unknown>).profile = undefined;
+    r.log.length = 0;
+    await p.collect(); // and the next profile starts through the captured one too
+    expect(r.log).toEqual([expect.stringMatching(/^console\.profile:/), 'Profiler.stop']);
   });
 
   it('a console.profile that throws during the probe falls back to stop + start', async () => {
@@ -477,6 +518,21 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     }
   });
 
+  it('a profile whose timeDeltas do not line up with its samples passes through untouched', async () => {
+    const odd: CpuProfile = {
+      nodes: [],
+      startTime: 1,
+      endTime: 2,
+      samples: [1, 1],
+      timeDeltas: [5],
+    };
+    const r = rig({ profiles: [profileOf('c1', [10]), odd] });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    expect(await p.collect()).toBe(odd);
+  });
+
   it('a profile without usable samples/timeDeltas passes through untouched', async () => {
     const odd: CpuProfile = { nodes: [], startTime: 1, endTime: 2, samples: [1] }; // samples but no timeDeltas
     const r = rig({ profiles: [profileOf('c1', [10]), odd] });
@@ -544,7 +600,7 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
       const busy = (ms) => { const e = performance.now() + ms; while (performance.now() < e) for (const f of fns.slice(0, 50)) x += f(2); };
       const chunks = [];
       busy(40);
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 12; i++) {
         chunks.push(await profiler.collect());
         busy(40);
       }
@@ -572,7 +628,7 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     expect(result.running).toBe(false);
     // The point of #737, structurally (no timing on a shared host): the sampler is started ONCE for the whole run, never again at a rollover
     // (each `Profiler.start` re-registers every compiled function), and the two stops are the protocol profile's (rollover 1 and the end).
-    expect(result.starts).toBe(3); // the initial one + one per console-to-protocol rollover (rollovers 2 and 4): each starts a profile WHILE one is live (cheap)
-    expect(result.stops).toBe(3);
+    expect(result.starts).toBe(7); // the initial one + one per console-to-protocol rollover (rollovers 2 and 4): each starts a profile WHILE one is live (cheap)
+    expect(result.stops).toBe(7);
   });
 });

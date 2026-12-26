@@ -463,7 +463,7 @@ export interface BugseeLaunchOptions {
   /**
    * CPU profiler sampling interval in microseconds. Default 1000 (1 ms) on Node, 10000 (10 ms) on Bun, whose rollover stall grows with the sample count (#736).
    * Measured (#737, shared Apple M4 Pro host, an Express app): at saturation 1 ms costs +12-20% CPU per request and ~-10% peak throughput (not measurable at 200 req/s),
-   * plus 13-24 MB of memory; 10 ms and 100 ms are not distinguishable from noise. On Node a chunk rollover keeps the sampler running (no `Profiler.start` pause).
+   * plus 13-24 MB of memory; 10 ms and 100 ms are not distinguishable from noise. On Node a chunk rollover keeps the sampler running (no `Profiler.start` pause) unless another inspector session with the Profiler enabled (a DevTools) is attached, which brings the pause back.
    */
   profilingSamplingIntervalMicros?: number;
 

@@ -125,7 +125,8 @@ const latestSampleTime = (profile: CpuProfile): number | undefined => {
  */
 function withoutOverlap(profile: CpuProfile, after: number): CpuProfile {
   const { samples, timeDeltas } = profile;
-  if (!Array.isArray(samples) || !Array.isArray(timeDeltas) || timeDeltas.length !== samples.length)
+  // Shape check by length, not `Array.isArray`: this module imports nothing from the workspace (the real-inspector tests run it in a bare child process).
+  if (samples === undefined || timeDeltas === undefined || timeDeltas.length !== samples.length)
     return profile;
   let t = profile.startTime;
   let firstKept = samples.length;
@@ -165,7 +166,9 @@ export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler
   // wraps `globalThis.console` (a logger installed after launch) cannot leave our console profile running with nothing able to
   // end it. Cost: `console.profile`/`profileEnd` are inspector console API, so any OTHER session with the Profiler enabled (a
   // DevTools attached to the process) also receives our `__bugsee_cpu_N` profiles (as `Profiler.consoleProfileFinished` events,
-  // and it keeps its own copy of the live profile, roughly doubling the profiler's memory while attached).
+  // and it keeps its own copy of the live profile, roughly doubling the profiler's memory while attached). Measured: while such a
+  // session is attached, each protocol-to-console rollover also pays the full `Profiler.start` pause again (that session's profiler
+  // hits zero profiles when ours ends and is rebuilt at the next `console.profile`), i.e. the old cost, never worse.
   let alternating = false;
   let live: { kind: 'protocol' } | { kind: 'console'; title: string } = { kind: 'protocol' };
   // Set by the probe (alternating is only ever true after it).
@@ -198,14 +201,14 @@ export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler
       return false;
     }
   };
-  // `console.profileEnd` through the captured function, and the profile it delivered (synchronously on Node).
+  // `console.profileEnd` through the captured function, and the profile it delivered (synchronously on Node). A THROWING profileEnd
+  // propagates: our console profile would then run on with nothing able to end it, so every caller tears the session down (disconnecting
+  // it drops the profile).
   const endConsole = (title: string): { delivered: boolean; profile?: CpuProfile } => {
     expecting = title;
     delivered = false;
     try {
       api?.end(title);
-    } catch {
-      return { delivered: false };
     } finally {
       expecting = undefined;
     }
@@ -242,24 +245,24 @@ export function createCpuProfiler(options: CpuProfilerOptions = {}): CpuProfiler
   };
 
   // The probe: can this runtime run a console profile alongside the live one and hand its profile back at once? Captures the
-  // console pair it will keep using. Any failure (a session without `on`, `on` throwing, a console without the API) only means "restart on every rollover".
+  // console pair it will keep using. Any setup failure (a session without `on`, `on` throwing, a console without the API) only means "restart on every rollover".
   const probe = (s: ProfilerSession): boolean => {
+    const title = nextTitle();
     try {
       const c = consoleOf();
       if (typeof c.profile !== 'function' || typeof c.profileEnd !== 'function') return false;
+      if (s.on === undefined) return false; // no inspector events: nothing could hand a console profile back
       const { profile, profileEnd } = c;
       api = {
-        profile: (title) => profile.call(c, title),
-        end: (title) => profileEnd.call(c, title),
+        profile: (t) => profile.call(c, t),
+        end: (t) => profileEnd.call(c, t),
       };
-      if (s.on === undefined) return false; // no inspector events: nothing could hand a console profile back
       s.on(FINISHED, onFinished);
-      const title = nextTitle();
       if (!beginConsole(title)) return false;
-      return endConsole(title).delivered;
     } catch {
       return false;
     }
+    return endConsole(title).delivered; // a throwing profileEnd propagates to start(), which tears the session down (see endConsole)
   };
 
   const start = async (): Promise<void> => {
