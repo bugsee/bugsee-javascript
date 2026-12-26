@@ -877,6 +877,15 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     expect(t.rows.map(([, r]) => r.timestamp)).toEqual([9_000, 9_100]);
   });
 
+  it('truncates the initiator to 64 characters on both rows', () => {
+    const t = setup();
+    t.push(entry({ initiatorType: 'y'.repeat(80) }));
+    expect(t.rows.map(([, r]) => (r as { initiator?: string }).initiator)).toEqual([
+      'y'.repeat(64),
+      'y'.repeat(64),
+    ]);
+  });
+
   it('timing model: before.ts = timeOrigin + startTime, complete.ts = before.finish = timeOrigin + responseEnd, on ONE clock (a wall-clock jump changes nothing)', () => {
     const t = setup({ timeOrigin: 1_000_000 }, { urlKey: true }); // bridge rows carry `finish`
     t.state.clock += 3_600_000; // the page's wall clock is corrected by an hour: rows must not move
