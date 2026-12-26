@@ -175,19 +175,42 @@ describe('measurePair', () => {
     // The property, not a preference. The version this replaced measured every small run and THEN
     // every large one, so a core migration between the two blocks shifted one group entire and the
     // ratio absorbed all of it. Alternating makes both sizes sample the same conditions.
+    //
+    // Only TRANSITIONS are recorded (#864): pushing a label on every call grew without bound, and on a runner whose CPU clock
+    // reads zero for cheap work the batch scales to its 1e8 cap per sample, which overflowed the array (RangeError: Invalid array length).
+    // A virtual clock (1 ms a call) keeps it deterministic and cheap as well.
     const order: string[] = [];
+    let t = 0;
+    const record = (label: string) => () => {
+      t += 1;
+      if (order[order.length - 1] !== label) {
+        order.push(label);
+      }
+    };
 
-    measurePair(
-      () => {
-        order.push('small');
-      },
-      () => {
-        order.push('large');
-      },
-    );
+    measurePair(record('small'), record('large'), () => t);
 
     // Segregated ordering puts every 'small' before every 'large'; interleaved cannot.
     expect(order.lastIndexOf('small')).toBeGreaterThan(order.indexOf('large'));
+    expect(order.length).toBeGreaterThanOrEqual(4); // several alternations, not one block each
+  });
+
+  it('survives a COARSE clock (cheap work reads zero until a huge batch) with bounded memory in the recorder (#864)', () => {
+    // The CI failure: a clock that reads 0 for a no-op makes `timePerCall` scale x8 per step up to the iteration cap. The measured
+    // functions here only count and record transitions, so nothing grows with the call count; the clock turns non-zero after a million calls.
+    const order: string[] = [];
+    let total = 0;
+    const record = (label: string) => () => {
+      total += 1;
+      if (order[order.length - 1] !== label) {
+        order.push(label);
+      }
+    };
+    expect(() =>
+      measurePair(record('small'), record('large'), () => Math.floor(total / 1e6) * 30),
+    ).not.toThrow();
+    expect(order.length).toBeLessThan(200); // transitions only: never one entry per call
+    expect(total).toBeGreaterThan(1e6); // the coarse clock really did force huge batches
   });
 
   // THE CI FLAKE this answers: a large sample that is ONE long call (1.6 s on the runner) straddles the
