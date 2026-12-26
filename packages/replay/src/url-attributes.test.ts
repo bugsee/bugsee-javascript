@@ -1151,9 +1151,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     it('a lone quote or an unclosed comment in a url does not take the rest of the stylesheet with it', () => {
       const tail = '} .b{color:red} .c{margin:0} /*x*/ .d{background:url(/ok.png)}';
       // the review repro: an apostrophe and a paren in an unquoted url
-      expect(scrubbed(`a{b:url(/img/Bob's(1).png)${tail}`)).toBe(
-        `a{b:url(${R})${tail.replace('/ok.png', `/ok.png`)}`,
-      );
+      expect(scrubbed(`a{b:url(/img/Bob's(1).png)${tail}`)).toBe(`a{b:url(${R})${tail}`);
       // an over-long unquoted body with /* or a quote in it
       for (const body of ['https://h/p/*', "https://h/it's", 'https://h/say"hi']) {
         const out = noRequestedSecret(`a{b:url(${body}${X(9000)}?key=S1)${tail}`);
