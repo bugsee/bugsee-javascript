@@ -75,10 +75,15 @@ import {
 } from '@bugsee/core';
 import { BugseeOption, TraceName } from '@bugsee/protocol';
 import {
+  ArrayPrototypeJoin,
+  JSONStringify,
+  MathFloor,
+  NumberIsFinite,
   ObjectCreate,
   ObjectDefineProperty,
   ObjectFreeze,
   ObjectKeys,
+  ReflectApply,
   randomId,
   reportGuarded,
   withGuardedOnError,
@@ -91,9 +96,10 @@ import {
 } from './capture-switches';
 import { mintControlToken } from './control-token';
 import { isTopFrame as frameIsTop } from './frame-role';
-import { createHostBridge, type HostBridgeTransport } from './host-bridge';
+import { createGuardedClock, createHostBridge, type HostBridgeTransport } from './host-bridge';
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
 import { createBridgeControl } from './host-bridge-control';
+import { type LatePortState, listenForLatePort, ringDoorbell, sameToken } from './late-port';
 import { createObscuringChannel, type ObscuringChannel } from './obscuring-channel';
 import {
   type ComposerDocument,
@@ -391,6 +397,16 @@ export interface BugseeWebViewLaunchOptions {
    */
   transport?: HostBridgeTransport;
 
+  /**
+   * A one-time secret (128-bit, base64url) for the late doorbell port (#840). Present ONLY in the copy of the bundle native injects with
+   * `evaluateJavascript` into a page that was already loaded (never in a document-start script), where `BugseeBridge` cannot appear until
+   * the next page load. The bundle then adopts the first window `message` whose data is exactly this value, whose origin is `""`, whose
+   * source is `null` and that carries a port, uses the port ONLY as a doorbell (it posts `"1"` when rows start to wait) and never sends
+   * rows, the capture nonce or any secret over it: native pulls them with `__bugsee_bridge.drain(controlNonce, maxChars)`. Absent: no listener, no port.
+   * Design: `docs/design/webview-bridge.md` section 12b.
+   */
+  latePortToken?: string;
+
   /** Internal-error sink (provider-start / bridge-post failures). Default no-op. */
   onError?: (error: unknown) => void;
 
@@ -433,7 +449,10 @@ export interface BugseeWebViewLaunchOptions {
 /** What `__bugsee_bridge` forwards to for the CURRENT session (swapped on launch/stop). */
 interface BridgeSession {
   control(raw: string): void;
-  snapshot(): string;
+  /** The serialized secure rects, or `null` = UNREADABLE (no launch finished): native then masks the WHOLE view. */
+  snapshot(): string | null;
+  /** Whether the native `BugseeBridge` sink is usable right now (`"bridge"`), else `"none"` (the slot upgrades it to `"port"`). */
+  sink(): 'bridge' | 'none';
 }
 
 /** The stopped state. `snapshot()` must still answer `'[]'` rather than throw: native pulls it synchronously
@@ -442,6 +461,20 @@ interface BridgeSession {
 const INERT_SESSION: BridgeSession = {
   control: (): void => {},
   snapshot: (): string => '[]',
+  sink: (): 'none' => 'none',
+};
+
+/**
+ * No launch has finished on this binding: the slot is published EARLY (the binding is immutable), so a launch that throws between publishing it and
+ * installing its session would otherwise leave a bridge behind answering `'[]'` ("nothing to mask") and the page would be recorded unmasked. `null`
+ * is "unreadable" to native, which then masks the whole view. `'[]'` is only for a session that ran and was STOPPED ({@link INERT_SESSION}).
+ * Every other entry answers without throwing: `control` ignores, `sink` is `none` (`port` once a doorbell port was adopted), and `drain` answers `null`
+ * unless the caller holds the drain secret (pinned early in a launch, so it can already be set when a later step threw).
+ */
+const NOT_LAUNCHED: BridgeSession = {
+  control: (): void => {},
+  snapshot: (): null => null,
+  sink: (): 'none' => 'none',
 };
 
 /**
@@ -459,6 +492,68 @@ interface BridgeSlot {
   auth: { authenticated: boolean };
   /** Rows held while the native sink is absent. On the slot, not the bridge: it survives `stop()` and a relaunch (#838, #840). */
   readonly ring: PendingRing;
+  /** The adopted doorbell port (#840): per page, so it survives `stop()` and a relaunch. */
+  readonly late: LatePortState;
+  /** The latest launch's host `onError`, for what a pull reports (a drain has no launch of its own). */
+  report?: (error: unknown) => void;
+  /** Replaced per launch only when a test seam (`clock`) is given; otherwise the guarded, pinned `Date.now`. */
+  clock: () => number | undefined;
+  /** What a pull has already told the host this launch: each diagnostic once, because the page picks how often it drains (and with what limit). */
+  reported: { stale: boolean; oversize: boolean; rejected: boolean };
+  /**
+   * The FIRST NON-EMPTY `controlNonce` given to a launch on this global: the secret `drain` requires. It reaches the bundle only from native (injected options), is never posted
+   * and is not on the page's event path; a page that does not have it gets `null` and removes nothing. It outlives `stop()` (native drains the
+   * stopped session's leftovers) and a later launch (a page's) cannot replace it; no non-empty controlNonce at all disables the pull.
+   */
+  drainSecret?: string;
+}
+
+/** What native passes when it does not say: the whole queue it can decode in one read. */
+const DEFAULT_DRAIN_CHARS = 262144;
+const EMPTY_DRAIN = '{"m":[],"more":false}';
+/** The envelope around the messages: `{"m":[` + `],"more":false}` (the longest form). The whole answer is kept within `maxChars`. */
+const DRAIN_ENVELOPE = EMPTY_DRAIN.length;
+
+/**
+ * `__bugsee_bridge.drain(controlNonce, maxChars)`: the pull side of the held-rows ring (#840), for native only (a call without the launch's `controlNonce` answers `null`). Returns `{"m":["<wire message>",...],"more":<bool>}`, oldest
+ * first, removing what it returns. Each element of `m` is a JSON STRING holding the exact (already nonce-stamped) text `BugseeBridge.post` would have received (native hands it to its post receiver unparsed). One
+ * drain never mixes sessions, applies the 4 s hold-time age drop, and drops (and reports) a single message whose encoding does not fit `maxChars` with the envelope; the whole answer is at most `maxChars` characters.
+ * Never throws: native calls it through `evaluateJavascript`.
+ */
+function drainSlot(slot: BridgeSlot, secret: unknown, maxChars: unknown): string | null {
+  try {
+    if (slot.drainSecret === undefined || !sameToken(secret, slot.drainSecret)) {
+      // Nothing is removed and nothing is returned. Told once per launch: the page picks how often it calls.
+      if (!slot.reported.rejected) {
+        slot.reported.rejected = true;
+        reportGuarded(slot.report, { kind: 'drain_rejected' });
+      }
+      return null;
+    }
+    // A limit that cannot even hold the envelope (an answer is never shorter than 21 characters) is a bug on the caller's side, and reading
+    // it literally would drop the whole queue as too large: it means the default, like a missing or non-numeric one.
+    const asked =
+      typeof maxChars === 'number' && NumberIsFinite(maxChars) ? MathFloor(maxChars) : 0;
+    const limit = asked > DRAIN_ENVELOPE ? asked : DEFAULT_DRAIN_CHARS;
+    // Nothing leaves the ring until the answer exists (a failure while building it must lose no row: peek, then commit), and the commit comes BEFORE any
+    // report: a host `onError` can push into the ring (or drain) synchronously, and the committed prefix is a count fixed at peek time.
+    const drained = slot.ring.peek(slot.clock(), limit - DRAIN_ENVELOPE, JSONStringify);
+    const answer = `{"m":[${ReflectApply(ArrayPrototypeJoin, drained.rows, [','])}],"more":${drained.more}}`;
+    drained.commit();
+    if (drained.dropped > 0 && !slot.reported.stale) {
+      slot.reported.stale = true;
+      reportGuarded(slot.report, { kind: 'stale_rows_dropped', count: drained.dropped });
+    }
+    if (drained.oversize > 0 && !slot.reported.oversize) {
+      slot.reported.oversize = true;
+      reportGuarded(slot.report, { kind: 'drain_message_too_large', count: drained.oversize });
+    }
+    return answer;
+    /* v8 ignore start -- defensive: nothing in the drain path throws (guarded clock, guarded report); native calls this through evaluateJavascript, so it must never throw */
+  } catch {
+    return EMPTY_DRAIN;
+  }
+  /* v8 ignore stop */
 }
 
 const BRIDGE_SLOTS = new WeakMap<object, BridgeSlot>();
@@ -483,14 +578,28 @@ function bridgeSlotFor(
     return existing; // a previous launch already closed the binding on this global
   }
   const slot: BridgeSlot = {
-    session: INERT_SESSION,
+    session: NOT_LAUNCHED,
     installed: false,
     auth: { authenticated: false },
     ring: createPendingRing(),
+    late: { adopted: false },
+    clock: createGuardedClock(),
+    reported: { stale: false, oversize: false, rejected: false },
   };
   const api = ObjectFreeze({
     control: (raw: string): void => slot.session.control(raw),
-    snapshot: (): string => slot.session.snapshot(),
+    snapshot: (): string | null => slot.session.snapshot(),
+    // `"bridge"`: the native sink is attached; `"port"`: it is absent and a doorbell port was adopted; `"none"`: neither (#840).
+    sink: (): string => {
+      try {
+        return slot.session.sink() === 'bridge' ? 'bridge' : slot.late.adopted ? 'port' : 'none';
+        /* v8 ignore start -- defensive: `bridge.available` is a guarded read; this answer is pulled by native through evaluateJavascript */
+      } catch {
+        return 'none';
+      }
+      /* v8 ignore stop */
+    },
+    drain: (secret?: string, maxChars?: number): string | null => drainSlot(slot, secret, maxChars),
   });
   try {
     ObjectDefineProperty(global, '__bugsee_bridge', {
@@ -580,9 +689,36 @@ function producerOwnedNames(withUrl: boolean): ReadonlySet<string> {
 }
 
 /** {@link launch} with the injectable seams honoured. NOT for page-reachable surfaces (see {@link launch}). */
+/** What a launch tells its wrapper, so a throw can be undone: the slot it published into and the session it installed (if it got that far). */
+interface LaunchProgress {
+  slot?: BridgeSlot;
+  mine?: BridgeSession;
+}
+
 export function launchWithSeams(
   appToken: string,
   rawOptions: BugseeWebViewLaunchOptions = {},
+): Bugsee {
+  const progress: LaunchProgress = {};
+  try {
+    return launchCore(appToken, rawOptions, progress);
+  } catch (error) {
+    // A launch that dies after the binding was published must not leave a bridge saying "nothing to mask": whatever session it had installed (or the
+    // stopped one it found) goes back to NOT_LAUNCHED, whose snapshot is `null` (native masks the whole view). Only the session THIS launch installed, or
+    // the stopped one, is taken back: a LIVE session that was already there (a repeat launch that threw on its way out), or one a re-entrant launch
+    // finished meanwhile, is left alone.
+    const slot = progress.slot;
+    if (slot !== undefined && (slot.session === progress.mine || slot.session === INERT_SESSION)) {
+      slot.session = NOT_LAUNCHED;
+    }
+    throw error;
+  }
+}
+
+function launchCore(
+  appToken: string,
+  rawOptions: BugseeWebViewLaunchOptions,
+  progress: LaunchProgress,
 ): Bugsee {
   // Idempotent. The IIFE entry already did this at evaluation; this is for every other way in (the npm entry, a test).
   getShadowTracker();
@@ -598,6 +734,7 @@ export function launchWithSeams(
   sealCarrierLifecycleSlot(carrier);
 
   const bridgeSlot = bridgeSlotFor(global, options.onError);
+  progress.slot = bridgeSlot;
 
   // The carrier holds the FACADE, so its presence is the "already launched" signal; the client to hand
   // back comes from module scope — RESTRICTED, because `launch` is a page global and a repeat call is
@@ -642,9 +779,26 @@ export function launchWithSeams(
 
   // The JS→native channel + the streaming capture store: every captured entry is posted across the boundary
   // immediately (native is the ring + bundler). No transport / upload pipeline / bundle store / IndexedDB.
+  bridgeSlot.report = options.onError;
+  bridgeSlot.reported = { stale: false, oversize: false, rejected: false };
+  if (options.clock !== undefined) {
+    const seam = options.clock;
+    bridgeSlot.clock = createGuardedClock(() => seam.wallNow()); // tests only: the page-reachable launch strips the `clock` seam
+  }
+  // The first non-empty controlNonce of this global is the drain secret for good: a page that calls `launch` again after `stop()` with a nonce
+  // of its own must not be able to replace it (native keeps one nonce per WebView across stop/launch).
+  if (
+    bridgeSlot.drainSecret === undefined &&
+    typeof options.controlNonce === 'string' &&
+    options.controlNonce !== ''
+  ) {
+    bridgeSlot.drainSecret = options.controlNonce;
+  }
   const bridge = createHostBridge({
     global,
     ring: bridgeSlot.ring,
+    now: bridgeSlot.clock, // ONE clock for stamping and for aging: two guarded clocks would freeze at different times under a broken Date.now
+    onHeld: () => ringDoorbell(bridgeSlot.late),
     // Stamped on every outgoing message so native can distinguish this SDK's capture from a page script's
     // A SEPARATE secret from `controlNonce`, deliberately: this one necessarily travels the wire,
     // so a script that shadowed `BugseeBridge` before we pinned it (the page-ready fallback) reads it. That
@@ -901,12 +1055,18 @@ export function launchWithSeams(
           neverThrow(() => stopping.stop(), options.onError);
         }
         clearShadowErrorSink(shadowSink);
+        if (bridgeSlot.report === options.onError) {
+          bridgeSlot.report = undefined; // as the top frame's stop: a stopped launch hears no more of what a page-driven pull reports
+        }
         return client.stop(timeout);
       },
     };
     launchedClients.set(carrierKey(carrier), publicClient);
     launchedClients.set(global as object, publicClient);
     setCarrierClient(carrierFacadeFor(publicClient), carrier);
+    // A sub-frame launch FINISHED: it has no native rects to give (its masks bubble to the parent), so a pull answers `'[]'`, as before; only a launch that
+    // never finished is `null`.
+    bridgeSlot.session = INERT_SESSION;
     return publicClient;
   }
 
@@ -1247,8 +1407,32 @@ export function launchWithSeams(
   const mySession: BridgeSession = {
     control: control.control,
     snapshot: (): string => obscuring?.snapshot() ?? '[]',
+    sink: (): 'bridge' | 'none' => (bridge.available ? 'bridge' : 'none'),
   };
   bridgeSlot.session = mySession;
+  progress.mine = mySession;
+  // The late doorbell (#840): only when native passed the one-time token, and only while no sink is attached (a page loaded with the
+  // interface has no use for it). It rings at once if rows already wait when the port arrives.
+  let stopLatePort: (() => void) | undefined;
+  const latePortToken = options.latePortToken; // read once (the options bag may come from the page)
+  if (
+    typeof latePortToken === 'string' &&
+    latePortToken !== '' &&
+    bridgeSlot.installed && // a page that owns `__bugsee_bridge` has its own drain: no doorbell is rung for it
+    !bridge.available
+  ) {
+    stopLatePort = listenForLatePort({
+      global,
+      token: latePortToken,
+      state: bridgeSlot.late,
+      onAdopted: () => {
+        if (bridgeSlot.ring.size > 0) {
+          ringDoorbell(bridgeSlot.late);
+        }
+      },
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
+  }
 
   // Open the handshake BEFORE capture starts so it is the first thing native sees. Declaring `caps` is what
   // is recorded nowhere by native and decides nothing.
@@ -1338,6 +1522,10 @@ export function launchWithSeams(
       } finally {
         releasing = false;
       }
+      if (bridgeSlot.report === options.onError) {
+        bridgeSlot.report = undefined; // a stopped launch hears no more of what a page-driven pull reports
+      }
+      stopLatePort?.(); // a stop before the handshake arrived: the listener goes, an adopted port stays (one handshake per page)
       byePosted = true; // from here nothing reports across (see the report pipeline's guard)
       // From `torn` on, a repeat stop() is a no-op, so EVERY step below is contained: one that throws (a page-owned carrier, a hostile hook) must
       // not skip the ones after it (bye, the carrier release, the inert session).
