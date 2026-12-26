@@ -63,8 +63,7 @@ const MAX_ADDED_LOOKED = 64;
 // attached AFTER start to an element already in the page (a custom element upgraded when its lazy chunk defines it) is no
 // mutation and is not seen here, a closed root cannot be read, and the roots found at start / per added node are bounded by the
 // core walk (4096 elements, 8 levels).
-const observeShadowRoots = (watch: Watch | undefined, node: unknown): void => {
-  if (watch === undefined) return;
+const observeShadowRoots = (watch: Watch, node: unknown): void => {
   try {
     for (const root of openShadowRootsIn(node)) {
       if (typeof root !== 'object' || root === null || watch.roots.has(root)) continue;
@@ -80,7 +79,7 @@ const observeShadowRoots = (watch: Watch | undefined, node: unknown): void => {
   }
 };
 
-const latchAll = (records: readonly WatchRecord[], watch?: Watch): void => {
+const latchAll = (records: readonly WatchRecord[], watch: Watch): void => {
   for (const record of ArrayFrom(records)) latchSensitiveTypeFlip(record);
   latchSensitiveReplacements(ArrayFrom(records));
   let looked = 0;
@@ -107,7 +106,7 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
   if (watch === undefined) {
     try {
       // A host without `MutationObserver` makes `Ctor` undefined: the `new` throws and lands in the catch below.
-      let current: Watch | undefined;
+      let current = undefined as unknown as Watch; // set below, before the observer can deliver
       const observer = new (Ctor as FlipObserverCtor)((records) => latchAll(records, current));
       observer.observe(target, OPTIONS);
       watch = { observer, roots: new WeakSet(), count: 0 };
