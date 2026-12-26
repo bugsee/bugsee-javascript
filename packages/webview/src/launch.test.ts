@@ -921,6 +921,45 @@ describe('launch (webview)', () => {
         expect(after[1]?.a).toBe(false);
       });
 
+      // #838: the held rows live on the per-global slot, so they outlive stop() and a relaunch in the same page.
+      it('late attach across stop() and relaunch: the stopped session keeps only hello+bye, the new one follows, never mixed', async () => {
+        const posted: string[] = [];
+        const global: { BugseeBridge?: { post(raw: string): void } } = {};
+        const a = launch('tok', baseOptions({ global, carrier: {} }));
+        a.event('held-by-first'); // held: no sink yet
+        await a.stop();
+        const b = track('tok', baseOptions({ global, carrier: {} }));
+        b.event('held-by-second');
+        global.BugseeBridge = { post: (r) => void posted.push(r) };
+        b.event('direct');
+        const kinds = posted.map((r) => {
+          const m = JSON.parse(r) as { k: string; session?: string };
+          return m.k;
+        });
+        // session 1: hello, bye (its event was dropped at stop); session 2: hello ... then rows
+        expect(kinds.slice(0, 3)).toEqual(['hello', 'bye', 'hello']);
+        expect(kinds.filter((k) => k === 'bye')).toHaveLength(1);
+        const events = posted
+          .map((r) => JSON.parse(r) as { k: string; p?: { name?: string } })
+          .filter((m) => m.k === 'entry');
+        expect(JSON.stringify(events)).not.toContain('held-by-first');
+        expect(JSON.stringify(events)).toContain('held-by-second');
+      });
+
+      it("a duplicate stop() from an old handle, with no sink yet, never wipes the newer session's held rows", async () => {
+        const posted: string[] = [];
+        const global: { BugseeBridge?: { post(raw: string): void } } = {};
+        const a = launch('tok', baseOptions({ global, carrier: {} }));
+        await a.stop();
+        const b = track('tok', baseOptions({ global, carrier: {} }));
+        b.event('kept-by-second');
+        await a.stop(); // a late stop from a stale handle
+        global.BugseeBridge = { post: (r) => void posted.push(r) };
+        b.event('direct');
+        expect(posted.join('\n')).toContain('kept-by-second');
+        expect(posted.filter((r) => r.includes('"k":"bye"'))).toHaveLength(1);
+      });
+
       it('a launch without any bridge posts nothing and warns about nothing for an inactive blackout', () => {
         const errors: unknown[] = [];
         track('tok', baseOptions({ global: {}, onError: (e) => errors.push(e) }));

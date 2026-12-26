@@ -329,6 +329,44 @@ background → `pause`; foreground → `resume`; native session rotation → `se
    SUPERSEDED — D-A7: native masks regardless and unions both sources.) We supply the
    conformance harness + this spec.
 
+## 12a. Rows held while the sink is absent (#838)
+
+When `BugseeBridge` (or the iOS handler) is not attached at post time, every wire message is STAMPED (capture nonce) and held in a
+256-row ring (`packages/webview/src/pending-ring.ts`). Rules:
+
+- **Delivery.** A retry timer (250 ms, at most 40 tries for the LIFE of a launch's bridge, quiet when it gives up) flushes the ring as
+  soon as the sink appears, even if the page never posts again; a post flushes it too, so after the tries are spent a held row still
+  leaves with the next post once the sink exists. A timer that cannot be set (throws, or answers `false`/`undefined`) leaves the next
+  post free to try again; one that is set but never fires is replaced once it is overdue. A sink that re-enters `post` during a flush
+  does not interleave: the new row waits its turn.
+- **Age = HOLD time.** A held row is aged by the stamp taken when it was pushed, never by the row's own `ts` (a back-dated `resource`
+  entry is judged by how long it waited, so it needs no exemption). Native judges a row's age on arrival (Android about 1-2 s, iOS 5 s),
+  so a row held longer than 4 s (`RING_MAX_AGE_MS`) is DROPPED when taken, not sent. `hello`, `bye` and `blackout` are state messages
+  and are never aged out (a dropped `blackout a:true` would leave native recording a page that asked to be dark). The drop count is
+  reported once per flush through `onError` as the plain object `{kind:'stale_rows_dropped', count}` (a diagnostic, not an `Error`).
+  The clock is read through a guard: a page that makes `Date.now` throw or answer a non-number cannot throw out of `post` or age rows out.
+- **Per-global, session-tagged.** The ring lives on the per-global bridge slot (`launch.ts` `BridgeSlot.ring`), so it outlives
+  `stop()` and a later `launch()`. Every row carries the session it was posted in (`RingSession`, owned by the bridge that began it: a
+  duplicate or late `stop()` from a stale handle ends only its own session and holds nothing for itself). A take returns rows of ONE
+  session only (oldest first), so the leftovers of a stopped session and the next session's rows (whose first row is its `hello`) are
+  never in the same take; a flush hands the takes over one after another. A stopped session's `hello`/`bye` are delivered only when a
+  later launch (or the page) flushes the ring: the stopped bridge runs no timer.
+- **Transport.** A session records the declared transport of its bridge (`android`, `webkit`, or `probe`). Starting a session of another
+  transport DROPS the earlier rows: they were stamped with a nonce for a sink the new launch may not use, and handing them to a
+  probing launch could carry the nonce to a page-planted sink.
+- On `stop()`, after `bye`, the stopped session's held rows other than `hello`/`bye` are dropped (native discards them).
+- Eviction when full: the oldest ordinary row or `bye`; never a `hello` or a `blackout` (a dropped `blackout a:true` would leave
+  native recording a page that asked to be dark, and logs/network keep flowing during a blackout). A stopped session's `bye` can be
+  evicted by a newer session's rows (native resets on `hello`). A row whose kind cannot be read (the page replaced
+  `RegExp.prototype.exec`) is kept like a state message: the worst case is a stale row native discards.
+- `post` never throws: the nonce splice is guarded (a page that broke `String.prototype` leaves the row unstamped, which native drops as
+  forged). Rows left behind by a flush WITH a sink present (re-entrant rows) are re-armed from a budget of their own (40, refilled by a
+  clean flush), outside the late-attach budget, so a sink that appears after the tries were spent still gets them and a sink that keeps
+  failing cannot spin. `end()` (a stop, also from inside `onError` during a flush) delivers a held `bye` at once when a sink exists.
+- One flush takes at most the rows held when it started; rows pushed during it (a failing sink whose `onError` logs, which the SDK
+  captures and posts again) wait for the next flush (armed from the end of this one), so a flush cannot loop forever, and a post made
+  during or right after it queues behind them to keep the order. Only one retry chain runs: an overdue replacement retires the old one.
+
 ## 13. Deferred / open
 
 - **Cordova, HarmonyOS** receivers + channels (D6). The **iOS (WKScriptMessageHandler) channel is BUILT on the
