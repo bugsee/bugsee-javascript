@@ -6,7 +6,7 @@ import {
   type TypeFlipRecord,
   wasLatchedSensitiveInput,
 } from '@bugsee/core';
-import { ArrayFrom } from '@bugsee/util';
+import { ArrayFrom, ReflectApply } from '@bugsee/util';
 
 // The SDK-side half of the show-password latch for replay (#770).
 //
@@ -37,7 +37,9 @@ import { ArrayFrom } from '@bugsee/util';
 // (2) a MutationObserver does not cross a shadow root or a frame: the open shadow roots (and the same-origin frames the caller
 //     opted in) found at start, at every restart (`rescan`) and in every node added later, are observed with the same observer and
 //     scanned the same way; a frame is re-reached on each `load` (its document is replaced by navigation). Every element is looked at
-//     (no bound: a bound is a fail-open). A CLOSED shadow root and a cross-origin frame are not reachable.
+//     (no bound: a bound is a fail-open). A root attached to an already-connected host
+//     (a custom element upgraded later) is reached at `attachShadow`, which the stamp wraps while it runs (closed roots too,
+//     when created after the install). NOT reachable: a closed root that existed before the install, and a cross-origin frame.
 // (3) a flip made while the element was detached leaves no record for jsdom-like hosts: an input ADDED to the document that the latch
 //     holds is stamped on the way in.
 // A flip nothing observed and the latch never held stays unstamped.
@@ -150,9 +152,33 @@ function stampAll(records: readonly StampRecord[], reachUnder: (node: unknown) =
 interface FrameLike {
   localName?: string;
   addEventListener?: (type: string, fn: () => void) => void;
-  removeEventListener?: (type: string, fn: () => void) => void;
   contentDocument?: object | null;
   shadowRoot?: object | null;
+}
+
+/** Wrap `Element.prototype.attachShadow` so every root created hands itself to `reach`. Returns the undo, or `undefined` where there is nothing to wrap. */
+function patchAttachShadow(
+  reach: (root: object) => void,
+  alive: () => boolean,
+): (() => void) | undefined {
+  try {
+    const proto = (globalThis as unknown as { Element?: { prototype?: Record<string, unknown> } })
+      .Element?.prototype;
+    const original = proto?.attachShadow;
+    if (proto === undefined || typeof original !== 'function') return undefined;
+    const wrapped = function (this: unknown, ...args: unknown[]): unknown {
+      const root = ReflectApply(original, this, args);
+      if (alive() && typeof root === 'object' && root !== null) reach(root);
+      return root;
+    };
+    proto.attachShadow = wrapped;
+    // Put the original back only if nothing wrapped it since (rrweb's own patch sits on top of ours while it records).
+    return () => {
+      if (proto.attachShadow === wrapped) proto.attachShadow = original;
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Start stamping. Inert (never throws) on a host with no document or `MutationObserver`. */
@@ -164,7 +190,7 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
   let observer: StampObserver;
   const reached = new WeakSet<object>();
   const hooked = new WeakSet<object>();
-  const unhook: Array<() => void> = [];
+  let active = true; // a listener or a patch that outlives stop() does nothing
   const reach = (root: object): void => {
     if (reached.has(root)) return;
     reached.add(root);
@@ -189,6 +215,7 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
       ) {
         hooked.add(node);
         const onLoad = (): void => {
+          if (!active) return;
           try {
             const doc = node.contentDocument;
             if (doc !== null && doc !== undefined) reach(doc);
@@ -197,7 +224,6 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
           }
         };
         node.addEventListener('load', onLoad);
-        unhook.push(() => node.removeEventListener?.('load', onLoad));
       }
     } catch {
       /* an element whose roots cannot be read costs only itself */
@@ -212,6 +238,11 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
   } catch {
     return INERT;
   }
+  // A shadow root attached to an element ALREADY in the page (a custom element upgraded when its lazy chunk defines it) is
+  // no mutation: nothing delivers it. The stamp sees it the way rrweb does, at `attachShadow` (a closed root is returned to
+  // its caller too). Only for the host's own document: a test seam with a stand-in target never touches the global.
+  const restoreAttachShadow =
+    env.target === undefined ? patchAttachShadow(reach, () => active) : undefined;
   const scan = (): void => {
     stampLatchedUnder(target);
     reachUnder(target);
@@ -233,8 +264,9 @@ export function installSensitiveStamp(env: SensitiveStampEnv = {}): SensitiveSta
       } catch {
         /* a host observer that cannot be drained still gets disconnected */
       }
+      active = false;
+      restoreAttachShadow?.();
       observer.disconnect();
-      for (const off of unhook) off();
     },
   };
 }

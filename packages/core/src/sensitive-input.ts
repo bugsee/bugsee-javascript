@@ -85,9 +85,10 @@ interface MatchableNode {
  * `describeTarget` caller) and `@bugsee/replay` (stamp), so the three agree on a field they each observe being revealed. Replay both WRITES the latch as the stamp (below), for the flips it sees while recording, and READS the set (`wasLatchedSensitiveInput`, ignoring the opt-out: replay has none) when it starts, so a field latched only by the browser or WebView sources is stamped before the first snapshot.
  * Per realm (module instance); a WeakSet pins nothing and identity survives a detach / re-insert.
  *
- * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher: replay can only stamp
- * what it observes while it records, and once it has stamped a field `.bugsee-show` no longer releases it in the
- * browser sources (fail closed; `.bugsee-show` releases it only where nothing stamped it).
+ * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher. While a recording is
+ * running it stamps every latched field it can reach (at each start and restart, and for what it observes), `.bugsee-show`
+ * ones included (replay has no input opt-out), so a running replay cancels the browser sources' `.bugsee-show` release for
+ * those fields: fail closed (`.bugsee-show` releases a latched field only where nothing stamped it).
  */
 const latched = new WeakSet<object>();
 

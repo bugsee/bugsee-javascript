@@ -361,11 +361,12 @@ describe('a latched `.bugsee-show` field (replay has no input opt-out)', () => {
 
 describe('rescan (a restart: roots the observer could not see)', () => {
   it('reaches a shadow root attached AFTER its host was added, and stamps what the latch holds in it', () => {
+    const native = Element.prototype.attachShadow; // captured before the stamp wraps it: a root the wrapper never hears of
     const stamp = installSensitiveStamp();
     const h = document.createElement('div');
     document.body.append(h);
     stamp.drain(); // the host is added: it had no shadow root yet
-    const root = h.attachShadow({ mode: 'open' });
+    const root = native.call(h, { mode: 'open' }) as ShadowRoot;
     root.innerHTML = '<input type="text">';
     const el = root.querySelector('input') as HTMLInputElement;
     latchSensitiveInput(el);
@@ -428,17 +429,23 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
     stamp.stop();
   });
 
-  it('a frame is hooked once however often it is reached, and stop removes the listener', () => {
+  it('a frame is hooked once however often it is reached, and after stop a load does nothing', async () => {
     const frame = document.createElement('iframe');
     document.body.append(frame);
     const add = vi.spyOn(frame, 'addEventListener');
-    const remove = vi.spyOn(frame, 'removeEventListener');
     const stamp = installSensitiveStamp();
     stamp.rescan();
     stamp.rescan();
     expect(add.mock.calls.filter((c) => c[0] === 'load')).toHaveLength(1);
     stamp.stop();
-    expect(remove.mock.calls.filter((c) => c[0] === 'load')).toHaveLength(1);
+    const next = document.implementation.createHTMLDocument('next');
+    next.body.innerHTML = '<input type="tel">';
+    Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
+    frame.dispatchEvent(new Event('load'));
+    const el = next.querySelector('input') as HTMLInputElement;
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(false); // the stopped stamp does not wake the observer again
   });
 
   const host = (): { host: HTMLElement; root: ShadowRoot } => {
@@ -550,17 +557,87 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
     s.stop();
   });
 
-  it('a closed shadow root is not reachable (stated, not hidden)', async () => {
+  it('a shadow root attached to an element ALREADY in the page (a custom element upgraded) is reached at attachShadow', async () => {
+    const h = document.createElement('div');
+    document.body.append(h); // no record will ever name the root
+    const stamp = installSensitiveStamp();
+    const root = h.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input type="tel" class="bugsee-unmask">';
+    const el = root.querySelector('input') as HTMLInputElement;
+    await settle();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('a CLOSED root is reached too, from the value attachShadow returns', async () => {
     const h = document.createElement('div');
     document.body.append(h);
+    const stamp = installSensitiveStamp();
     const closed = h.attachShadow({ mode: 'closed' });
     closed.innerHTML = '<input type="tel">';
     const el = closed.querySelector('input') as HTMLInputElement;
-    const stamp = installSensitiveStamp();
+    await settle();
     el.type = 'text';
     await settle();
-    expect(stamped(el)).toBe(false);
+    expect(stamped(el)).toBe(true);
     stamp.stop();
+  });
+
+  it("the attachShadow wrapper is undone by stop, and never throws the host's own error away", () => {
+    const native = Element.prototype.attachShadow;
+    const stamp = installSensitiveStamp();
+    expect(Element.prototype.attachShadow).not.toBe(native);
+    expect(() => document.createElement('input').attachShadow({ mode: 'open' })).toThrow(); // the native refusal propagates
+    stamp.stop();
+    expect(Element.prototype.attachShadow).toBe(native);
+  });
+
+  it('a wrapper put on top of ours (rrweb) is left in place by stop, and ours then does nothing', () => {
+    const stamp = installSensitiveStamp();
+    const ours = Element.prototype.attachShadow;
+    const theirs = function (this: Element, init: ShadowRootInit) {
+      return ours.call(this, init);
+    };
+    Element.prototype.attachShadow = theirs;
+    stamp.stop();
+    expect(Element.prototype.attachShadow).toBe(theirs); // not ours to remove
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    document.createElement('div').attachShadow({ mode: 'open' });
+    expect(observe).not.toHaveBeenCalled(); // inert after stop
+    observe.mockRestore();
+    Element.prototype.attachShadow = ours;
+    // restore the true native for the following tests
+    const proto = Element.prototype as unknown as Record<string, unknown>;
+    proto.attachShadow = (ours as unknown as { original?: unknown }).original ?? ours;
+  });
+
+  it('a stand-in target never touches the global prototype', () => {
+    const native = Element.prototype.attachShadow;
+    const stamp = installSensitiveStamp({ target: document });
+    expect(Element.prototype.attachShadow).toBe(native);
+    stamp.stop();
+  });
+
+  it('a frozen Element.prototype (the patch is refused) leaves the stamp working without the wrapper', () => {
+    vi.stubGlobal('Element', { prototype: Object.freeze({ attachShadow() {} }) });
+    try {
+      const stamp = installSensitiveStamp();
+      expect(() => stamp.stop()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a host with no Element.prototype.attachShadow is simply not wrapped', () => {
+    vi.stubGlobal('Element', undefined);
+    try {
+      const stamp = installSensitiveStamp();
+      expect(() => stamp.stop()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a same-origin frame document is observed too', async () => {
@@ -613,7 +690,7 @@ describe('open shadow roots and frames (#782 gap 2)', () => {
     stamp.stop();
   });
 
-  it('a root well inside the bound (past 1,000 siblings) is still reached', async () => {
+  it('a host past 1,500 siblings is reached', async () => {
     const stamp = installSensitiveStamp();
     const wrap = document.createElement('div');
     for (let i = 0; i < 1500; i += 1) wrap.append(document.createElement('span'));

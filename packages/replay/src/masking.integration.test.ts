@@ -389,28 +389,33 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
     });
 
     it('a reveal between a stop and the next start does not leak into the new recording either', async () => {
-      document.body.innerHTML = FIELD('tel');
-      const field = document.querySelector('input') as HTMLInputElement;
-      const entries: unknown[] = [];
-      const provider = createReplayCaptureProvider({
-        record: record as never,
-        masking: resolveReplayMaskingOptions(),
-      });
-      provider.init({
-        captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
-      } as unknown as CaptureProviderInit);
-      provider.start({} as never);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      provider.stop();
-      field.type = 'text'; // while nothing of replay runs
-      latchSensitiveInput(field); // the browser watch
-      const before = entries.length;
-      provider.start({} as never);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      const json = JSON.stringify(entries.slice(before));
-      provider.stop();
-      expect(json.includes('"tagName"'), 'no snapshot emitted').toBe(true);
-      expect(json).not.toContain('PWSECRET');
+      const run = async (stamp?: typeof DISABLED): Promise<string> => {
+        document.body.innerHTML = FIELD('tel');
+        const field = document.querySelector('input') as HTMLInputElement;
+        const entries: unknown[] = [];
+        const provider = createReplayCaptureProvider({
+          record: record as never,
+          masking: resolveReplayMaskingOptions(),
+          ...(stamp === undefined ? {} : { sensitiveStamp: stamp }),
+        });
+        provider.init({
+          captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
+        } as unknown as CaptureProviderInit);
+        provider.start({} as never);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        provider.stop();
+        field.type = 'text'; // while nothing of replay runs
+        latchSensitiveInput(field); // the browser watch
+        const before = entries.length;
+        provider.start({} as never);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const json = JSON.stringify(entries.slice(before));
+        provider.stop();
+        expect(json.includes('"tagName"'), 'no snapshot emitted').toBe(true);
+        return json;
+      };
+      expect(await run(DISABLED)).toContain('PWSECRET'); // the control: the gap is real without the scan
+      expect(await run()).not.toContain('PWSECRET');
     });
 
     it('still records a field that was never sensitive (the stamp is surgical)', async () => {

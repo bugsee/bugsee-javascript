@@ -1834,7 +1834,7 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
     expect(calls).toEqual(['drain', 'record']);
   });
 
-  it('scans the page for latched reveals and unreached roots at the install AND again before the recorder starts (#782)', () => {
+  it('scans the page for latched reveals and unreached roots at the install, and again at every restart but not twice for the first start (#782)', () => {
     const scans: string[] = [];
     const target = {
       querySelectorAll: (selector: string) => {
@@ -1845,7 +1845,10 @@ describe('createReplayCaptureProvider — the show-password stamp (#770)', () =>
     const { provider, calls } = watched(target);
     provider.start(options());
     expect(calls).toEqual(['observe', 'drain', 'record']);
-    expect(scans).toEqual(['input', '*', 'input', '*']); // install, then #begin's rescan (after the drain, before record)
+    expect(scans).toEqual(['input', '*']); // the install's scan only: nothing changed before the first #begin
+    scans.length = 0;
+    provider.checkout(); // a restart: #begin again
+    expect(scans).toEqual(['input', '*']); // its rescan, after the drain and before record
   });
 
   it('drains on every event the recorder emits (rrweb takes its own static checkout right after its emit)', () => {

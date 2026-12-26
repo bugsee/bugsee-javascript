@@ -289,6 +289,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   readonly #sensitiveStampEnv: SensitiveStampEnv | undefined;
   /** Stamps a revealed password field synchronously (see sensitive-stamp.ts); alive from start to stop. */
   #stamp: SensitiveStamp | undefined;
+  /** The stamp scanned the page at its install and no snapshot has begun since: the first `#begin` skips its rescan. */
+  #stampScanned = false;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -332,7 +334,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   protected onStart(): void {
     this.#started = true;
     // BEFORE any recorder exists, so its observer is notified ahead of rrweb's own.
-    this.#stamp = installSensitiveStamp(this.#sensitiveStampEnv);
+    this.#stamp = installSensitiveStamp(this.#sensitiveStampEnv); // (it scans the page now: the first #begin need not)
+    this.#stampScanned = true;
     if (this.#blackout !== undefined) {
       // Read the gate BEFORE recording: a blackout begun before the lazy replay chunk resolved must never
       // see even the opening snapshot.
@@ -411,7 +414,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#stamp?.drain();
     // ... and a root the observer cannot see (a shadow root attached after its host was added, a frame that loaded) is looked at again, as is
     // whatever the latch holds: this snapshot is the one that must already carry the stamps.
-    this.#stamp?.rescan();
+    if (this.#stampScanned) this.#stampScanned = false;
+    else this.#stamp?.rescan();
     const stop = this.#record({
       ...this.#masking,
       // Opt-in canvas options (recordCanvas / sampling.canvas / dataURLOptions); nothing when DOM-only.
