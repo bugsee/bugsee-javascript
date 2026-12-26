@@ -331,10 +331,12 @@ export function createListenerGuard(
         }
         // Both wrappers go: a wrapper that outlived the launch would pin the `removeEventListener` of launch time and skip anything patched onto
         // the prototype later (zone.js), and stay visible to the page for the whole session.
-        restore(target, 'addEventListener', saved.own.add);
-        if (saved.remove !== undefined) {
-          restore(target, 'removeEventListener', saved.own.remove);
-        }
+        neverThrow(() => {
+          restore(target, 'addEventListener', saved.own.add);
+          if (saved.remove !== undefined) {
+            restore(target, 'removeEventListener', saved.own.remove);
+          }
+        }, onError);
       }
     },
     rearm,

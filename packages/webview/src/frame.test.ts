@@ -303,15 +303,20 @@ describe('the sub-frame script', () => {
       const copy = await import('./frame');
       let nested: { active: boolean; stop(): void } | undefined;
       let reenter = true;
+      const nestedErrors = vi.fn();
       const onError = vi.fn(() => {
         if (reenter) {
           reenter = false;
-          nested = copy.launchFrameWithSeams({ window: w, document: d });
+          nested = copy.launchFrameWithSeams({ window: w, document: d, onError: nestedErrors });
         }
       });
       const posts = postMessage.mock.calls.length;
       const outer = copy.launchFrameWithSeams({ window: w, document: d, onError });
-      expect(nested?.active).toBe(true); // the restricted handle: it cannot stop anything
+      expect(nested?.active).toBe(true);
+      expect(Object.isFrozen(nested)).toBe(true); // the restricted handle: built nothing, cannot stop anything
+      expect(nestedErrors).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('more than once') }),
+      );
       nested?.stop();
       expect(outer.active).toBe(true);
       expect(postMessage.mock.calls.length).toBeGreaterThan(posts);

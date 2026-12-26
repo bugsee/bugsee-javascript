@@ -227,6 +227,7 @@ describe('createListenerGuard', () => {
     guard.dispose();
     guard.dispose(); // idempotent
     expect(doc.open).toBe(open);
+    expect(FakeObserver.all).toHaveLength(1);
     expect(FakeObserver.all.every((o) => o.disconnected)).toBe(true);
     expect(win.count('__bugsee_alive__')).toBe(0);
     expect(doc.count('__bugsee_alive__')).toBe(0);
@@ -396,18 +397,31 @@ describe('createListenerGuard', () => {
 });
 
 describe('createListenerGuard - lifecycle edges', () => {
-  it('a listener the SDK removes DURING the launch window is forgotten; one removed after end() is a known limit (re-added until stop)', () => {
+  it('a listener the SDK removes DURING the launch window is forgotten; one removed AFTER end() is a known limit (re-added until stop)', () => {
     const { win, doc } = dom();
     const guard = createListenerGuard(win as never, doc as never);
     guard.begin();
     const gone = vi.fn();
     win.addEventListener('visibilitychange', gone as never);
     win.removeEventListener('visibilitychange', gone as never);
-    win.addEventListener('error', (() => {}) as never);
+    const late = vi.fn();
+    win.addEventListener('error', late as never);
     guard.end();
+    win.removeEventListener('error', late as never); // after end(): not tracked
     doc.open();
     expect(win.count('visibilitychange')).toBe(0);
-    expect(win.count('error')).toBe(1);
+    expect(win.count('error')).toBe(1); // the documented limit
+  });
+
+  it('restores a page-own removeEventListener at end()', () => {
+    const { win, doc } = dom();
+    const own = vi.fn();
+    (win as unknown as { removeEventListener: unknown }).removeEventListener = own;
+    const guard = createListenerGuard(win as never, doc as never);
+    guard.begin();
+    expect(win.removeEventListener).not.toBe(own);
+    guard.end();
+    expect(win.removeEventListener).toBe(own);
   });
 
   it('closes the recording window by itself when launch threw before calling end()', async () => {
