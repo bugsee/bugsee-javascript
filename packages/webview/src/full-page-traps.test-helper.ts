@@ -348,7 +348,62 @@ export function installFullTraps(
     'tok',
     'nativeSecret',
     'drainSecret',
+    'onHeld',
+    'state',
+    'late',
+    'port',
   ]);
+  // Members the SDK WRITES onto plain objects before they exist (`progress.slot = ...`, `late.port = ...`): the write lands in a page setter. It is recorded,
+  // then done as an own data property of the receiver, so the SDK behaves as it would without the page.
+  for (const name of ['slot', 'mine', 'port', 'late']) {
+    replace(
+      Object.prototype,
+      name,
+      {
+        configurable: true,
+        get: () => undefined,
+        set(this: object, value: unknown): void {
+          guarded(`Object.prototype.${name} setter`, () => [value]);
+          defineProperty(
+            this,
+            name,
+            plain({ value, writable: true, enumerable: true, configurable: true }),
+          );
+        },
+      },
+      'Object.prototype setter',
+    );
+  }
+  // The pieces a token is made from: `Number.prototype`, the typed-array prototype (`every`, the iterator...) and the realm's `Crypto.prototype`.
+  wrapAll(Number.prototype, 'Number.prototype');
+  wrapAll(Object.getPrototypeOf(Uint8Array.prototype), '%TypedArray%.prototype');
+  {
+    const cryptoProto = (globalThis as { Crypto?: { prototype?: object } }).Crypto?.prototype;
+    if (cryptoProto !== undefined) {
+      const original = (cryptoProto as Obj).getRandomValues as Fn | undefined;
+      if (typeof original === 'function') {
+        replace(
+          cryptoProto,
+          'getRandomValues',
+          {
+            configurable: true,
+            writable: true,
+            value: function (this: unknown, ...args: unknown[]): unknown {
+              // The SDK draws the 16 bytes of the control token with the method it pinned at load: a call of the LIVE method with a 16-byte buffer is the token's source.
+              const target = args[0] as { byteLength?: number } | undefined;
+              if (target !== undefined && target.byteLength === 16 && !state.busy) {
+                state.leaks += 1;
+                if (state.where.length < 900)
+                  state.where += 'live crypto.getRandomValues(16 bytes); ';
+              }
+              return apply(original, this, args);
+            },
+          },
+          'Crypto.prototype.getRandomValues',
+        );
+      }
+    }
+  }
   // The iterator objects: `for...of`, spread and destructuring call `next` on them and every value that comes out passes through it.
   {
     const iterators = [

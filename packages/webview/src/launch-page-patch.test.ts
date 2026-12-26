@@ -12,6 +12,7 @@ import { type BugseeWebViewLaunchOptions, launchWithSeams } from './launch';
 
 const CAPTURE_NONCE = 'CAPNONCE-9f2c71d0';
 const CONTROL_NONCE = 'CTLNONCE-5be0a3c4';
+const LATE_TOKEN = 'LATETOKEN-77d1e0ab';
 
 const clients: Array<{ stop(): Promise<unknown> }> = [];
 afterEach(async () => {
@@ -40,6 +41,8 @@ interface Variant {
   controlNonce: boolean;
   /** The host passed an `onError` (then `withGuardedOnError` COPIES the options). */
   onError: boolean;
+  /** Native passed the one-time late-port token (and the page's `addEventListener` throws, so the listener's error path runs). */
+  latePort?: boolean;
 }
 
 function runSession(patched: boolean, transport: 'android' | 'webkit', variant: Variant): Session {
@@ -58,6 +61,11 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
     config: { reportTrigger: true },
   });
   const global: Record<string, unknown> = {};
+  if (variant.latePort === true) {
+    global.addEventListener = (): void => {
+      throw new Error('the page refuses listeners'); // the late-port listener reports this through its `onError` path
+    };
+  }
   // The page-facing `launch()` hands `launchWithSeams` a NULL-PROTOTYPE bag (launch.ts: `safe`); the test seams (`global`, `scheduler`, `carrier`) are
   // not options a page may pass, so the bag is built here, the same shape, before any trap exists.
   const carrier = {};
@@ -70,6 +78,7 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
       captureNonce: CAPTURE_NONCE,
       ...(variant.controlNonce ? { controlNonce: CONTROL_NONCE } : {}),
       ...(variant.onError ? { onError: (): void => {} } : {}),
+      ...(variant.latePort === true ? { latePortToken: LATE_TOKEN } : {}),
       transport,
     }) as BugseeWebViewLaunchOptions & { global: object };
   const attach = (): void => {
@@ -80,7 +89,9 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
   const relaunchOptions = makeOptions(); // built before the traps too
   const traps = patched
     ? installFullTraps(
-        variant.controlNonce ? [CAPTURE_NONCE, CONTROL_NONCE] : [CAPTURE_NONCE],
+        variant.controlNonce
+          ? [CAPTURE_NONCE, CONTROL_NONCE, LATE_TOKEN]
+          : [CAPTURE_NONCE, LATE_TOKEN],
         isHeldRowsHolder,
       )
     : undefined;
@@ -133,10 +144,11 @@ describe('a whole WebView session under a page that patched every built-in (#859
     { controlNonce: false, onError: true }, // a host that mints no control nonce: the JS token is published on hello
     { controlNonce: true, onError: false }, // no host onError: the options are not copied
     { controlNonce: false, onError: false },
+    { controlNonce: true, onError: false, latePort: true }, // the late transport's listener, with no host onError
   ];
   for (const transport of transports) {
     for (const variant of variants) {
-      it(`${transport}, controlNonce ${variant.controlNonce}, onError ${variant.onError}: no trap is ever handed a nonce or a secret, and the session is the one an unpatched page gets`, () => {
+      it(`${transport}, controlNonce ${variant.controlNonce}, onError ${variant.onError}, latePort ${variant.latePort === true}: no trap is ever handed a nonce or a secret, and the session is the one an unpatched page gets`, () => {
         const plain = runSession(false, transport, variant);
         expect(plain.rows).toBeGreaterThan(3); // hello + the held rows + the later ones + bye: the scenario really moves rows
         expect(plain.posted).toContain(`"n":"${CAPTURE_NONCE}"`);

@@ -1,3 +1,5 @@
+import { ReflectApply } from '@bugsee/util';
+
 // The per-session CONTROL TOKEN.
 //
 // Deliberately NOT `randomId()` from @bugsee/util, even though it produces the same 32-hex-char shape.
@@ -22,6 +24,22 @@ interface CryptoLike {
   getRandomValues?: (array: Uint8Array) => Uint8Array;
 }
 
+// The token is a secret of the session, and the page owns the built-ins it is made with (#859): a patched `crypto.getRandomValues` receives the very buffer
+// the token is read from (or makes it predictable), a patched `%TypedArray%.prototype.every`/iterator, `Number.prototype.toString` or `String.prototype.padStart`
+// rebuilds it byte by byte. So the CSPRNG method is pinned at module load, and the rest is plain loops and a table: no method of a global prototype is
+// called with a byte of the token.
+const pinnedGetRandomValues: ((array: Uint8Array) => Uint8Array) | undefined = (() => {
+  try {
+    const method = (globalThis as { crypto?: CryptoLike }).crypto?.getRandomValues;
+    return typeof method === 'function' ? method : undefined;
+    /* v8 ignore start -- a throwing `crypto` getter at module load: defensive only (the realm is not hostile before page script runs) */
+  } catch {
+    return undefined;
+  }
+  /* v8 ignore stop */
+})();
+const HEX_DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
+
 /**
  * Mint a 128-bit control token as lowercase hex, or `undefined` when no CSPRNG is available.
  *
@@ -34,19 +52,24 @@ export function mintControlToken(globalObject: unknown = globalThis): string | u
   }
   const bytes = new Uint8Array(TOKEN_BYTES);
   try {
-    crypto.getRandomValues(bytes);
+    // The realm's own CSPRNG (the default global) is called through the method pinned at load; an injected one (tests) is its own.
+    if (globalObject === globalThis && pinnedGetRandomValues !== undefined) {
+      ReflectApply(pinnedGetRandomValues, crypto, [bytes]);
+    } else {
+      crypto.getRandomValues(bytes);
+    }
   } catch {
     return undefined; // a hostile or exotic `crypto` degrades to "no token", never to a thrown launch()
   }
   // A page can supply its own `crypto.getRandomValues`. One that returns the buffer untouched would yield
   // the constant '00…0' — correctly formatted and completely guessable — so an all-zero draw is refused.
   // (A real CSPRNG produces all-zero 128 bits with probability 2^-128.)
-  if (bytes.every((b) => b === 0)) {
-    return undefined;
-  }
+  let any = 0;
   let hex = '';
-  for (const byte of bytes) {
-    hex += byte.toString(16).padStart(2, '0');
+  for (let i = 0; i < TOKEN_BYTES; i += 1) {
+    const byte = bytes[i] as number;
+    any |= byte;
+    hex += (HEX_DIGITS[byte >> 4] as string) + (HEX_DIGITS[byte & 15] as string);
   }
-  return hex;
+  return any === 0 ? undefined : hex;
 }

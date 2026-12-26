@@ -303,7 +303,7 @@ export function createHostBridge(opts?: {
   // launch must keep that launch's nonce.
   const notifyHeld = (): void => {
     try {
-      opts?.onHeld?.();
+      options.onHeld?.();
     } catch {
       // the doorbell is best-effort
     }

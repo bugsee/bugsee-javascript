@@ -86,4 +86,49 @@ describe('mintControlToken', () => {
     // would otherwise yield the constant token '00…0' — perfectly formatted and perfectly guessable.
     expect(mintControlToken(withCrypto({ getRandomValues: (a: Uint8Array) => a }))).toBeUndefined();
   });
+
+  it('builds the token without calling any patchable built-in with its bytes (#859)', () => {
+    // A page that patched Number.prototype.toString / String.prototype.padStart / %TypedArray%.prototype.every or the iterator would read the secret as it is made.
+    const seen: string[] = [];
+    const proto = Object.getPrototypeOf(Uint8Array.prototype) as Record<string, unknown>;
+    const targets: Array<[Record<string, unknown>, string]> = [
+      [Number.prototype as unknown as Record<string, unknown>, 'toString'],
+      [String.prototype as unknown as Record<string, unknown>, 'padStart'],
+      [proto, 'every'],
+      [proto, 'forEach'],
+    ];
+    const originals = targets.map(([o, k]) => o[k]);
+    targets.forEach(([o, k]) => {
+      const original = o[k] as (...a: unknown[]) => unknown;
+      o[k] = function (this: unknown, ...a: unknown[]) {
+        seen.push(k);
+        return original.apply(this, a);
+      };
+    });
+    const iterator = Object.getOwnPropertyDescriptor(proto, Symbol.iterator);
+    Object.defineProperty(proto, Symbol.iterator, {
+      configurable: true,
+      value() {
+        seen.push('iterator');
+        return (iterator?.value as () => unknown).call(this);
+      },
+    });
+    try {
+      const token = mintControlToken(
+        withCrypto({
+          getRandomValues: (a: Uint8Array) => {
+            a.fill(0x1f);
+            return a;
+          },
+        }),
+      );
+      expect(token).toBe('1f'.repeat(16));
+    } finally {
+      targets.forEach(([o, k], n) => {
+        o[k] = originals[n];
+      });
+      Object.defineProperty(proto, Symbol.iterator, iterator as PropertyDescriptor);
+    }
+    expect(seen).toEqual([]);
+  });
 });

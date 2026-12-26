@@ -599,7 +599,7 @@ function bridgeSlotFor(
       installed: false,
       auth: { authenticated: false },
       ring: createPendingRing(),
-      late: { adopted: false },
+      late: ObjectSetPrototypeOf({ adopted: false }, null), // `late.port = ...` writes a member that is not there yet
       clock: createGuardedClock(),
       reported: { stale: false, oversize: false, rejected: false },
     },
@@ -729,7 +729,9 @@ export function launchWithSeams(
   appToken: string,
   rawOptions: BugseeWebViewLaunchOptions = {},
 ): Bugsee {
-  const progress: LaunchProgress = {};
+  // Null-prototype: `progress.slot = bridgeSlot` writes a member that is not there yet, which on an ordinary object lands in a setter planted on
+  // `Object.prototype` and hands the page the slot (the ring and the drain secret) (#859).
+  const progress = ObjectCreate(null) as LaunchProgress;
   try {
     return launchCore(appToken, rawOptions, progress);
   } catch (error) {
@@ -1467,17 +1469,24 @@ function launchCore(
     bridgeSlot.installed && // a page that owns `__bugsee_bridge` has its own drain: no doorbell is rung for it
     !bridge.available
   ) {
-    stopLatePort = listenForLatePort({
-      global,
-      token: latePortToken,
-      state: bridgeSlot.late,
-      onAdopted: () => {
-        if (bridgeSlot.ring.size > 0) {
-          ringDoorbell(bridgeSlot.late);
-        }
-      },
-      ...(options.onError !== undefined ? { onError: options.onError } : {}),
-    });
+    stopLatePort = listenForLatePort(
+      // Null-prototype: `opts.onError` is absent when the host gave none, and a read of an absent member would walk into `Object.prototype` with `this` = this
+      // object, which holds the late-port token (#859).
+      ObjectSetPrototypeOf(
+        {
+          global,
+          token: latePortToken,
+          state: bridgeSlot.late,
+          onAdopted: () => {
+            if (bridgeSlot.ring.size > 0) {
+              ringDoorbell(bridgeSlot.late);
+            }
+          },
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        },
+        null,
+      ) as Parameters<typeof listenForLatePort>[0],
+    );
   }
 
   // Open the handshake BEFORE capture starts so it is the first thing native sees. Declaring `caps` is what
