@@ -133,6 +133,11 @@ export function listenForLatePort(opts: {
       opts.state.port = port as DoorbellPort;
       opts.state.adopted = true;
       stop();
+      try {
+        (event as { stopImmediatePropagation?: () => void }).stopImmediatePropagation?.(); // listeners after ours need not see the token or the port
+      } catch {
+        // a hostile event object: adoption stands
+      }
       opts.onAdopted();
     } catch {
       // a hostile event object: not adopted

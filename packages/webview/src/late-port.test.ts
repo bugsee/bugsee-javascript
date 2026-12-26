@@ -233,20 +233,51 @@ describe('ringDoorbell', () => {
     ).not.toThrow();
   });
 
-  it('uses the real pinned MessagePort.prototype.postMessage when the realm has one (not the page-replaceable instance method)', () => {
+  it('uses the real pinned MessagePort.prototype.postMessage even after the page replaced it and the instance method', async () => {
     const real = (globalThis as { MessagePort?: unknown }).MessagePort;
     if (typeof real !== 'function') {
       return; // plain Node without MessagePort: the pinned reference is undefined and the call is a no-op
     }
     const { port1, port2 } = new MessageChannel();
     const seen: unknown[] = [];
-    port2.onmessage = (e: MessageEvent) => void seen.push(e.data);
+    port2.onmessage = (e: MessageEvent) => {
+      seen.push(e.data);
+    };
+    const proto = (real as { prototype: { postMessage: unknown } }).prototype;
+    const original = proto.postMessage;
+    proto.postMessage = () => {
+      throw new Error('page replaced the prototype method');
+    };
     (port1 as unknown as { postMessage: unknown }).postMessage = () => {
       throw new Error('page replaced the instance method');
     };
-    ringDoorbell({ adopted: true, port: port1 as unknown as DoorbellPort });
-    port1.close();
-    port2.close();
-    expect(seen.length <= 1).toBe(true);
+    try {
+      ringDoorbell({ adopted: true, port: port1 as unknown as DoorbellPort });
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      proto.postMessage = original;
+      port1.close();
+      port2.close();
+    }
+    expect(seen).toEqual(['1']);
+  });
+
+  it('stops propagation of the adopted event so later listeners do not see the token or the port', () => {
+    const adoptWith = (stopImmediatePropagation: () => void): LatePortState => {
+      const t = target();
+      const state: LatePortState = { adopted: false };
+      listenForLatePort({ global: t.global, token: TOKEN, state, onAdopted: () => {} });
+      t.fire({ ...good(port()), stopImmediatePropagation });
+      return state;
+    };
+    let stopped = 0;
+    adoptWith(() => {
+      stopped += 1;
+    });
+    expect(stopped).toBe(1);
+    const hostile = adoptWith(() => {
+      throw new Error('x');
+    });
+    expect(hostile.adopted).toBe(true); // a hostile event object cannot undo the adoption
   });
 });

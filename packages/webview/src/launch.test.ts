@@ -1211,6 +1211,85 @@ describe('launch (webview)', () => {
           expect(listeners).toHaveLength(0);
         });
 
+        it('a broken page clock never ages new rows out: stamping and aging read the SAME guarded clock', () => {
+          vi.useFakeTimers();
+          const realNow = Date.now;
+          try {
+            const { global } = lateGlobal();
+            const errors: unknown[] = [];
+            const c = track(
+              'tok',
+              baseOptions({ global, carrier: {}, onError: (e) => errors.push(e) }),
+            );
+            c.event('before');
+            for (let i = 0; i < 6; i += 1) {
+              vi.setSystemTime(Date.now() + 1000);
+              api(global).drain(); // native's slow poll on an idle page
+            }
+            Date.now = () => Number.NaN; // the page breaks its clock
+            c.event('after1');
+            c.event('after2');
+            const out = drained(global);
+            expect(JSON.stringify(out.m)).toContain('after1');
+            expect(JSON.stringify(out.m)).toContain('after2');
+            expect(
+              errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped'),
+            ).toEqual([]);
+          } finally {
+            Date.now = realNow;
+            vi.useRealTimers();
+          }
+        });
+
+        it('the pull diagnostics are told once per launch and again after a relaunch', async () => {
+          vi.useFakeTimers();
+          try {
+            const { global } = lateGlobal();
+            const errors: unknown[] = [];
+            const stale = () =>
+              errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped');
+            const a = launch(
+              'tok',
+              baseOptions({ global, carrier: {}, onError: (e) => errors.push(e) }),
+            );
+            for (let i = 0; i < 3; i += 1) {
+              a.event(`old${i}`);
+              vi.setSystemTime(Date.now() + 6000);
+              api(global).drain();
+            }
+            expect(stale()).toHaveLength(1);
+            await a.stop();
+            const b = track(
+              'tok',
+              baseOptions({ global, carrier: {}, onError: (e) => errors.push(e) }),
+            );
+            b.event('older');
+            vi.setSystemTime(Date.now() + 6000);
+            api(global).drain();
+            api(global).drain();
+            expect(stale()).toHaveLength(2);
+          } finally {
+            vi.useRealTimers();
+          }
+        });
+
+        it('a handshake that fails the filter is reported through the launch onError', () => {
+          const { global, listeners } = lateGlobal();
+          const errors: unknown[] = [];
+          track(
+            'tok',
+            baseOptions({
+              global,
+              carrier: {},
+              latePortToken: TOKEN,
+              onError: (e) => errors.push(e),
+            }),
+          );
+          for (const l of [...listeners])
+            l({ data: TOKEN, origin: 'https://evil.test', source: null, ports: [] });
+          expect(errors).toContainEqual({ kind: 'late_port_rejected', reason: 'origin' });
+        });
+
         it('the adopted port survives stop() and a relaunch: sink() stays port and the relaunch listens for nothing', async () => {
           const { global, listeners } = lateGlobal();
           const channel = new MessageChannel();

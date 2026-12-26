@@ -382,7 +382,7 @@ first, call `stopImmediatePropagation` and post the same token with its own port
   is the exact string `BugseeBridge.post` would have received (capture nonce included), so it goes through the same native receiver and nonce
   check. `maxChars` is a budget in which each message costs its length plus one (the separator), and the FIRST message of a drain may use all of
   it, so the `m` array can be one or two characters longer than `maxChars`; the 20-odd characters of the `{"m":[...],"more":...}` wrapper
-  and the re-quoting of `evaluateJavascript` come on top. Native passes 262144; a missing, non-finite, fractional-below-one or non-number
+  and the re-quoting of `evaluateJavascript` come on top. Native passes 262144; a missing, non-finite, non-number, zero, negative or below-one
   value means 262144 (1.9 floors to 1). A single message longer than `maxChars` can never fit: it is dropped and reported
   (`onError({kind:'drain_message_too_large', count})`, told ONCE per launch: the page chooses how often it drains). That drop applies to
   `hello`, `bye` and `blackout` too (a native that passes a small `maxChars` loses them). `more` is true when rows remain. A drain **never mixes sessions**: it returns the
@@ -392,12 +392,12 @@ first, call `stopImmediatePropagation` and post the same token with its own port
   hears no more reports from a pull. It never throws (an error answers
   `{"m":[],"more":false}`).
 - The queue is the 12a ring. It exists whenever `BugseeBridge` is absent, with or without a token; the control token stays withheld from
-  `hello` there (12a / D-A3).
+  `hello` there (12a; `webview-bridge-auth.md` D-A1, "Withheld when no sink is attached").
 
 **Handshake and doorbell.** Launch option `latePortToken` (a one-time 128-bit base64url string) appears ONLY in the copy native injects
 with `evaluateJavascript`, never in a document-start script; absent means no listener and no port. While no sink is attached the bundle
-listens (capture phase) for a window `message` whose data is EXACTLY the token (constant-time compare), whose `origin` is `""`, whose
-`source` is `null` and that carries a port. The first such event is adopted, the listener removed, and the token is worthless; there is
+listens (capture phase; and only while the bundle owns `__bugsee_bridge`, so a page-planted binding gets no doorbell) for a window `message` whose data is EXACTLY the token (constant-time compare), whose `origin` is `""`, whose
+`source` is `null` and that carries a port. The first such event is adopted, its propagation stopped (listeners after ours do not see the token or the port), the listener removed, and the token is worthless; there is
 no second adoption on that page (the port survives `stop()` and a relaunch: one handshake per page). `origin === "" && source === null` is
 a cheap filter, NOT security (a page can read the token if it listens first). An event that carries the token but fails the filter is
 reported once per launch (`{kind:'late_port_rejected', reason}`) and the bundle keeps listening; any other page message is ignored
@@ -416,7 +416,7 @@ the channel is closed and the new document restarts at `sink()`.
 
 **Stated limits.** A page that ran before the bundle may have tampered with built-ins or planted a fake `BugseeBridge` or
 `__bugsee_bridge` (already true for late injection). `drain()` and `sink()` are callable by any page script, like `snapshot()`: a page can
-read and consume held rows, nonce included, which a page-planted sink could already do. A forged doorbell costs one rate-limited read.
+read and consume held rows, nonce included, which on a late Android page (or an undeclared transport) a page-planted sink could already do. Where the host declares a `webkit` transport the sink exists from the start and nothing is held, so there is nothing to drain. A forged doorbell costs one rate-limited read.
 
 ## 13. Deferred / open
 

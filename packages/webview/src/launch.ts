@@ -696,6 +696,7 @@ export function launchWithSeams(
   const bridge = createHostBridge({
     global,
     ring: bridgeSlot.ring,
+    now: bridgeSlot.clock, // ONE clock for stamping and for aging: two guarded clocks would freeze at different times under a broken Date.now
     onHeld: () => ringDoorbell(bridgeSlot.late),
     // Stamped on every outgoing message so native can distinguish this SDK's capture from a page script's
     // A SEPARATE secret from `controlNonce`, deliberately: this one necessarily travels the wire,
