@@ -327,7 +327,23 @@ describe.each(ENGINES)('report markers recovered exactly once - real $name', (en
         `[marker-journal e2e] ${engine.name} tombstone +${days} d: ${uploads} upload(s)\n`,
       );
       expect(uploads).toBe(1);
-      expect(second.tombstones).toBe(0); // the delete issued again on load committed, and cleared it
+      // The deletes issued again on load commit in REAL time, in IndexedDB's own thread: the scenario's fixed pause runs on the page's
+      // installed clock, which this driver steps in a few hundred real ms, so counting at the scenario's end raced the commit on a slow
+      // engine (Firefox on a busy runner counted the 2 tombstones that load 0 leaves behind, #800; observed on Chromium at the start of load 1). Wait on
+      // the real condition, bounded: a delete that never commits still fails here, with what is left.
+      const tombstonesLeft = (): Promise<number> =>
+        page.evaluate(
+          () =>
+            Object.keys(localStorage).filter(
+              (k) => k.startsWith('bugsee-markers-') && k.includes(':t:'),
+            ).length,
+        );
+      let left = await tombstonesLeft();
+      for (const deadline = Date.now() + 20_000; left !== 0 && Date.now() < deadline; ) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        left = await tombstonesLeft();
+      }
+      expect(left).toBe(0); // the delete issued again on load committed, and cleared them
     } finally {
       await context.close();
       await pages.close();
