@@ -52,17 +52,21 @@ const OPTIONS = {
   subtree: true,
 };
 
+/** Most added nodes looked at for shadow roots per delivery (the rest of a huge render is not looked at, and nothing retries: see the limits below). */
+const MAX_ADDED_LOOKED = 64;
+
 /**
  * Put the observer on the open shadow roots of `node` and of what it holds: a mutation inside a shadow root is never reported to an
  * observer of the document, so a field swapped inside a custom element, or a custom element replaced and filled later, would go unseen
  * (#803 item 4). Observe-only, never throws, and a root is observed once.
+ *
+ * KNOWN LIMITS, fail-OPEN for what THIS watch alone guards, and nothing retries them: a root attached AFTER start to an element already
+ * in the page (a custom element upgraded when its lazy chunk defines it) is no mutation and is not seen; a closed root cannot be read;
+ * the roots found at start or under one added node are bounded by the core walk (4096 elements, 8 levels), and added nodes past
+ * MAX_ADDED_LOOKED in one delivery are not looked at. The replay stamp (`attachShadow` hook) and the WebView source (shadow tracker)
+ * have no such gaps, and nothing in the browser SDK reads an input inside a shadow root through this latch today (the input and
+ * breadcrumb sources describe `event.target`, which is the host).
  */
-const MAX_ADDED_LOOKED = 64;
-
-// KNOWN LIMITS (the replay stamp's `attachShadow` hook and the WebView's shadow tracker cover these; this watch does not): a root
-// attached AFTER start to an element already in the page (a custom element upgraded when its lazy chunk defines it) is no
-// mutation and is not seen here, a closed root cannot be read, and the roots found at start / per added node are bounded by the
-// core walk (4096 elements, 8 levels).
 const observeShadowRoots = (watch: Watch, node: unknown): void => {
   try {
     for (const root of openShadowRootsIn(node)) {
