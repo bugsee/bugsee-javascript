@@ -416,9 +416,11 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
 
 describe('a frame scan that throws (a hostile or broken shadow root) cannot lose a direct child (#779 review)', () => {
   // throws ONLY for the frame lookup, so the own-area scan works and nothing else fails closed on its behalf
+  let rootQueries = 0;
   const throwingRoot = {
     querySelectorAll: (sel: string) => {
       if (['iframe', 'frame', 'object'].includes(sel)) {
+        rootQueries++;
         throw new Error('scan failed');
       }
       return [];
@@ -463,14 +465,16 @@ describe('a frame scan that throws (a hostile or broken shadow root) cannot lose
     expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]); // the child was kept: without it this stays []
   });
 
-  it('a foreign window is rejected before any scan: no error, no compose', () => {
+  it('a foreign window costs at most ONE (failing) lookup scan, then no scan at all, and never publishes', () => {
     const { send, win, onError, onCompose } = setupThrowing();
     send({ parent: win }); // a real direct child is stored first, so a scan is no longer short-circuited by an empty child map
+    send({ parent: {} }); // the cache is dirty: this lookup may scan (and fail, reported)
     onCompose.mockClear();
     onError.mockClear();
-    send({ parent: {} });
-    send({ parent: {} });
-    expect(onError).not.toHaveBeenCalled(); // no frame scan runs for a foreign window, so nothing can throw
+    rootQueries = 0;
+    for (let i = 0; i < 20; i++) send({ parent: {} });
+    expect(rootQueries).toBe(0); // the failure does not become a scan per message
+    expect(onError).not.toHaveBeenCalled();
     expect(onCompose).not.toHaveBeenCalled();
   });
 });

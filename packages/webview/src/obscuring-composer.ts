@@ -33,8 +33,9 @@ import { getShadowTracker, type QueryRoot, type ShadowTracker } from './shadow-r
 //     so an intermediate-frame scroll never goes stale) into its own viewport space, and folds it in;
 //   - the TOP frame adds the page scroll → DOCUMENT-ABSOLUTE → posts the `secure` message to native.
 // SECURITY: the bubble carries only NON-PII rect coordinates, so `targetOrigin:'*'` (required cross-origin) is
-// safe; a bubble is accepted ONLY from a DIRECT child window (`source.parent === window`, readable cross-origin; every
-// frame element's `contentWindow` is one); one that cannot be placed on a frame element is masked whole. Other
+// safe; a bubble is accepted ONLY from a DIRECT child window (`source.parent === window`, readable cross-origin; every frame
+// element's `contentWindow` is one), or from a window that a frame element of this frame holds (a same-origin child may replace
+// its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed is masked whole. Other
 // windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak.
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
@@ -199,19 +200,47 @@ export function createObscuringComposer(opts: {
 
   const shadow = opts.shadow ?? getShadowTracker();
   /** Every frame element this frame can hold: `<iframe>`, `<frame>` (a frameset page) and `<object>`, in the document AND in every
-   *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). */
-  const frames = (): ComposerElement[] => {
+   *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). Always a full scan:
+   *  it also REFILLS the admission cache below, since it just read every frame window. */
+  const scanFrames = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
-    if (childAreas.size === 0) {
-      return out; // the common page: no child has bubbled, so nothing to place (and no queries to pay for)
-    }
     const roots = [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])];
     for (const root of roots) {
       for (const tag of FRAME_TAGS) {
         out.push(...(ArrayFrom(root.querySelectorAll(tag)) as unknown as ComposerElement[]));
       }
     }
+    const windows = new WeakSet<object>();
+    for (const el of out) {
+      if (el.contentWindow != null) {
+        windows.add(el.contentWindow as object);
+      }
+    }
+    frameWindows = windows;
+    framesDirty = false;
     return out;
+  };
+  const frames = (): ComposerElement[] => {
+    if (childAreas.size === 0) {
+      return []; // the common page: no child has bubbled, so nothing to place (and no queries to pay for)
+    }
+    return scanFrames();
+  };
+  /** The `contentWindow` of every frame element, as of the last scan (#784). A bubble from a window whose `parent` is no longer this frame
+   *  (a same-origin child may replace its own replaceable `parent`) is still ITS child if a frame element holds it. Rebuilt only when dirty:
+   *  at start, on a DOM mutation (a frame added or removed), on a frame `load`; so a forged message costs a set lookup, never a scan. */
+  let frameWindows = new WeakSet<object>();
+  let framesDirty = true;
+  const isFrameWindow = (win: unknown): boolean => {
+    if (framesDirty) {
+      try {
+        scanFrames();
+      } catch (error) {
+        reportCompose(error); // a root that cannot be scanned: reported once per episode
+      }
+      framesDirty = false; // never a scan per message, even on a page whose scan keeps failing: the next change retries
+    }
+    return frameWindows.has(win as object);
   };
   /** The frame element (in a list from {@link frames}) whose `contentWindow` is `win` (a stored child frame), or undefined. */
   const frameIn = (list: readonly ComposerElement[], win: unknown): ComposerElement | undefined => {
@@ -599,14 +628,14 @@ export function createObscuringComposer(opts: {
     if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
       return; // not a current-version Bugsee bubble
     }
-    // SECURITY: only a DIRECT child window of THIS frame is accepted (`parent` is readable cross-origin). A real frame element's
-    // `contentWindow` is always a direct child, so this one cheap test admits what a frame scan would have placed. Known, narrow
-    // exception: a same-origin child that shadows its own `parent` (it is replaceable) right after posting, before the bubble is
-    // delivered; its later bubbles cannot reach this frame either way, as its own post goes through that `parent`.
+    // SECURITY: only a child window of THIS frame is accepted. The cheap test comes first: a DIRECT child (`parent` is readable
+    // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
+    // with a wrapper that still forwards its posts here: rejecting it would leave its secure fields out of the mask (fail OPEN), so a
+    // window that a frame element holds is admitted too, looked up in a cache that a scan rebuilds only when dirty: a forged bubble
+    // loop (the key is public) costs a set lookup, not a scan (#784).
     // A direct child that cannot be placed (a late-inserted one, an exotic tree) must not be dropped, its fields would go
-    // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign: it is rejected
-    // WITHOUT a frame scan, so a forged bubble loop (the key is public) costs no main-thread work (#784).
-    if (!isDirectChild(e.source)) {
+    // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign and rejected.
+    if (!isDirectChild(e.source) && !isFrameWindow(e.source)) {
       return;
     }
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
@@ -655,6 +684,9 @@ export function createObscuringComposer(opts: {
 
   const source = createObscuringSource({
     signature: layoutSignature,
+    onDomChange: () => {
+      framesDirty = true; // a frame may have been added or removed
+    },
     document,
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
     onChange: (areas) => {
@@ -668,6 +700,7 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
+  let detachLoad: (() => void) | undefined;
   /** Did the last start() fail? The source may already be running (observer, listeners), so its own changes keep reaching compose(). */
   let startFailed = false;
   // Set from the FIRST moment stop() runs. Cleanup below can throw on a hostile page (a patched `removeEventListener`), and a composer that
@@ -708,6 +741,7 @@ export function createObscuringComposer(opts: {
       emit();
     },
     start(): void {
+      framesDirty = true; // what a frame holds is unknown until the next lookup
       try {
         ownAreas = source.snapshot();
         source.start();
@@ -716,6 +750,13 @@ export function createObscuringComposer(opts: {
           window.addEventListener('message', handler);
           detachMessage = (): void => window.removeEventListener('message', handler);
         }
+        // A frame `load` can change what its `contentWindow` is without any mutation. `load` does not bubble: listen in the capture phase.
+        const onLoad = (): void => {
+          framesDirty = true;
+        };
+        detachLoad?.(); // a restart: never two listeners, the older one would leak
+        document.addEventListener('load', onLoad, true);
+        detachLoad = (): void => document.removeEventListener('load', onLoad, true);
       } catch (error) {
         // A swallowed start() failure used to leave `obscuring` declared while the bubble listener was never
         // attached — native stood its own masking down and every SUB-FRAME became invisible, with nothing
@@ -741,6 +782,12 @@ export function createObscuringComposer(opts: {
         onError?.(error);
       }
       detachMessage = undefined;
+      try {
+        detachLoad?.();
+      } catch (error) {
+        onError?.(error);
+      }
+      detachLoad = undefined;
       childAreas.clear();
     },
   };

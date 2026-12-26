@@ -483,8 +483,9 @@ describe('onError is reported once per failure episode (not on every freshness c
       expect(lastPush(s.onCompose)).toEqual([FAIL_CLOSED_FOCUSED_AREA]); // and the whole frame was masked
     });
 
-    it('bubble path (a foreign window is rejected before any scan: no error, no publish)', () => {
+    it('bubble path (a foreign window is rejected after at most one cached lookup scan: nothing escapes, nothing is published)', () => {
       const s = setup({ onErrorThrows: true, scanThrows: true });
+      expect(() => s.bubbleFrom({ parent: {} }, [FOCUSED_CHILD])).not.toThrow(); // the one lookup scan may fail: reported, never thrown
       s.onError.mockClear();
       s.onCompose.mockClear();
       expect(() => s.bubbleFrom({ parent: {} }, [FOCUSED_CHILD])).not.toThrow();

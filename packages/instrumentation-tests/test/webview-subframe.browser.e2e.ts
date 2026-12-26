@@ -92,9 +92,19 @@ describe.each(ENGINES)('WebView sub-frame composition - real $name', (engine) =>
     );
   }
 
-  async function launchChild(): Promise<void> {
+  async function launchChild(forwardingParent = false): Promise<void> {
     const child = (await (await page.$('#child'))?.contentFrame()) ?? null;
     expect(child).not.toBeNull();
+    if (forwardingParent) {
+      // a same-origin child replaces its own (replaceable) `parent` with a wrapper that still forwards its posts to the real parent
+      await child?.evaluate(() => {
+        const real = window.parent;
+        Object.defineProperty(window, 'parent', {
+          configurable: true,
+          value: { postMessage: (m: unknown, target: string) => real.postMessage(m, target) },
+        });
+      });
+    }
     await child?.addScriptTag({ content: frame.code });
     const active = await child?.evaluate(
       () =>
@@ -123,6 +133,36 @@ describe.each(ENGINES)('WebView sub-frame composition - real $name', (engine) =>
       await expect
         .poll(snapshot, { timeout: 15_000 })
         .toContainEqual(expect.objectContaining({ type: 'text', ...FIELD }));
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it('still composes a child that replaced its own `parent` with a forwarding wrapper, across several bubbles', async () => {
+    await boot();
+    try {
+      await launchChild(true);
+      // the top frame can no longer see the child as a direct child by `parent`: it is admitted by being a frame element's window
+      expect(
+        await page.evaluate(() => {
+          const f = document.getElementById('child') as HTMLIFrameElement;
+          return f.contentWindow?.parent === window;
+        }),
+      ).toBe(false);
+      await expect
+        .poll(snapshot, { timeout: 15_000 })
+        .toContainEqual(expect.objectContaining({ type: 'text', ...FIELD }));
+      // persistent: a later change in the child (the field moves) is composed again through the same wrapper
+      const child = (await (await page.$('#child'))?.contentFrame()) ?? null;
+      await child?.evaluate(() => {
+        const pw = document.getElementById('pw') as HTMLElement;
+        pw.style.top = '20px';
+      });
+      await expect
+        .poll(snapshot, { timeout: 15_000 })
+        .toContainEqual(
+          expect.objectContaining({ type: 'text', top: 100, left: 60, bottom: 130, right: 160 }),
+        );
     } finally {
       await page.close();
     }
