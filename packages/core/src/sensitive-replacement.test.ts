@@ -1038,6 +1038,43 @@ describe('replacements already returned survive the cap for the window (#803 ite
     expect(scanned).toHaveBeenCalled(); // the 64 empties stayed
   });
 
+  it('an old empty that got an input is reclassified BEFORE any holder is evicted: the newest add survives', () => {
+    const parent = div();
+    const holders = Array.from({ length: 255 }, () => input({ type: 'text' }));
+    latchSensitiveReplacements([addition(parent, ...holders)]);
+    const oldEmpties = empties(64);
+    for (const e of oldEmpties) e.querySelector = (() => null) as never;
+    latchSensitiveReplacements([addition(parent, ...oldEmpties)]); // 64 empties, classified
+    oldEmpties[0]!.querySelector = (() => ({})) as never;
+    oldEmpties[0]!.inner.push(input({ type: 'text' })); // the oldest now holds an input
+    const next = input({ type: 'text' });
+    latchSensitiveReplacements([addition(parent, next, div())]); // 65 empties: the oldest is asked again
+    latchSensitiveReplacements([removal(parent, secret())]);
+    expect(isLatchedSensitiveInput(next)).toBe(true);
+    expect(isLatchedSensitiveInput(holders[0] as never)).toBe(false); // 257 holders: the OLDEST goes, not the newest
+    expect(isLatchedSensitiveInput(holders[1] as never)).toBe(true);
+  });
+
+  it('a shadow root is climbed through its host; an element with a string `host` (an <a>) is not', () => {
+    const lost = div();
+    const root = div();
+    const host = div();
+    (host as unknown as { host: unknown; nodeType: number }).nodeType = 1;
+    (root as unknown as { host: unknown; nodeType: number }).host = host;
+    (root as unknown as { nodeType: number }).nodeType = 11;
+    latchSensitiveReplacements([addition(lost, host)]);
+    const viaShadow = input({ type: 'text' });
+    latchSensitiveReplacements([addition(root, viaShadow)]); // root -> host (remembered add under lost)
+    const link = div();
+    (link as unknown as { host: unknown }).host = host; // an element that merely carries a `host` property
+    (link as unknown as { nodeType: number }).nodeType = 1;
+    const viaLink = input({ type: 'text' });
+    latchSensitiveReplacements([addition(link, viaLink)]); // link is neither an add nor a shadow root: no climb
+    latchSensitiveReplacements([removal(lost, secret())]);
+    expect(isLatchedSensitiveInput(viaShadow)).toBe(true);
+    expect(isLatchedSensitiveInput(viaLink)).toBe(false);
+  });
+
   it('a holder at exactly the bound is kept while empties are over theirs', () => {
     const parent = div();
     const holders = Array.from({ length: 256 }, () => input({ type: 'text' }));

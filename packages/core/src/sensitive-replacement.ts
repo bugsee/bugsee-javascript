@@ -225,25 +225,29 @@ const trim = (mem: Memory): void => {
     }
   }
   mem.unclassified = [];
-  const within = (): boolean =>
-    mem.emptyCount <= MAX_REMEMBERED_ADDS && mem.holderCount <= MAX_REMEMBERED_INPUT_ADDS;
-  if (within()) {
-    return;
-  }
+  // 1. the empties, oldest first; one that got an input since is a holder now (and counts against the other bound)
   for (const [node, entry] of mem.adds) {
-    if (within()) {
-      return;
+    if (mem.emptyCount <= MAX_REMEMBERED_ADDS) {
+      break;
     }
-    if (entry.holds === false && mem.emptyCount > MAX_REMEMBERED_ADDS) {
-      if (holdsInput(entry.node)) {
-        entry.holds = true; // an input arrived after it was classified: it is a holder now
-        mem.emptyCount -= 1;
-        mem.holderCount += 1;
-      } else {
-        mem.adds.delete(node);
-        mem.emptyCount -= 1;
-      }
-    } else if (entry.holds === true && mem.holderCount > MAX_REMEMBERED_INPUT_ADDS) {
+    if (entry.holds !== false) {
+      continue;
+    }
+    if (holdsInput(entry.node)) {
+      entry.holds = true;
+      mem.emptyCount -= 1;
+      mem.holderCount += 1;
+    } else {
+      mem.adds.delete(node);
+      mem.emptyCount -= 1;
+    }
+  }
+  // 2. only then the holders, oldest first: what pass 1 reclassified cannot push out a newer field
+  for (const [node, entry] of mem.adds) {
+    if (mem.holderCount <= MAX_REMEMBERED_INPUT_ADDS) {
+      break;
+    }
+    if (entry.holds === true) {
       mem.adds.delete(node);
       mem.holderCount -= 1;
     }
