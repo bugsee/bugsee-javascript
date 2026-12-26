@@ -418,6 +418,24 @@ export function createObscuringComposer(opts: {
    *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   let stamped = false;
+  /**
+   * A script that started before the document had a root stamped `true`: once the root exists the stamp becomes the root (so a later
+   * `document.open()`, which keeps the Document and drops the script's window listeners, no longer counts). Called on every DOM change.
+   */
+  const upgradeStamp = (): void => {
+    if (!stamped) {
+      return;
+    }
+    try {
+      const rec = document as unknown as Record<symbol, unknown>;
+      const root = (document as unknown as { documentElement?: unknown }).documentElement;
+      if (rec[FRAME_SCRIPT_STAMP] === true && root != null) {
+        rec[FRAME_SCRIPT_STAMP] = root;
+      }
+    } catch (error) {
+      onError?.(error);
+    }
+  };
   const compose = (): SecureArea[] => {
     if (startFailed) {
       // start() failed after the source attached (#785): no child bubble can ever arrive, so the frame's own rects alone would leave every
@@ -863,6 +881,7 @@ export function createObscuringComposer(opts: {
   const source = createObscuringSource({
     signature: layoutSignature,
     onDomChange: () => {
+      upgradeStamp();
       framesDirty = true; // a frame may have been added or removed
       syncAttachments();
     },

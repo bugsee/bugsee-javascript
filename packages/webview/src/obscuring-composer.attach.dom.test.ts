@@ -359,6 +359,42 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     child.stop();
   });
 
+  it('a stamp made before the root existed is upgraded to the root once it appears, so a later reopen (a new root) no longer counts', async () => {
+    const frameDoc = document.implementation.createDocument(null, null);
+    const child = createObscuringComposer({
+      document: frameDoc as never,
+      window: window as never,
+      isTopFrame: false,
+    });
+    child.start();
+    const rec = frameDoc as unknown as Record<symbol, unknown>;
+    expect(rec[STAMP]).toBe(true);
+    const root = frameDoc.appendChild(frameDoc.createElement('html'));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(rec[STAMP]).toBe(root);
+    frameDoc.replaceChild(frameDoc.createElement('html'), root); // document.open(): a new root, the stamp no longer matches
+    await new Promise((r) => setTimeout(r, 30));
+    expect(rec[STAMP]).toBe(root);
+    child.stop();
+  });
+
+  it('an upgrade that fails (the document was frozen after the stamp) is reported, never thrown', async () => {
+    const errors: unknown[] = [];
+    const frameDoc = document.implementation.createDocument(null, null);
+    const child = createObscuringComposer({
+      document: frameDoc as never,
+      window: window as never,
+      isTopFrame: false,
+      onError: (e) => errors.push(e),
+    });
+    child.start();
+    Object.freeze(frameDoc);
+    frameDoc.appendChild(frameDoc.createElement('html'));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(errors.length).toBeGreaterThan(0);
+    child.stop();
+  });
+
   it('a stop that cannot remove the stamp (the document was frozen meanwhile) does not throw', () => {
     const frameDoc = document.implementation.createHTMLDocument('x');
     const child = createObscuringComposer({
