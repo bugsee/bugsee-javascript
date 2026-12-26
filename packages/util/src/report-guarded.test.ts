@@ -201,6 +201,11 @@ describe('withGuardedOnError never hands the options (nonces included) to page-p
       if (typeof value === 'object' && value !== null) {
         const v = (value as { value?: unknown }).value;
         if (typeof v === 'string' && v.includes('SECRET')) seen += `${v};`;
+        // the receiver itself: the options bag holds the nonces as own members
+        for (const own of Reflect.ownKeys(value)) {
+          const member = Reflect.get(value, own);
+          if (typeof member === 'string' && member.includes('SECRET')) seen += `${member};`;
+        }
       }
       if (typeof value === 'string' && value.includes('SECRET')) seen += `${value};`;
     };

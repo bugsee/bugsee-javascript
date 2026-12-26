@@ -363,7 +363,11 @@ export function installFullTraps(
         configurable: true,
         get: () => undefined,
         set(this: object, value: unknown): void {
-          guarded(`Object.prototype.${name} setter`, () => [value]);
+          // Any call is a leak: the values written are the slot, the session, the late-port state and the doorbell port, none of which a page may be handed.
+          if (!state.busy) {
+            state.leaks += 1;
+            if (state.where.length < 900) state.where += `Object.prototype.${name} setter; `;
+          }
           defineProperty(
             this,
             name,

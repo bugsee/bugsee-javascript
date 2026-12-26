@@ -43,6 +43,8 @@ interface Variant {
   onError: boolean;
   /** Native passed the one-time late-port token (and the page's `addEventListener` throws, so the listener's error path runs). */
   latePort?: boolean;
+  /** With `latePort`: the page's listener accepts, and native's doorbell message (token + port) is delivered, so the late-port state is adopted. */
+  adopt?: boolean;
 }
 
 function runSession(patched: boolean, transport: 'android' | 'webkit', variant: Variant): Session {
@@ -61,10 +63,16 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
     config: { reportTrigger: true },
   });
   const global: Record<string, unknown> = {};
+  let lateHandler: ((event: unknown) => void) | undefined;
   if (variant.latePort === true) {
-    global.addEventListener = (): void => {
-      throw new Error('the page refuses listeners'); // the late-port listener reports this through its `onError` path
-    };
+    global.addEventListener =
+      variant.adopt === true
+        ? (_type: string, listener: (event: unknown) => void): void => {
+            lateHandler = listener;
+          }
+        : (): void => {
+            throw new Error('the page refuses listeners'); // the late-port listener reports this through its `onError` path
+          };
   }
   // The page-facing `launch()` hands `launchWithSeams` a NULL-PROTOTYPE bag (launch.ts: `safe`); the test seams (`global`, `scheduler`, `carrier`) are
   // not options a page may pass, so the bag is built here, the same shape, before any trap exists.
@@ -102,6 +110,16 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
     // A JS-minted control token needs a sink to exist at launch (it is published on `hello`); native-minted runs launch with no sink, so rows are HELD first.
     if (!variant.controlNonce) attach();
     client = launchWithSeams('tok', options);
+    if (lateHandler !== undefined) {
+      // native's handshake: the one-time token, from the native side (no origin, no source), carrying the doorbell port
+      lateHandler({
+        data: LATE_TOKEN,
+        origin: '',
+        source: null,
+        ports: [{ postMessage: (): void => {} }],
+        stopImmediatePropagation: (): void => {},
+      });
+    }
     client.event('held-1'); // (no native sink yet in the native-nonce runs: held in the ring)
     client.event('held-2');
     console.log('held-console');
@@ -145,10 +163,12 @@ describe('a whole WebView session under a page that patched every built-in (#859
     { controlNonce: true, onError: false }, // no host onError: the options are not copied
     { controlNonce: false, onError: false },
     { controlNonce: true, onError: false, latePort: true }, // the late transport's listener, with no host onError
+    { controlNonce: true, onError: false, latePort: true, adopt: true }, // ... and a handshake that is ADOPTED (state.port is written, the doorbell is rung)
+    { controlNonce: false, onError: true, latePort: true, adopt: true },
   ];
   for (const transport of transports) {
     for (const variant of variants) {
-      it(`${transport}, controlNonce ${variant.controlNonce}, onError ${variant.onError}, latePort ${variant.latePort === true}: no trap is ever handed a nonce or a secret, and the session is the one an unpatched page gets`, () => {
+      it(`${transport}, controlNonce ${variant.controlNonce}, onError ${variant.onError}, latePort ${variant.latePort === true}, adopt ${variant.adopt === true}: no trap is ever handed a nonce or a secret, and the session is the one an unpatched page gets`, () => {
         const plain = runSession(false, transport, variant);
         expect(plain.rows).toBeGreaterThan(3); // hello + the held rows + the later ones + bye: the scenario really moves rows
         expect(plain.posted).toContain(`"n":"${CAPTURE_NONCE}"`);

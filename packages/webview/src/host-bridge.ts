@@ -1,4 +1,11 @@
-import { guardedSink, JSONStringify, NumberIsFinite, ReflectApply } from '@bugsee/util';
+import {
+  guardedSink,
+  JSONStringify,
+  NumberIsFinite,
+  ReflectApply,
+  StringPrototypeSlice,
+  StringPrototypeStartsWith,
+} from '@bugsee/util';
 import { ownOptions } from './own-options';
 import {
   classifyRow,
@@ -40,8 +47,6 @@ const jsonStringify = JSONStringify;
 // Likewise the clock that judges a held row's age.
 const pinnedDateNow = Date.now;
 // The string methods stamping uses, pinned for the same reason: a page that replaces them after load must neither steer the splice nor see a row.
-const pinnedStartsWith = String.prototype.startsWith;
-const pinnedSlice = String.prototype.slice;
 
 /**
  * A clock that never throws. The default is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A
@@ -263,9 +268,9 @@ export function createHostBridge(opts?: {
    * rather than corrupted into `{"n":"…",}`.
    */
   const stamp = (raw: string): string =>
-    nonce === undefined || !(ReflectApply(pinnedStartsWith, raw, ['{"b":']) as boolean)
+    nonce === undefined || !(ReflectApply(StringPrototypeStartsWith, raw, ['{"b":']) as boolean)
       ? raw
-      : `{"n":${jsonStringify(nonce)},${ReflectApply(pinnedSlice, raw, [1]) as string}`;
+      : `{"n":${jsonStringify(nonce)},${ReflectApply(StringPrototypeSlice, raw, [1]) as string}`;
 
   // The page owns `String.prototype`, so stamping can fail. It is inside the same boundary as the send: the failure goes to `onError` (once per
   // bridge, because the page can make every post fail) and the row is NOT sent unstamped. Native would drop it as forged anyway; not sending

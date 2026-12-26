@@ -1,4 +1,11 @@
-import { JSONParse, NumberIsNaN, ReflectApply } from '@bugsee/util';
+import {
+  JSONParse,
+  NumberIsNaN,
+  ReflectApply,
+  StringPrototypeCharCodeAt,
+  StringPrototypeIncludes,
+  StringPrototypeStartsWith,
+} from '@bugsee/util';
 import { createSlotList, type SlotList } from './slot-list';
 
 // The rows the top frame holds while the native sink is not attached yet (#838).
@@ -116,16 +123,13 @@ const isAged = (row: Held, now: number | undefined): boolean =>
 // Row classification reads the text with pinned string methods only, never a RegExp: a successful match updates the realm-wide legacy statics
 // (`RegExp.input`, `lastMatch`, `$_`, `$1`...), readable by any page script without patching a thing (#859). The rows are also classified BEFORE they are
 // stamped, so even the string methods only ever see a row without the capture nonce.
-const pinnedStartsWith = String.prototype.startsWith;
-const pinnedCharCodeAt = String.prototype.charCodeAt;
 const startsAt = (raw: string, needle: string, position: number): boolean =>
-  ReflectApply(pinnedStartsWith, raw, [needle, position]) as boolean;
+  ReflectApply(StringPrototypeStartsWith, raw, [needle, position]) as boolean;
 const codeAt = (raw: string, position: number): number =>
-  ReflectApply(pinnedCharCodeAt, raw, [position]) as number;
+  ReflectApply(StringPrototypeCharCodeAt, raw, [position]) as number;
 // Likewise `includes`: a held row already carries the capture nonce, so a replaced method must never be handed one.
-const pinnedIncludes = String.prototype.includes;
 const textHas = (raw: string, needle: string): boolean =>
-  ReflectApply(pinnedIncludes, raw, [needle]) as boolean;
+  ReflectApply(StringPrototypeIncludes, raw, [needle]) as boolean;
 
 /**
  * Whether a held `entry` row is a sub-resource network row, read from the PARSED envelope, never from a substring: a header or body that merely

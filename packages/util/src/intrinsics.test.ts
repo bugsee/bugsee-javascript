@@ -170,18 +170,76 @@ const CASES: Record<string, { host: string; member: string; run: Case }> = {
     ],
   },
   // `this`-dependent prototype methods: called with an explicit receiver, as ReflectApply does.
-  ArrayPrototypeJoin: {
-    host: 'Array.prototype',
-    member: 'join',
-    run: (f) => [callOn(f, [1, 'a', null], ','), callOn(f, [], '-'), callOn(f, ['x'], undefined)],
+  StringPrototypeStartsWith: {
+    host: 'String.prototype',
+    member: 'startsWith',
+    run: (f) => [callOn(f, 'abc', 'ab'), callOn(f, 'abc', 'bc'), callOn(f, 'abc', 'bc', 1)],
   },
-  ArrayPrototypeSplice: {
-    host: 'Array.prototype',
-    member: 'splice',
+  StringPrototypeCharCodeAt: {
+    host: 'String.prototype',
+    member: 'charCodeAt',
+    run: (f) => [callOn(f, 'abc', 0), callOn(f, 'abc', 2), callOn(f, 'abc', 9)],
+  },
+  StringPrototypeIncludes: {
+    host: 'String.prototype',
+    member: 'includes',
+    run: (f) => [callOn(f, 'abc', 'b'), callOn(f, 'abc', 'x'), callOn(f, 'abc', 'a', 1)],
+  },
+  StringPrototypeSlice: {
+    host: 'String.prototype',
+    member: 'slice',
+    run: (f) => [callOn(f, 'abcdef', 1, 3), callOn(f, 'abcdef', -2), callOn(f, 'abcdef')],
+  },
+  FunctionPrototypeBind: {
+    host: 'Function.prototype',
+    member: 'bind',
+    run: (f) => [
+      (
+        callOn(
+          f,
+          function (this: unknown) {
+            return this;
+          },
+          7,
+        ) as () => unknown
+      )(),
+      (callOn(f, (a: number, b: number) => a + b, null, 1) as (b: number) => number)(2),
+    ],
+  },
+  WeakMapPrototypeGet: {
+    host: 'WeakMap.prototype',
+    member: 'get',
     run: (f) => {
-      const a = [1, 2, 3, 4];
-      return [callOn(f, a, 0, 2), a, callOn(f, a, 5, 1)];
+      const k = {};
+      return [callOn(f, new WeakMap([[k, 1]]), k), callOn(f, new WeakMap(), k)];
     },
+  },
+  WeakMapPrototypeSet: {
+    host: 'WeakMap.prototype',
+    member: 'set',
+    run: (f) => {
+      const m = new WeakMap();
+      const k = {};
+      return [callOn(f, m, k, 5) === m, m.get(k)];
+    },
+  },
+  WeakMapPrototypeDelete: {
+    host: 'WeakMap.prototype',
+    member: 'delete',
+    run: (f) => {
+      const k = {};
+      const m = new WeakMap([[k, 1]]);
+      return [callOn(f, m, k), callOn(f, m, k), m.has(k)];
+    },
+  },
+  ObjectPrototypePropertyIsEnumerable: {
+    host: 'Object.prototype',
+    member: 'propertyIsEnumerable',
+    run: (f) => [
+      callOn(f, { a: 1 }, 'a'),
+      callOn(f, { a: 1 }, 'b'),
+      callOn(f, Object.defineProperty({}, 'h', { value: 1 }), 'h'),
+    ],
   },
   ArrayFrom: {
     host: 'Array',

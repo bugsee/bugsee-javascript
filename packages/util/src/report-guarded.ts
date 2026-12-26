@@ -2,13 +2,13 @@ import {
   ObjectCreate,
   ObjectDefineProperty,
   ObjectGetPrototypeOf,
+  ObjectPrototypePropertyIsEnumerable,
   ReflectApply,
   ReflectOwnKeys,
 } from './intrinsics';
 
 // `Object.prototype.propertyIsEnumerable` is page-patchable, and `.call` on it goes through the page-patchable `Function.prototype.call`: the options bag
 // carries the capture and control nonces, so it is tested through the method pinned at load, applied by `ReflectApply` (#859).
-const pinnedPropertyIsEnumerable = Object.prototype.propertyIsEnumerable;
 /**
  * Hand an error to the host's `onError` sink without ever letting the sink hurt the caller. The sink is the application's callback,
  * and the SDK calls it from the application's own paths (launch, a report, a timer, an IPC listener): a sink that throws is swallowed;
@@ -73,7 +73,7 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
   const keys = ReflectOwnKeys(options);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i] as PropertyKey;
-    if (ReflectApply(pinnedPropertyIsEnumerable, options, [key]) as boolean) {
+    if (ReflectApply(ObjectPrototypePropertyIsEnumerable, options, [key]) as boolean) {
       define(copy, key, (options as Record<PropertyKey, unknown>)[key]);
     }
   }

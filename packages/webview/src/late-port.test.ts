@@ -89,6 +89,29 @@ describe('listenForLatePort', () => {
     expect(again.handlers).toHaveLength(0);
   });
 
+  it('records the adopted port without running a setter a page planted on Object.prototype (#859)', () => {
+    const t = target();
+    const state: LatePortState = { adopted: false }; // an ordinary object: `state.port = ...` would walk to the prototype
+    const seen: unknown[] = [];
+    Object.defineProperty(Object.prototype, 'port', {
+      configurable: true,
+      get: () => undefined,
+      set(value: unknown) {
+        seen.push(value);
+      },
+    });
+    const p = port();
+    try {
+      listenForLatePort({ global: t.global, token: TOKEN, state, onAdopted: () => {} });
+      t.fire(good(p));
+    } finally {
+      delete (Object.prototype as unknown as Record<string, unknown>).port;
+    }
+    expect(seen).toEqual([]);
+    expect(state.port).toBe(p);
+    expect(state.adopted).toBe(true);
+  });
+
   it('ignores page traffic that does not carry the token, silently', () => {
     const errors: unknown[] = [];
     const s = setup((e) => errors.push(e));

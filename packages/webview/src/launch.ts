@@ -86,6 +86,9 @@ import {
   ReflectApply,
   randomId,
   reportGuarded,
+  WeakMapPrototypeDelete,
+  WeakMapPrototypeGet,
+  WeakMapPrototypeSet,
   withGuardedOnError,
 } from '@bugsee/util';
 import {
@@ -175,18 +178,15 @@ const WEBVIEW_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
 const launchedClients = new WeakMap<object, Bugsee>();
 // `WeakMap.prototype.get/set/delete` are page-patchable: a patched `get` runs with the map as `this` and can call the original to take the bridge
 // slot (and with it the held, nonce-stamped rows) or the live client. The module's maps are read and written through the methods pinned at load (#859).
-const pinnedWeakGet = WeakMap.prototype.get;
-const pinnedWeakSet = WeakMap.prototype.set;
-const pinnedWeakDelete = WeakMap.prototype.delete;
 // (function declarations, not generic arrows: a repo guard parses sources as TSX, where `<V>(` starts a JSX element)
 function weakGet<V>(map: WeakMap<object, V>, key: object): V | undefined {
-  return ReflectApply(pinnedWeakGet, map, [key]) as V | undefined;
+  return ReflectApply(WeakMapPrototypeGet, map, [key]) as V | undefined;
 }
 function weakSet<V>(map: WeakMap<object, V>, key: object, value: V): void {
-  ReflectApply(pinnedWeakSet, map, [key, value]);
+  ReflectApply(WeakMapPrototypeSet, map, [key, value]);
 }
 function weakDelete(map: WeakMap<object, unknown>, key: object): void {
-  ReflectApply(pinnedWeakDelete, map, [key]);
+  ReflectApply(WeakMapPrototypeDelete, map, [key]);
 }
 const carrierKey = (carrier: object | undefined): object => carrier ?? globalThis;
 
