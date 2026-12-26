@@ -9,6 +9,7 @@ import {
 import { BugseeOption } from '@bugsee/protocol';
 import {
   guardedSink,
+  JSONParse,
   JSONStringify,
   MathAbs,
   MathFloor,
@@ -72,10 +73,14 @@ export const MAX_DATE_MS = 8.64e15;
 const inDateRange = (value: number): boolean =>
   NumberIsFinite(value) && MathAbs(value) <= MAX_DATE_MS;
 
+/** `value` when it is a usable date, else `fallback`. */
+export const clampToDateRange = (value: number, fallback: number): number =>
+  inDateRange(value) ? value : fallback;
+
 /** `payload` (a serialized `{timestamp, data}` entry) with its body replaced by the over-cap marker, or `undefined` when it has no body. */
 export function withoutBody(payload: string): string | undefined {
   try {
-    const entry = JSON.parse(payload) as {
+    const entry = JSONParse(payload) as {
       data?: { custom?: { body?: unknown; no_body_reason?: unknown } };
     };
     const custom = entry.data?.custom;
@@ -89,6 +94,9 @@ export function withoutBody(payload: string): string | undefined {
     return undefined;
   }
 }
+
+/** Mechanisms whose request is a long-lived connection: they begin with `before` and end with `close`. */
+const STREAM_MECHANISMS: ReadonlySet<string> = new Set(['ws', 'sse', 'webtransport']);
 
 const readGuarded = <T>(read: () => T, onError?: (error: unknown) => void): T | undefined => {
   try {
@@ -171,7 +179,8 @@ export function parseFrameCapture(
  * exception: they spend the budget one by one (dropping one leaves nothing half-finished).
  */
 export function createRowAdmission(now: () => number): {
-  admit(id: string, stage: string, size: number): boolean;
+  /** `stream`: the row belongs to a long-lived connection (ws/sse/webtransport), whose first row is `before`, not `open`. */
+  admit(id: string, stage: string, size: number, stream?: boolean): boolean;
   /** An unadmitted request whose first row cannot be sent is refused whole, without spending the budget. */
   refuse(id: string): void;
 } {
@@ -219,7 +228,7 @@ export function createRowAdmission(now: () => number): {
     }
   };
   return {
-    admit(id, stage, size) {
+    admit(id, stage, size, stream = false) {
       const live = streams.has(id) || admitted.has(id);
       const known = live ? true : refused.has(id) ? false : undefined;
       if (stage === 'message') {
@@ -235,7 +244,7 @@ export function createRowAdmission(now: () => number): {
         return known;
       }
       const verdict = spend(size);
-      remember(verdict ? (stage === 'open' ? streams : admitted) : refused, id);
+      remember(verdict ? (stream || stage === 'open' ? streams : admitted) : refused, id);
       return verdict;
     },
     refuse(id) {
@@ -276,7 +285,7 @@ export function startFrameCapture(
   const resolvedOrigin = seams.timeOrigin ?? resolveTimeOrigin(perf);
   // Never emit what native drops (frames are unauthenticated, so native bounds them): an origin outside the JS date range is replaced by
   // the wall clock at launch.
-  const timeOrigin = inDateRange(resolvedOrigin) ? resolvedOrigin : Date.now();
+  const timeOrigin = inDateRange(resolvedOrigin) ? resolvedOrigin : Date.now() - now();
   const frameId = seams.frameId ?? mintFrameId(global);
   const sink: FrameSink = createFrameSink({
     global,
@@ -293,11 +302,15 @@ export function startFrameCapture(
     if (entry.type !== 'network') {
       return;
     }
-    const data = entry.data as { id?: unknown; type?: unknown } | null | undefined;
+    const data = entry.data as
+      | { id?: unknown; type?: unknown; mechanism?: unknown }
+      | null
+      | undefined;
     const id = typeof data?.id === 'string' ? data.id : '';
     const stage = typeof data?.type === 'string' ? data.type : '';
+    const mechanism = typeof data?.mechanism === 'string' ? data.mechanism : '';
     const payload = entry.serialize();
-    const timestamp = inDateRange(entry.timestamp) ? entry.timestamp : Date.now();
+    const timestamp = clampToDateRange(entry.timestamp, Date.now());
     const build = (body: string): string =>
       encode(
         frameMessage({
@@ -328,7 +341,7 @@ export function startFrameCapture(
       }
       return;
     }
-    if (!admission.admit(id, stage, message.length)) {
+    if (!admission.admit(id, stage, message.length, STREAM_MECHANISMS.has(mechanism))) {
       return;
     }
     seq++;
