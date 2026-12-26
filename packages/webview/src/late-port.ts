@@ -56,7 +56,7 @@ export function ringDoorbell(
 }
 
 /** Constant-time string comparison (equal length is not secret: the token's length is fixed). */
-function sameToken(given: unknown, token: string): boolean {
+export function sameToken(given: unknown, token: string): boolean {
   if (typeof given !== 'string' || given.length !== token.length) {
     return false;
   }

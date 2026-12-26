@@ -378,7 +378,7 @@ first, call `stopImmediatePropagation` and post the same token with its own port
 **Bundle API** (on the closed `__bugsee_bridge` binding, next to `control` and `snapshot`):
 
 - `sink()` returns `"bridge"` (the native sink is attached; after `stop()` the session is inert and it answers `"none"` or `"port"`), `"port"` (it is absent and a doorbell port was adopted) or `"none"`. Never throws.
-- `drain(maxChars)` returns the JSON text `{"m":[<wire message>,...],"more":<bool>}`, oldest first, REMOVING what it returns. Each message
+- `drain(controlNonce, maxChars)` (amended 2026-12-26) returns the JSON text `{"m":[<wire message>,...],"more":<bool>}`, oldest first, REMOVING what it returns. Each message
   is the exact string `BugseeBridge.post` would have received (capture nonce included), so it goes through the same native receiver and nonce
   check. `maxChars` is a budget in which each message costs its length plus one (the separator), and the FIRST message of a drain may use all of
   it, so the `m` array can be one or two characters longer than `maxChars`; the 20-odd characters of the `{"m":[...],"more":...}` wrapper
@@ -414,9 +414,15 @@ reuses the channel, discards one full drain (the stopped session's leftovers, it
 `hello` with a new session id, which a drain returns in a separate read. Android does not relaunch a running bundle. On a document change
 the channel is closed and the new document restarts at `sink()`.
 
+**The drain secret (amended 2026-12-26).** `drain` takes the CURRENT launch's `controlNonce` as its first argument, the same secret that
+guards `control()`: it reaches the bundle only from native (the injected options), is never posted and never leaves the closed
+`__bugsee_bridge` closure. The compare is constant time. A missing, wrong or non-string argument (the `latePortToken` included), or a launch
+without a `controlNonce`, answers `null`, removes nothing and is reported once per launch through `onError` as `{kind:'drain_rejected'}`. The
+secret outlives `stop()` (native drains the stopped session's leftovers) and is replaced by the next launch's. `sink()` takes no argument.
+
 **Stated limits.** A page that ran before the bundle may have tampered with built-ins or planted a fake `BugseeBridge` or
-`__bugsee_bridge` (already true for late injection). `drain()` and `sink()` are callable by any page script, like `snapshot()`: a page can
-read and consume held rows, nonce included, which on a late Android page (or an undeclared transport) a page-planted sink could already do. Where the host declares a `webkit` transport the sink exists from the start and nothing is held, so there is nothing to drain. A forged doorbell costs one rate-limited read.
+`__bugsee_bridge` (already true for late injection). `sink()` is callable by any page script, like `snapshot()`, and only says which transport is in use; `drain` needs the `controlNonce`, so a page that
+has not seen the injected options cannot read or consume held rows (a page-planted sink on a late Android page could still receive new ones). Where the host declares a `webkit` transport the sink exists from the start and nothing is held, so there is nothing to drain. A forged doorbell costs one rate-limited read.
 
 ## 13. Deferred / open
 

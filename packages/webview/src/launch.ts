@@ -95,7 +95,7 @@ import { isTopFrame as frameIsTop } from './frame-role';
 import { createGuardedClock, createHostBridge, type HostBridgeTransport } from './host-bridge';
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
 import { createBridgeControl } from './host-bridge-control';
-import { type LatePortState, listenForLatePort, ringDoorbell } from './late-port';
+import { type LatePortState, listenForLatePort, ringDoorbell, sameToken } from './late-port';
 import { createObscuringChannel, type ObscuringChannel } from './obscuring-channel';
 import {
   type ComposerDocument,
@@ -378,7 +378,7 @@ export interface BugseeWebViewLaunchOptions {
    * `evaluateJavascript` into a page that was already loaded (never in a document-start script), where `BugseeBridge` cannot appear until
    * the next page load. The bundle then adopts the first window `message` whose data is exactly this value, whose origin is `""`, whose
    * source is `null` and that carries a port, uses the port ONLY as a doorbell (it posts `"1"` when rows start to wait) and never sends
-   * rows, the capture nonce or any secret over it: native pulls them with `__bugsee_bridge.drain(maxChars)`. Absent: no listener, no port.
+   * rows, the capture nonce or any secret over it: native pulls them with `__bugsee_bridge.drain(controlNonce, maxChars)`. Absent: no listener, no port.
    * Design: `docs/design/webview-bridge.md` section 12b.
    */
   latePortToken?: string;
@@ -460,7 +460,13 @@ interface BridgeSlot {
   report?: (error: unknown) => void;
   readonly clock: () => number;
   /** What a pull has already told the host this launch: each diagnostic once, because the page picks how often it drains (and with what limit). */
-  reported: { stale: boolean; oversize: boolean };
+  reported: { stale: boolean; oversize: boolean; rejected: boolean };
+  /**
+   * The CURRENT launch's `controlNonce`: the secret `drain` requires. It reaches the bundle only from native (injected options), is never posted
+   * and is not on the page's event path; a page that does not have it gets `null` and removes nothing. It outlives `stop()` (native drains the
+   * stopped session's leftovers) and is replaced by the next launch's; a launch without one disables the pull.
+   */
+  drainSecret?: string;
 }
 
 /** What native passes when it does not say: the whole queue it can decode in one read. */
@@ -468,13 +474,21 @@ const DEFAULT_DRAIN_CHARS = 262144;
 const EMPTY_DRAIN = '{"m":[],"more":false}';
 
 /**
- * `__bugsee_bridge.drain(maxChars)`: the pull side of the held-rows ring (#840). Returns `{"m":[<wire message>,...],"more":<bool>}`, oldest
+ * `__bugsee_bridge.drain(controlNonce, maxChars)`: the pull side of the held-rows ring (#840), for native only (a call without the launch's `controlNonce` answers `null`). Returns `{"m":[<wire message>,...],"more":<bool>}`, oldest
  * first, removing what it returns. Each message is the exact (already nonce-stamped) string `BugseeBridge.post` would have received. One
  * drain never mixes sessions, applies the 4 s hold-time age drop, and drops (and reports) a single message longer than `maxChars`.
  * Never throws: native calls it through `evaluateJavascript`.
  */
-function drainSlot(slot: BridgeSlot, maxChars: unknown): string {
+function drainSlot(slot: BridgeSlot, secret: unknown, maxChars: unknown): string | null {
   try {
+    if (slot.drainSecret === undefined || !sameToken(secret, slot.drainSecret)) {
+      // Nothing is removed and nothing is returned. Told once per launch: the page picks how often it calls.
+      if (!slot.reported.rejected) {
+        slot.reported.rejected = true;
+        reportGuarded(slot.report, { kind: 'drain_rejected' });
+      }
+      return null;
+    }
     const limit =
       typeof maxChars === 'number' && NumberIsFinite(maxChars) && maxChars >= 1
         ? MathFloor(maxChars)
@@ -524,7 +538,7 @@ function bridgeSlotFor(
     ring: createPendingRing(),
     late: { adopted: false },
     clock: createGuardedClock(),
-    reported: { stale: false, oversize: false },
+    reported: { stale: false, oversize: false, rejected: false },
   };
   const api = ObjectFreeze({
     control: (raw: string): void => slot.session.control(raw),
@@ -539,7 +553,7 @@ function bridgeSlotFor(
       }
       /* v8 ignore stop */
     },
-    drain: (maxChars?: number): string => drainSlot(slot, maxChars),
+    drain: (secret?: string, maxChars?: number): string | null => drainSlot(slot, secret, maxChars),
   });
   try {
     ObjectDefineProperty(global, '__bugsee_bridge', {
@@ -692,7 +706,11 @@ export function launchWithSeams(
   // The JS→native channel + the streaming capture store: every captured entry is posted across the boundary
   // immediately (native is the ring + bundler). No transport / upload pipeline / bundle store / IndexedDB.
   bridgeSlot.report = options.onError;
-  bridgeSlot.reported = { stale: false, oversize: false };
+  bridgeSlot.reported = { stale: false, oversize: false, rejected: false };
+  bridgeSlot.drainSecret =
+    typeof options.controlNonce === 'string' && options.controlNonce !== ''
+      ? options.controlNonce
+      : undefined;
   const bridge = createHostBridge({
     global,
     ring: bridgeSlot.ring,

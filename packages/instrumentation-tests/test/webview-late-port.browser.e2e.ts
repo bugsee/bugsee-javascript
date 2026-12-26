@@ -1,5 +1,5 @@
 // REAL-BROWSER e2e for the late transport of a top frame loaded BEFORE the SDK (#840): the SHIPPED full bundle injected into an already-loaded page
-// with NO native sink, in headless Chromium, Firefox and WebKit. Native PULLS the held rows through `__bugsee_bridge.drain(maxChars)` and a
+// with NO native sink, in headless Chromium, Firefox and WebKit. Native PULLS the held rows through `__bugsee_bridge.drain(controlNonce, maxChars)` and a
 // MessagePort handed over with a one-time token is only a doorbell (the string "1", nothing else). Proves what the unit fakes cannot:
 // - a drain returns the held hello (nonce-stamped) and empties the queue; `sink()` is none, then port once adopted;
 // - the doorbell rings once per empty to non-empty transition, at once if rows wait at adoption, and carries nothing but "1", also after the page
@@ -77,11 +77,13 @@ describe.each(ENGINES)('WebView late port - real $name', (engine) => {
   const drain = async (max = 262144): Promise<Drained> =>
     JSON.parse(
       await page.evaluate(
-        (m) =>
+        ([s, m]) =>
           (
-            window as unknown as { __bugsee_bridge: { drain(n: number): string } }
-          ).__bugsee_bridge.drain(m),
-        max,
+            window as unknown as {
+              __bugsee_bridge: { drain(s: string, n: number): string };
+            }
+          ).__bugsee_bridge.drain(s as string, m as number),
+        [CONTROL_NONCE, max] as const,
       ),
     ) as Drained;
   const sink = (): Promise<string> =>
@@ -194,6 +196,24 @@ describe.each(ENGINES)('WebView late port - real $name', (engine) => {
     // native's genuine handshake still works afterwards (the listener kept listening)
     await nativeHandshake();
     expect(await sink()).toBe('port');
+    await page.close();
+  });
+
+  it('a page script that calls drain without the controlNonce (or with the latePortToken) gets null and the rows stay', async () => {
+    await boot();
+    await event('kept');
+    const attempts = await page.evaluate(
+      ([token]) => {
+        const b = (window as unknown as { __bugsee_bridge: { drain(...a: unknown[]): unknown } })
+          .__bugsee_bridge;
+        return [b.drain(), b.drain(token), b.drain('nope', 1e6), b.drain(7)];
+      },
+      [TOKEN] as const,
+    );
+    expect(attempts).toEqual([null, null, null, null]);
+    const out = await drain();
+    expect(out.m[0]?.k).toBe('hello');
+    expect(JSON.stringify(out.m)).toContain('kept');
     await page.close();
   });
 
