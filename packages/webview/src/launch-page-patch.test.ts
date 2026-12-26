@@ -33,18 +33,26 @@ interface Session {
 }
 
 /** One full session; `patched` installs the traps around everything that is the SDK's work. */
-function runSession(patched: boolean, transport: 'android' | 'webkit'): Session {
+interface Variant {
+  /** Native minted a control nonce (else the SDK mints and publishes its own token on `hello`, and the control channel starts open). */
+  controlNonce: boolean;
+  /** The host passed an `onError` (then `withGuardedOnError` COPIES the options). */
+  onError: boolean;
+}
+
+function runSession(patched: boolean, transport: 'android' | 'webkit', variant: Variant): Session {
   const received = { text: '', rows: 0 };
   const sink = (raw: string): void => {
     received.text += `${raw}\n`;
     received.rows += 1;
   };
   // Prepared BEFORE the traps: building them is the test's own work, not the SDK's.
-  const flushControl = JSON.stringify({ b: 1, k: 'control', tok: CONTROL_NONCE, command: 'flush' });
+  const tok = variant.controlNonce ? { tok: CONTROL_NONCE } : {};
+  const flushControl = JSON.stringify({ b: 1, k: 'control', ...tok, command: 'flush' });
   const configControl = JSON.stringify({
     b: 1,
     k: 'control',
-    tok: CONTROL_NONCE,
+    ...tok,
     config: { reportTrigger: true },
   });
   const global: Record<string, unknown> = {};
@@ -58,24 +66,32 @@ function runSession(patched: boolean, transport: 'android' | 'webkit'): Session 
       captureNetwork: false,
       carrier,
       captureNonce: CAPTURE_NONCE,
-      controlNonce: CONTROL_NONCE,
-      onError: (): void => {}, // native always passes one: `withGuardedOnError` then COPIES the options
+      ...(variant.controlNonce ? { controlNonce: CONTROL_NONCE } : {}),
+      ...(variant.onError ? { onError: (): void => {} } : {}),
       transport,
     }) as BugseeWebViewLaunchOptions & { global: object };
+  const attach = (): void => {
+    if (transport === 'android') global.BugseeBridge = { post: sink };
+    else global.webkit = { messageHandlers: { BugseeBridge: { postMessage: sink } } };
+  };
   const options = makeOptions();
   const relaunchOptions = makeOptions(); // built before the traps too
   const traps = patched
-    ? installFullTraps([CAPTURE_NONCE, CONTROL_NONCE], isHeldRowsHolder)
+    ? installFullTraps(
+        variant.controlNonce ? [CAPTURE_NONCE, CONTROL_NONCE] : [CAPTURE_NONCE],
+        isHeldRowsHolder,
+      )
     : undefined;
   let client: ReturnType<typeof launchWithSeams> | undefined;
   let relaunched: ReturnType<typeof launchWithSeams> | undefined;
   try {
+    // A JS-minted control token needs a sink to exist at launch (it is published on `hello`); native-minted runs launch with no sink, so rows are HELD first.
+    if (!variant.controlNonce) attach();
     client = launchWithSeams('tok', options);
-    client.event('held-1'); // no native sink yet: held in the ring
+    client.event('held-1'); // (no native sink yet in the native-nonce runs: held in the ring)
     client.event('held-2');
     console.log('held-console');
-    if (transport === 'android') global.BugseeBridge = { post: sink };
-    else global.webkit = { messageHandlers: { BugseeBridge: { postMessage: sink } } };
+    if (variant.controlNonce) attach();
     client.event('after-attach'); // the first post after the sink exists flushes the ring
     const bridge = global.__bugsee_bridge as { control(raw: string): void; snapshot(): string };
     bridge.control(flushControl);
@@ -103,17 +119,26 @@ function runSession(patched: boolean, transport: 'android' | 'webkit'): Session 
 
 describe('a whole WebView session under a page that patched every built-in (#859)', () => {
   const transports = ['android', 'webkit'] as const;
+  const variants: Variant[] = [
+    { controlNonce: true, onError: true }, // what native passes
+    { controlNonce: false, onError: true }, // a host that mints no control nonce: the JS token is published on hello
+    { controlNonce: true, onError: false }, // no host onError: the options are not copied
+    { controlNonce: false, onError: false },
+  ];
   for (const transport of transports) {
-    it(`${transport}: no trap is ever handed a nonce, and the session is the one an unpatched page gets`, () => {
-      const plain = runSession(false, transport);
-      expect(plain.rows).toBeGreaterThan(3); // hello + the held rows + the later ones + bye: the scenario really moves rows
-      expect(plain.posted).toContain(`"n":"${CAPTURE_NONCE}"`);
-      const patched = runSession(true, transport);
-      expect(patched.calls).toBeGreaterThan(1000); // the traps were live all along
-      expect(patched.where).toBe('');
-      expect(patched.leaks).toBe(0);
-      expect(patched.rows).toBe(plain.rows);
-    });
+    for (const variant of variants) {
+      it(`${transport}, controlNonce ${variant.controlNonce}, onError ${variant.onError}: no trap is ever handed a nonce or a secret, and the session is the one an unpatched page gets`, () => {
+        const plain = runSession(false, transport, variant);
+        expect(plain.rows).toBeGreaterThan(3); // hello + the held rows + the later ones + bye: the scenario really moves rows
+        expect(plain.posted).toContain(`"n":"${CAPTURE_NONCE}"`);
+        if (!variant.controlNonce) expect(plain.posted).toContain('"tok":"'); // the JS-minted token really is published on hello
+        const patched = runSession(true, transport, variant);
+        expect(patched.calls).toBeGreaterThan(1000); // the traps were live all along
+        expect(patched.where).toBe('');
+        expect(patched.leaks).toBe(0);
+        expect(patched.rows).toBe(plain.rows);
+      });
+    }
   }
 
   it('control: the traps do see a nonce through a plain array, an index write, a bound sink, an Object.prototype getter and a WeakMap', () => {

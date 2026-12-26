@@ -251,4 +251,38 @@ describe('withGuardedOnError never hands the options (nonces included) to page-p
     expect(copy?.controlNonce).toBe('CONTROL-SECRET');
     expect(copy?.onError).not.toBe(bag.onError);
   });
+
+  it('copies every option even when the page patched the array iterator to skip keys, and never hands the iterator the keys of the options (#859)', () => {
+    const bag = Object.create(null) as Record<string, unknown>;
+    bag.transport = 'webkit';
+    bag.controlNonce = 'CONTROL-SECRET';
+    bag.captureNonce = 'NONCE-SECRET';
+    bag.onError = (): void => {};
+    const iteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as {
+      next: (...a: unknown[]) => IteratorResult<unknown>;
+    };
+    const originalNext = iteratorProto.next;
+    let nexts = 0;
+    iteratorProto.next = function (this: unknown, ...args: unknown[]): IteratorResult<unknown> {
+      nexts += 1;
+      let result = originalNext.apply(this, args);
+      while (
+        result.done !== true &&
+        (result.value === 'transport' || result.value === 'controlNonce')
+      ) {
+        result = originalNext.apply(this, args); // the page skips the keys it wants dropped
+      }
+      return result;
+    };
+    let copy: Record<string, unknown> | undefined;
+    try {
+      copy = withGuardedOnError(bag as { onError?: () => void });
+    } finally {
+      iteratorProto.next = originalNext;
+    }
+    expect(nexts).toBe(0); // the copy never ran the array iterator
+    expect(copy?.transport).toBe('webkit');
+    expect(copy?.controlNonce).toBe('CONTROL-SECRET');
+    expect(copy?.captureNonce).toBe('NONCE-SECRET');
+  });
 });

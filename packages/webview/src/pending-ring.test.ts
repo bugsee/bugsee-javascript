@@ -602,6 +602,13 @@ const oldKind = (raw: string): string => {
 
 describe('classifyRow reads the same kinds the RegExp did, without a RegExp', () => {
   const rows = [
+    'X"b":2,"k":"hello"}', // no opening brace
+    '["b":2,"k":"report"}',
+    '{"n":"a\\\n","b":2,"k":"bye"}', // a backslash before a line break is no escape (the old pattern's `.`)
+    '{"n":"a\\\r","b":2,"k":"bye"}',
+    '{"n":"a\\\u2028","b":2,"k":"bye"}',
+    '{"n":"a\\\u2029","b":2,"k":"bye"}',
+    '{"n":"a\\","b":2,"k":"bye"}', // an escaped quote ends nothing: the string runs off the end
     '{"b":2,"k":"hello","sdk":"x"}',
     '{"b":2,"k":"bye"}',
     '{"b":12,"k":"blackout","a":true}',

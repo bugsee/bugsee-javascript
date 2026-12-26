@@ -137,6 +137,9 @@ const STATE_KINDS: readonly Kind[] = ['hello', 'bye', 'blackout', 'report', 'sec
  * shape) is an ordinary capture `row`.
  */
 const kindOf = (raw: string): Kind => {
+  if (!startsAt(raw, '{', 0)) {
+    return 'row';
+  }
   let at = 1; // past the opening brace
   if (startsAt(raw, '"n":"', at)) {
     // The capture nonce member of a stamped row: a JSON string (a backslash escapes the next character), then a comma.
@@ -147,6 +150,17 @@ const kindOf = (raw: string): Kind => {
         return 'row'; // ran off the end: not the wire shape
       }
       if (code === 92) {
+        // A backslash escapes the next character, which is any but a line terminator (the old pattern's `.`).
+        const escaped = codeAt(raw, at + 1);
+        if (
+          NumberIsNaN(escaped) ||
+          escaped === 10 ||
+          escaped === 13 ||
+          escaped === 0x2028 ||
+          escaped === 0x2029
+        ) {
+          return 'row';
+        }
         at += 2;
       } else if (code === 34) {
         break;

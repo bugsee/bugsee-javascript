@@ -68,7 +68,11 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
   // Its fields are DEFINED, as a spread defines them (review on #344): set, an accessor planted on Object.prototype threw (a getter-only
   // `onError`) or swallowed an own value (a setter for another key) of an ordinary options object.
   const copy = ObjectCreate(ObjectGetPrototypeOf(options)) as O;
-  for (const key of ReflectOwnKeys(options)) {
+  // A counted loop: `for...of` runs the page-owned array iterator, and a patched `next` that skips a key silently drops an option (the `transport` that
+  // declares the native sink, the `controlNonce`) from the copy (#859).
+  const keys = ReflectOwnKeys(options);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i] as PropertyKey;
     if (ReflectApply(pinnedPropertyIsEnumerable, options, [key]) as boolean) {
       define(copy, key, (options as Record<PropertyKey, unknown>)[key]);
     }

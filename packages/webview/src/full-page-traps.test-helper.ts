@@ -64,6 +64,16 @@ export function installFullTraps(
   };
   // A shallow-ish structural scan over own DATA properties only (a getter is never run, a Proxy trap is never fired by a descriptor read... a Proxy's
   // getOwnPropertyDescriptor trap can run, so Proxies are skipped by the `isProxy` guard below).
+  // Own data members that hold a secret by NAME: the JS-minted control token is random per session, so it cannot be a needle.
+  const SECRET_KEYS = [
+    'tok',
+    'token',
+    'nativeSecret',
+    'drainSecret',
+    'controlNonce',
+    'captureNonce',
+    'nonce',
+  ];
   const scan = (value: unknown, depth: number): boolean => {
     if (typeof value === 'string') return hasNeedle(value);
     if (typeof value !== 'object' || value === null || depth === 0) return false;
@@ -85,8 +95,20 @@ export function installFullTraps(
       } catch {
         continue;
       }
-      if (descriptor !== undefined && 'value' in descriptor && scan(descriptor.value, depth - 1))
-        return true;
+      if (descriptor !== undefined && 'value' in descriptor) {
+        if (typeof descriptor.value === 'string') {
+          for (let k = 0; k < SECRET_KEYS.length; k += 1) {
+            if (names[i] === SECRET_KEYS[k]) {
+              state.path = `.${names[i]} (a secret member)`;
+              return true;
+            }
+          }
+        }
+        if (scan(descriptor.value, depth - 1)) {
+          state.path = `.${names[i]}${state.path}`;
+          return true;
+        }
+      }
     }
     return false;
   };
@@ -320,7 +342,40 @@ export function installFullTraps(
     'controlNonce',
     'carrier',
     'scheduler',
+    'toJSON',
+    'then',
+    'token',
+    'tok',
+    'nativeSecret',
+    'drainSecret',
   ]);
+  // The iterator objects: `for...of`, spread and destructuring call `next` on them and every value that comes out passes through it.
+  {
+    const iterators = [
+      Object.getPrototypeOf([][Symbol.iterator]()),
+      Object.getPrototypeOf(new Map()[Symbol.iterator]()),
+      Object.getPrototypeOf(new Set()[Symbol.iterator]()),
+      Object.getPrototypeOf(''[Symbol.iterator]()),
+    ] as Array<{ next: Fn }>;
+    for (let i = 0; i < iterators.length; i += 1) {
+      const proto = iterators[i] as { next: Fn };
+      const originalNext = proto.next;
+      replace(
+        proto,
+        'next',
+        {
+          configurable: true,
+          writable: true,
+          value: function (this: unknown, ...args: unknown[]): unknown {
+            const result = apply(originalNext, this, args);
+            guarded(`iterator #${i} next`, () => [result]);
+            return result;
+          },
+        },
+        'iterator.next',
+      );
+    }
+  }
   // Species: `splice`/`filter`/`slice`/`map`/`concat` build their result through `constructor[Symbol.species]`.
   function Species(): unknown {
     return new Proxy([], {

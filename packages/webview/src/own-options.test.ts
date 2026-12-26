@@ -45,4 +45,28 @@ describe('ownOptions', () => {
     expect(bag.__proto__).toBe(5);
     expect(Object.getPrototypeOf(bag)).toBeNull();
   });
+
+  it('copies every member even when the page patched the array iterator to skip keys (#859)', () => {
+    const iteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as {
+      next: (...a: unknown[]) => IteratorResult<unknown>;
+    };
+    const originalNext = iteratorProto.next;
+    let nexts = 0;
+    iteratorProto.next = function (this: unknown, ...args: unknown[]): IteratorResult<unknown> {
+      nexts += 1;
+      let result = originalNext.apply(this, args);
+      while (result.done !== true && result.value === 'transport')
+        result = originalNext.apply(this, args);
+      return result;
+    };
+    let bag: Record<string, unknown> = {};
+    try {
+      bag = ownOptions({ transport: 'webkit', nonce: 'n' }) as Record<string, unknown>;
+    } finally {
+      iteratorProto.next = originalNext;
+    }
+    expect(nexts).toBe(0);
+    expect(bag.transport).toBe('webkit');
+    expect(bag.nonce).toBe('n');
+  });
 });
