@@ -1,4 +1,4 @@
-import { ObjectCreate, ObjectDefineProperty } from '@bugsee/util';
+import { ObjectCreate, ObjectDefineProperty, ObjectGetOwnPropertyDescriptor } from '@bugsee/util';
 import type { Interceptor } from './contracts';
 import { type FilterStore, FiltersToken } from './filters';
 import { BugseeStatus } from './launch-status';
@@ -400,8 +400,8 @@ export function getFilters(globalObj: object = globalThis): FilterStore | undefi
 
 // Lifecycle state of SEALED carriers. Module-private on purpose: a property on the carrier is page-
 // reachable in a WebView (the carrier is `window.__BUGSEE__`), and a listener there both observes the session
-// and receives events page script could forge. A WebView is one self-contained bundle, so one module copy
-// holds this; node/browser never seal and keep the cross-copy carrier slot.
+// and receives events page script could forge. A WebView normally runs one self-contained bundle, so one module copy
+// holds this (a second evaluation in the same document holds its own, see sealCarrierLifecycleSlot); node/browser never seal and keep the cross-copy carrier slot.
 const SEALED_LIFECYCLE = new WeakMap<
   BugseeCarrier,
   { listener: LifecycleEventsListener | null; delivery: LifecycleDeliveryState }
@@ -411,7 +411,11 @@ const SEALED_LIFECYCLE = new WeakMap<
  * Take the lifecycle listener slot and its delivery queue OFF the carrier object into module-private state,
  * leaving read-only accessors (no setter, non-configurable) in their place so a write from page script
  * throws (strict) or is ignored (sloppy) and a read sees nothing. Anything already on the carrier is DISCARDED (it is page-writable, so untrusted).
- * Idempotent. The owner keeps using {@link getCarrierLifecycleSlot} / {@link setProcessLifecycleEventsListener}.
+ * Idempotent, also ACROSS module copies: a second copy of the bundle in the same document (a user script that ran again, a re-injection) has
+ * an empty module-private state while the shared carrier already holds the first copy's accessors, so it starts its own private state and
+ * leaves an accessor of the sealed shape (own, non-configurable, getter, no setter) in place instead of redefining it (which throws). Anything
+ * else that is non-configurable (a page plant) is not mistaken for that shape and still throws as before.
+ * The owner keeps using {@link getCarrierLifecycleSlot} / {@link setProcessLifecycleEventsListener}.
  */
 export function sealCarrierLifecycleSlot(globalObj: object = globalThis): void {
   const carrier = getCarrier(globalObj);
@@ -425,6 +429,15 @@ export function sealCarrierLifecycleSlot(globalObj: object = globalThis): void {
     delivery: { queue: [], delivering: false },
   });
   for (const key of ['lifecycleListener', 'lifecycleDelivery'] as const) {
+    const existing = ObjectGetOwnPropertyDescriptor(carrier, key);
+    if (
+      existing !== undefined &&
+      existing.configurable === false &&
+      typeof existing.get === 'function' &&
+      existing.set === undefined
+    ) {
+      continue; // sealed by another copy of this module: its accessor already hides the slot from the page
+    }
     ObjectDefineProperty(carrier, key, {
       get: () => undefined,
       enumerable: false,

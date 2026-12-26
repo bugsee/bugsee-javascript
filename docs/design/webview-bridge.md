@@ -254,9 +254,40 @@ fallback; the 1-entry-at-a-time vs `batch` choice is the SDK's, transparent to n
 ## 10. Lifecycle (Android)
 
 Inject at document-start → JS `hello` → native `control({config, session, timeBase})`. Re-inject + re-handshake
-on full navigation (bootstrap guards on `'BugseeWebView' in window`); SPA route changes are tracked in-SDK
+on full navigation (the Android bootstrap guards on `'BugseeWebView' in window`; the iOS one evaluates the bundle unguarded, see below); SPA route changes are tracked in-SDK
 (Navigation API). `pagehide` → JS flush + `bye`; native `flush`/`stop` before `WebView.destroy()`. Native app
 background → `pause`; foreground → `resume`; native session rotation → `setSession`.
+
+**A page that rewrites its document** (`document.open()` / `document.write()` on a loaded document / `document.close()`). Measured in
+real WebKit (iOS 18.5/27.3) and Android WebView (109/145), and covered in real Chromium + WebKit (`webview-rewrite.browser.e2e.ts`, top frame and a
+same-origin srcdoc frame):
+- The HTML spec ERASES every event listener on the document, its nodes and the window. Observers (MutationObserver, ResizeObserver) and
+  wrapped globals (fetch, XHR, console) survive, the bridge survives. So everything the bundle had on `window`/`document` died silently:
+  masking still worked (observers) but focus/keyboard hiding, input capture, error/unhandledrejection detection, pagehide flushing, visibility,
+  the composer's `message`/`load` listeners did not.
+- WebKit and Android also RE-RUN the document-start script after the rewrite, in the SAME window, with the same nonces, then call `launch()`.
+- `listener-guard.ts` records the SDK's own registrations on `window` and `document` during `launch()` (a synchronous window in which only SDK
+  code runs) and re-adds them when the page rewrites its document. The rewrite is noticed three ways, none depending on the script re-run
+  (Chromium does not re-run): wrappers on the document's `open`/`write`/`writeln`/`close` that probe afterwards (a sentinel listener that no
+  longer fires means they are gone; a probe that cannot run counts as not heard), and a MutationObserver on the document's children (`document.open()` removes them) for a page that wraps
+  or replaces `document.open` itself.
+- A re-run is a repeat launch that re-arms the running copy through `window.__bugsee_guard`: a NON-CONFIGURABLE, non-writable, frozen handle, so
+  a page cannot swap it (the same rule as `__bugsee_bridge`). It is not found once the launch stopped, and the new launch then runs for real.
+  Delegating the second copy's `launch` to the page-writable `BugseeWebView` global is deliberately NOT done: a page could swap `launch` and
+  receive the app token and both nonces from the bootstrap's call.
+- Sub-frame script: a second evaluation that finds the marker re-arms the running copy and starts NO network capture (fetch is wrapped once,
+  one `f` per document; without that, one fetch was reported twice under two frame ids). It still starts its OWN masking: the marker is a claim by
+  whatever sits on `window` (a same-origin parent can plant one in an about:blank frame, and the window is reused when that frame navigates), and a
+  claim must never switch masking off. NO retirement: nothing on `window` may stop masking, and the marker is on `window` (a same-origin parent can reach a child frame's), so any "retire the older copy" door a newer copy could call, the page could call too (a reviewed attempt, `supersede`, was exactly that and was removed). The older copy's composer and guard therefore stay alive and a frame that is rewritten N times carries N+1 composers (each posts the same rects) and N+1 `document.open`/`write`/`writeln`/`close` wrappers (one probe pair per live guard per write). MEASURED (a srcdoc frame with a password field; per batch of 50 DOM insertions + one scroll + one focus/blur, after 0/1/5/20 rewrites each followed by a re-run of the frame script; script time is Chromium headless via CDP, the post counts are the same in WebKit, timing was not measured there): script time per batch 0.58 / 0.96 / 2.2 / 9.7 ms, posts to the parent per batch 4.5 / 9 / 27 / 94.5, layout flat (about 0.24 ms). The cost is LINEAR: about 0.45 ms and 4.5 posts per stacked composer per such batch, because every composer posts on every event (the parent keeps only the last set per child, so the extras are redundant, not wrong), plus one probe pair per live guard per `document.write`. A cap needs a signal a page cannot forge (follow-up #861: a native-passed per-document token). Not measured: the iOS and Android WebViews themselves. Real pages rewrite their document rarely, but a frame that does it in a loop pays this per rewrite. A copy whose composer cannot be CREATED leaves the older copy running (it is re-armed and nothing is retired).
+- The marker follows the running copy (`adopt`: later copies find and re-arm the newest one), so a copy launched after the first one STOPPED in the same window is found like any other. The handle offers only `alive`, `rearm` and `adopt`: a planted marker's `adopt` is handed an entry that can report alive and re-arm, never stop anything. Neither mobile SDK stops and re-injects in one window; that case is covered by unit tests only.
+- The full bundle's second copy reports its refused bridge define plus the repeat notices through `onError` (three reports, in order).
+- Known limits: a listener the SDK attaches to the window or document AFTER `launch()` returned (a capture switch turned back on, which re-adds
+  listeners with new closures) is not recorded and is lost to a later rewrite; a listener the SDK REMOVES after launch (a capture switch turned off) is still re-added by a later rewrite until stop, because a remove wrapper
+  that outlived the launch would pin `removeEventListener` and skip zone.js-style prototype patches; a guard still recording at the next
+  microtask (a `launch` that threw) is torn down whole; a copy of a DIFFERENT version has its own carrier slot, so it
+  is not a repeat (a full second launch whose `__bugsee_bridge` define fails, masking fails closed); the repeat check reads the page-reachable
+  `carrier.client`; and a page that pins `window.BugseeWebView` non-writable makes the re-run's `var` a silent no-op, so the bootstrap's call
+  reaches the page's object (pre-existing, same page-trust class).
 
 ### Fail-closed pull before and after a failed launch
 

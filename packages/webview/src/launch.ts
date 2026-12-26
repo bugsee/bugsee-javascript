@@ -100,6 +100,7 @@ import { createGuardedClock, createHostBridge, type HostBridgeTransport } from '
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
 import { createBridgeControl } from './host-bridge-control';
 import { type LatePortState, listenForLatePort, ringDoorbell, sameToken } from './late-port';
+import { createListenerGuard, findRunningGuard, publishGuard, retireGuard } from './listener-guard';
 import { createObscuringChannel, type ObscuringChannel } from './obscuring-channel';
 import {
   type ComposerDocument,
@@ -742,6 +743,13 @@ function launchCore(
         'Bugsee.launch() called more than once in this WebView; the repeat call is ignored',
       ),
     );
+    // A second evaluation of the bundle (WebKit re-runs a document-start script after `document.open()`) lands here: the running copy's
+    // window/document listeners may be gone, so it is told to re-attach them. Nothing else of a repeat launch changes.
+    neverThrow(
+      () =>
+        findRunningGuard(options.window ?? hostGlobal<object>('window', options.onError))?.rearm(),
+      options.onError,
+    );
     // Never `undefined as Bugsee`: a second module copy that did not perform the launch would hand back
     // a value whose first method call is a TypeError. An inert client is diagnosable; a crash is not.
     return launchedClient !== undefined
@@ -998,6 +1006,15 @@ function launchCore(
       ? hostRead(() => (win as unknown as { document?: Document }).document, options.onError)
       : hostGlobal<Document>('document', options.onError));
 
+  // The SDK's own `window`/`document` listeners are recorded from here until launch returns, and re-attached when the page rewrites its
+  // document (`document.open()` erases them all, see listener-guard.ts).
+  const guard = createListenerGuard(
+    win as Parameters<typeof createListenerGuard>[0],
+    domDocument as unknown as Parameters<typeof createListenerGuard>[1],
+    options.onError,
+  );
+  guard.begin();
+
   // === SUB-FRAME: obscuring only, and nothing else =============================================
   //
   // A WebView has ONE Bugsee session, owned by the top frame. A sub-frame that is injected exists to
@@ -1047,6 +1064,8 @@ function launchCore(
           neverThrow(() => stopping.stop(), options.onError);
         }
         clearShadowErrorSink(shadowSink);
+        guard.dispose();
+        retireGuard(guard);
         if (bridgeSlot.report === options.onError) {
           bridgeSlot.report = undefined; // as the top frame's stop: a stopped launch hears no more of what a page-driven pull reports
         }
@@ -1056,6 +1075,8 @@ function launchCore(
     launchedClients.set(carrierKey(carrier), publicClient);
     launchedClients.set(global as object, publicClient);
     setCarrierClient(carrierFacadeFor(publicClient), carrier);
+    guard.end();
+    publishGuard(win, guard);
     // A sub-frame launch FINISHED: it has no native rects to give (its masks bubble to the parent), so a pull answers `'[]'`, as before; only a launch that
     // never finished is `null`.
     bridgeSlot.session = INERT_SESSION;
@@ -1494,6 +1515,10 @@ function launchCore(
       neverThrow(() => judgeNativeBlackout?.(), options.onError);
       neverThrow(() => obscuring?.stop(), options.onError); // detach the secure-area observers/listeners (the channel guards it: a throwing page-owned clearTimeout cannot escape)
       neverThrow(() => clearShadowErrorSink(shadowSink), options.onError);
+      neverThrow(() => {
+        guard.dispose();
+        retireGuard(guard);
+      }, options.onError);
       // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
       // launch in the same task must not leak the old incident into the new session's stream. Releasing hands it on synchronously.
       releasing = true;
@@ -1549,6 +1574,8 @@ function launchCore(
   launchedClients.set(global as object, publicClient);
   setCarrierClient(facade, carrier);
   setCarrierStatus(BugseeStatus.Launched, carrier); // what a repeat launch from another module copy reports
+  guard.end();
+  publishGuard(win, guard);
   return publicClient;
 }
 

@@ -140,6 +140,9 @@ function fakeEventTarget() {
       for (const l of [...(listeners.get(type) ?? [])]) l(event as Event);
     },
     count: (type: string) => listeners.get(type)?.size ?? 0,
+    total: () => [...listeners.values()].reduce((n, set) => n + set.size, 0),
+    /** What `document.open()` does to a window/document: every listener goes. */
+    erase: () => listeners.clear(),
   };
 }
 
@@ -175,6 +178,69 @@ const baseOptions = (
   captureNetwork: false, // don't patch the real fetch/XHR globals in unit tests
   carrier: {}, // a fresh per-WebView carrier so the singleton + interceptors are isolated
   ...over,
+});
+
+describe('launch (webview) when the page rewrites its document (document.open erases every window/document listener)', () => {
+  const launchedPage = () => {
+    const win = fakeEventTarget();
+    const doc = fakeEventTarget();
+    const fake = fakeGlobal();
+    // the real `document.open()`: it erases the listeners of the window and the document
+    (doc.target as unknown as { open: () => void }).open = () => {
+      win.erase();
+      doc.erase();
+    };
+    const options = baseOptions({
+      global: fake.global,
+      window: win.target as never,
+      document: doc.target as never,
+    });
+    const client = track('tok', options);
+    return { win, doc, fake, options, client };
+  };
+
+  it('re-attaches what the SDK had on the window and document, from the wrappers alone (no second script run)', () => {
+    const { win, doc } = launchedPage();
+    const w = win.total();
+    const d = doc.total();
+    expect(w).toBeGreaterThan(0);
+    expect(d).toBeGreaterThan(0);
+    win.erase();
+    doc.erase();
+    (doc.target as unknown as { open: () => void }).open();
+    expect(win.total()).toBe(w);
+    expect(doc.total()).toBe(d);
+  });
+
+  it('a SECOND copy of the bundle with the same options is a repeat launch that re-arms the first copy, and starts nothing', async () => {
+    const { win, doc, fake, options } = launchedPage();
+    const w = win.total();
+    const d = doc.total();
+    const posted = fake.msgs().length;
+    win.erase();
+    doc.erase();
+    vi.resetModules();
+    const copy = await import('./launch');
+    const onError = vi.fn();
+    const second = copy.launchWithSeams('tok', { ...options, onError });
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('more than once') }),
+    );
+    expect(win.total()).toBe(w);
+    expect(doc.total()).toBe(d);
+    expect(fake.msgs().length).toBe(posted); // no second hello
+    void second;
+  });
+
+  it('stop() releases the guard: the document methods are the original again and a later rewrite re-attaches nothing', async () => {
+    const { win, doc, client } = launchedPage();
+    await client.stop();
+    win.erase();
+    doc.erase();
+    (doc.target as unknown as { open: () => void }).open();
+    expect(win.total()).toBe(0);
+    expect(doc.total()).toBe(0);
+  });
 });
 
 describe('a bridge that outlives a launch that never finished fails CLOSED (snapshot() === null: native masks the whole view)', () => {
