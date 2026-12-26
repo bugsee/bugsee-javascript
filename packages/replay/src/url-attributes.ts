@@ -196,10 +196,7 @@ function scrubCssUrls(value: string): string {
       const body = value.slice(first + 1, bodyEnd);
       // a string that never closes, or that a newline ends (a bad string), is not a URL: replaced whole (fail closed), not read as one
       const closed = end >= 0 && value[end] === quoteChar;
-      const next =
-        closed || DATA_OR_BLOB.test(body.slice(0, 64))
-          ? scrubQuotedBody(body)
-          : OVERSIZE_REPLACEMENT;
+      const next = scrubStringBody(body, closed);
       if (next !== body) {
         out += `${value.slice(copied, first + 1)}${next}`;
         copied = bodyEnd;
@@ -343,6 +340,14 @@ function readName(value: string, at: number): [string, number] {
   return [name, end];
 }
 
+/** Where the escape that starts with the `\\` at `at` ends: a backslash-newline is one escape (CRLF counts as one newline), a hex escape takes its blank, a lone `\\` at the end of the text ends there. */
+function escapeEnd(value: string, at: number): number {
+  if (at + 1 >= value.length) return value.length;
+  if (isCssNewline(value[at + 1]))
+    return at + (value[at + 1] === '\r' && value[at + 2] === '\n' ? 3 : 2);
+  return readEscape(value, at + 1)[1];
+}
+
 /** Where a string token that opens at `open` ends: after its closing quote, before an unescaped newline (a bad string), or at the end of the text. */
 function stringTokenEnd(value: string, open: number): number {
   const quote = value[open];
@@ -351,14 +356,8 @@ function stringTokenEnd(value: string, open: number): number {
     const char = value[at];
     if (char === quote) return at + 1;
     if (isCssNewline(char)) return at;
-    if (char === '\\') {
-      if (at + 1 >= value.length) return value.length;
-      at += isCssNewline(value[at + 1])
-        ? value[at + 1] === '\r' && value[at + 2] === '\n'
-          ? 3
-          : 2
-        : readEscape(value, at + 1)[1] - at;
-    } else at += 1;
+    if (char === '\\') at = escapeEnd(value, at);
+    else at += 1;
   }
   return value.length;
 }
@@ -374,11 +373,29 @@ function unquotedUrlEnd(value: string, bodyStart: number): number {
 }
 
 /**
+ * The end of an `image-set(` whose `(` is at `open`: after its balancing `)`, or two body lengths on when there is none (a string argument as long as the bound still fits). Its
+ * arguments are strings a browser requests, so a span that swallows its opener must cover them all.
+ */
+function imageSetEnd(value: string, open: number): number {
+  const limit = MathMin(value.length, open + 2 * MAX_CSS_URL_CHARS);
+  let depth = 1;
+  let at = open + 1;
+  while (at < limit) {
+    const end = tokenEnd(value, at, true, true);
+    if (end === at + 1 && value[at] === ')') depth -= 1;
+    else if (value[end - 1] === '(') depth += 1; // a ( or a function opener (a bad string that ends in one only makes this longer)
+    at = end;
+    if (depth === 0) return at;
+  }
+  return at; // never closed within two body lengths (the last token may run past it)
+}
+
+/**
  * The end of the token that starts at `at` (CSS Syntax tokenization, enough of it): a comment, a string, an identifier or
  * function name (an unquoted `url(` runs through its body), a number, or one character. A bad url and a quote inside an
  * unquoted url body are read as the browser reads them: the url ends at its first `)`, and the quote is part of it.
  */
-function tokenEnd(value: string, at: number, quoteIsString: boolean): number {
+function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = false): number {
   const char = value[at];
   if (char === '/' && value[at + 1] === '*') {
     const close = value.indexOf('*/', at + 2);
@@ -406,6 +423,7 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean): number {
   if (!startsName) return nameAt === at ? at + 1 : nameAt;
   const [name, nameEnd] = readName(value, nameAt);
   if (startsNumber || value[nameEnd] !== '(') return nameEnd;
+  if (!inSet && /^(?:-webkit-)?image-set$/i.test(name)) return imageSetEnd(value, nameEnd);
   if (name.toLowerCase() !== 'url') return nameEnd + 1;
   let argument = nameEnd + 1;
   while (argument < value.length && isCssBlank(value[argument])) argument += 1;
@@ -474,16 +492,15 @@ function scrubImageSets(value: string): string {
         const body = value.slice(at + 1, bodyEnd);
         // over the bound: not read, so not trusted (replaced whole; a `data:` / `blob:` image is kept)
         const closed = end >= 0 && value[end] === char; // a string that never closes or that a newline ends is replaced whole, as for a url()
-        const next =
-          closed || DATA_OR_BLOB.test(body.slice(0, 64))
-            ? scrubQuotedBody(body)
-            : OVERSIZE_REPLACEMENT;
+        const next = scrubStringBody(body, closed);
         if (next !== body) {
           out += `${value.slice(copied, at + 1)}${next}`;
           copied = bodyEnd;
         }
         at = bodyEnd;
         if (end < 0) break;
+      } else if (char === '\\') {
+        at = escapeEnd(value, at) - 1; // an escaped quote or paren is not one
       } else if (char === '/' && value[at + 1] === '*') {
         // a comment is not CSS: its quotes pair with nothing
         const endComment = value.indexOf('*/', at + 2);
@@ -503,6 +520,16 @@ function scrubImageSets(value: string): string {
 }
 
 /** The text of one quoted CSS string body, scrubbed: over-long is replaced whole (a `data:` / `blob:` image is kept). */
+/**
+ * A string body, scrubbed. One that is not closed by its quote (it ends at a newline or at the end of the text: a bad string, never
+ * a request) is not read as a URL: it is replaced whole, by the marker, or by nothing when it is shorter than the marker (so the
+ * output never grows by more than a constant per string). A `data:` / `blob:` image is kept.
+ */
+function scrubStringBody(body: string, closed: boolean): string {
+  if (closed || DATA_OR_BLOB.test(body.slice(0, 64))) return scrubQuotedBody(body);
+  return body.length < OVERSIZE_REPLACEMENT.length ? '' : OVERSIZE_REPLACEMENT;
+}
+
 function scrubQuotedBody(body: string): string {
   if (body.length <= MAX_CSS_URL_CHARS) return scrubCssUrl(body);
   return DATA_OR_BLOB.test(body.slice(0, 64)) ? body : OVERSIZE_REPLACEMENT;
@@ -512,7 +539,7 @@ function scrubQuotedBody(body: string): string {
 function closingQuote(value: string, open: number): number {
   const quote = value[open];
   for (let at = open + 1; at < value.length; at += 1) {
-    if (value[at] === '\\') at += 1;
+    if (value[at] === '\\') at = escapeEnd(value, at) - 1;
     else if (value[at] === quote) return at;
     else if (isCssNewline(value[at])) return at; // a string ends at an unescaped newline (a bad string): it never pairs with a quote on a later line
   }
@@ -541,7 +568,7 @@ function quotedSpan(
   for (let at = open + 1; at < limit; at += 1) {
     const char = value[at];
     if (char === '\\') {
-      at += 1;
+      at = escapeEnd(value, at) - 1;
     } else if (char === quote) {
       end = at;
       break;

@@ -541,7 +541,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['empty body', 'a:url()', 'a:url()'],
     ['blank-only body', 'a:url(   )', 'a:url(   )'],
     ['unclosed (still a request)', 'a:url(/b.png?key=S1', `a:url(/b.png?key=${R}`],
-    ['unclosed with a quote (not a URL: replaced whole)', 'a:url("/b.png?key=S1', `a:url("${R}`],
+    ['unclosed with a quote (not a URL: replaced whole)', 'a:url("/b.png?key=S1', 'a:url("'],
     [
       'unclosed then a closed one (the whole unreadable span is replaced, the inner url included)',
       'a:url( b:url(/y?key=S1)',
@@ -623,7 +623,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     [
       'an unclosed string is not read as a URL: replaced whole',
       'a:image-set("/p?key=S1 1x)',
-      `a:image-set("${R}`,
+      'a:image-set("',
     ],
     [
       'a string after the closing paren is not in the set',
@@ -966,7 +966,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       [
         'two url(") after a bad url',
         `a:url(/a(1 ${X(8190)}url(")url(")?key=SECRETQ`,
-        `a:url(${R})url("${R}`,
+        `a:url(${R})url("`,
       ],
       [
         'a string that a newline ends, then url(" again',
@@ -1024,17 +1024,92 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     it('a quoted url string that never closes or that a newline ends is replaced whole (fail closed)', () => {
       const input = `a:image-set("x" 1x, url(/a(1 image-set( 1${X(7794)}"url(${X(5525)}url(/c(1)?key=SECRETAQ)xurl("\nurl('image-set("/q?key=SECRETBQ" 1x) 1x("url("`;
       const out = noRequestedSecret(input);
-      expect(out.endsWith(`xurl("${R}\nurl('${R}`)).toBe(true);
-      expect(scrubbed(`a:url("x\nb:url('/p?key=S1')`)).toBe(`a:url("${R}\nb:url('/p?key=${R}')`);
-      expect(scrubbed(`a:url("/q?key=S1\n/r?key=S2")`)).toBe(`a:url("${R}\n/r?key=S2")`);
+      expect(out).toBe(`a:image-set("x" 1x, url(${R}`);
+      // the same string after a closed span: a newline-ended string, then the next line
+      expect(noRequestedSecret(`a:url("\nurl('image-set("/q?key=SECRETBQ" 1x) 1x("url("`)).toBe(
+        `a:url("\nurl('${R}`,
+      );
+      expect(scrubbed(`a:url("x\nb:url('/p?key=S1')`)).toBe(`a:url("\nb:url('/p?key=${R}')`);
+      expect(scrubbed(`a:url("/q?key=S1\n/r?key=S2")`)).toBe(`a:url("\n/r?key=S2")`);
       expect(scrubbed(`a:url('url(/c(1)?key=S1) 1 url(;b:url(/c(1)?key=S2) ?key=S3`)).toBe(
         `a:url('${R}`,
       );
+      // a short bad string is dropped, not replaced by a marker longer than itself: the output never grows by more than a constant per string
+      expect(scrubbed('a:url("\n'.repeat(50))).toBe('a:url("\n'.repeat(50));
       // one line, closed: read as before
       expect(scrubbed(`a:url("/q?key=S1")`)).toBe(`a:url("/q?key=${R}")`);
       // a data: image keeps its body
       expect(scrubbed(`a:url("data:image/svg+xml;utf8,<svg>\n</svg>")`)).toBe(
         `a:url("data:image/svg+xml;utf8,<svg>\n</svg>")`,
+      );
+    });
+
+    describe('an escape in a string is read as the tokenizer reads it (a newline after a backslash or after a hex escape does not end the string)', () => {
+      const escapes: Array<[string, string]> = [
+        ['backslash LF', '\\\n'],
+        ['backslash CR', '\\\r'],
+        ['backslash CRLF', '\\\r\n'],
+        ['backslash FF', '\\\f'],
+        ['hex then LF', '\\41\n'],
+        ['hex then CRLF', '\\41\r\n'],
+        ['hex then FF', '\\41\f'],
+        ['hex then a space', '\\41 '],
+        ['six-digit hex then LF', '\\000041\n'],
+        ['an escaped quote', '\\"'],
+      ];
+      const contexts: Array<[string, (q: string, esc: string) => string]> = [
+        ['url(', (q, esc) => `a:url(${q}/a${esc}?key=S1${q})`],
+        ['image-set(', (q, esc) => `a:image-set(${q}/a${esc}?key=S1${q} 1x)`],
+      ];
+      for (const [context, build] of contexts) {
+        for (const quote of ['"', "'"]) {
+          it.each(escapes)(`${context}${quote} string, %s`, (_label, esc) => {
+            const input = build(quote, esc);
+            const out = noRequestedSecret(input);
+            // the string is one string: its closing quote and the text after it are kept, the secret is replaced
+            expect(out.endsWith(`${quote}${context === 'url(' ? ')' : ' 1x)'}`)).toBe(true);
+            expect(out).toContain(`key=${R}`);
+          });
+        }
+      }
+      it('exact outputs', () => {
+        expect(scrubbed('a:url("/a\\\r\n?key=S1")')).toBe(`a:url("/a\\\r\n?key=${R}")`);
+        expect(scrubbed('a:url("/\\41\n?key=S1")')).toBe(`a:url("/\\41\n?key=${R}")`);
+      });
+    });
+
+    it('an unreadable span that swallows an image-set( covers all its arguments', () => {
+      const input = `a:url(/a(1 );background-image:image-set("${X(8190)})" 1x, "/q?key=S1" 2x)`;
+      const out = noRequestedSecret(input);
+      expect(out.startsWith(`a:url(${R}`)).toBe(true);
+      expect(out).not.toContain('S1');
+      // the same for -webkit-image-set( and a nested function, and when it never closes (one body length on)
+      expect(noRequestedSecret(input.replace('image-set', '-webkit-image-set'))).not.toContain(
+        'S1',
+      );
+      expect(
+        noRequestedSecret(`a:url(/a(1 );b:image-set(cross-fade("${X(8190)})") 1x, "/q?key=S1" 2x)`),
+      ).not.toContain('S1');
+      expect(scrubbed(`a:url(/a(1 );b:image-set("${X(8190)})" 1x`).length).toBeLessThan(8500);
+    });
+
+    it('each newline form ends a string, an unclosed comment ends the scan, an image-set( in a span is read to its )', () => {
+      // a newline ends an image-set( string: it is replaced whole (a short remainder is dropped), not read as a URL
+      expect(scrubbed("a:image-set('/path/long?key=S1\n/r' 1x)")).toBe(`a:image-set('${R}\n/r'`);
+      // a form feed is a newline too: the string ends there, what follows is plain text
+      expect(scrubbed('a:url("/a\f/b?key=S1")')).toBe('a:url("\f/b?key=S1")');
+      // a comment that never closes runs to the end of the text, so does the redaction
+      expect(scrubbed(`a:url(/p(1 ) /* x ${X(8200)}) c:d?key=S1`)).toBe(`a:url(${R}`);
+      // an image-set( swallowed by a span is covered up to its own ), and the text after it is read again
+      expect(scrubbed(`a:url(/a(1 );b:image-set("${X(8190)})" 1x) c:d`)).toBe(`a:url(${R} c:d`);
+    });
+
+    it('image-set( honours a backslash outside a string: an escaped quote or paren is not one', () => {
+      expect(noRequestedSecret('a:image-set(\\""/q?key=S1" 1x)')).toBe(
+        `a:image-set(\\""/q?key=${R}" 1x)`,
+      );
+      expect(noRequestedSecret('a:image-set(\\) "/q?key=S1" 1x)')).toBe(
+        `a:image-set(\\) "/q?key=${R}" 1x)`,
       );
     });
 
