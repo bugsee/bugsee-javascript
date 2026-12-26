@@ -631,6 +631,18 @@ describe('createNodeHttpInterceptor — request body', () => {
       expect(override(events)?.custom?.body).toBe('way too long');
     });
 
+    it('the default byte cap is exactly 20480: that many bytes are kept, one more is dropped', () => {
+      const { interceptor, target, last, events } = harness({ maxBodyBytes: 5 });
+      policyOf(interceptor)({});
+      target.http.request('http://api.test/x');
+      (last() as FakeReq).end('a'.repeat(20480));
+      expect(override(events)?.custom?.body).toBe('a'.repeat(20480));
+      events.length = 0;
+      target.http.request('http://api.test/y');
+      (last() as FakeReq).end('a'.repeat(20481));
+      expect(override(events)?.custom?.no_body_reason).toBe('size_too_large');
+    });
+
     it('an omitted field means the DEFAULT (on, 20480), never the previous policy', () => {
       const { interceptor, target, last, events } = harness({
         captureBodies: false,
