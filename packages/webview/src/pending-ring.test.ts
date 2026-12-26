@@ -175,7 +175,7 @@ describe('createPendingRing — ownership', () => {
     expect(ring.take(60_000)?.rows).toHaveLength(1);
   });
 
-  it('keeps a row it cannot classify (the page replaced RegExp.prototype.exec with a thrower) like a state message', () => {
+  it('a page that replaces RegExp.prototype.exec (a thrower, or one that forges a kind) cannot change how rows are classified', () => {
     const ring = createPendingRing();
     const s1 = ring.beginSession('k');
     const spy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(() => {
@@ -183,10 +183,13 @@ describe('createPendingRing — ownership', () => {
     });
     try {
       ring.push(s1, hello, 0);
+      ring.push(s1, entry(1), 0);
+      spy.mockImplementation(() => ['x', 'secure'] as unknown as RegExpExecArray);
+      ring.push(s1, entry(2), 0); // a forged 'secure' must not coalesce away the hello or the earlier row
     } finally {
       spy.mockRestore();
     }
-    expect(ring.take(60_000)).toEqual({ rows: [hello], dropped: 0 });
+    expect(ring.take(60_000)).toEqual({ rows: [hello], dropped: 2 });
   });
 
   it('eviction takes ordinary rows first, never a hello, blackout or bye', () => {
@@ -231,9 +234,12 @@ describe('createPendingRing — kinds that must outlive a late attach', () => {
   it('recognises report and secure behind a nonce member, and not nested in an entry payload', () => {
     const ring = createPendingRing();
     const s1 = ring.beginSession('k');
-    ring.push(s1, `{"n":"a\\"b","b":2,"k":"report","t":"crash"}`, 0);
-    ring.push(s1, `{"b":2,"k":"entry","p":"{\\"k\\":\\"report\\"}"}`, 0);
-    expect(ring.take(60_000)?.rows).toHaveLength(1);
+    const stamped = `{"n":"a\\"b","b":2,"k":"report","t":"crash"}`;
+    const stampedSecure = `{"n":"a\\"b","b":2,"k":"secure","s":1,"p":"[]"}`;
+    ring.push(s1, stamped, 0);
+    ring.push(s1, stampedSecure, 0);
+    ring.push(s1, `{"n":"n","b":2,"k":"entry","p":"{\\"k\\":\\"report\\"}"}`, 0);
+    expect(ring.take(60_000)?.rows).toEqual([stamped, stampedSecure]);
   });
 
   it('coalesces secure to the latest per session, in the position of the latest', () => {
@@ -274,6 +280,25 @@ describe('createPendingRing — kinds that must outlive a late attach', () => {
     ring.push(s1, secure(3), 0);
     expect(ring.push(s1, entry(4), 0)).toBe(false);
     expect(ring.take(0)?.rows).toEqual([report(2), secure(3), entry(4)]);
+  });
+
+  it('a lone report at the front of a full ring survives a blackout flood: blackouts go first, a report only after them', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, report(1), 0);
+    ring.push(s1, blackout, 0);
+    ring.push(s1, blackout, 0);
+    expect(ring.push(s1, blackout, 0)).toBe(true);
+    expect(ring.take(0)?.rows).toEqual([report(1), blackout, blackout]);
+  });
+
+  it('a report at index 0 is the victim when it is the only report and nothing but hello, secure and report remain', () => {
+    const ring = createPendingRing(2);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, report(1), 0);
+    ring.push(s1, secure(2), 0);
+    expect(ring.push(s1, hello, 0)).toBe(true);
+    expect(ring.take(0)?.rows).toEqual([secure(2), hello]);
   });
 
   it('with nothing but protected rows left, the NEWEST report goes (the oldest are kept) and the overflow is reported', () => {

@@ -1,3 +1,5 @@
+import { ReflectApply } from '@bugsee/util';
+
 // The rows the top frame holds while the native sink is not attached yet (#838).
 //
 // A plain bounded FIFO would be enough for the first flush, but the ring has three more jobs, so it is its own unit:
@@ -49,7 +51,7 @@ export interface PendingRing {
   beginSession(key: string): RingSession;
   /**
    * Hold one row (already stamped) for `session`. A `secure` replaces the session's earlier `secure`. When full the oldest capture row is
-   * evicted; only if none is left a protected row goes (the NEWEST `report`, so the oldest are kept, then the oldest `blackout`, `bye`, ...).
+   * evicted; only if none is left a protected row goes (the oldest `blackout`, then the NEWEST `report` so the oldest are kept, then a `bye`, ...).
    * Returns true when such a protected row was sacrificed (an overflow the host reports); false otherwise.
    */
   push(session: RingSession, raw: string, at: number): boolean;
@@ -60,15 +62,20 @@ export interface PendingRing {
   readonly size: number;
 }
 
+const KIND_PATTERN =
+  /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(hello|bye|blackout|report|secure)"/;
+// Pinned at load: a page that replaces `RegExp.prototype.exec` afterwards can neither make a row unreadable nor forge its kind.
+const pinnedExec = RegExp.prototype.exec;
+
 const kindOf = (raw: string): Kind => {
   try {
-    const match =
-      /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(hello|bye|blackout|report|secure)"/.exec(raw);
+    const match = ReflectApply(pinnedExec, KIND_PATTERN, [raw]) as RegExpExecArray | null;
     return match === null ? 'row' : (match[1] as Kind);
+    /* v8 ignore start -- defensive: the pinned exec on a literal pattern and a string cannot throw */
   } catch {
-    // The page owns RegExp.prototype and made the read throw. An unreadable row is kept like a state message (never aged, never first to be
-    // evicted): the worst case is a stale row native then discards, not a lost `blackout`.
+    // Defensive (the pinned exec does not throw): an unreadable row is kept like a state message (never aged, never first to be evicted).
     return 'blackout';
+    /* v8 ignore stop */
   }
 };
 
@@ -94,22 +101,20 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         return false;
       }
       // Capture rows go first (the oldest is the one most likely already too old). `hello`, `blackout`, `report` and `secure` carry state native
-      // cannot recover, so they are touched only when nothing else is left: then the newest `report` (the oldest are kept), the oldest
-      // `blackout`, a stopped session's `bye`, and last whatever is oldest.
+      // cannot recover, so they are touched only when nothing else is left: then the oldest `blackout`, the newest `report` (the oldest are kept), a stopped session's `bye`, and last whatever is oldest.
       const ordinary = held.findIndex((row) => row.kind === 'row');
       if (ordinary !== -1) {
         held.splice(ordinary, 1);
         return false;
       }
-      let victim = -1;
-      for (let i = held.length - 1; i >= 0; i -= 1) {
-        if ((held[i] as Held).kind === 'report') {
-          victim = i;
-          break;
-        }
-      }
+      let victim = held.findIndex((row) => row.kind === 'blackout');
       if (victim === -1) {
-        victim = held.findIndex((row) => row.kind === 'blackout');
+        for (let i = held.length - 1; i >= 0; i -= 1) {
+          if ((held[i] as Held).kind === 'report') {
+            victim = i;
+            break;
+          }
+        }
       }
       if (victim === -1) {
         victim = held.findIndex((row) => row.kind === 'bye');

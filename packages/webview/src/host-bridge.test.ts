@@ -1075,7 +1075,7 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.timers).toHaveLength(3);
   });
 
-  it('ordinary rows never evict a held blackout or hello; a stopped session bye goes before them', () => {
+  it('ordinary rows never evict a held blackout or hello', () => {
     const t = setup();
     const ring = createPendingRing(4);
     const bridge = t.make({ ring });

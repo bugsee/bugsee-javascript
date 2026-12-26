@@ -359,9 +359,9 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
 - On `stop()`, after `bye`, the stopped session's held capture, `secure` and `blackout` rows are dropped (native discards them); `hello`,
   `bye` and a held `report` stay.
 - Eviction when full: the oldest capture row first, never a `hello`, `blackout`, `report`, `secure` or `bye`. Only when nothing but those
-  is left does one go: the NEWEST `report` (the oldest are kept), then the oldest `blackout`, then a `bye`, then whatever is oldest, and
-  the host is told once per bridge through `onError` as `{kind:'held_rows_overflow'}`. A row whose kind cannot be read (the page replaced
-  `RegExp.prototype.exec`) is kept like a state message: the worst case is a stale row native discards.
+  is left does one go: the oldest `blackout`, then the NEWEST `report` (the oldest are kept), then a `bye`, then whatever is oldest, and
+  the host is told once per bridge through `onError` as `{kind:'held_rows_overflow'}`. Rows are classified with a `RegExp.prototype.exec` pinned at load, so a page that replaces it afterwards can neither make a
+  row unreadable nor forge its kind (a page that tampered with built-ins BEFORE the bundle loaded is the stated limit).
 - `post` never throws: the nonce splice is guarded (a page that broke `String.prototype` leaves the row unstamped, which native drops as
   forged). Rows left behind by a flush WITH a sink present (re-entrant rows) are re-armed from a budget of their own (40, refilled by a
   clean flush), outside the late-attach budget, so a sink that appears after the tries were spent still gets them and a sink that keeps
