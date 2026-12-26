@@ -105,6 +105,13 @@ describe.each(ENGINES)('second copy of the bundle while the first runs - real $n
       const second = await launchInPage();
       expect(second.threw).toBeNull(); // (a) no throw
       expect(second.errors.join('\n')).toMatch(/more than once/); // the existing repeat-launch no-op
+      // exactly these three reports, in order: the second copy's refused bridge define (the first copy's is non-configurable), the
+      // repeat-launch notice, and the cross-copy inert-client notice
+      expect(second.errors).toEqual([
+        expect.stringMatching(/redefine|unconfigurable|readonly/i),
+        expect.stringMatching(/more than once/),
+        expect.stringMatching(/another module copy/),
+      ]);
       await page.evaluate(() => new Promise((r) => setTimeout(r, 600)));
       expect((await posts()).filter((m) => m.k === 'hello').length).toBe(1); // no second hello
 

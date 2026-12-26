@@ -262,17 +262,22 @@ background → `pause`; foreground → `resume`; native session rotation → `se
 `document.open()`/`document.write()`, and the bootstrap then calls `launch()` while the first copy is still RUNNING).
 Verified in real Chromium, WebKit and Firefox (`webview-second-copy.browser.e2e.ts`):
 - The second evaluation REPLACES the `BugseeWebView` global with a second copy, which bundles its own core. Its `launch`
-  finds the first copy's client on the version-keyed carrier and is the existing repeat-launch no-op: one `onError`, no throw, no
-  second `hello`, same session. `sealCarrierLifecycleSlot` used to throw here (`Cannot redefine property: lifecycleListener`):
+  finds the first copy's client on the version-keyed carrier and is the existing repeat-launch no-op: no throw, no second
+  `hello`, the first copy's session continues. The second copy reports THREE `onError`s, in order: `Cannot redefine property: __bugsee_bridge` (it
+  tries to define its own bridge before the repeat check; the first copy's is non-configurable), the `launch() called more than once`
+  notice, and `launch() was already called from another module copy; this call returns an inert client`. `sealCarrierLifecycleSlot` used to throw here (`Cannot redefine property: lifecycleListener`):
   it now starts its own private state and leaves the first copy's already-sealed accessors in place.
-- `__bugsee_bridge` (control/snapshot/drain) stays the first copy's (frozen, non-configurable) and keeps working. The obscuring
+- `__bugsee_bridge` (control/snapshot) stays the first copy's (frozen, non-configurable) and keeps working. The obscuring
   observers survive `document.open()`: masking follows the NEW content (rects of a field written by `document.write` are posted,
   the old rects are gone, a field added later is still seen), and console + network capture continue in the same session.
 - Deliberately NOT done: making the second evaluation delegate its `launch` to the installed `BugseeWebView.launch`. That global
   and its `launch` are page-writable (unlike `__bugsee_bridge`), so a page could swap in a recorder before the re-run and receive the
   app token and both nonces from the bootstrap's call. Known limits: a copy of a DIFFERENT version has its own carrier slot, so it is
-  not a repeat (a full second launch whose `__bugsee_bridge` define fails and whose masking fails closed); and the repeat check
-  reads the page-reachable `carrier.client`, which page script can clear to force a second session.
+  not a repeat (a full second launch whose `__bugsee_bridge` define fails and whose masking fails closed); the repeat check
+  reads the page-reachable `carrier.client`, which page script can clear to force a second session; and a page that pins
+  `window.BugseeWebView` with `Object.defineProperty(..., {writable:false})` after the first copy makes the re-run's `var` assignment a
+  silent no-op, so the bootstrap's `launch(token, {controlNonce, captureNonce})` would reach the page's object (pre-existing,
+  same page-trust class as before this change).
 
 
 ## 11. Non-functional requirements
