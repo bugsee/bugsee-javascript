@@ -9,6 +9,7 @@ import {
 import { BugseeOption } from '@bugsee/protocol';
 import {
   guardedSink,
+  MathAbs,
   MathFloor,
   MathMax,
   MathMin,
@@ -64,6 +65,11 @@ export const FRAME_BUDGET = {
   maxBytes: 32 * 1_048_576,
   maxVerdicts: 4096,
 } as const;
+
+/** The JS date range, in ms (`Date` refuses anything beyond it). Native DROPS a frame row whose `o` is outside it and clamps `ts`. */
+export const MAX_DATE_MS = 8.64e15;
+const inDateRange = (value: number): boolean =>
+  NumberIsFinite(value) && MathAbs(value) <= MAX_DATE_MS;
 
 const readGuarded = <T>(read: () => T, onError?: (error: unknown) => void): T | undefined => {
   try {
@@ -248,7 +254,10 @@ export function startFrameCapture(
     .performance;
   const now =
     seams.now ?? ((): number => (typeof perf?.now === 'function' ? perf.now() : Date.now()));
-  const timeOrigin = seams.timeOrigin ?? resolveTimeOrigin(perf);
+  const resolvedOrigin = seams.timeOrigin ?? resolveTimeOrigin(perf);
+  // Never emit what native drops (frames are unauthenticated, so native bounds them): an origin outside the JS date range is replaced by
+  // the wall clock at launch.
+  const timeOrigin = inDateRange(resolvedOrigin) ? resolvedOrigin : Date.now();
   const frameId = seams.frameId ?? mintFrameId(global);
   const sink: FrameSink = createFrameSink({
     global,
@@ -273,7 +282,7 @@ export function startFrameCapture(
       frameMessage({
         frameId,
         seq,
-        timestamp: entry.timestamp,
+        timestamp: inDateRange(entry.timestamp) ? entry.timestamp : Date.now(),
         mono: now(),
         timeOrigin,
         payload,
