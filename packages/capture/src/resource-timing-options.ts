@@ -20,6 +20,19 @@ export interface ResourceTimingInstallInput {
   report?: (error: Error) => void;
 }
 
+/**
+ * What `onError` receives when the per-session row cap is reached: an informational NOTICE, not an SDK failure. It is an `Error` (the
+ * channel carries nothing else) distinguished by `name === 'BugseeNotice'`, `code === 'resource_timing_cap'` and `kind === 'notice'`;
+ * a host that counts SDK failures should skip `kind === 'notice'`.
+ */
+export function resourceTimingNotice(message: string): Error & { code: string; kind: 'notice' } {
+  const notice = new Error(message) as Error & { code: string; kind: 'notice' };
+  notice.name = 'BugseeNotice';
+  notice.code = 'resource_timing_cap';
+  notice.kind = 'notice';
+  return notice;
+}
+
 /** Resolve `captureResourceTiming` (fail-closed) and the budgets into the `installNetworkCapture` options. */
 export function resolveResourceTimingInstall(
   input: ResourceTimingInstallInput,
@@ -38,7 +51,7 @@ export function resolveResourceTimingInstall(
       ...(input.urlKey === true ? { urlKey: true } : {}),
       ...(input.clampToSessionStart === true ? { clampToSessionStart: true } : {}),
       ...(input.report !== undefined
-        ? { onLimit: (message: string) => input.report?.(new Error(message)) }
+        ? { onLimit: (message: string) => input.report?.(resourceTimingNotice(message)) }
         : {}),
     },
   };

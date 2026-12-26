@@ -79,4 +79,25 @@ describe('resolveResourceTimingInstall', () => {
     const off = resolveResourceTimingInstall({ value: true, defaultOn: true, durationSec: 60 });
     expect(off.resourceTiming).not.toHaveProperty('clampToSessionStart');
   });
+
+  it('the cap report is a NOTICE, distinguishable from an SDK failure (name, code, kind); an invalid option is a plain error', () => {
+    const got: Error[] = [];
+    const out = resolveResourceTimingInstall({
+      value: 'yes',
+      defaultOn: true,
+      durationSec: 60,
+      report: (e) => got.push(e),
+    });
+    out.resourceTiming?.onLimit?.('rows stopped');
+    const [invalid, cap] = got as [Error, Error & { code?: string; kind?: string }];
+    expect(invalid.name).toBe('Error');
+    expect(invalid).not.toHaveProperty('kind');
+    expect(cap).toBeInstanceOf(Error);
+    expect([cap.name, cap.code, cap.kind, cap.message]).toEqual([
+      'BugseeNotice',
+      'resource_timing_cap',
+      'notice',
+      'rows stopped',
+    ]);
+  });
 });
