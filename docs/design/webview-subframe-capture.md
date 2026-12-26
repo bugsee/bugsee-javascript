@@ -94,6 +94,7 @@ Attacker model: any script that runs in some frame of the WebView (the page, an 
 | A frame page reads the options | Options are baked into the launch call and readable by that frame. They contain no secrets by construction (2.1). | Schema-level: unknown/secret-looking keys are not accepted. |
 | Hostile `window.BugseeFrame` / `webkit` replacement | The frame script resolves and pins the sink at launch (document start, before page scripts), declared transport only, no probing (same discipline as `packages/webview/src/host-bridge.ts:88-107, 173-182`). | none |
 | Redaction bypass (`red: true` claimed) | `red` from a frame is self-declared. | Native MUST run its own redaction on frame rows regardless of `red` (as it does for top-frame rows, `host-bridge.ts:90-92`). |
+| Forged timestamps (`ts`, `o`) from an unauthenticated frame | Frames carry no nonce, so `ts`/`o` are self-declared. | Native CLAMPS `ts` to the current time and DROPS a row whose `o` is outside the JS date range (`|o| > 8.64e15`). Real rows are unaffected: the frame runtime emits finite, in-range values only (unit-tested in `frame-capture.test.ts`). iOS requirement. |
 
 Native also logs/counts drops per reason for diagnostics (not user-visible).
 
