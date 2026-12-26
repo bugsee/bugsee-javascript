@@ -49,6 +49,8 @@ const LATCH_CANDIDATE_SELECTOR = 'input:not(.bugsee-show)';
 // matches LIVE attributes only, so a "show password" toggle (`type=password` to `text`) made the field stop
 // matching; an input that has matched once stays secure (area and `focused` flag) until `.bugsee-show` is set.
 // Per realm: the full script and the sub-frame script each carry their own copy of the set, as they do of the source.
+/** What takes input, for the head-batch shortcut: a form-associated control or a contenteditable host (#848). */
+const CONTROL_SELECTOR = 'input, textarea, select, [contenteditable]';
 /** Elements an app/integrator explicitly marks to mask. */
 const HIDE_SELECTOR = '.bugsee-hide';
 // The events that can move/add/remove a secure area. `load` (window) matters for COMPOSITION: when the frame
@@ -84,6 +86,8 @@ export interface SecureDocument extends Pick<QueryRoot, 'querySelectorAll' | 'ac
   /** Resize-observed with `documentElement` (layout-only changes; a replaced body is picked up on the mutation); mutation observation is the document itself. */
   body?: unknown;
   documentElement?: unknown;
+  /** `document.head`: a batch whose every record lies inside it is coalesced onto the sampler (#848); without one every batch scans at once. */
+  head?: { contains?(node: unknown): boolean } | null;
   /** `document.fonts` (FontFaceSet): `ready` and `loadingdone` signal a layout-moving font swap. */
   fonts?: {
     ready?: PromiseLike<unknown>;
@@ -112,7 +116,11 @@ export type MutationObserverCtor = new (
     }>,
   ) => void,
 ) => MutationObserverLike;
-export type ResizeObserverCtor = new (callback: () => void) => MutationObserverLike;
+interface ResizeObserverLike extends MutationObserverLike {
+  /** Optional: a ResizeObserver has it, a minimal stand-in may not (then a let-go element simply stays observed until `disconnect`). */
+  unobserve?(target: unknown): void;
+}
+export type ResizeObserverCtor = new (callback: () => void) => ResizeObserverLike;
 
 /**
  * The answer when secure areas CANNOT be computed: obscure the whole frame.
@@ -448,15 +456,71 @@ export function createObscuringSource(opts: {
       characterData: true, // a text-node change can move/resize a secure element (legacy parity)
     };
     let observer: MutationObserverLike | undefined;
-    // The ResizeObserver watches the body that exists; a replaced body is a new element it has never seen (#829).
-    let resizer: MutationObserverLike | undefined;
-    let watchedBody: unknown;
-    const followBody = (): void => {
-      const body = document.body;
-      if (resizer !== undefined && body != null && body !== watchedBody) {
-        watchedBody = body;
-        resizer.observe(body); // the old one stays observed; a detached one reports at most one 0x0 resize, change-gated
+    // The ResizeObserver watches the <html> and <body> that exist NOW: a replaced one is a new element it has never seen, and the old one
+    // is let go (#829, #848).
+    let resizer: ResizeObserverLike | undefined;
+    const watchedRoots: { documentElement?: unknown; body?: unknown } = {};
+    const followRoots = (): void => {
+      if (resizer === undefined) {
+        return;
       }
+      const live = {
+        documentElement: document.documentElement ?? undefined,
+        body: document.body ?? undefined,
+      };
+      const keep: unknown[] = [live.documentElement, live.body];
+      // Let go first, and only of what is live under NEITHER key (a body promoted to the root is still wanted); then take the new.
+      for (const key of ['documentElement', 'body'] as const) {
+        const seen = watchedRoots[key];
+        if (seen !== undefined && !keep.includes(seen)) {
+          resizer.unobserve?.(seen);
+        }
+      }
+      const before = [watchedRoots.documentElement, watchedRoots.body]; // what was observed BEFORE this pass
+      for (const key of ['documentElement', 'body'] as const) {
+        const next = live[key];
+        if (next !== undefined && !before.includes(next)) {
+          resizer.observe(next);
+        }
+        watchedRoots[key] = next;
+      }
+    };
+    /** Does this node (or anything under it) take input: a form-associated control or a contenteditable host? Read-only, guarded: a hostile node reads as "yes". */
+    const takesInput = (node: unknown): boolean => {
+      try {
+        const el = node as { matches?(s: string): boolean; querySelector?(s: string): unknown };
+        return (
+          el.matches?.(CONTROL_SELECTOR) === true ||
+          (el.querySelector?.(CONTROL_SELECTOR) ?? null) !== null
+        );
+      } catch {
+        return true;
+      }
+    };
+    /** Every record of the batch lies inside <head> and concerns no input: normally only a style / title / script that may move layout. A control added to, or an attribute changed on one in, a <head> a page displays is a field the latch must see NOW (its sensitive marker can be gone before the sampler runs, #848), so such a record makes the batch an ordinary one. */
+    const headOnly = (
+      records:
+        | ArrayLike<{ target?: unknown; addedNodes?: ArrayLike<unknown>; type?: string }>
+        | undefined,
+    ): boolean => {
+      const head = document.head;
+      if (head?.contains === undefined || records === undefined || records.length === 0) {
+        return false;
+      }
+      for (const record of ArrayFrom(records)) {
+        if (!head.contains(record.target)) {
+          return false;
+        }
+        if (record.type === 'attributes' && takesInput(record.target)) {
+          return false;
+        }
+        for (const node of ArrayFrom(record.addedNodes ?? [])) {
+          if (takesInput(node)) {
+            return false;
+          }
+        }
+      }
+      return true;
     };
     // A shadow tree is its own mutation scope: observing the document never reports a change inside one.
     // So every root the tracker knows — and every one it records later — gets observed too.
@@ -474,19 +538,26 @@ export function createObscuringSource(opts: {
         }
         // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
         latchSensitiveReplacements(ArrayFrom(records ?? []));
-        // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in).
+        // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
+        // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
         for (const record of ArrayFrom(records ?? [])) {
           for (const node of ArrayFrom(record.addedNodes ?? [])) {
             shadow.discover(node);
           }
         }
-        followBody();
+        if (headOnly(records)) {
+          // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
+          // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
+          pulse(0);
+          return;
+        }
+        followRoots();
         refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
       });
       // The DOCUMENT, not `body`: its subtree is every node in the page, so a field or frame appended under <html>, into a
       // body replaced after start, or into a replaced root element is reported (#829). One observer, one batch per
       // microtask, and the recompute behind it is the same one a body mutation already ran: no extra scan per record. A
-      // <head>/<html> mutation (a style, a title, a theme class) is now a batch too: still one bounded scan, change-gated post.
+      // <head>-only batch is coalesced onto the sampler (#848), an <html> attribute change (a theme class) is a normal batch.
       observer.observe(document, mutationOptions);
       detach.push(() => observer?.disconnect());
     }
@@ -534,12 +605,7 @@ export function createObscuringSource(opts: {
         pulse(0);
       });
       resizer = resize;
-      watchedBody = document.body;
-      for (const el of [document.documentElement, document.body]) {
-        if (el != null) {
-          resize.observe(el);
-        }
-      }
+      followRoots(); // the initial <html> and <body>
       detach.push(() => resize.disconnect());
     } else {
       const poll = setInterval(() => {
