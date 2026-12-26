@@ -265,6 +265,15 @@ const textControlCount = (node: unknown): number => {
  * Is this node a FIELD ROW: the input itself, or a small wrapper (the field, its eye button and icon, a label, a "show" checkbox)
  * that is neither a form nor holds a submit control? The shape of what a show-password toggle replaces, as against a login form
  * or a page. Unreadable: a field row (fail closed: a latch for good). Read only for a removed secret and for what arrives where it left.
+ *
+ * ACCEPTED LIMITS (#803 item 3, probe IDs of the review; every one is over-masking, which fails closed, or a rare key-less edge):
+ * - Over-masking stays for a FORMLESS card: a login step with no `<form>` and no explicit submit control is a field row, so what replaces
+ *   it is latched for good (B1/B2/B3 incremental fill-in, B4 lock screen, B5 PIN boxes, B6 OTP). Only a `<form>` or an explicit
+ *   `type=submit` login (and a page over MAX_FIELD_ELEMENTS elements, B7) is released after LATCH_LEASE_MS.
+ * - A swap with NO shared id / name / autocomplete token and NO carried value (an empty field the user types into later) leaks after
+ *   the lease when it is not read as a field row: A1 (an eye button with an explicit `type=submit`), A7 (a field row over
+ *   MAX_FIELD_ELEMENTS elements), A10 (a password-only form re-rendered whole), A11 (a username hidden by a CSS class or an ancestor, not
+ *   by `hidden` / `aria-hidden` / an inline `display:none`). ANY shared key or carried value latches for good regardless.
  */
 const isFieldRow = (node: unknown): boolean => {
   try {
@@ -272,10 +281,11 @@ const isFieldRow = (node: unknown): boolean => {
       return true;
     }
     const query = (node as NodeLike).querySelector;
+    // the bounded walk first: a removed page root is refused after MAX_FIELD_ELEMENTS elements, before any selector runs over it
     return (
       (node as NodeLike).localName !== 'form' &&
-      !(typeof query === 'function' && query.call(node, FORM_OR_SUBMIT) !== null) &&
-      withinFieldSize(node)
+      withinFieldSize(node) &&
+      !(typeof query === 'function' && query.call(node, FORM_OR_SUBMIT) !== null)
     );
   } catch {
     return true;
@@ -557,6 +567,10 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
       loss?.lone === true &&
       isFieldRow(entry.node) &&
       textControlCount(entry.node) <= loss.controls;
+    if (entry.leased === true && !forGood) {
+      entry.done = true; // judged again: it is still not a toggle's add. Re-judging only UPGRADES; the lease is not renewed
+      return;
+    }
     for (const input of inputs) {
       take(mem, input, now, forGood);
     }

@@ -91,11 +91,15 @@ const make = (localName: string, attrs: Attrs = {}, inner: Fake[] = []): Fake =>
         );
       }
       if (selector.startsWith('form,')) {
-        return (
-          c.localName === 'form' ||
-          (['input', 'button'].includes(c.localName) &&
-            (c.attrs.type ?? '').toLowerCase() === 'submit')
-        );
+        // the real FORM_OR_SUBMIT, one part at a time: `form`, `input[type=submit i]`, `button[type=submit i]`
+        return selector.split(',').some((part) => {
+          const m = /^([a-z]+)(?:\[type=([a-z]+) i\])?$/.exec(part);
+          return (
+            m !== null &&
+            c.localName === m[1] &&
+            (m[2] === undefined || (c.attrs.type ?? '').toLowerCase() === m[2])
+          );
+        });
       }
       return c.localName === 'input';
     };
@@ -2135,6 +2139,58 @@ describe('a toggle replaces a field row, not a login form or a page (#803 item 3
     latchSensitiveReplacements([removal(parent, secret()), addition(parent, row)]);
     advance(2001);
     expect(isLatchedSensitiveInput(arriving)).toBe(false);
+  });
+
+  it('the selector for a form or a submit control is exact (each part is needed: a form, an input submit, a button submit)', () => {
+    const asked: string[] = [];
+    const row = make('div', {}, [secret()]);
+    const base = row.querySelector as (this: Fake, selector: string) => unknown;
+    row.querySelector = function (this: Fake, selector: string) {
+      asked.push(selector);
+      return base.call(this, selector);
+    } as never;
+    latchSensitiveReplacements([removal(div(), row)]);
+    expect(asked).toContain('form,input[type=submit i],button[type=submit i]');
+    for (const submit of [
+      input({ type: 'submit' }),
+      make('button', { type: 'submit' }),
+      make('form'),
+    ]) {
+      const next = input({ type: 'text' });
+      const parent = div();
+      latchSensitiveReplacements([
+        removal(parent, make('div', {}, [secret(), submit])),
+        addition(parent, next),
+      ]);
+      advance(2001);
+      expect(isLatchedSensitiveInput(next)).toBe(false);
+      forgetRecentReplacements();
+    }
+  });
+
+  it('a page-sized subtree is refused by the walk BEFORE any selector runs over it', () => {
+    const page = make('div', {}, [secret(), ...Array.from({ length: 100 }, () => make('p'))]);
+    const asked = vi.spyOn(page, 'querySelector');
+    latchSensitiveReplacements([removal(div(), page)]);
+    expect(asked.mock.calls.some((c) => String(c[0]).startsWith('form,'))).toBe(false);
+  });
+
+  it('P4: re-judging an add only UPGRADES it: a page-shaped add under a lease is not renewed by a later lone removal', () => {
+    const parent = div();
+    latchSensitiveReplacements([
+      removal(parent, div(secret(), input({ type: 'text', name: 'u' }))),
+    ]); // a form left
+    const page = make('div', {}, [
+      input({ type: 'text' }),
+      ...Array.from({ length: 40 }, () => make('p')),
+    ]);
+    const field = page.inner[0] as Fake;
+    latchSensitiveReplacements([addition(parent, page)]); // leased at t0
+    expect(isLatchedSensitiveInput(field)).toBe(true);
+    advance(800); // still inside the 1 s window the add is remembered for
+    latchSensitiveReplacements([removal(parent, secret())]); // a lone verdict: the add is judged again, and is still a page
+    advance(1300); // 2.1 s after the take (a renewed lease would hold to 2.8 s)
+    expect(isLatchedSensitiveInput(field)).toBe(false);
   });
 
   it('a classic email + password form replaced by a text field is a transition: leased, then released', () => {

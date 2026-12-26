@@ -402,6 +402,22 @@ describe('a toggle replaces a field row, not a form or a page (#803 item 3)', ()
     ).toBe(false);
   }, 30_000);
 
+  it('a formless login step with an EXPLICIT submit button (no <form>) replaced by a text field: released after 2 s (the real selector in a real DOM)', async () => {
+    for (const submit of [
+      '<button type="submit">Next</button>',
+      '<input type="submit" value="Next">',
+    ]) {
+      expect(
+        await afterTyping(
+          `document.getElementById('root').innerHTML='<div id="card"><div><input type="password" name="p">${submit}</div></div>'`,
+          `const b=document.getElementById('card');const n=document.createElement('input');n.id='q';n.type='text';b.replaceChildren(n)`,
+          'q',
+        ),
+        submit,
+      ).toBe(false);
+    }
+  }, 60_000);
+
   it('P2: "show passwords" re-renders a password and its confirmation as a group: both stay masked', async () => {
     expect(
       await afterTyping(
