@@ -1,0 +1,447 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createRowAdmission,
+  FRAME_BUDGET,
+  frameRowCeiling,
+  parseFrameCapture,
+  startFrameCapture,
+} from './frame-capture';
+import { FRAME_ID_PATTERN } from './frame-id';
+
+const g = globalThis as unknown as { fetch?: unknown; __BUGSEE__?: unknown };
+let realFetch: unknown;
+beforeEach(() => {
+  realFetch = g.fetch;
+});
+afterEach(() => {
+  g.fetch = realFetch;
+  delete g.__BUGSEE__;
+  vi.restoreAllMocks();
+});
+
+const sinkGlobal = (rows: string[]) => ({
+  BugseeFrame: {
+    postMessage(raw: string) {
+      rows.push(raw);
+    },
+  },
+  performance: { now: () => 12.5, timeOrigin: 1_700_000_000_000 },
+});
+
+describe('parseFrameCapture', () => {
+  const errors = () => {
+    const seen: string[] = [];
+    return { seen, onError: (e: unknown) => seen.push((e as Error).message) };
+  };
+
+  it('is silent and off when nothing was passed', () => {
+    const { seen, onError } = errors();
+    expect(parseFrameCapture(undefined, onError)).toBeUndefined();
+    expect(seen).toEqual([]);
+  });
+
+  it('is off and reported for a non-object or a missing/unknown transport', () => {
+    const { seen, onError } = errors();
+    expect(parseFrameCapture(null, onError)).toBeUndefined();
+    expect(parseFrameCapture('yes', onError)).toBeUndefined();
+    expect(parseFrameCapture({}, onError)).toBeUndefined();
+    expect(parseFrameCapture({ transport: 'probe' }, onError)).toBeUndefined();
+    expect(seen).toHaveLength(4);
+    expect(seen[0]).toMatch(/must be an object/);
+    expect(seen[2]).toMatch(/transport/);
+  });
+
+  it('resolves the defaults: everything on, redaction on, 20 KiB bodies, no body without a type', () => {
+    expect(parseFrameCapture({ transport: 'webkit' })).toEqual({
+      transport: 'webkit',
+      captureWebSocket: true,
+      captureBodies: true,
+      maxBodyBytes: 20480,
+      bodyWithoutType: false,
+      sanitize: true,
+    });
+  });
+
+  it('honours every baked value', () => {
+    expect(
+      parseFrameCapture({
+        transport: 'android',
+        captureWebSocket: false,
+        captureNetworkBodies: false,
+        maxNetworkBodySize: 163840.9,
+        captureNetworkBodyWithoutType: true,
+        captureNetworkDefaultSanitizer: false,
+      }),
+    ).toEqual({
+      transport: 'android',
+      captureWebSocket: false,
+      captureBodies: false,
+      maxBodyBytes: 163840,
+      bodyWithoutType: true,
+      sanitize: false,
+    });
+  });
+
+  it('captureNetwork false (or any non-boolean) leaves capture off; a non-boolean is reported', () => {
+    const { seen, onError } = errors();
+    expect(
+      parseFrameCapture({ transport: 'webkit', captureNetwork: false }, onError),
+    ).toBeUndefined();
+    expect(seen).toEqual([]);
+    expect(
+      parseFrameCapture({ transport: 'webkit', captureNetwork: 'yes' }, onError),
+    ).toBeUndefined();
+    expect(seen).toEqual(['capture.captureNetwork must be a boolean (got string); using false']);
+  });
+
+  it('a non-boolean leaf turns that leaf off, and is reported; it never turns redaction off', () => {
+    const { seen, onError } = errors();
+    const config = parseFrameCapture(
+      {
+        transport: 'webkit',
+        captureWebSocket: 1,
+        captureNetworkBodies: 'no',
+        captureNetworkBodyWithoutType: 'true',
+        captureNetworkDefaultSanitizer: 0,
+      },
+      onError,
+    );
+    expect(config).toMatchObject({
+      captureWebSocket: false,
+      captureBodies: false,
+      bodyWithoutType: false, // only a real `true` enables it
+      sanitize: true, // only an exact `false` turns redaction off
+    });
+    expect(seen).toHaveLength(2);
+  });
+
+  it('an unusable body cap falls back to the default and is reported', () => {
+    for (const bad of [-1, 1_048_577, Number.NaN, Number.POSITIVE_INFINITY, '20', null]) {
+      const { seen, onError } = errors();
+      expect(
+        parseFrameCapture({ transport: 'webkit', maxNetworkBodySize: bad }, onError),
+      ).toMatchObject({
+        maxBodyBytes: 20480,
+      });
+      expect(seen).toHaveLength(1);
+    }
+    expect(parseFrameCapture({ transport: 'webkit', maxNetworkBodySize: 0 })).toMatchObject({
+      maxBodyBytes: 0,
+    });
+    expect(parseFrameCapture({ transport: 'webkit', maxNetworkBodySize: 1_048_576 })).toMatchObject(
+      {
+        maxBodyBytes: 1_048_576,
+      },
+    );
+  });
+
+  it('a hostile getter or revoked Proxy never throws out; it reads as unset and is reported', () => {
+    const { seen, onError } = errors();
+    const hostile = {
+      get transport(): never {
+        throw new Error('boom');
+      },
+    };
+    expect(parseFrameCapture(hostile, onError)).toBeUndefined();
+    expect(seen.length).toBeGreaterThan(0);
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(() => parseFrameCapture(proxy, onError)).not.toThrow();
+    expect(parseFrameCapture(proxy, onError)).toBeUndefined();
+  });
+
+  it('a throwing onError is contained', () => {
+    expect(() =>
+      parseFrameCapture(null, () => {
+        throw new Error('sink');
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('frameRowCeiling', () => {
+  it('is max(1 MiB, cap x 6 + 64 KiB)', () => {
+    expect(frameRowCeiling(0)).toBe(1_048_576);
+    expect(frameRowCeiling(20480)).toBe(1_048_576);
+    expect(frameRowCeiling(163840)).toBe(163840 * 6 + 65_536);
+    expect(frameRowCeiling(1_048_576)).toBe(1_048_576 * 6 + 65_536);
+  });
+});
+
+describe('createRowAdmission (request-atomic)', () => {
+  it('admits a request and keeps every later stage even when the budget ran out', () => {
+    const t = 0;
+    const a = createRowAdmission(() => t);
+    expect(a.admit('r1', 'before', 10)).toBe(true);
+    for (let i = 0; i < FRAME_BUDGET.burst + 50; i++) {
+      a.admit(`x${i}`, 'before', 10); // drain the bucket
+    }
+    expect(a.admit('late', 'before', 10)).toBe(false);
+    expect(a.admit('r1', 'complete', 10)).toBe(true); // admitted: it completes
+    expect(a.admit('r1', 'timing', 10)).toBe(true);
+  });
+
+  it('refuses a refused request wholesale: later stages are dropped even if the budget came back', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t);
+    for (let i = 0; i < FRAME_BUDGET.burst; i++) {
+      expect(a.admit(`x${i}`, 'before', 1)).toBe(true);
+    }
+    expect(a.admit('dropped', 'before', 1)).toBe(false);
+    t += 10_000; // the bucket refills
+    expect(a.admit('dropped', 'complete', 1)).toBe(false);
+    expect(a.admit('fresh', 'before', 1)).toBe(true);
+  });
+
+  it('refills at the sustained rate and never above the burst', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t);
+    for (let i = 0; i < FRAME_BUDGET.burst; i++) {
+      a.admit(`x${i}`, 'before', 1);
+    }
+    expect(a.admit('n0', 'before', 1)).toBe(false);
+    t += 1000; // one second: rowsPerSecond tokens
+    let admitted = 0;
+    for (let i = 0; i < FRAME_BUDGET.rowsPerSecond + 20; i++) {
+      if (a.admit(`y${i}`, 'before', 1)) {
+        admitted++;
+      }
+    }
+    expect(admitted).toBe(FRAME_BUDGET.rowsPerSecond);
+    t += 60_000;
+    admitted = 0;
+    for (let i = 0; i < FRAME_BUDGET.burst + 20; i++) {
+      if (a.admit(`z${i}`, 'before', 1)) {
+        admitted++;
+      }
+    }
+    expect(admitted).toBe(FRAME_BUDGET.burst);
+  });
+
+  it('the lifetime byte budget refuses new requests, and a refused row is not counted', () => {
+    const a = createRowAdmission(() => 0);
+    expect(a.admit('big', 'before', FRAME_BUDGET.maxBytes)).toBe(true);
+    expect(a.admit('next', 'before', 1)).toBe(false);
+  });
+
+  it('streamed message rows of an admitted connection spend the budget one by one; a refused connection drops them', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t);
+    expect(a.admit('ws', 'open', 1)).toBe(true);
+    let sent = 0;
+    for (let i = 0; i < FRAME_BUDGET.burst * 2; i++) {
+      if (a.admit('ws', 'message', 1)) {
+        sent++;
+      }
+    }
+    expect(sent).toBe(FRAME_BUDGET.burst - 1); // the open row took one token
+    expect(a.admit('ws', 'close', 1)).toBe(true); // the end of an admitted connection is never refused
+    t += 10_000;
+    for (let i = 0; i < FRAME_BUDGET.burst; i++) {
+      a.admit(`o${i}`, 'before', 1);
+    }
+    expect(a.admit('refused', 'open', 1)).toBe(false);
+    t += 10_000;
+    expect(a.admit('refused', 'message', 1)).toBe(false);
+    expect(a.admit('unseen', 'message', 1)).toBe(true); // no verdict yet: a message row stands on the budget alone
+  });
+
+  it('forgets the oldest verdicts beyond its bound (memory stays bounded)', () => {
+    let t = 0;
+    const a = createRowAdmission(() => t);
+    for (let i = 0; i <= FRAME_BUDGET.maxVerdicts; i++) {
+      t += 1000;
+      a.admit(`id${i}`, 'before', 1);
+    }
+    t += 1000;
+    // id0 was evicted: it is judged again as a new request (and admitted, the bucket is full)
+    expect(a.admit('id0', 'complete', 1)).toBe(true);
+  });
+});
+
+describe('startFrameCapture (the real network providers, a fake sink)', () => {
+  const makeFetch = (status = 200) =>
+    vi.fn(async () => ({
+      status,
+      ok: true,
+      url: 'https://api.test/x',
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      clone() {
+        return this;
+      },
+      async text() {
+        return '{"a":1}';
+      },
+      body: null,
+    }));
+
+  const config = (over: Partial<Parameters<typeof startFrameCapture>[0]> = {}) => ({
+    transport: 'android' as const,
+    captureWebSocket: true,
+    captureBodies: true,
+    maxBodyBytes: 20480,
+    bodyWithoutType: false,
+    sanitize: true,
+    ...over,
+  });
+
+  it('turns a fetch in this frame into `frame` messages on the sink: the frame id, per-frame seq, no nonce, the network schema', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config(), undefined, {
+      global: sinkGlobal(rows),
+      frameId: '9f3c1a0b7d2e44a1',
+      timeOrigin: 1_700_000_000_000,
+    });
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x?token=secret');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    expect(capture.frameId).toBe('9f3c1a0b7d2e44a1');
+    expect(rows.length).toBeGreaterThanOrEqual(2); // before + complete
+    const parsed = rows.map(
+      (r) => JSON.parse(r) as Record<string, unknown> & { p: { data: Record<string, unknown> } },
+    );
+    parsed.forEach((m, i) => {
+      expect(m).toMatchObject({
+        b: 2,
+        k: 'frame',
+        f: '9f3c1a0b7d2e44a1',
+        t: 'network',
+        s: i,
+        o: 1_700_000_000_000,
+        mono: 12.5,
+        red: true,
+      });
+      expect('n' in m).toBe(false);
+      expect(typeof m.ts).toBe('number');
+    });
+    const stages = parsed.map((m) => m.p.data.type);
+    expect(stages).toContain('before');
+    expect(stages).toContain('complete');
+    // the default sanitizer ran: the secret query value is not on the wire
+    expect(rows.join('')).not.toContain('secret');
+  });
+
+  it('mints a real frame id when none is injected', () => {
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config(), undefined, { global: sinkGlobal([]) });
+    expect(capture.frameId).toMatch(FRAME_ID_PATTERN);
+    capture.stop();
+  });
+
+  it('redaction provenance follows the sanitizer: `red` is false when the sanitizer is off', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config({ sanitize: false }), undefined, {
+      global: sinkGlobal(rows),
+    });
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    expect(JSON.parse(rows[0] as string).red).toBe(false);
+  });
+
+  it('rows survive a sink that attaches after launch (the ring), in order', async () => {
+    const rows: string[] = [];
+    const global: Record<string, unknown> = { performance: { now: () => 1, timeOrigin: 1 } };
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config(), undefined, { global });
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rows).toEqual([]);
+    Object.assign(global, sinkGlobal(rows));
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/y');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    const seqs = rows.map((r) => JSON.parse(r).s as number);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(seqs[0]).toBe(0);
+    expect(rows.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('a stopped capture records nothing more', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config(), undefined, { global: sinkGlobal(rows) });
+    capture.stop();
+    capture.stop();
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rows).toEqual([]);
+  });
+
+  it('a sink that throws never reaches the page request; it is reported', async () => {
+    const errors: unknown[] = [];
+    g.fetch = makeFetch();
+    const global = {
+      BugseeFrame: {
+        postMessage() {
+          throw new Error('native refused');
+        },
+      },
+      performance: { now: () => 1, timeOrigin: 1 },
+    };
+    const capture = startFrameCapture(config(), (e) => errors.push(e), { global });
+    const response = await (g.fetch as (u: string) => Promise<{ status: number }>)(
+      'https://api.test/x',
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    expect(response.status).toBe(200);
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it('with the sink attached only after a delay, silence is never an error', async () => {
+    const errors: unknown[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config(), (e) => errors.push(e), {
+      global: { performance: { now: () => 1, timeOrigin: 1 } },
+    });
+    await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/x');
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    expect(errors).toEqual([]);
+  });
+
+  it('a flood of requests is admitted request-atomically: refused requests post nothing, admitted ones post every stage', async () => {
+    const rows: string[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config(), undefined, {
+      global: sinkGlobal(rows),
+      now: () => 0, // the bucket never refills
+    });
+    const total = FRAME_BUDGET.burst + 50;
+    for (let i = 0; i < total; i++) {
+      await (g.fetch as (u: string) => Promise<unknown>)(`https://api.test/${i}`);
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    const byId = new Map<string, string[]>();
+    for (const raw of rows) {
+      const m = JSON.parse(raw) as { p: { data: { id: string; type: string } } };
+      byId.set(m.p.data.id, [...(byId.get(m.p.data.id) ?? []), m.p.data.type]);
+    }
+    expect(byId.size).toBe(FRAME_BUDGET.burst); // the first `burst` requests were admitted, the rest refused whole
+    for (const stages of byId.values()) {
+      expect(stages).toContain('before');
+      expect(stages).toContain('complete'); // an admitted request is never left looking stuck
+    }
+  });
+
+  it('drops a row above its size ceiling (and the whole request), reporting once', async () => {
+    const rows: string[] = [];
+    const errors: unknown[] = [];
+    g.fetch = makeFetch();
+    const capture = startFrameCapture(config({ maxBodyBytes: 0 }), (e) => errors.push(e), {
+      global: sinkGlobal(rows),
+    });
+    const huge = `https://api.test/${'a'.repeat(1_100_000)}`;
+    await (g.fetch as (u: string) => Promise<unknown>)(huge);
+    await (g.fetch as (u: string) => Promise<unknown>)(huge);
+    await new Promise((r) => setTimeout(r, 0));
+    capture.stop();
+    expect(rows).toEqual([]);
+    expect(errors).toHaveLength(1);
+  });
+});

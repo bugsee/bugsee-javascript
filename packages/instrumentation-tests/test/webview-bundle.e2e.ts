@@ -300,12 +300,17 @@ const RAW_BUDGET = 292 * KB;
 // Raised again (2026-12-25, #773, same measure): 14,584 B raw / 6,049 B gzip on main to 16,446 B / 6,710 B at the final head (+1,862 / +661): the shared latch helper `latchSensitiveReplacements` is in the sub-frame script too
 // (14.5 KiB, 14,848 B, exceeded by 1,598 B; 6 KiB gzip, 6,144 B, by 566 B). Raw to 17 KiB (17,408 B, 962 B of headroom), gzip to 6.75 KiB (6,912 B, 202 B of headroom).
 // Raised again (2026-12-26, #803 part 2, same measure): 17,062 B raw / 6,960 B gzip to 18,718 B / 7,444 B (+1,656 / +484): the same matcher. Raw to 19.5 KiB (19,968 B, 1,250 B of headroom, the owner's ceiling for this PR), gzip to 7.75 KiB (7,936 B, 492 B of headroom); the 1/15 ratio guard in the shipped-boot e2e still holds (18,718 x 15 = 280,770 < 297,359).
-const FRAME_RAW_BUDGET = 19.5 * KB;
+// Raised again, on purpose (2026-12-26, #828), to 66 KiB raw / 24 KiB gzip under the owner's approval (no strict size cap, only minified; the sub-frame network
+// capture is a feature-sized growth, approved in the #828 design): 18,764 B raw / 7,465 B gzip on main to 63,107 B / 22,604 B at the final head (+44,343 / +15,139). The growth is the real network capture in the
+// sub-frame script (the fetch / XHR / sendBeacon / WebSocket / SSE / WebTransport interceptors, the network provider with its default sanitizer and body policy, the protocol's sanitizers, the frame encoder, the
+// frame id, the sink and the request-atomic budget); the masking code is unchanged and shared. Raw to 66 KiB (67,584 B, 4,477 B of headroom), gzip to 24 KiB (24,576 B, 1,972 B of headroom). The 1/15 ratio guard
+// in the shipped-boot e2e became 1/4 (63,107 x 4 = 252,428 < 297,415), the measured ratio being 1/4.7.
+const FRAME_RAW_BUDGET = 66 * KB;
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
 // Raised again (2026-12-26, #803, measured on the shipped sub-frame script): 16,706 B raw / 6,777 B gzip on main to 17,063 B / 6,923 B (+357 / +146), the returned-replacements set, the modifier-token list and the monotonic clock
 // in the shared latch helper. The 6.75 KiB gzip limit (6,912 B) was exceeded by 11 B: gzip only, to 7 KiB (7,168 B, 245 B of headroom). Raw stays at 17 KiB (17,408 B, 345 B of headroom).
-const FRAME_GZIP_BUDGET = 7.75 * KB;
+const FRAME_GZIP_BUDGET = 24 * KB;
 
 import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 

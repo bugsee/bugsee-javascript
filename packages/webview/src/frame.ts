@@ -1,5 +1,11 @@
 import { BUGSEE_SDK_VERSION, neverThrow } from '@bugsee/core';
 import { guardedSink, ObjectCreate } from '@bugsee/util';
+import {
+  type FrameCapture,
+  type FrameCaptureOptions,
+  parseFrameCapture,
+  startFrameCapture,
+} from './frame-capture';
 import { isTopFrame } from './frame-role';
 import {
   type ComposerDocument,
@@ -15,12 +21,19 @@ export const VERSION = BUGSEE_SDK_VERSION;
 export interface BugseeWebViewFrameOptions {
   /** Told of every failure the script survives (a hostile `window.parent`, an unreadable frame relationship). */
   onError?: (error: unknown) => void;
+  /**
+   * NETWORK capture inside this frame (#828), baked by native at injection: no secrets, plain values, and absent means capture stays
+   * off (the masking-only behaviour). It needs the declared `transport` of the native sink. Never affects masking.
+   */
+  capture?: FrameCaptureOptions;
 }
 
 /** The injectable seams (tests only; the page-reachable {@link launchFrame} strips them). */
 export interface BugseeWebViewFrameSeams extends BugseeWebViewFrameOptions {
   window?: unknown;
   document?: unknown;
+  /** Replaces the network capture starter (tests only). */
+  startCapture?: typeof startFrameCapture;
 }
 
 /** The running sub-frame script. */
@@ -31,14 +44,24 @@ export interface BugseeWebViewFrame {
    * `onError`, and the composer posts again on its next change.
    */
   readonly active: boolean;
+  /** `true` when THIS launch started network capture in this frame (native passed a valid `capture`). Masking does not depend on it. */
+  readonly capturing: boolean;
   /** Stops masking in this frame (detaches every listener and observer). Safe to call twice. */
   stop(): void;
 }
 
-const INERT: BugseeWebViewFrame = Object.freeze({ active: false, stop: () => undefined });
+const INERT: BugseeWebViewFrame = Object.freeze({
+  active: false,
+  capturing: false,
+  stop: () => undefined,
+});
 
 /** What a repeat launch gets: masking is running, and nothing in this handle can stop it. */
-const RESTRICTED: BugseeWebViewFrame = Object.freeze({ active: true, stop: () => undefined });
+const RESTRICTED: BugseeWebViewFrame = Object.freeze({
+  active: true,
+  capturing: false,
+  stop: () => undefined,
+});
 
 // One masking composer per copy of this script. A repeat launch (the global is page-reachable) is ignored and told, and gets
 // a handle that cannot stop the masking: only the first caller's handle can (the same rule as the full bundle's repeat launch).
@@ -107,14 +130,23 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   }
   // `window.parent` is [Replaceable]: one line of page script makes the composer throw, and that must not fail the page.
   neverThrow(() => composer.start(), onError);
+  // Network capture starts AFTER masking and independently of it: a `capture` that is invalid, or a start that throws, is told and leaves
+  // masking exactly as it is.
+  const config = parseFrameCapture(seams.capture, onError);
+  const capture: FrameCapture | undefined =
+    config !== undefined
+      ? neverThrow(() => (seams.startCapture ?? startFrameCapture)(config, onError), onError)
+      : undefined;
   let stopped = false;
   const frame: BugseeWebViewFrame = {
     active: true,
+    capturing: capture !== undefined,
     stop(): void {
       if (stopped) {
         return;
       }
       stopped = true;
+      neverThrow(() => capture?.stop(), onError);
       neverThrow(() => composer.stop(), onError);
       clearShadowErrorSink(onError);
       running = undefined; // only the running frame can be stopped for the first time
@@ -138,6 +170,14 @@ export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebV
   const seams = ObjectCreate(null) as BugseeWebViewFrameSeams;
   if (onError !== undefined) {
     seams.onError = onError;
+  }
+  // `capture` is native's baked value, read once and guarded (a getter or a revoked Proxy reads as absent); it is validated, field by
+  // field and guarded again, by `parseFrameCapture`. No other member of `options` is read.
+  const capture = hostRead(
+    () => (options as { capture?: FrameCaptureOptions } | null | undefined)?.capture,
+  );
+  if (capture !== undefined) {
+    seams.capture = capture;
   }
   return launchFrameWithSeams(seams);
 }
