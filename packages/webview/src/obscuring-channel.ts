@@ -114,18 +114,22 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
   };
 
   // The TOP-frame composer: own areas + sub-frame bubbles → document-absolute → posted via `post`.
-  const composer = createObscuringComposer({
-    document: options.document,
-    ...(options.window !== undefined ? { window: options.window } : {}),
-    isTopFrame: true,
-    onCompose: post,
-    ...(options.mutationObserver !== undefined
-      ? { mutationObserver: options.mutationObserver }
-      : {}),
-    ...(options.resizeObserver !== undefined ? { resizeObserver: options.resizeObserver } : {}),
-    ...(options.shadow !== undefined ? { shadow: options.shadow } : {}),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
+  // Null-prototype: the composer reads `mutationObserver`/`resizeObserver` lazily (when a child frame attaches, page-driven), and a read of a key this literal lacks would walk into
+  // `Object.prototype` and run a page getter with `this` = it, holding `onCompose` (a post stamped with the capture nonce) (#859).
+  const composer = createObscuringComposer(
+    ownOptions({
+      document: options.document,
+      ...(options.window !== undefined ? { window: options.window } : {}),
+      isTopFrame: true,
+      onCompose: post,
+      ...(options.mutationObserver !== undefined
+        ? { mutationObserver: options.mutationObserver }
+        : {}),
+      ...(options.resizeObserver !== undefined ? { resizeObserver: options.resizeObserver } : {}),
+      ...(options.shadow !== undefined ? { shadow: options.shadow } : {}),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    }) as Parameters<typeof createObscuringComposer>[0],
+  );
 
   // Every method here is a boundary the host (or native) calls directly, so none may throw outward. The
   // composer already fails closed on collection; this guards the remaining surface — serialization, and the

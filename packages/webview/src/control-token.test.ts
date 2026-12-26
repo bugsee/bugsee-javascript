@@ -131,4 +131,28 @@ describe('mintControlToken', () => {
     }
     expect(seen).toEqual([]);
   });
+
+  it('draws from the crypto pinned at load, not from a `crypto` the page swapped in afterwards (#859)', () => {
+    const real = globalThis as unknown as Record<string, unknown>;
+    const descriptor = Object.getOwnPropertyDescriptor(real, 'crypto') as PropertyDescriptor;
+    const pages: Uint8Array[] = [];
+    Object.defineProperty(real, 'crypto', {
+      configurable: true,
+      value: {
+        getRandomValues: (a: Uint8Array) => {
+          pages.push(a);
+          return a.fill(0x42);
+        },
+      },
+    });
+    let token: string | undefined;
+    try {
+      token = mintControlToken();
+    } finally {
+      Object.defineProperty(real, 'crypto', descriptor);
+    }
+    expect(pages).toEqual([]);
+    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    expect(token).not.toBe('42'.repeat(16));
+  });
 });
