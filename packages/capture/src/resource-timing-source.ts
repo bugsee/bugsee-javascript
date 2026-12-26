@@ -88,6 +88,8 @@ export interface ResourceTimingSourceOptions {
   onError?: (error: unknown) => void;
 }
 
+/** The wire limit of `initiator` (native truncates or rejects beyond it); real initiator types are a few characters. */
+const MAX_INITIATOR_CHARS = 64;
 const ROWS_PER_RESOURCE = 2; // before + complete
 const DEFAULT_RATE = 10;
 const DEFAULT_BURST = 100;
@@ -548,7 +550,7 @@ class ResourceTimingSourceImpl
       mechanism: 'resource',
       url: name,
       method: 'GET',
-      initiator,
+      initiator: initiator.slice(0, MAX_INITIATOR_CHARS),
     } as const;
     const urlKey =
       this.#options.urlKey === true ? sha256HexSyncShort(name.split('#')[0] as string) : undefined;
