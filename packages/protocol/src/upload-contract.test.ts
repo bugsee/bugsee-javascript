@@ -183,10 +183,8 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
     };
     expect(entry.then?.required).toEqual(['initiator']);
     expect(JSON.stringify(entry.if)).toContain('"resource"');
-    // the `before` row of a resource also REQUIRES `finish` (the pair timing model, bugsee/specs network.md)
-    expect(props.finish?.type).toBe('number');
-    expect(JSON.stringify(entry.then?.if)).toContain('"before"');
-    expect(entry.then?.then?.required).toEqual(['finish']);
+    // `finish` is bridge-only (bugsee/specs network.md): a stored network.json row never carries it, so the stored schema does not declare it
+    expect(props).not.toHaveProperty('finish');
   });
 
   it('names a navigator.sendBeacon entry `beacon`, never `sendBeacon`', () => {

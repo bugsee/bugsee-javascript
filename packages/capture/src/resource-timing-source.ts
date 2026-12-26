@@ -75,7 +75,10 @@ export interface ResourceTimingSourceOptions {
   burst?: number;
   /** Hard cap of ROWS per session (not per activation; a resource writes two). Default 5 000. */
   maxPerSession?: number;
-  /** WebView BRIDGE rows only: add `custom.urlKey` (never stored; see bugsee/specs network.md). Default false. */
+  /**
+   * WebView BRIDGE rows only (never stored; see bugsee/specs network.md): add `custom.urlKey` and the top-level `finish` on the `before`.
+   * Default false: a browser / Electron / worker stores its pairs directly, and the `complete` carries the finish time.
+   */
   urlKey?: boolean;
   /**
    * Native hosts (the WebView bridge): a pair that completed BEFORE the source was created (the SDK session start) is not written, and
@@ -480,7 +483,7 @@ class ResourceTimingSourceImpl
     this.emit('before', {
       ...base,
       timestamp: wall(beginTime),
-      finish: endWall,
+      ...(this.#options.urlKey === true ? { finish: endWall } : {}),
       type: 'before',
       ...(urlKey !== undefined ? { custom: { urlKey } } : {}),
     });

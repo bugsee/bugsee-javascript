@@ -385,10 +385,6 @@
           "description": "Resource Timing initiatorType of a sub-resource row; REQUIRED when mechanism is `resource` (bugsee/specs network.md), absent otherwise.",
           "type": "string"
         },
-        "finish": {
-          "description": "FINISH time (ms epoch, the clock of `timestamp`, equal to the `complete` row's timestamp) of a sub-resource; REQUIRED on a `resource` `before` row (bugsee/specs network.md), absent otherwise.",
-          "type": "number"
-        },
         "custom": {
           "type": "object"
         },
@@ -410,14 +406,7 @@
         "required": ["mechanism"]
       },
       "then": {
-        "required": ["initiator"],
-        "if": {
-          "properties": { "type": { "const": "before" } },
-          "required": ["type"]
-        },
-        "then": {
-          "required": ["finish"]
-        }
+        "required": ["initiator"]
       }
     },
     "networkJson": {

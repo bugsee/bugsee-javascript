@@ -862,7 +862,7 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
   });
 
   it('timing model: before.ts = timeOrigin + startTime, complete.ts = before.finish = timeOrigin + responseEnd, on ONE clock (a wall-clock jump changes nothing)', () => {
-    const t = setup({ timeOrigin: 1_000_000 });
+    const t = setup({ timeOrigin: 1_000_000 }, { urlKey: true }); // bridge rows carry `finish`
     t.state.clock += 3_600_000; // the page's wall clock is corrected by an hour: rows must not move
     t.push(entry({ startTime: 4_900, duration: 50, responseEnd: 4_950 }));
     const [before, complete] = t.rows.map(([, r]) => r);
@@ -872,8 +872,24 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     expect(complete).not.toHaveProperty('finish');
   });
 
-  it('never emits an invalid pair: finish is finite and never before the start, even for an entry whose end precedes its start', () => {
+  it('finish is BRIDGE-ONLY: a stored (browser/Electron/worker) pair never carries it, and its complete is never before its before', () => {
     const t = setup();
+    t.push(
+      entry({ startTime: 4_900, duration: -50, responseEnd: 4_800 }),
+      entry({ name: 'https://x/b' }),
+    );
+    expect(t.rows).toHaveLength(4);
+    for (let i = 0; i < t.rows.length; i += 2) {
+      const before = t.rows[i]?.[1] as NetworkEvent;
+      const complete = t.rows[i + 1]?.[1] as NetworkEvent;
+      expect(before).not.toHaveProperty('finish');
+      expect(complete).not.toHaveProperty('finish');
+      expect(complete.timestamp).toBeGreaterThanOrEqual(before.timestamp);
+    }
+  });
+
+  it('never emits an invalid pair: finish is finite and never before the start, even for an entry whose end precedes its start', () => {
+    const t = setup({}, { urlKey: true });
     t.push(
       entry({ name: 'https://x/a', startTime: 4_900, duration: -50, responseEnd: 4_800 }),
       entry({

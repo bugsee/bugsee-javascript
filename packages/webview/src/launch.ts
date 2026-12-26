@@ -119,8 +119,12 @@ export const SDK_VERSION = BUGSEE_SDK_VERSION;
 /** How long a blackout announcement waits for native's handshake reply before "not declared support" is judged. */
 const NATIVE_REPLY_DEADLINE_MS = 5000;
 
-/** The default of `captureResourceTiming` in the WebView (#831): ON. One constant per launch package; the browser, Electron renderer and workers keep their own (owner decision pending). */
-export const RESOURCE_TIMING_DEFAULT = true;
+/**
+ * The default of `captureResourceTiming` in the WebView (#831): OFF. The native host opts in (`captureResourceTiming: true`) once its SDK implements the
+ * resource-row timing model (a native SDK without it would store the rows as `webview` and drop the back-dated ones). One constant per launch package;
+ * the browser, Electron renderer and workers keep their own (owner decision pending).
+ */
+export const RESOURCE_TIMING_DEFAULT = false;
 
 /** The shared options plus the WebView's own. (There is no obscuring switch: masking is not optional.) */
 const WEBVIEW_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
@@ -201,8 +205,8 @@ export interface BugseeWebViewLaunchOptions {
    */
   captureWebSocket?: boolean;
   /**
-   * Capture sub-resource rows (scripts, stylesheets, images, fonts, frames the page loads by itself) from Resource Timing: a leaf switch UNDER `captureNetwork`. Default true in the WebView;
-   * `false` turns it off (and so does any non-boolean value, reported through `onError`). The rows carry `mechanism: 'resource'`, no headers or bodies, and a status only when the engine exposes one.
+   * Capture sub-resource rows (scripts, stylesheets, images, fonts, frames the page loads by itself) from Resource Timing: a leaf switch UNDER `captureNetwork`. Default OFF in the WebView: the native host
+   * passes `true` once it implements the resource-row timing model (absent or `false` means off; any non-boolean value is off too and is reported through `onError`). The rows carry `mechanism: 'resource'`, no headers or bodies, and a status only when the engine exposes one.
    */
   captureResourceTiming?: boolean;
   /** Capture request/response bodies (bounded read). Default true. */

@@ -100,8 +100,8 @@ describe.each(ENGINES)('sub-resource rows - real $name', (engine) => {
     // a real duration, the viewer's requirement (a lone complete is drawn from the start of the recording)
     expect((rows[1]?.timestamp ?? 0) - (rows[0]?.timestamp ?? 0)).toBeGreaterThanOrEqual(0);
     expect(rows[1]?.custom?.timings?.startTime).toBeTypeOf('number');
-    // the pair timing model: the before carries the finish, equal to its complete's timestamp
-    expect(rows[0]?.finish).toBe(rows[1]?.timestamp);
+    // `finish` is bridge-only: a stored pair carries the time on its complete and never the field
+    expect(rows[0]).not.toHaveProperty('finish');
     expect(rows[1]).not.toHaveProperty('finish');
   });
 
@@ -127,7 +127,8 @@ describe.each(ENGINES)('sub-resource rows - real $name', (engine) => {
     expect(broken.filter((e) => e.type === 'error')).toHaveLength(1);
   });
 
-  it('never carries the bridge-only urlKey in a browser bundle', () => {
+  it('never carries the bridge-only urlKey or finish in a browser bundle', () => {
     expect(JSON.stringify(all())).not.toContain('urlKey');
+    expect(JSON.stringify(all())).not.toContain('"finish"');
   });
 });

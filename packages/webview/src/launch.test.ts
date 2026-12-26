@@ -32,6 +32,7 @@ import {
   type BugseeWebViewLaunchOptions,
   launchWithSeams as launch,
   launch as publicLaunch,
+  RESOURCE_TIMING_DEFAULT,
   SDK_VERSION,
 } from './launch';
 import { SECURE_INPUT_SELECTOR } from './obscuring-source';
@@ -4995,10 +4996,13 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     ...over,
   });
 
-  it('is ON by default in the WebView: before+complete rows with the marker, the initiator and the bridge-only urlKey', () => {
+  it('opted in (captureResourceTiming: true): before+complete rows with the marker, the initiator and the bridge-only urlKey', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
-    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    track(
+      'tok',
+      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+    );
     o.deliver(entry());
     const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
     expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
@@ -5009,7 +5013,10 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
   it('posts the pair back to back with ONE mono, ts on the origin clock, and finish on the before', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
-    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    track(
+      'tok',
+      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+    );
     o.deliver(entry());
     const all = fake.msgs();
     const envelopes = entriesOfType(all, 'network').filter(
@@ -5035,7 +5042,10 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     const o = stubObserver();
     const fake = fakeGlobal();
     const beforeLaunch = performance.now();
-    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    track(
+      'tok',
+      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+    );
     const afterLaunch = performance.now();
     o.deliver(
       // ended just before the launch began: not sent (a positive control for the straddler below)
@@ -5065,6 +5075,16 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     expect(c?.timestamp).toBeCloseTo(origin + afterLaunch + 200, 0); // the complete keeps its own time
   });
 
+  it('is OFF by default (native opts in): absent installs no observer, and no row is sent', () => {
+    expect(RESOURCE_TIMING_DEFAULT).toBe(false);
+    const o = stubObserver();
+    const fake = fakeGlobal();
+    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    expect(o.state.cbs).toHaveLength(0);
+    o.deliver(entry());
+    expect(resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource')).toEqual([]);
+  });
+
   it('captureResourceTiming:false installs no observer', () => {
     const o = stubObserver();
     track('tok', baseOptions({ captureNetwork: true, captureResourceTiming: false }));
@@ -5073,7 +5093,7 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
 
   it('captureNetwork:false installs no observer either (the leaf is UNDER captureNetwork)', () => {
     const o = stubObserver();
-    track('tok', baseOptions({ captureNetwork: false }));
+    track('tok', baseOptions({ captureNetwork: false, captureResourceTiming: true }));
     expect(o.state.cbs).toHaveLength(0);
   });
 
@@ -5101,7 +5121,10 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
   it('follows the runtime captureNetwork switch: off disconnects the observer, on observes again', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
-    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    track(
+      'tok',
+      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+    );
     expect(o.state.cbs).toHaveLength(1);
     sendControl(fake.global, { config: { capture: { captureNetwork: false } } });
     expect(o.state.disconnected).toBe(1);

@@ -166,8 +166,8 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   readonly #sources: readonly NetworkSource[];
   #offs: Array<() => void> = [];
   /** The latest sub-resource pair's `before` decision (its two rows go out back to back). */
-  #resourcePair: { id: string; kept: boolean; finish: number } | undefined;
-  #pairOfComplete: { id: string; finish: number } | undefined;
+  #resourcePair: { id: string; kept: boolean; finish: number | undefined } | undefined;
+  #pairOfComplete: { id: string; finish: number | undefined } | undefined;
   #sanitizeDefault = true;
   #captureBodies = true;
   #maxBodyBytes = 20480;
@@ -255,29 +255,28 @@ class NetworkCaptureProvider extends CaptureProviderBase {
             ? sanitize(event)
             : event;
         if (isResource && event.type === 'before') {
-          // A filter that rewrote the `before` into an invalid one (no finite `finish`, one before its own start, a changed id) drops the pair.
-          const finish = out?.finish;
-          if (
-            out !== null &&
-            (out.id !== event.id ||
-              typeof finish !== 'number' ||
-              !NumberIsFinite(finish) ||
+          // A filter that rewrote the `before` into an invalid one (a changed id, a non-finite time, and on a bridge row a missing or
+          // earlier-than-start `finish`) drops the pair.
+          if (out !== null) {
+            const finish = out.finish;
+            const bridge = event.finish !== undefined;
+            if (
+              out.id !== event.id ||
               !NumberIsFinite(out.timestamp) ||
-              finish < out.timestamp)
-          ) {
-            out = null;
+              (bridge &&
+                (typeof finish !== 'number' || !NumberIsFinite(finish) || finish < out.timestamp))
+            ) {
+              out = null;
+            }
           }
-          this.#resourcePair = {
-            id: event.id,
-            kept: out !== null,
-            finish: out?.finish ?? 0,
-          };
+          this.#resourcePair = { id: event.id, kept: out !== null, finish: out?.finish };
         }
         if (isCompleteOfPair) {
-          const pair = this.#pairOfComplete as { id: string; finish: number };
-          // The complete's timestamp is the finish the `before` carried, whatever a filter did to it.
+          const pair = this.#pairOfComplete as { id: string; finish: number | undefined };
+          // On a bridge pair the complete's timestamp is the finish the `before` carried, whatever a filter did to it.
           const written = out ?? sanitize(event);
-          this.capture('network', pair.finish, { ...written, id: pair.id, timestamp: pair.finish });
+          const timestamp = pair.finish ?? written.timestamp;
+          this.capture('network', timestamp, { ...written, id: pair.id, timestamp });
         } else if (out !== null) {
           this.capture('network', out.timestamp, out);
         }

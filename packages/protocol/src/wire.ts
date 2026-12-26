@@ -214,7 +214,7 @@ export interface NetworkEvent {
   channel?: string;
   /** Resource Timing `initiatorType` of a sub-resource row: REQUIRED when `mechanism` is `resource`, absent on every other row. */
   initiator?: string;
-  /** FINISH time of a sub-resource (ms epoch, the clock of `timestamp`; equals its `complete`'s timestamp): REQUIRED on a `resource` `before` row, absent otherwise. */
+  /** WebView BRIDGE only (bugsee/specs network.md, Timing model): the FINISH time (ms, the clock of `timestamp`, equal to the `complete`'s timestamp) on the `before` row of a `resource` pair. Never written to `network.json`. */
   finish?: number;
   custom?: {
     headers?: Record<string, string>;

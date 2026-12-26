@@ -175,6 +175,25 @@ describe('createNetworkCaptureProvider', () => {
         'complete',
       ]);
     });
+    it('a stored pair (no finish: browser/Electron/worker) passes through with its own timestamps', async () => {
+      const [b, c] = pairOf('p1').map((e) => {
+        const { finish: _finish, ...rest } = e;
+        return rest as NetworkEvent;
+      });
+      const store = mkStore();
+      const source = mkSource();
+      const p = createNetworkCaptureProvider(source);
+      p.init(buildInit(store));
+      p.start(options);
+      for (const e of [b, c] as NetworkEvent[]) source.emit(e.type, e);
+      const rows = ((await drainNetwork(store)) ?? []).map((e) => e.data as NetworkEvent);
+      expect(rows.map((r) => [r.type, r.timestamp])).toEqual([
+        ['before', T0],
+        ['complete', T0 + 50],
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('finish');
+    });
+
     it('a filter that breaks the before (no finite finish, finish before its start, another id) drops the whole pair', async () => {
       for (const tamper of [
         (e: NetworkEvent) => ({ ...e, finish: undefined }),

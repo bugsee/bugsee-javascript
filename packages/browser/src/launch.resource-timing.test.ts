@@ -115,6 +115,7 @@ describe('captureResourceTiming (browser)', () => {
     expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
     expect(rows[1]).toMatchObject({ initiator: 'img', status: 200, size: 500 });
     expect(JSON.stringify(rows)).not.toContain('SECRETTOKENVALUE123');
+    expect(JSON.stringify(rows)).not.toContain('"finish"'); // bridge-only too
     expect(JSON.stringify(rows)).not.toContain('urlKey'); // the key is bridge-only: a browser bundle never carries it
   });
 
