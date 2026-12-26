@@ -348,6 +348,25 @@ describe('launchFrame (page-reachable)', () => {
     }
   });
 
+  it('ignores unknown options silently, including a `capture` map (captureResourceTiming ahead of the frame slice): no throw, no onError report', () => {
+    const { w } = subWindow();
+    (w as { document?: unknown }).document = fakeDoc();
+    const restore = setGlobal('window', w);
+    try {
+      const onError = vi.fn();
+      const frame = launchFrame({
+        onError,
+        capture: { captureResourceTiming: true, captureSomethingElse: 1 },
+        bogus: 1,
+      } as never);
+      live.push(frame);
+      expect(frame.active).toBe(true);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it('survives hostile options: a non-object, a throwing getter, a revoked proxy, a non-function onError', () => {
     expect(() => launchFrame(null as never).stop()).not.toThrow();
     expect(() => launchFrame(42 as never).stop()).not.toThrow();
