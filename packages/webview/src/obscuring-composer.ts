@@ -339,6 +339,11 @@ export function createObscuringComposer(opts: {
    *  A child over {@link MAX_CHILD_AREAS} is already marked {@link COLLAPSED} and contributes its iframe's own
    *  rect. If the total still exceeds {@link MAX_COMPOSED_AREAS}, the largest children collapse until it fits. */
   const compose = (): SecureArea[] => {
+    if (startFailed) {
+      // start() failed after the source attached (#785): no child bubble can ever arrive, so the frame's own rects alone would leave every
+      // sub-frame unmasked. Every compose, push and pull answers whole-frame until a start() succeeds.
+      return [failClosedArea()];
+    }
     const list = frames();
     const hosts = lazyHosts();
     let wholeFrame = false;
@@ -667,6 +672,8 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
+  /** Did the last start() fail? The source may already be running (observer, listeners), so its own changes keep reaching compose(). */
+  let startFailed = false;
   // Set from the FIRST moment stop() runs. Cleanup below can throw on a hostile page (a patched `removeEventListener`), and a composer that
   // is half-stopped must not publish rects into a parent's slot ahead of its replacement.
   let stopped = false;
@@ -717,10 +724,12 @@ export function createObscuringComposer(opts: {
         // A swallowed start() failure used to leave `obscuring` declared while the bubble listener was never
         // attached — native stood its own masking down and every SUB-FRAME became invisible, with nothing
         // able to detect it. Degrade to masking the whole frame instead.
+        startFailed = true;
         onError?.(error);
         failClosed();
         return;
       }
+      startFailed = false;
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
       // after `load` never pushed at all.
