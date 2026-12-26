@@ -245,9 +245,10 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const lane = jobs['unit-node24'] as Job;
     const setup = lane.steps.find((step) => step.uses === './.github/actions/setup');
     expect(setup?.with?.['node-version']).toBe('24');
-    // Default turbo concurrency (#806): the tests no longer need the packages serialised. A re-pinned `--concurrency=1` would hide a regression.
+    // `--concurrency=2` (#814): bounded, not serial (a re-pinned `1` would hide a regression) and not turbo's default of 10 (about 30 CPU-bound vitest
+    // workers on a 4-vCPU runner starved the linearity guards 20-45x: stack-reflow.test.ts timed out at 180 s).
     expect(lane.steps.map((step) => step.run).filter(Boolean)).toEqual([
-      'pnpm exec turbo run test',
+      'pnpm exec turbo run test --concurrency=2',
     ]);
     for (const [id, job] of Object.entries(jobs)) {
       if (id === 'unit-node24') continue;

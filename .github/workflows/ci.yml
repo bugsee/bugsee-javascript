@@ -216,7 +216,14 @@ jobs:
   # the whole `turbo run test` is green on Node 24 (99 tasks, 3m47s on a loaded laptop), so the lane runs all of it rather than a
   # hand-picked list that would rot. `test`, not `test:coverage`: the Node 22 shards already hold the coverage gate. Part of the
   # required `check` aggregator (listed in its `needs`), so no branch-protection change is needed.
-  # Default turbo concurrency (#806; it was `--concurrency=1` since #788). Two things kept it serial: wall-clock bounds in the tests (converted to CPU time,
+  # `--concurrency=2` (#814): a bounded middle ground. #806 moved the lane from `--concurrency=1` (#788) to turbo's default of 10 packages at once, and each
+  # vitest then starts ~(cores - 1) fork workers, so a 4-vCPU runner carried ~30 CPU-bound workers (about 7x oversubscribed). Measured on the CI logs: the
+  # same CPU-time linearity guards (stack-reflow.test.ts) read 106 s and 198 s of wall time against 4.7 s on a laptop (22-45x), and timed out at 180 s
+  # (runs 51866541159, 51874747150). The lane's wall time did not even win from it: 329-622 s unbounded (runs 51869664113, 51863243130, 51858590503,
+  # 51873888111) against 356-482 s with `--concurrency=1` (runs 51834094929, 51845947220, 51840733536). Two packages at a time is ~6 workers on 4
+  # cores (1.5x), so heavy tests get close to their solo speed while the lane still overlaps the many light packages. Do not re-pin `1` (a hidden
+  # regression) or drop the flag (the oversubscription returns).
+  # History: default turbo concurrency (#806; it was `--concurrency=1` since #788). Two things kept it serial: wall-clock bounds in the tests (converted to CPU time,
   # fake timers and ratios in #795) and heavy tests starving at default concurrency (CI run 51826973895: a 30 s timeout in core's attachment-hostile-data test,
   # which hashed 4 + 64 MiB, and other heavy tests taking 30-88 s). #806 signs an over-limit report attachment by its length (no byte walk) and
   # gives core, capture, protocol, node, browser-utils and bundler-plugin-core a 120 s hang-guard `testTimeout`. Wall-clock checks that remain are load-tolerant by design (same-run baselines, fastest-of-N): core's stack.test.ts, bundler-plugin-core's
@@ -233,7 +240,7 @@ jobs:
           node-version: '24'
 
       - name: Unit tests on Node 24 (vitest)
-        run: pnpm exec turbo run test
+        run: pnpm exec turbo run test --concurrency=2
 
   # REQUIRED CHECK (branch protection on main requires this exact name). Do not rename it, and keep `needs`
   # listing every job above — ci-shards.test.ts fails when one is missing.

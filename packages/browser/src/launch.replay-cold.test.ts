@@ -5,6 +5,8 @@ import {
   gunzipSync,
   JSONParse,
   JSONStringify,
+  ObjectCreate,
+  ObjectDefineProperty,
   ObjectSetPrototypeOf,
   strFromU8,
   unzipSync,
@@ -26,9 +28,10 @@ const hoisted = vi.hoisted(() => {
     registerReplay: vi.fn(),
     gate,
     created: [] as { reportSnapshots?: readonly ((now: number) => unknown)[] }[],
+    builtClients: [] as { logException(error: Error): Promise<unknown> }[],
   };
 });
-const { registerReplay, gate, created } = hoisted;
+const { registerReplay, gate, created, builtClients } = hoisted;
 
 const DEVICE_ID = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
 const probe: BrowserProbe = {
@@ -107,7 +110,9 @@ async function boot(extra: Partial<BugseeLaunchOptions> = {}): Promise<Harness> 
       ...actual,
       createClient: (options: Parameters<typeof actual.createClient>[0]) => {
         created.push(options as (typeof created)[number]);
-        return actual.createClient(options);
+        const built = actual.createClient(options);
+        builtClients.push(built);
+        return built;
       },
     };
   });
@@ -1039,5 +1044,80 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     }[];
     expect(events.map((e) => e.type)).toEqual([4, 2]);
     for (const e of events) expect(e.timestamp).toBeLessThan(manifest.time.end);
+  });
+});
+
+describe('browser launch — a failed launch does not wait out the replay bound (#798)', () => {
+  /** A carrier whose version slot refuses a defined client: setCarrierClient throws just before launch returns. */
+  const refusingCarrier = () => {
+    const slots = new Map<string, Record<string, unknown>>();
+    const registry = new Proxy(ObjectCreate(null) as Record<string, unknown>, {
+      get(_t, key) {
+        if (typeof key !== 'string') return undefined;
+        let slot = slots.get(key);
+        if (slot === undefined) {
+          let client: unknown;
+          slot = { version: key, interceptors: new Map() };
+          ObjectDefineProperty(slot, 'client', {
+            get: () => client,
+            set: (v: unknown) => {
+              if (v !== undefined) throw new Error('carrier refused');
+              client = v;
+            },
+            enumerable: true,
+          });
+          slots.set(key, slot);
+        }
+        return slot;
+      },
+    });
+    return { __BUGSEE__: registry };
+  };
+
+  it('ends the replay wait a held report sits in, so the lock is released without the 3 s bound', async () => {
+    // The bound is faked and never advanced: only the failed launch itself can end the wait.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      gate.promise = new Promise<void>((resolve) => {
+        gate.release = resolve;
+      });
+      const held: string[] = [];
+      const released: string[] = [];
+      const logged: Promise<unknown>[] = [];
+      const locks: LockManagerLike = {
+        request(name, options, callback) {
+          if (options.ifAvailable) return Promise.resolve(callback({ name }));
+          held.push(name);
+          void Promise.resolve(callback({ name })).then(() => released.push(name));
+          return new Promise<never>(() => {});
+        },
+      };
+      const failed = boot({
+        carrier: refusingCarrier(),
+        persist: true,
+        locks,
+        // A report held on the replay wait the moment the client is up, before the launch fails.
+        lifecycleEventsListener: (type: unknown) => {
+          if (String(type).endsWith('Launched')) {
+            // Two: assembly is serial, so the second arms its OWN wait after the first is through, and only the departure latch spares it.
+            for (const name of ['held', 'queued behind it']) {
+              const report = builtClients.at(-1)?.logException(new Error(name));
+              if (report !== undefined) logged.push(report.catch(() => undefined));
+            }
+          }
+        },
+      } as Partial<BugseeLaunchOptions>);
+      await expect(failed).rejects.toThrow('carrier refused');
+      expect(held.length).toBeGreaterThan(0);
+      // The guard is only a guard if both reports really were logged on the half-built client (a listener that never fires would pass without the fix).
+      expect(logged).toHaveLength(2);
+      // NOT vi.waitFor: under fake timers it advances them while it polls, which would fire the very bound this test
+      // proves is never waited for. Plain macrotask hops let the release land (or not) with the timers untouched.
+      for (let hop = 0; hop < 200 && released.length < held.length; hop++) await flush();
+      expect(released).toHaveLength(held.length);
+      await Promise.all(logged); // and neither report was left waiting on the bound
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
