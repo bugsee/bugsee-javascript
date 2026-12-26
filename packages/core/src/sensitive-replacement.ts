@@ -132,11 +132,19 @@ interface Added {
   holds?: boolean;
   /** Matched by its place (added where a secret left): its inputs are taken, nothing more to do for it. */
   done?: boolean;
+  /** Matched by its place under a LEASE (not a toggle's verdict), and where: a later call that says the loss was a lone field judges it again. */
+  leased?: boolean;
+  lostAt?: unknown;
+}
+/** What a call's removals took from one parent: were they ALL field rows (see isFieldRow), and how many secret fields were there? */
+interface Loss {
+  lone: boolean;
+  controls: number;
 }
 interface Memory {
   lostParents: Map<unknown, number>;
   /** Per lost parent: was EVERYTHING its latest removing call took from it a lone secret field (see isLoneField)? A later call that removes from it decides afresh: the history of the window does not downgrade a toggle. */
-  loneLoss: Map<unknown, boolean>;
+  loneLoss: Map<unknown, Loss>;
   lostKeys: Map<string, number>;
   /** The removed secret fields themselves, to compare a replacement's value with (never copied: the value is read at the match and dropped). */
   lostFields: Map<unknown, number>;
@@ -202,28 +210,72 @@ const holdsInput = (node: unknown): boolean => {
   }
 };
 
-/** The most elements a "field" may hold: the input, its eye button and a multi-path icon, a label, a hint (a design-system field runs to dozens). The control count, not this, tells a field from a form; this only bounds the work. */
-const MAX_FIELD_ELEMENTS = 64;
+/**
+ * The most elements (outside an svg) a field row may hold: the input, its eye button, a label, a hint, a "show" checkbox (a
+ * design-system field runs to a dozen or two). An icon's own parts do not count. A page or a form is more than that; the walk
+ * that checks it stops one past the bound, so a removed page root costs this much and no more.
+ */
+const MAX_FIELD_ELEMENTS = 32;
 
-/** The controls a person types into: not a "show" checkbox, a hidden field a form library adds, a radio or a button. */
-const TEXT_CONTROLS =
-  'input:not([type=hidden i]):not([type=checkbox i]):not([type=radio i]):not([type=button i]):not([type=submit i]):not([type=reset i]):not([type=image i]):not([type=file i]):not([type=range i]):not([type=color i]),select,textarea';
+/** A control a person cannot see, by the cheap attributes: `hidden`, `aria-hidden`, an inline `display:none` (Chrome's username hint). */
+const NOT_VISIBLE =
+  ':not([hidden]):not([aria-hidden=true i]):not([style*="display:none" i]):not([style*="display: none" i])';
+/** The controls a person types into: not a "show" checkbox, a hidden field a form library adds, a radio or a button, or a control kept out of sight. */
+const TEXT_CONTROLS = `input:not([type=hidden i]):not([type=checkbox i]):not([type=radio i]):not([type=button i]):not([type=submit i]):not([type=reset i]):not([type=image i]):not([type=file i]):not([type=range i]):not([type=color i])${NOT_VISIBLE},select${NOT_VISIBLE},textarea${NOT_VISIBLE}`;
+/** A form, or an explicit submit control: what a login or a page is made of and a show-password toggle never replaces. */
+const FORM_OR_SUBMIT = 'form,input[type=submit i],button[type=submit i]';
+
+/** At most MAX_FIELD_ELEMENTS elements outside svg? A bounded walk down `children`; an svg is counted, never entered. */
+const withinFieldSize = (node: unknown): boolean => {
+  const stack: unknown[] = [node];
+  let count = 0;
+  while (stack.length > 0) {
+    const kids = (stack.pop() as { children?: ArrayLike<unknown> } | null)?.children;
+    if (kids === undefined) {
+      continue;
+    }
+    for (let i = 0; i < kids.length; i += 1) {
+      count += 1;
+      if (count > MAX_FIELD_ELEMENTS) {
+        return false;
+      }
+      const kid = kids[i];
+      if ((kid as NodeLike | null)?.localName !== 'svg') {
+        stack.push(kid);
+      }
+    }
+  }
+  return true;
+};
+
+/** How many text controls a node is or holds. */
+const textControlCount = (node: unknown): number => {
+  if (isInput(node)) {
+    return 1;
+  }
+  try {
+    const query = (node as NodeLike).querySelectorAll;
+    return typeof query === 'function' ? query.call(node, TEXT_CONTROLS).length : 0;
+  } catch {
+    return 0; // unreadable: no controls counted (a field row, fail closed)
+  }
+};
 
 /**
- * Is this node a lone input field: the input itself, or a wrapper of at most MAX_FIELD_ELEMENTS elements (the field, its eye
- * button and icon, a label, a "show" checkbox) with exactly one text control in it? The shape of a show-password toggle, as against a form or a page
- * being replaced. Unreadable: lone (fail closed: a latch for good). Read only for a removed secret and for what arrives where it left.
+ * Is this node a FIELD ROW: the input itself, or a small wrapper (the field, its eye button and icon, a label, a "show" checkbox)
+ * that is neither a form nor holds a submit control? The shape of what a show-password toggle replaces, as against a login form
+ * or a page. Unreadable: a field row (fail closed: a latch for good). Read only for a removed secret and for what arrives where it left.
  */
-const isLoneField = (node: unknown): boolean => {
+const isFieldRow = (node: unknown): boolean => {
   try {
     if (isInput(node)) {
       return true;
     }
-    const query = (node as NodeLike).querySelectorAll;
+    const query = (node as NodeLike).querySelector;
     return (
-      typeof query === 'function' &&
-      query.call(node, '*').length <= MAX_FIELD_ELEMENTS &&
-      query.call(node, TEXT_CONTROLS).length === 1
+      (node as NodeLike).localName !== 'form' &&
+      !(typeof query === 'function' && query.call(node, FORM_OR_SUBMIT) !== null) &&
+      withinFieldSize(node)
     );
   } catch {
     return true;
@@ -500,11 +552,17 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   }
   if (where) {
     // a toggle swaps one lone field for one lone field; a form or a page replaced is a transition, held by lease only
-    const forGood = mem.loneLoss.get(lostAt) === true && isLoneField(entry.node);
+    const loss = mem.loneLoss.get(lostAt);
+    const forGood =
+      loss?.lone === true &&
+      isFieldRow(entry.node) &&
+      textControlCount(entry.node) <= loss.controls;
     for (const input of inputs) {
       take(mem, input, now, forGood);
     }
     entry.done = true;
+    entry.leased = !forGood;
+    entry.lostAt = lostAt;
     return;
   }
   for (const input of inputs) {
@@ -555,7 +613,7 @@ export function latchSensitiveReplacements(
   const mem = memory;
   expireAll(mem, now);
   let added = false;
-  const batchLone = new Map<unknown, boolean>(); // this call's own removals, per parent: all lone fields?
+  const batchLoss = new Map<unknown, Loss>(); // this call's own removals, per parent
   for (const record of ArrayFrom(records)) {
     if (record.type !== 'childList') {
       continue;
@@ -563,32 +621,42 @@ export function latchSensitiveReplacements(
     // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
     for (const removed of ArrayFrom(record.removedNodes ?? [])) {
       try {
-        const fields = inputsIn(removed);
-        let lone: boolean | undefined; // decided at the first secret: only a removed secret is sized
-        for (const field of fields) {
-          // a `hidden` field is never shown: nothing of it is to be re-created on screen
-          if (
-            String((field as NodeLike).type).toLowerCase() !== 'hidden' &&
-            isSensitiveInput(field)
-          ) {
-            mem.lostParents.set(record.target, now);
-            lone ??= isLoneField(removed);
-            batchLone.set(record.target, (batchLone.get(record.target) ?? true) && lone);
-            for (const key of keysOf(field)) {
-              mem.lostKeys.set(key, now);
-            }
-            mem.lostFields.set(field, now);
-            if (mem.lostFields.size > MAX_LOST_FIELDS) {
-              for (const oldest of mem.lostFields.keys()) {
-                mem.lostFields.delete(oldest);
-                break;
-              }
+        // a `hidden` field is never shown: nothing of it is to be re-created on screen
+        const secrets = inputsIn(removed).filter(
+          (field) =>
+            String((field as NodeLike).type).toLowerCase() !== 'hidden' && isSensitiveInput(field),
+        );
+        if (secrets.length === 0) {
+          continue;
+        }
+        mem.lostParents.set(record.target, now);
+        // a field row whose only text controls are the secrets themselves (one field, or a password and its confirmation)
+        const lone = isFieldRow(removed) && textControlCount(removed) <= secrets.length;
+        const before = batchLoss.get(record.target);
+        batchLoss.set(record.target, {
+          lone: (before?.lone ?? true) && lone,
+          controls: (before?.controls ?? 0) + secrets.length,
+        });
+        for (const field of secrets) {
+          for (const key of keysOf(field)) {
+            mem.lostKeys.set(key, now);
+          }
+          mem.lostFields.set(field, now);
+          if (mem.lostFields.size > MAX_LOST_FIELDS) {
+            for (const oldest of mem.lostFields.keys()) {
+              mem.lostFields.delete(oldest);
+              break;
             }
           }
         }
       } catch {
         mem.lostParents.set(record.target, now); // unreadable: assume the worst
-        batchLone.set(record.target, batchLone.get(record.target) ?? true); // unreadable: a lone field (fail closed)
+        const before = batchLoss.get(record.target);
+        // unreadable: a field row of any number of fields (fail closed)
+        batchLoss.set(record.target, {
+          lone: before?.lone ?? true,
+          controls: Number.POSITIVE_INFINITY,
+        });
       }
     }
     // 2. what it added
@@ -613,8 +681,14 @@ export function latchSensitiveReplacements(
       }
     }
   }
-  for (const [parent, lone] of batchLone) {
-    mem.loneLoss.set(parent, lone); // this call's removals decide for the parent, whatever an earlier call took
+  for (const [parent, loss] of batchLoss) {
+    mem.loneLoss.set(parent, loss); // this call's removals decide for the parent, whatever an earlier call took
+  }
+  for (const entry of mem.adds.values()) {
+    // an add matched earlier under a lease (it came first, or the earlier loss was a form's) is judged again by a lone verdict
+    if (entry.leased === true && batchLoss.get(entry.lostAt)?.lone === true) {
+      entry.done = false;
+    }
   }
   if (mem.lostParents.size > 0) {
     // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)

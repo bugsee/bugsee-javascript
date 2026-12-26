@@ -351,3 +351,106 @@ describe('a login to app transition does not keep the app masked (#803 item 3)',
     expect(await masked('search')).toBe(false);
   }, 30_000);
 });
+
+/** Set the page up, run the change, wait, type into `id`, and ask whether it is masked. */
+const afterTyping = async (setup: string, op: string, id: string, ms = 3000): Promise<boolean> => {
+  await page.evaluate(setup);
+  await settle();
+  await page.evaluate(op);
+  await wait(ms);
+  await page.evaluate(
+    (i) => ((document.getElementById(i) as HTMLInputElement).value = 'typed'),
+    id,
+  );
+  return masked(id);
+};
+
+// Round 3 review of the narrow review: a show-password toggle replaces a FIELD ROW; a login form or a page is a transition.
+describe('a toggle replaces a field row, not a form or a page (#803 item 3)', () => {
+  it('P1: an identifier-first login (hidden username, password, "remember me", a button) replaced by a small dashboard: released after 2 s', async () => {
+    const masked3s = await afterTyping(
+      `document.getElementById('root').innerHTML='<div id="outlet"><div class="login"><h1>Welcome back</h1><p>u@x.com <a>Change</a></p><form><input type="hidden" name="username" value="u@x.com"><label>Password <input type="password" id="lp"></label><label><input type="checkbox"> Remember me</label><button>Sign in</button><a>Forgot?</a></form></div></div>'`,
+      `const o=document.getElementById('outlet');const d=document.createElement('div');d.innerHTML='<header><a>Logo</a><nav><a>Home</a><a>Projects</a><a>Reports</a></nav><input id="search" type="search" placeholder="Search"><img alt=""></header><main><section><h2>Dashboard</h2><div class="sk"></div><div class="sk"></div><div class="sk"></div></section></main>';o.replaceChildren(d)`,
+      'search',
+    );
+    expect(masked3s).toBe(false);
+  }, 30_000);
+
+  it('P1b: the same login replaced by an empty shell filled 100 ms later: released after 2 s', async () => {
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="outlet"><div class="login"><form><input type="hidden" name="username" value="u"><input type="password" id="lp"><label><input type="checkbox"> Remember</label><button>Go</button></form></div></div>'`,
+    );
+    await settle();
+    await page.evaluate(
+      `const o=document.getElementById('outlet');const d=document.createElement('div');d.id='shell';o.replaceChildren(d)`,
+    );
+    await wait(100);
+    await page.evaluate(
+      `const h=document.createElement('header');h.innerHTML='<a>Logo</a><input id="search2" type="search">';document.getElementById('shell').appendChild(h);const m=document.createElement('main');for(let i=0;i<200;i++){m.appendChild(document.createElement('div'))}document.getElementById('shell').appendChild(m)`,
+    );
+    await wait(3000);
+    expect(await masked('search2')).toBe(false);
+  }, 30_000);
+
+  it('a classic email + password form replaced by a text field: released after 2 s', async () => {
+    expect(
+      await afterTyping(
+        `document.getElementById('root').innerHTML='<div id="box"><form><input type="email" name="e"><input type="password" name="p"><button type="submit">Log in</button></form></div>'`,
+        `const b=document.getElementById('box');const n=document.createElement('input');n.id='q';n.type='text';b.replaceChildren(n)`,
+        'q',
+      ),
+    ).toBe(false);
+  }, 30_000);
+
+  it('P2: "show passwords" re-renders a password and its confirmation as a group: both stay masked', async () => {
+    expect(
+      await afterTyping(
+        `document.getElementById('root').innerHTML='<form><div id="grp"><div class="g"><label>Password <input type="password"></label><label>Confirm <input type="password"></label></div></div><label><input type="checkbox"> Show passwords</label></form>'`,
+        `const g=document.getElementById('grp');const n=document.createElement('div');n.innerHTML='<label>Password <input id="s1" type="text"></label><label>Confirm <input id="s2" type="text"></label>';g.replaceChildren(n)`,
+        's1',
+      ),
+    ).toBe(true);
+    expect(await masked('s2')).toBe(true);
+  }, 30_000);
+
+  it("P3: Chrome's hidden username input (display:none) inside the field wrapper is not a second control", async () => {
+    expect(
+      await afterTyping(
+        `document.getElementById('root').innerHTML='<form><div id="slot"><div><input type="text" autocomplete="username" style="display:none" value="u"><input type="password"><button type="button">eye</button></div></div></form>'`,
+        `const s=document.getElementById('slot');const n=document.createElement('div');n.innerHTML='<input type="text" autocomplete="username" style="display:none" value="u"><input id="s3" type="text"><button type="button">eye</button>';s.replaceChildren(n)`,
+        's3',
+      ),
+    ).toBe(true);
+  }, 30_000);
+
+  it('P4: an add-first animated swap after an earlier form loss from the same parent stays masked', async () => {
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="host"><div id="f1"><input type="text" name="u"><input type="password"></div><input id="pw" type="password"></div>'`,
+    );
+    await settle();
+    await page.evaluate(`document.getElementById('f1').remove()`);
+    await wait(200);
+    await page.evaluate(
+      `const h=document.getElementById('host');const n=document.createElement('input');n.id='s4';n.type='text';h.appendChild(n)`,
+    );
+    await wait(150);
+    await page.evaluate(`document.getElementById('pw').remove()`);
+    await wait(3000);
+    await page.evaluate(`document.getElementById('s4').value='typed'`);
+    expect(await masked('s4')).toBe(true);
+  }, 30_000);
+
+  it('P5 control: the same add-first animated swap without the earlier loss stays masked', async () => {
+    await page.evaluate(
+      `document.getElementById('root').innerHTML='<div id="host"><input id="pw" type="password"></div>'`,
+    );
+    await settle();
+    await page.evaluate(
+      `const h=document.getElementById('host');const n=document.createElement('input');n.id='s5';n.type='text';h.appendChild(n)`,
+    );
+    await wait(150);
+    await page.evaluate(`document.getElementById('pw').remove()`);
+    await wait(3000);
+    expect(await masked('s5')).toBe(true);
+  }, 30_000);
+});
