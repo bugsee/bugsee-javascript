@@ -1,4 +1,4 @@
-import { guardedSink, JSONStringify, NumberIsFinite } from '@bugsee/util';
+import { guardedSink, JSONStringify, NumberIsFinite, ReflectApply } from '@bugsee/util';
 import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
 
 export { DEFAULT_MAX_BUFFER };
@@ -30,6 +30,8 @@ const RETRY_LIMIT = 40;
 // Pinned at module scope, before page script can run: a page that replaces `JSON.stringify` would
 // otherwise control how the nonce is serialized on every message we send.
 const jsonStringify = JSONStringify;
+// Likewise the clock that judges a held row's age.
+const pinnedDateNow = Date.now;
 
 /** What `createHostBridge` returns: the channel plus the end-of-session hook only the launcher uses. */
 export interface EndableHostBridge extends HostBridge {
@@ -107,20 +109,17 @@ export function createHostBridge(opts?: {
 }): EndableHostBridge {
   const global = (opts?.global ?? globalThis) as HostBridgeGlobal;
   const ring = opts?.ring ?? createPendingRing(opts?.maxBuffer ?? DEFAULT_MAX_BUFFER);
-  // The page owns `Date.now`: a throwing or non-finite reading must not throw out of `post` or age every held row, so the last good
-  // reading stands in (capture must never alter the host app).
-  const readClock = opts?.now ?? ((): number => Date.now());
-  let lastClock = 0;
-  const clock = (): number => {
+  // The clock is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A reading that fails (throws,
+  // or is not a finite number) is UNKNOWN: a row stamped then is of unknown age and is never aged out, and nothing is aged while the
+  // clock cannot be read. Capture must never alter the host app, so nothing here throws.
+  const readClock = opts?.now ?? ((): number => ReflectApply(pinnedDateNow, Date, []) as number);
+  const clock = (): number | undefined => {
     try {
       const reading = readClock();
-      if (NumberIsFinite(reading)) {
-        lastClock = reading;
-      }
+      return NumberIsFinite(reading) ? reading : undefined;
     } catch {
-      // keep the last good reading
+      return undefined;
     }
-    return lastClock;
   };
   const onError = guardedSink(opts?.onError) ?? ((): void => {});
   const nonce = opts?.nonce;
@@ -245,12 +244,19 @@ export function createHostBridge(opts?: {
       ? raw
       : `{"n":${jsonStringify(nonce)},${raw.slice(1)}`;
 
-  /** `stamp` that never throws: the page owns `String.prototype`. An unstamped row is dropped by native as forged, which fails closed. */
-  const stampSafe = (raw: string): string => {
+  // The page owns `String.prototype`, so stamping can fail. It is inside the same boundary as the send: the failure goes to `onError` (once per
+  // bridge, because the page can make every post fail) and the row is NOT sent unstamped. Native would drop it as forged anyway; not sending
+  // it keeps an un-nonced row off the wire altogether.
+  let stampReported = false;
+  const stampOrDrop = (raw: string): string | undefined => {
     try {
       return stamp(raw);
-    } catch {
-      return raw;
+    } catch (error) {
+      if (!stampReported) {
+        stampReported = true;
+        onError(error);
+      }
+      return undefined;
     }
   };
 
@@ -262,6 +268,14 @@ export function createHostBridge(opts?: {
     }
   };
 
+  /** A row that is not stamped yet: stamp, then send, both inside the boundary. */
+  const sendNew = (sink: (raw: string) => void, raw: string): void => {
+    const text = stampOrDrop(raw);
+    if (text !== undefined) {
+      send(sink, text);
+    }
+  };
+
   // Held rows are STAMPED when they are pushed (not when they leave): the ring outlives this bridge, and a row held by an earlier
   // launch must keep that launch's nonce.
   let flushing = false;
@@ -270,6 +284,12 @@ export function createHostBridge(opts?: {
     // posted again) waits for the next flush instead of being retaken here, which would never end.
     let budget = ring.size;
     if (budget === 0) {
+      return;
+    }
+    if (flushing) {
+      // A retry that fired from inside the sink (a page timer run synchronously): a nested flush would take the next session's rows while this
+      // one's batch is still being sent and interleave them. It is dropped, not queued: what it would send is what the outer flush is sending,
+      // and rows that arrive meanwhile were armed by the `post` that held them.
       return;
     }
     flushing = true;
@@ -301,19 +321,18 @@ export function createHostBridge(opts?: {
   };
 
   const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown };
+  // The page owns `setTimeout` and a getter on it can throw: it is read inside the guard, at the moment a timer is wanted, never at construction.
   const timer =
     opts?.setTimeout ??
-    (typeof realm.setTimeout === 'function'
-      ? (fn: () => void, ms: number): unknown => {
-          // the page owns `setTimeout`: read it fresh, and never let a hostile replacement throw out of the SDK
-          try {
-            return realm.setTimeout?.(fn, ms);
-          } catch (error) {
-            onError(error);
-            return false; // not set: the caller must not believe one is pending
-          }
-        }
-      : undefined);
+    ((fn: () => void, ms: number): unknown => {
+      try {
+        const set = realm.setTimeout;
+        return typeof set === 'function' ? set.call(realm, fn, ms) : false; // absent: not set, the caller must not believe one is pending
+      } catch (error) {
+        onError(error);
+        return false;
+      }
+    });
   let armed = false;
   let armedAt = 0;
   let generation = 0;
@@ -322,7 +341,11 @@ export function createHostBridge(opts?: {
   let overflowReported = false;
   /** Hold one row; a ring that had to sacrifice a protected row (`report`, `secure`, ...) is told once through onError. */
   const hold = (raw: string): void => {
-    if (ring.push(session, stampSafe(raw), clock()) && !overflowReported) {
+    const text = stampOrDrop(raw);
+    if (text === undefined) {
+      return;
+    }
+    if (ring.push(session, text, clock()) && !overflowReported) {
       overflowReported = true;
       onError({ kind: 'held_rows_overflow' } satisfies HeldRowsOverflow);
     }
@@ -350,14 +373,14 @@ export function createHostBridge(opts?: {
   // were spent must still get them), with a budget of their own that only a clean flush refills, so a sink that keeps failing cannot spin.
   const arm = (leftover = false): void => {
     const room = leftover ? leftoverTries < RETRY_LIMIT : retries < RETRY_LIMIT;
-    if (ring.size > 0 && room && typeof timer === 'function') {
+    if (ring.size > 0 && room) {
       if (leftover) {
         leftoverTries += 1;
       } else {
         retries += 1;
       }
       armed = true; // before the call: a timer that fires synchronously re-arms from inside it
-      armedAt = clock();
+      armedAt = clock() ?? armedAt;
       generation += 1;
       const mine = generation;
       const handle = timer(() => retry(mine), RETRY_MS);
@@ -380,7 +403,7 @@ export function createHostBridge(opts?: {
         // A stopped session (a late or duplicate stop from a stale handle): nothing is held for it and the shared ring is not its to
         // flush; with a sink the message goes straight through, as before.
         if (sink !== undefined) {
-          send(sink, stampSafe(raw));
+          sendNew(sink, raw);
         }
         return;
       }
@@ -388,7 +411,8 @@ export function createHostBridge(opts?: {
         // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
         hold(raw);
         // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
-        if (!armed || clock() - armedAt > RETRY_MS * 4) {
+        const now = clock();
+        if (!armed || (now !== undefined && now - armedAt > RETRY_MS * 4)) {
           arm(sink !== undefined);
         }
         return;
@@ -400,7 +424,7 @@ export function createHostBridge(opts?: {
         hold(raw);
         return;
       }
-      send(sink, stampSafe(raw));
+      sendNew(sink, raw);
     },
     end(): void {
       if (!ended) {

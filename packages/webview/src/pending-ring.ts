@@ -31,7 +31,8 @@ export interface RingSession {
 
 interface Held {
   readonly raw: string;
-  readonly at: number;
+  /** The hold stamp; `undefined` when the clock could not be read then: a row of unknown age is never aged out. */
+  readonly at: number | undefined;
   readonly session: number;
   readonly key: string;
   readonly kind: Kind;
@@ -54,13 +55,17 @@ export interface PendingRing {
    * evicted; only if none is left a protected row goes (the oldest `blackout`, then the NEWEST `report` so the oldest are kept, then a `bye`, ...).
    * Returns true when such a protected row was sacrificed (an overflow the host reports); false otherwise.
    */
-  push(session: RingSession, raw: string, at: number): boolean;
+  push(session: RingSession, raw: string, at: number | undefined): boolean;
   /** `session` ended: its held capture/`secure`/`blackout` rows are dropped (native discards them anyway); `hello`, `bye` and `report` stay. A newer session is untouched. */
   endSession(session: RingSession): void;
   /** Remove and return the oldest session's rows that are still fresh at `now`; `undefined` when nothing is held. */
-  take(now: number): Taken | undefined;
+  take(now: number | undefined): Taken | undefined;
   readonly size: number;
 }
+
+/** Only a capture row whose stamp AND the current reading are both known can be too old. */
+const isAged = (row: Held, now: number | undefined): boolean =>
+  row.kind === 'row' && row.at !== undefined && now !== undefined && now - row.at > RING_MAX_AGE_MS;
 
 const KIND_PATTERN =
   /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(hello|bye|blackout|report|secure)"/;
@@ -101,13 +106,27 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         return false;
       }
       // Capture rows go first (the oldest is the one most likely already too old). `hello`, `blackout`, `report` and `secure` carry state native
-      // cannot recover, so they are touched only when nothing else is left: then the oldest `blackout`, the newest `report` (the oldest are kept), a stopped session's `bye`, and last whatever is oldest.
+      // cannot recover, so they are touched only when nothing else is left: then a `blackout` that a newer one supersedes (no state is lost), the newest `report` (the oldest are kept), a stopped session's `bye`, and last whatever is oldest (never the newest `blackout`'s state while anything else is left).
       const ordinary = held.findIndex((row) => row.kind === 'row');
       if (ordinary !== -1) {
         held.splice(ordinary, 1);
         return false;
       }
-      let victim = held.findIndex((row) => row.kind === 'blackout');
+      // `blackout` is latest-wins state: an OLDER one is superseded by the newest, so it goes (coalescing, no state lost); the newest never does.
+      let newestBlackout = -1;
+      for (let i = held.length - 1; i >= 0 && newestBlackout === -1; i -= 1) {
+        if ((held[i] as Held).kind === 'blackout') {
+          newestBlackout = i;
+        }
+      }
+      const superseded = held.findIndex(
+        (row, i) => row.kind === 'blackout' && i !== newestBlackout,
+      );
+      if (superseded !== -1) {
+        held.splice(superseded, 1);
+        return false;
+      }
+      let victim = -1;
       if (victim === -1) {
         for (let i = held.length - 1; i >= 0; i -= 1) {
           if ((held[i] as Held).kind === 'report') {
@@ -118,6 +137,10 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       }
       if (victim === -1) {
         victim = held.findIndex((row) => row.kind === 'bye');
+      }
+      if (victim === -1) {
+        // Nothing left but state: the oldest that is neither a `hello` nor the newest `blackout` (a `secure`, a `report`), else the oldest.
+        victim = held.findIndex((row, i) => row.kind !== 'hello' && i !== newestBlackout);
       }
       held.splice(victim === -1 ? 0 : victim, 1);
       return true;
@@ -142,7 +165,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         const batch = held.splice(0, end);
         const rows: string[] = [];
         for (const row of batch) {
-          if (row.kind !== 'row' || now - row.at <= RING_MAX_AGE_MS) {
+          if (!isAged(row, now)) {
             rows.push(row.raw);
           } else {
             dropped += 1;

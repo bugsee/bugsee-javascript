@@ -946,6 +946,25 @@ describe('launch (webview)', () => {
         expect(JSON.stringify(events)).toContain('held-by-second');
       });
 
+      it('stop() is once per launch handle: a repeat, or a stale handle after a newer launch, posts no second bye and ends nothing', async () => {
+        const posted: string[] = [];
+        const global: { BugseeBridge?: { post(raw: string): void } } = {
+          BugseeBridge: { post: (r) => void posted.push(r) },
+        };
+        const kinds = () => posted.map((r) => (JSON.parse(r) as { k: string }).k);
+        const a = launch('tok', baseOptions({ global, carrier: {} }));
+        await a.stop();
+        await a.stop(); // a repeat on the same handle
+        expect(kinds().filter((k) => k === 'bye')).toHaveLength(1);
+        const b = track('tok', baseOptions({ global, carrier: {} }));
+        const before = posted.length;
+        await a.stop(); // a stale handle after a NEWER launch: it must not write behind b's hello
+        expect(posted).toHaveLength(before);
+        expect(kinds().filter((k) => k === 'bye')).toHaveLength(1);
+        b.event('b-row'); // b is alive and unaffected
+        expect(posted.join('\n')).toContain('b-row');
+      });
+
       it("a duplicate stop() from an old handle, with no sink yet, never wipes the newer session's held rows", async () => {
         const posted: string[] = [];
         const global: { BugseeBridge?: { post(raw: string): void } } = {};

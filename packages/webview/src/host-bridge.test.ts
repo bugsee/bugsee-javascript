@@ -930,6 +930,118 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.posted).toHaveLength(4);
   });
 
+  it('a row stamped while the clock fails is of unknown age and is never aged out; a failing clock at flush ages nothing; a readable clock still ages the rest', () => {
+    const t = setup();
+    let reading: number | 'throw' | 'nan' = 0;
+    const bridge = createHostBridge({
+      global: t.global,
+      now: () => {
+        if (reading === 'throw') throw new Error('hostile');
+        return reading === 'nan' ? Number.NaN : reading;
+      },
+      setTimeout: () => 1,
+    });
+    bridge.post('{"b":2,"k":"entry","i":"known"}'); // stamped at 0
+    reading = 'throw';
+    bridge.post('{"b":2,"k":"entry","i":"unknown"}'); // clock failed: unknown age
+    reading = 'nan';
+    bridge.post('{"b":2,"k":"entry","i":"nan"}');
+    reading = 60_000;
+    t.attach();
+    bridge.post('{"b":2,"k":"entry","i":"now"}');
+    const sent = t.posted.join('\n');
+    expect(sent).not.toContain('"known"'); // 60 s old: aged out
+    expect(sent).toContain('"unknown"');
+    expect(sent).toContain('"nan"');
+    expect(sent).toContain('"now"');
+  });
+
+  it('while the clock cannot be read at flush time nothing is aged', () => {
+    const t = setup();
+    let reading: number | 'throw' = 0;
+    const bridge = createHostBridge({
+      global: t.global,
+      now: () => {
+        if (reading === 'throw') throw new Error('hostile');
+        return reading;
+      },
+      setTimeout: () => 1,
+    });
+    bridge.post('{"b":2,"k":"entry","i":"old"}');
+    reading = 'throw';
+    t.attach();
+    bridge.post('{"b":2,"k":"entry","i":"now"}');
+    expect(t.posted.join('\n')).toContain('"old"');
+  });
+
+  it('the default clock is the Date.now pinned at load: a page replacing it afterwards does not steer the age', () => {
+    const t = setup();
+    const bridge = createHostBridge({ global: t.global, setTimeout: () => 1 });
+    bridge.post('{"b":2,"k":"entry","i":"fresh"}');
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    try {
+      t.attach();
+      bridge.post('{"b":2,"k":"entry","i":"now"}');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(t.posted.join('\n')).toContain('"fresh"'); // the replaced clock said 60 s: the pinned one knows it is fresh
+  });
+
+  it('a setTimeout getter that throws is not read at construction: creating the bridge and posting never throw, and the error reaches onError', () => {
+    const errors: unknown[] = [];
+    const global = {
+      get setTimeout(): never {
+        throw new Error('hostile getter');
+      },
+    } as unknown as { BugseeBridge?: { post(raw: string): void } };
+    let bridge: ReturnType<typeof createHostBridge> | undefined;
+    expect(() => {
+      bridge = createHostBridge({ global, onError: (e) => errors.push(e) });
+    }).not.toThrow();
+    expect(() => bridge?.post('{"b":2,"k":"entry"}')).not.toThrow();
+    expect(errors.length).toBeGreaterThan(0);
+    const posted: string[] = [];
+    global.BugseeBridge = { post: (r) => void posted.push(r) };
+    bridge?.post('{"b":2,"k":"entry","i":2}');
+    expect(posted).toHaveLength(2); // the held row still leaves with the next post
+  });
+
+  it('a global without setTimeout holds rows and sets no timer (no error)', () => {
+    const errors: unknown[] = [];
+    const global: { BugseeBridge?: { post(raw: string): void } } = {};
+    const bridge = createHostBridge({ global, onError: (e) => errors.push(e) });
+    expect(() => bridge.post('{"b":2,"k":"entry"}')).not.toThrow();
+    expect(errors).toEqual([]);
+  });
+
+  it('a retry that fires from inside a flush does not flush again: sessions never interleave, and the rest still leaves', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const first = t.make({ ring });
+    first.post('{"b":2,"k":"report","t":"crash","i":"a1"}'); // reports survive a stop
+    first.post('{"b":2,"k":"report","t":"crash","i":"a2"}');
+    first.end();
+    const second = t.make({ ring });
+    second.post('{"b":2,"k":"entry","i":"b1"}');
+    expect(t.timers.length).toBeGreaterThan(1);
+    let reentered = false;
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        t.posted.push(raw);
+        if (!reentered) {
+          reentered = true;
+          for (const fire of t.timers.splice(0)) {
+            fire(); // the page's timers run synchronously from inside the sink
+          }
+        }
+      },
+    };
+    second.post('{"b":2,"k":"entry","i":"b2"}');
+    const order = t.posted.map((r) => (JSON.parse(r) as { i: string }).i);
+    expect(order).toEqual(['a1', 'a2', 'b1', 'b2']);
+  });
+
   it('gives up after exactly 40 timers for the life of the bridge, and a later post does not restart it', () => {
     const t = setup();
     const bridge = t.make();
@@ -1129,7 +1241,7 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(sends).toBe(2); // the fresh row, then the row its failure logged (sent by the post the drop report makes), nothing retaken inside the flush
   });
 
-  it('post never throws even when the page broke String.prototype (a stamp that cannot be applied leaves the row unstamped, which native drops)', () => {
+  it('post never throws even when the page broke String.prototype (a stamp that cannot be applied is reported once through onError and the row is not sent unstamped)', () => {
     const t = setup();
     const bridge = t.make({ nonce: 'n' });
     const spy = vi.spyOn(String.prototype, 'startsWith').mockImplementation(() => {
@@ -1142,8 +1254,8 @@ describe('createHostBridge — late attach (#838)', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(t.posted.some((r) => r.includes('"n":"n"'))).toBe(false);
-    expect(t.posted).toHaveLength(2);
+    expect(t.posted).toEqual([]); // nothing unstamped reaches the sink
+    expect(t.errors).toHaveLength(1); // told once, however many posts the page breaks
   });
 
   it('rows left behind by a flush with the sink present are delivered even after the late-attach tries are spent', () => {

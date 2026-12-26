@@ -1258,6 +1258,11 @@ export function launchWithSeams(
       if (releasing) {
         return stopCore(timeout);
       }
+      // Once per launch handle: a repeat, or a stale handle after a newer launch took the slot, must not post a second `bye` behind that
+      // launch's `hello` nor end its session; the core's own stop is idempotent, so the caller still gets its promise.
+      if (torn) {
+        return stopCore(timeout);
+      }
       torn = true;
       judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
       obscuring?.stop(); // detach the secure-area observers/listeners

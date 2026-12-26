@@ -220,6 +220,8 @@ describe('createPendingRing — ownership', () => {
 const report = (n: number): string => `{"b":2,"k":"report","t":"crash","s":${n}}`;
 const secure = (n: number): string => `{"b":2,"k":"secure","s":${n},"p":"[]"}`;
 const blackout = '{"b":2,"k":"blackout","a":true}';
+const blackoutOn = blackout;
+const blackoutOff = '{"b":2,"k":"blackout","a":false}';
 
 describe('createPendingRing — kinds that must outlive a late attach', () => {
   it('never ages out a report or a secure, while a capture row of the same age is dropped', () => {
@@ -282,14 +284,35 @@ describe('createPendingRing — kinds that must outlive a late attach', () => {
     expect(ring.take(0)?.rows).toEqual([report(2), secure(3), entry(4)]);
   });
 
-  it('a lone report at the front of a full ring survives a blackout flood: blackouts go first, a report only after them', () => {
+  it('a superseded (older) blackout is coalesced away before anything else protected; the newest blackout is kept; no overflow is reported', () => {
     const ring = createPendingRing(3);
     const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, blackoutOn, 0);
     ring.push(s1, report(1), 0);
-    ring.push(s1, blackout, 0);
-    ring.push(s1, blackout, 0);
-    expect(ring.push(s1, blackout, 0)).toBe(true);
-    expect(ring.take(0)?.rows).toEqual([report(1), blackout, blackout]);
+    expect(ring.push(s1, blackoutOff, 0)).toBe(false);
+    expect(ring.take(0)?.rows).toEqual([hello, report(1), blackoutOff]);
+  });
+
+  it('a flood of blackouts keeps the hello, the report and only the newest blackout', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, report(1), 0);
+    for (let n = 0; n < 40; n += 1) {
+      expect(ring.push(s1, n % 2 === 0 ? blackoutOn : blackoutOff, 0)).toBe(false);
+    }
+    expect(ring.take(0)?.rows).toEqual([hello, report(1), blackoutOff]);
+  });
+
+  it('under overflow a held blackout is never taken before ordinary rows', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, blackoutOn, 0);
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, entry(2), 0);
+    ring.push(s1, entry(3), 0);
+    expect(ring.take(0)?.rows).toEqual([blackoutOn, entry(2), entry(3)]);
   });
 
   it('a report at index 0 is the victim when it is the only report and nothing but hello, secure and report remain', () => {
@@ -311,19 +334,28 @@ describe('createPendingRing — kinds that must outlive a late attach', () => {
     expect(ring.take(0)?.rows).toEqual([hello, report(1), report(2)]);
   });
 
-  it('with no capture row and no report left, the oldest blackout, then a bye, goes before a hello or a secure', () => {
+  it('with no capture row, no superseded blackout and no report left, a bye goes before a hello, a secure or the newest blackout', () => {
     const ring = createPendingRing(3);
     const s1 = ring.beginSession('k');
     ring.push(s1, hello, 0);
-    ring.push(s1, blackout, 0);
+    ring.push(s1, blackoutOn, 0);
     ring.push(s1, secure(1), 0);
     expect(ring.push(s1, bye, 0)).toBe(true);
-    expect(ring.take(0)?.rows).toEqual([hello, secure(1), bye]);
+    expect(ring.take(0)?.rows).toEqual([hello, blackoutOn, secure(1)]);
     ring.push(s1, hello, 0);
     ring.push(s1, bye, 0);
     ring.push(s1, secure(2), 0);
     expect(ring.push(s1, hello, 0)).toBe(true);
     expect(ring.take(0)?.rows).toEqual([hello, secure(2), hello]);
+  });
+
+  it('as a last resort the victim is neither a hello nor the newest blackout', () => {
+    const ring = createPendingRing(2);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, blackoutOn, 0);
+    expect(ring.push(s1, secure(1), 0)).toBe(true);
+    expect(ring.take(0)?.rows).toEqual([hello, blackoutOn]);
   });
 
   it('endSession keeps a stopped session report, with its hello and bye, and drops its secure and capture rows', () => {
@@ -335,5 +367,15 @@ describe('createPendingRing — kinds that must outlive a late attach', () => {
     ring.push(s1, entry(3), 0);
     ring.endSession(s1);
     expect(ring.take(60_000)?.rows).toEqual([hello, report(1)]);
+  });
+
+  it('a row stamped with an unknown time is never aged out, and nothing is aged when the reading is unknown', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), undefined);
+    ring.push(s1, entry(2), 0);
+    expect(ring.take(60_000)).toEqual({ rows: [entry(1)], dropped: 1 });
+    ring.push(s1, entry(3), 0);
+    expect(ring.take(undefined)).toEqual({ rows: [entry(3)], dropped: 0 });
   });
 });

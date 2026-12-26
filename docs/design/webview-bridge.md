@@ -346,7 +346,9 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   leave native recording a page that asked to be dark, a `report` is a whole error/crash report a late attach must not lose, and `secure` is
   masking state (fail closed). `secure` is COALESCED: only the latest per session is held, so it cannot fill the ring. The drop count is
   reported once per flush through `onError` as the plain object `{kind:'stale_rows_dropped', count}` (a diagnostic, not an `Error`).
-  The clock is read through a guard: a page that makes `Date.now` throw or answer a non-number cannot throw out of `post` or age rows out.
+  The clock is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A reading that fails (it throws or is
+  not a finite number) is UNKNOWN, not zero: a row stamped then is of unknown age and is never aged out, and nothing is aged while the clock
+  cannot be read at flush time. So a hostile clock can only keep stale rows, never drop fresh ones, and nothing throws out of `post`.
 - **Per-global, session-tagged.** The ring lives on the per-global bridge slot (`launch.ts` `BridgeSlot.ring`), so it outlives
   `stop()` and a later `launch()`. Every row carries the session it was posted in (`RingSession`, owned by the bridge that began it: a
   duplicate or late `stop()` from a stale handle ends only its own session and holds nothing for itself). A take returns rows of ONE
@@ -358,17 +360,24 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   probing launch could carry the nonce to a page-planted sink.
 - On `stop()`, after `bye`, the stopped session's held capture, `secure` and `blackout` rows are dropped (native discards them); `hello`,
   `bye` and a held `report` stay.
-- Eviction when full: the oldest capture row first, never a `hello`, `blackout`, `report`, `secure` or `bye`. Only when nothing but those
-  is left does one go: the oldest `blackout`, then the NEWEST `report` (the oldest are kept), then a `bye`, then whatever is oldest, and
-  the host is told once per bridge through `onError` as `{kind:'held_rows_overflow'}`. Rows are classified with a `RegExp.prototype.exec` pinned at load, so a page that replaces it afterwards can neither make a
+- Eviction when full: the oldest capture row first, never a `hello`, the newest `blackout`, a `report`, a `secure` or a `bye`. A `blackout`
+  that a newer one supersedes is coalesced away before anything else protected (`blackout` is latest-wins state, so nothing is lost and no
+  overflow is reported). Only when nothing but protected rows is left does one go: the NEWEST `report` (the oldest are kept), then a `bye`,
+  then the oldest that is neither a `hello` nor the newest `blackout`, and the host is told once per bridge through `onError` as
+  `{kind:'held_rows_overflow'}`. Rows are classified with a `RegExp.prototype.exec` pinned at load, so a page that replaces it afterwards can neither make a
   row unreadable nor forge its kind (a page that tampered with built-ins BEFORE the bundle loaded is the stated limit).
-- `post` never throws: the nonce splice is guarded (a page that broke `String.prototype` leaves the row unstamped, which native drops as
-  forged). Rows left behind by a flush WITH a sink present (re-entrant rows) are re-armed from a budget of their own (40, refilled by a
+- `post` never throws: the nonce splice is inside the same boundary as the send (a page that broke `String.prototype` makes the stamp fail:
+  the failure is reported ONCE per bridge through `onError` and the row is NOT sent unstamped, which native would drop as forged anyway). The
+  page's `setTimeout` is read inside the guard when a timer is wanted, never at construction (a throwing getter is reported and no timer is set). Rows left behind by a flush WITH a sink present (re-entrant rows) are re-armed from a budget of their own (40, refilled by a
   clean flush), outside the late-attach budget, so a sink that appears after the tries were spent still gets them and a sink that keeps
   failing cannot spin. `end()` (a stop, also from inside `onError` during a flush) delivers a held `bye` at once when a sink exists.
 - One flush takes at most the rows held when it started; rows pushed during it (a failing sink whose `onError` logs, which the SDK
   captures and posts again) wait for the next flush (armed from the end of this one), so a flush cannot loop forever, and a post made
-  during or right after it queues behind them to keep the order. Only one retry chain runs: an overdue replacement retires the old one.
+  during or right after it queues behind them to keep the order. Only one retry chain runs: an overdue replacement retires the old one. A retry that fires from INSIDE a flush (a page timer run
+  synchronously by the sink) does not flush again, so a second session's rows never interleave with the batch being sent. A `stop()` from
+  inside a flush does not recall the rows that flush already took: they are still delivered, ahead of the `bye` that waits behind them. The
+  retry timer of a stopped bridge is cancelled by `end()` (old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
+  once from `end()` when a sink exists.
 
 ## 13. Deferred / open
 
