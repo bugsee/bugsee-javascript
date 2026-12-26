@@ -149,7 +149,9 @@ function scrubSrcset(value: string): string {
  * Run the URL sanitizer over every `url(...)` of a CSS text. A LINEAR scan, not a regex: an unclosed `url(` followed by
  * blanks made the previous pattern backtrack catastrophically (seconds for a few thousand blanks, on untrusted inline
  * styles). Each `)` is looked up once (the next one is cached until the scan passes it), and a body longer than
- * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone.
+ * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone. An UNQUOTED body with parentheses of its own
+ * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found from a
+ * parenthesis table built in one pass; an unbalanced one keeps the first-`)` end.
  */
 function scrubCssUrls(value: string): string {
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
@@ -179,6 +181,7 @@ function scrubCssUrls(value: string): string {
     }
     return nextClose;
   };
+  let parenMatches: Int32Array | undefined; // built once, on the first unquoted body
   while (from >= 0) {
     const bodyStart = from + openLength;
     let first = bodyStart;
@@ -210,6 +213,13 @@ function scrubCssUrls(value: string): string {
       continue;
     }
     let close = closeParen(bodyStart);
+    if (close !== -1) {
+      // `url(/img/a(1).png?key=S)`: not a valid unquoted url, but its text is still a URL-shaped value carrying a secret. Read
+      // to the `)` that BALANCES this `url(` (an unbalanced one keeps the first-`)` end), so the whole tail is scrubbed
+      parenMatches ??= matchParens(value);
+      const balanced = parenMatches[bodyStart - 1] as number;
+      if (balanced !== -1) close = balanced;
+    }
     if (close === -1) {
       // no `)` anywhere after this point; an unclosed `url(` at the end of the text is still a request (CSS Syntax), so
       // the rest of the text is its body (the length bound below applies)
@@ -239,6 +249,25 @@ function scrubCssUrls(value: string): string {
     }
   }
   return copied === 0 ? value : out + value.slice(copied);
+}
+
+/**
+ * For every unescaped `(` of `value`, the index of its balancing unescaped `)`, or -1 (and -1 at every other index). One
+ * forward pass with a stack, so the answer for any `url(` is a lookup, never a rescan.
+ */
+function matchParens(value: string): Int32Array {
+  const matches = new Int32Array(value.length).fill(-1);
+  const open: number[] = [];
+  for (let at = 0; at < value.length; at += 1) {
+    const char = value[at];
+    if (char === '\\') at += 1;
+    else if (char === '(') open.push(at);
+    else if (char === ')') {
+      const start = open.pop();
+      if (start !== undefined) matches[start] = at;
+    }
+  }
+  return matches;
 }
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */

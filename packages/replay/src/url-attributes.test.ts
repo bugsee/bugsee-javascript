@@ -418,6 +418,85 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     expect(scrubbed(input)).toBe(expected);
   });
 
+  it.each([
+    ['a balanced pair in the path', 'a:url(/img/a(1).png?key=S1)', `a:url(/img/a(1).png?key=${R})`],
+    ['two balanced pairs', 'a:url(/a(1)/b(2).png?code=S1)', `a:url(/a(1)/b(2).png?code=${R})`],
+    ['nested pairs', 'a:url(/a((1)).png?key=S1)', `a:url(/a((1)).png?key=${R})`],
+    ['a pair in the query value', 'a:url(/i?a=(x)&key=S1)', `a:url(/i?a=(x)&key=${R})`],
+    ['a pair, then another unquoted url', 'a:url(/a(1).png?key=S1),url(/b?key=S2)', `a:url(/a(1).png?key=${R}),url(/b?key=${R})`],
+    ['an escaped paren beside a pair', 'a:url(/a\\((1).png?key=S1)', `a:url(/a\\((1).png?key=${R})`],
+    ['a pair and blanks around the body', 'a:url(  /a(1).png?key=S1  )', `a:url(  /a(1).png?key=${R}  )`],
+    ['an upper case opener', 'a:URL(/a(1).png?key=S1)', `a:URL(/a(1).png?key=${R})`],
+    ['a balanced pair with nothing to scrub', 'a:url(/a(1).png?v=2)', 'a:url(/a(1).png?v=2)'],
+    ['a pair at the very start of the body', 'a:url((1).png?key=S1)', `a:url((1).png?key=${R})`],
+  ])('an unquoted body with balanced parentheses: %s', (_label, input, expected) => {
+    expect(scrubbed(input)).toBe(expected);
+  });
+
+  it.each([
+    ['an unbalanced ( in the body', 'a:url(/a(1.png?key=S1)'],
+    ['an unbalanced ( then more css', 'a:url(/a(1.png?key=S1);b:c'],
+    ['a pair whose closing paren is escaped', 'a:url(/a(1\\).png?key=S1)'],
+    ['an unbalanced ( at the end of the text', 'a:url(/a(1.png?key=S1'],
+  ])('an unquoted body with an unbalanced parenthesis still loses its secret: %s', (_label, input) => {
+    expect(scrubbed(input)).not.toContain('S1');
+  });
+
+  it('a nested url( inside an unclosed one keeps the previous result', () => {
+    expect(scrubbed('a:url( b:url(/y?key=S1)')).toBe(`a:url( b:url(/y?key=${R})`);
+  });
+
+  it('a balanced body longer than the bound is replaced whole', () => {
+    const pad = 'x'.repeat(9000);
+    expect(scrubbed(`a:url(/a(1)${pad}?key=S1)`)).toBe('a:url(%3Credacted%3E)');
+  });
+
+  it('a balanced body is exact when a quoted url and a stray ) precede it', () => {
+    const out = scrubbed('a:url("/q?key=S1"),b:c),url(/a(1).png?key=S2)');
+    expect(out).toBe(`a:url("/q?key=${R}"),b:c),url(/a(1).png?key=${R})`);
+  });
+
+  it('parentheses are matched in linear time (completes; a rescan per url( would not)', () => {
+    for (const style of [
+      'url(a('.repeat(100_000),
+      'url(a(1))'.repeat(100_000),
+      `${'url('.repeat(50_000)}${')'.repeat(50_000)}`,
+      `${'('.repeat(100_000)}url(a(1).png?key=S1)`,
+    ]) {
+      const out = scrubbed(style);
+      expect(out.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('fuzz: no secret survives in any url( whose parentheses are balanced', () => {
+    // deterministic LCG, no Math.random
+    let seed = 12345;
+    const next = (n: number): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed % n;
+    };
+    const atoms = ['a', '/', '.', '(1)', '((x))', '(', ')', '\\(', '\\)', '%20', '-', '_'];
+    for (let round = 0; round < 3000; round += 1) {
+      let body = '';
+      for (let count = next(8); count > 0; count -= 1) body += atoms[next(atoms.length)];
+      const balanced = (() => {
+        let depth = 0;
+        for (let i = 0; i < body.length; i += 1) {
+          if (body[i] === '\\') i += 1;
+          else if (body[i] === '(') depth += 1;
+          else if (body[i] === ')') {
+            if (depth === 0) return false;
+            depth -= 1;
+          }
+        }
+        return depth === 0;
+      })();
+      if (!balanced) continue;
+      const input = `x:url(/p${body}.png?key=SECRETFUZZ)`;
+      expect(scrubbed(input), input).not.toContain('SECRETFUZZ');
+    }
+  });
+
   it('an over-long quoted url() body with an embedded ) is replaced whole, not cut at the paren', () => {
     const pad = 'x'.repeat(9000);
     const out = scrubbed(`a:url("/p${pad})?key=SECRET1")`);
