@@ -2,6 +2,7 @@
 
 import {
   forgetRecentReplacements,
+  latchSensitiveInput,
   latchSensitiveReplacements,
   PASSWORD_STAMP_ATTRIBUTE,
   SENSITIVE_INPUT_SELECTOR,
@@ -291,5 +292,292 @@ describe('installSensitiveStamp seams', () => {
     }
     const s = installSensitiveStamp({ target: {}, observer: Stuck as never });
     expect(() => s.drain()).not.toThrow();
+  });
+});
+
+// #782: what the observer cannot see, the stamp reaches through the latch another source already holds.
+describe('a reveal the stamp observer was not running for (#782 gap 1)', () => {
+  it('a field the latch holds, revealed before the stamp started, is stamped at the start, before any snapshot', () => {
+    const el = input('<input type="text" class="bugsee-unmask" value="x">'); // already revealed: text now
+    latchSensitiveInput(el); // what the browser watch did when it saw the flip, long before replay's chunk loaded
+    expect(stamped(el)).toBe(false);
+    const stamp = installSensitiveStamp();
+    expect(stamped(el)).toBe(true); // synchronous: the first snapshot reads the stamp
+    stamp.stop();
+  });
+
+  it('a reveal between a stop and the next start is stamped by the next start', () => {
+    const el = input('<input type="tel">');
+    const first = installSensitiveStamp();
+    first.stop();
+    el.type = 'text'; // nobody here observes this...
+    latchSensitiveInput(el); // ...the browser watch does
+    const second = installSensitiveStamp();
+    expect(stamped(el)).toBe(true);
+    second.stop();
+  });
+
+  it('a field nothing latched is not stamped (nothing says it was a secret)', () => {
+    const el = input('<input type="text">');
+    installSensitiveStamp().stop();
+    expect(stamped(el)).toBe(false);
+  });
+
+  it('an input that cannot be asked about costs only itself', () => {
+    const el = input('<input type="text"><input type="text" id="b">');
+    const other = document.getElementById('b') as HTMLInputElement;
+    latchSensitiveInput(other);
+    Object.defineProperty(el, 'getAttribute', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    const stamp = installSensitiveStamp();
+    expect(stamped(other)).toBe(true);
+    stamp.stop();
+  });
+});
+
+describe('open shadow roots and frames (#782 gap 2)', () => {
+  const host = (): { host: HTMLElement; root: ShadowRoot } => {
+    const h = document.createElement('div');
+    document.body.append(h);
+    return { host: h, root: h.attachShadow({ mode: 'open' }) };
+  };
+
+  it('stamps a tel field flipped to text inside an open shadow root that existed at the start', async () => {
+    const { root } = host();
+    root.innerHTML = '<input type="tel" class="bugsee-unmask">';
+    const el = root.querySelector('input') as HTMLInputElement;
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('stamps it in a shadow root attached to a host added AFTER the start', async () => {
+    const stamp = installSensitiveStamp();
+    const h = document.createElement('div');
+    const root = h.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input type="hidden">';
+    document.body.append(h);
+    await settle();
+    const el = root.querySelector('input') as HTMLInputElement;
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('reaches a shadow root nested inside another', async () => {
+    const outer = host().root;
+    const inner = document.createElement('div');
+    outer.append(inner);
+    const innerRoot = inner.attachShadow({ mode: 'open' });
+    innerRoot.innerHTML = '<input type="tel">';
+    const el = innerRoot.querySelector('input') as HTMLInputElement;
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('stamps what the latch already holds inside a shadow root at the start', () => {
+    const { root } = host();
+    root.innerHTML = '<input type="text">';
+    const el = root.querySelector('input') as HTMLInputElement;
+    latchSensitiveInput(el);
+    const stamp = installSensitiveStamp();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('a host moved out and back is reached again without being observed twice', async () => {
+    const { host: h, root } = host();
+    root.innerHTML = '<input type="tel">';
+    const stamp = installSensitiveStamp();
+    h.remove();
+    document.body.append(h); // an added record naming a root already reached
+    await settle();
+    const el = root.querySelector('input') as HTMLInputElement;
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('a root named by a later record is not observed again', () => {
+    const { host: h, root } = host();
+    root.innerHTML = '<input>';
+    const observe = vi.fn();
+    let pending: unknown[] = [];
+    class Spy {
+      observe = observe;
+      disconnect() {}
+      takeRecords() {
+        const out = pending;
+        pending = [];
+        return out;
+      }
+    }
+    const s = installSensitiveStamp({ target: document, observer: Spy as never });
+    pending = [{ type: 'childList', target: document.body, addedNodes: [h], removedNodes: [] }];
+    s.drain();
+    expect(observe.mock.calls.filter((c) => c[0] === root)).toHaveLength(1);
+    s.stop();
+  });
+
+  it('observes a root once, however often it is reached', () => {
+    const { root } = host();
+    const observe = vi.fn();
+    class Spy {
+      observe = observe;
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    root.innerHTML = '<input>';
+    const s = installSensitiveStamp({ target: document, observer: Spy as never });
+    const calls = observe.mock.calls.length;
+    s.drain();
+    expect(observe.mock.calls.length).toBe(calls);
+    expect(observe.mock.calls.filter((c) => c[0] === root)).toHaveLength(1);
+    s.stop();
+  });
+
+  it('a closed shadow root is not reachable (stated, not hidden)', async () => {
+    const h = document.createElement('div');
+    document.body.append(h);
+    const closed = h.attachShadow({ mode: 'closed' });
+    closed.innerHTML = '<input type="tel">';
+    const el = closed.querySelector('input') as HTMLInputElement;
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(false);
+    stamp.stop();
+  });
+
+  it('a same-origin frame document is observed too', async () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const doc = frame.contentDocument as Document;
+    doc.body.innerHTML = '<input type="tel">';
+    const el = doc.querySelector('input') as HTMLInputElement;
+    const stamp = installSensitiveStamp();
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('a root that cannot be observed, or a host whose shadowRoot throws, costs only itself', () => {
+    const h = document.createElement('div');
+    document.body.append(h);
+    Object.defineProperty(h, 'shadowRoot', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    const { root } = host();
+    root.innerHTML = '<input type="text">';
+    latchSensitiveInput(root.querySelector('input'));
+    const real = MutationObserver.prototype.observe;
+    const refuse = vi.spyOn(MutationObserver.prototype, 'observe').mockImplementation(function (
+      this: MutationObserver,
+      target: Node,
+      options?: MutationObserverInit,
+    ) {
+      if (target === root) throw new Error('refused');
+      return real.call(this, target, options);
+    });
+    expect(() => installSensitiveStamp().stop()).not.toThrow();
+    refuse.mockRestore();
+  });
+
+  it('a subtree whose querySelectorAll throws offers no roots and no inputs', () => {
+    const stamp = installSensitiveStamp();
+    const bad = document.createElement('div');
+    Object.defineProperty(bad, 'querySelectorAll', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    expect(() => document.body.append(bad)).not.toThrow();
+    stamp.drain();
+    stamp.stop();
+  });
+
+  it('a root well inside the bound (past 1,000 siblings) is still reached', async () => {
+    const stamp = installSensitiveStamp();
+    const wrap = document.createElement('div');
+    for (let i = 0; i < 1500; i += 1) wrap.append(document.createElement('span'));
+    const late = document.createElement('div');
+    wrap.append(late);
+    const root = late.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input type="tel">';
+    document.body.append(wrap);
+    await settle();
+    const el = root.querySelector('input') as HTMLInputElement;
+    el.type = 'text';
+    await settle();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('the roots looked at in one added subtree are bounded', () => {
+    const stamp = installSensitiveStamp();
+    const wrap = document.createElement('div');
+    for (let i = 0; i < 2100; i += 1) wrap.append(document.createElement('span'));
+    const late = document.createElement('div');
+    wrap.append(late); // past the bound
+    const root = late.attachShadow({ mode: 'open' });
+    root.innerHTML = '<input type="text">';
+    latchSensitiveInput(root.querySelector('input'));
+    document.body.append(wrap);
+    stamp.drain();
+    expect(stamped(root.querySelector('input') as Element)).toBe(false);
+    stamp.stop();
+  });
+});
+
+describe('a field revealed while detached (#782 gap 3)', () => {
+  it('an input the latch holds is stamped when it is added back, flipped while it was never in the document', () => {
+    const stamp = installSensitiveStamp();
+    const el = document.createElement('input');
+    el.type = 'password';
+    el.className = 'bugsee-unmask';
+    latchSensitiveInput(el); // something read it as sensitive while it was a password
+    el.type = 'text'; // detached: no observer here ever gets a record for this
+    expect(stamped(el)).toBe(false);
+    document.body.append(el); // an added record naming the input itself
+    stamp.drain();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('also when the latched input arrives inside a wrapper', () => {
+    const stamp = installSensitiveStamp();
+    const el = document.createElement('input');
+    latchSensitiveInput(el);
+    const wrap = document.createElement('div');
+    wrap.append(el);
+    document.body.append(wrap);
+    stamp.drain();
+    expect(stamped(el)).toBe(true);
+    stamp.stop();
+  });
+
+  it('a wrapper arriving with an input nothing latched stamps nothing', () => {
+    const stamp = installSensitiveStamp();
+    const wrap = document.createElement('div');
+    wrap.innerHTML = '<input type="text">';
+    document.body.append(wrap);
+    stamp.drain();
+    expect(stamped(wrap.querySelector('input') as Element)).toBe(false);
+    stamp.stop();
   });
 });

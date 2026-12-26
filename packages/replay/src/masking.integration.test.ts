@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { CaptureProvider, CaptureProviderInit } from '@bugsee/core';
+import { type CaptureProvider, type CaptureProviderInit, latchSensitiveInput } from '@bugsee/core';
 import { record } from '@bugsee/rrweb';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
@@ -352,6 +352,64 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
       const json = JSON.stringify(entries.slice(before));
       provider.stop();
       expect(json.includes('"tagName"'), 'rrweb took no checkout').toBe(true);
+      expect(json).not.toContain('PWSECRET');
+    });
+
+    // #782: a reveal the stamp's own observer never saw. Another source (the browser's document watch, running since launch) latched
+    // the field; replay's lazy chunk starts after the flip, and its first snapshot must already carry the stamp.
+    it('a reveal BEFORE the provider started: the opening snapshot does not hold the value (real rrweb), and the control leaks', async () => {
+      const run = async (stamp?: { target: object; observer: never }): Promise<string> => {
+        document.body.innerHTML = FIELD('text');
+        const field = document.querySelector('input') as HTMLInputElement;
+        latchSensitiveInput(field); // the browser watch saw `tel -> text` and latched it
+        const entries: unknown[] = [];
+        const provider = createReplayCaptureProvider({
+          record: record as never,
+          masking: resolveReplayMaskingOptions(),
+          ...(stamp === undefined ? {} : { sensitiveStamp: stamp }),
+        });
+        provider.init({
+          captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
+        } as unknown as CaptureProviderInit);
+        provider.start({} as never);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        field.value += 'TYPEDSECRET';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const json = JSON.stringify(entries);
+        provider.stop();
+        expect(json.includes('"tagName"'), 'no snapshot emitted').toBe(true);
+        return json;
+      };
+      const leaked = await run(DISABLED);
+      expect(leaked).toContain('PWSECRET'); // the control: without the start-up scan the gap is real
+      const json = await run();
+      expect(json).not.toContain('PWSECRET');
+      expect(json).not.toContain('TYPEDSECRET');
+    });
+
+    it('a reveal between a stop and the next start does not leak into the new recording either', async () => {
+      document.body.innerHTML = FIELD('tel');
+      const field = document.querySelector('input') as HTMLInputElement;
+      const entries: unknown[] = [];
+      const provider = createReplayCaptureProvider({
+        record: record as never,
+        masking: resolveReplayMaskingOptions(),
+      });
+      provider.init({
+        captureAggregator: { addEntry: (e: unknown) => entries.push(e) },
+      } as unknown as CaptureProviderInit);
+      provider.start({} as never);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      provider.stop();
+      field.type = 'text'; // while nothing of replay runs
+      latchSensitiveInput(field); // the browser watch
+      const before = entries.length;
+      provider.start({} as never);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const json = JSON.stringify(entries.slice(before));
+      provider.stop();
+      expect(json.includes('"tagName"'), 'no snapshot emitted').toBe(true);
       expect(json).not.toContain('PWSECRET');
     });
 
