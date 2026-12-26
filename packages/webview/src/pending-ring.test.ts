@@ -631,4 +631,14 @@ describe('createPendingRing — drain (#840)', () => {
     peeked.commit();
     expect(ring.peek(0, 1000)).toMatchObject({ rows: [], dropped: 0, more: false });
   });
+
+  it('an oversize row counts as accounted for: commit removes it too', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    const peeked = ring.peek(0, 5); // far below one row's length
+    expect(peeked).toMatchObject({ rows: [], oversize: 1, more: false });
+    peeked.commit();
+    expect(ring.peek(0, 1000)).toMatchObject({ rows: [], oversize: 0, more: false });
+  });
 });

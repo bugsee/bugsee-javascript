@@ -479,9 +479,9 @@ interface BridgeSlot {
   /** What a pull has already told the host this launch: each diagnostic once, because the page picks how often it drains (and with what limit). */
   reported: { stale: boolean; oversize: boolean; rejected: boolean };
   /**
-   * The `controlNonce` of this global's FIRST launch: the secret `drain` requires. It reaches the bundle only from native (injected options), is never posted
+   * The FIRST NON-EMPTY `controlNonce` given to a launch on this global: the secret `drain` requires. It reaches the bundle only from native (injected options), is never posted
    * and is not on the page's event path; a page that does not have it gets `null` and removes nothing. It outlives `stop()` (native drains the
-   * stopped session's leftovers) and a later launch (a page's) cannot replace it; no controlNonce at all disables the pull.
+   * stopped session's leftovers) and a later launch (a page's) cannot replace it; no non-empty controlNonce at all disables the pull.
    */
   drainSecret?: string;
 }
@@ -513,8 +513,11 @@ function drainSlot(slot: BridgeSlot, secret: unknown, maxChars: unknown): string
     const asked =
       typeof maxChars === 'number' && NumberIsFinite(maxChars) ? MathFloor(maxChars) : 0;
     const limit = asked > DRAIN_ENVELOPE ? asked : DEFAULT_DRAIN_CHARS;
-    // Nothing leaves the ring until the answer exists: a failure while building it must lose no row (peek, then commit).
+    // Nothing leaves the ring until the answer exists (a failure while building it must lose no row: peek, then commit), and the commit comes BEFORE any
+    // report: a host `onError` can push into the ring (or drain) synchronously, and the committed prefix is a count fixed at peek time.
     const drained = slot.ring.peek(slot.clock(), limit - DRAIN_ENVELOPE, JSONStringify);
+    const answer = `{"m":[${ReflectApply(ArrayPrototypeJoin, drained.rows, [','])}],"more":${drained.more}}`;
+    drained.commit();
     if (drained.dropped > 0 && !slot.reported.stale) {
       slot.reported.stale = true;
       reportGuarded(slot.report, { kind: 'stale_rows_dropped', count: drained.dropped });
@@ -523,8 +526,6 @@ function drainSlot(slot: BridgeSlot, secret: unknown, maxChars: unknown): string
       slot.reported.oversize = true;
       reportGuarded(slot.report, { kind: 'drain_message_too_large', count: drained.oversize });
     }
-    const answer = `{"m":[${ReflectApply(ArrayPrototypeJoin, drained.rows, [','])}],"more":${drained.more}}`;
-    drained.commit();
     return answer;
     /* v8 ignore start -- defensive: nothing in the drain path throws (guarded clock, guarded report); native calls this through evaluateJavascript, so it must never throw */
   } catch {

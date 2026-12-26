@@ -1524,6 +1524,36 @@ describe('launch (webview)', () => {
           }
         });
 
+        it('a drain removes its rows before it reports: an onError that drains again (or captures) between peek and commit loses nothing', () => {
+          const time = { now: 1_000_000 };
+          const clock = { wallNow: () => time.now, monotonicNow: () => time.now };
+          const { global } = lateGlobal();
+          const nested: string[][] = [];
+          const c = track(
+            'tok',
+            baseOptions({
+              controlNonce: NONCE,
+              global,
+              carrier: {},
+              clock,
+              onError: (e) => {
+                if ((e as { kind?: string }).kind === 'stale_rows_dropped') {
+                  c.event('from-onerror'); // the host's onError logs, and that is captured and held
+                  nested.push(drained(global).raw);
+                }
+              },
+            }),
+          );
+          c.event('old');
+          time.now += 5000; // every row held is now past its bound
+          const out = drained(global);
+          expect(out.m.map((m) => m.k)).toEqual(['hello', 'blackout']); // protected kinds are never aged; the held capture row was
+          expect(JSON.stringify(out.m)).not.toContain('old');
+          expect(nested).toHaveLength(1);
+          expect(JSON.stringify(nested[0])).not.toContain('"k\\":\\"hello'); // ...and the rows already answered are not handed out a second time
+          expect(JSON.stringify(nested[0])).toContain('from-onerror'); // the row captured DURING the report survived and was handed out by the nested drain
+        });
+
         it('the pull diagnostics are told once per launch and again after a relaunch', async () => {
           const time = { now: 1_000_000 };
           const clock = { wallNow: () => time.now, monotonicNow: () => time.now };
@@ -1730,7 +1760,7 @@ describe('launch (webview)', () => {
           expect(seen.filter((a) => JSON.stringify(a).includes('hello'))).toEqual([]);
         });
 
-        it('a stopped sub-frame launch hears no more of what a page-driven drain reports (ownership-checked clear)', async () => {
+        it('a stopped sub-frame launch hears no more of what a page-driven drain reports', async () => {
           const { global } = lateGlobal();
           const win = fakeEventTarget();
           Object.assign(win.target, {
