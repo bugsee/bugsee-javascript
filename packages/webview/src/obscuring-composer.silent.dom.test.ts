@@ -179,10 +179,31 @@ describe('maskSilentFrames (#856)', () => {
     expect(c.snapshot()).toEqual([]);
     bubble(win, [], 'doc-1', 4, true); // pagehide: the next document is unknown
     expect(pushed[pushed.length - 1]).toEqual([{ type: 'hidden', ...rect }]);
-    bubble(win, [], 'doc-1', 4); // an in-flight report of the old document: not newer
+    bubble(win, [], 'doc-1', 3); // an in-flight report of the old document: not newer
     expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
     bubble(win, [], 'doc-2', 1); // the new document reports
     expect(c.snapshot()).toEqual([]);
+  });
+
+  it('after its farewell a frame script posts nothing (a later pagehide listener of the page may still change the DOM) until restored from the bfcache', () => {
+    const { win, posts, listeners } = scriptWindow();
+    const doc = document.implementation.createHTMLDocument('x');
+    Object.defineProperty(doc, 'readyState', { value: 'complete' });
+    const c = createObscuringComposer({
+      document: doc as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    for (const l of listeners.pagehide ?? []) l();
+    const sent = posts.length;
+    c.refresh(); // what a late DOM change does: it posts through emit
+    expect(posts.length).toBe(sent);
+    for (const l of listeners.pageshow ?? []) l({ persisted: true });
+    expect(posts.length).toBe(sent + 1); // spoken again
+    c.refresh();
+    expect(posts.length).toBe(sent + 2);
   });
 
   it('a farewell is matched by its instance id even when its source fails admission (the window of an unloading cross-process document)', () => {
@@ -203,12 +224,16 @@ describe('maskSilentFrames (#856)', () => {
     expect(c.snapshot()).toEqual([]);
   });
 
-  it('a farewell with no counter is lifted only by a new instance; one from a frame that never reported, or with the option off, does nothing', () => {
+  it('a farewell never trusts its own counter (a forged huge one cannot pin the mask); one from a frame that never reported, or with the option off, does nothing', () => {
     const { win } = crossOrigin();
     const { c } = compose();
     bubble(win, [], 'doc-1', 3);
-    bubble(win, [], 'doc-1', undefined, true);
-    bubble(win, [], 'doc-1', 99);
+    bubble(win, [], 'doc-1', 1e308, true); // forged: the mark is what was HEARD (3), not this
+    bubble(win, [], 'doc-1', 3);
+    expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
+    bubble(win, [], 'doc-1', 4); // newer than anything heard before the farewell: the document still lives
+    expect(c.snapshot()).toEqual([]);
+    bubble(win, [], 'doc-1', 5, true);
     expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
     bubble(win, [], 'doc-2', 1);
     expect(c.snapshot()).toEqual([]);

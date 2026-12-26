@@ -421,6 +421,8 @@ export function createObscuringComposer(opts: {
   instanceCounter += 1;
   const instance = `${DateNow().toString(36)}.${instanceCounter.toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
   let postSeq = 0;
+  /** Set once this document said goodbye (pagehide): it posts nothing more (a page's own later `pagehide` listener may still change the DOM), until restored from the bfcache. */
+  let farewell = false;
   const nextSeq = (): number => {
     postSeq += 1;
     return postSeq;
@@ -703,7 +705,7 @@ export function createObscuringComposer(opts: {
         onCompose?.(
           bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
         );
-      } else {
+      } else if (!farewell) {
         window?.parent?.postMessage(
           { [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed), n: instance, q: nextSeq() },
           '*',
@@ -773,7 +775,7 @@ export function createObscuringComposer(opts: {
     try {
       if (isTopFrame) {
         onCompose?.([failClosedArea()]);
-      } else {
+      } else if (!farewell) {
         window?.parent?.postMessage(
           {
             [BUBBLE_KEY]: BUBBLE_VERSION,
@@ -809,11 +811,11 @@ export function createObscuringComposer(opts: {
       // that is being unloaded (cross-process in Chromium it fails the admission below), so it is matched by the instance id it carries
       // instead. That can only mask MORE (a forged farewell makes a frame stale, which its own next report lifts), never less.
       if (silent && typeof data.n === 'string') {
-        const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : Infinity;
         for (const win of childAreas.keys()) {
           if (reportedInstance.get(win as object) === data.n) {
             staleWins.add(win as object);
-            loadMark.set(win as object, { n: data.n, q: seq });
+            // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
+            loadMark.set(win as object, { n: data.n, q: reportedSeq.get(win as object) ?? -1 });
             source.invalidate();
             emit();
             break;
@@ -1188,6 +1190,7 @@ export function createObscuringComposer(opts: {
         // (bfcache) speaks again
         if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
           const onHide = (): void => {
+            farewell = true;
             try {
               window.parent?.postMessage(
                 { [BUBBLE_KEY]: BUBBLE_VERSION, areas: [], n: instance, q: nextSeq(), bye: true },
@@ -1199,6 +1202,7 @@ export function createObscuringComposer(opts: {
           };
           const onShow = (event: unknown): void => {
             if ((event as { persisted?: unknown } | undefined)?.persisted === true) {
+              farewell = false;
               emit();
             }
           };
