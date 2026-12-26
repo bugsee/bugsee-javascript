@@ -2776,6 +2776,7 @@ describe('launch (webview)', () => {
         {
           __bugsee_secure_bubble: 1,
           n: expect.any(String),
+          q: expect.any(Number),
           areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
         },
         '*',

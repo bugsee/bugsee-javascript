@@ -459,6 +459,7 @@ describe('createObscuringComposer — child frame (bubbles to parent)', () => {
       {
         __bugsee_secure_bubble: 1,
         n: expect.any(String),
+        q: expect.any(Number),
         areas: [{ type: 'text', top: 10, left: 11, bottom: 12, right: 13 }],
       },
       '*',
@@ -854,6 +855,7 @@ describe('createObscuringComposer — the secure-field focus flag', () => {
       {
         __bugsee_secure_bubble: 1,
         n: expect.any(String),
+        q: expect.any(Number),
         areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4, focused: true }],
       },
       '*',

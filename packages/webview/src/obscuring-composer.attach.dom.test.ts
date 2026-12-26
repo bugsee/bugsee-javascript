@@ -471,6 +471,58 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     }
   });
 
+  describe('with maskSilentFrames', () => {
+    const silentCompose = () => {
+      const pushed: Array<
+        Array<{ type: string; top: number; left: number; bottom: number; right: number }>
+      > = [];
+      const r = compose({
+        maskSilentFrames: true,
+        onCompose: (a: never) => {
+          pushed.push(a);
+        },
+      });
+      return { ...r, pushed };
+    };
+    const whole = (frame: HTMLIFrameElement) => {
+      const r = frame.getBoundingClientRect();
+      return { type: 'hidden', top: r.top, left: r.left, bottom: r.bottom, right: r.right };
+    };
+
+    it('an attached frame that turns cross-origin is masked whole and PUSHED at its load (not only on a pull)', () => {
+      const { frame } = frameWithField();
+      const { c, pushed } = silentCompose();
+      expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+      Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+      frame.dispatchEvent(new Event('load'));
+      expect(pushed[pushed.length - 1]).toEqual([whole(frame)]);
+    });
+
+    it('a scripted frame that turns cross-origin loses its old areas: masked whole, not left with the stale ones', () => {
+      const { frame } = frameWithField();
+      const { c, pushed } = silentCompose();
+      bubbleFrom(frame.contentWindow, [A]);
+      expect(areasOf(c)).toHaveLength(1);
+      Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+      frame.dispatchEvent(new Event('load'));
+      expect(pushed[pushed.length - 1]).toEqual([whole(frame)]);
+    });
+
+    it('a scripted frame that navigates to a same-origin document with no script is attached to: its fine areas, not a permanent whole-frame mask', () => {
+      const { frame } = frameWithField();
+      const { c } = silentCompose();
+      bubbleFrom(frame.contentWindow, [A]);
+      const next = document.implementation.createHTMLDocument('b');
+      const field = next.body.appendChild(next.createElement('input'));
+      field.type = 'password';
+      field.getBoundingClientRect = () =>
+        ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+      Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
+      frame.dispatchEvent(new Event('load'));
+      expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+    });
+  });
+
   it('a stop whose removeEventListener throws still withdraws the stamp: the probe answers false afterwards (never a stopped script that speaks for the document)', () => {
     const frameDoc = document.implementation.createHTMLDocument('x');
     const listeners = new Set<() => void>();

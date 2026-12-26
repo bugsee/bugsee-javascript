@@ -189,4 +189,42 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
       await page.close();
     }
   }, 90_000);
+
+  it('a cross-origin frame added AFTER launch is masked whole in the PUSH once it has loaded (not only on a pull)', async () => {
+    await boot(true);
+    try {
+      await page.evaluate((url) => {
+        const f = document.createElement('iframe');
+        f.id = 'late';
+        f.src = url;
+        f.style.cssText = 'position:absolute;left:400px;top:80px;width:200px;height:200px;border:0';
+        document.body.appendChild(f);
+      }, `${otherOrigin}/late`);
+      await expect
+        .poll(async () => (await secures()).pop(), { timeout: 15_000 })
+        .toEqual(
+          expect.arrayContaining([expect.objectContaining({ type: 'hidden', left: 400, top: 80 })]),
+        );
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it('a tap into the frame (focus moves into it) is PUSHED with the focused flag, with no pull', async () => {
+    await boot(true);
+    try {
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+      const before = (await secures()).length;
+      await page.mouse.click(150, 200); // inside the iframe
+      await expect
+        .poll(async () => (await secures()).slice(before).pop(), { timeout: 15_000 })
+        .toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ type: 'text', focused: true, ...WHOLE }),
+          ]),
+        );
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
 });

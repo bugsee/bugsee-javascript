@@ -42,7 +42,8 @@ import {
 // safe; a bubble is accepted ONLY from a DIRECT child window (`source.parent === window`, readable cross-origin; every frame
 // element's `contentWindow` is one), or from a window that a frame element of this frame holds (a same-origin child may replace
 // its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed is masked whole. Other
-// windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak.
+// windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak (with `maskSilentFrames` a frame's
+// own page can lift ITS OWN silent mask by reporting, as a scripted frame must; it can never mask or unmask another frame).
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
 const BUBBLE_KEY = '__bugsee_secure_bubble';
@@ -416,40 +417,31 @@ export function createObscuringComposer(opts: {
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const self = opts.selfWindow ?? window;
   const silent = opts.maskSilentFrames === true;
-  /** This document's instance id, posted with every bubble: a parent tells a NEW document's report from the old one's by it. */
+  /** This document's instance id and a post counter, sent with every bubble: a parent tells a NEW document's report from the old one's by the id, and a report sent after a given load by the counter. */
   instanceCounter += 1;
-  const instance = `${DateNow().toString(36)}.${instanceCounter.toString(36)}`;
-  /** Per child window: the instance id of its last report; whether the document that reported was still loading then (its own `load` is still to come, and is not a navigation); and the windows whose frame loaded a NEW document that has not reported. */
-  const reportedInstance = new Map<unknown, unknown>();
-  const expectLoad = new Map<unknown, boolean>();
-  const staleWins = new Set<unknown>();
-  /** What this document's `readyState` was, for a bubble: only a document still loading says so (a complete one adds nothing to the message). */
-  const loadingState = (): { r: string } | Record<string, never> => {
-    try {
-      const state = (document as unknown as { readyState?: unknown }).readyState;
-      return typeof state === 'string' && state !== 'complete' ? { r: state } : {};
-    } catch {
-      return {};
-    }
+  const instance = `${DateNow().toString(36)}.${instanceCounter.toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+  let postSeq = 0;
+  const nextSeq = (): number => {
+    postSeq += 1;
+    return postSeq;
   };
-  /** A frame loaded: if its window reported nothing new since it last loaded, the document in it is new and silent (#856). */
+  /** Per child window (weakly: a removed frame must not be kept alive): its last report's instance and counter, the windows whose frame loaded a document that has not reported since (their mask is on), and what was last heard when that load happened. */
+  const reportedInstance = new WeakMap<object, string | undefined>();
+  const reportedSeq = new WeakMap<object, number>();
+  const staleWins = new WeakSet<object>();
+  const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
+  /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). An attached frame follows its documents itself. */
   const noteLoad = (event: unknown): void => {
     try {
       const target = (event as { target?: unknown } | undefined)?.target as
         | ComposerElement
         | undefined;
-      const win = target?.contentWindow;
-      if (win == null || attachments.has(win)) {
-        return; // not a frame, or one the parent attached to: that path follows its documents itself
+      const win = target?.contentWindow as object | null | undefined;
+      if (win == null || attachments.has(win) || !childAreas.has(win)) {
+        return; // not a frame, one the parent attached to, or one that never reported (silent already)
       }
-      if (!childAreas.has(win)) {
-        return; // never reported: silent already
-      }
-      if (expectLoad.get(win) === true) {
-        expectLoad.set(win, false); // the load of the document that reported
-        return;
-      }
-      staleWins.add(win); // a new document, which has not reported
+      staleWins.add(win);
+      loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
       source.invalidate();
       emit();
     } catch (error) {
@@ -529,7 +521,7 @@ export function createObscuringComposer(opts: {
         }
         continue;
       }
-      if (silent && staleWins.has(win)) {
+      if (silent && staleWins.has(win as object)) {
         continue; // a NEW document in this frame: the old one's rects are stale, the whole-frame rect below covers it
       }
       // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
@@ -697,7 +689,7 @@ export function createObscuringComposer(opts: {
         );
       } else {
         window?.parent?.postMessage(
-          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed), n: instance, ...loadingState() },
+          { [BUBBLE_KEY]: BUBBLE_VERSION, areas: bound(composed), n: instance, q: nextSeq() },
           '*',
         );
       }
@@ -771,7 +763,7 @@ export function createObscuringComposer(opts: {
             [BUBBLE_KEY]: BUBBLE_VERSION,
             areas: [failClosedArea()],
             n: instance,
-            ...loadingState(),
+            q: nextSeq(),
           },
           '*',
         );
@@ -787,7 +779,7 @@ export function createObscuringComposer(opts: {
     }
     const e = event as { data?: unknown; source?: unknown };
     const data = e.data as
-      | { [BUBBLE_KEY]?: unknown; areas?: unknown; n?: unknown; r?: unknown }
+      | { [BUBBLE_KEY]?: unknown; areas?: unknown; n?: unknown; q?: unknown }
       | null
       | undefined;
     if (data == null || typeof data !== 'object') {
@@ -809,11 +801,21 @@ export function createObscuringComposer(opts: {
     // a script of the child's own is running IN ITS CURRENT DOCUMENT: the parent-side attachment (#856) steps aside. A script belongs to a
     // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
     const reported = typeof data.n === 'string' ? data.n : undefined;
-    if (!reportedInstance.has(e.source) || reportedInstance.get(e.source) !== reported) {
-      expectLoad.set(e.source, typeof data.r === 'string'); // a NEW document: its own `load` is still to come only if it was still loading
+    const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : undefined;
+    const win = e.source as object;
+    const mark = loadMark.get(win);
+    // the mask of a frame whose document loaded again lifts only for a report that is provably not the old document's: a NEW instance, or one sent after that load
+    if (
+      staleWins.has(win) &&
+      mark !== undefined &&
+      (reported !== mark.n || (seq !== undefined && seq > mark.q))
+    ) {
+      staleWins.delete(win);
     }
-    reportedInstance.set(e.source, reported);
-    staleWins.delete(e.source); // a report from the CURRENT window lifts the silent mask (#856)
+    reportedInstance.set(win, reported);
+    if (seq !== undefined) {
+      reportedSeq.set(win, seq);
+    }
     const doc = documentOf(e.source);
     const alive = hasFrameScript(doc); // asked ONCE: a probe is a call into the page
     if (attachments.has(e.source) && !alive) {
@@ -872,6 +874,7 @@ export function createObscuringComposer(opts: {
           parent: {
             postMessage: (message) => {
               const data = message as { areas?: unknown } | null;
+              staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
               acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : []);
               syncAttachments(); // a re-opened document is noticed from its first change
             },
@@ -907,9 +910,10 @@ export function createObscuringComposer(opts: {
         return {
           stop: () => {
             child.stop();
-            if (!scriptedDocs.has(win as object)) {
-              childAreas.delete(win); // our own feed: stale now (the frame is gone, or turned unreadable: native's job)
-            }
+            // our own feed is stale now (the frame is gone, turned unreadable, or its own script takes over and posts afresh): drop it, and
+            // tell the next sync to push, so a frame that turned cross-origin is masked at once (not only on a pull)
+            childAreas.delete(win);
+            feedDropped = true;
           },
         };
       } catch (error) {
@@ -928,6 +932,7 @@ export function createObscuringComposer(opts: {
     }
     return out;
   };
+  let feedDropped = false;
   /** Reconcile the attachments with the frames now in the page. Never throws; a nested call (an attach emits at once) does nothing. */
   const syncAttachments = (): void => {
     if (syncing || stopped || startFailed) {
@@ -938,6 +943,11 @@ export function createObscuringComposer(opts: {
       syncedAt = Date.now();
       hookShadowLoads();
       attachFailed = attachments.sync(attachCandidates());
+      if (feedDropped) {
+        feedDropped = false;
+        source.invalidate(); // this post is the new baseline for the change gate
+        emit();
+      }
     } catch (error) {
       attachFailed = true; // unreadable frames: unmasked ones. Fail closed
       reportCompose(error);
@@ -1015,6 +1025,17 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
+  /** Listeners of the extra triggers (the frame script's window `load` post, the silent-frame focus push), each undone on stop (and on a restart). */
+  const extraDetach: Array<() => void> = [];
+  const undoExtras = (): void => {
+    for (const undo of extraDetach.splice(0)) {
+      try {
+        undo();
+      } catch (error) {
+        onError?.(error);
+      }
+    }
+  };
   let detachLoad: (() => void) | undefined;
   /** Did the last start() fail? The source may already be running (observer, listeners), so its own changes keep reaching compose(). */
   let startFailed = false;
@@ -1108,6 +1129,39 @@ export function createObscuringComposer(opts: {
           syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
         };
         loadHandler = onLoad;
+        undoExtras();
+        // a frame script that started while its document was still loading posts once more when the document has loaded: a parent that
+        // masked the frame at its `load` (maskSilentFrames) lifts that mask on this report, which is provably newer than the load
+        if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
+          let state: unknown;
+          try {
+            state = (document as unknown as { readyState?: unknown }).readyState;
+          } catch {
+            state = 'complete'; // unreadable: the extra post is only a convenience for a parent that masked at the frame load
+          }
+          if (state !== 'complete') {
+            const onWindowLoad = (): void => emit();
+            window.addEventListener('load', onWindowLoad);
+            extraDetach.push(() => window.removeEventListener('load', onWindowLoad));
+          }
+        }
+        // focus moving INTO a silent frame (a tap) fires `blur` on this window and no event on this document: a push, or the keyboard stays up
+        if (silent && window !== undefined) {
+          const onFocusMoved = (): void => {
+            setTimeout(() => {
+              if (!stopped) {
+                source.invalidate();
+                emit();
+              }
+            }, 0);
+          };
+          window.addEventListener('blur', onFocusMoved, true);
+          window.addEventListener('focus', onFocusMoved, true);
+          extraDetach.push(() => {
+            window.removeEventListener('blur', onFocusMoved, true);
+            window.removeEventListener('focus', onFocusMoved, true);
+          });
+        }
         try {
           detachLoad?.(); // a restart: never two listeners, the older one would leak
           document.addEventListener('load', onLoad, true);
@@ -1155,6 +1209,7 @@ export function createObscuringComposer(opts: {
         onError?.(error);
       }
       detachMessage = undefined;
+      undoExtras();
       try {
         detachLoad?.();
       } catch (error) {
