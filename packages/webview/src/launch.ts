@@ -460,7 +460,8 @@ const INERT_SESSION: BridgeSession = {
  * No launch has finished on this binding: the slot is published EARLY (the binding is immutable), so a launch that throws between publishing it and
  * installing its session would otherwise leave a bridge behind answering `'[]'` ("nothing to mask") and the page would be recorded unmasked. `null`
  * is "unreadable" to native, which then masks the whole view. `'[]'` is only for a session that ran and was STOPPED ({@link INERT_SESSION}).
- * Every other entry answers without throwing: `control` ignores, `sink` is `none`, `drain` is gated on a secret no launch has set.
+ * Every other entry answers without throwing: `control` ignores, `sink` is `none` (`port` once a doorbell port was adopted), and `drain` answers `null`
+ * unless the caller holds the drain secret (pinned early in a launch, so it can already be set when a later step threw).
  */
 const NOT_LAUNCHED: BridgeSession = {
   control: (): void => {},
@@ -680,22 +681,26 @@ function producerOwnedNames(withUrl: boolean): ReadonlySet<string> {
 }
 
 /** {@link launch} with the injectable seams honoured. NOT for page-reachable surfaces (see {@link launch}). */
+/** What a launch tells its wrapper, so a throw can be undone: the slot it published into and the session it installed (if it got that far). */
+interface LaunchProgress {
+  slot?: BridgeSlot;
+  mine?: BridgeSession;
+}
+
 export function launchWithSeams(
   appToken: string,
   rawOptions: BugseeWebViewLaunchOptions = {},
 ): Bugsee {
-  const progress: { slot?: BridgeSlot; before?: BridgeSession } = {};
+  const progress: LaunchProgress = {};
   try {
     return launchCore(appToken, rawOptions, progress);
   } catch (error) {
     // A launch that dies after the binding was published must not leave a bridge saying "nothing to mask": whatever session it had installed (or the
-    // stopped one it found) goes back to NOT_LAUNCHED, whose snapshot is `null` (native masks the whole view). A LIVE session that was already there
-    // and is still the current one (a repeat launch that threw on its way out) is left alone.
+    // stopped one it found) goes back to NOT_LAUNCHED, whose snapshot is `null` (native masks the whole view). Only the session THIS launch installed, or
+    // the stopped one, is taken back: a LIVE session that was already there (a repeat launch that threw on its way out), or one a re-entrant launch
+    // finished meanwhile, is left alone.
     const slot = progress.slot;
-    if (
-      slot !== undefined &&
-      (slot.session !== progress.before || progress.before === INERT_SESSION)
-    ) {
+    if (slot !== undefined && (slot.session === progress.mine || slot.session === INERT_SESSION)) {
       slot.session = NOT_LAUNCHED;
     }
     throw error;
@@ -705,7 +710,7 @@ export function launchWithSeams(
 function launchCore(
   appToken: string,
   rawOptions: BugseeWebViewLaunchOptions,
-  progress: { slot?: BridgeSlot; before?: BridgeSession },
+  progress: LaunchProgress,
 ): Bugsee {
   // Idempotent. The IIFE entry already did this at evaluation; this is for every other way in (the npm entry, a test).
   getShadowTracker();
@@ -722,7 +727,6 @@ function launchCore(
 
   const bridgeSlot = bridgeSlotFor(global, options.onError);
   progress.slot = bridgeSlot;
-  progress.before = bridgeSlot.session;
 
   // The carrier holds the FACADE, so its presence is the "already launched" signal; the client to hand
   // back comes from module scope — RESTRICTED, because `launch` is a page global and a repeat call is
@@ -1394,6 +1398,7 @@ function launchCore(
     sink: (): 'bridge' | 'none' => (bridge.available ? 'bridge' : 'none'),
   };
   bridgeSlot.session = mySession;
+  progress.mine = mySession;
   // The late doorbell (#840): only when native passed the one-time token, and only while no sink is attached (a page loaded with the
   // interface has no use for it). It rings at once if rows already wait when the port arrives.
   let stopLatePort: (() => void) | undefined;

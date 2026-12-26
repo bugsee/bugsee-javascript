@@ -158,7 +158,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   // The default-global test installs globalThis.__bugsee_bridge on a NON-CONFIGURABLE binding, so it cannot be deleted — `delete` here used to be the cleanup and now throws. It does not need
-  // to be: `stop()` above puts the session inert, which is the state a fresh launch starts from anyway.
+  // to be: `stop()` above puts the session inert; a launch replaces whichever session the slot holds.
 });
 
 const track = (token: string, options: BugseeWebViewLaunchOptions) => {
@@ -256,6 +256,34 @@ describe('a bridge that outlives a launch that never finished fails CLOSED (snap
       void live.stop();
     }
     expect(diedAfterSlot).toBeGreaterThan(0); // the loop really did cut the second launch short somewhere
+  });
+
+  it('an outer launch that throws takes back only ITS OWN session: a session a re-entrant launch finished meanwhile stays', () => {
+    const { global } = fakeGlobal();
+    let inner: ReturnType<typeof launch> | undefined;
+    // the outer launch reads its carrier again at the very end: once the re-entrant launch finished, that read dies
+    const carrier = new Proxy(
+      {},
+      {
+        get(target, key, receiver) {
+          if (inner !== undefined) throw new Error('outer dies late');
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+    const options = {
+      ...baseOptions({ global, carrier }),
+      captureObscuring: false, // reported through onError mid-launch: the host re-enters launch() from there
+      onError: () => {
+        if (inner === undefined) {
+          inner = launch('inner', baseOptions({ global, carrier: {}, controlNonce: 'cn' }));
+        }
+      },
+    } as BugseeWebViewLaunchOptions;
+    expect(() => launch('outer', options)).toThrow('outer dies late');
+    expect(inner).toBeDefined();
+    expect(api(global).snapshot()).toBe('[]'); // the inner launch's live session, not null
+    void inner?.stop();
   });
 
   it('while a launch is still in flight (its onError runs before the session is installed) a pull is already null', () => {
