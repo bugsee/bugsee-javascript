@@ -58,6 +58,22 @@ export interface Taken {
   readonly dropped: number;
 }
 
+/** What one drain returns: rows of a SINGLE session within the character budget, plus what was dropped and whether more is held. */
+export interface Drained {
+  /** A {@link SlotList}, never an array (the rows carry the capture nonce and a page can patch `Array.prototype`: #859). */
+  readonly rows: SlotList<string>;
+  /** Rows dropped for age (hold time) on the way. */
+  readonly dropped: number;
+  /** Rows dropped because one row alone was longer than the whole budget (a count). */
+  readonly oversize: number;
+  readonly more: boolean;
+}
+
+/** A drain not yet taken out of the ring: built first, removed by `commit()` once the caller holds the finished answer, so a failure loses nothing. */
+export interface Peeked extends Drained {
+  commit(): void;
+}
+
 export interface PendingRing {
   /**
    * Start a session. Rows held by an earlier session of a DIFFERENT transport key are dropped here: they were stamped for a sink the
@@ -77,6 +93,15 @@ export interface PendingRing {
   take(now: number | undefined, limit?: number): Taken | undefined;
   /** How many held rows belong to sessions up to `limit` (a bridge's own and earlier ones). */
   countUpTo(limit: number): number;
+  /**
+   * The pull flavour of {@link PendingRing.take} (#840): oldest first, rows of ONE session, at most `maxChars` characters of row text
+   * (each row costs the length of `encode(row)`, the form it is handed out in, plus one for the separator; `encode` defaults to the row
+   * itself). The returned `rows` are the encoded strings. A row whose encoding is longer than `maxChars` can never fit, so it is dropped and counted; a
+   * row that merely does not fit NOW stays at the front for the next drain. Aged rows are dropped as in `take`.
+   * `peek` removes nothing until `commit()` is called: the caller assembles the whole answer first, and a failure on the way keeps every row.
+   */
+  peek(now: number | undefined, maxChars: number, encode?: (raw: string) => string): Peeked;
+  drain(now: number | undefined, maxChars: number, encode?: (raw: string) => string): Drained;
   readonly size: number;
 }
 
@@ -214,7 +239,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
   const held: SlotList<Held> = createSlotList<Held>();
   let counter = 0;
   const heldAt = (i: number): Held => held.get(i);
-  return {
+  const ring: PendingRing = {
     get size(): number {
       return held.length;
     },
@@ -295,6 +320,60 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       }
       return count;
     },
+    peek(now, maxChars, encode = (raw: string): string => raw): Peeked {
+      let dropped = 0;
+      let oversize = 0;
+      const rows = createSlotList<string>();
+      let used = 0;
+      let consumed = 0; // how many held rows from the front this answer accounts for (sent, aged out or too large)
+      let more = false;
+      while (consumed < held.length && rows.length === 0) {
+        const first = heldAt(consumed).session;
+        while (consumed < held.length && heldAt(consumed).session === first) {
+          const row = heldAt(consumed);
+          if (isAged(row, now)) {
+            dropped += 1;
+          } else {
+            const text = encode(row.raw);
+            if (text.length > maxChars) {
+              oversize += 1;
+            } else if (used + text.length + 1 > maxChars && rows.length > 0) {
+              more = true;
+              break;
+            } else {
+              rows.push(text);
+              used += text.length + 1;
+            }
+          }
+          consumed += 1;
+        }
+        if (more) {
+          break;
+        }
+      }
+      const count = consumed;
+      return {
+        rows,
+        dropped,
+        oversize,
+        more: more || count < held.length,
+        commit: (): void => {
+          for (let i = 0; i < count; i += 1) {
+            held.removeAt(0);
+          }
+        },
+      };
+    },
+    drain(now, maxChars, encode): Drained {
+      const peeked = ring.peek(now, maxChars, encode);
+      peeked.commit();
+      return {
+        rows: peeked.rows,
+        dropped: peeked.dropped,
+        oversize: peeked.oversize,
+        more: peeked.more,
+      };
+    },
     take(now, limit): Taken | undefined {
       let dropped = 0;
       while (held.length > 0) {
@@ -322,4 +401,5 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       return undefined;
     },
   };
+  return ring;
 }

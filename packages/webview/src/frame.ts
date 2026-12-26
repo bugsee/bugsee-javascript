@@ -7,6 +7,7 @@ import {
   startFrameCapture,
 } from './frame-capture';
 import { isTopFrame } from './frame-role';
+import { createListenerGuard, findRunningGuard, publishGuard, retireGuard } from './listener-guard';
 import {
   type ComposerDocument,
   type ComposerWindow,
@@ -112,6 +113,31 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   // sink synchronously, and a sink that launches again must find the frame taken (it gets the restricted handle), not start
   // a second composer that nothing owns.
   running = RESTRICTED; // held until the real handle replaces it: a re-entrant launch is a repeat
+
+  // A second evaluation of this script in the same window (WebKit and Android re-run a document-start script after `document.open()`): the
+  // running copy is told to re-attach its window/document listeners, which the rewrite erased, and this copy starts NO network capture, so
+  // fetch is wrapped once and `f` is minted once per document. It still starts its own masking: the marker is a claim by whatever sits on
+  // `window` (a same-origin parent can plant one in an about:blank frame before navigating it, and a window is reused across that
+  // navigation), and a claim must never be able to switch masking off. The older copy's composer and guard stay alive (nothing on `window` may retire masking, so there is no way for a newer copy to ask): a frame rewritten N times carries N+1 composers, each posting the same rects, and N+1 wrappers on `document.open`/`write` (measured in docs/design/webview-bridge.md section 10).
+  const runningGuard = findRunningGuard(win);
+  if (runningGuard !== undefined) {
+    neverThrow(() => runningGuard.rearm(), onError);
+    neverThrow(
+      () =>
+        onError?.(
+          new Error(
+            'BugseeWebViewFrame.launch was called again in this window: network capture is not started twice',
+          ),
+        ),
+      undefined,
+    );
+  }
+  const guard = createListenerGuard(
+    win as Parameters<typeof createListenerGuard>[0],
+    doc as unknown as Parameters<typeof createListenerGuard>[1],
+    onError,
+  );
+  guard.begin();
   let composer: ReturnType<typeof createObscuringComposer>;
   try {
     // The tracker's failures (an `attachShadow` it cannot wrap) go to the host's sink, as the full bundle's do.
@@ -124,6 +150,7 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
     });
   } catch (error) {
     running = undefined;
+    guard.dispose();
     clearShadowErrorSink(onError);
     neverThrow(() => onError?.(error), undefined);
     return INERT;
@@ -134,9 +161,11 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   // masking exactly as it is.
   const config = parseFrameCapture(seams.capture, onError);
   const capture: FrameCapture | undefined =
-    config !== undefined
+    config !== undefined && runningGuard === undefined
       ? neverThrow(() => (seams.startCapture ?? startFrameCapture)(config, onError), onError)
       : undefined;
+  guard.end();
+  publishGuard(win, guard);
   let stopped = false;
   const frame: BugseeWebViewFrame = {
     active: true,
@@ -149,6 +178,8 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       neverThrow(() => capture?.stop(), onError);
       neverThrow(() => composer.stop(), onError);
       clearShadowErrorSink(onError);
+      guard.dispose();
+      retireGuard(guard);
       running = undefined; // only the running frame can be stopped for the first time
     },
   };

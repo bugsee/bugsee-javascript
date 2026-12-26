@@ -43,6 +43,24 @@ const pinnedDateNow = Date.now;
 const pinnedStartsWith = String.prototype.startsWith;
 const pinnedSlice = String.prototype.slice;
 
+/**
+ * A clock that never throws. The default is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A
+ * reading that fails (it throws, or is not a finite number) is UNKNOWN (`undefined`), not zero: a row stamped then is of unknown age and is never
+ * aged out, and nothing is aged while the clock cannot be read. Capture must never alter the host app, so nothing here throws.
+ */
+export function createGuardedClock(
+  read: () => number | undefined = (): number => ReflectApply(pinnedDateNow, Date, []) as number,
+): () => number | undefined {
+  return (): number | undefined => {
+    try {
+      const reading = read();
+      return NumberIsFinite(reading) ? reading : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
 /** What `createHostBridge` returns: the channel plus the end-of-session hook only the launcher uses. */
 export interface EndableHostBridge extends HostBridge {
   /** The session this bridge served ended (after its `bye` was posted): held rows other than `hello`/`bye` are dropped and no retry runs for it. */
@@ -90,7 +108,9 @@ export function createHostBridge(opts?: {
   /** The held-rows ring. Pass the per-global one so it outlives this bridge; a private one is made otherwise. */
   ring?: PendingRing;
   /** Clock for the age of held rows (tests); `Date.now` by default. */
-  now?: () => number;
+  now?: () => number | undefined;
+  /** Called after a row was HELD into an EMPTY ring (the launcher's doorbell: rows now wait for a pull). */
+  onHeld?: () => void;
   /** Timer seam for the late-attach retry (tests); the realm's `setTimeout` by default. */
   setTimeout?: (fn: () => void, ms: number) => unknown;
   onError?: (error: unknown) => void;
@@ -122,18 +142,8 @@ export function createHostBridge(opts?: {
   const options = ownOptions(opts);
   const global = (options.global ?? globalThis) as HostBridgeGlobal;
   const ring = options.ring ?? createPendingRing(options.maxBuffer ?? DEFAULT_MAX_BUFFER);
-  // The clock is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A reading that fails (throws,
-  // or is not a finite number) is UNKNOWN: a row stamped then is of unknown age and is never aged out, and nothing is aged while the
-  // clock cannot be read. Capture must never alter the host app, so nothing here throws.
-  const readClock = options.now ?? ((): number => ReflectApply(pinnedDateNow, Date, []) as number);
-  const clock = (): number | undefined => {
-    try {
-      const reading = readClock();
-      return NumberIsFinite(reading) ? reading : undefined;
-    } catch {
-      return undefined;
-    }
-  };
+  // The clock: see `createGuardedClock` (the pinned `Date.now`; a failed reading is UNKNOWN, never zero).
+  const clock = createGuardedClock(options.now);
   const onError = guardedSink(options.onError) ?? ((): void => {});
   const nonce = options.nonce;
   const transport = options.transport;
@@ -291,6 +301,13 @@ export function createHostBridge(opts?: {
 
   // Held rows are STAMPED when they are pushed (not when they leave): the ring outlives this bridge, and a row held by an earlier
   // launch must keep that launch's nonce.
+  const notifyHeld = (): void => {
+    try {
+      opts?.onHeld?.();
+    } catch {
+      // the doorbell is best-effort
+    }
+  };
   let flushing = false;
   const flush = (sink: (raw: string) => void, inFlight?: { raw: string | undefined }): void => {
     // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
@@ -446,7 +463,11 @@ export function createHostBridge(opts?: {
       }
       if (sink === undefined || flushing) {
         // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
+        const wasEmpty = ring.size === 0;
         hold(raw);
+        if (wasEmpty) {
+          notifyHeld();
+        }
         // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
         const now = clock();
         if (!armed || (now !== undefined && now - armedAt > RETRY_MS * 4)) {

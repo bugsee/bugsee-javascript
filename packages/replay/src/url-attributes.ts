@@ -71,19 +71,31 @@ const REFRESH_PREFIX = /^\s*\d+(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?['"]?/i;
 /** What an over-long body that may carry a secret is replaced with (the scan is bounded; it fails CLOSED, never open). */
 /**
  * A pattern for a CSS function NAME in which any letter may be written as a CSS escape (`u\72l(` is `url(`: a hex escape of 1-6 digits
- * plus one optional blank, or a backslash before a non-hex letter). Case-insensitive; `(` is part of the match.
+ * plus one optional blank, or a backslash before a non-hex letter). Case-insensitive; `(` is part of the match. Used to SEARCH a text
+ * (the second, fail-closed pass, and the `url(` a span would hide); the first pass finds the openers the tokenizer sees (`openerFinder`).
  */
-function escapedOpener(letters: readonly string[]): RegExp {
+function escapedOpener(letters: readonly string[], flags: string): RegExp {
   const letter = (char: string): string => {
     if (!/[a-z]/i.test(char)) return `\\\\?${char === '-' ? '\\-' : char}`;
     const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})(?:\\r\\n|[ \\t\\n\\r\\f])?`;
     return /[a-f]/i.test(char) ? `(?:${char}|${hex})` : `(?:${char}|\\\\${char}|${hex})`;
   };
-  return new RegExp(`${letters.map(letter).join('')}\\(`, 'gi');
+  return new RegExp(`${letters.map(letter).join('')}\\(`, flags);
 }
-const URL_OPENER = escapedOpener(['u', 'r', 'l']);
-const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']);
-const URL_OPENER_IN = new RegExp(URL_OPENER.source, 'i'); // not global: a plain test, no cursor
+const URL_LETTERS = ['u', 'r', 'l'] as const;
+const URL_OPENER = escapedOpener(URL_LETTERS, 'gi');
+const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't'], 'gi');
+/** The decoded name of a function token that opens a `url(` / an `image-set(`. */
+const URL_NAME = /^url$/i;
+const IMAGE_SET_NAME = /^(?:-webkit-)?image-set$/i;
+/**
+ * Whether a text CAN hold an opener a tokenizer would read: a `url(` / `...-set(` spelled out, or
+ * any backslash (an escape can spell any character of the name, `ur\6c (`, `image\2d set(`). Short inline styles mostly hold neither (large stylesheets often do:
+ * an icon `content:"\f101"` is a backslash), and the tokenizer pass reads every character, so a text that cannot hold one skips it
+ * (the search pass still sees all).
+ */
+const MAY_HOLD_OPENER = /url\(|-set\(|\\/i;
+const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -154,17 +166,15 @@ function scrubSrcset(value: string): string {
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
  * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes.
  */
-function scrubCssUrls(value: string): string {
+function scrubCssUrls(value: string, search: boolean): string {
   resetCommentMemo();
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
-  const open = URL_OPENER;
-  open.lastIndex = 0;
   let openLength = 4;
+  const next = search ? openerSearch(value, URL_OPENER) : openerFinder(value, URL_NAME);
   const find = (position: number): number => {
-    open.lastIndex = position;
-    const match = open.exec(value);
-    openLength = match?.[0].length ?? 4;
-    return match?.index ?? -1;
+    const index = next(position);
+    if (index >= 0) openLength = next.end - index;
+    return index;
   };
   let from = find(0);
   if (from < 0) {
@@ -256,7 +266,7 @@ function scrubCssUrls(value: string): string {
     } else {
       // over the bound: not read, so not trusted: replaced whole (a `data:` / `blob:` body is an inline image and is kept)
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
-        from = find(bodyStart);
+        from = find(bodyStart); // the tokenizer pass's cursor is already past this url token (its first `)`: a quote or a `url(` in it is plain text); the search pass has no cursor and looks inside it too (fail closed)
       } else {
         // a token that starts inside the span and ends past it extends it
         close = extendSpan(value, bodyStart, close, firstClose);
@@ -313,12 +323,21 @@ const isCssNewline = (char: string | undefined): boolean =>
   char === '\n' || char === '\r' || char === '\f';
 const isCssBlank = (char: string | undefined): boolean =>
   char === ' ' || char === '\t' || isCssNewline(char);
-const isHexDigit = (char: string | undefined): boolean =>
-  char !== undefined && /^[0-9a-fA-F]$/.test(char);
-const isNameStart = (char: string | undefined): boolean =>
-  char !== undefined && (/^[A-Za-z_]$/.test(char) || char.charCodeAt(0) >= 0x80);
+// char codes, not regexes: the tokenizer asks these of every character of a stylesheet
+const isDigit = (char: string | undefined): boolean => {
+  const code = char === undefined ? 0 : char.charCodeAt(0);
+  return code >= 48 && code <= 57;
+};
+const isHexDigit = (char: string | undefined): boolean => {
+  const code = char === undefined ? 0 : char.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+};
+const isNameStart = (char: string | undefined): boolean => {
+  const code = char === undefined ? 0 : char.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code >= 0x80;
+};
 const isNameChar = (char: string | undefined): boolean =>
-  isNameStart(char) || (char !== undefined && /^[0-9-]$/.test(char));
+  isNameStart(char) || isDigit(char) || char === '-';
 /** A `\` that starts an escape (it does not before a newline or at the end of the text). */
 const isValidEscape = (value: string, at: number): boolean =>
   value[at] === '\\' && at + 1 < value.length && !isCssNewline(value[at + 1]);
@@ -337,17 +356,18 @@ function readEscape(value: string, at: number): [string, number] {
 function readName(value: string, at: number): [string, number] {
   let name = '';
   let end = at;
+  let run = at; // the plain characters not yet added to `name`
   while (end < value.length) {
     if (isNameChar(value[end])) {
-      name += value[end];
       end += 1;
     } else if (isValidEscape(value, end)) {
       const [char, next] = readEscape(value, end + 1);
-      name += char;
+      name += value.slice(run, end) + char;
       end = next;
+      run = end;
     } else break;
   }
-  return [name, end];
+  return [name + value.slice(run, end), end];
 }
 
 /** Where the escape that starts with the `\\` at `at` ends: a backslash-newline is one escape (CRLF counts as one newline), a hex escape takes its blank, a lone `\\` at the end of the text ends there. */
@@ -404,6 +424,14 @@ function cappedTokenEnd(
   return paren === -1 ? end : MathMin(end, paren); // the `)` itself stays outside it
 }
 
+/** True when the token `[start, end)` ends in a `(` that opens a group (a `(` or a function opener), not one an escape (`a\(`) swallowed. */
+function opensGroup(value: string, start: number, end: number): boolean {
+  if (value[end - 1] !== '(') return false;
+  let at = end - 1;
+  while (at > start && value[at - 1] === '\\') at -= 1; // the backslashes right before it: an odd run escapes it
+  return (end - 1 - at) % 2 === 0;
+}
+
 /**
  * The end of an `image-set(` whose `(` is at `open`: after its balancing `)`, or the end of the text when no `)` balances it within two body lengths (fail closed). Its
  * arguments are strings a browser requests, so a span that swallows its opener must cover them all.
@@ -415,7 +443,7 @@ function imageSetEnd(value: string, open: number): number {
   while (at < limit) {
     const end = tokenEnd(value, at, true, true);
     if (end === at + 1 && value[at] === ')') depth -= 1;
-    else if (value[end - 1] === '(') depth += 1; // a ( or a function opener (a bad string that ends in one only makes this longer)
+    else if (opensGroup(value, at, end)) depth += 1; // a ( or a function opener (a bad string that ends in one only makes this longer)
     at = end;
     if (depth === 0) return at;
   }
@@ -448,6 +476,54 @@ function commentEnd(value: string, from: number): number {
   return index;
 }
 
+/** Finds the next opener at or after a position (-1: none); `end` is where the match of the last hit ends. */
+type Finder = { (from: number): number; end: number };
+
+/** A finder that SEARCHES the text for the opener pattern, whatever surrounds it (a string, a comment, a longer name). */
+function openerSearch(value: string, opener: RegExp): Finder {
+  const find = (from: number): number => {
+    opener.lastIndex = from;
+    const match = opener.exec(value);
+    find.end = match === null ? 0 : match.index + match[0].length;
+    return match === null ? -1 : match.index;
+  };
+  find.end = 0;
+  return find;
+}
+
+/** The first character of `url`, `image-set`, `-webkit-image-set`, or of an escape that spells one of them. */
+const startsOpener = (char: string | undefined): boolean =>
+  char === 'u' || char === 'U' || char === 'i' || char === 'I' || char === '-' || char === '\\';
+
+/**
+ * A finder of FUNCTION TOKENS whose decoded name matches `names` (`url(`, `image-set(`): `find(from)` returns the start of the
+ * next one at or after `from`, or -1, and `find.end` is where its `(` ends. It tokenizes the WHOLE text from the start with the CSS
+ * Syntax rules, one cursor that only moves forward (a `from` ahead of it skips tokens), so a quote opens a string only where the
+ * tokenizer opens one: an opener inside a string (it ends at a newline), a comment, an unquoted url body or at the end of a longer
+ * name (`xurl(`) is not one, and the cursor never starts reading in the middle of a token the way a search from a span's end would.
+ * Each token is read once, so a scan that resumes where it stopped (or jumps over a span) reads a text a constant number of times.
+ */
+function openerFinder(value: string, names: RegExp): Finder {
+  let cursor = 0;
+  const find = (from: number): number => {
+    while (cursor < value.length) {
+      const at = cursor;
+      cursor = tokenEnd(value, at, true, true);
+      // only a token that starts like `url` / `image-set` / `-webkit-image-set` (or with an escape) can be one of those names
+      if (at >= from && startsOpener(value[at])) {
+        const [name, nameEnd] = readName(value, at);
+        if (value[nameEnd] === '(' && names.test(name)) {
+          find.end = nameEnd + 1;
+          return at;
+        }
+      }
+    }
+    return -1;
+  };
+  find.end = 0;
+  return find;
+}
+
 /**
  * The end of the token that starts at `at` (CSS Syntax tokenization, enough of it): a comment, a string, an identifier or
  * function name (an unquoted `url(` runs through its body), a number, or one character. A bad url and a quote inside an
@@ -462,12 +538,16 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
   if (char === '"' || char === "'") return quoteIsString ? stringTokenEnd(value, at) : at + 1;
   const next = value[at + 1];
   const startsNumber =
-    (char !== undefined && /^[0-9]$/.test(char)) ||
-    ((char === '+' || char === '-' || char === '.') && next !== undefined && /^[0-9]$/.test(next));
+    isDigit(char) || ((char === '+' || char === '-' || char === '.') && isDigit(next));
   let nameAt = at;
   if (startsNumber) {
     nameAt = at + 1;
-    while (nameAt < value.length && /^[0-9.]$/.test(value[nameAt] as string)) nameAt += 1;
+    while (isDigit(value[nameAt])) nameAt += 1;
+    if (value[nameAt] === '.' && isDigit(value[nameAt + 1])) {
+      nameAt += 1; // a `.` joins the number only before a digit (`1.image-set(` is `1`, `.`, then a function)
+      while (isDigit(value[nameAt])) nameAt += 1;
+    }
+    // no exponent scan: `1e3url(` is the dimension `1e3url` then `(` in CSS, and here `1` then the dimension `e3url`: no opener either way
     if (value[nameAt] === '%') return nameAt + 1;
   }
   const dash = value[nameAt] === '-';
@@ -481,12 +561,24 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
   if (!startsName) return nameAt === at ? at + 1 : nameAt;
   const [name, nameEnd] = readName(value, nameAt);
   if (startsNumber || value[nameEnd] !== '(') return nameEnd;
-  if (!inSet && /^(?:-webkit-)?image-set$/i.test(name)) return imageSetEnd(value, nameEnd);
-  if (name.toLowerCase() !== 'url') return nameEnd + 1;
+  if (!inSet && IMAGE_SET_NAME.test(name)) return imageSetEnd(value, nameEnd);
+  if (!URL_NAME.test(name)) return nameEnd + 1;
   let argument = nameEnd + 1;
   while (argument < value.length && isCssBlank(value[argument])) argument += 1;
   const quoted = value[argument] === '"' || value[argument] === "'";
   return quoted ? nameEnd + 1 : unquotedUrlEnd(value, argument);
+}
+
+/** True when `[start, end)` is the token of a quoted-form `url(` (escapes decoded; the unquoted form runs through its body; an `image-set(` token is read whole, so it never ends at its `(`). */
+function isQuotedUrlToken(value: string, start: number, end: number): boolean {
+  return value[end - 1] === '(' && URL_NAME.test(decodeCssEscapes(value.slice(start, end - 1)));
+}
+
+/** After a quoted `url(` that ends at `at`: the end of its string (past any blanks). */
+function argumentEnd(value: string, at: number): number {
+  let argument = at;
+  while (argument < value.length && isCssBlank(value[argument])) argument += 1;
+  return stringTokenEnd(value, argument);
 }
 
 /**
@@ -506,30 +598,44 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
   let plain = start;
   const nearParen = closeParenFinder(value);
   const farParen = closeParenFinder(value);
-  let argument = false; // plain reading: the last token was a `url(` / `image-set(` that takes a string next
+  let argument = false; // plain reading: the last token was a quoted `url(` that takes a string next
   while (browser < to || plain < to) {
     if (browser < to) {
+      const token = browser;
       browser = tokenEnd(value, browser, true);
+      // a quoted `url(` that opens inside the span takes its string with it, though the string starts past the span's end
+      if (isQuotedUrlToken(value, token, browser)) browser = argumentEnd(value, browser);
       if (browser > to) to = browser;
     }
     if (plain < to) {
       const token = plain;
       plain = cappedTokenEnd(value, plain, argument, nearParen, farParen);
       if (plain > to) to = plain;
-      // blanks between a function and its string keep `argument`; only a short token can be a function opener (the test is on a bounded text, never on a long comment or string)
-      if (!isCssBlank(value[token]))
-        argument =
-          plain - token <= 160 &&
-          /^(?:url|image-set|-webkit-image-set)\($/i.test(value.slice(token, plain));
+      // blanks between a function and its string keep `argument`; a token is a function opener only when it ends at its `(`
+      if (!isCssBlank(value[token])) argument = isQuotedUrlToken(value, token, plain);
     }
   }
   return to;
 }
 
-/** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */
+/**
+ * A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed, in TWO passes. The first reads the
+ * openers a browser sees: function TOKENS (CSS Syntax tokenization, one cursor over the text: a quote opens a string only where the
+ * tokenizer opens one, so a stray quote neither hides a real request nor is read as one), with the `image-set(` strings first (that
+ * rewrites only string bodies, and a marker holds no quote, newline or backslash, so the text tokenizes the same) and the `url(` pass second (a span that drops a `)` would otherwise
+ * change how the rest tokenizes). The second SEARCHES the text for every textual `url(` / `image-set(`, so it also scrubs what a
+ * browser would not request but the recording still carries verbatim (a `url(` in a comment or a string, `xurl(`): fail closed, as
+ * before the tokenizer. It runs on the first's output. COSTS (accepted): (1) the markers the first pass wrote are longer than the
+ * secrets they replaced, so a body (or an `image-set(` string) whose text grew past `MAX_CSS_URL_CHARS` is over the bound the
+ * second time and is replaced whole (the band is a few characters per redacted value wide); (2) a first pass that rewrites a bad or
+ * closed string removes the textual `url(` the second would have matched (about 0.02% of fuzzed inputs, none of them a request).
+ */
 function scrubCss(value: string): string {
   try {
-    return scrubImageSets(scrubCssUrls(value));
+    const requested = MAY_HOLD_OPENER.test(value)
+      ? scrubCssUrls(scrubImageSets(value, false), false)
+      : value;
+    return scrubImageSets(scrubCssUrls(requested, true), true);
   } finally {
     resetCommentMemo();
   }
@@ -538,17 +644,17 @@ function scrubCss(value: string): string {
 /**
  * `image-set("/p?key=S" 1x, "/q?key=S" 2x)` (and `-webkit-image-set`) takes bare quoted strings, not only `url()`. One
  * forward pass: from each `image-set(` the strings up to its matching `)` are scrubbed, bounded by `MAX_CSS_URL_CHARS`
- * characters, and the search for the next opener resumes where this scan stopped (nothing is read twice).
+ * characters, and the search for the next opener resumes where this scan stopped.
  */
-function scrubImageSets(value: string): string {
+function scrubImageSets(value: string, search: boolean): string {
   resetCommentMemo();
-  const open = IMAGE_SET_OPENER;
-  open.lastIndex = 0;
   let out = '';
   let copied = 0;
-  for (let match = open.exec(value); match !== null; match = open.exec(value)) {
+  let resume = 0;
+  const next = search ? openerSearch(value, IMAGE_SET_OPENER) : openerFinder(value, IMAGE_SET_NAME);
+  for (let index = next(0); index >= 0; index = next(resume)) {
     let depth = 0;
-    let at = open.lastIndex;
+    let at = next.end;
     while (at < value.length) {
       const char = value[at] as string;
       if (char === '"' || char === "'") {
@@ -564,22 +670,36 @@ function scrubImageSets(value: string): string {
         }
         at = bodyEnd;
         if (end < 0) break;
-      } else if (char === '\\') {
-        at = escapeEnd(value, at) - 1; // an escaped quote or paren is not one
-      } else if (char === '/' && value[at + 1] === '*') {
-        // a comment is not CSS: its quotes pair with nothing
-        const endComment = value.indexOf('*/', at + 2);
-        if (endComment < 0) break;
-        at = endComment + 1;
-      } else if (char === '(') {
-        depth += 1;
-      } else if (char === ')') {
-        if (depth === 0) break;
-        depth -= 1;
+      } else if (search) {
+        // the fail-closed pass reads the body the way a plain character scan does (what an unreadable text still hides is its business)
+        if (char === '\\') {
+          at = escapeEnd(value, at) - 1; // an escaped quote or paren is not one
+        } else if (char === '/' && value[at + 1] === '*') {
+          // a comment is not CSS: its quotes pair with nothing
+          const endComment = commentEnd(value, at + 2);
+          if (endComment < 0) break;
+          at = endComment + 1;
+        } else if (char === '(') {
+          depth += 1;
+        } else if (char === ')') {
+          if (depth === 0) break;
+          depth -= 1;
+        }
+      } else {
+        // every other token is read as the tokenizer reads it: a comment, an unquoted url( body (a quote in it is not a string) and an
+        // escape are each ONE token, a function opener or a ( opens a nesting level, the `)` of this image-set( ends the scan
+        const end = tokenEnd(value, at, true, true);
+        if (char === ')') {
+          if (depth === 0) break;
+          depth -= 1;
+        } else if (opensGroup(value, at, end)) {
+          depth += 1;
+        }
+        at = end - 1;
       }
       at += 1;
     }
-    open.lastIndex = at;
+    resume = at;
   }
   return copied === 0 ? value : out + value.slice(copied);
 }

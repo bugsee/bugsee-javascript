@@ -169,6 +169,20 @@ const CASES: Record<string, { host: string; member: string; run: Case }> = {
       call(f, 'abc'),
     ],
   },
+  // `this`-dependent prototype methods: called with an explicit receiver, as ReflectApply does.
+  ArrayPrototypeJoin: {
+    host: 'Array.prototype',
+    member: 'join',
+    run: (f) => [callOn(f, [1, 'a', null], ','), callOn(f, [], '-'), callOn(f, ['x'], undefined)],
+  },
+  ArrayPrototypeSplice: {
+    host: 'Array.prototype',
+    member: 'splice',
+    run: (f) => {
+      const a = [1, 2, 3, 4];
+      return [callOn(f, a, 0, 2), a, callOn(f, a, 5, 1)];
+    },
+  },
   ArrayFrom: {
     host: 'Array',
     member: 'from',

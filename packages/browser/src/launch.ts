@@ -29,6 +29,7 @@ import {
   isTraceSuppression,
   mergeOriginRecorders,
   type NetworkCapture,
+  type ResourceTimingEnv,
   resolveResourceTimingInstall,
   type TraceSample,
   type TraceSuppression,
@@ -114,6 +115,7 @@ import {
   MathMin,
   NumberIsFinite,
   normalizeTimeout,
+  ObjectAssign,
   ObjectHasOwn,
   randomId,
   readCallerOptions,
@@ -1216,6 +1218,89 @@ function resourceEnvOf(
   };
 }
 
+/**
+ * The Resource Timing environment of the BOUND window (#849): its own `PerformanceObserver`, `performance` and timers. The host's
+ * globals are never used for the observer or the clock: a source built from them would describe the host document while the
+ * failed-resource source listens on the injected window, so failure claims could not match. A window without them gets no
+ * sub-resource rows (the install helper checks support). Timers carry no document data, so a window without its own falls back to
+ * the host's.
+ *
+ * Hostile windows (a throwing getter, a torn-down frame) cost only these rows: every window read is guarded through `hostRead`.
+ * What `launch()` itself needs (the support check, the time origin) is read ONCE here, so the capture source never touches the
+ * window's objects during launch; the lookups that happen later (clock, timers) are per call, like the default environment's (a
+ * fake clock installed after launch still applies), and report a failing getter ONCE.
+ * `performance` is passed in already read (the resource-error env reads it too: one read, one report).
+ */
+function resourceTimingEnvOf(
+  win: object,
+  performance: { now?: () => number; timeOrigin?: number } | undefined,
+  onError: BugseeLaunchOptions['onError'],
+): ResourceTimingEnv {
+  type Timers = {
+    setTimeout?: (callback: () => void, ms: number) => unknown;
+    clearTimeout?: (handle: unknown) => void;
+  };
+  const target = win as { PerformanceObserver?: ResourceTimingEnv['PerformanceObserver'] } & Timers;
+  const reported = new Set<string>();
+  const readOnce = <T>(name: string, read: () => T): T | undefined =>
+    hostRead(read, (error) => {
+      if (reported.has(name)) return;
+      reported.add(name);
+      reportGuarded(onError, error);
+    });
+  const observer = hostRead(() => target.PerformanceObserver, onError);
+  // Normalised inside ONE guarded read: only a real constructor whose `supportedEntryTypes` is an array listing 'resource' counts
+  // (anything else, a number, a Proxy whose `includes` throws, null, is unsupported), so the install helper's unguarded support
+  // check below can never throw on it.
+  const resourceSupported =
+    typeof observer === 'function' &&
+    hostRead(() => {
+      const types: unknown = observer.supportedEntryTypes;
+      return ArrayIsArray(types) && types.includes('resource');
+    }, onError) === true;
+  // A constructor whose static `supportedEntryTypes` is that snapshot: neither the support check nor the source reads the
+  // window's constructor again, so a getter that throws later cannot fail the launch.
+  const Snapshot = resourceSupported
+    ? (ObjectAssign(
+        function SnapshotObserver(callback: never): object {
+          return new (observer as unknown as new (cb: never) => object)(callback);
+        },
+        { supportedEntryTypes: ['resource'] },
+      ) as unknown as ResourceTimingEnv['PerformanceObserver'])
+    : undefined;
+  const hasClock = hostRead(() => typeof performance?.now === 'function', onError) === true;
+  return {
+    PerformanceObserver: Snapshot,
+    performance: hasClock
+      ? {
+          now: () => readOnce('performance.now', () => performance?.now?.call(performance)) ?? 0,
+          // Only bridge rows (a native host's anchor) use the origin; this browser composition writes stored rows.
+          timeOrigin: hostRead(() => performance?.timeOrigin, onError) ?? 0,
+        }
+      : undefined,
+    now: () => Date.now(),
+    setTimer: (callback, ms) => {
+      const set = readOnce('setTimeout', () => target.setTimeout);
+      return typeof set === 'function' ? set.call(win, callback, ms) : setTimeout(callback, ms);
+    },
+    clearTimer: (handle) => {
+      const clear = readOnce('clearTimeout', () => target.clearTimeout);
+      if (typeof clear === 'function') clear.call(win, handle);
+      else clearTimeout(handle as Parameters<typeof clearTimeout>[0]);
+    },
+  };
+}
+
+/** Add the window-bound `env` (built only when the source will exist) to the resolved Resource Timing install options; otherwise the source is off, so nothing falls back to the host's globals. */
+function withResourceTimingEnv<
+  T extends { captureResourceTiming?: boolean; resourceTiming?: object },
+>(resolved: T, wanted: boolean, env: () => ResourceTimingEnv): T {
+  if (resolved.captureResourceTiming !== true) return resolved;
+  return wanted
+    ? { ...resolved, resourceTiming: { ...resolved.resourceTiming, env: env() } }
+    : { ...resolved, captureResourceTiming: false };
+}
+
 const noop = (): void => {};
 
 // The placeholder a missing token gets: never started, and with a report dialog that opens nothing.
@@ -1899,18 +1984,23 @@ async function buildLaunchGuarded(
     client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
     const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
     const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
+    const resourceEnv = resourceEnvOf(win, options.onError);
     const network = installNetworkCapture({
       carrier,
       captureBodies,
       maxBodyBytes,
-      ...resolveResourceTimingInstall({
-        value: options.captureResourceTiming,
-        defaultOn: RESOURCE_TIMING_DEFAULT,
-        durationSec: resolved.options.get(BugseeOption.Duration, 60),
-        maxDataSizeBytes:
-          resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB) * 1024 * 1024,
-        report: (error) => reportGuarded(options.onError, error),
-      }),
+      ...withResourceTimingEnv(
+        resolveResourceTimingInstall({
+          value: options.captureResourceTiming,
+          defaultOn: RESOURCE_TIMING_DEFAULT,
+          durationSec: resolved.options.get(BugseeOption.Duration, 60),
+          maxDataSizeBytes:
+            resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB) * 1024 * 1024,
+          report: (error) => reportGuarded(options.onError, error),
+        }),
+        resolved.options.get(BugseeOption.CaptureNetwork, true),
+        () => resourceTimingEnvOf(win, resourceEnv.performance, options.onError),
+      ),
     });
     client.addCaptureProvider(network.provider);
     // Sub-resource rows (#831): their own provider (never the umbrella), the same captureNetwork gate.
@@ -1920,7 +2010,6 @@ async function buildLaunchGuarded(
     // Failed <img>/<script>/<link>/media loads fire a NON-bubbling `error` on the element: a capture-phase window listener
     // (#492) feeds a SECOND network provider, so they take the same option/redaction/filter path as fetch/xhr but never
     // reach the umbrella (its http-error detector and APM spans would take them for real fetch requests).
-    const resourceEnv = resourceEnvOf(win, options.onError);
     const resourceErrorSource =
       resourceEnv.addEventListener !== undefined
         ? createResourceErrorSource(resourceEnv as ResourceErrorEnv, {

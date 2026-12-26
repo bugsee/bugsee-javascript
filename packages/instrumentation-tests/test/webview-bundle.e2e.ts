@@ -166,7 +166,9 @@ const KB = 1024;
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
 // (2026-12-27, #843 after merging #858: measured 319,258 B raw / 110,771 B gzip full, 82,076 B raw / 29,795 B gzip frame; full gzip 109 to 110 KiB (112,640 B), full raw 313 to 314 KiB (321,536 B))
 // (2026-12-27, #843 after merging #862: measured 322,046 B raw / 111,767 B gzip full, 84,696 B raw / 30,734 B gzip frame; full raw 314 to 317 KiB (324,608 B), full gzip 110 to 111 KiB (113,664 B))
-const GZIP_BUDGET = 111 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26), to 106 by the #831 entry (2026-12-26), to 109 by the #838/#840 merge-with-#831 entry (2026-12-26)
+// (2026-12-27, #847 after merging #843: measured 325,632 B raw / 113,161 B gzip full, 84,696 B raw / 30,734 B gzip frame; full raw to 320 KiB (327,680 B), full gzip to 112 KiB (114,688 B))
+// (2026-12-27, #853 after merging #847: measured 329,133 B raw / 114,439 B gzip full, 88,143 B raw / 31,949 B gzip frame; full 324 KiB raw (331,776 B) / 113 KiB gzip (115,712 B), frame 88 KiB raw (90,112 B) / 33 KiB gzip (33,792 B))
+const GZIP_BUDGET = 113 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26), to 106 by the #831 entry (2026-12-26), to 109 by the #838/#840 merge-with-#831 entry (2026-12-26)
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -310,7 +312,7 @@ const GZIP_BUDGET = 111 * KB; // LOWERED from 105 KiB to 94 (#730 size entry bel
 // headroom), gzip 29 to 30 KiB (30,720 B, 1,649 B of headroom).
 // Re-measured after merging #834 (#831) into #838 (2026-12-26, headroom for the switch-beta PRs landing together): main alone 312,789 B raw / 108,347 B gzip; with the held-rows ring 316,641 B raw / 109,848 B gzip (+3,852 / +1,501). Raw to 312 KiB (319,488 B, +2,847 B of headroom), gzip to 109 KiB (111,616 B, +1,768 B). The frame budgets and the 1/4 ratio guard (79,208 x 4 = 316,832 against 316,641 measured: see below) are untouched.
 // (2026-12-26, #843 after merging #860: measured 317,961 B raw / 110,303 B gzip full, 81,273 B raw / 29,530 B gzip frame; 313 KiB = 320,512 B, frame 82 KiB = 83,968 B)
-const RAW_BUDGET = 318 * KB; // (2026-12-26, #831, switch-beta policy: measured + ~2 KiB headroom) measured 311,3xx B raw; 306 KiB is 313,344 B // (2026-12-26, #831, after merging #828 part 2 / main aec566050: 311,313 B raw / 107,843 B gzip against 300,697 / 103,497 on main; 305 KiB is 312,320 B) // (2026-12-27, #859: main 322,046 B raw; with the held-rows-out-of-reach change 323,3xx B, so raw headroom was 1.2 KiB: 318 KiB)
+const RAW_BUDGET = 324 * KB; // (2026-12-26, #831, switch-beta policy: measured + ~2 KiB headroom) measured 311,3xx B raw; 306 KiB is 313,344 B // (2026-12-26, #831, after merging #828 part 2 / main aec566050: 311,313 B raw / 107,843 B gzip against 300,697 / 103,497 on main; 305 KiB is 312,320 B)
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /
@@ -345,14 +347,14 @@ const RAW_BUDGET = 318 * KB; // (2026-12-26, #831, switch-beta policy: measured 
 // (2026-12-26, #831 R5, switch-beta policy) the frame starts the Resource Timing provider (pair admission, lowest priority budget, pagehide flush): 80,478 B raw / 29,275 B gzip measured against 79,208 / ~29,000 on main: raw 78 to 81 KiB (82,944 B, 2,466 B of headroom), gzip 29 to 30 KiB (30,720 B, 1,445 B of headroom). Owner decision: no strict size cap, minification stays on.
 // (2026-12-26, #856 merged with main #831 R5, measured on the merge) frame 83,794 B raw / 30,399 B gzip: raw 83 to 84 KiB (86,016 B, 2,222 B of headroom); the full bundle 317,161 B raw / 109,840 B gzip: raw 310 to 312 KiB (319,488 B, 2,327 B), gzip stays 108 KiB (110,592 B, 752 B).
 // (2026-12-27, #856 merged with main 7be4f8fc0 / #803 item 4, measured on the merge) frame 84,696 B raw / 30,734 B gzip: raw 84 to 85 KiB (87,040 B, 2,344 B of headroom), gzip stays 31 KiB (31,744 B, 1,010 B); full bundle 318,419 B raw / 110,320 B gzip: raw 312 to 313 KiB (320,512 B, 2,093 B), gzip 108 to 109 KiB (111,616 B, 1,296 B).
-const FRAME_RAW_BUDGET = 85 * KB; // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge)
+const FRAME_RAW_BUDGET = 88 * KB; // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge)
 // Re-measured with #775 (2026-12-25), no raise: 12,250 B raw / 5,016 B gzip (38 B / 104 B of headroom under 12 KiB / 5 KiB); #783 will need to raise it.
 // Raised to 5.25 KiB gzip (5,376 B) under the same approval (2026-12-25, #770): 5,016 B to 5,090 B (+74 B; 30 B of headroom under the old 5 KiB) for the same latch helper; 286 B of headroom.
 // Raised again (2026-12-26, #803, measured on the shipped sub-frame script): 16,706 B raw / 6,777 B gzip on main to 17,063 B / 6,923 B (+357 / +146), the returned-replacements set, the modifier-token list and the monotonic clock
 // in the shared latch helper. The 6.75 KiB gzip limit (6,912 B) was exceeded by 11 B: gzip only, to 7 KiB (7,168 B, 245 B of headroom). Raw stays at 17 KiB (17,408 B, 345 B of headroom).
 // (2026-12-26, #803 item 3) gzip 7.75 to 8 KiB (8,192 B): 8,014 B measured, 178 B of headroom.
 // (2026-12-26, #803 item 8, after merging main aec566050 with #837): 69,140 B raw / 24,715 B gzip against 68,128 / 24,341 on main (+1,012 / +374): the ancestor walk and the platform-first read in the shared latch helper. gzip 24 to 25 KiB (25,600 B, 885 B of headroom); raw stays at 68 KiB (69,632 B, 492 B of headroom). Owner decision: no strict WebView cap, minification stays on.
-const FRAME_GZIP_BUDGET = 32 * KB; // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge) // (2026-12-27, #859, held rows out of page reach: main measured 322,046 B raw / 111,767 B gzip full, 84,696 / 30,734 frame; with this change 323,361 / 112,324 and 85,143 / 30,930; frame gzip headroom was 814 B so 32 KiB; the other three budgets keep their headroom)
+const FRAME_GZIP_BUDGET = 33 * KB; // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge)
 
 import { buildShipped, FRAME_NAME, IIFE_ENTRY, type Shipped } from './webview-shipped';
 

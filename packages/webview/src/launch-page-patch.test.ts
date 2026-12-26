@@ -26,6 +26,8 @@ const isHeldRowsHolder = (value: object): boolean =>
 interface Session {
   /** Every row native received, newline-terminated (a string, never an array: the sink is the test's native side and runs under the traps). */
   posted: string;
+  /** What native PULLED with `drain(controlNonce)` while no sink existed (native-nonce runs only): the held rows, stamped. */
+  drained: string;
   rows: number;
   leaks: number;
   where: string;
@@ -82,6 +84,7 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
         isHeldRowsHolder,
       )
     : undefined;
+  let drained = '';
   let client: ReturnType<typeof launchWithSeams> | undefined;
   let relaunched: ReturnType<typeof launchWithSeams> | undefined;
   try {
@@ -91,7 +94,12 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
     client.event('held-1'); // (no native sink yet in the native-nonce runs: held in the ring)
     client.event('held-2');
     console.log('held-console');
-    if (variant.controlNonce) attach();
+    if (variant.controlNonce) {
+      const api = global.__bugsee_bridge as { drain(secret?: string, max?: number): string | null };
+      drained = `${api.drain('a page guess', 4000)}|${api.drain(CONTROL_NONCE, 4000)}`; // the page's wrong guess answers null; native's pull takes the held rows
+      client.event('held-after-drain'); // held again, taken by the flush once the sink exists
+      attach();
+    }
     client.event('after-attach'); // the first post after the sink exists flushes the ring
     const bridge = global.__bugsee_bridge as { control(raw: string): void; snapshot(): string };
     bridge.control(flushControl);
@@ -110,6 +118,7 @@ function runSession(patched: boolean, transport: 'android' | 'webkit', variant: 
   if (relaunched !== undefined) clients.push(relaunched);
   return {
     posted: received.text,
+    drained,
     rows: received.rows,
     leaks: traps?.leaks() ?? 0,
     where: traps?.where() ?? '',
@@ -132,7 +141,15 @@ describe('a whole WebView session under a page that patched every built-in (#859
         expect(plain.rows).toBeGreaterThan(3); // hello + the held rows + the later ones + bye: the scenario really moves rows
         expect(plain.posted).toContain(`"n":"${CAPTURE_NONCE}"`);
         if (!variant.controlNonce) expect(plain.posted).toContain('"tok":"'); // the JS-minted token really is published on hello
+        if (variant.controlNonce) {
+          expect(plain.drained.startsWith('null|{"m":[')).toBe(true); // wrong secret: null, nothing removed; right secret: the held rows
+          expect(plain.drained).toContain(CAPTURE_NONCE);
+        }
         const patched = runSession(true, transport, variant);
+        if (variant.controlNonce) {
+          expect(patched.drained.startsWith('null|{"m":[')).toBe(true);
+          expect(patched.drained).toContain(CAPTURE_NONCE);
+        }
         expect(patched.calls).toBeGreaterThan(1000); // the traps were live all along
         expect(patched.where).toBe('');
         expect(patched.leaks).toBe(0);

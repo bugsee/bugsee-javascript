@@ -69,6 +69,21 @@ function ringScenario(): string {
   take(c, 0, s3.id);
   take(c, 0, s3.id);
   take(c, 0);
+  // the pull flavour: peek (commit later), a drain with a budget that fits some rows only, aged and oversize rows
+  const d = createPendingRing();
+  const s6 = d.beginSession('k');
+  d.push(s6, hello, 0);
+  for (let i = 1; i <= 6; i += 1) d.push(s6, entry(i), i === 2 ? -10_000 : 0);
+  d.push(s6, `{"b":2,"k":"entry","t":"log","p":"${'x'.repeat(400)}"}`, 0);
+  const peeked = d.peek(0, 120, (raw) => raw);
+  out += `[peek:`;
+  for (let i = 0; i < peeked.rows.length; i += 1) out += `${peeked.rows.get(i)}|`;
+  out += `d${peeked.dropped}o${peeked.oversize}m${peeked.more}]`;
+  peeked.commit();
+  const drained = d.drain(0, 100000);
+  out += `[drain:`;
+  for (let i = 0; i < drained.rows.length; i += 1) out += `${drained.rows.get(i)}|`;
+  out += `d${drained.dropped}o${drained.oversize}m${drained.more}]`;
   const s5 = c.beginSession('other'); // drops the other key's rows
   c.push(s5, hello, 0);
   take(c, 0);
