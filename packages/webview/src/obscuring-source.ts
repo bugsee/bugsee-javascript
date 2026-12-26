@@ -455,7 +455,7 @@ export function createObscuringSource(opts: {
       const body = document.body;
       if (resizer !== undefined && body != null && body !== watchedBody) {
         watchedBody = body;
-        resizer.observe(body); // the old one stays observed; a detached element reports nothing
+        resizer.observe(body); // the old one stays observed; a detached one reports at most one 0x0 resize, change-gated
       }
     };
     // A shadow tree is its own mutation scope: observing the document never reports a change inside one.
@@ -485,7 +485,8 @@ export function createObscuringSource(opts: {
       });
       // The DOCUMENT, not `body`: its subtree is every node in the page, so a field or frame appended under <html>, into a
       // body replaced after start, or into a replaced root element is reported (#829). One observer, one batch per
-      // microtask, and the recompute behind it is the same one a body mutation already ran: no extra scan per record.
+      // microtask, and the recompute behind it is the same one a body mutation already ran: no extra scan per record. A
+      // <head>/<html> mutation (a style, a title, a theme class) is now a batch too: still one bounded scan, change-gated post.
       observer.observe(document, mutationOptions);
       detach.push(() => observer?.disconnect());
     }

@@ -158,4 +158,49 @@ describe('the obscuring source observes the whole document (#829)', () => {
     expect(observed).toEqual([document.documentElement, observed[1], next]); // once, not per batch
     src.stop();
   });
+
+  it('a batch that does not replace the body does not re-observe it', async () => {
+    const observed: unknown[] = [];
+    class FakeResize {
+      observe(el: unknown): void {
+        observed.push(el);
+      }
+      disconnect(): void {}
+    }
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: () => undefined,
+      resizeObserver: FakeResize as never,
+    });
+    src.start();
+    document.documentElement.appendChild(document.createElement('i'));
+    await tick();
+    expect(observed).toEqual([document.documentElement, document.body]);
+    src.stop();
+  });
+
+  it('survives a document with NO body: the batch still posts (a ResizeObserver refuses null)', async () => {
+    class StrictResize {
+      observe(el: unknown): void {
+        if (el == null) {
+          throw new TypeError('not an element');
+        }
+      }
+      disconnect(): void {}
+    }
+    const onChange = vi.fn();
+    const src = createObscuringSource({
+      document: document as never,
+      onChange,
+      resizeObserver: StrictResize as never,
+    });
+    src.start();
+    // ONE batch: the body goes away and a secret arrives
+    document.body.remove();
+    document.documentElement.appendChild(secret());
+    await tick();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]?.[0]).toHaveLength(1);
+    src.stop();
+  });
 });
