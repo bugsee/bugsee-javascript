@@ -218,6 +218,20 @@ describe('createRowAdmission (request-atomic)', () => {
     expect(admitted).toBe(FRAME_BUDGET.burst);
   });
 
+  it('later stages of an admitted request count toward the lifetime byte budget; its end releases the verdict', () => {
+    const a = createRowAdmission(() => 0);
+    expect(a.admit('r', 'before', 1)).toBe(true);
+    expect(a.admit('r', 'complete', FRAME_BUDGET.maxBytes)).toBe(true);
+    expect(a.admit('next', 'before', 1)).toBe(false);
+    const b = createRowAdmission(() => 0);
+    b.admit('w', 'open', 1);
+    expect(b.admit('w', 'close', 1)).toBe(true);
+    for (let i = 0; i < FRAME_BUDGET.burst; i++) {
+      b.admit(`d${i}`, 'before', 1);
+    }
+    expect(b.admit('w', 'close', 1)).toBe(false); // the ended request's verdict is gone: a stray late row is just a new request
+  });
+
   it('the lifetime byte budget refuses new requests, and a refused row is not counted', () => {
     const a = createRowAdmission(() => 0);
     expect(a.admit('big', 'before', FRAME_BUDGET.maxBytes)).toBe(true);
@@ -254,8 +268,13 @@ describe('createRowAdmission (request-atomic)', () => {
       a.admit(`id${i}`, 'before', 1);
     }
     t += 1000;
-    // id0 was evicted: it is judged again as a new request (and admitted, the bucket is full)
-    expect(a.admit('id0', 'complete', 1)).toBe(true);
+    // id0 (still in flight) was evicted, so it is judged again as a new request; with the bucket drained that is a refusal, which only
+    // an eviction can produce (without one it stays admitted)
+    for (let i = 0; i < FRAME_BUDGET.burst * 2; i++) {
+      a.admit(`drain${i}`, 'before', 1);
+    }
+    expect(a.admit('id0', 'complete', 1)).toBe(false);
+    expect(a.admit(`id${FRAME_BUDGET.maxVerdicts}`, 'complete', 1)).toBe(true); // a recent one is kept
   });
 });
 
