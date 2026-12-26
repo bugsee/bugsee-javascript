@@ -213,12 +213,17 @@ function scrubCssUrls(value: string): string {
       continue;
     }
     let close = closeParen(bodyStart);
-    if (close !== -1) {
+    if (
+      close !== -1 &&
+      value.slice(bodyStart, close).includes('(') &&
+      !DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))
+    ) {
       // `url(/img/a(1).png?key=S)`: not a valid unquoted url, but its text is still a URL-shaped value carrying a secret. Read
-      // to the `)` that BALANCES this `url(` (an unbalanced one keeps the first-`)` end), so the whole tail is scrubbed
+      // to the `)` that BALANCES this `url(`; with none (an unbalanced `(`, or a quote or comment that swallowed it) the rest of the text is
+      // the body, as for an unclosed url( (fail closed). An inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
       parenMatches ??= matchParens(value);
       const balanced = parenMatches[bodyStart - 1] as number;
-      if (balanced !== -1) close = balanced;
+      close = balanced === -1 ? value.length : balanced;
     }
     if (close === -1) {
       // no `)` anywhere after this point; an unclosed `url(` at the end of the text is still a request (CSS Syntax), so
@@ -252,22 +257,44 @@ function scrubCssUrls(value: string): string {
 }
 
 /**
- * For every unescaped `(` of `value`, the index of its balancing unescaped `)`, or -1 (and -1 at every other index). One
- * forward pass with a stack, so the answer for any `url(` is a lookup, never a rescan.
+ * For every `(` of `value` that is code (not escaped, not inside a string or a comment), the index of its balancing `)`, or -1
+ * (and -1 at every other index). One forward pass with a stack, so the answer for any `url(` is a lookup, never a rescan. A
+ * string ends at its quote or an unescaped newline (CSS: a bad string), a comment at its `*` + `/`; an unterminated comment ends
+ * the pass (what follows is not code, and an opener inside it stays unmatched, which the caller reads as "scrub the rest").
  */
 function matchParens(value: string): Int32Array {
   const matches = new Int32Array(value.length).fill(-1);
   const open: number[] = [];
   for (let at = 0; at < value.length; at += 1) {
     const char = value[at];
-    if (char === '\\') at += 1;
-    else if (char === '(') open.push(at);
-    else if (char === ')') {
+    if (char === '\\') {
+      at += 1;
+    } else if (char === '(') {
+      open.push(at);
+    } else if (char === ')') {
       const start = open.pop();
       if (start !== undefined) matches[start] = at;
+    } else if (char === '"' || char === "'") {
+      at = stringEnd(value, at);
+    } else if (char === '/' && value[at + 1] === '*') {
+      const end = value.indexOf('*/', at + 2);
+      if (end < 0) break;
+      at = end + 1;
     }
   }
   return matches;
+}
+
+/** Where the string opened at `open` ends: its closing quote, or the newline that ends a bad string, or the end of the text. */
+function stringEnd(value: string, open: number): number {
+  const quote = value[open];
+  for (let at = open + 1; at < value.length; at += 1) {
+    const char = value[at];
+    if (char === '\\') at += 1;
+    else if (char === quote) return at;
+    else if (char === '\n' || char === '\r' || char === '\f') return at;
+  }
+  return value.length;
 }
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */

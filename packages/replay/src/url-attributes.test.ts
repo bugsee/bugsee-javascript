@@ -300,7 +300,11 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['blank-only body', 'a:url(   )', 'a:url(   )'],
     ['unclosed (still a request)', 'a:url(/b.png?key=S1', `a:url(/b.png?key=${R}`],
     ['unclosed with a quote', 'a:url("/b.png?key=S1', `a:url("/b.png?key=${R}`],
-    ['unclosed then a closed one', 'a:url( b:url(/y?key=S1)', `a:url( b:url(/y?key=${R})`],
+    [
+      'unclosed then a closed one (read to the end of the text)',
+      'a:url( b:url(/y?key=S1)',
+      `a:url( b:url(/y?key=${R}`,
+    ],
     ['a lone opening quote', 'a:url("/b.png?key=S1)', 'a:url("/b.png?key=S1)'],
   ])('%s', (_label, input, expected) => {
     const out = scrubbed(input);
@@ -423,9 +427,21 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['two balanced pairs', 'a:url(/a(1)/b(2).png?code=S1)', `a:url(/a(1)/b(2).png?code=${R})`],
     ['nested pairs', 'a:url(/a((1)).png?key=S1)', `a:url(/a((1)).png?key=${R})`],
     ['a pair in the query value', 'a:url(/i?a=(x)&key=S1)', `a:url(/i?a=(x)&key=${R})`],
-    ['a pair, then another unquoted url', 'a:url(/a(1).png?key=S1),url(/b?key=S2)', `a:url(/a(1).png?key=${R}),url(/b?key=${R})`],
-    ['an escaped paren beside a pair', 'a:url(/a\\((1).png?key=S1)', `a:url(/a\\((1).png?key=${R})`],
-    ['a pair and blanks around the body', 'a:url(  /a(1).png?key=S1  )', `a:url(  /a(1).png?key=${R}  )`],
+    [
+      'a pair, then another unquoted url',
+      'a:url(/a(1).png?key=S1),url(/b?key=S2)',
+      `a:url(/a(1).png?key=${R}),url(/b?key=${R})`,
+    ],
+    [
+      'an escaped paren beside a pair',
+      'a:url(/a\\((1).png?key=S1)',
+      `a:url(/a\\((1).png?key=${R})`,
+    ],
+    [
+      'a pair and blanks around the body',
+      'a:url(  /a(1).png?key=S1  )',
+      `a:url(  /a(1).png?key=${R}  )`,
+    ],
     ['an upper case opener', 'a:URL(/a(1).png?key=S1)', `a:URL(/a(1).png?key=${R})`],
     ['a balanced pair with nothing to scrub', 'a:url(/a(1).png?v=2)', 'a:url(/a(1).png?v=2)'],
     ['a pair at the very start of the body', 'a:url((1).png?key=S1)', `a:url((1).png?key=${R})`],
@@ -436,14 +452,47 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
   it.each([
     ['an unbalanced ( in the body', 'a:url(/a(1.png?key=S1)'],
     ['an unbalanced ( then more css', 'a:url(/a(1.png?key=S1);b:c'],
+    ['an inner pair, then an unbalanced (', 'a:url(/a(1(2).png?key=S1)'],
+    ['an inner pair, then an unbalanced ( and more css', 'a:url(/a(1(2).png?key=S1);b:c'],
     ['a pair whose closing paren is escaped', 'a:url(/a(1\\).png?key=S1)'],
+    ['an unclosed url( holding a pair, at the end of the text', 'a:url(/a(1).png?key=S1'],
     ['an unbalanced ( at the end of the text', 'a:url(/a(1.png?key=S1'],
-  ])('an unquoted body with an unbalanced parenthesis still loses its secret: %s', (_label, input) => {
+    ['a ) inside quotes in an unquoted body', 'a:url(/a(")").png?key=S1)'],
+    ['a ( inside quotes in an unquoted body', "a:url(/a('(').png?key=S1)"],
+    ['a lone quote in an unquoted body', "a:url(/a(1)'.png?key=S1)"],
+    ['an unclosed url( with a nested url(', 'a:url( b:url(/y?key=S1)'],
+    ['a nested quoted url inside a pair', 'a:url(/x(1) b:url("/c?key=S1"))'],
+  ])('an unquoted body that is not well formed still loses its secret: %s', (_label, input) => {
     expect(scrubbed(input)).not.toContain('S1');
   });
 
-  it('a nested url( inside an unclosed one keeps the previous result', () => {
-    expect(scrubbed('a:url( b:url(/y?key=S1)')).toBe(`a:url( b:url(/y?key=${R})`);
+  it.each([
+    ['a data: body with a pair, then a sibling url', 'a:url(data:x(1) 1x, url(/c?token=S1) 2x)'],
+    ['a data: body with a pair, then a nested url', 'a:url(data:x(1);b:url(/c?key=S1))'],
+    ['a blob: body with a pair, then a sibling url', 'a:url(blob:x(1) 1x, url(/c?token=S1) 2x)'],
+  ])('%s: the inline image is kept and the next url() is still scrubbed', (_label, input) => {
+    const out = scrubbed(input);
+    expect(out).not.toContain('S1');
+    expect(out).toContain(
+      input.slice(0, input.indexOf(', url(') > 0 ? input.indexOf(', url(') : input.indexOf(';b:')),
+    );
+  });
+
+  it('quotes, comments and strings elsewhere do not misplace the balance', () => {
+    expect(scrubbed("/* don't */a:url(/b.png?key=S1);c:d")).toBe(
+      `/* don't */a:url(/b.png?key=${R});c:d`,
+    );
+    expect(scrubbed('f:"a(";b:url(/a(1).png?key=S1);c:d')).toBe(
+      `f:"a(";b:url(/a(1).png?key=${R});c:d`,
+    );
+    expect(scrubbed("f:'a)';b:url(/a(1).png?key=S1)")).toBe(`f:'a)';b:url(/a(1).png?key=${R})`);
+    expect(scrubbed('/* ( */b:url(/a(1).png?key=S1)')).toBe(`/* ( */b:url(/a(1).png?key=${R})`);
+    // an unterminated string ends at the newline, so the url on the next line is still read
+    expect(scrubbed('f:"a(\nb:url(/a(1).png?key=S1)')).toBe(`f:"a(\nb:url(/a(1).png?key=${R})`);
+    // an unterminated comment before a url( with no paren of its own: that body still ends at its first )
+    expect(scrubbed('/* x a:url(/b.png?key=S1);c:d')).toBe(`/* x a:url(/b.png?key=${R});c:d`);
+    // an unterminated comment: the url( inside it is not code, so it is read to the end of the text (fail closed)
+    expect(scrubbed('/* url(/a(1).png?key=S1)')).not.toContain('S1');
   });
 
   it('a balanced body longer than the bound is replaced whole', () => {
@@ -462,39 +511,70 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       'url(a(1))'.repeat(100_000),
       `${'url('.repeat(50_000)}${')'.repeat(50_000)}`,
       `${'('.repeat(100_000)}url(a(1).png?key=S1)`,
+      `${'url(data:x('.repeat(30_000)})`,
     ]) {
       const out = scrubbed(style);
       expect(out.length).toBeGreaterThan(0);
     }
   });
 
-  it('fuzz: no secret survives in any url( whose parentheses are balanced', () => {
+  it('fuzz: no secret survives in an unquoted url( whose body never holds a stray )', () => {
     // deterministic LCG, no Math.random
     let seed = 12345;
     const next = (n: number): number => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed % n;
     };
-    const atoms = ['a', '/', '.', '(1)', '((x))', '(', ')', '\\(', '\\)', '%20', '-', '_'];
-    for (let round = 0; round < 3000; round += 1) {
+    const atoms = [
+      'a',
+      '/',
+      '.',
+      '(1)',
+      '((x))',
+      '(',
+      '\\(',
+      '\\)',
+      '%20',
+      '-',
+      '_',
+      '"',
+      "'",
+      '/*',
+      '*/',
+    ];
+    const tails = [
+      '',
+      ')',
+      ');b:c',
+      '),url(/z?key=SECRETTAIL)',
+      ');f:"x(";g:url(/z?key=SECRETTAIL)',
+    ];
+    let checked = 0;
+    for (let round = 0; round < 6000; round += 1) {
       let body = '';
       for (let count = next(8); count > 0; count -= 1) body += atoms[next(atoms.length)];
-      const balanced = (() => {
-        let depth = 0;
-        for (let i = 0; i < body.length; i += 1) {
-          if (body[i] === '\\') i += 1;
-          else if (body[i] === '(') depth += 1;
-          else if (body[i] === ')') {
-            if (depth === 0) return false;
-            depth -= 1;
-          }
+      // a stray ) (one with no ( to close in this body) can legitimately end the url early: not generated
+      let depth = 0;
+      let stray = false;
+      for (let i = 0; i < body.length; i += 1) {
+        if (body[i] === '\\') i += 1;
+        else if (body[i] === '(') depth += 1;
+        else if (body[i] === ')') {
+          if (depth === 0) stray = true;
+          else depth -= 1;
         }
-        return depth === 0;
-      })();
-      if (!balanced) continue;
-      const input = `x:url(/p${body}.png?key=SECRETFUZZ)`;
-      expect(scrubbed(input), input).not.toContain('SECRETFUZZ');
+      }
+      if (stray) continue;
+      const tail = tails[next(tails.length)] as string;
+      const input = `x:url(/p${body}.png?key=SECRETFUZZ${tail}`;
+      const out = scrubbed(input);
+      expect(out, input).not.toContain('SECRETFUZZ');
+      if (tail.includes('SECRETTAIL') && depth === 0 && !/["'/*]/.test(body)) {
+        expect(out, input).not.toContain('SECRETTAIL');
+      }
+      checked += 1;
     }
+    expect(checked).toBeGreaterThan(1000);
   });
 
   it('an over-long quoted url() body with an embedded ) is replaced whole, not cut at the paren', () => {
