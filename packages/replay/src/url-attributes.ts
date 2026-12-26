@@ -76,13 +76,14 @@ const REFRESH_PREFIX = /^\s*\d+(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?['"]?/i;
 function escapedOpener(letters: readonly string[]): RegExp {
   const letter = (char: string): string => {
     if (!/[a-z]/i.test(char)) return `\\\\?${char === '-' ? '\\-' : char}`;
-    const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})[ \\t\\n\\r\\f]?`;
+    const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})(?:\\r\\n|[ \\t\\n\\r\\f])?`;
     return /[a-f]/i.test(char) ? `(?:${char}|${hex})` : `(?:${char}|\\\\${char}|${hex})`;
   };
   return new RegExp(`${letters.map(letter).join('')}\\(`, 'gi');
 }
 const URL_OPENER = escapedOpener(['u', 'r', 'l']);
 const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']);
+const URL_OPENER_IN = new RegExp(URL_OPENER.source, 'i'); // not global: a plain test, no cursor
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -149,9 +150,12 @@ function scrubSrcset(value: string): string {
  * Run the URL sanitizer over every `url(...)` of a CSS text. A LINEAR scan, not a regex: an unclosed `url(` followed by
  * blanks made the previous pattern backtrack catastrophically (seconds for a few thousand blanks, on untrusted inline
  * styles). Each `)` is looked up once (the next one is cached until the scan passes it), and a body longer than
- * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone.
+ * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone. An UNQUOTED body with parentheses of its own
+ * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
+ * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes.
  */
 function scrubCssUrls(value: string): string {
+  resetCommentMemo();
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
   const open = URL_OPENER;
   open.lastIndex = 0;
@@ -168,17 +172,8 @@ function scrubCssUrls(value: string): string {
   }
   let out = '';
   let copied = 0;
-  let nextClose = -2; // -2: not looked up yet, -1: there is none
-  /** The next UNESCAPED `)` at or after `position`, looked up once per `)` (the answer is cached until the scan passes it). */
-  const closeParen = (position: number): number => {
-    if (nextClose !== -1 && nextClose < position) {
-      nextClose = value.indexOf(')', position);
-      while (nextClose !== -1 && isEscaped(value, nextClose)) {
-        nextClose = value.indexOf(')', nextClose + 1);
-      }
-    }
-    return nextClose;
-  };
+  const closeParen = closeParenFinder(value); // for the start of each body (the positions only grow)
+  const farCloseParen = closeParenFinder(value); // for one body length further on (grows too, but is its own sequence)
   while (from >= 0) {
     const bodyStart = from + openLength;
     let first = bodyStart;
@@ -201,7 +196,9 @@ function scrubCssUrls(value: string): string {
       const end = closingQuote(value, first);
       const bodyEnd = end < 0 ? value.length : end;
       const body = value.slice(first + 1, bodyEnd);
-      const next = scrubQuotedBody(body);
+      // a string that never closes, or that a newline ends (a bad string), is not a URL: replaced whole (fail closed), not read as one
+      const closed = end >= 0 && value[end] === quoteChar;
+      const next = scrubStringBody(body, closed);
       if (next !== body) {
         out += `${value.slice(copied, first + 1)}${next}`;
         copied = bodyEnd;
@@ -210,12 +207,41 @@ function scrubCssUrls(value: string): string {
       continue;
     }
     let close = closeParen(bodyStart);
+    const firstClose = close;
+    let unreadable = false; // true: where this body ends cannot be told, so one body length plus up to the next unescaped `)` is replaced, not read as a URL
+    if (
+      close !== -1 &&
+      value.slice(bodyStart, close).includes('(') &&
+      !DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))
+    ) {
+      // `url(/img/a(1).png?key=S)`: not a valid unquoted url, but its text is still a URL-shaped value carrying a secret. Read
+      // to the `)` that BALANCES this `url(`. With none (an unbalanced `(`), or with a quote in the body (a reader that takes it
+      // for a string pairs the parens differently), one body length of text plus up to the next unescaped `)` is REPLACED (fail closed: it is not a URL, so the URL sanitizer cannot be trusted to find a secret in it), and scanning resumes after it. An
+      // inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
+      const balanced = balancedClose(value, bodyStart);
+      // the browser ends this url at its FIRST `)`: when a url( opens between that `)` and the balancing one (an image-set( argument that is a string has a quote, so it is not read here either), it is a
+      // request of its own that reading the whole span as one URL would hide, so the span is not read (fail closed, as below)
+      if (
+        balanced === -1 ||
+        URL_OPENER_IN.test(value.slice(firstClose + 1, balanced)) // the body holds a ( before the first ), so the balancing ) is past it
+      ) {
+        // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( that opens inside it and reaches past it extends it below
+        const further = farCloseParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
+        // the span ends where the parens balance when quotes are not read (`url(/img/Bob's(1).png)` ends at its last `)`, so the
+        // rest of a stylesheet is kept); with none (an unbalanced `(`) it is one body length on, up to the next `)`, else the end
+        const literal = balancedClose(value, bodyStart, true);
+        close = literal !== -1 ? literal : further !== -1 ? further : value.length;
+        unreadable = true;
+      } else {
+        close = balanced;
+      }
+    }
     if (close === -1) {
       // no `)` anywhere after this point; an unclosed `url(` at the end of the text is still a request (CSS Syntax), so
       // the rest of the text is its body (the length bound below applies)
       close = value.length;
     }
-    if (close - bodyStart <= MAX_CSS_URL_CHARS) {
+    if (!unreadable && close - bodyStart <= MAX_CSS_URL_CHARS) {
       const raw = value.slice(bodyStart, close);
       const trimmed = raw.trim();
       const lead = raw.slice(0, raw.indexOf(trimmed === '' ? raw : trimmed));
@@ -232,6 +258,8 @@ function scrubCssUrls(value: string): string {
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
         from = find(bodyStart);
       } else {
+        // a token that starts inside the span and ends past it extends it
+        close = extendSpan(value, bodyStart, close, firstClose);
         out += `${value.slice(copied, bodyStart)}${OVERSIZE_REPLACEMENT}`;
         copied = close;
         from = find(close);
@@ -241,9 +269,270 @@ function scrubCssUrls(value: string): string {
   return copied === 0 ? value : out + value.slice(copied);
 }
 
+/**
+ * The `)` that balances the `url(` whose body starts at `bodyStart`, counting every unescaped paren literally (quotes and
+ * comments are plain characters inside an unquoted url: skipping them could hide a `(` and end the url early, whereas
+ * counting can only read too far). -1 when there is none within `MAX_CSS_URL_CHARS`, or when a quote shows up first (a reader
+ * that takes it for a string pairs the parens differently): the body is then unreadable. O(1) memory, and the caller
+ * consumes everything scanned here, so a whole text is still read once.
+ */
+function balancedClose(value: string, bodyStart: number, quoteBlind = false): number {
+  const limit = MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS + 1);
+  let depth = 1;
+  for (let at = bodyStart; at < limit; at += 1) {
+    const char = value[at];
+    if (char === '\\') at += 1;
+    else if (!quoteBlind && (char === '"' || char === "'")) return -1;
+    else if (char === '(') depth += 1;
+    else if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return at;
+    }
+  }
+  return -1;
+}
+
+/**
+ * A lookup of the next UNESCAPED `)` at or after a position, answered once per `)` (the answer is cached until the queries pass
+ * it). The positions asked MUST NOT go backwards on one finder; two sequences that interleave need one finder each.
+ */
+function closeParenFinder(value: string): (position: number) => number {
+  let next = -2; // -2: not looked up yet, -1: there is none
+  return (position) => {
+    if (next !== -1 && next < position) {
+      next = value.indexOf(')', position);
+      while (next !== -1 && isEscaped(value, next)) {
+        next = value.indexOf(')', next + 1);
+      }
+    }
+    return next;
+  };
+}
+
+const isCssNewline = (char: string | undefined): boolean =>
+  char === '\n' || char === '\r' || char === '\f';
+const isCssBlank = (char: string | undefined): boolean =>
+  char === ' ' || char === '\t' || isCssNewline(char);
+const isHexDigit = (char: string | undefined): boolean =>
+  char !== undefined && /^[0-9a-fA-F]$/.test(char);
+const isNameStart = (char: string | undefined): boolean =>
+  char !== undefined && (/^[A-Za-z_]$/.test(char) || char.charCodeAt(0) >= 0x80);
+const isNameChar = (char: string | undefined): boolean =>
+  isNameStart(char) || (char !== undefined && /^[0-9-]$/.test(char));
+/** A `\` that starts an escape (it does not before a newline or at the end of the text). */
+const isValidEscape = (value: string, at: number): boolean =>
+  value[at] === '\\' && at + 1 < value.length && !isCssNewline(value[at + 1]);
+
+/** After the `\` at `at - 1`: the character an escape stands for and where it ends (a hex escape takes up to six digits and one blank). */
+function readEscape(value: string, at: number): [string, number] {
+  if (!isHexDigit(value[at])) return [value[at] ?? '\ufffd', at + 1];
+  let end = at;
+  while (end < value.length && end - at < 6 && isHexDigit(value[end])) end += 1;
+  const code = NumberParseInt(value.slice(at, end), 16);
+  if (isCssBlank(value[end])) end += value[end] === '\r' && value[end + 1] === '\n' ? 2 : 1;
+  return [code > 0 && code <= 0x10ffff ? StringFromCodePoint(code) : '\ufffd', end];
+}
+
+/** The name (escapes decoded) that starts at `at`, and where it ends. */
+function readName(value: string, at: number): [string, number] {
+  let name = '';
+  let end = at;
+  while (end < value.length) {
+    if (isNameChar(value[end])) {
+      name += value[end];
+      end += 1;
+    } else if (isValidEscape(value, end)) {
+      const [char, next] = readEscape(value, end + 1);
+      name += char;
+      end = next;
+    } else break;
+  }
+  return [name, end];
+}
+
+/** Where the escape that starts with the `\\` at `at` ends: a backslash-newline is one escape (CRLF counts as one newline), a hex escape takes its blank, a lone `\\` at the end of the text ends there. */
+function escapeEnd(value: string, at: number): number {
+  if (at + 1 >= value.length) return value.length;
+  if (isCssNewline(value[at + 1]))
+    return at + (value[at + 1] === '\r' && value[at + 2] === '\n' ? 3 : 2);
+  return readEscape(value, at + 1)[1];
+}
+
+/** Where a string token that opens at `open` ends: after its closing quote, before an unescaped newline (a bad string), or at the end of the text. */
+function stringTokenEnd(value: string, open: number): number {
+  const quote = value[open];
+  let at = open + 1;
+  while (at < value.length) {
+    const char = value[at];
+    if (char === quote) return at + 1;
+    if (isCssNewline(char)) return at;
+    if (char === '\\') at = escapeEnd(value, at);
+    else at += 1;
+  }
+  return value.length;
+}
+
+/** After the `(` of an unquoted `url(`: the end of its token. A good one and a bad one both end after the first unescaped `)` (or at the end of the text). */
+function unquotedUrlEnd(value: string, bodyStart: number): number {
+  let at = bodyStart;
+  while (at < value.length) {
+    if (value[at] === ')') return at + 1;
+    at += isValidEscape(value, at) ? readEscape(value, at + 1)[1] - at : 1;
+  }
+  return value.length;
+}
+
+/**
+ * `tokenEnd` for the plain reading, where a comment that never closes, or that closes only far away (a `/*` in what may well be
+ * a path), would take the rest of a stylesheet with it. An unclosed one ends at the first `)` at or after its start, one longer
+ * than a body length at the first `)` at or after one body length into it (the browser reading stays the authority past that).
+ * Strings are not capped: a first `url(` that is not a real token (`xurl(`) would hide what a capped string covers. `near` and
+ * `far` are `)` finders for the two (each only moves forward), so a run of unclosed comments costs one look-up each.
+ */
+function cappedTokenEnd(
+  value: string,
+  at: number,
+  quoteIsString: boolean,
+  near: (position: number) => number,
+  far: (position: number) => number,
+): number {
+  const end = tokenEnd(value, at, quoteIsString);
+  if (value[at] !== '/' || value[at + 1] !== '*') return end;
+  const closed = end - at >= 4 && value[end - 1] === '/' && value[end - 2] === '*';
+  if (closed && end - at <= MAX_CSS_URL_CHARS) return end;
+  const paren = closed ? far(at + MAX_CSS_URL_CHARS) : near(at + 1);
+  return paren === -1 ? end : MathMin(end, paren); // the `)` itself stays outside it
+}
+
+/**
+ * The end of an `image-set(` whose `(` is at `open`: after its balancing `)`, or the end of the text when no `)` balances it within two body lengths (fail closed). Its
+ * arguments are strings a browser requests, so a span that swallows its opener must cover them all.
+ */
+function imageSetEnd(value: string, open: number): number {
+  const limit = MathMin(value.length, open + 2 * MAX_CSS_URL_CHARS);
+  let depth = 1;
+  let at = open + 1;
+  while (at < limit) {
+    const end = tokenEnd(value, at, true, true);
+    if (end === at + 1 && value[at] === ')') depth -= 1;
+    else if (value[end - 1] === '(') depth += 1; // a ( or a function opener (a bad string that ends in one only makes this longer)
+    at = end;
+    if (depth === 0) return at;
+  }
+  return value.length; // not closed within two body lengths: fail closed, the rest of the text is covered
+}
+
+const commentMemo = { none: Number.POSITIVE_INFINITY, lo: -1, idx: -1 };
+
+/** The memo belongs to ONE text: it is cleared when a scan of a text starts and ends (it never keeps a stylesheet alive). */
+function resetCommentMemo(): void {
+  commentMemo.none = Number.POSITIVE_INFINITY;
+  commentMemo.lo = -1;
+  commentMemo.idx = -1;
+}
+
+/**
+ * The index of the first comment terminator at or after `from` (-1: none). Remembers the last answer (and the earliest position known to have
+ * none after it), so a run of comments that never close (`/*)/*)/*)`) costs one search, not one per comment.
+ */
+function commentEnd(value: string, from: number): number {
+  const memo = commentMemo;
+  if (from >= memo.none) return -1;
+  if (memo.idx >= from && from >= memo.lo) return memo.idx;
+  const index = value.indexOf('*/', from);
+  if (index === -1) memo.none = from;
+  else {
+    memo.lo = from;
+    memo.idx = index;
+  }
+  return index;
+}
+
+/**
+ * The end of the token that starts at `at` (CSS Syntax tokenization, enough of it): a comment, a string, an identifier or
+ * function name (an unquoted `url(` runs through its body), a number, or one character. A bad url and a quote inside an
+ * unquoted url body are read as the browser reads them: the url ends at its first `)`, and the quote is part of it.
+ */
+function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = false): number {
+  const char = value[at];
+  if (char === '/' && value[at + 1] === '*') {
+    const close = commentEnd(value, at + 2);
+    return close === -1 ? value.length : close + 2;
+  }
+  if (char === '"' || char === "'") return quoteIsString ? stringTokenEnd(value, at) : at + 1;
+  const next = value[at + 1];
+  const startsNumber =
+    (char !== undefined && /^[0-9]$/.test(char)) ||
+    ((char === '+' || char === '-' || char === '.') && next !== undefined && /^[0-9]$/.test(next));
+  let nameAt = at;
+  if (startsNumber) {
+    nameAt = at + 1;
+    while (nameAt < value.length && /^[0-9.]$/.test(value[nameAt] as string)) nameAt += 1;
+    if (value[nameAt] === '%') return nameAt + 1;
+  }
+  const dash = value[nameAt] === '-';
+  const startsName =
+    isNameStart(value[nameAt]) ||
+    isValidEscape(value, nameAt) ||
+    (dash &&
+      (isNameStart(value[nameAt + 1]) ||
+        value[nameAt + 1] === '-' ||
+        isValidEscape(value, nameAt + 1)));
+  if (!startsName) return nameAt === at ? at + 1 : nameAt;
+  const [name, nameEnd] = readName(value, nameAt);
+  if (startsNumber || value[nameEnd] !== '(') return nameEnd;
+  if (!inSet && /^(?:-webkit-)?image-set$/i.test(name)) return imageSetEnd(value, nameEnd);
+  if (name.toLowerCase() !== 'url') return nameEnd + 1;
+  let argument = nameEnd + 1;
+  while (argument < value.length && isCssBlank(value[argument])) argument += 1;
+  const quoted = value[argument] === '"' || value[argument] === "'";
+  return quoted ? nameEnd + 1 : unquotedUrlEnd(value, argument);
+}
+
+/**
+ * The end of a span `[start, end)` that is about to be replaced as unreadable or over-long. `to` grows to the end of every
+ * token that starts before it and ends after it (a string, a comment, a url( that opens inside the span and runs past it),
+ * so everything a browser could request that starts inside the span is inside it. Two tokenizations of the same text run, and
+ * `to` is the furthest either reaches: the BROWSER'S (from `firstClose`, the first unescaped `)` at or after `start`, which
+ * ends its reading of the url whose body is replaced: a quote inside that body is plain text there, so a quote that follows
+ * is the start of a string) and a plain one from `start` (as if that body were ordinary CSS: a url( inside it is read as a
+ * url( and its parens balance). A quote is never guessed to pair with another: each reading applies the tokenizer's rule.
+ * `to` only ever grows (text already inside the span is never un-redacted), each cursor only moves forward, and every
+ * character is read a constant number of times, with no state besides `to` and the two positions.
+ */
+function extendSpan(value: string, start: number, end: number, firstClose: number): number {
+  let to = end;
+  let browser = firstClose === -1 ? value.length : firstClose;
+  let plain = start;
+  const nearParen = closeParenFinder(value);
+  const farParen = closeParenFinder(value);
+  let argument = false; // plain reading: the last token was a `url(` / `image-set(` that takes a string next
+  while (browser < to || plain < to) {
+    if (browser < to) {
+      browser = tokenEnd(value, browser, true);
+      if (browser > to) to = browser;
+    }
+    if (plain < to) {
+      const token = plain;
+      plain = cappedTokenEnd(value, plain, argument, nearParen, farParen);
+      if (plain > to) to = plain;
+      // blanks between a function and its string keep `argument`; only a short token can be a function opener (the test is on a bounded text, never on a long comment or string)
+      if (!isCssBlank(value[token]))
+        argument =
+          plain - token <= 160 &&
+          /^(?:url|image-set|-webkit-image-set)\($/i.test(value.slice(token, plain));
+    }
+  }
+  return to;
+}
+
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */
 function scrubCss(value: string): string {
-  return scrubImageSets(scrubCssUrls(value));
+  try {
+    return scrubImageSets(scrubCssUrls(value));
+  } finally {
+    resetCommentMemo();
+  }
 }
 
 /**
@@ -252,6 +541,7 @@ function scrubCss(value: string): string {
  * characters, and the search for the next opener resumes where this scan stopped (nothing is read twice).
  */
 function scrubImageSets(value: string): string {
+  resetCommentMemo();
   const open = IMAGE_SET_OPENER;
   open.lastIndex = 0;
   let out = '';
@@ -266,13 +556,16 @@ function scrubImageSets(value: string): string {
         const bodyEnd = end < 0 ? value.length : end; // unclosed: a string token at the end of the text is still a request
         const body = value.slice(at + 1, bodyEnd);
         // over the bound: not read, so not trusted (replaced whole; a `data:` / `blob:` image is kept)
-        const next = scrubQuotedBody(body);
+        const closed = end >= 0 && value[end] === char; // a string that never closes or that a newline ends is replaced whole, as for a url()
+        const next = scrubStringBody(body, closed);
         if (next !== body) {
           out += `${value.slice(copied, at + 1)}${next}`;
           copied = bodyEnd;
         }
         at = bodyEnd;
         if (end < 0) break;
+      } else if (char === '\\') {
+        at = escapeEnd(value, at) - 1; // an escaped quote or paren is not one
       } else if (char === '/' && value[at + 1] === '*') {
         // a comment is not CSS: its quotes pair with nothing
         const endComment = value.indexOf('*/', at + 2);
@@ -292,6 +585,16 @@ function scrubImageSets(value: string): string {
 }
 
 /** The text of one quoted CSS string body, scrubbed: over-long is replaced whole (a `data:` / `blob:` image is kept). */
+/**
+ * A string body, scrubbed. One that is not closed by its quote (it ends at a newline or at the end of the text: a bad string, never
+ * a request) is not read as a URL: it is replaced whole, by the marker, or by nothing when it is shorter than the marker (so the
+ * output never grows by more than a constant per string). A `data:` / `blob:` image is kept.
+ */
+function scrubStringBody(body: string, closed: boolean): string {
+  if (closed || DATA_OR_BLOB.test(body.slice(0, 64))) return scrubQuotedBody(body);
+  return body.length < OVERSIZE_REPLACEMENT.length ? '' : OVERSIZE_REPLACEMENT;
+}
+
 function scrubQuotedBody(body: string): string {
   if (body.length <= MAX_CSS_URL_CHARS) return scrubCssUrl(body);
   return DATA_OR_BLOB.test(body.slice(0, 64)) ? body : OVERSIZE_REPLACEMENT;
@@ -301,8 +604,9 @@ function scrubQuotedBody(body: string): string {
 function closingQuote(value: string, open: number): number {
   const quote = value[open];
   for (let at = open + 1; at < value.length; at += 1) {
-    if (value[at] === '\\') at += 1;
+    if (value[at] === '\\') at = escapeEnd(value, at) - 1;
     else if (value[at] === quote) return at;
+    else if (isCssNewline(value[at])) return at; // a string ends at an unescaped newline (a bad string): it never pairs with a quote on a later line
   }
   return -1;
 }
@@ -329,10 +633,12 @@ function quotedSpan(
   for (let at = open + 1; at < limit; at += 1) {
     const char = value[at];
     if (char === '\\') {
-      at += 1;
+      at = escapeEnd(value, at) - 1;
     } else if (char === quote) {
       end = at;
       break;
+    } else if (isCssNewline(char)) {
+      break; // a bad string: read by the unclosed-quote path below, which ends it at the newline
     }
   }
   if (end < 0) {
