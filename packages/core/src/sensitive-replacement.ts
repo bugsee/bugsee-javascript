@@ -496,8 +496,7 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   }
   if (where) {
     // a toggle swaps one lone field for one lone field; a form or a page replaced is a transition, held by lease only
-    const forGood =
-      mem.loneLoss.get(lostAt) === true && isLoneField(entry.node);
+    const forGood = mem.loneLoss.get(lostAt) === true && isLoneField(entry.node);
     for (const input of inputs) {
       take(mem, input, now, forGood);
     }
