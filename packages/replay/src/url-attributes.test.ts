@@ -730,8 +730,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     expect(scrubbed("f:'a)';b:url(/a(1).png?key=S1)")).toBe(`f:'a)';b:url(/a(1).png?key=${R})`);
     expect(scrubbed('/* ( */b:url(/a(1).png?key=S1)')).toBe(`/* ( */b:url(/a(1).png?key=${R})`);
     expect(scrubbed('f:"a(\nb:url(/a(1).png?key=S1)')).toBe(`f:"a(\nb:url(/a(1).png?key=${R})`);
-    // a url( with no paren of its own keeps its first-) end whatever precedes it
-    expect(scrubbed('/* x a:url(/b.png?key=S1);c:d')).toBe(`/* x a:url(/b.png?key=${R});c:d`);
+    // an unclosed comment runs to the end of the text: a url( in it is not a request (it is a comment), so it is left as it is
+    expect(scrubbed('/* x a:url(/b.png?key=S1);c:d')).toBe('/* x a:url(/b.png?key=S1);c:d');
     expect(scrubbed("a:url(/it's.png?key=S1);b:c")).toBe(`a:url(/it's.png?key=${R});b:c`);
   });
 
@@ -757,8 +757,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     expect(scrubbed("a:url(/a(1)b'c.png?key=S1);b:c")).toBe(`a:url(${R}`);
     // no ) at all: an unclosed url( at the end of the text is read as a URL
     expect(scrubbed('a:url(/a(1.png?key=S1')).toBe(`a:url(/a(1.png?key=${R}`);
+    // a url( inside a comment is not a request: left as it is
     expect(scrubbed('/* see url(/a(1).png?key=S1) */b:c')).toBe(
-      `/* see url(/a(1).png?key=${R}) */b:c`,
+      '/* see url(/a(1).png?key=S1) */b:c',
     );
   });
 
@@ -766,12 +767,11 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     const tail = '.c{color:rgb(1,2,3)}'.repeat(2000);
     const sheet = `[style*="url(/img"]{color:rgb(0,0,0)} ${tail}`;
     const out = scrubbed(sheet);
-    expect(out.startsWith(`[style*="url(${R}`)).toBe(true);
-    expect(out.endsWith(tail.slice(-3000))).toBe(true);
-    // a later url() past the replaced window is still scrubbed
+    // the url( in the attribute selector's STRING is not a function: nothing is replaced, the whole sheet is kept
+    expect(out).toBe(sheet);
+    // a later url() is still scrubbed
     const later = scrubbed(`${sheet}b:url(/z?key=S9)`);
-    expect(later).not.toContain('S9');
-    expect(later.endsWith(`b:url(/z?key=${R})`)).toBe(true);
+    expect(later).toBe(`${sheet}b:url(/z?key=${R})`);
     // a body that holds a ( and runs on past the bound is replaced whole, nothing after the window is touched
     const long = scrubbed(`a:url(/p(1)${'x'.repeat(9000)}?key=S1) b:c`);
     expect(long).not.toContain('S1');
@@ -850,8 +850,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       const out = scrubbed(
         `[style*="url(/img"]{color:red}${' '.repeat(8200)}b:url("/photo(1).jpg?token=S3")`,
       );
-      expect(out).not.toContain('S3');
-      expect(out).toBe(`[style*="url(${R}`);
+      expect(out).toBe(
+        `[style*="url(/img"]{color:red}${' '.repeat(8200)}b:url("/photo(1).jpg?token=${R}")`,
+      );
     });
 
     it('pins the window: exact output with the first ) just before, at and after the bound', () => {
@@ -1222,13 +1223,75 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(fresh[2]).not.toContain('SECRETZ');
     });
 
-    it('known limit (#845, a head-only regression against main): a url( inside a top-level string is still read as a url, so the image-set( after the string is hidden', () => {
-      // `'url(()url("))'` is one string; the real `image-set("/p?key=SECRET" 1x)` follows it. main redacts it by luck.
+    it('#845: a url( / image-set( inside a top-level string or comment is not a function; the real one after it is scrubbed', () => {
       expect(scrubbed(`'url(()url("))'image-set("/p?key=SECRET" 1x)`)).toBe(
-        `'url(${R}/p?key=SECRET" 1x)`,
+        `'url(()url("))'image-set("/p?key=${R}" 1x)`,
       );
-      expect(scrubbed('url(()"")"image-set(\\)("image-set("?key=SECRETDQ')).toBe(
-        `url(${R})"image-set(\\)("image-set("?key=SECRETDQ`,
+      expect(noRequestedSecret('url(()"")"image-set(\\)("image-set("?key=SECRETDQ')).not.toContain(
+        'SECRETDQ',
+      );
+      // the four inputs of the #833 differential (real newlines), the five minimized shapes, and the original issue
+      for (const input of [
+        "image-set('image-set(\n'?key=SECRET",
+        '"image-set("\n"?key=SECRET',
+        "'url('URL(\n?key=SECRETAQ",
+        '"url("u\\72l(\n?key=SECRETEQ',
+        'URL(\'\nurl("\'url(?key=SECRETDQ(")',
+        'URL(\'\nurl("?key=SECRETBQ"',
+        'URL(\'?key=S\nurl("?key=SECRETEQ"',
+        'x;a:URL(\'(1 xx 1x\nurl("image-set(*/xx url(")image-set("/q?key=SECRETAQ" 1x)',
+        'a:url(x"y )url(\'/p\n\n")url("xx URL(a:image-set(image-set("/q?key=SECRETAQ" 1x)',
+      ]) {
+        noRequestedSecret(input);
+      }
+    });
+
+    it('#845: the string argument of a url( that opens inside an unreadable span but starts past it is inside the span', () => {
+      // the first url ends at its first ) (a backslash-newline is a bad escape, not a continuation); the url( after it is a real request
+      for (const pad of [8150, 8160, 8165, 8170, 8175, 8180, 8190]) {
+        for (const opener of ['url(', 'URL(', 'u\\72l(']) {
+          const input = `url(${'x'.repeat(pad)}url(/a(1 url("/e?key=SECRETA\\\r\n)${opener}\n'/f?key=SECRETB`;
+          noRequestedSecret(input);
+        }
+      }
+      // the span ends with that string, not after it
+      expect(
+        scrubbed(
+          `url(${'x'.repeat(8170)}url(/a(1 url("/e?key=SECRETA\\\r\n)url(\n'/f?key=SECRETB' c:d`,
+        ),
+      ).toBe(`url(${R} c:d`);
+      // the same for the string of an image-set( that opens inside the span
+      expect(
+        noRequestedSecret(
+          `url(${'x'.repeat(8170)}url(/a(1 url("/e?key=SECRETA\\\r\n)image-set(\n'/f?key=SECRETB`,
+        ),
+      ).not.toContain('SECRETB');
+    });
+
+    it('#845: a name that is not followed by ( is not an opener, and only a quoted url( takes the string after it', () => {
+      expect(scrubbed('font-family:url ?key=S1 b:c')).toBe('font-family:url ?key=S1 b:c');
+      expect(scrubbed('a:url\n?key=S1')).toBe('a:url\n?key=S1');
+      // `urlx` and `url` followed by a quote are not `url(`: the quote is not a string argument, so the first ) past the bound ends the span
+      expect(scrubbed(`a:url(/p(1 urlx'${'x'.repeat(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
+      expect(scrubbed(`a:url(/p(1 url'${'x'.repeat(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
+    });
+
+    it('#845: an opener is a function TOKEN: a longer name that ends in url( or image-set( is not one, a comment or a string hides nothing real', () => {
+      expect(scrubbed('a:xurl(/p?key=S1) b:url(/q?key=S2)')).toBe(
+        `a:xurl(/p?key=S1) b:url(/q?key=${R})`,
+      );
+      expect(scrubbed('a:foo-image-set("/p?key=S1" 1x)')).toBe('a:foo-image-set("/p?key=S1" 1x)');
+      expect(scrubbed('/* url(/p?key=S1) */ b:url(/q?key=S2)')).toBe(
+        `/* url(/p?key=S1) */ b:url(/q?key=${R})`,
+      );
+      expect(scrubbed(`a:"url(/p?key=S1)" b:url(/q?key=S2)`)).toBe(
+        `a:"url(/p?key=S1)" b:url(/q?key=${R})`,
+      );
+      // a string ends at a newline, so the url( after it is live
+      expect(scrubbed("a:'x\nb:url(/q?key=S2)")).toBe(`a:'x\nb:url(/q?key=${R})`);
+      // an inline data: url keeps its first-) end; a quote in it is plain text, not a string that hides what follows
+      expect(scrubbed(`a:url(data:image/svg+xml,%3Csvg fill='red'%3E) b:url(/q?key=S2)`)).toBe(
+        `a:url(data:image/svg+xml,%3Csvg fill='red'%3E) b:url(/q?key=${R})`,
       );
     });
 
@@ -1264,6 +1327,14 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         (n) => `a:url(/a(1 ${X(8150)} url(${' '.repeat(n)}x) c:d`,
         (n) => `a:url(/a'(1 ${'/*)'.repeat(Math.ceil(n / 3))}`,
         (n) => `a:url(/a'(1 ${('/*)' + X(8200)).repeat(Math.ceil(n / 8203))}*/`,
+        // the opener finder is one cursor over the text: none of these reads a character twice (#845; the first three used to be counted by indexOf/exec)
+        (n) => 'url("'.repeat(Math.ceil(n / 5)),
+        (n) => `a:url("${X(n)}`,
+        (n) => 'image-set("'.repeat(Math.ceil(n / 11)),
+        (n) => '"image-set(x/*'.repeat(Math.ceil(n / 14)),
+        (n) => 'image-set(/*'.repeat(Math.ceil(n / 12)),
+        (n) => '\\69\r\nmage-set(/*'.repeat(Math.ceil(n / 17)),
+        (n) => `'${'url('.repeat(Math.ceil(n / 4))}\n"${'image-set('.repeat(Math.ceil(n / 10))}`,
       ];
       for (const shape of shapes) {
         const small = measure(shape(10_000));
@@ -1473,9 +1544,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       if (stray) continue;
       const tail = tails[next(tails.length)] as string;
       const input = `x:url(/p${body}.png?key=SECRETFUZZ${tail}`;
-      const out = scrubbed(input);
-      expect(out, input).not.toContain('SECRETFUZZ');
-      expect(out, input).not.toContain('SECRETTAIL');
+      // no secret a browser requests survives (a tail inside a string a stray quote opened is not a request)
+      noRequestedSecret(input);
       checked += 1;
     }
     expect(checked).toBeGreaterThan(1000);
@@ -1552,9 +1622,6 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['many url( with no )', 'url('.repeat(15_000)],
     ['many url( and one far )', `${'url('.repeat(15_000)})`],
     ['many url( and escaped )', `${'url(\\)'.repeat(8_000)}`],
-    ['many quoted url( with no closing quote', `${'url("'.repeat(12_000)}`],
-    ['one long quoted body with no closing quote', `a:url("${'x'.repeat(60_000)}`],
-    ['many image-set( with an open string', `${'image-set("'.repeat(8_000)}`],
   ])('%s: the characters searched stay a small multiple of the input (count, not time)', (_label, style) => {
     const scanned = scannedChars(style);
     expect(scanned).toBeGreaterThan(0);
