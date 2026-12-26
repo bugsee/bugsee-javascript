@@ -4955,3 +4955,97 @@ describe('runtime capture control (control.config.capture)', () => {
     });
   });
 });
+
+// ---- #831: sub-resource rows from Resource Timing ---------------------------------------------------------------------------
+describe('captureResourceTiming (sub-resource network rows over the bridge)', () => {
+  const resourceRows = (msgs: AnyMsg[]) =>
+    entriesOfType(msgs, 'network').map(
+      (e) => (e.p as unknown as { data: Record<string, unknown> }).data,
+    );
+  function stubObserver() {
+    const state = { cbs: [] as Array<(l: { getEntries(): unknown[] }) => void>, disconnected: 0 };
+    class PO {
+      static supportedEntryTypes = ['resource'];
+      constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+        state.cbs.push(cb);
+      }
+      observe(): void {}
+      disconnect(): void {
+        state.disconnected += 1;
+      }
+    }
+    vi.stubGlobal('PerformanceObserver', PO);
+    return {
+      state,
+      deliver: (...entries: unknown[]) =>
+        state.cbs.forEach((cb) => {
+          cb({ getEntries: () => entries });
+        }),
+    };
+  }
+  const entry = (over: Record<string, unknown> = {}) => ({
+    name: 'https://example.com/a.js?v=1&x=%20y#frag',
+    initiatorType: 'script',
+    startTime: performance.now() - 50,
+    duration: 40,
+    responseEnd: performance.now() - 10,
+    responseStatus: 200,
+    encodedBodySize: 123,
+    ...over,
+  });
+
+  it('is ON by default in the WebView: before+complete rows with the marker, the initiator and the bridge-only urlKey', () => {
+    const o = stubObserver();
+    const fake = fakeGlobal();
+    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    o.deliver(entry());
+    const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
+    expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
+    expect(rows[1]).toMatchObject({ initiator: 'script', status: 200, size: 123, method: 'GET' });
+    expect((rows[1]?.custom as { urlKey: string }).urlKey).toBe('c93409be893f8e66'); // the spec vector
+  });
+
+  it('captureResourceTiming:false installs no observer', () => {
+    const o = stubObserver();
+    track('tok', baseOptions({ captureNetwork: true, captureResourceTiming: false }));
+    expect(o.state.cbs).toHaveLength(0);
+  });
+
+  it('captureNetwork:false installs no observer either (the leaf is UNDER captureNetwork)', () => {
+    const o = stubObserver();
+    track('tok', baseOptions({ captureNetwork: false }));
+    expect(o.state.cbs).toHaveLength(0);
+  });
+
+  it.each([
+    [0],
+    ['true'],
+    [null],
+  ])('a non-boolean captureResourceTiming (%j) fails closed and is reported once', (value) => {
+    const o = stubObserver();
+    const errors: Error[] = [];
+    track(
+      'tok',
+      baseOptions({
+        captureNetwork: true,
+        captureResourceTiming: value as never,
+        onError: (e: unknown) => errors.push(e as Error),
+      }),
+    );
+    expect(o.state.cbs).toHaveLength(0);
+    expect(
+      errors.filter((e) => e.message.startsWith('captureResourceTiming must be a boolean')),
+    ).toHaveLength(1);
+  });
+
+  it('follows the runtime captureNetwork switch: off disconnects the observer, on observes again', () => {
+    const o = stubObserver();
+    const fake = fakeGlobal();
+    track('tok', baseOptions({ global: fake.global, captureNetwork: true }));
+    expect(o.state.cbs).toHaveLength(1);
+    sendControl(fake.global, { config: { capture: { captureNetwork: false } } });
+    expect(o.state.disconnected).toBe(1);
+    sendControl(fake.global, { config: { capture: { captureNetwork: true } } });
+    expect(o.state.cbs).toHaveLength(2);
+  });
+});

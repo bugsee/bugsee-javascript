@@ -2,8 +2,20 @@ import { type CaptureProvider, getOrCreateInterceptor, type Interceptor } from '
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { createFetchInterceptor, type FetchTarget } from './fetch-interceptor';
 import { createNetworkInterceptor } from './network-interceptor';
-import { createNetworkCaptureProvider, type NetworkSource } from './network-provider';
+import {
+  createNetworkCaptureProvider,
+  createNetworkSourceProvider,
+  type NetworkSource,
+} from './network-provider';
 import type { RequestDecoratable } from './request-decorator';
+import {
+  createResourceTimingSource,
+  defaultResourceTimingEnv,
+  isResourceTimingSupported,
+  type ResourceTimingEnv,
+  type ResourceTimingSource,
+  type ResourceTimingSourceOptions,
+} from './resource-timing-source';
 import { createSendBeaconInterceptor, type SendBeaconTarget } from './send-beacon-interceptor';
 import { createSseInterceptor } from './sse-interceptor';
 import { createWebSocketInterceptor } from './web-socket-interceptor';
@@ -52,6 +64,20 @@ export interface InstallNetworkCaptureOptions {
    * the network switch.
    */
   captureWebSocket?: boolean;
+  /**
+   * Build the Resource Timing source (#831): sub-resource rows (scripts, styles, images, ...) the browser loads by itself. OFF
+   * unless a launcher turns it on, because the default is a per-launcher decision (WebView on, others pending) and Node/Bun/edge
+   * must never install it. Also absent when the engine has no resource observer.
+   */
+  captureResourceTiming?: boolean;
+  /** Resource Timing source options and injectable environment (tests). Only read with `captureResourceTiming: true`. */
+  resourceTiming?: ResourceTimingSourceOptions & { env?: ResourceTimingEnv };
+}
+
+/** The Resource Timing source and the provider that writes its rows (register it beside `NetworkCapture.provider`, with the same gate). */
+export interface ResourceTimingCapture {
+  source: ResourceTimingSource;
+  provider: CaptureProvider;
 }
 
 export interface NetworkCapture {
@@ -66,6 +92,8 @@ export interface NetworkCapture {
    * value and the runtime value are ANDed. Safe to call before the provider starts.
    */
   setWebSocketEnabled(enabled: boolean): void;
+  /** Sub-resource rows from Resource Timing; undefined when not asked for or unsupported. Its OWN provider, never the umbrella. */
+  resourceTiming?: ResourceTimingCapture;
 }
 
 export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}): NetworkCapture {
@@ -116,9 +144,26 @@ export function installNetworkCapture(options: InstallNetworkCaptureOptions = {}
     leaf('webtransport', () => createWebTransportInterceptor(nowOpt)),
   ];
   const interceptor = createNetworkInterceptor(...sources, ...(options.additionalSources ?? []));
+  let resourceTiming: ResourceTimingCapture | undefined;
+  if (options.captureResourceTiming === true) {
+    const { env: givenEnv, ...rest } = options.resourceTiming ?? {};
+    const env = givenEnv ?? defaultResourceTimingEnv(options.now);
+    if (isResourceTimingSupported(env)) {
+      const source = createResourceTimingSource(env, {
+        ...rest,
+        // The umbrella's sse / sendBeacon / ws / webtransport rows mark their URLs as already reported (it filters by mechanism).
+        claims: [interceptor, ...(rest.claims ?? [])],
+      });
+      resourceTiming = {
+        source,
+        provider: createNetworkSourceProvider('network-resource-timing', source),
+      };
+    }
+  }
   return {
     interceptor,
     provider: createNetworkCaptureProvider(interceptor),
+    ...(resourceTiming !== undefined ? { resourceTiming } : {}),
     setWebSocketEnabled(enabled: boolean): void {
       if (webSocketLeaf !== undefined) {
         interceptor.setSourceEnabled(webSocketLeaf, enabled);

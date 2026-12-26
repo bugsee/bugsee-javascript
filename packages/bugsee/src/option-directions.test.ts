@@ -125,6 +125,24 @@ const RAW_STRICT: Record<string, RawEntry> = {
     why: 'a capture leaf under captureNetwork, default ON: an absent value keeps it on; any value other than boolean true turns it OFF and is reported (resolveFailClosedBoolean); not an option-table key, so it is in no report',
     check: ['webview', /resolveFailClosedBoolean\(\s*options\.captureWebSocket/],
   },
+  'browser:captureResourceTiming': {
+    safe: 'off',
+    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (WebView ON, others OFF)',
+    check: ['browser', /resolveResourceTimingInstall\(/],
+  },
+  'webworker:captureResourceTiming': {
+    safe: 'off',
+    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (WebView ON, others OFF)',
+    check: ['webworker', /resolveResourceTimingInstall\(/],
+  },
+  'webview:captureResourceTiming': {
+    safe: 'off',
+    why: 'a capture leaf under captureNetwork (#831): a value other than boolean true (or false) turns it OFF and is reported once (resolveResourceTimingInstall fails closed); the default is a per-launcher constant (WebView ON, others OFF)',
+    check: ['webview', /resolveResourceTimingInstall\(/],
+  },
+  'bugsee:captureResourceTiming': { safe: 'off', why: 'forwarded to the browser read' },
+  'electron:captureResourceTiming': { safe: 'off', why: 'forwarded to the browser read' },
+  'nuxt:captureResourceTiming': { safe: 'off', why: 'forwarded to the browser read' },
   'node:traceResponse': {
     safe: 'n/a',
     why: 'default ON (#573): `false` disables the whole return-header block; an object configures it (per-switch reads classified in NESTED)',

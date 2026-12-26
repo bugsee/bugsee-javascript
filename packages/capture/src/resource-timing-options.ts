@@ -1,0 +1,42 @@
+import { resolveFailClosedBoolean } from '@bugsee/core';
+import type { InstallNetworkCaptureOptions } from './install-network-capture';
+import { resourceRowsPerSecond } from './resource-timing-source';
+
+/** What a launcher resolves once and spreads into `installNetworkCapture`. */
+export interface ResourceTimingInstallInput {
+  /** The launch option `captureResourceTiming` as the caller gave it. */
+  value: unknown;
+  /** The PER-LAUNCHER default (one constant per launch package): WebView true; browser, Electron renderer, workers pending the owner. */
+  defaultOn: boolean;
+  /** Recording window (the `duration` option), seconds. */
+  durationSec: number;
+  /** `maxDataSize` in BYTES, when the runtime has one. */
+  maxDataSizeBytes?: number;
+  /** WebView bridge rows only. */
+  urlKey?: boolean;
+  /** Told (an Error) once when the per-session cap is reached, and once when `value` is not a boolean (it then turns the source OFF, like every capture option). */
+  report?: (error: Error) => void;
+}
+
+/** Resolve `captureResourceTiming` (fail-closed) and the budgets into the `installNetworkCapture` options. */
+export function resolveResourceTimingInstall(
+  input: ResourceTimingInstallInput,
+): Pick<InstallNetworkCaptureOptions, 'captureResourceTiming' | 'resourceTiming'> {
+  const on = resolveFailClosedBoolean(input.value, input.defaultOn);
+  if (!on && input.value !== undefined && input.value !== false) {
+    input.report?.(
+      new Error(`captureResourceTiming must be a boolean (got ${typeof input.value}); using false`),
+    );
+  }
+  return {
+    captureResourceTiming: on,
+    resourceTiming: {
+      recordingWindowMs: input.durationSec * 1000,
+      ratePerSecond: resourceRowsPerSecond(input.maxDataSizeBytes, input.durationSec),
+      ...(input.urlKey === true ? { urlKey: true } : {}),
+      ...(input.report !== undefined
+        ? { onLimit: (message: string) => input.report?.(new Error(message)) }
+        : {}),
+    },
+  };
+}

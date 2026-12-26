@@ -1,0 +1,452 @@
+import { InterceptorBase } from '@bugsee/core';
+import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { MathMax, MathMin, NumberIsFinite, sha256HexSyncShort } from '@bugsee/util';
+import { absolutizeUrl } from './absolutize-url';
+import type { NetworkSource } from './network-provider';
+
+// SUB-RESOURCE network rows from Resource Timing (#831, docs/design/resource-timing-network.md). The browser loads scripts, styles,
+// images, fonts and frames by itself, so no interceptor sees them; a live `PerformanceObserver({type:'resource', buffered:true})`
+// does. Each surviving entry becomes TWO rows sharing one id (a `before` at its start and a `complete`/`error` at its end, so the
+// viewer draws a real duration; a lone complete is drawn from the start of the recording), posted together after the resource
+// finished (both back-dated).
+//
+// DEDUPE is by initiator, never by time (a 2 ms window missed 40 % of WebKit pairs, measured): `fetch`, `xmlhttprequest` and `beacon`
+// entries are the transports the SDK intercepts and are skipped outright (known loss: a fetch the SDK could not intercept goes
+// unreported). An `other` entry (SSE, and sendBeacon on Firefox/WebKit) is matched against the URLs the SDK's own sse/beacon/ws/
+// webtransport leaves reported. Entries that look failed (status >= 400, or hidden) are held 100 ms so the resource-error source
+// (#492), whose `error` event races the observer differently per engine, can claim them: an entry it reported as failed is dropped,
+// whatever its status (that failure is already a row; a refused connection is status 0 in Chromium, a cross-origin one is hidden everywhere).
+// An unclaimed hidden-status entry stays a `complete` with NO status, which the viewer shows as n/a, never as success or error.
+//
+// It rides its OWN provider, never the umbrella (the HTTP-error detector and APM spans treat the umbrella's rows as real requests).
+// It never touches the resource-timing buffer (the application's, and APM / attribution read it).
+
+/** Resource Timing entry fields this reads (everything is optional: engines differ). */
+interface ResourceEntryLike {
+  name?: unknown;
+  initiatorType?: unknown;
+  startTime?: unknown;
+  duration?: unknown;
+  responseEnd?: unknown;
+  responseStatus?: unknown;
+  encodedBodySize?: unknown;
+  transferSize?: unknown;
+  nextHopProtocol?: unknown;
+  renderBlockingStatus?: unknown;
+  deliveryType?: unknown;
+  [key: string]: unknown;
+}
+
+interface ObserverLike {
+  observe(options: { type: string; buffered: boolean }): void;
+  disconnect(): void;
+}
+
+interface ObserverCtor {
+  new (callback: (list: { getEntries(): unknown[] }) => void): ObserverLike;
+  supportedEntryTypes?: readonly string[];
+}
+
+/** The injected surfaces (the real globals by default; see {@link defaultResourceTimingEnv}). */
+export interface ResourceTimingEnv {
+  PerformanceObserver?: ObserverCtor | undefined;
+  performance?: { now(): number } | undefined;
+  /** Wall clock shared with the other leaves. */
+  now: () => number;
+  setTimer(callback: () => void, ms: number): unknown;
+  clearTimer(handle: unknown): void;
+}
+
+export interface ResourceTimingSourceOptions {
+  /** Sources whose rows mark a URL as already reported (sse, sendBeacon, ws, webtransport leaves, via the umbrella). */
+  claims?: readonly NetworkSource[];
+  /** Sources that report FAILED loads (the #492 resource-error source): any `error` row marks the URL failed. */
+  failureSources?: readonly NetworkSource[];
+  /** Recording window (ms): entries that ended before `now - window` are not written. Default 60 000. */
+  recordingWindowMs?: number;
+  /** Sustained resources per second. Default 10 (see {@link resourceRowsPerSecond}). */
+  ratePerSecond?: number;
+  /** Token-bucket burst. Default 100. */
+  burst?: number;
+  /** Hard cap of resources per session (not per activation). Default 5 000. */
+  maxPerSession?: number;
+  /** WebView BRIDGE rows only: add `custom.urlKey` (never stored; see bugsee/specs network.md). Default false. */
+  urlKey?: boolean;
+  /** Called once when the per-session cap is reached. */
+  onLimit?: (message: string) => void;
+  onError?: (error: unknown) => void;
+}
+
+const DEFAULT_RATE = 10;
+const DEFAULT_BURST = 100;
+const DEFAULT_MAX_PER_SESSION = 5000;
+const DEFAULT_WINDOW_MS = 60_000;
+const HOLD_MS = 100;
+const MAX_CLAIMS = 256;
+/** A claim covers entries that started no earlier than this before it (ms). */
+const CLAIM_SLACK_MS = 50;
+/** A failure report counts for an entry when it came within this long after the entry ended (ms). */
+const FAILURE_WINDOW_MS = 1000;
+const AVERAGE_RESOURCE_BYTES = 800;
+const STORE_SHARE = 0.03;
+
+const SKIPPED_INITIATORS = new Set(['fetch', 'xmlhttprequest', 'beacon']);
+const CLAIMING_MECHANISMS = new Set(['sse', 'beacon', 'ws', 'webtransport']);
+const TIMING_KEYS = [
+  'startTime',
+  'duration',
+  'domainLookupStart',
+  'domainLookupEnd',
+  'connectStart',
+  'connectEnd',
+  'secureConnectionStart',
+  'requestStart',
+  'responseStart',
+  'responseEnd',
+  'fetchStart',
+  'redirectStart',
+  'redirectEnd',
+  'workerStart',
+  'transferSize',
+  'encodedBodySize',
+  'decodedBodySize',
+] as const;
+
+/**
+ * Sustained resources per second so that resource rows stay near 3 % of `maxDataSize` per recording window
+ * (about 0.8 KB per resource), clamped to 1..10. No `maxDataSize` (or 0) is the default budget, 10.
+ */
+export function resourceRowsPerSecond(
+  maxDataSizeBytes: number | undefined,
+  windowSeconds: number,
+): number {
+  if (
+    maxDataSizeBytes === undefined ||
+    !NumberIsFinite(maxDataSizeBytes) ||
+    maxDataSizeBytes <= 0
+  ) {
+    return DEFAULT_RATE;
+  }
+  const perWindow = (maxDataSizeBytes * STORE_SHARE) / AVERAGE_RESOURCE_BYTES;
+  return MathMin(DEFAULT_RATE, MathMax(1, perWindow / MathMax(1, windowSeconds)));
+}
+
+/** Does this engine deliver `resource` entries to an observer? (Node and Bun advertise it but deliver nothing useful: launchers there do not install the source.) */
+export function isResourceTimingSupported(
+  env: Pick<ResourceTimingEnv, 'PerformanceObserver'>,
+): boolean {
+  const supported = env.PerformanceObserver?.supportedEntryTypes;
+  return supported?.includes('resource') === true;
+}
+
+/** The ambient globals as an environment. */
+export function defaultResourceTimingEnv(now?: () => number): ResourceTimingEnv {
+  const g = globalThis as unknown as {
+    PerformanceObserver?: ObserverCtor;
+    performance?: { now(): number };
+    setTimeout(callback: () => void, ms: number): unknown;
+    clearTimeout(handle: unknown): void;
+  };
+  return {
+    PerformanceObserver: g.PerformanceObserver,
+    performance: g.performance,
+    now: now ?? (() => Date.now()),
+    setTimer: (callback, ms) => g.setTimeout(callback, ms),
+    clearTimer: (handle) => g.clearTimeout(handle),
+  };
+}
+
+/** Absolute URL without its fragment: the key both the claims and the entries are compared by. */
+const keyOf = (url: string): string => {
+  const absolute = absolutizeUrl(url);
+  const hash = absolute.indexOf('#');
+  return hash < 0 ? absolute : absolute.slice(0, hash);
+};
+
+const num = (value: unknown): number | undefined =>
+  typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
+
+interface Claim {
+  at: number;
+  failed: boolean;
+}
+
+export interface ResourceTimingSource extends InterceptorBase<Record<NetworkStage, NetworkEvent>> {
+  /** Subscribe to another source's rows as "this URL was already reported" (released when the source stops). Returns an unsubscribe. */
+  addClaimSource(source: NetworkSource): () => void;
+  /** Same, for a source that reports FAILED loads. */
+  addFailureSource(source: NetworkSource): () => void;
+}
+
+class ResourceTimingSourceImpl
+  extends InterceptorBase<Record<NetworkStage, NetworkEvent>>
+  implements ResourceTimingSource
+{
+  readonly name = 'resource-timing';
+  readonly #env: ResourceTimingEnv;
+  readonly #options: ResourceTimingSourceOptions;
+  readonly #claimSources: NetworkSource[] = [];
+  readonly #failureSources: NetworkSource[] = [];
+  readonly #claimOffs = new Map<NetworkSource, () => void>();
+  readonly #claims = new Map<string, Claim>();
+  readonly #windowMs: number;
+  readonly #rate: number;
+  readonly #burst: number;
+  readonly #maxPerSession: number;
+  #observer: ObserverLike | undefined;
+  #pending: ResourceEntryLike[] = [];
+  #timer: unknown;
+  #counter = 0;
+  /** Resources admitted this SESSION (survives stop/start of the source). */
+  #admitted = 0;
+  #limitReported = false;
+  #tokens: number;
+  #refilledAt: number | undefined;
+
+  constructor(env: ResourceTimingEnv, options: ResourceTimingSourceOptions) {
+    super();
+    this.#env = env;
+    this.#options = options;
+    this.#windowMs = options.recordingWindowMs ?? DEFAULT_WINDOW_MS;
+    this.#rate = options.ratePerSecond ?? DEFAULT_RATE;
+    this.#burst = options.burst ?? DEFAULT_BURST;
+    this.#maxPerSession = options.maxPerSession ?? DEFAULT_MAX_PER_SESSION;
+    this.#tokens = this.#burst;
+    this.#claimSources.push(...(options.claims ?? []));
+    this.#failureSources.push(...(options.failureSources ?? []));
+  }
+
+  addClaimSource(source: NetworkSource): () => void {
+    return this.#addSource(this.#claimSources, source);
+  }
+
+  addFailureSource(source: NetworkSource): () => void {
+    return this.#addSource(this.#failureSources, source);
+  }
+
+  #addSource(list: NetworkSource[], source: NetworkSource): () => void {
+    list.push(source);
+    if (this.#observer !== undefined) {
+      this.#follow(source, list === this.#failureSources);
+    }
+    return () => {
+      list.splice(list.indexOf(source), 1);
+      this.#claimOffs.get(source)?.();
+      this.#claimOffs.delete(source);
+    };
+  }
+
+  #now(): number {
+    return this.#env.performance?.now() ?? 0;
+  }
+
+  #follow(source: NetworkSource, failures: boolean): void {
+    this.#claimOffs.set(
+      source,
+      source.onAny((stage, event) => {
+        if (typeof event.url !== 'string') return;
+        if (!failures && !CLAIMING_MECHANISMS.has(event.mechanism)) return;
+        const key = keyOf(event.url);
+        const failed = failures && stage === 'error';
+        this.#claims.delete(key); // re-insert at the end: insertion order is the eviction order
+        this.#claims.set(key, {
+          at: this.#now(),
+          failed: failed || (this.#claims.get(key)?.failed ?? false),
+        });
+        if (this.#claims.size > MAX_CLAIMS) {
+          this.#claims.delete(this.#claims.keys().next().value as string);
+        }
+      }),
+    );
+  }
+
+  protected onActivate(): void {
+    const Observer = this.#env.PerformanceObserver;
+    if (Observer === undefined || !isResourceTimingSupported(this.#env)) return;
+    for (const source of this.#claimSources) this.#follow(source, false);
+    for (const source of this.#failureSources) this.#follow(source, true);
+    try {
+      const observer = new Observer((list) => this.#onEntries(list.getEntries()));
+      observer.observe({ type: 'resource', buffered: true });
+      this.#observer = observer;
+    } catch (error) {
+      this.#release();
+      this.#options.onError?.(error);
+    }
+  }
+
+  protected override onDeactivate(): void {
+    this.#release();
+  }
+
+  #release(): void {
+    this.#observer?.disconnect();
+    this.#observer = undefined;
+    for (const off of this.#claimOffs.values()) off();
+    this.#claimOffs.clear();
+    this.#claims.clear();
+    if (this.#timer !== undefined) {
+      this.#env.clearTimer(this.#timer);
+      this.#timer = undefined;
+    }
+    this.#pending = [];
+  }
+
+  #onEntries(entries: readonly unknown[]): void {
+    for (const raw of entries) {
+      try {
+        this.#accept(raw as ResourceEntryLike | null);
+      } catch (error) {
+        this.#options.onError?.(error);
+      }
+    }
+  }
+
+  #accept(entry: ResourceEntryLike | null): void {
+    if (entry === null || typeof entry !== 'object') return;
+    const initiator = entry.initiatorType;
+    if (typeof initiator !== 'string' || SKIPPED_INITIATORS.has(initiator)) return;
+    if (typeof entry.name !== 'string' || entry.name === '') return;
+    const key = keyOf(entry.name);
+    if (initiator === 'other' && this.#claimed(key, entry)) return;
+    const status = num(entry.responseStatus);
+    if (status !== undefined && status >= 200 && status < 400) {
+      this.#emit(entry, initiator);
+      return;
+    }
+    // Failed or status-hidden: the resource-error source may be about to report this URL (the order differs per engine).
+    this.#pending.push(entry);
+    if (this.#timer === undefined) {
+      this.#timer = this.#env.setTimer(() => this.#flush(), HOLD_MS);
+    }
+  }
+
+  #claimed(key: string, entry: ResourceEntryLike): boolean {
+    const claim = this.#claims.get(key);
+    const start = num(entry.startTime) ?? 0;
+    return claim !== undefined && start >= claim.at - CLAIM_SLACK_MS;
+  }
+
+  #flush(): void {
+    this.#timer = undefined;
+    const held = this.#pending;
+    this.#pending = [];
+    for (const entry of held) {
+      try {
+        const key = keyOf(entry.name as string);
+        const claim = this.#claims.get(key);
+        const start = num(entry.startTime) ?? 0;
+        // The failure is reported at about the entry's END (an element `error` event), after its start and not long after its end.
+        const end = start + (num(entry.duration) ?? 0);
+        const failedClaim =
+          claim?.failed === true &&
+          claim.at >= start - CLAIM_SLACK_MS &&
+          claim.at <= end + FAILURE_WINDOW_MS;
+        // The failed-resource source (#492) already wrote this failure, with richer detail: not a second row for it, whatever the
+        // status (a refused connection is status 0 in Chromium, and a cross-origin one is hidden everywhere).
+        if (failedClaim) continue;
+        this.#emit(entry, entry.initiatorType as string);
+      } catch (error) {
+        this.#options.onError?.(error);
+      }
+    }
+  }
+
+  /** Token bucket + session cap; true when a resource may be written. */
+  #admit(): boolean {
+    if (this.#admitted >= this.#maxPerSession) {
+      if (!this.#limitReported) {
+        this.#limitReported = true;
+        this.#options.onLimit?.(
+          `Bugsee: resource-timing rows stopped at the per-session cap of ${this.#maxPerSession} resources`,
+        );
+      }
+      return false;
+    }
+    const now = this.#now();
+    if (this.#refilledAt !== undefined) {
+      this.#tokens = MathMin(
+        this.#burst,
+        this.#tokens + ((now - this.#refilledAt) / 1000) * this.#rate,
+      );
+    }
+    this.#refilledAt = now;
+    if (this.#tokens < 1) return false;
+    this.#tokens -= 1;
+    this.#admitted += 1;
+    return true;
+  }
+
+  #emit(entry: ResourceEntryLike, initiator: string): void {
+    const startTime = num(entry.startTime) ?? 0;
+    const duration = num(entry.duration) ?? 0;
+    const responseEnd = num(entry.responseEnd);
+    const endTime =
+      responseEnd !== undefined && responseEnd > 0 ? responseEnd : startTime + duration;
+    // The entry's own (monotonic) times on the wall clock every other leaf stamps with.
+    const age = this.#now();
+    const wall = (t: number): number => this.#env.now() - (age - t);
+    const endWall = wall(endTime);
+    if (endWall < this.#env.now() - this.#windowMs) return;
+    if (!this.#admit()) return;
+
+    const name = entry.name as string;
+    this.#counter += 1;
+    const id = `p${this.#counter}`;
+    const base = {
+      id,
+      sequence: id,
+      mechanism: 'resource',
+      url: name,
+      method: 'GET',
+      initiator,
+    } as const;
+    const urlKey =
+      this.#options.urlKey === true ? sha256HexSyncShort(name.split('#')[0] as string) : undefined;
+
+    this.emit('before', {
+      ...base,
+      timestamp: wall(startTime),
+      type: 'before',
+      ...(urlKey !== undefined ? { custom: { urlKey } } : {}),
+    });
+
+    const timings: Record<string, number> = {};
+    for (const k of TIMING_KEYS) {
+      const v = num(entry[k]);
+      if (v !== undefined) timings[k] = v;
+    }
+    const custom: NonNullable<NetworkEvent['custom']> = { timings };
+    if (typeof entry.nextHopProtocol === 'string' && entry.nextHopProtocol !== '') {
+      custom.protocol = entry.nextHopProtocol;
+    }
+    if (entry.renderBlockingStatus === 'blocking') custom.renderBlocking = 'blocking';
+    if (entry.deliveryType === 'cache') custom.delivery = 'cache';
+    if (urlKey !== undefined) custom.urlKey = urlKey;
+    const status = num(entry.responseStatus);
+    const encoded = num(entry.encodedBodySize);
+    const transfer = num(entry.transferSize);
+    const size =
+      encoded !== undefined && encoded > 0
+        ? encoded
+        : transfer !== undefined && transfer > 0
+          ? transfer
+          : undefined;
+    this.emit('complete', {
+      ...base,
+      timestamp: endWall,
+      type: 'complete',
+      ...(size !== undefined ? { size } : {}),
+      ...(status !== undefined && status > 0 ? { status } : {}),
+      custom,
+    });
+  }
+}
+
+/** The Resource Timing network source. Subscribing activates the observer; the last unsubscribe disconnects it. */
+export function createResourceTimingSource(
+  env: ResourceTimingEnv,
+  options: ResourceTimingSourceOptions = {},
+): ResourceTimingSource {
+  return new ResourceTimingSourceImpl(env, options);
+}

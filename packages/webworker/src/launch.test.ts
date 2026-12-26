@@ -2273,3 +2273,51 @@ describe('app identity resolution', () => {
     expect(text).not.toMatch(/\bBUGSEE_APP_VERSION\b/);
   });
 });
+
+// ---- #831: sub-resource rows from Resource Timing ---------------------------------------------------------------------------
+describe('captureResourceTiming (worker)', () => {
+  const observers: unknown[] = [];
+  const stubObserver = () => {
+    class PO {
+      static supportedEntryTypes = ['resource'];
+      constructor() {
+        observers.push(this);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('PerformanceObserver', PO);
+  };
+  afterEach(() => {
+    observers.length = 0;
+  });
+
+  it('is OFF by default in workers for now: no observer is built', () => {
+    stubObserver();
+    track('tok', baseOptions({ captureNetwork: true }));
+    expect(observers).toHaveLength(0);
+  });
+
+  it('captureResourceTiming:true observes the worker timeline under captureNetwork', () => {
+    stubObserver();
+    track('tok', baseOptions({ captureNetwork: true, captureResourceTiming: true }));
+    expect(observers).toHaveLength(1);
+  });
+
+  it('a non-boolean value fails closed and is reported', () => {
+    stubObserver();
+    const errors: Error[] = [];
+    track(
+      'tok',
+      baseOptions({
+        captureNetwork: true,
+        captureResourceTiming: 1 as never,
+        onError: (e: unknown) => errors.push(e as Error),
+      }),
+    );
+    expect(observers).toHaveLength(0);
+    expect(errors.some((e) => /captureResourceTiming must be a boolean/.test(e.message))).toBe(
+      true,
+    );
+  });
+});

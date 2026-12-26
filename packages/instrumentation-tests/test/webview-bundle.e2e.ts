@@ -164,7 +164,7 @@ const KB = 1024;
 // #625): 285,632 B raw / 98,193 B gzip on main to 288,306 B raw / 99,172 B gzip (+2,674 / +979) with the extension-frame and
 // `ignoreScriptUrls` filters: the report-path URL filter module, its two option definitions and the extension-scheme frame
 // classification, all in the shared core client the WebView bundles. No structural fix: the filter runs in the client's report path.
-const GZIP_BUDGET = 101 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26)
+const GZIP_BUDGET = 106 * KB; // LOWERED from 105 KiB to 94 (#730 size entry below), raised to 96 by the #730 C2 entry, to 97 by the #767 entry, to 98 by the #775 entry, to 99 by the #792 entry, to 100 by the #773 entry, to 101 by the #803 part 2 entry (2026-12-26), to 106 by the #831 entry (2026-12-26)
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
@@ -283,7 +283,11 @@ const GZIP_BUDGET = 101 * KB; // LOWERED from 105 KiB to 94 (#730 size entry bel
 // Raised again (2026-12-25, #773): 292,990 B raw / 100,808 B gzip on main to 294,737 B / 101,480 B at the final head (+1,747 / +672); the 287 KiB raw limit, 293,888 B, exceeded by 849 B (gzip is 12 B under its 99 KiB limit, so it is raised to 100 KiB, 102,400 B). The new `latchSensitiveReplacements` in `@bugsee/core` (a secret field removed in a mutation batch hands its latch to the input that replaces it) and its `childList` wiring in the obscuring source.
 // Raw to 289 KiB (295,936 B): 1,199 B of headroom. Includes the cross-batch memory of a swap (an animated swap lands in two batches) and the whole-subtree latch.
 // Raised to 292 KiB (299,008 B) (2026-12-26, #803 part 2, measured on the shipped script): 295,574 B on the part-1 head to 297,359 B (+1,785): the matcher with no cache (ancestry walk, fresh reads on every call while a loss is live, 256-holder cap with a holds re-check, quiet-period sweep, bound clock). 1,649 B of headroom. Gzip 101,782 B to 102,367 B, over the old 100 KiB: raised to 101 KiB (103,424 B, 1,057 B of headroom).
-const RAW_BUDGET = 292 * KB;
+// Raised to 300 KiB (307,200 B) (2026-12-26, #831, measured on the shipped script; the owner set no strict cap): 297,359 B on main (the #803 part 2 entry) to 304,955 B raw / 105,580 B gzip with sub-resource
+// rows (+7,596 raw; the 292 KiB limit, 299,008 B, exceeded by 5,947 B, and the 101 KiB gzip limit, 103,424 B, by 2,156 B). Real feature code: the Resource Timing source (observer, claim tables for the SDK's own
+// transports and failed loads, the token bucket and caps, the row builder with the 17 timing keys), its install helper, and the synchronous pure-JS SHA-256 behind the bridge-only `custom.urlKey` (no
+// `crypto.subtle` on http pages). 2,245 B of raw headroom, 2,964 B of gzip.
+const RAW_BUDGET = 300 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /
