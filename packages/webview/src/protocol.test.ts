@@ -7,6 +7,7 @@ import {
   type EntryMessage,
   encode,
   entryMessage,
+  frameMessage,
   helloMessage,
   PROTOCOL_VERSION,
   parseControl,
@@ -386,5 +387,58 @@ describe('blackoutMessage', () => {
   it('parseControl accepts a config that declares blackout support', () => {
     const m = parseControl(JSON.stringify({ b: 1, k: 'control', config: { blackout: true } }));
     expect(m?.config?.blackout).toBe(true);
+  });
+});
+
+describe('protocol version 2 and the sub-frame `frame` message (#828)', () => {
+  it('PROTOCOL_VERSION is 2 and the hello and bye builders stamp it', () => {
+    expect(PROTOCOL_VERSION).toBe(2);
+    expect(byeMessage().b).toBe(2);
+    expect(helloMessage({ sdk: 'x', caps: [], session: 's' }).b).toBe(2);
+  });
+
+  it('frameMessage builds the network-only envelope: no nonce, the frame id, the per-frame sequence', () => {
+    const m = frameMessage({
+      frameId: '9f3c1a0b7d2e44a1',
+      seq: 3,
+      timestamp: 1766700000123,
+      mono: 812.4,
+      timeOrigin: 1766699999000.5,
+      payload: '{"timestamp":1,"data":{}}',
+      redacted: false,
+    });
+    expect(m).toEqual({
+      b: 2,
+      k: 'frame',
+      f: '9f3c1a0b7d2e44a1',
+      t: 'network',
+      s: 3,
+      ts: 1766700000123,
+      mono: 812.4,
+      o: 1766699999000.5,
+      red: false,
+      p: '{"timestamp":1,"data":{}}',
+    });
+    expect('n' in m).toBe(false);
+    expect('tr' in m).toBe(false);
+  });
+
+  it('encode splices the payload inline, in the documented member order, and never carries a nonce', () => {
+    const raw = encode(
+      frameMessage({
+        frameId: '9f3c1a0b7d2e44a1',
+        seq: 0,
+        timestamp: 1,
+        mono: 2,
+        timeOrigin: 3,
+        payload: '{"timestamp":1,"data":{"url":"https://a.test/"}}',
+        redacted: true,
+      }),
+    );
+    expect(raw).toBe(
+      '{"b":2,"k":"frame","f":"9f3c1a0b7d2e44a1","t":"network","s":0,"ts":1,"mono":2,"o":3,"red":true,"p":{"timestamp":1,"data":{"url":"https://a.test/"}}}',
+    );
+    expect(raw.startsWith('{"b":')).toBe(true);
+    expect(JSON.parse(raw).p.data.url).toBe('https://a.test/');
   });
 });

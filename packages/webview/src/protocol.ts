@@ -20,7 +20,7 @@ const jsonStringify = JSONStringify;
 // The versioned wire protocol crossing the WebView boundary. A single,
 // transport-agnostic JSON envelope rides whichever channel is available (Android @JavascriptInterface /
 // WebMessageChannel; later iOS/Cordova). Every message carries `b` (the protocol version) — its presence also
-// tags the message as Bugsee's on a shared channel. JS→native: hello | entry | batch | report | secure | blackout | bye.
+// tags the message as Bugsee's on a shared channel. JS→native: hello | entry | batch | report | secure | blackout | bye (and `frame`, from a sub-frame only, on its own sink).
 // native→JS: control (parsed here; applied by the control channel). Unknown fields/kinds are ignored by the
 // receiver (forward-compatible). This module is PURE — builders + encode + a defensive control parse.
 //
@@ -29,7 +29,7 @@ const jsonStringify = JSONStringify;
 // the conformance harness (instrumentation-tests/test/webview-conformance.e2e.ts). Keep the three in lockstep.
 
 /** The current bridge protocol version. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Message kinds on the wire. */
 export type BridgeMessageKind =
@@ -38,6 +38,7 @@ export type BridgeMessageKind =
   | 'batch'
   | 'report'
   | 'secure'
+  | 'frame'
   | 'blackout'
   | 'control'
   | 'bye';
@@ -123,6 +124,30 @@ export interface SecureMessage {
   readonly mono: number;
   readonly o: number;
   /** The serialized {@link SecureArea}`[]`. */
+  readonly p: string;
+}
+
+/**
+ * JS→native, from a SUB-FRAME only (#828): one `network` row captured inside an iframe. It rides a DISTINCT sink (`BugseeFrame`,
+ * never `BugseeBridge`) and carries NO nonce: the frame script is never given one. Native authenticates it by the platform's
+ * frame info (not main frame; origin) and accepts only `t: 'network'`. `f` is a random per-document id, self-declared and used
+ * for collision avoidance only; `s` is the frame's own sequence (the top frame's `s` is per session and unavailable here).
+ */
+export interface FrameMessage {
+  readonly b: number;
+  readonly k: 'frame';
+  /** The frame document's random id: 16 lowercase hex characters. Not a credential. */
+  readonly f: string;
+  /** v1 admits only `network`. */
+  readonly t: 'network';
+  /** Per-frame monotonic sequence. */
+  readonly s: number;
+  readonly ts: number;
+  readonly mono: number;
+  readonly o: number;
+  /** Advisory only: native runs its own redaction on every frame row. */
+  readonly red: boolean;
+  /** The entry's ALREADY-serialized `network` payload JSON, spliced inline like an `entry`'s. */
   readonly p: string;
 }
 
@@ -303,6 +328,30 @@ export function reportMessage(opts: {
   };
 }
 
+/** Build a sub-frame `frame` message carrying one serialized `network` row. */
+export function frameMessage(opts: {
+  frameId: string;
+  seq: number;
+  timestamp: number;
+  mono: number;
+  timeOrigin: number;
+  payload: string;
+  redacted: boolean;
+}): FrameMessage {
+  return {
+    b: PROTOCOL_VERSION,
+    k: 'frame',
+    f: opts.frameId,
+    t: 'network',
+    s: opts.seq,
+    ts: opts.timestamp,
+    mono: opts.mono,
+    o: opts.timeOrigin,
+    red: opts.redacted,
+    p: opts.payload,
+  };
+}
+
 /** Build a `secure` message from the serialized secure-area rects + its time/seq context. */
 export function secureMessage(opts: {
   seq: number;
@@ -351,6 +400,7 @@ export function encode(
     | EntryMessage
     | ReportMessage
     | SecureMessage
+    | FrameMessage
     | BatchMessage
     | BlackoutMessage
     | ByeMessage,
@@ -359,6 +409,7 @@ export function encode(
     case 'entry':
     case 'report':
     case 'secure':
+    case 'frame':
       return spliceRawPayload(message);
     case 'batch':
       return `{"b":${message.b},"k":"batch","e":[${message.e.map(spliceRawPayload).join(',')}]}`;
@@ -372,7 +423,9 @@ export function encode(
  * an inline value. Only the small primitive envelope goes through `JSON.stringify` (escape-safe, cannot throw on
  * the payload); the pre-validated payload bytes are appended raw.
  */
-function spliceRawPayload(message: EntryMessage | ReportMessage | SecureMessage): string {
+function spliceRawPayload(
+  message: EntryMessage | ReportMessage | SecureMessage | FrameMessage,
+): string {
   const { p, ...envelope } = message;
   const head = jsonStringify(envelope);
   return `${head.slice(0, -1)},"p":${p}}`;

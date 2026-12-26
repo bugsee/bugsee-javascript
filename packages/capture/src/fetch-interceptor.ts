@@ -281,8 +281,8 @@ class FetchInterceptor
   /** True while activation probes the wrapper (markSdkWrapper): its phantom request runs no decorator (review on #345). */
   #probing = false;
   readonly #target: FetchTarget;
-  readonly #captureBodies: boolean;
-  readonly #maxBodyBytes: number;
+  #captureBodies: boolean;
+  #maxBodyBytes: number;
   readonly #hook: OwnedHook<FetchFn>;
   #counter = 0;
 
@@ -304,6 +304,16 @@ class FetchInterceptor
     );
     this.#captureBodies = options.captureBodies ?? true;
     this.#maxBodyBytes = options.maxBodyBytes ?? 20480;
+  }
+
+  /**
+   * Apply the CURRENT launch's body policy. The interceptor is a process singleton (the first caller's constructor options would win
+   * forever), so every `installNetworkCapture` re-states the policy here; an omitted field means the default (the policy of a launch
+   * that passes nothing), never the previous launch's value.
+   */
+  setBodyPolicy(policy: { captureBodies?: boolean; maxBodyBytes?: number }): void {
+    this.#captureBodies = policy.captureBodies ?? true;
+    this.#maxBodyBytes = policy.maxBodyBytes ?? 20480;
   }
 
   /** Register a request decorator (the transformer seam); returns an unsubscribe. Observe-only until one

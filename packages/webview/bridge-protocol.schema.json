@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://bugsee.com/schemas/webview-bridge-protocol/v1.json",
   "title": "Bugsee WebView Bridge Protocol v1",
-  "description": "The versioned JSON envelope crossing the WebView boundary (docs/design/webview-bridge.md §6). JS->native kinds: hello | entry | batch | report | secure | blackout | bye. native->JS kind: control. Every message carries `b` (protocol version). `p` is the per-kind payload INLINE as a JSON value (an object for entry/report, an array for secure) — the JS host splices the already-serialized payload in verbatim (serialize once), so native does exactly ONE JSON.parse of the whole message (no nested/second parse). Receivers MUST ignore unknown fields/kinds (forward-compatible); this schema validates that the SDK EMITS well-formed messages (hence additionalProperties:false on the emitter side).",
+  "description": "The versioned JSON envelope crossing the WebView boundary (docs/design/webview-bridge.md §6). This schema document's own version (`$id`, title) is separate from the protocol number `b`, which is now 2 (the `frame` kind requires `b` >= 2). JS->native kinds: hello | entry | batch | report | secure | blackout | bye, and `frame` (from a sub-frame only, on its own sink). native->JS kind: control. Every message carries `b` (protocol version). `p` is the per-kind payload INLINE as a JSON value (an object for entry/report, an array for secure) — the JS host splices the already-serialized payload in verbatim (serialize once), so native does exactly ONE JSON.parse of the whole message (no nested/second parse). Receivers MUST ignore unknown fields/kinds (forward-compatible); this schema validates that the SDK EMITS well-formed messages (hence additionalProperties:false on the emitter side).",
   "definitions": {
     "traceRef": {
       "type": "object",
@@ -310,13 +310,27 @@
               "type": "object",
               "description": "Switch capture SOURCES off and on at runtime, keyed like the launch options. The effective value is the AND of the launch value and this one: a source launched off cannot be turned on. A key not sent keeps its value (every source is on until set). The SDK ignores a key it does not know and ignores a non-object map whole; a value that is not a boolean turns that source off. Off STOPS the source from the next entry and, where the source owns a runtime hook (network, WebSocket, console), releases the hook; on resumes it. Masking (`secure`, `snapshot()`) has no key here and no message can switch it off.",
               "properties": {
-                "captureNetwork": { "type": "boolean" },
-                "captureWebSocket": { "type": "boolean" },
-                "captureLogs": { "type": "boolean" },
-                "captureBreadcrumbs": { "type": "boolean" },
-                "captureSystemTraces": { "type": "boolean" },
-                "captureSystemEvents": { "type": "boolean" },
-                "detectCrashes": { "type": "boolean" }
+                "captureNetwork": {
+                  "type": "boolean"
+                },
+                "captureWebSocket": {
+                  "type": "boolean"
+                },
+                "captureLogs": {
+                  "type": "boolean"
+                },
+                "captureBreadcrumbs": {
+                  "type": "boolean"
+                },
+                "captureSystemTraces": {
+                  "type": "boolean"
+                },
+                "captureSystemEvents": {
+                  "type": "boolean"
+                },
+                "detectCrashes": {
+                  "type": "boolean"
+                }
               },
               "additionalProperties": false
             },
@@ -378,6 +392,48 @@
       },
       "required": ["type", "top", "left", "bottom", "right"],
       "additionalProperties": false
+    },
+    "frame": {
+      "type": "object",
+      "description": "JS->native, from a SUB-FRAME only (#828): one `network` row captured inside an iframe, on the distinct `BugseeFrame` sink (never `BugseeBridge`). It carries NO nonce: the frame script is never given one. Native authenticates it by the platform's frame info (it must NOT be the main frame; the sender's origin is the platform's) and accepts only `t: \"network\"`. `f` is a random per-document id, self-declared and used for collision avoidance only; `s` is the frame's own sequence. `red` is advisory: native runs its own redaction on every frame row. `p` is the entry's `network` payload INLINE (a {timestamp,data} object).",
+      "properties": {
+        "b": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "k": {
+          "const": "frame"
+        },
+        "f": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "The frame document's random id (64 bits, lowercase hex). Not a credential."
+        },
+        "t": {
+          "const": "network"
+        },
+        "s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ts": {
+          "type": "number"
+        },
+        "mono": {
+          "type": "number"
+        },
+        "o": {
+          "type": "number"
+        },
+        "red": {
+          "type": "boolean"
+        },
+        "p": {
+          "type": "object"
+        }
+      },
+      "required": ["b", "k", "f", "t", "s", "ts", "mono", "o", "red", "p"],
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -404,6 +460,9 @@
     },
     {
       "$ref": "#/definitions/control"
+    },
+    {
+      "$ref": "#/definitions/frame"
     }
   ]
 }

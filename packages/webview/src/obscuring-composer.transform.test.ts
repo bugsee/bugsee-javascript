@@ -50,7 +50,7 @@ function setup(opts: FrameOpts) {
   }
   const onCompose = vi.fn();
   const listeners = new Set<(e: unknown) => void>();
-  const childWin = {};
+  const childWin: { parent?: unknown } = {};
   const el: Record<string, unknown> = {
     contentWindow: childWin,
     getBoundingClientRect: () => ({
@@ -105,6 +105,7 @@ function setup(opts: FrameOpts) {
       return e === el ? (f.style ?? {}) : (styles.get(e) ?? {});
     },
   };
+  childWin.parent = win;
   const c = createObscuringComposer({
     document: {
       querySelectorAll: (sel: string) => (sel === 'iframe' ? [el] : []) as never,
@@ -433,7 +434,15 @@ describe('the transform walk is cheap on the sampling path (#792)', () => {
         },
       },
     ];
-    const wins = [{}, {}, {}];
+    const hostWin: Record<string, unknown> = {
+      parent: { postMessage: vi.fn() },
+      addEventListener: (t: string, l: (e: unknown) => void) => {
+        if (t === 'message') listeners.add(l);
+      },
+      removeEventListener: () => undefined,
+      getComputedStyle: () => ({}),
+    };
+    const wins = [{ parent: hostWin }, { parent: hostWin }, { parent: hostWin }];
     const els = wins.map((w) => ({
       contentWindow: w,
       parentElement: {},
@@ -455,14 +464,7 @@ describe('the transform walk is cheap on the sampling path (#792)', () => {
         removeEventListener: () => undefined,
         body: {},
       } as never,
-      window: {
-        parent: { postMessage: vi.fn() },
-        addEventListener: (t: string, l: (e: unknown) => void) => {
-          if (t === 'message') listeners.add(l);
-        },
-        removeEventListener: () => undefined,
-        getComputedStyle: () => ({}),
-      } as never,
+      window: hostWin as never,
       isTopFrame: true,
       shadow: {
         roots: () => roots,
@@ -494,7 +496,7 @@ describe('the host set is fresh on every pass (#792)', () => {
   it('a closed host attached BETWEEN two passes masks the frame whole on the second', () => {
     const lightHost = { lightHost: true };
     const hostRoots: Array<{ host: unknown; querySelectorAll(): unknown[] }> = [];
-    const childWin = {};
+    const childWin: { parent?: unknown } = {};
     const el: Record<string, unknown> = {
       contentWindow: childWin,
       parentElement: lightHost, // no assignedSlot: the child of a host
@@ -503,6 +505,15 @@ describe('the host set is fresh on every pass (#792)', () => {
       getBoundingClientRect: () => ({ top: 40, left: 100, bottom: 140, right: 200 }),
     };
     const listeners = new Set<(e: unknown) => void>();
+    const hostWin: Record<string, unknown> = {
+      parent: { postMessage: vi.fn() },
+      addEventListener: (t: string, l: (e: unknown) => void) => {
+        if (t === 'message') listeners.add(l);
+      },
+      removeEventListener: () => undefined,
+      getComputedStyle: () => ({}),
+    };
+    childWin.parent = hostWin;
     const c = createObscuringComposer({
       document: {
         querySelectorAll: (sel: string) => (sel === 'iframe' ? [el] : []) as never,
@@ -510,14 +521,7 @@ describe('the host set is fresh on every pass (#792)', () => {
         removeEventListener: () => undefined,
         body: {},
       } as never,
-      window: {
-        parent: { postMessage: vi.fn() },
-        addEventListener: (t: string, l: (e: unknown) => void) => {
-          if (t === 'message') listeners.add(l);
-        },
-        removeEventListener: () => undefined,
-        getComputedStyle: () => ({}),
-      } as never,
+      window: hostWin as never,
       isTopFrame: true,
       shadow: {
         roots: () => hostRoots,

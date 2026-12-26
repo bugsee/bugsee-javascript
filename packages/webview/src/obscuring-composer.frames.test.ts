@@ -42,6 +42,12 @@ function setup(opts: { doc?: FakeFrame[]; roots?: FakeFrame[][]; isTopFrame?: bo
     },
     removeEventListener: (t: string, l: (e: unknown) => void) => listeners.get(t)?.delete(l),
   };
+  // A real frame element's `contentWindow` is a direct child of the window that holds it: model that here
+  for (const el of [...(opts.doc ?? []), ...(opts.roots ?? []).flat()]) {
+    const child = el.contentWindow as { parent?: unknown } | null;
+    if (child != null && typeof child === 'object' && child.parent === undefined)
+      child.parent = win;
+  }
   const onCompose = vi.fn();
   const c = createObscuringComposer({
     document: {
@@ -408,11 +414,13 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
   });
 });
 
-describe('a frame scan that throws (a hostile or broken shadow root) cannot lose a verified child (#779 review)', () => {
+describe('a frame scan that throws (a hostile or broken shadow root) cannot lose a direct child (#779 review)', () => {
   // throws ONLY for the frame lookup, so the own-area scan works and nothing else fails closed on its behalf
+  let rootQueries = 0;
   const throwingRoot = {
     querySelectorAll: (sel: string) => {
       if (['iframe', 'frame', 'object'].includes(sel)) {
+        rootQueries++;
         throw new Error('scan failed');
       }
       return [];
@@ -457,13 +465,18 @@ describe('a frame scan that throws (a hostile or broken shadow root) cannot lose
     expect(c.snapshot()).toEqual([FAIL_CLOSED_AREA]); // the child was kept: without it this stays []
   });
 
-  it('a foreign window is still ignored when the scan throws', () => {
-    const { send, onError, onCompose } = setupThrowing();
+  it('a foreign window costs at most ONE (failing) lookup scan, then no scan at all, and never publishes', () => {
+    const { send, win, onError, onCompose } = setupThrowing();
+    send({ parent: win }); // a real direct child is stored first, so a scan is no longer short-circuited by an empty child map
     onCompose.mockClear();
+    rootQueries = 0;
+    send({ parent: {} }); // the cache is dirty: this lookup may scan (and fail, reported)
+    expect(rootQueries).toBeLessThanOrEqual(1); // one failing scan stops at the throwing root's first query
     onError.mockClear();
-    send({ parent: {} });
-    send({ parent: {} });
-    expect(onError).toHaveBeenCalledTimes(1); // the scan failure, reported once per episode, not per message
+    rootQueries = 0;
+    for (let i = 0; i < 20; i++) send({ parent: {} });
+    expect(rootQueries).toBe(0); // the failure does not become a scan per message
+    expect(onError).not.toHaveBeenCalled();
     expect(onCompose).not.toHaveBeenCalled();
   });
 });

@@ -67,6 +67,8 @@ export {
   type EntryMessage,
   encode,
   entryMessage,
+  type FrameMessage,
+  frameMessage,
   type HelloMessage,
   helloMessage,
   PROTOCOL_VERSION,

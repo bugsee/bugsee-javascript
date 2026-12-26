@@ -126,6 +126,51 @@ describe('createObscuringSource', () => {
     expect(src.snapshot()).toEqual([{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]);
   });
 
+  it('tells onDomChange BEFORE it reports the new areas, on every mutation batch (the composer drops what it cached about frames)', () => {
+    const doc = fakeDoc({ [HIDE]: [el(7)] });
+    let mutate: () => void = () => {};
+    class MO {
+      constructor(cb: () => void) {
+        mutate = cb;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    const order: string[] = [];
+    const src = createObscuringSource({
+      document: doc,
+      onChange: () => order.push('onChange'),
+      onDomChange: () => order.push('onDomChange'),
+      mutationObserver: MO as never,
+    });
+    src.start();
+    mutate();
+    mutate();
+    expect(order).toEqual(['onDomChange', 'onChange', 'onDomChange']); // the second batch moved nothing: told, not re-reported
+  });
+
+  it('tells onDomChange on every backstop poll where no ResizeObserver exists (nothing else would report a DOM change there)', () => {
+    vi.useFakeTimers();
+    try {
+      const onDomChange = vi.fn();
+      const src = createObscuringSource({
+        document: fakeDoc({ [HIDE]: [el(7)] }),
+        onChange: vi.fn(),
+        onDomChange,
+        mutationObserver: undefined,
+      });
+      src.start();
+      expect(onDomChange).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      expect(onDomChange).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1000);
+      expect(onDomChange).toHaveBeenCalledTimes(2);
+      src.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('recomputes + emits onChange on a DOM mutation (via the injected MutationObserver)', () => {
     const doc = fakeDoc({ [HIDE]: [el(7)] });
     let mutate: () => void = () => {};
@@ -141,7 +186,7 @@ describe('createObscuringSource', () => {
     const src = createObscuringSource({ document: doc, onChange, mutationObserver: MO as never });
     src.start();
     expect(observe).toHaveBeenCalledTimes(1); // observing on start
-    expect(observe.mock.calls[0]?.[0]).toBe(doc.body); // observes the body when present
+    expect(observe.mock.calls[0]?.[0]).toBe(doc); // observes the whole document, not just its body (#829)
     expect(observe.mock.calls[0]?.[1]).toEqual({
       childList: true,
       subtree: true,
@@ -251,21 +296,21 @@ describe('createObscuringSource', () => {
     src.stop();
   });
 
-  it('observes document.body when present, else the document itself (no-body fallback)', () => {
+  it('observes the document itself even when a body exists, so nodes outside it are seen (#829)', () => {
     const observe = vi.fn();
     class MO {
       observe = observe;
       disconnect = vi.fn();
     }
-    // A document with NO `body` (the optional field omitted) → the source falls back to observing it directly.
-    const { body: _drop, ...docNoBody } = fakeDoc({});
+    const doc = fakeDoc({});
     createObscuringSource({
-      document: docNoBody,
+      document: doc,
       onChange: () => {},
       mutationObserver: MO as never,
     }).start();
     expect(observe).toHaveBeenCalledTimes(1);
-    expect(observe.mock.calls[0]?.[0]).toBe(docNoBody); // observed the document itself
+    expect(observe.mock.calls[0]?.[0]).toBe(doc);
+    expect(observe.mock.calls[0]?.[0]).not.toBe(doc.body);
   });
 
   it('degrades when no MutationObserver is available (no throw; events still work)', () => {

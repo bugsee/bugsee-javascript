@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createObscuringChannel } from './obscuring-channel';
 import { FAIL_CLOSED_FOCUSED_AREA } from './obscuring-source';
-import type { SecureMessage } from './protocol';
+import { PROTOCOL_VERSION, type SecureMessage } from './protocol';
 
 const el = (top: number) => ({
   getBoundingClientRect: () => ({ top, left: top + 1, bottom: top + 2, right: top + 3 }),
@@ -206,7 +206,7 @@ describe('createObscuringChannel', () => {
     expect(initial.s).toBe(100);
     const m = JSON.parse(bridge.posted[1] as string) as SecureMessage;
     expect(m).toEqual({
-      b: 1,
+      b: PROTOCOL_VERSION,
       k: 'secure',
       s: 101,
       ts: 5000,
