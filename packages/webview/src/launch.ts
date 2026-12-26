@@ -1308,8 +1308,8 @@ export function launchWithSeams(
       // A judgement still waiting for a reply that never came is made now. Contained: it clears its timer through the page-owned `clearTimeout`, and a
       // throw out of here would strand the rest of the teardown (bye, slot release) with `torn` already set, so the retry would never finish it.
       neverThrow(() => judgeNativeBlackout?.(), options.onError);
-      obscuring?.stop(); // detach the secure-area observers/listeners (the channel guards it: a throwing page-owned clearTimeout cannot escape)
-      clearShadowErrorSink(shadowSink);
+      neverThrow(() => obscuring?.stop(), options.onError); // detach the secure-area observers/listeners (the channel guards it: a throwing page-owned clearTimeout cannot escape)
+      neverThrow(() => clearShadowErrorSink(shadowSink), options.onError);
       // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
       // launch in the same task must not leak the old incident into the new session's stream. Releasing hands it on synchronously.
       releasing = true;
@@ -1317,7 +1317,7 @@ export function launchWithSeams(
         // Repeat while the release still hands a report on: an `after` handler may log another one, and that must cross before `bye` too.
         for (let round = 0; round < MAX_RELEASE_ROUNDS; round += 1) {
           const before = handedOn;
-          void client.flush();
+          neverThrow(() => void client.flush(), options.onError);
           // Stops early: without it the remaining rounds are no-op flushes (equivalent behaviour, only cheaper).
           if (handedOn === before) {
             break;
@@ -1327,19 +1327,25 @@ export function launchWithSeams(
         releasing = false;
       }
       byePosted = true; // from here nothing reports across (see the report pipeline's guard)
-      bridge.post(encode(byeMessage())); // signal teardown so native can finalize this WebView's stream
-      bridge.end(); // rows still held for the stopped session are dropped; its `hello`/`bye` stay
+      // From `torn` on, a repeat stop() is a no-op, so EVERY step below is contained: one that throws (a page-owned carrier, a hostile hook) must
+      // not skip the ones after it (bye, the carrier release, the inert session).
+      neverThrow(() => bridge.post(encode(byeMessage())), options.onError); // signal teardown so native can finalize this WebView's stream
+      neverThrow(() => bridge.end(), options.onError); // rows still held for the stopped session are dropped; its `hello`/`bye` stay
       // Ownership-checked: a late or duplicate stop from a stale handle must not clear the slot, or
       // the module's `launchedClients` entry, of a NEWER launch that has since taken them.
-      if (getCarrierClient<unknown>(carrier) === facade) {
-        setCarrierStatus(BugseeStatus.Stopped, carrier);
-      }
-      clearCarrierClient(facade, carrier);
-      for (const key of [carrierKey(carrier), global as object]) {
-        if (launchedClients.get(key) === publicClient) {
-          launchedClients.delete(key);
+      neverThrow(() => {
+        if (getCarrierClient<unknown>(carrier) === facade) {
+          setCarrierStatus(BugseeStatus.Stopped, carrier);
         }
-      }
+      }, options.onError);
+      neverThrow(() => clearCarrierClient(facade, carrier), options.onError);
+      neverThrow(() => {
+        for (const key of [carrierKey(carrier), global as object]) {
+          if (launchedClients.get(key) === publicClient) {
+            launchedClients.delete(key);
+          }
+        }
+      }, options.onError);
       // The binding cannot be removed — the session behind it goes inert instead, so a page script
       // cannot drive a stopped SDK and a later launch() can re-point the same binding at a live session.
       // Only revert if this session is still the CURRENT one. The slot is shared per

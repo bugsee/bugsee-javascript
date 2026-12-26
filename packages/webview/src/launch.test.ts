@@ -2325,6 +2325,60 @@ describe('launch (webview)', () => {
     expect(at).toBeLessThan(msgs.findIndex((m) => m.k === 'bye'));
   });
 
+  it('a stop() whose carrier release throws part-way still posts bye once, ends the session and is finished by the retry (#843)', async () => {
+    const fake = fakeGlobal();
+    let armed = false;
+    const store: Record<PropertyKey, unknown> = {};
+    // a page-owned carrier: every write throws once armed (the release steps after bye are the uncontained ones)
+    const carrier = new Proxy(store, {
+      get(target, key) {
+        if (armed) {
+          armed = false; // once: the first carrier read of the teardown breaks, the core's own stop reads it again afterwards
+          throw new Error('carrier broke');
+        }
+        return target[key];
+      },
+      set(target, key, value) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        target[key] = value;
+        return true;
+      },
+      defineProperty(target, key, descriptor) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        return Reflect.defineProperty(target, key, descriptor);
+      },
+      deleteProperty(target, key) {
+        if (armed) {
+          throw new Error('carrier broke');
+        }
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+    const errors: unknown[] = [];
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        carrier,
+        document: fakeDomDocument().document as unknown as Document,
+        onError: (e: unknown) => errors.push(e),
+      }),
+    );
+    armed = true;
+    await expect(client.stop()).resolves.toBeDefined(); // never throws out of stop()
+    expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1);
+    expect(errors.length).toBeGreaterThan(0); // reported, not swallowed silently
+    const before = fake.msgs().length;
+    sendControl(fake.global, { command: 'snapshot' });
+    expect(fake.msgs().length).toBe(before); // the session went inert although the carrier broke: control is dead
+    await client.stop();
+    expect(fake.msgs().filter((m) => m.k === 'bye')).toHaveLength(1); // once per handle
+  });
+
   it('an `after` handler that calls stop() while stop() releases held reports: ONE bye, and it is the last message', async () => {
     const fake = fakeGlobal();
     const client = track('tok', baseOptions({ global: fake.global }));

@@ -1500,6 +1500,34 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.posted.join('')).toContain('"i":"X"'); // it went out through A's own sink, as an ended session's post does
   });
 
+  it("a stop from onError during the first send of a post's flush: the in-flight row crosses BEFORE the session's bye (#843)", () => {
+    const t = setup();
+    const ring = createPendingRing();
+    let a: ReturnType<typeof createHostBridge>;
+    let stopped = false;
+    a = t.make({
+      ring,
+      onError: () => {
+        if (!stopped) {
+          stopped = true;
+          a.post('{"b":2,"k":"bye"}');
+          a.end();
+        }
+      },
+    });
+    a.post('{"b":2,"k":"hello"}'); // held: no sink yet
+    let n = 0;
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        n += 1;
+        if (n === 1) throw new Error('down'); // the first send of the flush: onError stops the session
+        t.posted.push(raw);
+      },
+    };
+    a.post('{"b":2,"k":"entry","i":"X"}');
+    expect(t.posted.map((r) => (JSON.parse(r) as { k: string }).k)).toEqual(['entry', 'bye']);
+  });
+
   it('end() delivers a held bye at once when the sink has appeared since, and holds it otherwise', () => {
     const t = setup();
     const ring = createPendingRing();

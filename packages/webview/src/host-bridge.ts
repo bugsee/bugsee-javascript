@@ -282,7 +282,7 @@ export function createHostBridge(opts?: {
   // Held rows are STAMPED when they are pushed (not when they leave): the ring outlives this bridge, and a row held by an earlier
   // launch must keep that launch's nonce.
   let flushing = false;
-  const flush = (sink: (raw: string) => void): void => {
+  const flush = (sink: (raw: string) => void, inFlight?: { raw: string | undefined }): void => {
     // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
     // posted again) waits for the next flush instead of being retaken here, which would never end.
     // Only this bridge's own sessions (and earlier ones): a replacement session's rows (another transport, a sink that is not there yet) are
@@ -320,6 +320,12 @@ export function createHostBridge(opts?: {
     if (dropped > 0) {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
       onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
+    }
+    if (ended && inFlight?.raw !== undefined) {
+      // The flush ran `onError`, which stopped this session: the row whose post started it goes out NOW, before the queued `bye` below.
+      const row = inFlight.raw;
+      inFlight.raw = undefined;
+      sendNew(sink, row);
     }
     // What is left is judged for THIS bridge's sessions only: a newer session's held rows are not a reason to retry or to loop here.
     if (ring.countUpTo(session.id) === 0) {
@@ -436,11 +442,11 @@ export function createHostBridge(opts?: {
         return;
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
-      flush(sink);
-      if (ended) {
-        // The flush ran `onError`, which stopped this session (and may have begun another, on another transport): this row is an ended
-        // session's post, so it is neither held (the newer session's take would carry it over ITS transport) nor queued; it goes straight out.
-        sendNew(sink, raw);
+      // A flush that stops this session from `onError` sends THIS row itself, ahead of the `bye` it queued: it was posted before the stop,
+      // and neither held (a newer session's take would carry it over ITS transport) nor sent after the end marker.
+      const inFlight = { raw: raw as string | undefined };
+      flush(sink, inFlight);
+      if (inFlight.raw === undefined) {
         return;
       }
       if (ring.size > 0) {
