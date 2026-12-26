@@ -1,4 +1,4 @@
-import { type Interceptor, InterceptorBase, neverThrow } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, neverThrow, nextCarrierId } from '@bugsee/core';
 import { type NetworkEvent, type NetworkStage, sanitizeUrl } from '@bugsee/protocol';
 import { ArrayIsArray } from '@bugsee/util';
 
@@ -79,6 +79,8 @@ export interface ResourceErrorEnv {
 
 export interface ResourceErrorSourceOptions {
   now?: () => number;
+  /** The realm carrier the `r<n>` ids count on (default `globalThis`): a relaunch in the same document continues the sequence. */
+  carrier?: object;
   /** Failures that fired while `launch()` was still running (nobody listened yet), already snapshotted when they fired:
    *  replayed, in order, on activation. */
   early?: { take(): ResourceFailure[] };
@@ -395,7 +397,7 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
   readonly #now: () => number;
   readonly #early: ResourceErrorSourceOptions['early'];
   readonly #seen = new Map<string, number>();
-  #counter = 0;
+  readonly #carrier: object | undefined;
   /** The `error` events emitted while the source activated (the replay of failures from before `launch()`, and of fonts that had already failed). */
   #activationEvents: NetworkEvent[] = [];
   #activating = false;
@@ -442,6 +444,7 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
     this.#env = env;
     this.#now = options.now ?? (() => Date.now());
     this.#early = options.early;
+    this.#carrier = options.carrier;
   }
 
   protected onActivate(): void {
@@ -534,8 +537,7 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
       this.#seen.delete(this.#seen.keys().next().value as string);
     }
 
-    this.#counter += 1;
-    const id = `r${this.#counter}`;
+    const id = nextCarrierId('r', this.#carrier);
     const base: NetworkEvent = {
       timestamp: now,
       id,

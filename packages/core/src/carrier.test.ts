@@ -17,6 +17,7 @@ import {
   getOrCreateInterceptor,
   getProcessStatus,
   getServiceManifests,
+  nextCarrierId,
   openCarrierRelaunchClaim,
   runOwnRelaunchLaunch,
   type ServiceManifest,
@@ -82,6 +83,20 @@ describe('getCarrier', () => {
     expect(
       (globalThis as { __BUGSEE__?: Record<string, unknown> }).__BUGSEE__?.[BUGSEE_SDK_VERSION],
     ).toBe(carrier);
+  });
+});
+
+describe('nextCarrierId', () => {
+  it('counts per prefix on the carrier, so a relaunch in the same realm never repeats an id', () => {
+    const g = {};
+    expect([nextCarrierId('p', g), nextCarrierId('p', g), nextCarrierId('r', g)]).toEqual([
+      'p1',
+      'p2',
+      'r1',
+    ]);
+    // a later launch on the same carrier continues; another realm starts fresh
+    expect(nextCarrierId('p', g)).toBe('p3');
+    expect(nextCarrierId('p', {})).toBe('p1');
   });
 });
 

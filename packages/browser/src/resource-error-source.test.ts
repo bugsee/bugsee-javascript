@@ -2,7 +2,7 @@ import { type NetworkEvent, type NetworkStage, sanitizeUrl } from '@bugsee/proto
 import { describe, expect, it, vi } from 'vitest';
 import {
   bufferEarlyResourceErrors,
-  createResourceErrorSource,
+  createResourceErrorSource as createWithCarrier,
   MAX_EARLY_RESOURCE_FAILURES,
   RESOURCE_ERROR_MAX_URLS,
   RESOURCE_ERROR_THROTTLE_MS,
@@ -10,6 +10,12 @@ import {
 } from './resource-error-source';
 
 type Listener = (event: Event) => void;
+
+// Each source gets its own carrier unless a test passes one: ids count per carrier (#831), and these tests read them from 1.
+const createResourceErrorSource = (
+  env: Parameters<typeof createWithCarrier>[0],
+  options: Parameters<typeof createWithCarrier>[1] = {},
+) => createWithCarrier(env, { carrier: {}, ...options });
 
 const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzIn0.c2lnbmF0dXJlc2lnbmF0dXJl';
 
@@ -1207,5 +1213,29 @@ describe('resource error source: web fonts (#505)', () => {
   it('no fonts surface: nothing to watch', () => {
     const { events } = setup();
     expect(events).toEqual([]);
+  });
+});
+
+describe('resource error source: ids survive a relaunch (carrier-scoped counter, #831)', () => {
+  const failOnce = (carrier: object) => {
+    const added: Listener[] = [];
+    const source = createResourceErrorSource(
+      { addEventListener: (_t, l) => added.push(l), removeEventListener: () => undefined },
+      { now: () => 1, carrier },
+    );
+    const ids: string[] = [];
+    const off = source.onAny((_s, e) => ids.push(e.id));
+    added[0]?.({
+      target: { nodeType: 1, tagName: 'IMG', src: 'https://x.test/a.png' },
+    } as unknown as Event);
+    off();
+    return ids;
+  };
+
+  it('a second source on the same carrier continues the sequence; another carrier starts again', () => {
+    const carrier = {};
+    expect(failOnce(carrier)).toEqual(['r1', 'r1']);
+    expect(failOnce(carrier)).toEqual(['r2', 'r2']);
+    expect(failOnce({})).toEqual(['r1', 'r1']);
   });
 });
