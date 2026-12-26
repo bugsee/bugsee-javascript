@@ -749,6 +749,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
         }
         let drained = false;
         try {
+          network.resourceTiming?.source.flushHeld(); // held sub-resource rows are written before the pipeline stops (#831)
           const stopping = stopCore(timeout);
           observeDrain(wasLaunched);
           drained = await stopping;

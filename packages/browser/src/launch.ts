@@ -2771,6 +2771,8 @@ async function buildLaunchGuarded(
       () => {
         // First: the flush below may assemble a report, and `pagehide` fires before visibility reads hidden (#519).
         (options.scheduler as Partial<BackgroundScheduler> | undefined)?.markLeaving?.();
+        // Sub-resource rows still waiting out the failed-load hold are written now, so the store commit below keeps them (#831).
+        network.resourceTiming?.source.flushHeld();
         void captureStore.flush?.();
         void publicClient.flush(PAGE_HIDE_FLUSH_MS);
       },
@@ -2929,6 +2931,7 @@ async function buildLaunchGuarded(
         stopReplayCheckout?.();
         let drained = false;
         try {
+          network.resourceTiming?.source.flushHeld(); // held sub-resource rows are written before the pipeline stops (#831)
           const stopping = stopCore(timeout);
           observeDrain(wasLaunched);
           drained = await stopping;

@@ -2277,11 +2277,13 @@ describe('app identity resolution', () => {
 // ---- #831: sub-resource rows from Resource Timing ---------------------------------------------------------------------------
 describe('captureResourceTiming (worker)', () => {
   const observers: unknown[] = [];
+  const callbacks: Array<(l: { getEntries(): unknown[] }) => void> = [];
   const stubObserver = () => {
     class PO {
       static supportedEntryTypes = ['resource'];
-      constructor() {
+      constructor(cb: (l: { getEntries(): unknown[] }) => void) {
         observers.push(this);
+        callbacks.push(cb);
       }
       observe(): void {}
       disconnect(): void {}
@@ -2290,6 +2292,38 @@ describe('captureResourceTiming (worker)', () => {
   };
   afterEach(() => {
     observers.length = 0;
+    callbacks.length = 0;
+  });
+
+  it('stop() writes the entries still held for the failed-load check before the pipeline stops', async () => {
+    stubObserver();
+    const store = memStore();
+    const client = track(
+      'tok',
+      baseOptions({ captureNetwork: true, captureResourceTiming: true, captureStore: store }),
+    );
+    for (const cb of callbacks) {
+      cb({
+        getEntries: () => [
+          {
+            name: 'https://cdn.example.com/cross.png',
+            initiatorType: 'img',
+            startTime: performance.now() - 50,
+            duration: 40,
+            responseEnd: performance.now() - 10,
+            responseStatus: 0,
+          },
+        ],
+      });
+    }
+    await client.stop();
+    const rows = ((await createCaptureExporter(store).drain()).get('network') ?? []).map(
+      (r) => r.data as { mechanism?: string; type?: string },
+    );
+    expect(rows.filter((r) => r.mechanism === 'resource').map((r) => r.type)).toEqual([
+      'before',
+      'complete',
+    ]);
   });
 
   it('is OFF by default in workers for now: no observer is built', () => {

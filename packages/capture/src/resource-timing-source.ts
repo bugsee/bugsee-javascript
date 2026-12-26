@@ -216,6 +216,11 @@ export interface ResourceTimingSource extends InterceptorBase<Record<NetworkStag
   addClaimSource(source: NetworkSource): () => void;
   /** Same, for a source that reports FAILED loads. */
   addFailureSource(source: NetworkSource): () => void;
+  /**
+   * Write every entry still waiting out the detector hold, now (the page is being hidden or the worker stopped: the timer may never
+   * fire). A URL the failure source already reported is still skipped; nothing else is checked.
+   */
+  flushHeld(): void;
 }
 
 class ResourceTimingSourceImpl
@@ -407,6 +412,16 @@ class ResourceTimingSourceImpl
     const claim = this.#claims.get(key);
     const start = num(entry.startTime) ?? 0;
     return claim?.at !== undefined && start >= claim.at - CLAIM_SLACK_MS;
+  }
+
+  flushHeld(): void {
+    if (this.#timer !== undefined) {
+      this.#env.clearTimer(this.#timer);
+      this.#timer = undefined;
+    }
+    const held = this.#pending;
+    this.#pending = [];
+    for (const { entry } of held) this.#settle(entry);
   }
 
   /** One timer for the EARLIEST deadline among the held entries. */

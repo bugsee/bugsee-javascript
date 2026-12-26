@@ -1072,6 +1072,39 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
       expect(new Set(urls).size).toBe(257);
     });
 
+    it('flushHeld writes every held entry at once, without waiting out the hold, and disarms the timer', () => {
+      const t = setup({}, {});
+      t.push(entry({ name: 'https://cdn.example.com/a.png', responseStatus: 0 }));
+      t.push(
+        entry({
+          name: 'https://cdn.example.com/b.js',
+          initiatorType: 'script',
+          responseStatus: 404,
+        }),
+      );
+      expect(t.rows).toEqual([]);
+      t.source.flushHeld();
+      expect(t.rows.filter(([stage]) => stage === 'before').map(([, e]) => e.url)).toEqual([
+        'https://cdn.example.com/a.png',
+        'https://cdn.example.com/b.js',
+      ]);
+      expect(t.state.timers.filter((x) => !x.cleared)).toHaveLength(0);
+      const count = t.rows.length;
+      t.fire();
+      expect(t.rows).toHaveLength(count); // nothing written twice
+      t.source.flushHeld(); // nothing held: a no-op
+      expect(t.rows).toHaveLength(count);
+    });
+
+    it('flushHeld still skips a URL the detector has already reported, ', () => {
+      const f = source('fetch');
+      const t = setup({}, { failureSources: [f.src] });
+      t.push(entry({ name: 'https://cdn.example.com/a.png', responseStatus: 0 }));
+      f.emit('error', { url: 'https://cdn.example.com/a.png', timestamp: 10_000 });
+      t.source.flushHeld();
+      expect(t.rows).toEqual([]);
+    });
+
     it('a released-by-overflow entry still honours a failure the detector already reported', () => {
       const f = source('fetch');
       const t = setup({}, { failureSources: [f.src], burst: 10_000, ratePerSecond: 10_000 });

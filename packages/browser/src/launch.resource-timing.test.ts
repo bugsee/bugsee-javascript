@@ -158,4 +158,22 @@ describe('captureResourceTiming (browser)', () => {
     expect(rows.some((r) => r.mechanism === 'resource')).toBe(false);
     expect(rows.some((r) => r.customError === 'img load failed')).toBe(true);
   });
+  it('pagehide writes the entries still held for the failed-load check, at once (not after the 100 ms hold)', async () => {
+    stubObserver();
+    const { store } = await start({ captureNetwork: true, captureResourceTiming: true });
+    deliver(entry({ name: 'https://cdn.example.com/cross.png', responseStatus: 0 })); // hidden status: held
+    expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toEqual([]);
+    window.dispatchEvent(new Event('pagehide'));
+    const rows = (await networkRows(store)).filter((r) => r.mechanism === 'resource');
+    expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
+  });
+
+  it('stop() writes the held entries before the pipeline stops', async () => {
+    stubObserver();
+    const { client, store } = await start({ captureNetwork: true, captureResourceTiming: true });
+    deliver(entry({ name: 'https://cdn.example.com/cross.png', responseStatus: 0 }));
+    await client.stop();
+    const rows = (await networkRows(store)).filter((r) => r.mechanism === 'resource');
+    expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
+  });
 });
