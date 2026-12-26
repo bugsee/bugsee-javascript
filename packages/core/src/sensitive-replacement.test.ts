@@ -535,6 +535,30 @@ describe('fail closed', () => {
       expect(m.isLatchedSensitiveInput(inner)).toBe(true);
     });
 
+    it('reading Node at load throws: the module still loads and judges elements by their own nodeType', async () => {
+      Object.defineProperty(globalThis, 'Node', {
+        configurable: true,
+        get() {
+          throw new Error('no Node for you');
+        },
+      });
+      try {
+        const inner = input({ type: 'text' });
+        const wrapper = unreadableWrapper();
+        const m = await loadWith(elementWith(() => [inner]));
+        m.latchSensitiveReplacements([
+          removal(div(), secret()),
+          addition(div(), wrapper), // elsewhere: nothing to read
+        ]);
+        const parent = div();
+        m.forgetRecentReplacements();
+        m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+        expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+      } finally {
+        delete (globalThis as { Node?: unknown }).Node;
+      }
+    });
+
     it('reading Element at load throws: the module still loads and reads the own method', async () => {
       Object.defineProperty(globalThis, 'Element', {
         configurable: true,
