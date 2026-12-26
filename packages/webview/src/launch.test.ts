@@ -5076,7 +5076,7 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     expect(c?.ts).toBeGreaterThanOrEqual(b?.ts as number);
   });
 
-  it('applies the session-start rule: a pair that finished before launch is not sent; a straddler has only its before clamped', () => {
+  it('does NOT apply the session-start rule on the bridge: entries that finished before launch are sent whole (native applies session start)', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
     const beforeLaunch = performance.now();
@@ -5084,33 +5084,46 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
       'tok',
       baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
     );
-    const afterLaunch = performance.now();
     o.deliver(
-      // ended just before the launch began: not sent (a positive control for the straddler below)
       entry({
         name: 'https://x/old.js',
         startTime: beforeLaunch - 200,
         duration: 100,
         responseEnd: beforeLaunch - 100,
       }),
-      // started before the launch, ends after it
-      entry({
-        name: 'https://x/straddle.js',
-        startTime: beforeLaunch - 200,
-        duration: 400,
-        responseEnd: afterLaunch + 200,
-      }),
     );
     const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
     expect(rows.map((r) => [r.url, r.type])).toEqual([
-      ['https://x/straddle.js', 'before'],
-      ['https://x/straddle.js', 'complete'],
+      ['https://x/old.js', 'before'],
+      ['https://x/old.js', 'complete'],
     ]);
     const origin = performance.timeOrigin;
     const [b, c] = rows as unknown as Array<{ timestamp: number }>;
-    expect(b?.timestamp).toBeGreaterThanOrEqual(origin + beforeLaunch); // clamped to the session start, not 200 ms earlier
-    expect(b?.timestamp).toBeLessThanOrEqual(origin + afterLaunch + 1);
-    expect(c?.timestamp).toBeCloseTo(origin + afterLaunch + 200, 0); // the complete keeps its own time
+    expect(b?.timestamp).toBeCloseTo(origin + beforeLaunch - 200, 0); // its own start, not clamped
+    expect(c?.timestamp).toBeCloseTo(origin + beforeLaunch - 100, 0);
+  });
+
+  it('bounds an already-open page: 150 buffered entries emit 100 pairs (the burst), 200 rows', () => {
+    const o = stubObserver();
+    const fake = fakeGlobal();
+    const beforeLaunch = performance.now();
+    track(
+      'tok',
+      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+    );
+    o.deliver(
+      ...Array.from({ length: 150 }, (_, i) =>
+        entry({
+          name: `https://x/${i}.js`,
+          startTime: beforeLaunch - 300,
+          duration: 100,
+          responseEnd: beforeLaunch - 200,
+        }),
+      ),
+    );
+    const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
+    expect(rows).toHaveLength(200);
+    expect(new Set(rows.map((r) => r.url)).size).toBe(100);
   });
 
   it('is OFF by default (native opts in): absent installs no observer, and no row is sent', () => {
