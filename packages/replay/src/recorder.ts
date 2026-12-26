@@ -289,6 +289,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   readonly #sensitiveStampEnv: SensitiveStampEnv | undefined;
   /** Stamps a revealed password field synchronously (see sensitive-stamp.ts); alive from start to stop. */
   #stamp: SensitiveStamp | undefined;
+  /** The stamp scanned the page at its install and no snapshot has begun since: the first `#begin` skips its rescan. */
+  #stampScanned = false;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -346,6 +348,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       });
     }
     if (!this.#blackedOut) {
+      // The install just scanned the page and the snapshot begins right now: this first #begin need not scan again. (Under a
+      // blackout the snapshot begins later, at stopBlackout, and rescans then.)
+      this.#stampScanned = true;
       this.#begin();
     } else {
       this.#opened(); // nothing is recorded until the blackout ends
@@ -409,6 +414,10 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     });
     // A show-password flip recorded but not yet delivered must be stamped before this snapshot reads the page.
     this.#stamp?.drain();
+    // ... and a root the observer cannot see (a shadow root attached after its host was added, a frame that loaded) is looked at again, as is
+    // whatever the latch holds: this snapshot is the one that must already carry the stamps.
+    if (this.#stampScanned) this.#stampScanned = false;
+    else this.#stamp?.rescan();
     const stop = this.#record({
       ...this.#masking,
       // Opt-in canvas options (recordCanvas / sampling.canvas / dataURLOptions); nothing when DOM-only.

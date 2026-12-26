@@ -82,12 +82,13 @@ interface MatchableNode {
  * `type` from `password` to `text`, so the live answer turns `false` while the plaintext is on screen. An
  * element that was sensitive once therefore STAYS sensitive until `.bugsee-show` is set on it. The set is
  * shared by `@bugsee/webview` (area + keyboard hide), `@bugsee/browser` (input stream, UI breadcrumbs, every
- * `describeTarget` caller) and `@bugsee/replay` (stamp), so the three agree on a field they each observe being revealed. Replay does not read the set: it WRITES the latch as the stamp (below), for the flips it sees while recording; a field latched only by the browser or WebView sources is not stamped by it.
+ * `describeTarget` caller) and `@bugsee/replay` (stamp), so the three agree on a field they each observe being revealed. Replay both WRITES the latch as the stamp (below), for the flips it sees while recording, and READS the set (`wasLatchedSensitiveInput`, ignoring the opt-out: replay has none) when it starts, so a field latched only by the browser or WebView sources is stamped before the first snapshot.
  * Per realm (module instance); a WeakSet pins nothing and identity survives a detach / re-insert.
  *
- * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher: replay can only stamp
- * what it observes while it records, and once it has stamped a field `.bugsee-show` no longer releases it in the
- * browser sources (fail closed; `.bugsee-show` releases it only where nothing stamped it).
+ * Replay writes the latch as the `[data-rr-is-password]` stamp, which is itself a LIVE matcher. While a recording is
+ * running it stamps every latched field it can reach (at each start and restart, and for what it observes), `.bugsee-show`
+ * ones included (replay has no input opt-out), so a running replay cancels the browser sources' `.bugsee-show` release for
+ * those fields: fail closed (`.bugsee-show` releases a latched field only where nothing stamped it).
  */
 const latched = new WeakSet<object>();
 
@@ -113,6 +114,11 @@ export function isLatchedSensitiveInput(node: unknown): boolean {
   } catch {
     return true;
   }
+}
+
+/** Has `node` ever been latched? The raw membership, WITHOUT the `.bugsee-show` opt-out (replay has no input opt-out: fail closed). */
+export function wasLatchedSensitiveInput(node: unknown): boolean {
+  return latched.has(node as object);
 }
 
 /** The part of a `MutationRecord` the latch reads (core has no DOM lib). */

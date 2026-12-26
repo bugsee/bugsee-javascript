@@ -451,6 +451,7 @@ export {
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
   type TypeFlipRecord,
+  wasLatchedSensitiveInput,
 } from './sensitive-input';
 export {
   forgetRecentReplacements,
