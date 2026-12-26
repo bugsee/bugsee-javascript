@@ -285,7 +285,11 @@ const GZIP_BUDGET = 102 * KB; // LOWERED from 105 KiB to 94 (#730 size entry bel
 // Raised to 292 KiB (299,008 B) (2026-12-26, #803 part 2, measured on the shipped script): 295,574 B on the part-1 head to 297,359 B (+1,785): the matcher with no cache (ancestry walk, fresh reads on every call while a loss is live, 256-holder cap with a holds re-check, quiet-period sweep, bound clock). 1,649 B of headroom. Gzip 101,782 B to 102,367 B, over the old 100 KiB: raised to 101 KiB (103,424 B, 1,057 B of headroom).
 // Raised again (2026-12-26, #803 item 3): 299,067 B raw / 102,966 B gzip at the final head against 298,229 / 102,366 on main (+838 / +600): the same latch helper. Raw 292 to 293 KiB (300,032 B, 965 B of headroom); gzip stays at 101 KiB (103,424 B, 458 B of headroom).
 // (2026-12-26, #803 item 3, final head) 300,403 B raw / 103,432 B gzip against 299,067 / 102,966 at the previous measure (main 298,229 / 102,366 before this change): raw 293 to 294 KiB (301,056 B, 653 B of headroom), gzip 101 to 102 KiB (104,448 B, 1,016 B of headroom).
-const RAW_BUDGET = 294 * KB;
+// Raised again, on purpose, raw to 295 KiB (302,080 B) under the owner's standing approval for the Web API audit series (2026-12-21, #848, measured on the shipped artifact, branch rebased on origin/main 180ca58ab):
+// 300,697 B raw / 103,497 B gzip on main to 301,120 B / 103,646 B (+423 / +149; the 294 KiB raw limit, 301,056 B, exceeded by 64 B; gzip stays under its 102 KiB limit). Real feature code in the obscuring
+// source: the head-only batch classification that coalesces `<head>` churn onto the sampler, and `followRoots`, which lets go of a replaced / removed `<html>` / `<body>` in the ResizeObserver and takes the new one.
+// 960 B of raw headroom. No structural alternative: the logic is the masking source itself.
+const RAW_BUDGET = 295 * KB;
 // The sub-frame script: the SAME masking code (composer, source, shadow-root tracker) in a file that carries none of the SDK, so a cross-origin
 // frame parses 10 KB, not 270. Measured 2026-12-24 (the raw limit is 10.5 KiB, up from the first measure of 10 KiB, because the bounded attachShadow chain added about 330 B): 10,203 B raw / 4,232 B gzip; limits 10.5 KiB raw (551 B of headroom) / 4.5 KiB gzip (381 B).
 // Raised again, on purpose, to 12 KiB raw / 5 KiB gzip, under the owner's standing approval for the Web API audit series (2026-12-25, #767, shared with #768): 10,594 B raw /
