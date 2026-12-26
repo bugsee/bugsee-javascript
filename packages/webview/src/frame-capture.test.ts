@@ -6,6 +6,7 @@ import {
   MAX_DATE_MS,
   parseFrameCapture,
   startFrameCapture,
+  withoutBody,
 } from './frame-capture';
 import { FRAME_ID_PATTERN } from './frame-id';
 
@@ -609,5 +610,73 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     const m = JSON.parse(rows[0] as string) as { o: number; ts: number };
     expect(m.o).toBe(1_700_000_000_000);
     expect(m.ts).toBeGreaterThan(1_600_000_000_000);
+  });
+
+  it('an oversize COMPLETION is re-sent without its body (the top frame marker), so an admitted request is never left stuck', async () => {
+    const rows: string[] = [];
+    const big = 'x'.repeat(20000);
+    g.fetch = vi.fn(async () => ({
+      status: 200,
+      ok: true,
+      url: 'https://api.test/x',
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      clone() {
+        return this;
+      },
+      get body() {
+        return new Response(JSON.stringify({ big })).body;
+      },
+    }));
+    const ceiling = frameRowCeiling(20480);
+    const capture = startFrameCapture(config(), undefined, { global: sinkGlobal(rows) });
+    const run = async (n: number): Promise<void> => {
+      rows.length = 0;
+      await (g.fetch as (u: string) => Promise<unknown>)(`https://api.test/${'a'.repeat(n)}`);
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await run(0);
+    const before0 = rows.find((r) => r.includes('"before"')) as string;
+    const complete0 = rows.filter((r) => r.includes('"complete"')).at(-1) as string; // the body amendment is the LAST complete
+    expect(complete0).toContain(big.slice(0, 50)); // the body is normally captured
+    const extra = complete0.length - before0.length; // what the completion adds on top of the start row
+    expect(extra).toBeGreaterThan(19000);
+    // a url that keeps the START row under the ceiling but pushes the completion (with body) over it
+    await run(ceiling - before0.length - 500);
+    const stages = rows.map((r) => JSON.parse(r).p.data.type as string);
+    expect(stages).toContain('before');
+    expect(stages).toContain('complete');
+    const complete = JSON.parse(rows.filter((r) => r.includes('"complete"')).at(-1) as string);
+    expect(complete.p.data.custom.body).toBeNull();
+    expect(complete.p.data.custom.no_body_reason).toBe('size_too_large');
+    for (const r of rows) {
+      expect(r.length).toBeLessThanOrEqual(ceiling);
+    }
+    capture.stop();
+  });
+});
+
+describe('withoutBody', () => {
+  it('replaces a string body with the over-cap marker and leaves everything else', () => {
+    const out = withoutBody(
+      JSON.stringify({
+        timestamp: 5,
+        data: { id: 'a', custom: { body: 'xx', headers: { h: '1' } } },
+      }),
+    );
+    expect(JSON.parse(out as string)).toEqual({
+      timestamp: 5,
+      data: {
+        id: 'a',
+        custom: { body: null, headers: { h: '1' }, no_body_reason: 'size_too_large' },
+      },
+    });
+  });
+
+  it('is undefined when there is no body to strip, or the payload is not an entry', () => {
+    expect(withoutBody('{"timestamp":1,"data":{"id":"a"}}')).toBeUndefined();
+    expect(withoutBody('{"timestamp":1,"data":{"custom":{"body":null}}}')).toBeUndefined();
+    expect(withoutBody('{"timestamp":1,"data":{"custom":null}}')).toBeUndefined();
+    expect(withoutBody('not json')).toBeUndefined();
   });
 });
