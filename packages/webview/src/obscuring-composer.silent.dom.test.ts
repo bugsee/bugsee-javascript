@@ -242,6 +242,42 @@ describe('maskSilentFrames (#856)', () => {
     }
   });
 
+  it('a synthetic (untrusted) persisted pageshow does not lift the farewell silence', () => {
+    const { win, posts, listeners } = scriptWindow();
+    const doc = document.implementation.createHTMLDocument('x');
+    Object.defineProperty(doc, 'readyState', { value: 'complete' });
+    const c = createObscuringComposer({
+      document: doc as never,
+      window: win as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    for (const l of listeners.pagehide ?? []) l();
+    const sent = posts.length;
+    for (const l of listeners.pageshow ?? []) l({ persisted: true, isTrusted: false });
+    c.refresh();
+    expect(posts.length).toBe(sent);
+    for (const l of listeners.pageshow ?? []) l({ persisted: true, isTrusted: true });
+    expect(posts.length).toBe(sent + 1);
+  });
+
+  it('a focus scan that throws is reported and still pushes (unknown is never unchanged)', async () => {
+    const { el } = crossOrigin();
+    const errors: unknown[] = [];
+    const { pushed } = compose({ onError: (e: unknown) => errors.push(e) });
+    const before = pushed.length;
+    const spy = vi.spyOn(document, 'querySelectorAll').mockImplementation(() => {
+      throw new Error('patched');
+    });
+    window.dispatchEvent(new Event('blur'));
+    await new Promise((r) => setTimeout(r, 20));
+    spy.mockRestore();
+    expect(errors.length).toBeGreaterThan(0);
+    expect(pushed.length).toBeGreaterThan(before);
+    void el;
+  });
+
   it('a farewell is matched by its instance id even when its source fails admission (the window of an unloading cross-process document)', () => {
     const { win } = crossOrigin();
     const { c, pushed } = compose();
@@ -355,6 +391,34 @@ describe('maskSilentFrames (#856)', () => {
     bubble(win, [], 'doc-1', 1);
     el.dispatchEvent(new Event('load'));
     expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
+  });
+
+  it('the load listener of a shadow root whose host was DISCONNECTED meanwhile is removed at stop too, and one failing removal costs only itself', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    crossOrigin(root);
+    const host2 = document.body.appendChild(document.createElement('div'));
+    const root2 = host2.attachShadow({ mode: 'open' });
+    crossOrigin(root2);
+    const removed: string[] = [];
+    const errors: unknown[] = [];
+    const original = root.removeEventListener.bind(root);
+    root.removeEventListener = ((t: string, ...rest: unknown[]) => {
+      removed.push(t);
+      return (original as (...a: unknown[]) => void)(t, ...rest);
+    }) as never;
+    const original2 = root2.removeEventListener.bind(root2);
+    root2.removeEventListener = ((t: string, ...rest: unknown[]) => {
+      if (t === 'load') {
+        throw new Error('page-patched');
+      }
+      return (original2 as (...a: unknown[]) => void)(t, ...rest);
+    }) as never;
+    const { c } = compose({ onError: (e: unknown) => errors.push(e) });
+    host.remove(); // disconnected: `roots()` no longer lists it, `all()` still does
+    c.stop();
+    expect(removed).toContain('load');
+    expect(errors).toHaveLength(1); // root2's failure, reported, did not skip the rest
   });
 
   it('the shadow-root load listeners are removed at stop', () => {

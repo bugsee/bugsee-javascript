@@ -42,6 +42,38 @@ const compose = (extra: Record<string, unknown> = {}) => {
 const areasOf = (c: { snapshot(): Array<{ type: string }> }) =>
   c.snapshot().filter((a) => a.type === 'text');
 
+const bubbleFromWin = (win: unknown, areas: unknown[]) => {
+  try {
+    ((win as Window).document as unknown as Record<symbol, unknown>)[
+      Symbol.for('__bugsee_frame_script')
+    ] = () => true;
+  } catch {
+    // an unreadable document: nothing to stamp
+  }
+  const event = new MessageEvent('message', { data: { __bugsee_secure_bubble: 1, areas } });
+  Object.defineProperty(event, 'source', { value: win });
+  window.dispatchEvent(event);
+};
+const d0d1d2 = (mk: () => { c: { snapshot(): Array<{ type: string }> } }) => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  frameBox(frame);
+  const made = mk();
+  // D0: the frame's real document, its script reports
+  bubbleFromWin(frame.contentWindow, [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]);
+  // D1: an unscripted same-origin document the parent attaches to
+  const d1 = document.implementation.createHTMLDocument('d1');
+  const field = d1.body.appendChild(d1.createElement('input'));
+  field.type = 'password';
+  field.getBoundingClientRect = () =>
+    ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+  Object.defineProperty(frame, 'contentDocument', { value: d1, configurable: true });
+  frame.dispatchEvent(new Event('load'));
+  made.c.snapshot();
+  // D2: unreadable (cross-origin)
+  Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
+  frame.dispatchEvent(new Event('load'));
+  return { frame, ...made };
+};
 describe('attaching to a same-origin child frame no script bubbled for (#856)', () => {
   it('masks the field of a frame that exists at start, placed through the frame element', () => {
     frameWithField();
@@ -489,6 +521,11 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(JSON.stringify(c.snapshot())).not.toContain('hidden');
   });
 
+  it('without maskSilentFrames, D0 (scripted) then D1 (attached) then D2 (unreadable): the D1 feed is dropped, not kept as a report for D2', () => {
+    const { c } = d0d1d2(() => compose());
+    expect(areasOf(c)).toEqual([]);
+  });
+
   it('without maskSilentFrames, an attached frame turning cross-origin forces no extra push (the next compose or pull masks it, as before)', () => {
     const { frame } = frameWithField();
     const pushed: unknown[] = [];
@@ -543,6 +580,11 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       frame.dispatchEvent(new Event('load'));
       expect(c.snapshot().some((x) => x.type === 'hidden')).toBe(false);
       expect(areasOf(c)).toHaveLength(1);
+    });
+
+    it('D0 (scripted) then D1 (attached) then D2 (unreadable): D2 is masked whole until it reports, D1 is no report for it', () => {
+      const { c, frame } = d0d1d2(() => silentCompose());
+      expect(c.snapshot()).toEqual([whole(frame)]);
     });
 
     it('a scripted frame that turns cross-origin loses its old areas: masked whole, not left with the stale ones', () => {

@@ -480,6 +480,7 @@ export function createObscuringComposer(opts: {
     return out;
   };
   let lastFocused = '';
+  let focusFailures = 0;
   /** Which frame / embed elements hold the focus of their own tree, as a signature (the cheap part of the layout check: no compose). */
   const focusedFrames = (): string => {
     let out = '';
@@ -876,10 +877,11 @@ export function createObscuringComposer(opts: {
     if (alive) {
       attachments.handoff(e.source, doc); // (a bubble from a script of an OLDER document of the reused window carries no stamp on the new one)
     }
-    acceptBubble(e.source, data.areas);
+    acceptBubble(e.source, data.areas, doc);
   };
   /** Store a child's areas (a bubble from its script, or the feed of an attachment) and re-emit. */
-  const acceptBubble = (win: unknown, areas: readonly unknown[]): void => {
+  const acceptBubble = (win: unknown, areas: readonly unknown[], producer: unknown): void => {
+    areasDoc.set(win as object, producer); // which document these areas are of: a later teardown must not drop another document's
     // A child over the cap is not read at all (a hostile one could make that loop long): it collapses to its iframe's rect.
     childAreas.set(
       win,
@@ -897,6 +899,8 @@ export function createObscuringComposer(opts: {
   let syncing = false;
   /** The document each bubbling window had when its script last bubbled (undefined for an unreadable one): a window with a NEW document has no script yet. */
   const scriptedDocs = new WeakMap<object, unknown>();
+  /** The document that PRODUCED each window's stored areas (its script's bubble, or the attachment's feed of that document). */
+  const areasDoc = new WeakMap<object, unknown>();
   const documentOf = (win: unknown): unknown => {
     try {
       return (win as { document?: unknown }).document ?? undefined;
@@ -926,7 +930,7 @@ export function createObscuringComposer(opts: {
             postMessage: (message) => {
               const data = message as { areas?: unknown } | null;
               staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
-              acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : []);
+              acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : [], doc);
               syncAttachments(); // a re-opened document is noticed from its first change
             },
           },
@@ -963,10 +967,8 @@ export function createObscuringComposer(opts: {
             child.stop();
             // our own feed is stale now (the frame is gone, turned unreadable, or its own script takes over and posts afresh): drop it, and
             // tell the next sync to push, so a frame that turned cross-origin is masked at once (not only on a pull)
-            // what a script of a DIFFERENT (newer) document bubbled is not ours to drop: only our own feed (nothing scripted, or the script of the very
-            // document we were attached to, which posts afresh right after this) goes
-            const scripted = scriptedDocs.get(win as object);
-            if (scripted === undefined || scripted === doc) {
+            // only areas OUR document produced go: what another (newer) document's script bubbled is not ours to drop
+            if (!areasDoc.has(win as object) || areasDoc.get(win as object) === doc) {
               childAreas.delete(win);
             }
             feedDropped = true;
@@ -1224,7 +1226,8 @@ export function createObscuringComposer(opts: {
             }
           };
           const onShow = (event: unknown): void => {
-            if ((event as { persisted?: unknown } | undefined)?.persisted === true) {
+            const e = event as { persisted?: unknown; isTrusted?: unknown } | undefined;
+            if (e?.persisted === true && e.isTrusted !== false) {
               farewell = false;
               emit();
             }
@@ -1244,7 +1247,13 @@ export function createObscuringComposer(opts: {
               if (stopped) {
                 return;
               }
-              const now = focusedFrames();
+              let now: string;
+              try {
+                now = focusedFrames();
+              } catch (error) {
+                reportCompose(error);
+                now = `!${focusFailures++}`; // unknown is never unchanged: it forces the push below
+              }
               if (now !== lastFocused) {
                 lastFocused = now;
                 source.invalidate();
@@ -1292,13 +1301,17 @@ export function createObscuringComposer(opts: {
       unstamp = undefined;
       attachments.stopAll();
       try {
-        for (const root of shadow.roots() as unknown as Array<{
+        for (const root of shadow.all() as unknown as Array<{
           removeEventListener?: (t: string, l: (e: unknown) => void, c: boolean) => void;
         }>) {
           const handler = hookedRoots.get(root);
           if (handler !== undefined) {
-            root.removeEventListener?.('load', handler, true); // a root that is gone needs no removal
             hookedRoots.delete(root);
+            try {
+              root.removeEventListener?.('load', handler, true); // disconnected roots too (all, not roots): a retained component must not keep us alive
+            } catch (error) {
+              onError?.(error); // one root's failure costs only itself
+            }
           }
         }
       } catch (error) {
