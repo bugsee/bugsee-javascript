@@ -98,6 +98,30 @@ export function withoutBody(payload: string): string | undefined {
 /** Mechanisms whose request is a long-lived connection: they begin with `before` and end with `close`. */
 const STREAM_MECHANISMS: ReadonlySet<string> = new Set(['ws', 'sse', 'webtransport']);
 
+/**
+ * `payload` reduced to what a completion needs to close its request: every scalar field (url, status, ...) and the timings, with NO
+ * headers, body or error text and the over-cap marker. The last resort for a row that is over the limit even without its body (response
+ * headers of a request whose start row nearly filled the ceiling); `undefined` when the payload is not an entry.
+ */
+export function reducedRow(payload: string): string | undefined {
+  try {
+    const entry = JSONParse(payload) as { data?: { custom?: { timings?: unknown } } };
+    const data = entry.data;
+    if (data === undefined || data === null || typeof data !== 'object') {
+      return undefined;
+    }
+    const timings = data.custom?.timings;
+    data.custom = {
+      ...(timings !== undefined ? { timings } : {}),
+      body: null,
+      no_body_reason: 'size_too_large',
+    } as never;
+    return JSONStringify(entry);
+  } catch {
+    return undefined;
+  }
+}
+
 const readGuarded = <T>(read: () => T, onError?: (error: unknown) => void): T | undefined => {
   try {
     return read();
@@ -172,25 +196,38 @@ export function parseFrameCapture(
   };
 }
 
+/** How long an in-flight HTTP request may be silent before its verdict can be forgotten to make room (a request alive longer is stuck anyway). */
+export const INFLIGHT_TTL_MS = 5 * 60 * 1000;
+
 /**
  * Request-atomic admission. The first row seen for a request decides it, and the verdict is remembered by id: an admitted request keeps
  * every later stage (complete, error, abort, amendments) even when the budget has since run out, and a refused one drops all of them, so a
  * request is never split across the frame's own drops and never looks stuck. Streamed `message` rows of an admitted connection are the
  * exception: they spend the budget one by one (dropping one leaves nothing half-finished).
+ *
+ * @param capacity test seam: the bound of each verdict table (default `FRAME_BUDGET.maxVerdicts`).
  */
-export function createRowAdmission(now: () => number): {
+export function createRowAdmission(
+  now: () => number,
+  capacity: number = FRAME_BUDGET.maxVerdicts,
+): {
   /** `stream`: the row belongs to a long-lived connection (ws/sse/webtransport), whose first row is `before`, not `open`. */
   admit(id: string, stage: string, size: number, stream?: boolean): boolean;
   /** An unadmitted request whose first row cannot be sent is refused whole, without spending the budget. */
   refuse(id: string): void;
 } {
-  // Three bounded tables. A flood of refused requests, or plain HTTP churn, must never evict the verdict of an admitted request still in
-  // flight (its completion would then be judged as new and refused, leaving it looking stuck): refusals and long-lived STREAMS (a
-  // connection whose first row is `open`: WebSocket, SSE, WebTransport) have tables of their own. A stream's verdict is released at its
-  // `close` (an `error` is not its end: a close follows it, and SSE reconnects after it); an HTTP request keeps its verdict (a second
-  // `complete` may amend it) until the bounded table forgets it.
-  const admitted = new Map<string, true>();
-  const streams = new Map<string, true>();
+  // Three bounded tables. A started request is NEVER stranded to make room: an admitted HTTP request is forgotten only once it has
+  // finished (`complete`/`error`/`abort`: a second `complete` may amend it, and then is judged as a new row) or has been silent for
+  // `INFLIGHT_TTL_MS`; a stream (a connection: WebSocket, SSE, WebTransport, classified by mechanism) is forgotten only at its `close`
+  // (an `error` is not its end: a close follows it, and SSE reconnects after it). When a table is full of live entries a NEW start is
+  // refused instead (capture fails closed; nothing already started is lost). Refusals live in their own table, so a flood of them evicts
+  // nothing that matters.
+  interface Live {
+    done: boolean;
+    at: number;
+  }
+  const admitted = new Map<string, Live>();
+  const streams = new Map<string, Live>();
   const refused = new Map<string, true>();
   // Two independent budgets, so a chatty stream can never starve new requests (and the reverse): one for the first rows and amendments
   // of requests, one for the streamed `message` rows of connections.
@@ -220,36 +257,65 @@ export function createRowAdmission(now: () => number): {
   };
   const requests = makeBudget(FRAME_BUDGET.maxBytes);
   const messages = makeBudget(FRAME_BUDGET.maxBytes);
-  const spend = requests.spend;
-  const remember = (table: Map<string, true>, id: string): void => {
-    table.set(id, true);
-    if (table.size > FRAME_BUDGET.maxVerdicts) {
-      table.delete(table.keys().next().value as string);
+  const refuseId = (id: string): void => {
+    refused.set(id, true);
+    if (refused.size > capacity) {
+      refused.delete(refused.keys().next().value as string);
     }
+  };
+  /** Make room for one more live entry, or report that there is none (every entry is live). */
+  const makeRoom = (table: Map<string, Live>, expirable: boolean): boolean => {
+    if (table.size < capacity) {
+      return true;
+    }
+    const at = now();
+    for (const [id, entry] of table) {
+      if (expirable && (entry.done || at - entry.at > INFLIGHT_TTL_MS)) {
+        table.delete(id);
+        return true;
+      }
+    }
+    return false;
   };
   return {
     admit(id, stage, size, stream = false) {
-      const live = streams.has(id) || admitted.has(id);
-      const known = live ? true : refused.has(id) ? false : undefined;
+      const entry = streams.get(id) ?? admitted.get(id);
+      const known = entry !== undefined ? true : refused.has(id) ? false : undefined;
       if (stage === 'message') {
+        if (entry !== undefined) {
+          entry.at = now();
+        }
         return known !== false && messages.spend(size);
       }
-      if (known !== undefined) {
-        if (known) {
-          requests.count(size);
-          if (stage === 'close') {
-            streams.delete(id);
-          }
+      if (entry !== undefined) {
+        requests.count(size);
+        entry.at = now();
+        if (stage === 'close') {
+          streams.delete(id);
+        } else if (stage === 'complete' || stage === 'error' || stage === 'abort') {
+          entry.done = admitted.has(id);
         }
-        return known;
+        return true;
       }
-      const verdict = spend(size);
-      remember(verdict ? (stream || stage === 'open' ? streams : admitted) : refused, id);
-      return verdict;
+      if (known === false) {
+        return false;
+      }
+      const isStream = stream || stage === 'open';
+      const table = isStream ? streams : admitted;
+      if (!makeRoom(table, !isStream)) {
+        refuseId(id); // full of live entries: capture fails closed for the new start, nothing already started is lost
+        return false;
+      }
+      if (!requests.spend(size)) {
+        refuseId(id);
+        return false;
+      }
+      table.set(id, { done: false, at: now() });
+      return true;
     },
     refuse(id) {
       if (!streams.has(id) && !admitted.has(id)) {
-        remember(refused, id);
+        refuseId(id);
       }
     },
   };
@@ -261,6 +327,8 @@ export interface FrameCaptureSeams {
   now?: () => number;
   timeOrigin?: number;
   frameId?: string;
+  /** The bound of each admission verdict table (default `FRAME_BUDGET.maxVerdicts`). */
+  tableCapacity?: number;
 }
 
 /** A running frame capture. */
@@ -293,7 +361,7 @@ export function startFrameCapture(
     ...(sinkError !== undefined ? { onError: sinkError } : {}),
   });
   const ceiling = frameRowCeiling(config.maxBodyBytes);
-  const admission = createRowAdmission(now);
+  const admission = createRowAdmission(now, seams.tableCapacity);
   let seq = 0;
   let reportedOversize = false;
 
@@ -332,6 +400,13 @@ export function startFrameCapture(
       const stripped = withoutBody(payload);
       if (stripped !== undefined) {
         message = build(stripped);
+      }
+    }
+    // Still over (headers of a response whose request nearly filled the ceiling): a REDUCED completion, never a dropped one.
+    if (message.length > ceiling) {
+      const reduced = reducedRow(payload);
+      if (reduced !== undefined) {
+        message = build(reduced);
       }
     }
     if (message.length > ceiling) {

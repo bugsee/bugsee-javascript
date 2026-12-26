@@ -637,3 +637,110 @@ describe('installNetworkCapture — carrier (process-global leaf singletons)', (
     );
   });
 });
+
+describe('installNetworkCapture: a relaunch reads the CURRENT launch body policy (the leaf singletons keep the first launch otherwise)', () => {
+  class FakeXhr {
+    status = 200;
+    statusText = 'OK';
+    responseType = 'text';
+    responseText = 'hello world';
+    response: unknown = undefined;
+    readonly #listeners = new Map<string, Array<() => void>>();
+    open(): void {}
+    send(): void {}
+    setRequestHeader(): void {}
+    addEventListener(type: string, cb: () => void): void {
+      const a = this.#listeners.get(type) ?? [];
+      a.push(cb);
+      this.#listeners.set(type, a);
+    }
+    getAllResponseHeaders(): string {
+      return 'content-type: text/plain\r\n';
+    }
+    fire(type: string): void {
+      for (const cb of this.#listeners.get(type) ?? []) cb();
+    }
+  }
+  const completeOf = async (
+    carrier: object,
+    opts: { captureBodies?: boolean; maxBodyBytes?: number },
+  ) => {
+    const store = mkStore();
+    const { provider } = installNetworkCapture({
+      now: () => 1,
+      carrier,
+      xhrTarget: { get: () => FakeXhr },
+      ...opts,
+    });
+    provider.init(buildInit(store));
+    provider.start(options);
+    const xhr = new FakeXhr();
+    xhr.open();
+    xhr.send();
+    xhr.fire('load');
+    const entries = await drainNetwork(store);
+    provider.stop();
+    return entries?.map((e) => e.data as NetworkEvent).find((e) => e.type === 'complete')?.custom;
+  };
+
+  it('xhr: bodies off, then on, then a tighter cap, then the defaults again', async () => {
+    const carrier = {};
+    expect((await completeOf(carrier, { captureBodies: false }))?.body).toBeUndefined();
+    expect((await completeOf(carrier, { captureBodies: true }))?.body).toBe('hello world');
+    expect((await completeOf(carrier, { maxBodyBytes: 3 }))?.no_body_reason).toBe('size_too_large');
+    expect((await completeOf(carrier, {}))?.body).toBe('hello world'); // no options = the defaults, not the previous launch's
+  });
+
+  it('fetch: bodies off, then on with a cap, then the defaults again', async () => {
+    const carrier = {};
+    const TE = (
+      globalThis as unknown as { TextEncoder: new () => { encode: (s: string) => Uint8Array } }
+    ).TextEncoder;
+    const RS = (globalThis as unknown as { ReadableStream: new (s: object) => unknown })
+      .ReadableStream;
+    const mkResp = () => ({
+      status: 200,
+      statusText: 'OK',
+      redirected: false,
+      headers: {
+        forEach: (cb: (v: string, k: string) => void) => cb('text/plain', 'content-type'),
+      },
+      clone: () => ({
+        body: new RS({
+          pull(c: { enqueue: (x: unknown) => void; close: () => void }) {
+            c.enqueue(new TE().encode('hello'));
+            c.close();
+          },
+        }),
+      }),
+    });
+    let current: FetchFn = async () => mkResp();
+    const fetchTarget: FetchTarget = {
+      get: () => current,
+      set: (fn) => {
+        current = fn;
+      },
+    };
+    const run = async (opts: { captureBodies?: boolean; maxBodyBytes?: number }) => {
+      const store = mkStore();
+      const { provider } = installNetworkCapture({ now: () => 1, carrier, fetchTarget, ...opts });
+      provider.init(buildInit(store));
+      provider.start(options);
+      await current('https://api/x');
+      await new Promise<void>((r) =>
+        (globalThis as unknown as { setTimeout: (cb: () => void, ms: number) => void }).setTimeout(
+          r,
+          0,
+        ),
+      );
+      const entries = (await drainNetwork(store))?.map((e) => e.data as NetworkEvent) ?? [];
+      provider.stop();
+      return entries.filter((e) => e.type === 'complete').at(-1)?.custom;
+    };
+    expect((await run({ captureBodies: false }))?.body).toBeUndefined();
+    expect((await run({ captureBodies: true, maxBodyBytes: 3 }))?.no_body_reason).toBe(
+      'size_too_large',
+    );
+    expect((await run({}))?.body).toBe('hello');
+  });
+});
