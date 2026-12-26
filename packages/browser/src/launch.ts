@@ -2976,6 +2976,12 @@ async function buildLaunchGuarded(
     // launch that failed, and a later tab kill would file a false crash report.
     quietly(() => armedSentinel?.disarm());
     quietly(() => armedPageHideFlush?.());
+    // A report held on the replay wait must not make the drain below sit out the bound (up to REPLAY_CHUNK_WAIT_MAX_MS) before the lock is
+    // released: the departure the public stop() latches, for the same reason (#798).
+    quietly(() => {
+      replayDeparted = true;
+      endReplayWait();
+    });
     // Then, in the order stop() uses: halt the providers, commit the capture store's queued writes, let a started recovery settle, and ONLY
     // THEN release the liveness locks + IndexedDB stores (closing them under a write queue or a scan loses its tail / leaks a reopened
     // connection), so a dead launch stops reading as alive to sibling tabs.
