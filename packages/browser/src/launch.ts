@@ -230,8 +230,8 @@ const DEFAULT_ENDPOINT = 'https://api.bugsee.com';
 // events fill (BGSVIEWER-12). A bigger in-memory window is a real heap cost (about 2x its serialized size); what the streaming
 // export changes is the REPORT-TIME copy of it, which used to add another 1-2x (docs/design/streaming-export.md section 9).
 const DEFAULT_MAX_DATA_SIZE_MB = 20;
-/** The default of `captureResourceTiming` in the browser (#831): one constant per launch package, owner decision pending (the WebView's is ON). */
-export const RESOURCE_TIMING_DEFAULT = false;
+/** The default of `captureResourceTiming` in the browser (#831, owner decision 2026-12-26): ON, `false` opts out. One constant per launch package (the WebView's is OFF: native opts in). */
+export const RESOURCE_TIMING_DEFAULT = true;
 const DEFAULT_DURABLE_MAX_DATA_SIZE_MB = 30;
 
 // Browser launch-option definitions = the shared cross-runtime set plus the browser's own maxDataSize
@@ -562,7 +562,7 @@ export interface BugseeLaunchOptions {
   /**
    * Capture sub-resource rows (scripts, stylesheets, images, fonts, frames the page loads by itself) from Resource Timing: a leaf switch UNDER `captureNetwork`
    * (#831). The rows carry `mechanism: 'resource'` and no headers or bodies; a status only when the engine exposes one. A `fetch`/XHR/beacon the SDK
-   * intercepts never appears twice. Default `false` for now (the default outside the WebView is pending an owner decision); only the boolean `true` enables it.
+   * intercepts never appears twice. Default `true` (owner decision 2026-12-26; `false` opts out; a non-boolean fails closed, i.e. off, and is reported). Bounded: a token bucket, 5,000 rows per session and about 3% of `maxDataSize`.
    */
   captureResourceTiming?: boolean;
   /** Capture request/response bodies (bounded read). Default true. */

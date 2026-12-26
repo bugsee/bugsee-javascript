@@ -2326,9 +2326,12 @@ describe('captureResourceTiming (worker)', () => {
     ]);
   });
 
-  it('is OFF by default in workers for now: no observer is built', () => {
+  it('is ON by default in workers (owner decision 2026-12-26), and `false` opts out', () => {
     stubObserver();
     track('tok', baseOptions({ captureNetwork: true }));
+    expect(observers).toHaveLength(1);
+    observers.length = 0;
+    track('tok', baseOptions({ captureNetwork: true, captureResourceTiming: false }));
     expect(observers).toHaveLength(0);
   });
 

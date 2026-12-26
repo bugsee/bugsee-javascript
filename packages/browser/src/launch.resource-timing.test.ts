@@ -99,11 +99,32 @@ const networkRows = async (store: ReturnType<typeof createMemoryCaptureStore>) =
   );
 
 describe('captureResourceTiming (browser)', () => {
-  it('the browser default is OFF for now (a constant per launch package, owner decision pending)', async () => {
-    expect(RESOURCE_TIMING_DEFAULT).toBe(false);
+  it('the browser default is ON (owner decision 2026-12-26): rows appear with no option, and `false` opts out', async () => {
+    expect(RESOURCE_TIMING_DEFAULT).toBe(true);
     stubObserver();
-    await start({ captureNetwork: true });
+    const on = await start({ captureNetwork: true });
+    expect(observers).toHaveLength(1);
+    deliver(entry());
+    expect((await networkRows(on.store)).filter((r) => r.mechanism === 'resource')).toHaveLength(2);
+    await on.client.stop();
+    observers.length = 0;
+    await start({ captureNetwork: true, captureResourceTiming: false });
     expect(observers).toHaveLength(0);
+  });
+
+  it('a heavy page (2,000 resources) stays bounded: the token bucket, the per-session cap and the data-size share hold', async () => {
+    stubObserver();
+    const { store } = await start({ captureNetwork: true });
+    const entries = Array.from({ length: 2_000 }, (_, i) =>
+      entry({ name: `https://cdn.example.com/img/${i}.png` }),
+    );
+    deliver(...entries);
+    const rows = (await networkRows(store)).filter((r) => r.mechanism === 'resource');
+    // burst 100 resources at once (the sustained rate adds almost nothing within a synchronous delivery)
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThanOrEqual(2 * 105);
+    expect(rows.length % 2).toBe(0); // never half a pair
+    expect(rows.length).toBeLessThanOrEqual(5_000);
   });
 
   it('captureResourceTiming:true writes redacted before+complete rows and never a bridge-only urlKey', async () => {

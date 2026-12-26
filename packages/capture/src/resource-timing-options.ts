@@ -6,7 +6,7 @@ import { resourceRowsPerSecond } from './resource-timing-source';
 export interface ResourceTimingInstallInput {
   /** The launch option `captureResourceTiming` as the caller gave it. */
   value: unknown;
-  /** The PER-LAUNCHER default (one constant per launch package): WebView true; browser, Electron renderer, workers pending the owner. */
+  /** The PER-LAUNCHER default (one constant per launch package): browser, Electron renderer and workers ON (owner decision 2026-12-26), the WebView OFF (native opts in once it implements the timing model). */
   defaultOn: boolean;
   /** Recording window (the `duration` option), seconds. */
   durationSec: number;

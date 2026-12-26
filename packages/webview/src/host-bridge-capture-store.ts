@@ -32,12 +32,17 @@ const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | unde
   // A cheap text guard first (this runs for every network entry), then the row itself: a header or body that merely CONTAINS
   // the text must not pair a fetch.
   if (type !== 'network' || !serialized.includes('"mechanism":"resource"')) return undefined;
-  let row: { mechanism?: unknown; type?: unknown };
+  let parsed: { data?: unknown };
   try {
-    row = JSON.parse(serialized) as typeof row;
+    parsed = JSON.parse(serialized) as typeof parsed;
   } /* v8 ignore next 3 -- defensive: `serialized` is the capture store's own JSON.stringify output, always parseable */ catch {
     return undefined;
   }
+  // The stored record is `{timestamp, data}` (the row is its `data`); a bare row is read as itself.
+  const row = (parsed?.data !== undefined ? parsed.data : parsed) as {
+    mechanism?: unknown;
+    type?: unknown;
+  } | null;
   if (row === null || typeof row !== 'object' || row.mechanism !== 'resource') return undefined;
   return row.type === 'before' ? 'open' : row.type === 'complete' ? 'close' : undefined;
 };

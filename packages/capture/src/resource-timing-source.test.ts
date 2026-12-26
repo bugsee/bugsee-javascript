@@ -96,6 +96,8 @@ describe('isResourceTimingSupported', () => {
     expect(isResourceTimingSupported({ ...fakeEnv().env, PerformanceObserver: undefined })).toBe(
       false,
     );
+    expect(isResourceTimingSupported({ ...fakeEnv().env, performance: {} as never })).toBe(false);
+    expect(isResourceTimingSupported({ ...fakeEnv().env, performance: undefined })).toBe(false);
     class NoList {}
     expect(
       isResourceTimingSupported({ ...fakeEnv().env, PerformanceObserver: NoList as never }),

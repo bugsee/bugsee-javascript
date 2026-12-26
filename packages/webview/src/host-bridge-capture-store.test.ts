@@ -153,6 +153,11 @@ describe('createHostBridgeCaptureStore', () => {
       });
     store.add(rec('network', headerRow('before'))); // own (1)
     store.add(rec('network', headerRow('complete'))); // own (2): not a pair
-    expect(msgs().map((m) => m.mono)).toEqual([1, 2]);
+    // the stored record shape `{timestamp, data}` pairs by its `data`
+    const wrapped = (type: 'before' | 'complete') =>
+      JSON.stringify({ timestamp: 1, data: { mechanism: 'resource', type, id: 'p1' } });
+    store.add(rec('network', wrapped('before'))); // 3, opens
+    store.add(rec('network', wrapped('complete'))); // shares 3
+    expect(msgs().map((m) => m.mono)).toEqual([1, 2, 3, 3]);
   });
 });

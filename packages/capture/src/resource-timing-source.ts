@@ -164,10 +164,11 @@ export function resourceRowsPerSecond(
 
 /** Does this engine deliver `resource` entries to an observer? (Node and Bun advertise it but deliver nothing useful: launchers there do not install the source.) */
 export function isResourceTimingSupported(
-  env: Pick<ResourceTimingEnv, 'PerformanceObserver'>,
+  env: Pick<ResourceTimingEnv, 'PerformanceObserver' | 'performance'>,
 ): boolean {
   const supported = env.PerformanceObserver?.supportedEntryTypes;
-  return supported?.includes('resource') === true;
+  // The source reads `performance.now()` on every row: a host that replaced `performance` with something that has no clock is not supported.
+  return supported?.includes('resource') === true && typeof env.performance?.now === 'function';
 }
 
 /** The ambient globals as an environment. */

@@ -112,8 +112,8 @@ const SDK_VERSION = BUGSEE_SDK_VERSION;
 const DEFAULT_ENDPOINT = 'https://api.bugsee.com';
 // Browser/worker capture buffer ceiling (10 MB on browser/worker).
 const DEFAULT_MAX_DATA_SIZE_MB = 10;
-/** The default of `captureResourceTiming` in workers (#831): one constant per launch package, owner decision pending. */
-export const RESOURCE_TIMING_DEFAULT = false;
+/** The default of `captureResourceTiming` in workers (#831, owner decision 2026-12-26): ON, `false` opts out. One constant per launch package (the WebView's is OFF: native opts in). */
+export const RESOURCE_TIMING_DEFAULT = true;
 
 /** Worker-local identifier of the `persist` switch: no cross-SDK identity. */
 const PERSIST_OPTION_KEY = 'com.bugsee.option.worker.persist';
@@ -146,7 +146,7 @@ export interface BugseeWorkerLaunchOptions {
   captureNetwork?: boolean;
   /**
    * Capture sub-resource rows from Resource Timing (#831): a leaf switch UNDER `captureNetwork`. A worker's own timeline holds almost nothing the SDK does not already intercept
-   * (`importScripts`, sub-workers). Default `false` for now (owner decision pending); only the boolean `true` enables it.
+   * (`importScripts`, sub-workers). Default `true` (owner decision 2026-12-26; `false` opts out; a non-boolean fails closed and is reported).
    */
   captureResourceTiming?: boolean;
   /** Capture request/response bodies (bounded read). Default true. */
