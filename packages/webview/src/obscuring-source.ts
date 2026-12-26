@@ -81,7 +81,7 @@ type RectEl = RectElement;
 export interface SecureDocument extends Pick<QueryRoot, 'querySelectorAll' | 'activeElement'> {
   addEventListener(type: string, listener: () => void, options?: unknown): void;
   removeEventListener(type: string, listener: () => void, options?: unknown): void;
-  /** The mutation-observation root (defaults to the document itself when absent). */
+  /** Resize-observed with `documentElement` (layout-only changes; a replaced body is picked up on the mutation); mutation observation is the document itself. */
   body?: unknown;
   documentElement?: unknown;
   /** `document.fonts` (FontFaceSet): `ready` and `loadingdone` signal a layout-moving font swap. */
@@ -448,6 +448,16 @@ export function createObscuringSource(opts: {
       characterData: true, // a text-node change can move/resize a secure element (legacy parity)
     };
     let observer: MutationObserverLike | undefined;
+    // The ResizeObserver watches the body that exists; a replaced body is a new element it has never seen (#829).
+    let resizer: MutationObserverLike | undefined;
+    let watchedBody: unknown;
+    const followBody = (): void => {
+      const body = document.body;
+      if (resizer !== undefined && body != null && body !== watchedBody) {
+        watchedBody = body;
+        resizer.observe(body); // the old one stays observed; a detached one reports at most one 0x0 resize, change-gated
+      }
+    };
     // A shadow tree is its own mutation scope: observing the document never reports a change inside one.
     // So every root the tracker knows — and every one it records later — gets observed too.
     const observeRoot = (root: QueryRoot): void => {
@@ -470,9 +480,14 @@ export function createObscuringSource(opts: {
             shadow.discover(node);
           }
         }
+        followBody();
         refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
       });
-      observer.observe(document.body ?? document, mutationOptions);
+      // The DOCUMENT, not `body`: its subtree is every node in the page, so a field or frame appended under <html>, into a
+      // body replaced after start, or into a replaced root element is reported (#829). One observer, one batch per
+      // microtask, and the recompute behind it is the same one a body mutation already ran: no extra scan per record. A
+      // <head>/<html> mutation (a style, a title, a theme class) is now a batch too: still one bounded scan, change-gated post.
+      observer.observe(document, mutationOptions);
       detach.push(() => observer?.disconnect());
     }
     // Roots that exist before this source does: the open ones by a one-off scan, every one the wrapper recorded.
@@ -518,6 +533,8 @@ export function createObscuringSource(opts: {
         needScan = true;
         pulse(0);
       });
+      resizer = resize;
+      watchedBody = document.body;
       for (const el of [document.documentElement, document.body]) {
         if (el != null) {
           resize.observe(el);
