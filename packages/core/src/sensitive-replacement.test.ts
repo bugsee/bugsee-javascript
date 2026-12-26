@@ -26,6 +26,7 @@ afterEach(() => useReplacementClock(undefined));
 
 type Attrs = Record<string, string>;
 interface Fake {
+  nodeType: number;
   localName: string;
   type: string;
   attrs: Attrs;
@@ -51,6 +52,7 @@ const evaluate = (attrs: Attrs, selector: string): boolean =>
     return hay === needle;
   });
 const make = (localName: string, attrs: Attrs = {}, inner: Fake[] = []): Fake => ({
+  nodeType: 1,
   localName,
   type: attrs.type ?? '',
   attrs,
@@ -469,6 +471,55 @@ describe('fail closed', () => {
       proto.querySelectorAll = () => []; // the page's decoy, after the SDK loaded
       m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
       expect(m.isLatchedSensitiveInput(inner)).toBe(true);
+    });
+
+    it('does not call the platform method on a node that is not an element (a removed text node would throw every time)', async () => {
+      const query = vi.fn(() => []);
+      const m = await loadWith(elementWith(query));
+      const text = { nodeType: 3, data: 'hello' };
+      m.latchSensitiveReplacements([removal(div(), text), addition(div(), text)]);
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('reads an element through the platform getter of nodeType when the host has one', async () => {
+      const query = vi.fn(() => []);
+      vi.stubGlobal(
+        'Node',
+        class {
+          get nodeType() {
+            return 1;
+          }
+        },
+      );
+      const m = await loadWith(elementWith(query));
+      const el = Object.create({}, {});
+      Object.setPrototypeOf(
+        el,
+        (globalThis as unknown as { Node: { prototype: object } }).Node.prototype,
+      );
+      Object.defineProperty(el, 'nodeType', { value: 3 }); // a page's own property: the getter is the truth
+      m.latchSensitiveReplacements([removal(div(), el)]);
+      expect(query.mock.contexts).toContain(el);
+    });
+
+    it('a node the platform nodeType getter rejects (not a Node) is judged by its own nodeType property', async () => {
+      const inner = input({ type: 'text' });
+      const query = vi.fn(function (this: unknown) {
+        return this === wrapper ? [inner] : [];
+      });
+      vi.stubGlobal(
+        'Node',
+        class {
+          get nodeType(): number {
+            throw new TypeError('Illegal invocation');
+          }
+        },
+      );
+      const wrapper = unreadableWrapper(); // nodeType 1 of its own
+      const m = await loadWith(elementWith(query));
+      const parent = div();
+      m.latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+      expect(query.mock.contexts).toContain(wrapper);
     });
 
     it('falls back to the own method of a node the platform method cannot read (not an Element)', async () => {

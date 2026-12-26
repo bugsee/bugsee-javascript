@@ -292,6 +292,7 @@ describe('isInsideLatchedSensitiveInput (a latched wrapper covers what it holds,
       const fresh = await import('./sensitive-input');
       fresh.latchSensitiveInput(host);
       const root = Object.create(ShadowRoot.prototype);
+      Object.defineProperty(root, 'host', { value: {} }); // a page's own `host` on the root: the getter is the truth
       expect(fresh.isInsideLatchedSensitiveInput({ parentNode: root })).toBe(true);
     } finally {
       vi.unstubAllGlobals();

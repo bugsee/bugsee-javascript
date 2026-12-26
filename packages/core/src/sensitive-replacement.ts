@@ -1,4 +1,4 @@
-import { ArrayFrom } from '@bugsee/util';
+import { ArrayFrom, ObjectGetOwnPropertyDescriptor } from '@bugsee/util';
 import {
   isLatchLeased,
   isSensitiveInput,
@@ -52,6 +52,31 @@ const nativeQuery: ((selector: string) => ArrayLike<unknown>) | undefined = (() 
   }
 })();
 
+/** The platform's `Node.prototype.nodeType` getter, bound at load (a page can shadow the property on a node it hands us). */
+const nativeNodeType: ((this: unknown) => unknown) | undefined = (() => {
+  try {
+    const proto = (globalThis as unknown as { Node?: { prototype?: object } }).Node?.prototype;
+    return proto === undefined
+      ? undefined
+      : (ObjectGetOwnPropertyDescriptor(proto, 'nodeType')?.get as (() => unknown) | undefined);
+  } catch {
+    return undefined;
+  }
+})();
+
+/** Is it an element (`nodeType` 1)? A text node has no query: asking the platform one throws, caught, for every removed text node of a page. */
+const isElementNode = (node: object): boolean => {
+  try {
+    return (
+      (nativeNodeType === undefined
+        ? (node as { nodeType?: unknown }).nodeType
+        : nativeNodeType.call(node)) === 1
+    );
+  } catch {
+    return (node as { nodeType?: unknown }).nodeType === 1;
+  }
+};
+
 /**
  * The inputs a node is or holds. Read the platform's way first (a wrapper whose own `querySelectorAll` was redefined, to return
  * nothing or to throw, cannot hide them), then through the node's own method (a node that is not an Element, a fake). Throws if
@@ -62,7 +87,7 @@ const inputsIn = (node: unknown): unknown[] => {
     return [];
   }
   const found = isInput(node) ? [node] : [];
-  if (nativeQuery !== undefined) {
+  if (nativeQuery !== undefined && isElementNode(node)) {
     try {
       return [...found, ...ArrayFrom(nativeQuery.call(node, 'input'))];
     } catch {

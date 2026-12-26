@@ -68,12 +68,21 @@ const swapIntoUnreadableWrapper = (): Promise<void> =>
     });
     document.getElementById('slot')!.replaceChildren(wrapper);
   });
-/** A wrapper (own querySelectorAll throws) holding a FORM with a field named `parentNode`, which shadows the form's own property. */
+/**
+ * A wrapper (own querySelectorAll throws) holding a FORM whose `parentNode` is clobbered: a control OUTSIDE the wrapper, associated
+ * with the form by its `form` attribute, is named `parentNode`, so `form.parentNode` (the property) answers that control, whose own
+ * ancestry (body, html, document) holds no latch. Only the platform getter leads from the form to the latched wrapper.
+ */
 const swapIntoClobberedForm = (): Promise<void> =>
   page.evaluate(() => {
+    const outside = document.createElement('button');
+    outside.setAttribute('form', 'f');
+    outside.name = 'parentNode';
+    outside.type = 'button';
+    document.body.appendChild(outside);
     const wrapper = document.createElement('span');
     wrapper.innerHTML =
-      '<form><button name="parentNode" type="button">x</button><input id="shown" type="text" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0"></form>';
+      '<form id="f"><input id="shown" type="text" value="hunter2" style="position:absolute;left:10px;top:10px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0"></form>';
     Object.defineProperty(wrapper, 'querySelectorAll', {
       value: () => {
         throw new Error('unreadable');
