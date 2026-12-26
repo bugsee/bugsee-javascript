@@ -55,13 +55,13 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
     (await page.evaluate(() => (window as unknown as { __posts: string[] }).__posts))
       .map((raw) => {
         try {
-          return JSON.parse(raw) as { k?: string; payload?: string };
+          return JSON.parse(raw) as { k?: string; p?: string | Area[] };
         } catch {
           return {};
         }
       })
       .filter((m) => m.k === 'secure')
-      .map((m) => JSON.parse(m.payload ?? '[]') as Area[]);
+      .map((m) => (typeof m.p === 'string' ? (JSON.parse(m.p) as Area[]) : (m.p ?? [])));
 
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-silent-'));
@@ -84,16 +84,16 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
   /** The page with a cross-origin iframe ALREADY loaded, then the full bundle evaluated into the top frame. */
   async function boot(maskSilentFrames: boolean | undefined): Promise<void> {
     page = await browser.newPage();
-    await page.addInitScript(() => {
-      const w = window as unknown as { __posts: string[]; BugseeBridge: { post(s: string): void } };
-      w.__posts = [];
-      w.BugseeBridge = { post: (s) => w.__posts.push(s) };
-    });
     await page.setContent(
       `<!doctype html><body style="margin:0"><iframe id="child" src="${otherOrigin}/first" style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>`,
     );
     await page.waitForFunction(() => document.querySelector('iframe') !== null);
     await page.frames()[1]?.waitForLoadState('load');
+    await page.evaluate(() => {
+      const w = window as unknown as { __posts: string[]; BugseeBridge: { post(s: string): void } };
+      w.__posts = [];
+      w.BugseeBridge = { post: (s) => w.__posts.push(s) };
+    });
     await page.addScriptTag({ content: full.code });
     await page.evaluate(
       ([control, capture, silent]) => {
