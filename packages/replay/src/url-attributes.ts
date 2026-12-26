@@ -70,19 +70,22 @@ const REFRESH_PREFIX = /^\s*\d+(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?['"]?/i;
 
 /** What an over-long body that may carry a secret is replaced with (the scan is bounded; it fails CLOSED, never open). */
 /**
- * A pattern for `url(` in which any letter may be written as a CSS escape (`u\72l(` is `url(`: a hex escape of 1-6 digits plus one
- * optional blank, or a backslash before the letter). Case-insensitive; `(` is part of the match. Used to SEARCH a text between two
- * `)` for a `url(` that a span would hide; the openers a scan visits are found by the tokenizer (`openerFinder`).
+ * A pattern for a CSS function NAME in which any letter may be written as a CSS escape (`u\72l(` is `url(`: a hex escape of 1-6 digits
+ * plus one optional blank, or a backslash before a non-hex letter). Case-insensitive; `(` is part of the match. Used to SEARCH a text
+ * (the second, fail-closed pass, and the `url(` a span would hide); the first pass finds the openers the tokenizer sees (`openerFinder`).
  */
-const URL_OPENER = new RegExp(
-  ['u', 'r', 'l']
-    .map((char) => {
-      const hex = `\\\\0{0,4}(?:${char.charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})(?:\\r\\n|[ \\t\\n\\r\\f])?`;
-      return `(?:${char}|\\\\${char}|${hex})`;
-    })
-    .join('') + '\\(',
-  'i',
-);
+function escapedOpener(letters: readonly string[], flags: string): RegExp {
+  const letter = (char: string): string => {
+    if (!/[a-z]/i.test(char)) return `\\\\?${char === '-' ? '\\-' : char}`;
+    const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})(?:\\r\\n|[ \\t\\n\\r\\f])?`;
+    return /[a-f]/i.test(char) ? `(?:${char}|${hex})` : `(?:${char}|\\\\${char}|${hex})`;
+  };
+  return new RegExp(`${letters.map(letter).join('')}\\(`, flags);
+}
+const URL_LETTERS = ['u', 'r', 'l'] as const;
+const URL_OPENER = escapedOpener(URL_LETTERS, 'gi');
+const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't'], 'gi');
+const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -153,11 +156,11 @@ function scrubSrcset(value: string): string {
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
  * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes.
  */
-function scrubCssUrls(value: string): string {
+function scrubCssUrls(value: string, search: boolean): string {
   resetCommentMemo();
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
   let openLength = 4;
-  const next = openerFinder(value, URL_NAME);
+  const next = search ? openerSearch(value, URL_OPENER) : openerFinder(value, URL_NAME);
   const find = (position: number): number => {
     const index = next(position);
     if (index >= 0) openLength = next.end - index;
@@ -220,7 +223,7 @@ function scrubCssUrls(value: string): string {
       // request of its own that reading the whole span as one URL would hide, so the span is not read (fail closed, as below)
       if (
         balanced === -1 ||
-        URL_OPENER.test(value.slice(firstClose + 1, balanced)) // the body holds a ( before the first ), so the balancing ) is past it
+        URL_OPENER_IN.test(value.slice(firstClose + 1, balanced)) // the body holds a ( before the first ), so the balancing ) is past it
       ) {
         // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( that opens inside it and reaches past it extends it below
         const further = farCloseParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
@@ -451,6 +454,18 @@ const IMAGE_SET_NAME = /^(?:-webkit-)?image-set$/i;
 /** Finds the next opener at or after a position (-1: none); `end` is where the match of the last hit ends. */
 type Finder = { (from: number): number; end: number };
 
+/** A finder that SEARCHES the text for the opener pattern, whatever surrounds it (a string, a comment, a longer name). */
+function openerSearch(value: string, opener: RegExp): Finder {
+  const find = (from: number): number => {
+    opener.lastIndex = from;
+    const match = opener.exec(value);
+    find.end = match === null ? 0 : match.index + match[0].length;
+    return match === null ? -1 : match.index;
+  };
+  find.end = 0;
+  return find;
+}
+
 /**
  * A finder of FUNCTION TOKENS whose decoded name matches `names` (`url(`, `image-set(`): `find(from)` returns the start of the
  * next one at or after `from`, or -1, and `find.end` is where its `(` ends. It tokenizes the WHOLE text from the start with the CSS
@@ -572,15 +587,20 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
 }
 
 /**
- * A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. The openers are the function TOKENS a
- * browser sees (CSS Syntax tokenization, one cursor over the text: a quote opens a string only where the tokenizer opens one, so a
- * stray quote, or a `url(` inside a string, a comment or a longer name, neither hides a real request nor is read as one). The
- * `image-set(` strings are scrubbed FIRST: that only shortens string bodies, so the tokens the `url(` pass reads are the ones the
- * browser reads (a `url(` span that drops a `)` would otherwise change how the text after it tokenizes).
+ * A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed, in TWO passes. The first reads the
+ * openers a browser sees: function TOKENS (CSS Syntax tokenization, one cursor over the text: a quote opens a string only where the
+ * tokenizer opens one, so a stray quote neither hides a real request nor is read as one), with the `image-set(` strings first (that
+ * only shortens string bodies, so the text tokenizes the same) and the `url(` pass second (a span that drops a `)` would otherwise
+ * change how the rest tokenizes). The second SEARCHES the text for every textual `url(` / `image-set(`, so it also scrubs what a
+ * browser would not request but the recording still carries verbatim (a `url(` in a comment or a string, `xurl(`): fail closed, as
+ * before the tokenizer. It runs on the first's output and can only redact more. COST (accepted): the markers the first pass wrote
+ * are longer than the secrets they replaced, so a body within a few characters of `MAX_CSS_URL_CHARS` can be over the bound the
+ * second time and is replaced whole.
  */
 function scrubCss(value: string): string {
   try {
-    return scrubCssUrls(scrubImageSets(value));
+    const requested = scrubCssUrls(scrubImageSets(value, false), false);
+    return scrubImageSets(scrubCssUrls(requested, true), true);
   } finally {
     resetCommentMemo();
   }
@@ -591,12 +611,12 @@ function scrubCss(value: string): string {
  * forward pass: from each `image-set(` the strings up to its matching `)` are scrubbed, bounded by `MAX_CSS_URL_CHARS`
  * characters, and the search for the next opener resumes where this scan stopped (nothing is read twice).
  */
-function scrubImageSets(value: string): string {
+function scrubImageSets(value: string, search: boolean): string {
   resetCommentMemo();
   let out = '';
   let copied = 0;
   let resume = 0;
-  const next = openerFinder(value, IMAGE_SET_NAME);
+  const next = search ? openerSearch(value, IMAGE_SET_OPENER) : openerFinder(value, IMAGE_SET_NAME);
   for (let index = next(0); index >= 0; index = next(resume)) {
     let depth = 0;
     let at = next.end;
@@ -615,6 +635,21 @@ function scrubImageSets(value: string): string {
         }
         at = bodyEnd;
         if (end < 0) break;
+      } else if (search) {
+        // the fail-closed pass reads the body the way a plain character scan does (what an unreadable text still hides is its business)
+        if (char === '\\') {
+          at = escapeEnd(value, at) - 1; // an escaped quote or paren is not one
+        } else if (char === '/' && value[at + 1] === '*') {
+          // a comment is not CSS: its quotes pair with nothing
+          const endComment = commentEnd(value, at + 2);
+          if (endComment < 0) break;
+          at = endComment + 1;
+        } else if (char === '(') {
+          depth += 1;
+        } else if (char === ')') {
+          if (depth === 0) break;
+          depth -= 1;
+        }
       } else {
         // every other token is read as the tokenizer reads it: a comment, an unquoted url( body (a quote in it is not a string) and an
         // escape are each ONE token, a function opener or a ( opens a nesting level, the `)` of this image-set( ends the scan
