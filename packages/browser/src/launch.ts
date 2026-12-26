@@ -29,6 +29,7 @@ import {
   isTraceSuppression,
   mergeOriginRecorders,
   type NetworkCapture,
+  type ResourceTimingEnv,
   resolveResourceTimingInstall,
   type TraceSample,
   type TraceSuppression,
@@ -1216,6 +1217,49 @@ function resourceEnvOf(
   };
 }
 
+/**
+ * The Resource Timing environment of the BOUND window (#849): its own `PerformanceObserver`, `performance` and timers, read through
+ * `hostRead` (a throwing getter costs only these rows). The host's globals are never used for the observer or the clock: a source
+ * built from them would describe the host document while the failed-resource source listens on the injected window, so failure
+ * claims could not match. A window without them gets no sub-resource rows (the install helper checks support). Timers carry no
+ * document data, so a window without its own falls back to the host's.
+ */
+function resourceTimingEnvOf(
+  win: object,
+  onError: BugseeLaunchOptions['onError'],
+): ResourceTimingEnv {
+  type Timers = {
+    setTimeout?: (callback: () => void, ms: number) => unknown;
+    clearTimeout?: (handle: unknown) => void;
+  };
+  const target = win as Partial<ResourceTimingEnv> & {
+    performance?: ResourceTimingEnv['performance'];
+  } & Timers;
+  const performance = hostRead(() => target.performance, onError);
+  return {
+    PerformanceObserver: hostRead(() => target.PerformanceObserver, onError),
+    performance,
+    now: () => Date.now(),
+    setTimer: (callback, ms) => {
+      const set = hostRead(() => target.setTimeout, onError);
+      return typeof set === 'function' ? set.call(win, callback, ms) : setTimeout(callback, ms);
+    },
+    clearTimer: (handle) => {
+      const clear = hostRead(() => target.clearTimeout, onError);
+      if (typeof clear === 'function') clear.call(win, handle);
+      else clearTimeout(handle as Parameters<typeof clearTimeout>[0]);
+    },
+  };
+}
+
+/** Add the window-bound `env` to the resolved Resource Timing install options (the budgets stay as resolved). */
+function withResourceTimingEnv<T extends { resourceTiming?: object }>(
+  resolved: T,
+  env: ResourceTimingEnv,
+): T {
+  return { ...resolved, resourceTiming: { ...resolved.resourceTiming, env } };
+}
+
 const noop = (): void => {};
 
 // The placeholder a missing token gets: never started, and with a report dialog that opens nothing.
@@ -1903,14 +1947,17 @@ async function buildLaunchGuarded(
       carrier,
       captureBodies,
       maxBodyBytes,
-      ...resolveResourceTimingInstall({
-        value: options.captureResourceTiming,
-        defaultOn: RESOURCE_TIMING_DEFAULT,
-        durationSec: resolved.options.get(BugseeOption.Duration, 60),
-        maxDataSizeBytes:
-          resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB) * 1024 * 1024,
-        report: (error) => reportGuarded(options.onError, error),
-      }),
+      ...withResourceTimingEnv(
+        resolveResourceTimingInstall({
+          value: options.captureResourceTiming,
+          defaultOn: RESOURCE_TIMING_DEFAULT,
+          durationSec: resolved.options.get(BugseeOption.Duration, 60),
+          maxDataSizeBytes:
+            resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB) * 1024 * 1024,
+          report: (error) => reportGuarded(options.onError, error),
+        }),
+        resourceTimingEnvOf(win, options.onError),
+      ),
     });
     client.addCaptureProvider(network.provider);
     // Sub-resource rows (#831): their own provider (never the umbrella), the same captureNetwork gate.

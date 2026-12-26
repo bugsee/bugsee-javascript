@@ -141,6 +141,209 @@ describe('captureResourceTiming (browser)', () => {
     expect(JSON.stringify(rows)).not.toContain('urlKey'); // the key is bridge-only: a browser bundle never carries it
   });
 
+  describe("an injected `window` (#849): the rows come from ITS Resource Timing surfaces, never the host document's", () => {
+    /** A window with its own PerformanceObserver / performance / timers, recording what the SDK asked of each. */
+    const otherWindow = (over: Record<string, unknown> = {}) => {
+      const seen = {
+        observers: [] as Array<(l: { getEntries(): unknown[] }) => void>,
+        disconnected: 0,
+        timers: [] as number[],
+        cleared: 0,
+        clockReads: 0,
+      };
+      class PO {
+        static supportedEntryTypes = ['resource'];
+        constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+          seen.observers.push(cb);
+        }
+        observe(): void {}
+        disconnect(): void {
+          seen.disconnected += 1;
+        }
+      }
+      const win = {
+        addEventListener() {},
+        removeEventListener() {},
+        navigator: window.navigator,
+        PerformanceObserver: PO,
+        performance: {
+          timeOrigin: 1_000,
+          now: () => {
+            seen.clockReads += 1;
+            return 5_000;
+          },
+        },
+        setTimeout: (cb: () => void, ms: number) => {
+          seen.timers.push(ms);
+          return globalThis.setTimeout(cb, ms);
+        },
+        clearTimeout: (h: ReturnType<typeof setTimeout>) => {
+          seen.cleared += 1;
+          globalThis.clearTimeout(h);
+        },
+        ...over,
+      };
+      return { win: win as unknown as Window, seen };
+    };
+    const deliverTo = (
+      seen: { observers: Array<(l: { getEntries(): unknown[] }) => void> },
+      ...e: unknown[]
+    ) => {
+      for (const cb of seen.observers) cb({ getEntries: () => e });
+    };
+
+    it("observes the injected window's PerformanceObserver and writes rows from it; the host observer is never constructed", async () => {
+      stubObserver(); // the HOST has one too
+      const { win, seen } = otherWindow();
+      const { store } = await start({ window: win, captureNetwork: true });
+      expect(seen.observers).toHaveLength(1);
+      expect(observers).toHaveLength(0);
+      deliverTo(
+        seen,
+        entry({ name: 'https://cdn.example.com/other.png', startTime: 4_950, responseEnd: 4_990 }),
+      );
+      const rows = (await networkRows(store)).filter((r) => r.mechanism === 'resource');
+      expect(rows.map((r) => r.type)).toEqual(['before', 'complete']);
+      expect(rows[0]?.url).toBe('https://cdn.example.com/other.png');
+    });
+
+    it("reads the injected window's clock, not the host performance", async () => {
+      stubObserver();
+      const { win, seen } = otherWindow();
+      const { store } = await start({ window: win, captureNetwork: true });
+      seen.clockReads = 0;
+      deliverTo(
+        seen,
+        entry({ name: 'https://cdn.example.com/clock.png', startTime: 4_950, responseEnd: 4_990 }),
+      );
+      expect(seen.clockReads).toBeGreaterThan(0);
+      expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toHaveLength(2);
+    });
+
+    it("holds an unknown-status entry on the injected window's timers", async () => {
+      stubObserver();
+      const { win, seen } = otherWindow();
+      await start({ window: win, captureNetwork: true });
+      deliverTo(
+        seen,
+        entry({
+          name: 'https://cdn.example.com/cross.png',
+          startTime: 4_950,
+          responseEnd: 4_990,
+          responseStatus: 0,
+        }),
+      );
+      expect(seen.timers).toContain(100);
+    });
+
+    it("a window without timers of its own falls back to the host's: the hold still releases the row, and stop() clears the pending one", async () => {
+      stubObserver();
+      const t0 = Date.now();
+      const { win, seen } = otherWindow({
+        setTimeout: undefined,
+        clearTimeout: undefined,
+        performance: { timeOrigin: 1_000, now: () => 5_000 + (Date.now() - t0) }, // a clock that advances: the hold ages out
+      });
+      const { client, store } = await start({ window: win, captureNetwork: true });
+      deliverTo(
+        seen,
+        entry({
+          name: 'https://cdn.example.com/a.png',
+          startTime: 4_950,
+          responseEnd: 4_990,
+          responseStatus: 0,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150)); // the 100 ms hold, on the host timer
+      expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toHaveLength(2);
+      deliverTo(
+        seen,
+        entry({
+          name: 'https://cdn.example.com/b.png',
+          startTime: 4_950,
+          responseEnd: 4_990,
+          responseStatus: 0,
+        }),
+      );
+      await client.stop(); // flushes the held row and clears its timer on the host
+      expect(seen.timers).toEqual([]);
+      expect(seen.cleared).toBe(0);
+    });
+
+    it("clears a pending hold on the injected window's clearTimeout", async () => {
+      const { win, seen } = otherWindow();
+      const { client } = await start({ window: win, captureNetwork: true });
+      deliverTo(
+        seen,
+        entry({
+          name: 'https://cdn.example.com/c.png',
+          startTime: 4_950,
+          responseEnd: 4_990,
+          responseStatus: 0,
+        }),
+      );
+      await client.stop();
+      expect(seen.cleared).toBeGreaterThan(0);
+    });
+
+    it('keeps the launch budgets: maxRecordingTime bounds how old an entry may be, on the injected window too', async () => {
+      const { win, seen } = otherWindow();
+      const { store } = await start({ window: win, captureNetwork: true, maxRecordingTime: 10 });
+      deliverTo(
+        seen,
+        entry({ name: 'https://cdn.example.com/old.png', startTime: 4_000, responseEnd: 4_040 }),
+      ); // ended 960 ms before the window's now (5 000): inside
+      deliverTo(
+        seen,
+        entry({
+          name: 'https://cdn.example.com/ancient.png',
+          startTime: -40_000,
+          responseEnd: -39_960,
+        }),
+      ); // ended 44 s ago: outside the 10 s window
+      const urls = (await networkRows(store))
+        .filter((r) => r.mechanism === 'resource')
+        .map((r) => r.url);
+      expect(urls).toEqual(['https://cdn.example.com/old.png', 'https://cdn.example.com/old.png']);
+    });
+
+    it("a window with no PerformanceObserver gets no sub-resource rows, and never borrows the host's", async () => {
+      stubObserver();
+      const { win } = otherWindow({ PerformanceObserver: undefined });
+      await start({ window: win, captureNetwork: true });
+      expect(observers).toHaveLength(0);
+    });
+
+    it('a window whose performance has no clock gets no sub-resource rows', async () => {
+      stubObserver();
+      const { win, seen } = otherWindow({ performance: {} });
+      await start({ window: win, captureNetwork: true });
+      expect(seen.observers).toHaveLength(0);
+      expect(observers).toHaveLength(0);
+    });
+
+    it('a window whose surfaces throw on read costs only the sub-resource rows: the launch succeeds and the error is reported', async () => {
+      stubObserver();
+      const errors: unknown[] = [];
+      const { win } = otherWindow();
+      Object.defineProperty(win, 'PerformanceObserver', {
+        get() {
+          throw new Error('torn-down frame');
+        },
+      });
+      await start({ window: win, captureNetwork: true, onError: (e: unknown) => errors.push(e) });
+      expect(observers).toHaveLength(0);
+      expect(errors.some((e) => /torn-down frame/.test(String((e as Error).message)))).toBe(true);
+    });
+
+    it("stop() disconnects the injected window's observer", async () => {
+      const { win, seen } = otherWindow();
+      const { client } = await start({ window: win, captureNetwork: true });
+      await client.stop();
+      expect(seen.disconnected).toBe(1);
+    });
+  });
+
   it('captureNetwork:false observes nothing even with captureResourceTiming:true', async () => {
     stubObserver();
     await start({ captureNetwork: false, captureResourceTiming: true });
