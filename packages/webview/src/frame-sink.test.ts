@@ -30,6 +30,18 @@ describe('createFrameSink', () => {
     expect(got).toEqual(['a', 'b']);
   });
 
+  it('attached() is false until the native object exists, true as soon as it does (and then stays true)', () => {
+    const got: string[] = [];
+    const g: Record<string, unknown> = {};
+    const sink = createFrameSink({ global: g, transport: 'android' });
+    expect(sink.attached()).toBe(false);
+    g.BugseeFrame = { postMessage: (s: string) => got.push(s) };
+    expect(sink.attached()).toBe(true);
+    sink.post('a');
+    expect(got).toEqual(['a']);
+    expect(sink.attached()).toBe(true);
+  });
+
   it('keeps the receiver (a host object needs it)', () => {
     let receiver: unknown;
     const g = {
