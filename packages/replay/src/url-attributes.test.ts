@@ -301,9 +301,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ['unclosed (still a request)', 'a:url(/b.png?key=S1', `a:url(/b.png?key=${R}`],
     ['unclosed with a quote', 'a:url("/b.png?key=S1', `a:url("/b.png?key=${R}`],
     [
-      'unclosed then a closed one (the unreadable part is replaced, the inner url read)',
+      'unclosed then a closed one (the whole unreadable span is replaced, the inner url included)',
       'a:url( b:url(/y?key=S1)',
-      `a:url(${R}url(/y?key=${R})`,
+      `a:url(${R}`,
     ],
     ['a lone opening quote', 'a:url("/b.png?key=S1)', 'a:url("/b.png?key=S1)'],
   ])('%s', (_label, input, expected) => {
@@ -505,9 +505,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
   });
 
   it('a quote in a body with parentheses replaces what follows (exact), and an unbalanced ( at the end too', () => {
-    expect(scrubbed("a:url(/a(1)'.png?key=S1);b:url(/z?key=S2)")).toBe(
-      `a:url(${R}url(/z?key=${R})`,
-    );
+    expect(scrubbed("a:url(/a(1)'.png?key=S1);b:url(/z?key=S2)")).toBe(`a:url(${R}`);
     expect(scrubbed("a:url(/a(1)b'c.png?key=S1);b:c")).toBe(`a:url(${R}`);
     // no ) at all: an unclosed url( at the end of the text is read as a URL
     expect(scrubbed('a:url(/a(1.png?key=S1')).toBe(`a:url(/a(1.png?key=${R}`);
@@ -539,44 +537,59 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       const fill = BOUND + shift - prefix.length - suffix.indexOf(')');
       return `${prefix}${'x'.repeat(fill)}${suffix}`;
     };
-    const cases: Array<[string, string, string, string]> = [
-      [
-        'an unquoted url with a pair',
-        'b:url(/x(1).png?key=S2) c:d',
-        `url(/x(1).png?key=${R}) c:d`,
-        'a:url(/p(1 ',
-      ],
-      [
-        'a quoted url with a pair',
-        'b:url("/photo(1).jpg?key=S2") c:d',
-        `url("/photo(1).jpg?key=${R}") c:d`,
-        'a:url(/p(1 ',
-      ],
-      [
-        'an image-set string with a pair',
-        'b:image-set("/p(1).png?key=S2" 1x) c:d',
-        `image-set("/p(1).png?key=${R}" 1x) c:d`,
-        'a:url(/p(1 ',
-      ],
-      [
-        'a quote in the unreadable body',
-        'b:url(/x(1).png?key=S2) c:d',
-        `url(/x(1).png?key=${R}) c:d`,
-        "a:url(/p(1'",
-      ],
+    // the whole span stays redacted, and a url() that opens inside it and closes past it is redacted to where it closes
+    const cases: Array<[string, string, string]> = [
+      ['an unquoted url with a pair', 'b:url(/x(1).png?key=S2) c:d', 'a:url(/p(1 '],
+      ['a quoted url with a pair', 'b:url("/photo(1).jpg?key=S2") c:d', 'a:url(/p(1 '],
+      ['an image-set string with a pair', 'b:image-set("/p(1).png?key=S2" 1x) c:d', 'a:url(/p(1 '],
+      ['a quote in the unreadable body', 'b:url(/x(1).png?key=S2) c:d', "a:url(/p(1'"],
     ];
-    it.each(cases)('%s, before / at / after the bound', (_label, suffix, expected, prefix) => {
+    it.each(cases)('%s, before / at / after the bound', (_label, suffix, prefix) => {
       for (const shift of [-300, -2, -1, 0, 1, 2, 300]) {
         const out = scrubbed(straddle(prefix, suffix, shift));
-        expect(out, `shift ${shift}`).not.toContain('S2');
-        expect(out.startsWith(`a:url(${R}`), `shift ${shift}`).toBe(true);
-        expect(out.endsWith(expected), `shift ${shift}`).toBe(true);
+        // when the text ends before the bound, there is no ) to stop at and all of it is replaced
+        expect(out, `shift ${shift}`).toBe(shift < -20 ? `a:url(${R}` : `a:url(${R}) c:d`);
       }
     });
 
-    it('an over-long ordinary body: a url() that opens inside it is read whole', () => {
+    it('an over-long ordinary body: a url() that opens inside it and closes past it is redacted whole', () => {
       const out = scrubbed(`a:url(/p?key=S1${'x'.repeat(9000)}b:url(/x(1).png?key=S2) c:d`);
-      expect(out).toBe(`a:url(${R}url(/x(1).png?key=${R}) c:d`);
+      expect(out).toBe(`a:url(${R}) c:d`);
+    });
+
+    it.each([
+      ['a short inner url() then a tail', 'a:url(/proxy(v2?u=url(/b.png)&key=SECRET);b:c'],
+      ['an unclosed body with an inner url()', 'a:url(/a(1?u=url(/b)&key=SECRET'],
+      ['an inner image-set(', 'a:url(/a(1?u=image-set(/b?key=SECRET)'],
+      ['a quote and an inner url()', "a:url(/a(it's?u=url(/b)&token=SECRET)"],
+      ['an escaped inner opener', 'a:url(/a(1 \\75rl(/b)&key=SECRET)'],
+      [
+        'an inner url() in the middle of a long span',
+        `a:url(/a(${'x'.repeat(4000)}url(/b)${'x'.repeat(4300)}?key=SECRET)`,
+      ],
+    ])('a span is never shortened by an inner url(): %s', (_label, input) => {
+      expect(scrubbed(input)).not.toContain('SECRET');
+      expect(scrubbed(input).startsWith(`a:url(${R}`)).toBe(true);
+    });
+
+    it('a straddling construct chain keeps extending: an inner url() that opens past the first reach is redacted too', () => {
+      const fill = 'x'.repeat(8100);
+      const out = scrubbed(`a:url(/p(1 ${fill}url(/m(2 ${fill}url("/z(3)?key=S5") c:d`);
+      expect(out).not.toContain('S5');
+    });
+
+    it.each([
+      ['an inner url( with an escaped quote in its string', 'url("/b\\"x(1)?key=S7") c:d'],
+      ['an inner url( with an escaped paren', 'url(/b\\)c(1)?key=S8) c:d'],
+      ['an inner url( with a ) inside its string', 'url("/b)x?key=S9") c:d'],
+    ])('%s, straddling the bound', (_label, suffix) => {
+      for (const shift of [0, 1]) {
+        expect(scrubbed(straddle('a:url(/p(1 ', suffix, shift))).toBe(`a:url(${R}) c:d`);
+      }
+    });
+
+    it('an inner url( with an unterminated string reads on to the end', () => {
+      expect(scrubbed('a:url(/p(1 url("/b?key=S6) c:d')).toBe(`a:url(${R}`);
     });
 
     it('the selector-in-a-stylesheet fixture followed by a quoted url', () => {
@@ -584,7 +597,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         `[style*="url(/img"]{color:red}${' '.repeat(8200)}b:url("/photo(1).jpg?token=S3")`,
       );
       expect(out).not.toContain('S3');
-      expect(out.endsWith(`url("/photo(1).jpg?token=${R}")`)).toBe(true);
+      expect(out).toBe(`[style*="url(${R})`);
     });
 
     it('pins the window: exact output with the first ) just before, at and after the bound', () => {
@@ -615,10 +628,13 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       return best;
     };
     // every url( holds a ( and none balances (each unit leaves one open): each window scans its own length; an unbounded scan reads the whole rest of the text per window
+    const tiny = measure('url(a(x)'.repeat(5_000));
     const small = measure('url(a(x)'.repeat(15_000));
     const large = measure('url(a(x)'.repeat(150_000));
     // linear is about 10x; quadratic is about 100x
     expect(large / Math.max(small, 1)).toBeLessThan(40);
+    // the same at a size where a slow scan finishes in milliseconds, so a regression fails here instead of hanging the run
+    expect(small / Math.max(tiny, 1)).toBeLessThan(12);
   });
 
   it('a balanced body of exactly the bound is read, one character more is replaced', () => {

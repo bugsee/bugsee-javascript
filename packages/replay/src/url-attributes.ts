@@ -151,7 +151,7 @@ function scrubSrcset(value: string): string {
  * styles). Each `)` is looked up once (the next one is cached until the scan passes it), and a body longer than
  * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone. An UNQUOTED body with parentheses of its own
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
- * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on, cut back to the start of the last `url(` / `image-set(` opener inside that span so a url() that opens in it is read whole.
+ * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes.
  */
 function scrubCssUrls(value: string): string {
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
@@ -171,6 +171,7 @@ function scrubCssUrls(value: string): string {
   let out = '';
   let copied = 0;
   const closeParen = closeParenFinder(value); // for the start of each body (the positions only grow)
+  const spanCloseParen = closeParenFinder(value); // for a construct inside an unreadable span (its own sequence too)
   const farCloseParen = closeParenFinder(value); // for one body length further on (grows too, but is its own sequence)
   while (from >= 0) {
     const bodyStart = from + openLength;
@@ -215,7 +216,7 @@ function scrubCssUrls(value: string): string {
       // inline `data:` / `blob:` image keeps its first-`)` end, so a url() after it is still visited.
       const balanced = balancedClose(value, bodyStart);
       if (balanced === -1) {
-        // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( inside it is cut off below
+        // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( that opens inside it and reaches past it extends it below
         const further = farCloseParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
         close = further === -1 ? value.length : further;
         unreadable = true;
@@ -246,7 +247,7 @@ function scrubCssUrls(value: string): string {
         from = find(bodyStart);
       } else {
         // a url( / image-set( that opens inside the span is not part of it: it is read whole, from its opener
-        close = cutAtLastOpener(value, bodyStart, close);
+        close = extendSpan(value, bodyStart, close, spanCloseParen);
         out += `${value.slice(copied, bodyStart)}${OVERSIZE_REPLACEMENT}`;
         copied = close;
         from = find(close);
@@ -297,21 +298,76 @@ function closeParenFinder(value: string): (position: number) => number {
 }
 
 /**
- * Where a span `[start, end)` that is about to be replaced as unreadable or over-long really ends: at the start of the LAST
- * `url(` / `image-set(` opener inside it, so a url() that opens in the span and runs past `end` is read whole afterwards,
- * not cut in half (its tail would be left in clear). `end` when no opener is inside. Reads only the span (a slice), and the
- * caller resumes at the result, so every span advances.
+ * The `)` that closes the construct (a `url(` or an `image-set(`) whose body starts at `bodyStart`, counting parens
+ * literally but stepping over quoted strings, or -1 when there is none within `MAX_CSS_URL_CHARS`. Only used to tell how far
+ * a construct that opens inside an unreadable span reaches; a wrong answer can only make the span longer.
  */
-function cutAtLastOpener(value: string, start: number, end: number): number {
-  const span = value.slice(start, end);
-  let last = -1;
-  for (const opener of [URL_OPENER, IMAGE_SET_OPENER]) {
-    opener.lastIndex = 0;
-    for (let match = opener.exec(span); match !== null; match = opener.exec(span)) {
-      if (match.index > last) last = match.index;
+function constructClose(value: string, bodyStart: number): number {
+  const limit = MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS + 1);
+  let depth = 1;
+  for (let at = bodyStart; at < limit; at += 1) {
+    const char = value[at];
+    if (char === '\\') {
+      at += 1;
+    } else if (char === '"' || char === "'") {
+      let end = at + 1;
+      while (end < limit && value[end] !== char) end += value[end] === '\\' ? 2 : 1;
+      if (end >= limit) return -1;
+      at = end;
+    } else if (char === '(') {
+      depth += 1;
+    } else if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return at;
     }
   }
-  return last === -1 ? end : start + last;
+  return -1;
+}
+
+/**
+ * The end of a span `[start, end)` that is about to be replaced as unreadable or over-long, NEVER before `end`: a span is only
+ * ever lengthened. When the last `url(` / `image-set(` opener inside it reaches past `end` (it opens in the span and its
+ * closing paren is beyond), the span runs on to where that construct closes, so its tail is not left in clear; and so on
+ * for whatever opens in the part just added. Only the added part is searched again, and each construct is read within
+ * `MAX_CSS_URL_CHARS`, so the work stays linear. `closeAfter` answers "the next `)` at or after a position" for a construct
+ * that cannot be read (its end is then one body length on, then up to the next `)`).
+ */
+function extendSpan(
+  value: string,
+  start: number,
+  end: number,
+  closeAfter: (position: number) => number,
+): number {
+  let from = start;
+  let to = end;
+  for (;;) {
+    const base = from;
+    const span = value.slice(base, to);
+    let reachedTo = to;
+    for (let at = 0; at < span.length; ) {
+      URL_OPENER.lastIndex = at;
+      IMAGE_SET_OPENER.lastIndex = at;
+      const url = URL_OPENER.exec(span);
+      const imageSet = IMAGE_SET_OPENER.exec(span);
+      const match =
+        url !== null && (imageSet === null || url.index < imageSet.index) ? url : imageSet;
+      if (match === null) break;
+      const bodyStart = base + match.index + match[0].length;
+      let reach = constructClose(value, bodyStart);
+      if (reach === -1) {
+        const far = closeAfter(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
+        reach = far === -1 ? value.length : far;
+      }
+      if (reach > to) {
+        reachedTo = reach;
+        break;
+      }
+      at = reach - base; // what opens inside a construct that closes in the span is part of it
+    }
+    if (reachedTo === to) return to;
+    from = to;
+    to = reachedTo;
+  }
 }
 
 /** A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed. */
