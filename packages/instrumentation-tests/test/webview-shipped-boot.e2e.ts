@@ -127,7 +127,7 @@ describe.each([
     expect(b.messages().some((m) => m.k === 'report')).toBe(true);
 
     await client.stop();
-    expect(b.messages().at(-1)).toEqual({ b: 1, k: 'bye', n: CAPTURE_NONCE });
+    expect(b.messages().at(-1)).toEqual({ b: 2, k: 'bye', n: CAPTURE_NONCE });
 
     for (const message of b.messages()) {
       expect(validate(message), JSON.stringify([message, validate.errors])).toBe(true);
@@ -213,7 +213,7 @@ describe.each([
     expect(b.raw.some((s) => /example\.test\/x/.test(s))).toBe(true); // the network capture saw the request
     expect(b.raw.some((s) => s.includes('boot-window-error'))).toBe(true);
     expect(b.raw.some((s) => s.includes('boot-rejection'))).toBe(true);
-    expect(b.messages().at(-1)).toEqual({ b: 1, k: 'bye', n: CAPTURE_NONCE });
+    expect(b.messages().at(-1)).toEqual({ b: 2, k: 'bye', n: CAPTURE_NONCE });
     for (const message of b.messages()) {
       expect(validate(message), JSON.stringify([message, validate.errors])).toBe(true);
     }
