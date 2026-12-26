@@ -141,6 +141,7 @@ export function runScenarioProcess(
     | 'native-frames'
     | 'native-server'
     | 'native-server-error'
+    | 'body-policy-relaunch'
     | 'concurrent-server'
     | 'once-handlers'
     | 'report-block'
