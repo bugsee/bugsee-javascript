@@ -248,7 +248,7 @@ describe('the sub-frame script', () => {
       return { w, d, postMessage, total, erase };
     };
 
-    it('does not start a second composer or capture, re-attaches the first copy listeners, and is told it is a repeat', async () => {
+    it('a second copy re-attaches the first copy listeners, starts NO capture (one wrap, one `f`) but still masks', async () => {
       const { w, d, postMessage, total, erase } = live2();
       const startCapture = vi.fn();
       const first = launchFrameWithSeams({ window: w, document: d, startCapture });
@@ -267,29 +267,50 @@ describe('the sub-frame script', () => {
         document: d,
         onError,
         startCapture: startCapture2,
-        capture: { transport: 'webkit', frameId: 'f', nonce: 'n' } as never,
+        capture: { transport: 'android' } as never,
       });
       expect(second.active).toBe(true);
       expect(second.capturing).toBe(false);
-      second.stop(); // the handle cannot stop the running masking
-      expect(total()).toBe(attached);
-      expect(startCapture2).not.toHaveBeenCalled(); // one wrap of fetch per document: one `f`
+      expect(total()).toBe(attached * 2); // the first copy's listeners are back (re-armed) AND the second copy's own masking is attached
+      expect(startCapture2).not.toHaveBeenCalled();
       expect(startCapture.mock.calls.length).toBe(startedAt);
-      expect(postMessage.mock.calls.length).toBe(posts);
+      expect(postMessage.mock.calls.length).toBeGreaterThan(posts); // masking started again: a claim on the window never switches it off
       expect(onError).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringContaining('more than once') }),
+        expect.objectContaining({
+          message: expect.stringContaining('network capture is not started twice'),
+        }),
       );
+      second.stop();
     });
 
-    it('after the first copy stopped, a new copy launches for real', async () => {
+    it('a marker planted by page script (the right shape, claiming to be alive) cannot switch masking off', () => {
       const { w, d, postMessage } = live2();
+      Object.defineProperty(w, '__bugsee_guard', {
+        value: Object.freeze({ alive: () => true, rearm: () => undefined }),
+        configurable: false,
+        writable: false,
+      });
+      const frame = launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() });
+      live.push(frame);
+      expect(frame.active).toBe(true);
+      expect(postMessage).toHaveBeenCalled(); // masking runs: its rects went to the parent
+    });
+
+    it('after the first copy stopped, a new copy launches for real (it captures)', async () => {
+      const { w, d } = live2();
       const first = launchFrameWithSeams({ window: w, document: d });
       first.stop();
       vi.resetModules();
       const copy = await import('./frame');
-      const again = copy.launchFrameWithSeams({ window: w, document: d });
-      expect(again.capturing).toBe(false);
-      expect(postMessage).toHaveBeenCalled();
+      const startCapture = vi.fn(() => ({ stop: () => undefined }));
+      const again = copy.launchFrameWithSeams({
+        window: w,
+        document: d,
+        startCapture: startCapture as never,
+        capture: { transport: 'android' } as never,
+      });
+      expect(startCapture).toHaveBeenCalledTimes(1);
+      expect(again.capturing).toBe(true);
       again.stop();
     });
 

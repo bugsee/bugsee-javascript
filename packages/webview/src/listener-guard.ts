@@ -106,6 +106,7 @@ export function createListenerGuard(
     }
   >();
   const docOwn: Record<string, PropertyDescriptor | undefined> = {};
+  const docWrappers: Record<string, unknown> = {};
   let docWrapped = false;
   const hits = new Map<EventTargetLike, boolean>();
 
@@ -146,15 +147,20 @@ export function createListenerGuard(
 
   const probe = (target: EventTargetLike): void => {
     hits.set(target, false);
-    const Ctor = (win as EventTargetLike | undefined)?.Event;
-    if (isFn(target.dispatchEvent) && typeof Ctor === 'function') {
-      target.dispatchEvent(new Ctor(PROBE));
-      if (hits.get(target) === true) {
-        return;
-      }
+    // Anything that goes wrong while asking (a replaced `Event`, a `dispatchEvent` that throws) counts as "not heard": the listeners are
+    // re-added anyway, which is idempotent when they were still there.
+    const heard =
+      neverThrow(() => {
+        const Ctor = (win as EventTargetLike | undefined)?.Event;
+        if (!isFn(target.dispatchEvent) || typeof Ctor !== 'function') {
+          return false;
+        }
+        target.dispatchEvent(new Ctor(PROBE));
+        return hits.get(target) === true;
+      }, onError) === true;
+    if (!heard) {
+      replay(target);
     }
-    // Not heard (or no way to ask): the listeners are gone. Re-adding the probe too, as it is recorded with the rest.
-    replay(target);
   };
 
   const check = (): void => {
@@ -175,6 +181,8 @@ export function createListenerGuard(
     }
   };
 
+  const readyStateOf = (): unknown => neverThrow(() => doc?.readyState, onError);
+
   const wrapDocument = (): void => {
     if (doc === undefined || docWrapped) {
       return;
@@ -187,12 +195,18 @@ export function createListenerGuard(
       }
       docOwn[name] = ObjectGetOwnPropertyDescriptor(doc, name);
       const wrapper = function (this: unknown, ...args: unknown[]): unknown {
+        // A `write`/`writeln` while the document is still loading is the parser's own business and erases nothing: only a loaded document
+        // is reopened by it. `open` and `close` are always checked.
+        const loaded = name === 'open' || name === 'close' || readyStateOf() !== 'loading';
         try {
           return ReflectApply(orig, this, args);
         } finally {
-          check();
+          if (loaded) {
+            check();
+          }
         }
       };
+      docWrappers[name] = wrapper;
       neverThrow(
         () =>
           ObjectDefineProperty(doc, name, {
@@ -213,7 +227,8 @@ export function createListenerGuard(
     docWrapped = false;
     for (const name of ['open', 'write', 'writeln', 'close']) {
       const saved = docOwn[name];
-      if (name in docOwn) {
+      // Only while the property is still OUR wrapper: a page library that replaced it afterwards keeps its own.
+      if (name in docOwn && doc[name] === docWrappers[name]) {
         neverThrow(
           () =>
             saved !== undefined
@@ -298,6 +313,14 @@ export function createListenerGuard(
       }
       neverThrow(wrapDocument, onError);
       neverThrow(observeDocument, onError);
+      // Safety net: `launch` is synchronous, so if it throws before calling `end()` the wrapper window is closed at the next microtask.
+      neverThrow(
+        () =>
+          (globalThis as { queueMicrotask?: (cb: () => void) => void }).queueMicrotask?.(() =>
+            guard.end(),
+          ),
+        onError,
+      );
     },
     end(): void {
       if (!recording) {
@@ -309,10 +332,9 @@ export function createListenerGuard(
         if (saved === undefined) {
           continue;
         }
+        // Only the ADD wrapper goes: the remove wrapper stays until `dispose()`, so a listener the SDK detaches later (a capture switch turned off)
+        // is forgotten and not brought back by a rewrite.
         restore(target, 'addEventListener', saved.own.add);
-        if (saved.remove !== undefined) {
-          restore(target, 'removeEventListener', saved.own.remove);
-        }
       }
     },
     rearm,
@@ -322,6 +344,12 @@ export function createListenerGuard(
       }
       guard.end();
       disposed = true;
+      for (const target of targets) {
+        const saved = originals.get(target);
+        if (saved?.remove !== undefined && target.removeEventListener !== saved.remove) {
+          neverThrow(() => restore(target, 'removeEventListener', saved.own.remove), onError);
+        }
+      }
       unwrapDocument();
       neverThrow(() => observer?.disconnect(), onError);
       observer = undefined;

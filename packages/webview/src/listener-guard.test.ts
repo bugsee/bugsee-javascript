@@ -200,6 +200,9 @@ describe('createListenerGuard', () => {
     guard.end(); // idempotent
     expect(Object.hasOwn(win, 'addEventListener')).toBe(false);
     expect(win.addEventListener).toBe(protoAdd);
+    expect(Object.hasOwn(win, 'removeEventListener')).toBe(true); // stays until dispose(): later removals are still forgotten
+    guard.dispose();
+    expect(Object.hasOwn(win, 'removeEventListener')).toBe(false);
     win.addEventListener('late', (() => {}) as never); // after end: not recorded
     doc.open();
     expect(win.count('late')).toBe(0);
@@ -250,13 +253,21 @@ describe('createListenerGuard', () => {
 
   it('a sentinel that still fires means nothing is replayed (probe hit)', () => {
     const { win, doc } = dom();
+    let adds = 0;
+    const real = doc.addEventListener.bind(doc);
+    (doc as unknown as { addEventListener: unknown }).addEventListener = (t: string, l: L) => {
+      adds += 1;
+      real(t, l);
+    };
     const guard = createListenerGuard(win as never, doc as never);
     guard.begin();
-    const add = vi.spyOn(doc, 'addEventListener');
+    doc.addEventListener('keydown', (() => {}) as never);
     guard.end();
-    add.mockClear();
-    doc.write();
-    expect(add).not.toHaveBeenCalled();
+    adds = 0;
+    doc.write(); // nothing was erased: the probe is heard, so the replay is skipped
+    expect(adds).toBe(0);
+    doc.open(); // erased: the probe is not heard, the replay runs
+    expect(adds).toBeGreaterThan(0);
   });
 
   it('works on a window only, or a document only, and ignores a target that cannot listen', () => {
@@ -338,17 +349,20 @@ describe('createListenerGuard', () => {
     expect(win.count('b')).toBe(1);
   });
 
-  it('a throwing probe is reported and the document call still returns', () => {
+  it('a probe that cannot run (a throwing dispatchEvent, a replaced Event) is reported and the listeners are re-attached anyway', () => {
     const { win, doc } = dom();
     const onError = vi.fn();
     const guard = createListenerGuard(win as never, doc as never, onError);
     guard.begin();
+    sdkListeners(win, doc);
     guard.end();
     doc.dispatchEvent = () => {
       throw new Error('no dispatch');
     };
     expect(doc.open()).toBe('opened');
     expect(onError).toHaveBeenCalled();
+    expect(doc.count('focusin')).toBe(1);
+    expect(win.count('error')).toBe(1);
   });
 
   it('a document method that throws still gets the check, and the throw reaches the caller', () => {
@@ -380,6 +394,86 @@ describe('createListenerGuard', () => {
       g2.begin();
       g2.dispose();
     }).not.toThrow();
+  });
+});
+
+describe('createListenerGuard - lifecycle edges', () => {
+  it('a listener the SDK removes AFTER end() is forgotten: a rewrite does not bring it back', () => {
+    const { win, doc } = dom();
+    const guard = createListenerGuard(win as never, doc as never);
+    guard.begin();
+    const listener = vi.fn();
+    win.addEventListener('visibilitychange', listener as never);
+    win.addEventListener('error', (() => {}) as never);
+    guard.end();
+    win.removeEventListener('visibilitychange', listener as never);
+    doc.open();
+    expect(win.count('visibilitychange')).toBe(0);
+    expect(win.count('error')).toBe(1);
+  });
+
+  it('closes the recording window by itself when launch threw before calling end()', async () => {
+    const { win, doc } = dom();
+    const guard = createListenerGuard(win as never, doc as never);
+    guard.begin(); // ... and `launch` throws here, never reaching end()
+    expect(Object.hasOwn(win, 'addEventListener')).toBe(true);
+    await Promise.resolve();
+    expect(Object.hasOwn(win, 'addEventListener')).toBe(false);
+    win.addEventListener('page', (() => {}) as never); // not recorded
+    win.erase();
+    guard.rearm();
+    expect(win.count('page')).toBe(0);
+  });
+
+  it('dispose() leaves a document method that the page replaced after launch alone, and restores its own', () => {
+    const { win, doc } = dom();
+    const guard = createListenerGuard(win as never, doc as never);
+    guard.begin();
+    guard.end();
+    const pageWrite = vi.fn();
+    doc.write = pageWrite as never; // a postscribe-style library wrapping the wrapper's slot
+    const ownOpen = doc.open;
+    guard.dispose();
+    expect(doc.write).toBe(pageWrite);
+    expect(doc.open).not.toBe(ownOpen); // restored to the original
+  });
+
+  it('two guards on one document: the first dispose does not delete the second guard wrapper', () => {
+    const { win, doc } = dom();
+    const first = createListenerGuard(win as never, doc as never);
+    first.begin();
+    first.end();
+    const second = createListenerGuard(win as never, doc as never);
+    second.begin();
+    sdkListeners(win, doc);
+    second.end();
+    first.dispose();
+    win.erase();
+    doc.erase();
+    doc.close(); // still wrapped by the second guard
+    expect(doc.count('focusin')).toBe(1);
+    second.dispose();
+  });
+
+  it('a write while the document is still loading is not checked (it erases nothing); a write after load is', () => {
+    const { win, doc } = dom();
+    const guard = createListenerGuard(win as never, doc as never);
+    guard.begin();
+    sdkListeners(win, doc);
+    guard.end();
+    const state = { v: 'loading' };
+    Object.defineProperty(doc, 'readyState', { get: () => state.v });
+    const dispatch = vi.spyOn(doc, 'dispatchEvent');
+    dispatch.mockClear();
+    doc.write();
+    expect(dispatch).not.toHaveBeenCalled();
+    state.v = 'complete';
+    doc.write();
+    expect(dispatch).toHaveBeenCalled();
+    state.v = 'loading';
+    dispatch.mockClear();
+    doc.close(); // close is always checked
+    expect(dispatch).toHaveBeenCalled();
   });
 });
 

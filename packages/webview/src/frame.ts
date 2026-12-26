@@ -109,17 +109,23 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   if (win === undefined || doc === undefined || isTopFrame(win, onError)) {
     return INERT;
   }
-  // A second evaluation of this script in the same window (WebKit re-runs a document-start script after `document.open()`): the running
-  // copy owns masking and the one fetch wrap (`f` is minted once per document), so this one starts nothing, and tells the running one to
-  // re-attach its window/document listeners, which the rewrite erased.
+  // A second evaluation of this script in the same window (WebKit and Android re-run a document-start script after `document.open()`): the
+  // running copy is told to re-attach its window/document listeners, which the rewrite erased, and this copy starts NO network capture, so
+  // fetch is wrapped once and `f` is minted once per document. It still starts its own masking: the marker is a claim by whatever sits on
+  // `window` (a same-origin parent can plant one in an about:blank frame before navigating it, and a window is reused across that
+  // navigation), and a claim must never be able to switch masking off. A duplicate composer posts the same rects the parent already merges.
   const runningGuard = findRunningGuard(win);
   if (runningGuard !== undefined) {
     neverThrow(() => runningGuard.rearm(), onError);
     neverThrow(
-      () => onError?.(new Error('BugseeWebViewFrame.launch was called more than once: ignored')),
+      () =>
+        onError?.(
+          new Error(
+            'BugseeWebViewFrame.launch was called again in this window: network capture is not started twice',
+          ),
+        ),
       undefined,
     );
-    return RESTRICTED;
   }
   const guard = createListenerGuard(
     win as Parameters<typeof createListenerGuard>[0],
@@ -154,7 +160,7 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
   // masking exactly as it is.
   const config = parseFrameCapture(seams.capture, onError);
   const capture: FrameCapture | undefined =
-    config !== undefined
+    config !== undefined && runningGuard === undefined
       ? neverThrow(() => (seams.startCapture ?? startFrameCapture)(config, onError), onError)
       : undefined;
   guard.end();
