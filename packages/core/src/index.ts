@@ -460,6 +460,7 @@ export {
 export {
   forgetRecentReplacements,
   latchSensitiveReplacements,
+  openShadowRootsIn,
   type ReplacementRecord,
 } from './sensitive-replacement';
 export type { ServiceRegistrar, ServiceResolver } from './services';
