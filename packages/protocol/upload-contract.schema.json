@@ -324,7 +324,7 @@
         },
         "mechanism": {
           "type": "string",
-          "enum": ["fetch", "xhr", "ws", "sse", "webtransport", "beacon", "http"]
+          "enum": ["fetch", "xhr", "ws", "sse", "webtransport", "beacon", "http", "resource"]
         },
         "url": {
           "type": "string"
@@ -381,6 +381,10 @@
         "customError": {
           "type": ["string", "null"]
         },
+        "initiator": {
+          "description": "Resource Timing initiatorType of a sub-resource row; REQUIRED when mechanism is `resource` (bugsee/specs network.md), absent otherwise.",
+          "type": "string"
+        },
         "custom": {
           "type": "object"
         },
@@ -396,6 +400,13 @@
         "red": {
           "type": "boolean"
         }
+      },
+      "if": {
+        "properties": { "mechanism": { "const": "resource" } },
+        "required": ["mechanism"]
+      },
+      "then": {
+        "required": ["initiator"]
       }
     },
     "networkJson": {

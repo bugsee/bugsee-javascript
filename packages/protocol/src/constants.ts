@@ -71,6 +71,7 @@ export const REPORT_MECHANISMS = [
 /**
  * Every network.json `mechanism` (the capture transport) — the ONE list. `NetworkMechanism` (wire.ts) is
  * derived from it and `upload-contract.test.ts` pins the schema's `networkEntry.mechanism` enum to it.
+ * `resource` is a browser-loaded sub-resource (script, stylesheet, image, ...) taken from Resource Timing; it REQUIRES the top-level `initiator` field (#831, bugsee/specs#122).
  * `http` is Node's native `node:http`/`node:https` client (axios/got/node-fetch bypass global fetch).
  * `beacon` is `navigator.sendBeacon`: the contract's name, short like `ws`/`sse`/`xhr`. (The interceptor
  * once emitted `sendBeacon`, which the hand-kept type union accepted and the contract rejected.)
@@ -83,6 +84,7 @@ export const NETWORK_MECHANISMS = [
   'beacon',
   'webtransport',
   'http',
+  'resource',
 ] as const;
 
 /**

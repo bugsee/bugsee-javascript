@@ -256,11 +256,20 @@ export function createNavigationErrorReportProvider(
 export function withActivationReplay(
   source: NetworkSource,
   replay: () => readonly NetworkEvent[],
+  /** Replay each failure as the `before` + `error` pair a capture provider writes, instead of an `error` alone. */
+  ownStage = false,
 ): NetworkSource {
   const wrapped = ObjectCreate(source) as NetworkSource;
   wrapped.onAny = (listener) => {
     const off = source.onAny(listener);
-    for (const event of replay()) listener('error', event);
+    for (const event of replay()) {
+      if (ownStage) {
+        // the source replays only the `error` row of each failure; its `before` is the same request without the failure fields
+        const { status: _s, customError: _c, custom: _u, ...rest } = event;
+        listener('before', { ...rest, type: 'before' });
+      }
+      listener('error', event);
+    }
     return off;
   };
   return wrapped;
