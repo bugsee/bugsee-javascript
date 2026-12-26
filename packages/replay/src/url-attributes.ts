@@ -226,10 +226,10 @@ function scrubCssUrls(value: string): string {
       ) {
         // one body length, then up to the next `)` (a body is never read past the bound, as for an oversize one); a url( that opens inside it and reaches past it extends it below
         const further = farCloseParen(MathMin(value.length, bodyStart + MAX_CSS_URL_CHARS));
-        // no `)` past one body length: the text is shorter than that, so the span ends where the parens balance when quotes are
-        // not read (`url(/img/Bob's(1).png)` ends at its last `)`; the rest of a stylesheet is kept), else it runs to the end
-        const literal = further === -1 ? balancedClose(value, bodyStart, true) : -1;
-        close = further !== -1 ? further : literal !== -1 ? literal : value.length;
+        // the span ends where the parens balance when quotes are not read (`url(/img/Bob's(1).png)` ends at its last `)`, so the
+        // rest of a stylesheet is kept); with none (an unbalanced `(`) it is one body length on, up to the next `)`, else the end
+        const literal = balancedClose(value, bodyStart, true);
+        close = literal !== -1 ? literal : further !== -1 ? further : value.length;
         unreadable = true;
       } else {
         close = balanced;
@@ -382,22 +382,24 @@ function unquotedUrlEnd(value: string, bodyStart: number): number {
 }
 
 /**
- * `tokenEnd` for the plain reading, where a string or comment that never closes, or that closes only far away (a lone quote or
- * a `/*` in what may well be a path: `url(/img/Bob's(1).png)`) would take the rest of a stylesheet with it. One that is unclosed
- * ends at the first `)` at or after its start, one longer than a body length at the first `)` at or after one body length into
- * it (the browser reading stays the authority past that).
+ * `tokenEnd` for the plain reading, where a comment that never closes, or that closes only far away (a `/*` in what may well be
+ * a path), would take the rest of a stylesheet with it. An unclosed one ends at the first `)` at or after its start, one longer
+ * than a body length at the first `)` at or after one body length into it (the browser reading stays the authority past that).
+ * Strings are not capped: a first `url(` that is not a real token (`xurl(`) would hide what a capped string covers. `near` and
+ * `far` are `)` finders for the two (each only moves forward), so a run of unclosed comments costs one look-up each.
  */
-function cappedTokenEnd(value: string, at: number, quoteIsString: boolean): number {
+function cappedTokenEnd(
+  value: string,
+  at: number,
+  quoteIsString: boolean,
+  near: (position: number) => number,
+  far: (position: number) => number,
+): number {
   const end = tokenEnd(value, at, quoteIsString);
-  const char = value[at];
-  const quoted = quoteIsString && (char === '"' || char === "'");
-  const comment = char === '/' && value[at + 1] === '*';
-  if (!quoted && !comment) return end;
-  const closed = quoted
-    ? end - at >= 2 && value[end - 1] === char
-    : end - at >= 4 && value[end - 1] === '/' && value[end - 2] === '*';
+  if (value[at] !== '/' || value[at + 1] !== '*') return end;
+  const closed = end - at >= 4 && value[end - 1] === '/' && value[end - 2] === '*';
   if (closed && end - at <= MAX_CSS_URL_CHARS) return end;
-  const paren = value.indexOf(')', closed ? at + MAX_CSS_URL_CHARS : at + 1);
+  const paren = closed ? far(at + MAX_CSS_URL_CHARS) : near(at + 1);
   return paren === -1 ? end : MathMin(end, paren); // the `)` itself stays outside it
 }
 
@@ -419,6 +421,31 @@ function imageSetEnd(value: string, open: number): number {
   return value.length; // not closed within two body lengths: fail closed, the rest of the text is covered
 }
 
+const commentMemo = { value: '', none: Number.POSITIVE_INFINITY, lo: -1, idx: -1 };
+
+/**
+ * The index of the first comment terminator at or after `from` (-1: none). Remembers the last answer (and the earliest position known to have
+ * none after it), so a run of comments that never close (`/*)/*)/*)`) costs one search, not one per comment.
+ */
+function commentEnd(value: string, from: number): number {
+  const memo = commentMemo;
+  if (memo.value !== value) {
+    memo.value = value;
+    memo.none = Number.POSITIVE_INFINITY;
+    memo.lo = -1;
+    memo.idx = -1;
+  }
+  if (from >= memo.none) return -1;
+  if (memo.idx >= from && from >= memo.lo) return memo.idx;
+  const index = value.indexOf('*/', from);
+  if (index === -1) memo.none = from;
+  else {
+    memo.lo = from;
+    memo.idx = index;
+  }
+  return index;
+}
+
 /**
  * The end of the token that starts at `at` (CSS Syntax tokenization, enough of it): a comment, a string, an identifier or
  * function name (an unquoted `url(` runs through its body), a number, or one character. A bad url and a quote inside an
@@ -427,7 +454,7 @@ function imageSetEnd(value: string, open: number): number {
 function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = false): number {
   const char = value[at];
   if (char === '/' && value[at + 1] === '*') {
-    const close = value.indexOf('*/', at + 2);
+    const close = commentEnd(value, at + 2);
     return close === -1 ? value.length : close + 2;
   }
   if (char === '"' || char === "'") return quoteIsString ? stringTokenEnd(value, at) : at + 1;
@@ -475,6 +502,8 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
   let to = end;
   let browser = firstClose === -1 ? value.length : firstClose;
   let plain = start;
+  const nearParen = closeParenFinder(value);
+  const farParen = closeParenFinder(value);
   let argument = false; // plain reading: the last token was a `url(` / `image-set(` that takes a string next
   while (browser < to || plain < to) {
     if (browser < to) {
@@ -483,7 +512,7 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
     }
     if (plain < to) {
       const token = plain;
-      plain = cappedTokenEnd(value, plain, argument);
+      plain = cappedTokenEnd(value, plain, argument, nearParen, farParen);
       if (plain > to) to = plain;
       // blanks between a function and its string keep `argument`; only a short token can be a function opener (the test is on a bounded text, never on a long comment or string)
       if (!isCssBlank(value[token]))

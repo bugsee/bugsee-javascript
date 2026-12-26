@@ -1119,8 +1119,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     });
 
     it('blanks between url( and its string keep it a string argument (before the first ))', () => {
-      expect(scrubbed(`a:url(/p(1 url(  '${X(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
-      expect(scrubbed(`a:url(/p(1 url( \n '${X(8200)})k' c:d`)).toBe(`a:url(${R})k' c:d`);
+      expect(scrubbed(`a:url(/p(1 url(  '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
+      expect(scrubbed(`a:url(/p(1 url( \n '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
     });
 
     it('a url( / image-set( that opens between the first ) and the balancing ) is a request of its own: the span is not read as one url', () => {
@@ -1163,6 +1163,39 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(scrubbed(`a{b:url(/p/*c*/(1 ${X(8200)})${tail}`)).toBe(`a{b:url(${R})${tail}`);
     });
 
+    it('the plain reading does not cap strings: a first url( that is not a real token hides nothing (pseudo-openers)', () => {
+      for (const input of [
+        'xurl(url("))?key=SECRETA',
+        "/*url(*/url('))?key=SECRETB",
+        "'url(\nurl('))?key=SECRETC",
+        'url((")")url(??key=SECRETD',
+        `\\'url(/a(1 url('url(${X(8170)}url(/c(1)?key=SECRETE`,
+        `\\"url(/a(1 url(" ${X(8152)}/purl(/u?key=SECRETF`,
+        `'url(/a(1 \f${X(8155)}\f'\r\\\furl('?key=SECRETG`,
+        `\\"u\\72l(url(  "(${X(8182)}(1)?key=SECRETH`,
+      ]) {
+        noRequestedSecret(input);
+      }
+    });
+
+    it('an unreadable span keeps the tail of a long stylesheet, and the stylesheet after the review repro keeps its last url', () => {
+      const rules = '.r{color:red;margin:0 auto} '.repeat(400);
+      const input = `a{b:url(/img/Bob's(1).png)} ${rules}.z{background:url(/ok.png?key=S1)}`;
+      const out = scrubbed(input);
+      expect(out).toBe(`a{b:url(${R})} ${rules}.z{background:url(/ok.png?key=${R})}`);
+    });
+
+    it('a closed comment longer than one body length ends at its close, or at the first ) from one body length in, whichever is first', () => {
+      // the close comes before the next ) : the comment ends there, so the text after it is read normally
+      const closeFirst = `a:url(/a'(1 /*${X(8200)}*/ url(/q?key=SECRETA) c:d) e:f`;
+      noRequestedSecret(closeFirst);
+      expect(scrubbed(closeFirst)).toBe(`a:url(${R} c:d) e:f`);
+      // a ) exactly one body length into the comment counts (the search starts AT that offset, not after it)
+      const parenAtCap = `a:url(/a'(1 /*${X(8190)})${X(40)}*/ url(/q?key=SECRETB) c:d) e:f`;
+      noRequestedSecret(parenAtCap);
+      expect(scrubbed(parenAtCap)).toBe(`a:url(${R})${X(40)}*/ url(/q?key=${R}) c:d) e:f`);
+    });
+
     it('a long non-blank token is never a function opener: it resets the string-argument flag', () => {
       // url('...200 chars...') is a string argument; the later quote is then NOT one (the flag is false after the long string)
       expect(scrubbed(`a:url(/p(1 url('${X(200)}' "${X(8200)})k" c:d\n;e:f`)).toBe(
@@ -1193,6 +1226,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         (n) => `a:url(/a(1 ${X(8150)} '${' '.repeat(n)}x' c:d`,
         (n) => `a:url(/a(1 ${X(8150)} image-set(${' '.repeat(n)}"/q" 1x) c:d`,
         (n) => `a:url(/a(1 ${X(8150)} url(${' '.repeat(n)}x) c:d`,
+        (n) => `a:url(/a'(1 ${'/*)'.repeat(Math.ceil(n / 3))}`,
+        (n) => `a:url(/a'(1 ${('/*)' + X(8200)).repeat(Math.ceil(n / 8203))}*/`,
       ];
       for (const shape of shapes) {
         const small = measure(shape(10_000));
