@@ -119,7 +119,7 @@ function optionKeys(pkg: string, file: string, name: string): string[] {
  *    adapter's own installer, never by the platform launch a relaunch re-runs;
  *  - `instanceIdentity` (node) is a per-instance identity: a pinned one must never be shared by two instances,
  *    so a relaunch builds a fresh one;
- *  - `captureNonce`, `controlNonce`, `otelExportHeaders` and `otelExportUrl` are secrets or per-launch
+ *  - `captureNonce`, `controlNonce`, `latePortToken` (one-time), `otelExportHeaders` and `otelExportUrl` are secrets or per-launch
  *    credentials: never kept (`setCarrierLastLaunch` stores only the kept list);
  *  - `systemTraceProducers` (node/bun) holds STATEFUL producer instances: a producer's `start()` is a
  *    no-op while it is already started, so an instance still running on another client would silently no-op
@@ -145,6 +145,7 @@ const RESET_OPTIONS: readonly string[] = [
   'gpuInfoType',
   'injectTraceMeta',
   'instanceIdentity',
+  'latePortToken',
   'jsProfilingDocumentPolicy',
   'rejectionGlobal', // a test seam (the realm whose Promise the rejection hook wraps); never part of a deployment
   'onReplayRestart', // wired by the host (the Electron renderer) to its own client; a relaunch's host re-passes it
