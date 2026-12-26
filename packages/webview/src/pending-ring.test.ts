@@ -306,4 +306,27 @@ describe('createPendingRing — drain (#840)', () => {
     ring.push(s1, entry(1), 0);
     expect(ring.drain(0, entry(1).length).rows).toEqual([entry(1)]);
   });
+
+  it('the budget counts one separator per row: a budget one short of two rows (with separators) returns one', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, entry(2), 0);
+    const L = entry(1).length;
+    expect(ring.drain(0, 2 * L + 1).rows).toEqual([entry(1)]); // two rows cost 2L + 2 with their separators
+    expect(ring.drain(0, 2 * L + 1).rows).toEqual([entry(2)]);
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, entry(2), 0);
+    expect(ring.drain(0, 2 * L + 2).rows).toEqual([entry(1), entry(2)]);
+  });
+
+  it('drain ages by hold time at exactly 4000 ms (kept) and 4001 ms (dropped), also for a bye row kept regardless', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    expect(ring.drain(4000, 1000).rows).toEqual([entry(1)]);
+    ring.push(s1, entry(2), 0);
+    ring.push(s1, bye, 0);
+    expect(ring.drain(4001, 1000)).toEqual({ rows: [bye], dropped: 1, oversize: 0, more: false });
+  });
 });

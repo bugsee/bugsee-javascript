@@ -15,8 +15,9 @@ const target = () => {
     global: {
       addEventListener: (_t: string, fn: (e: unknown) => void, capture?: boolean) =>
         void handlers.push({ fn, capture }),
-      removeEventListener: (_t: string, fn: (e: unknown) => void) => {
-        const i = handlers.findIndex((h) => h.fn === fn);
+      removeEventListener: (_t: string, fn: (e: unknown) => void, capture?: boolean) => {
+        // like a browser: a listener is only removed with the SAME capture flag it was added with
+        const i = handlers.findIndex((h) => h.fn === fn && h.capture === capture);
         if (i >= 0) handlers.splice(i, 1);
       },
     },
@@ -96,6 +97,7 @@ describe('listenForLatePort', () => {
     s.t.fire({ data: `${TOKEN}x`, origin: '', source: null, ports: [port()] });
     s.t.fire({ data: TOKEN.slice(1), origin: '', source: null, ports: [port()] });
     s.t.fire({ data: `x${TOKEN.slice(1)}`, origin: '', source: null, ports: [port()] }); // same length, one char off
+    s.t.fire({ data: `${TOKEN.slice(0, -1)}x`, origin: '', source: null, ports: [port()] }); // the LAST char off
     expect(s.state.adopted).toBe(false);
     expect(errors).toEqual([]);
     expect(s.t.handlers).toHaveLength(1);

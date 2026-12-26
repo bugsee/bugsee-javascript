@@ -377,15 +377,19 @@ first, call `stopImmediatePropagation` and post the same token with its own port
 
 **Bundle API** (on the closed `__bugsee_bridge` binding, next to `control` and `snapshot`):
 
-- `sink()` returns `"bridge"` (the native sink is attached), `"port"` (it is absent and a doorbell port was adopted) or `"none"`. Never throws.
+- `sink()` returns `"bridge"` (the native sink is attached; after `stop()` the session is inert and it answers `"none"` or `"port"`), `"port"` (it is absent and a doorbell port was adopted) or `"none"`. Never throws.
 - `drain(maxChars)` returns the JSON text `{"m":[<wire message>,...],"more":<bool>}`, oldest first, REMOVING what it returns. Each message
   is the exact string `BugseeBridge.post` would have received (capture nonce included), so it goes through the same native receiver and nonce
-  check. `maxChars` bounds the characters of the `m` array (each message costs its length plus one); native passes 262144; a missing or
-  invalid value means 262144. A single message longer than `maxChars` can never fit: it is dropped and reported
-  (`onError({kind:'drain_message_too_large', count})`). `more` is true when rows remain. A drain **never mixes sessions**: it returns the
+  check. `maxChars` is a budget in which each message costs its length plus one (the separator), and the FIRST message of a drain may use all of
+  it, so the `m` array can be one or two characters longer than `maxChars`; the 20-odd characters of the `{"m":[...],"more":...}` wrapper
+  and the re-quoting of `evaluateJavascript` come on top. Native passes 262144; a missing, non-finite, fractional-below-one or non-number
+  value means 262144 (1.9 floors to 1). A single message longer than `maxChars` can never fit: it is dropped and reported
+  (`onError({kind:'drain_message_too_large', count})`, told ONCE per launch: the page chooses how often it drains). That drop applies to
+  `hello`, `bye` and `blackout` too (a native that passes a small `maxChars` loses them). `more` is true when rows remain. A drain **never mixes sessions**: it returns the
   oldest session's rows only (the leftovers of a stopped session, then the new session whose first row is its `hello`), so native keeps
   `hello` rows by kind when it discards a drain after a relaunch. The 4 s hold-time age drop (12a) is applied at drain, `hello`, `bye` and
-  `blackout` are exempt, and a drop is reported once per drain as `{kind:'stale_rows_dropped', count}`. It never throws (an error answers
+  `blackout` are exempt, and the first drop is reported as `{kind:'stale_rows_dropped', count}` (once per launch). A stopped launch
+  hears no more reports from a pull. It never throws (an error answers
   `{"m":[],"more":false}`).
 - The queue is the 12a ring. It exists whenever `BugseeBridge` is absent, with or without a token; the control token stays withheld from
   `hello` there (12a / D-A3).

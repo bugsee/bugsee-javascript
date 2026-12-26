@@ -44,7 +44,7 @@ export interface Drained {
   readonly rows: string[];
   /** Rows dropped for age (hold time) on the way. */
   readonly dropped: number;
-  /** Rows dropped because one row alone was longer than the whole budget (`size` of the first one, for the report). */
+  /** Rows dropped because one row alone was longer than the whole budget (a count). */
   readonly oversize: number;
   readonly more: boolean;
 }

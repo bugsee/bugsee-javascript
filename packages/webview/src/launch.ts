@@ -459,6 +459,8 @@ interface BridgeSlot {
   /** The latest launch's host `onError`, for what a pull reports (a drain has no launch of its own). */
   report?: (error: unknown) => void;
   readonly clock: () => number;
+  /** What a pull has already told the host this launch: each diagnostic once, because the page picks how often it drains (and with what limit). */
+  reported: { stale: boolean; oversize: boolean };
 }
 
 /** What native passes when it does not say: the whole queue it can decode in one read. */
@@ -478,10 +480,12 @@ function drainSlot(slot: BridgeSlot, maxChars: unknown): string {
         ? MathFloor(maxChars)
         : DEFAULT_DRAIN_CHARS;
     const drained = slot.ring.drain(slot.clock(), limit);
-    if (drained.dropped > 0) {
+    if (drained.dropped > 0 && !slot.reported.stale) {
+      slot.reported.stale = true;
       reportGuarded(slot.report, { kind: 'stale_rows_dropped', count: drained.dropped });
     }
-    if (drained.oversize > 0) {
+    if (drained.oversize > 0 && !slot.reported.oversize) {
+      slot.reported.oversize = true;
       reportGuarded(slot.report, { kind: 'drain_message_too_large', count: drained.oversize });
     }
     return `{"m":[${drained.rows.join(',')}],"more":${drained.more}}`;
@@ -520,6 +524,7 @@ function bridgeSlotFor(
     ring: createPendingRing(),
     late: { adopted: false },
     clock: createGuardedClock(),
+    reported: { stale: false, oversize: false },
   };
   const api = ObjectFreeze({
     control: (raw: string): void => slot.session.control(raw),
@@ -687,6 +692,7 @@ export function launchWithSeams(
   // The JS→native channel + the streaming capture store: every captured entry is posted across the boundary
   // immediately (native is the ring + bundler). No transport / upload pipeline / bundle store / IndexedDB.
   bridgeSlot.report = options.onError;
+  bridgeSlot.reported = { stale: false, oversize: false };
   const bridge = createHostBridge({
     global,
     ring: bridgeSlot.ring,
@@ -1277,14 +1283,16 @@ export function launchWithSeams(
   // The late doorbell (#840): only when native passed the one-time token, and only while no sink is attached (a page loaded with the
   // interface has no use for it). It rings at once if rows already wait when the port arrives.
   let stopLatePort: (() => void) | undefined;
+  const latePortToken = options.latePortToken; // read once (the options bag may come from the page)
   if (
-    typeof options.latePortToken === 'string' &&
-    options.latePortToken !== '' &&
+    typeof latePortToken === 'string' &&
+    latePortToken !== '' &&
+    bridgeSlot.installed && // a page that owns `__bugsee_bridge` has its own drain: no doorbell is rung for it
     !bridge.available
   ) {
     stopLatePort = listenForLatePort({
       global,
-      token: options.latePortToken,
+      token: latePortToken,
       state: bridgeSlot.late,
       onAdopted: () => {
         if (bridgeSlot.ring.size > 0) {
@@ -1365,6 +1373,9 @@ export function launchWithSeams(
         }
       } finally {
         releasing = false;
+      }
+      if (bridgeSlot.report === options.onError) {
+        bridgeSlot.report = undefined; // a stopped launch hears no more of what a page-driven pull reports
       }
       stopLatePort?.(); // a stop before the handshake arrived: the listener goes, an adopted port stays (one handshake per page)
       byePosted = true; // from here nothing reports across (see the report pipeline's guard)

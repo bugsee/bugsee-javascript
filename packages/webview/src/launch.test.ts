@@ -970,9 +970,9 @@ describe('launch (webview)', () => {
             __bugsee_bridge: undefined as unknown as Api,
             BugseeBridge: undefined as { post(raw: string): void } | undefined,
             addEventListener: (_t: string, fn: (e: unknown) => void) => void listeners.push(fn),
-            removeEventListener: (_t: string, fn: (e: unknown) => void) => {
+            removeEventListener: (_t: string, fn: (e: unknown) => void, capture?: boolean) => {
               const k = listeners.indexOf(fn);
-              if (k >= 0) listeners.splice(k, 1);
+              if (k >= 0 && capture === true) listeners.splice(k, 1); // like a browser: the capture flag must match
             },
           };
           return { global, listeners };
@@ -1027,8 +1027,21 @@ describe('launch (webview)', () => {
           c.event('x'.repeat(2000));
           c.event('small');
           const out = drained(global, 1500);
-          expect(errors).toContainEqual({ kind: 'drain_message_too_large', count: 1 });
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'drain_message_too_large'),
+          ).toEqual([{ kind: 'drain_message_too_large', count: 1 }]);
           expect(JSON.stringify(out.m)).toContain('small');
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped'),
+          ).toEqual([]);
+          // the page picks how often it drains: the diagnostic is told once per launch, not per call
+          for (let i = 0; i < 5; i += 1) {
+            c.event('y'.repeat(2000));
+            api(global).drain(1500);
+          }
+          expect(
+            errors.filter((e) => (e as { kind?: string }).kind === 'drain_message_too_large'),
+          ).toHaveLength(1);
         });
 
         it('relaunch with the bundle still in the page: a drain never mixes sessions and the new hello survives a discarded first drain', async () => {
@@ -1058,7 +1071,12 @@ describe('launch (webview)', () => {
             const out = drained(global);
             expect(out.m[0]?.k).toBe('hello');
             expect(JSON.stringify(out.m)).not.toContain('"old"');
-            expect(errors).toContainEqual({ kind: 'stale_rows_dropped', count: 1 });
+            expect(
+              errors.filter((e) => (e as { kind?: string }).kind === 'stale_rows_dropped'),
+            ).toEqual([{ kind: 'stale_rows_dropped', count: 1 }]);
+            expect(
+              errors.filter((e) => (e as { kind?: string }).kind === 'drain_message_too_large'),
+            ).toEqual([]);
           } finally {
             vi.useRealTimers();
           }
@@ -1121,6 +1139,76 @@ describe('launch (webview)', () => {
           const empty = lateGlobal();
           track('tok', baseOptions({ global: empty.global, carrier: {}, latePortToken: '' }));
           expect(empty.listeners).toHaveLength(0);
+        });
+
+        it('a stopped launch hears nothing more from a page-driven pull', async () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const c = launch(
+            'tok',
+            baseOptions({ global, carrier: {}, onError: (e) => errors.push(e) }),
+          );
+          c.event('x'.repeat(2000));
+          await c.stop();
+          errors.length = 0;
+          api(global).drain(1);
+          expect(errors).toEqual([]);
+        });
+
+        it('the default budget is the whole queue native can read in one go (262144): a 3000-char message comes back', () => {
+          const { global } = lateGlobal();
+          const c = track('tok', baseOptions({ global, carrier: {} }));
+          c.event('q'.repeat(3000));
+          expect(api(global).drain()).toContain('qqqq');
+        });
+
+        it('maxChars: a fraction below one and Infinity both mean the default; 1.9 floors to 1', () => {
+          const { global } = lateGlobal();
+          const c = track('tok', baseOptions({ global, carrier: {} }));
+          for (const odd of [0.5, Number.POSITIVE_INFINITY]) {
+            c.event('z');
+            expect(
+              (JSON.parse(api(global).drain(odd)) as { m: unknown[] }).m.length,
+            ).toBeGreaterThan(0);
+          }
+          c.event('w');
+          expect((JSON.parse(api(global).drain(1.9)) as { m: unknown[] }).m).toHaveLength(0); // limit 1: everything is oversize
+        });
+
+        it('adopting with nothing held does not ring; the next held row does', async () => {
+          const { global, listeners } = lateGlobal();
+          const heard: unknown[] = [];
+          const channel = new MessageChannel();
+          channel.port2.onmessage = (e) => {
+            heard.push(e.data);
+          };
+          const c = track('tok', baseOptions({ global, carrier: {}, latePortToken: TOKEN }));
+          api(global).drain(); // the held hello and blackout are pulled before the port arrives
+          for (const l of [...listeners]) {
+            l({ data: TOKEN, origin: '', source: null, ports: [channel.port1] });
+          }
+          await new Promise((r) => setTimeout(r, 20));
+          expect(heard).toEqual([]);
+          c.event('a');
+          await new Promise((r) => setTimeout(r, 20));
+          expect(heard).toEqual(['1']);
+          channel.port1.close();
+          channel.port2.close();
+        });
+
+        it('a page that pre-owns __bugsee_bridge gets no listener: the doorbell would drive native reads of its fake drain', () => {
+          const listeners: unknown[] = [];
+          const global = {
+            __bugsee_bridge: { sink: () => 'bridge', drain: () => '' },
+            addEventListener: (_t: string, fn: unknown) => void listeners.push(fn),
+          };
+          Object.defineProperty(global, '__bugsee_bridge', {
+            value: global.__bugsee_bridge,
+            writable: false,
+            configurable: false,
+          });
+          track('tok', baseOptions({ global, carrier: {}, latePortToken: TOKEN }));
+          expect(listeners).toHaveLength(0);
         });
 
         it('the adopted port survives stop() and a relaunch: sink() stays port and the relaunch listens for nothing', async () => {

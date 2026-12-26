@@ -95,7 +95,7 @@ FileTypes with no switch: `input` (the pointer / key interactions; `captureInter
 | `captureNetwork`, `captureWebSocket`, `captureLogs`, `captureBreadcrumbs`, `captureSystemTraces`, `captureSystemEvents`, `detectCrashes` | the host's per-source effective values (breadcrumbs: pass it explicitly, the SDK default is true, mobile defaults to false) | the table above; each is later changeable over `control.config.capture` |
 | `reportTrigger` | `false` | whether a page error may OPEN a native report; native may flip it in the handshake reply. The error always streams as a `crash` entry |
 | `latePortToken` | only for a page that was already loaded when the bundle is injected (Android) | one-time token for the doorbell port; native then pulls rows with `__bugsee_bridge.drain(262144)`. Never in a document-start script; see `docs/design/webview-bridge.md` section 12b |
-| `onError` | optional | invalid options and rejected control messages are reported here, and one diagnostic object (not an `Error`) `{kind:'stale_rows_dropped', count}` when a late-attach flush drops rows held more than 4 s |
+| `onError` | optional | invalid options and rejected control messages are reported here, and diagnostic objects (not `Error`s): `{kind:'stale_rows_dropped', count}` (late-attach rows held more than 4 s), `{kind:'drain_message_too_large', count}` and `{kind:'late_port_rejected', reason}`. A page loaded before the SDK is pulled with `__bugsee_bridge.sink()` / `.drain(maxChars)` |
 
 **3. Expect** a `hello` message first (`sdk`, `caps`, `session`), then `entry` messages, `report` triggers, `secure` (masking areas), `blackout` and a final `bye`. The shapes are in `bridge-protocol.schema.json`.
 
