@@ -203,6 +203,23 @@ const keyOf = (url: string): string => {
 const num = (value: unknown): number | undefined =>
   typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
 
+/** The entry's finish time on the performance clock, as `#emit` computes it; an unreadable entry sorts last. */
+const finishOf = (raw: unknown): number => {
+  if (raw === null || typeof raw !== 'object') return -Infinity;
+  const entry = raw as ResourceEntryLike;
+  const responseEnd = num(entry.responseEnd);
+  if (responseEnd !== undefined && responseEnd > 0) return responseEnd;
+  return (num(entry.startTime) ?? 0) + (num(entry.duration) ?? 0);
+};
+
+/** A copy ordered newest finish first (stable for equal finishes). */
+const newestFinishFirst = (entries: readonly unknown[]): unknown[] =>
+  [...entries].sort((a, b) => {
+    const x = finishOf(a);
+    const y = finishOf(b);
+    return x === y ? 0 : y > x ? 1 : -1;
+  });
+
 interface Claim {
   /** When this URL's first (or latest `before`) row of a claiming transport was seen: an entry that STARTED before it is an older request. */
   at?: number;
@@ -348,7 +365,16 @@ class ResourceTimingSourceImpl
     for (const source of this.#claimSources) this.#follow(source, false);
     for (const source of this.#failureSources) this.#follow(source, true);
     try {
-      const observer = new Observer((list) => this.#onEntries(list.getEntries()));
+      // The FIRST delivery is the buffered replay of everything the page loaded before this observer existed. It is handled NEWEST-finish
+      // first, so the burst and the session cap go to the entries most likely inside the native session (native applies the session
+      // start itself and drops older pairs after they are sent; those still count against the budgets).
+      let initial = true;
+      const observer = new Observer((list) => {
+        const entries = list.getEntries();
+        if (!initial) return this.#onEntries(entries);
+        initial = false;
+        this.#onEntries(newestFinishFirst(entries));
+      });
       observer.observe({ type: 'resource', buffered: true });
       this.#observer = observer;
     } catch (error) {

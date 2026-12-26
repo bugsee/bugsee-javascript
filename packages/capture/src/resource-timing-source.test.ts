@@ -844,6 +844,33 @@ describe('addFailureSource and defaultResourceTimingEnv', () => {
     off();
   });
 
+  it('the FIRST (buffered) delivery is handled newest-finish first; later deliveries keep arrival order', () => {
+    const t = setup();
+    const at = (name: string, end: number, over: Entry = {}) =>
+      entry({ name, startTime: end - 50, duration: 50, responseEnd: end, ...over });
+    t.push(
+      at('https://x/old', 4_100),
+      at('https://x/new', 4_900),
+      // responseEnd 0: the finish is start + duration (4,500)
+      at('https://x/mid', 0, { startTime: 4_450, duration: 50, responseEnd: 0 }),
+      null as unknown as Entry, // an unreadable entry sorts last and is skipped
+      at('https://x/tie1', 4_500),
+      at('https://x/tie2', 4_500),
+    );
+    const urls = (): string[] =>
+      t.rows.filter(([s]) => s === 'before').map(([, r]) => r.url as string);
+    expect(urls()).toEqual([
+      'https://x/new',
+      'https://x/mid',
+      'https://x/tie1', // equal finishes keep their arrival order
+      'https://x/tie2',
+      'https://x/old',
+    ]);
+    t.rows.length = 0;
+    t.push(at('https://x/b1', 4_200), at('https://x/b2', 4_800));
+    expect(urls()).toEqual(['https://x/b1', 'https://x/b2']);
+  });
+
   it('the buffered pre-launch pair keeps its own times (no session-start rule in the source)', () => {
     const t = setup();
     t.push(entry({ name: 'https://x/old', startTime: 4_000, duration: 100, responseEnd: 4_100 }));

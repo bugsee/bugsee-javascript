@@ -5103,7 +5103,7 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
     expect(c?.timestamp).toBeCloseTo(origin + beforeLaunch - 100, 0);
   });
 
-  it('bounds an already-open page: 150 buffered entries emit 100 pairs (the burst), 200 rows', () => {
+  it('bounds an already-open page: 250 buffered entries emit the 100 NEWEST-finish pairs (the burst), 200 rows', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
     const beforeLaunch = performance.now();
@@ -5111,19 +5111,25 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
       'tok',
       baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
     );
+    // oldest first, as a buffered replay arrives; entry i finishes at beforeLaunch - 1000 + i
     o.deliver(
-      ...Array.from({ length: 150 }, (_, i) =>
+      ...Array.from({ length: 250 }, (_, i) =>
         entry({
           name: `https://x/${i}.js`,
-          startTime: beforeLaunch - 300,
+          startTime: beforeLaunch - 1100 + i,
           duration: 100,
-          responseEnd: beforeLaunch - 200,
+          responseEnd: beforeLaunch - 1000 + i,
         }),
       ),
     );
     const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
-    expect(rows).toHaveLength(200);
-    expect(new Set(rows.map((r) => r.url)).size).toBe(100);
+    // The burst is 100 pairs (200 rows); the bucket refills 10/s on the real clock, so a slow machine may admit a pair or two more.
+    expect(rows.length).toBeGreaterThanOrEqual(200);
+    expect(rows.length).toBeLessThanOrEqual(210);
+    const urls = new Set(rows.map((r) => r.url));
+    for (let i = 150; i < 250; i++) expect(urls.has(`https://x/${i}.js`)).toBe(true); // the 100 newest
+    for (let i = 0; i < 140; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out
+    // later deliveries keep arrival order (only the first, buffered batch is re-ordered)
   });
 
   it('is OFF by default (native opts in): absent installs no observer, and no row is sent', () => {
