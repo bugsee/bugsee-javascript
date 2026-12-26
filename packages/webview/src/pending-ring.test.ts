@@ -189,14 +189,14 @@ describe('createPendingRing — ownership', () => {
     expect(ring.take(60_000)).toEqual({ rows: [hello], dropped: 0 });
   });
 
-  it('eviction takes ordinary rows and a bye first, never a hello or blackout', () => {
+  it('eviction takes ordinary rows first, never a hello, blackout or bye', () => {
     const ring = createPendingRing(3);
     const s1 = ring.beginSession('k');
     ring.push(s1, hello, 0);
     ring.push(s1, '{"b":2,"k":"blackout","a":true}', 0);
     ring.push(s1, bye, 0);
-    ring.push(s1, entry(1), 0);
-    expect(ring.take(0)?.rows).toEqual([hello, '{"b":2,"k":"blackout","a":true}', entry(1)]);
+    expect(ring.push(s1, entry(1), 0)).toBe(false); // the only capture row is the one pushed: it goes, nothing protected is lost
+    expect(ring.take(0)?.rows).toEqual([hello, '{"b":2,"k":"blackout","a":true}', bye]);
     ring.push(s1, hello, 0);
     ring.push(s1, '{"b":2,"k":"blackout","a":true}', 0);
     ring.push(s1, entry(2), 0);
@@ -211,5 +211,104 @@ describe('createPendingRing — ownership', () => {
     ring.push(s1, entry(2), 0);
     ring.push(s1, entry(3), 0);
     expect(ring.take(60_000)).toEqual({ rows: [], dropped: 3 });
+  });
+});
+
+const report = (n: number): string => `{"b":2,"k":"report","t":"crash","s":${n}}`;
+const secure = (n: number): string => `{"b":2,"k":"secure","s":${n},"p":"[]"}`;
+const blackout = '{"b":2,"k":"blackout","a":true}';
+
+describe('createPendingRing — kinds that must outlive a late attach', () => {
+  it('never ages out a report or a secure, while a capture row of the same age is dropped', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, report(1), 0);
+    ring.push(s1, secure(2), 0);
+    ring.push(s1, entry(3), 0);
+    expect(ring.take(60_000)).toEqual({ rows: [report(1), secure(2)], dropped: 1 });
+  });
+
+  it('recognises report and secure behind a nonce member, and not nested in an entry payload', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, `{"n":"a\\"b","b":2,"k":"report","t":"crash"}`, 0);
+    ring.push(s1, `{"b":2,"k":"entry","p":"{\\"k\\":\\"report\\"}"}`, 0);
+    expect(ring.take(60_000)?.rows).toHaveLength(1);
+  });
+
+  it('coalesces secure to the latest per session, in the position of the latest', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, secure(1), 0);
+    ring.push(s1, entry(2), 0);
+    ring.push(s1, secure(3), 0);
+    expect(ring.size).toBe(2);
+    expect(ring.take(0)?.rows).toEqual([entry(2), secure(3)]);
+  });
+
+  it('keeps each session its own latest secure', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, secure(1), 0);
+    const s2 = ring.beginSession('k');
+    ring.push(s2, secure(2), 0);
+    expect(ring.take(0)?.rows).toEqual([secure(1)]);
+    expect(ring.take(0)?.rows).toEqual([secure(2)]);
+  });
+
+  it('a flood of secures never fills the ring: one is held', () => {
+    const ring = createPendingRing(4);
+    const s1 = ring.beginSession('k');
+    for (let n = 0; n < 50; n += 1) {
+      expect(ring.push(s1, secure(n), 0)).toBe(false);
+    }
+    expect(ring.size).toBe(1);
+    expect(ring.take(0)?.rows).toEqual([secure(49)]);
+  });
+
+  it('eviction takes the oldest capture row before a report or a secure', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, entry(1), 0);
+    ring.push(s1, report(2), 0);
+    ring.push(s1, secure(3), 0);
+    expect(ring.push(s1, entry(4), 0)).toBe(false);
+    expect(ring.take(0)?.rows).toEqual([report(2), secure(3), entry(4)]);
+  });
+
+  it('with nothing but protected rows left, the NEWEST report goes (the oldest are kept) and the overflow is reported', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, report(1), 0);
+    ring.push(s1, report(2), 0);
+    expect(ring.push(s1, report(3), 0)).toBe(true); // the incoming one is the newest
+    expect(ring.take(0)?.rows).toEqual([hello, report(1), report(2)]);
+  });
+
+  it('with no capture row and no report left, the oldest blackout, then a bye, goes before a hello or a secure', () => {
+    const ring = createPendingRing(3);
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, blackout, 0);
+    ring.push(s1, secure(1), 0);
+    expect(ring.push(s1, bye, 0)).toBe(true);
+    expect(ring.take(0)?.rows).toEqual([hello, secure(1), bye]);
+    ring.push(s1, hello, 0);
+    ring.push(s1, bye, 0);
+    ring.push(s1, secure(2), 0);
+    expect(ring.push(s1, hello, 0)).toBe(true);
+    expect(ring.take(0)?.rows).toEqual([hello, secure(2), hello]);
+  });
+
+  it('endSession keeps a stopped session report, with its hello and bye, and drops its secure and capture rows', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    ring.push(s1, report(1), 0);
+    ring.push(s1, secure(2), 0);
+    ring.push(s1, entry(3), 0);
+    ring.endSession(s1);
+    expect(ring.take(60_000)?.rows).toEqual([hello, report(1)]);
   });
 });

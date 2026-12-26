@@ -686,6 +686,35 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 2 }]);
   });
 
+  it('a report and a secure held past 6 s still reach a late sink; a capture row of the same age does not', () => {
+    const t = setup();
+    const bridge = t.make();
+    const report = '{"b":2,"k":"report","t":"crash"}';
+    const secure = '{"b":2,"k":"secure","s":1,"p":"[]"}';
+    bridge.post(report);
+    bridge.post(secure);
+    bridge.post('{"b":2,"k":"entry"}');
+    t.tick(6000);
+    t.attach();
+    bridge.post('now');
+    expect(t.posted).toEqual([report, secure, 'now']);
+    expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 1 }]);
+  });
+
+  it('a flood of reports into a full ring is told once through onError as held_rows_overflow, and the oldest reports are kept', () => {
+    const t = setup();
+    const bridge = t.make({ maxBuffer: 2 });
+    const r = (n: number): string => `{"b":2,"k":"report","t":"crash","s":${n}}`;
+    bridge.post(r(1));
+    bridge.post(r(2));
+    bridge.post(r(3));
+    bridge.post(r(4));
+    expect(t.errors).toEqual([{ kind: 'held_rows_overflow' }]);
+    t.attach();
+    bridge.post('now');
+    expect(t.posted).toEqual([r(1), r(2), 'now']);
+  });
+
   it('a timer that cannot be set does not wedge the ring: the next post re-arms', () => {
     const t = setup();
     let fail = true;

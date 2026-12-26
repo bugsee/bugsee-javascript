@@ -19,6 +19,11 @@ export interface StaleRowsDropped {
   readonly count: number;
 }
 
+/** Reported (once per bridge) when the ring was full of rows that must never be dropped and one of them had to be (a flood of `report`s). */
+export interface HeldRowsOverflow {
+  readonly kind: 'held_rows_overflow';
+}
+
 const RETRY_MS = 250;
 const RETRY_LIMIT = 40;
 
@@ -314,6 +319,14 @@ export function createHostBridge(opts?: {
   let generation = 0;
   let retries = 0;
   let leftoverTries = 0;
+  let overflowReported = false;
+  /** Hold one row; a ring that had to sacrifice a protected row (`report`, `secure`, ...) is told once through onError. */
+  const hold = (raw: string): void => {
+    if (ring.push(session, stampSafe(raw), clock()) && !overflowReported) {
+      overflowReported = true;
+      onError({ kind: 'held_rows_overflow' } satisfies HeldRowsOverflow);
+    }
+  };
   let ended = false;
   // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded for the LIFE of this
   // bridge (a host that never attaches is valid, and must not keep a timer running as long as the page posts) and quiet: giving up is
@@ -373,7 +386,7 @@ export function createHostBridge(opts?: {
       }
       if (sink === undefined || flushing) {
         // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
-        ring.push(session, stampSafe(raw), clock());
+        hold(raw);
         // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
         if (!armed || clock() - armedAt > RETRY_MS * 4) {
           arm(sink !== undefined);
@@ -384,7 +397,7 @@ export function createHostBridge(opts?: {
       flush(sink);
       if (ring.size > 0) {
         // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
-        ring.push(session, stampSafe(raw), clock());
+        hold(raw);
         return;
       }
       send(sink, stampSafe(raw));

@@ -25,6 +25,7 @@ export {
   createHostBridge,
   DEFAULT_MAX_BUFFER,
   type EndableHostBridge,
+  type HeldRowsOverflow,
   type HostBridge,
   type HostBridgeTransport,
   type StaleRowsDropped,

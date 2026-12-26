@@ -341,8 +341,10 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   does not interleave: the new row waits its turn.
 - **Age = HOLD time.** A held row is aged by the stamp taken when it was pushed, never by the row's own `ts` (a back-dated `resource`
   entry is judged by how long it waited, so it needs no exemption). Native judges a row's age on arrival (Android about 1-2 s, iOS 5 s),
-  so a row held longer than 4 s (`RING_MAX_AGE_MS`) is DROPPED when taken, not sent. `hello`, `bye` and `blackout` are state messages
-  and are never aged out (a dropped `blackout a:true` would leave native recording a page that asked to be dark). The drop count is
+  so a CAPTURE row (`entry`, `batch`, ...) held longer than 4 s (`RING_MAX_AGE_MS`) is DROPPED when taken, not sent. That age check is
+  native's for capture rows only, so `hello`, `bye`, `blackout`, `report` and `secure` are never aged out: a dropped `blackout a:true` would
+  leave native recording a page that asked to be dark, a `report` is a whole error/crash report a late attach must not lose, and `secure` is
+  masking state (fail closed). `secure` is COALESCED: only the latest per session is held, so it cannot fill the ring. The drop count is
   reported once per flush through `onError` as the plain object `{kind:'stale_rows_dropped', count}` (a diagnostic, not an `Error`).
   The clock is read through a guard: a page that makes `Date.now` throw or answer a non-number cannot throw out of `post` or age rows out.
 - **Per-global, session-tagged.** The ring lives on the per-global bridge slot (`launch.ts` `BridgeSlot.ring`), so it outlives
@@ -354,10 +356,11 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
 - **Transport.** A session records the declared transport of its bridge (`android`, `webkit`, or `probe`). Starting a session of another
   transport DROPS the earlier rows: they were stamped with a nonce for a sink the new launch may not use, and handing them to a
   probing launch could carry the nonce to a page-planted sink.
-- On `stop()`, after `bye`, the stopped session's held rows other than `hello`/`bye` are dropped (native discards them).
-- Eviction when full: the oldest ordinary row or `bye`; never a `hello` or a `blackout` (a dropped `blackout a:true` would leave
-  native recording a page that asked to be dark, and logs/network keep flowing during a blackout). A stopped session's `bye` can be
-  evicted by a newer session's rows (native resets on `hello`). A row whose kind cannot be read (the page replaced
+- On `stop()`, after `bye`, the stopped session's held capture, `secure` and `blackout` rows are dropped (native discards them); `hello`,
+  `bye` and a held `report` stay.
+- Eviction when full: the oldest capture row first, never a `hello`, `blackout`, `report`, `secure` or `bye`. Only when nothing but those
+  is left does one go: the NEWEST `report` (the oldest are kept), then the oldest `blackout`, then a `bye`, then whatever is oldest, and
+  the host is told once per bridge through `onError` as `{kind:'held_rows_overflow'}`. A row whose kind cannot be read (the page replaced
   `RegExp.prototype.exec`) is kept like a state message: the worst case is a stale row native discards.
 - `post` never throws: the nonce splice is guarded (a page that broke `String.prototype` leaves the row unstamped, which native drops as
   forged). Rows left behind by a flush WITH a sink present (re-entrant rows) are re-armed from a budget of their own (40, refilled by a
