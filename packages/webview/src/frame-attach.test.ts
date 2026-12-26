@@ -1,0 +1,207 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createFrameAttachments, MAX_ATTACHED_FRAMES } from './frame-attach';
+
+interface Doc {
+  documentElement: object | null;
+}
+const doc = (): Doc => ({ documentElement: {} });
+const frame = (win: object | null, contentDocument: unknown) => ({
+  contentWindow: win,
+  contentDocument,
+});
+
+const make = (scripted: (win: unknown, doc: unknown) => boolean = () => false) => {
+  const started: Array<{ win: unknown; doc: unknown; stop: ReturnType<typeof vi.fn> }> = [];
+  const attachments = createFrameAttachments({
+    hasScript: scripted,
+    start(win, d) {
+      const stop = vi.fn();
+      started.push({ win, doc: d, stop });
+      return { stop };
+    },
+  });
+  return { attachments, started };
+};
+
+describe('createFrameAttachments (a same-origin frame no script bubbled for)', () => {
+  it('attaches to a readable same-origin frame document, once, however often it is synced', () => {
+    const { attachments, started } = make();
+    const win = {};
+    const d = doc();
+    attachments.sync([frame(win, d)]);
+    attachments.sync([frame(win, d)]);
+    expect(started).toHaveLength(1);
+    expect(started[0]?.win).toBe(win);
+    expect(started[0]?.doc).toBe(d);
+    expect(attachments.has(win)).toBe(true);
+  });
+
+  it('skips a frame with no readable document (cross-origin answers null), or no window yet', () => {
+    const { attachments, started } = make();
+    attachments.sync([frame({}, null), frame({}, undefined), frame(null, doc())]);
+    expect(started).toHaveLength(0);
+  });
+
+  it('skips a frame whose own script already bubbled', () => {
+    const win = {};
+    const { attachments, started } = make((w) => w === win);
+    attachments.sync([frame(win, doc())]);
+    expect(started).toHaveLength(0);
+  });
+
+  it('skips a frame whose document cannot be read (a throwing getter)', () => {
+    const { attachments, started } = make();
+    const el = {
+      contentWindow: {},
+      get contentDocument(): unknown {
+        throw new Error('denied');
+      },
+    };
+    expect(() => attachments.sync([el])).not.toThrow();
+    expect(started).toHaveLength(0);
+  });
+
+  it('re-attaches when the frame holds a NEW document (a navigation)', () => {
+    const { attachments, started } = make();
+    const win = {};
+    attachments.sync([frame(win, doc())]);
+    attachments.sync([frame(win, doc())]);
+    expect(started).toHaveLength(2);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-attaches after document.open: the same document with a new root element', () => {
+    const { attachments, started } = make();
+    const win = {};
+    const d = doc();
+    attachments.sync([frame(win, d)]);
+    d.documentElement = {};
+    attachments.sync([frame(win, d)]);
+    expect(started).toHaveLength(2);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the attachment of a frame that is gone', () => {
+    const { attachments, started } = make();
+    const win = {};
+    attachments.sync([frame(win, doc())]);
+    attachments.sync([]);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(attachments.has(win)).toBe(false);
+  });
+
+  it('stops the attachment of a frame that turned cross-origin (no readable document)', () => {
+    const { attachments, started } = make();
+    const win = {};
+    attachments.sync([frame(win, doc())]);
+    attachments.sync([frame(win, null)]);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('handoff: a script of its own bubbled, so ours stops and is not started again', () => {
+    const win = {};
+    let scripted = false;
+    const { attachments, started } = make(() => scripted);
+    const d = doc();
+    attachments.sync([frame(win, d)]);
+    scripted = true;
+    attachments.handoff(win, d);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(attachments.has(win)).toBe(false);
+    attachments.sync([frame(win, d)]);
+    expect(started).toHaveLength(1);
+  });
+
+  it('a hand-off from an OLDER document (a stale bubble after a navigation) does not stop the attachment on the new one', () => {
+    const { attachments, started } = make();
+    const win = {};
+    attachments.sync([frame(win, doc())]);
+    attachments.handoff(win, doc());
+    expect(started[0]?.stop).not.toHaveBeenCalled();
+    expect(attachments.has(win)).toBe(true);
+  });
+
+  it('a window whose script bubbled from an OLD document is attached to when it holds a new one', () => {
+    const win = {};
+    const oldDoc = doc();
+    const { attachments, started } = make((w, d) => w === win && d === oldDoc);
+    attachments.sync([frame(win, oldDoc)]);
+    expect(started).toHaveLength(0);
+    attachments.sync([frame(win, doc())]);
+    expect(started).toHaveLength(1);
+  });
+
+  it('handoff of a window that is not ours does nothing', () => {
+    const { attachments } = make();
+    expect(() => attachments.handoff({}, doc())).not.toThrow();
+  });
+
+  it('is bounded: frames past the cap are not attached, and sync reports it (the caller masks whole)', () => {
+    const { attachments, started } = make();
+    const frames = Array.from({ length: MAX_ATTACHED_FRAMES + 3 }, () => frame({}, doc()));
+    expect(attachments.sync(frames)).toBe(true);
+    expect(started).toHaveLength(MAX_ATTACHED_FRAMES);
+    expect(attachments.sync(frames.slice(0, MAX_ATTACHED_FRAMES))).toBe(false);
+  });
+
+  it('a frame swapped for another in one batch at the cap is attached: the leaving one does not count against the cap', () => {
+    const { attachments, started } = make();
+    const frames = Array.from({ length: MAX_ATTACHED_FRAMES }, () => frame({}, doc()));
+    expect(attachments.sync(frames)).toBe(false);
+    const swapped = [...frames.slice(1), frame({}, doc())];
+    expect(attachments.sync(swapped)).toBe(false); // not reported as unattached
+    expect(started).toHaveLength(MAX_ATTACHED_FRAMES + 1);
+  });
+
+  it('a start that returns nothing (it failed) leaves the frame unattached and is retried at the next sync', () => {
+    let ok = false;
+    const stop = vi.fn();
+    const attachments = createFrameAttachments({
+      hasScript: () => false,
+      start: () => (ok ? { stop } : undefined),
+    });
+    const win = {};
+    const d = doc();
+    expect(attachments.sync([frame(win, d)])).toBe(true); // an unattached frame counts as unmasked: the caller fails closed
+    ok = true;
+    expect(attachments.sync([frame(win, d)])).toBe(false);
+    expect(attachments.has(win)).toBe(true);
+  });
+
+  it('stopAll stops every attachment', () => {
+    const { attachments, started } = make();
+    attachments.sync([frame({}, doc()), frame({}, doc())]);
+    attachments.stopAll();
+    expect(started.every((s) => s.stop.mock.calls.length === 1)).toBe(true);
+    attachments.sync([]);
+    expect(started.every((s) => s.stop.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('a stop that throws costs only itself', () => {
+    const attachments = createFrameAttachments({
+      hasScript: () => false,
+      start: () => ({
+        stop() {
+          throw new Error('stop');
+        },
+      }),
+    });
+    attachments.sync([frame({}, doc())]);
+    expect(() => attachments.stopAll()).not.toThrow();
+  });
+
+  it('after a re-attach (a new document) a script on that document means no attachment', () => {
+    const win = {};
+    const oldDoc = doc();
+    const newDoc = doc();
+    let scripted = false;
+    const { attachments, started } = make((w, d) => scripted && w === win && d === newDoc);
+    attachments.sync([frame(win, oldDoc)]);
+    expect(started).toHaveLength(1);
+    scripted = true;
+    attachments.sync([frame(win, newDoc)]);
+    expect(started).toHaveLength(1);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(attachments.has(win)).toBe(false);
+  });
+});
