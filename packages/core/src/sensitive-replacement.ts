@@ -35,12 +35,40 @@ interface NodeLike {
 const isInput = (node: unknown): boolean =>
   typeof node === 'object' && node !== null && (node as NodeLike).localName === 'input';
 
-/** The inputs a node is or holds. Throws if the node cannot be queried. */
+/**
+ * The platform's own `Element.prototype.querySelectorAll`, bound at load: a page that patches the prototype later, or redefines the
+ * method on a wrapper, cannot decoy what is read through it. Undefined where the host has none (not a DOM, or reading `Element`
+ * fails): the node's own method is read then.
+ */
+const nativeQuery: ((selector: string) => ArrayLike<unknown>) | undefined = (() => {
+  try {
+    return (
+      globalThis as unknown as {
+        Element?: { prototype?: { querySelectorAll?: (selector: string) => ArrayLike<unknown> } };
+      }
+    ).Element?.prototype?.querySelectorAll;
+  } catch {
+    return undefined;
+  }
+})();
+
+/**
+ * The inputs a node is or holds. Read the platform's way first (a wrapper whose own `querySelectorAll` was redefined, to return
+ * nothing or to throw, cannot hide them), then through the node's own method (a node that is not an Element, a fake). Throws if
+ * neither can read it.
+ */
 const inputsIn = (node: unknown): unknown[] => {
   if (typeof node !== 'object' || node === null) {
     return [];
   }
   const found = isInput(node) ? [node] : [];
+  if (nativeQuery !== undefined) {
+    try {
+      return [...found, ...ArrayFrom(nativeQuery.call(node, 'input'))];
+    } catch {
+      // not an Element (a text node, a fragment) or revoked: the node's own method, below
+    }
+  }
   const query = (node as NodeLike).querySelectorAll;
   return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
 };
