@@ -1312,6 +1312,33 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       }
     });
 
+    it.each([
+      [
+        'the ) after a nested ( ends the set: a string past it is not scrubbed',
+        'a:image-set(x() "/q" 1x) b:"/p?key=S1"',
+        'a:image-set(x() "/q" 1x) b:"/p?key=S1"',
+      ],
+      ['a name is not a function without a ( right after it', 'url*/x\\y(1)', 'url*/x\\y(1)'],
+      ['urlx( is not url(', 'urlx(\\"?key=S1', 'urlx(\\"?key=S1'],
+      [
+        'a comment ends at its own */',
+        '*/-webkit-image-set(/*/:"\'a:',
+        '*/-webkit-image-set(/*/:"\'a:',
+      ],
+      [
+        'an escaped ) and a stray quote inside an image-set(',
+        "x()image\\2dset(\\)'*/urlx(u\\72l(",
+        "x()image\\2dset(\\)'",
+      ],
+      [
+        'a url( opening inside an image-set( opener chain',
+        'image\\2dset(xurl(*/:\\u\\72l(x()ur\\6c (URL(',
+        `image\\2dset(xurl(*/:\\u\\72l(${R}`,
+      ],
+    ])('#845 (exact): %s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
     it('#845: an opener at the very start of a body just over the bound is found by the search pass', () => {
       expect(scrubbed(`url(/a(1)${'x'.repeat(8169)}?key=S1)`)).toBe(`url(${R})`);
     });
@@ -1397,7 +1424,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         const large = measure(shape(100_000));
         // linear is about 10x; a backtracking trim is about 100x
         expect(large / Math.max(small, 1000)).toBeLessThan(40);
-        expect(large).toBeLessThan(1_000_000); // CPU microseconds: a backtracking trim takes tens of seconds here
+        expect(large).toBeLessThan(3_000_000); // CPU microseconds (about 50 ms here, up to ~1 s on a slow runner): a backtracking trim takes tens of seconds
       }
     });
 
