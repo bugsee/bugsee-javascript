@@ -169,6 +169,24 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
     for (const stale of ['after', 'create', 'cancel']) expect(NETWORK_STAGES).not.toContain(stale);
   });
 
+  it('declares the resource mechanism and its REQUIRED-for-resource top-level initiator field (#831, bugsee/specs#122)', () => {
+    expect(NETWORK_MECHANISMS).toContain('resource');
+    const props = schema.definitions.networkEntry.properties as unknown as Record<
+      string,
+      { type?: string }
+    >;
+    expect(props.initiator?.type).toBe('string');
+    // required only for the resource mechanism: a conditional, so every other mechanism stays valid without it
+    const entry = schema.definitions.networkEntry as {
+      if?: unknown;
+      then?: { required?: string[]; if?: unknown; then?: { required?: string[] } };
+    };
+    expect(entry.then?.required).toEqual(['initiator']);
+    expect(JSON.stringify(entry.if)).toContain('"resource"');
+    // `finish` is bridge-only (bugsee/specs network.md): a stored network.json row never carries it, so the stored schema does not declare it
+    expect(props).not.toHaveProperty('finish');
+  });
+
   it('names a navigator.sendBeacon entry `beacon`, never `sendBeacon`', () => {
     expect(NETWORK_MECHANISMS).toContain('beacon');
     expect(NETWORK_MECHANISMS).not.toContain('sendBeacon');

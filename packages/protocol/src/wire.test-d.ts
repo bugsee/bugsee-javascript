@@ -339,7 +339,10 @@ export type WireAssertions = [
     >
   >,
   Expect<
-    Equal<NetworkMechanism, 'fetch' | 'xhr' | 'ws' | 'sse' | 'beacon' | 'webtransport' | 'http'>
+    Equal<
+      NetworkMechanism,
+      'fetch' | 'xhr' | 'ws' | 'sse' | 'beacon' | 'webtransport' | 'http' | 'resource'
+    >
   >,
   Expect<Equal<NetworkDirection, 'in' | 'out'>>,
   Expect<
