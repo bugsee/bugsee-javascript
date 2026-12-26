@@ -127,7 +127,7 @@ const latestSampleTime = (profile: CpuProfile): number | undefined => {
  */
 function withoutOverlap(profile: CpuProfile, after: number): CpuProfile {
   const { samples, timeDeltas } = profile;
-  // Shape check by length, not `Array.isArray`: this module imports nothing from the workspace (the real-inspector tests run it in a bare child process).
+  // Shape check by length, not `ArrayIsArray`: this module imports nothing from the workspace (the real-inspector tests run it in a bare child process that cannot resolve it). Follow-up: #876.
   if (samples === undefined || timeDeltas === undefined || timeDeltas.length !== samples.length)
     return profile;
   let t = profile.startTime;
