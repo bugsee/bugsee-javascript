@@ -3661,6 +3661,67 @@ describe('launch (webview)', () => {
       );
     });
 
+    describe('every successful launch posts ONE `secure` set, `[]` when nothing is secure (iOS re-pulls on it)', () => {
+      const secureSets = (msgs: AnyMsg[]): unknown[] =>
+        msgs
+          .filter((m) => (m as { k?: string }).k === 'secure')
+          .map((m) => {
+            const p = (m as unknown as { p: unknown }).p;
+            return typeof p === 'string' ? JSON.parse(p) : p;
+          });
+
+      it('a static page with no fields: snapshot unreadable before launch, then a `secure` post of [] and snapshot "[]"', () => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument(); // no secure fields at all
+        // (the pre-launch null answer is pinned by the fail-closed describe above)
+        const broken = baseOptions({
+          global: fake.global,
+          document: dom.document as unknown as Document,
+        });
+        expect(fake.global.__bugsee_bridge).toBeUndefined();
+        track('tok', broken);
+        expect(secureSets(fake.msgs())).toEqual([[]]);
+        expect(fake.global.__bugsee_bridge?.snapshot()).toBe('[]');
+      });
+
+      it('a relaunch after stop posts its own `secure` set', async () => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument();
+        const options = baseOptions({
+          global: fake.global,
+          document: dom.document as unknown as Document,
+        });
+        const first = track('tok', options);
+        await first.stop();
+        const before = secureSets(fake.msgs()).length;
+        track('tok', options);
+        expect(secureSets(fake.msgs()).length).toBe(before + 1);
+        expect(secureSets(fake.msgs()).at(-1)).toEqual([]);
+      });
+
+      it('with NO sink attached at launch the set is held and delivered through drain()', () => {
+        const NONCE = 'n0nce';
+        const listeners: Array<(e: unknown) => void> = [];
+        const global = {
+          __bugsee_bridge: undefined as unknown as { drain(n: string, m?: number): string },
+          addEventListener: (_t: string, fn: (e: unknown) => void) => void listeners.push(fn),
+          removeEventListener: () => undefined,
+        };
+        const dom = fakeDomDocument();
+        track(
+          'tok',
+          baseOptions({
+            controlNonce: NONCE,
+            global,
+            document: dom.document as unknown as Document,
+          } as never),
+        );
+        const answer = JSON.parse(global.__bugsee_bridge.drain(NONCE)) as { m: string[] };
+        const sets = secureSets(answer.m.map((m) => JSON.parse(m) as AnyMsg));
+        expect(sets).toEqual([[]]);
+      });
+    });
+
     it('does NOT declare `obscuring` when there is no DOM — it promises rects it cannot supply', () => {
       const fake = fakeGlobal();
       track('tok', baseOptions({ global: fake.global })); // no document
