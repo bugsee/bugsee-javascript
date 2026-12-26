@@ -1727,9 +1727,7 @@ describe('launch (webview)', () => {
             Array.prototype.splice = origSplice;
           }
           expect(answer.m.map((m) => m.k)).toContain('hello');
-          expect(
-            seen.filter((a) => JSON.stringify(a).includes('hello')),
-          ).toEqual([]);
+          expect(seen.filter((a) => JSON.stringify(a).includes('hello'))).toEqual([]);
         });
 
         it('a stopped sub-frame launch hears no more of what a page-driven drain reports (ownership-checked clear)', async () => {
