@@ -1,4 +1,5 @@
 // `node --import <this file>`: installs the resolve hook next to it (see ts-resolve-hook.mjs).
-import { register } from 'node:module';
+import { registerHooks } from 'node:module';
+import { resolve } from './ts-resolve-hook.mjs';
 
-register('./ts-resolve-hook.mjs', import.meta.url);
+registerHooks({ resolve });

@@ -555,6 +555,15 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     expect(await p.collect()).toBe(odd);
   });
 
+  it('a profile with timeDeltas but no samples passes through untouched', async () => {
+    const odd: CpuProfile = { nodes: [], startTime: 1, endTime: 2, timeDeltas: [5] }; // timeDeltas but no samples
+    const r = rig({ profiles: [profileOf('c1', [10]), odd] });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    expect(await p.collect()).toBe(odd);
+  });
+
   it('a Profiler.start failure at rollover 2 tears the session down', async () => {
     const r = rig();
     const p = make(r);
