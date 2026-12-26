@@ -457,8 +457,10 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
       plain = tokenEnd(value, plain, argument);
       if (plain > to) to = plain;
       // blanks between a function and its string keep `argument`; only a short token can be a function opener (the test is on a bounded text, never on a long comment or string)
-      if (plain - token <= 160 && !isCssBlank(value[token]))
-        argument = /^(?:url|image-set|-webkit-image-set)\($/i.test(value.slice(token, plain));
+      if (!isCssBlank(value[token]))
+        argument =
+          plain - token <= 160 &&
+          /^(?:url|image-set|-webkit-image-set)\($/i.test(value.slice(token, plain));
     }
   }
   return to;

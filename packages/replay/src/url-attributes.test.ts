@@ -1117,6 +1117,16 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(scrubbed(`a:url(/p(1 url( \n '${X(8200)})k' c:d`)).toBe(`a:url(${R}`);
     });
 
+    it('a long non-blank token is never a function opener: it resets the string-argument flag', () => {
+      // url('...200 chars...') is a string argument; the later quote is then NOT one (the flag is false after the long string)
+      expect(scrubbed(`a:url(/p(1 url('${X(200)}' "${X(8200)})k" c:d\n;e:f`)).toBe(
+        `a:url(${R})k" c:d\n;e:f`,
+      );
+      expect(scrubbed(`a:url(/p(1 url('${X(200)}' '${X(8200)})k' c:d\n;e:f`)).toBe(
+        `a:url(${R})k' c:d\n;e:f`,
+      );
+    });
+
     it('a long run of blanks inside one token takes linear time (a comment, a string)', () => {
       const cpu = (): number => {
         const usage = (process.threadCpuUsage ?? process.cpuUsage)();
