@@ -83,12 +83,6 @@ export interface ResourceTimingSourceOptions {
    * Default false: a browser / Electron / worker stores its pairs directly, and the `complete` carries the finish time.
    */
   urlKey?: boolean;
-  /**
-   * Native hosts (the WebView bridge): a pair that completed BEFORE the source was created (the SDK session start) is not written, and
-   * a load that straddles it has its `before` clamped to the session start (`complete` keeps its own time). Default false: a browser
-   * keeps the page-load waterfall the buffered replay hands over (up to the recording window).
-   */
-  clampToSessionStart?: boolean;
   /** Called once when the per-session cap is reached. */
   onLimit?: (message: string) => void;
   onError?: (error: unknown) => void;
@@ -209,6 +203,23 @@ const keyOf = (url: string): string => {
 const num = (value: unknown): number | undefined =>
   typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
 
+/** The entry's finish time on the performance clock, as `#emit` computes it; an unreadable entry sorts last. */
+const finishOf = (raw: unknown): number => {
+  if (raw === null || typeof raw !== 'object') return -Infinity;
+  const entry = raw as ResourceEntryLike;
+  const responseEnd = num(entry.responseEnd);
+  if (responseEnd !== undefined && responseEnd > 0) return responseEnd;
+  return (num(entry.startTime) ?? 0) + (num(entry.duration) ?? 0);
+};
+
+/** A copy ordered newest finish first (stable for equal finishes). */
+const newestFinishFirst = (entries: readonly unknown[]): unknown[] =>
+  [...entries].sort((a, b) => {
+    const x = finishOf(a);
+    const y = finishOf(b);
+    return x === y ? 0 : y > x ? 1 : -1;
+  });
+
 interface Claim {
   /** When this URL's first (or latest `before`) row of a claiming transport was seen: an entry that STARTED before it is an older request. */
   at?: number;
@@ -258,7 +269,6 @@ class ResourceTimingSourceImpl
   #since: number | undefined;
   #activated = false;
   /** The SDK session start on the performance clock (this source is created at launch). */
-  readonly #sessionStart: number;
   readonly #timeOrigin: number;
   #timer: unknown;
   /** Rows admitted this SESSION (survives stop/start of the source). */
@@ -276,7 +286,6 @@ class ResourceTimingSourceImpl
     this.#burst = options.burst ?? DEFAULT_BURST;
     this.#maxPerSession = options.maxPerSession ?? DEFAULT_MAX_PER_SESSION;
     this.#tokens = this.#burst;
-    this.#sessionStart = this.#now();
     this.#timeOrigin = env.timeOrigin ?? env.performance?.timeOrigin ?? env.now() - this.#now();
     this.#claimSources.push(...(options.claims ?? []));
     this.#failureSources.push(...(options.failureSources ?? []));
@@ -356,7 +365,16 @@ class ResourceTimingSourceImpl
     for (const source of this.#claimSources) this.#follow(source, false);
     for (const source of this.#failureSources) this.#follow(source, true);
     try {
-      const observer = new Observer((list) => this.#onEntries(list.getEntries()));
+      // The FIRST delivery is the buffered replay of everything the page loaded before this observer existed. It is handled NEWEST-finish
+      // first, so the burst and the session cap go to the entries most likely inside the native session (native applies the session
+      // start itself and drops older pairs after they are sent; those still count against the budgets).
+      let initial = true;
+      const observer = new Observer((list) => {
+        const entries = list.getEntries();
+        if (!initial) return this.#onEntries(entries);
+        initial = false;
+        this.#onEntries(newestFinishFirst(entries));
+      });
       observer.observe({ type: 'resource', buffered: true });
       this.#observer = observer;
     } catch (error) {
@@ -516,10 +534,8 @@ class ResourceTimingSourceImpl
     const wall = (t: number): number =>
       bridge ? this.#timeOrigin + t : anchorWall - (anchorPerf - t);
     if (endTime < this.#now() - this.#windowMs) return;
-    const clamp = this.#options.clampToSessionStart === true;
-    if (clamp && endTime < this.#sessionStart) return;
     // The `before` row carries the FINISH time (== its complete's timestamp) so a native host judges each row alone; never earlier than its own time.
-    const beginTime = clamp ? MathMax(startTime, this.#sessionStart) : startTime;
+    const beginTime = startTime;
     const finishTime = MathMax(endTime, beginTime);
     const endWall = wall(finishTime);
     if (!this.#admit()) return;
