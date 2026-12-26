@@ -471,6 +471,72 @@ describe('process-level lifecycle listener', () => {
       expect(planted).not.toHaveBeenCalled();
     });
 
+    // A second copy of the bundle in the same document (an iOS user script that ran again after document.open(), a re-injection) bundles its own
+    // core, so its SEALED_LIFECYCLE is empty while the shared carrier already holds the first copy's non-configurable accessors.
+    it('a second module copy seals without throwing over the first copy accessors, and keeps its own private state', async () => {
+      const g = {};
+      const first = vi.fn();
+      sealCarrierLifecycleSlot(g);
+      setProcessLifecycleEventsListener(first, g);
+      vi.resetModules();
+      const copy = await import('./carrier');
+      expect(() => copy.sealCarrierLifecycleSlot(g)).not.toThrow();
+      const own = vi.fn();
+      copy.setProcessLifecycleEventsListener(own, g);
+      expect(copy.getCarrierLifecycleSlot(g).get()).toBe(own); // the second copy works from its own private slot
+      expect(getCarrierLifecycleSlot(g).get()).toBe(first); // the first copy is untouched
+      expect(pageView(g).lifecycleListener).toBeUndefined(); // and the page still sees nothing
+      expect(() => {
+        pageView(g).lifecycleListener = vi.fn();
+      }).toThrow(TypeError);
+    });
+
+    it('a non-configurable lifecycleListener that is NOT the sealed shape (a page plant) still throws: it is not mistaken for a first copy', () => {
+      const g = {};
+      getCarrierLifecycleSlot(g);
+      Object.defineProperty(pageView(g), 'lifecycleListener', {
+        value: () => {},
+        writable: true,
+        configurable: false,
+      });
+      expect(() => sealCarrierLifecycleSlot(g)).toThrow(TypeError);
+    });
+
+    it('an accessor of the sealed shape planted by the page is skipped too, and is never read: the slot is private state that starts empty', () => {
+      const g = {};
+      const planted = vi.fn();
+      const read = vi.fn(() => planted);
+      getCarrierLifecycleSlot(g);
+      for (const key of ['lifecycleListener', 'lifecycleDelivery']) {
+        Object.defineProperty(pageView(g), key, { get: read, configurable: false });
+      }
+      expect(() => sealCarrierLifecycleSlot(g)).not.toThrow();
+      expect(getCarrierLifecycleSlot(g).get()).toBeNull();
+      expect(getCarrierLifecycleSlot(g).delivery).toEqual({ queue: [], delivering: false });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it('a CONFIGURABLE accessor of that shape is replaced by the sealed one, and one with a setter is not taken for it', () => {
+      const g = {};
+      getCarrierLifecycleSlot(g);
+      Object.defineProperty(pageView(g), 'lifecycleListener', {
+        get: () => undefined,
+        configurable: true,
+      });
+      sealCarrierLifecycleSlot(g);
+      expect(Object.getOwnPropertyDescriptor(pageView(g), 'lifecycleListener')?.configurable).toBe(
+        false,
+      );
+      const h = {};
+      getCarrierLifecycleSlot(h);
+      Object.defineProperty(pageView(h), 'lifecycleListener', {
+        get: () => undefined,
+        set: () => {},
+        configurable: false,
+      });
+      expect(() => sealCarrierLifecycleSlot(h)).toThrow(TypeError);
+    });
+
     it('is idempotent and per carrier', () => {
       const g = {};
       const other = {};
