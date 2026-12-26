@@ -71,7 +71,9 @@ export interface PendingRing {
   /** `session` ended: its held capture/`secure`/`blackout` rows are dropped (native discards them anyway); `hello`, `bye` and `report` stay. A newer session is untouched. */
   endSession(session: RingSession): void;
   /** Remove and return the oldest session's rows that are still fresh at `now`; `undefined` when nothing is held. */
-  take(now: number | undefined): Taken | undefined;
+  take(now: number | undefined, limit?: number): Taken | undefined;
+  /** How many held rows belong to sessions up to `limit` (a bridge's own and earlier ones). */
+  countUpTo(limit: number): number;
   readonly size: number;
 }
 
@@ -206,10 +208,22 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
           row.kind === 'report',
       );
     },
-    take(now): Taken | undefined {
+    countUpTo(limit): number {
+      let count = 0;
+      for (let i = 0; i < held.length; i += 1) {
+        if ((held[i] as Held).session <= limit) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+    take(now, limit): Taken | undefined {
       let dropped = 0;
       while (held.length > 0) {
         const first = (held[0] as Held).session;
+        if (limit !== undefined && first > limit) {
+          return dropped > 0 ? { rows: [], dropped } : undefined; // the rest is a newer session's: its own bridge takes it
+        }
         let end = 0;
         while (end < held.length && (held[end] as Held).session === first) {
           end += 1;

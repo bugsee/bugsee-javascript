@@ -494,3 +494,21 @@ describe('createPendingRing - sub-resource rows are never aged (a pair cannot be
     expect(ring.take(0)?.rows).toEqual([hello, resource(2, 'complete')]);
   });
 });
+
+describe('createPendingRing - take is limited to the caller sessions', () => {
+  it('take(now, limit) leaves a newer session rows held, and countUpTo counts only the sessions up to the limit', () => {
+    const ring = createPendingRing();
+    const s1 = ring.beginSession('k');
+    ring.push(s1, hello, 0);
+    const s2 = ring.beginSession('k');
+    ring.push(s2, hello, 0);
+    ring.push(s2, entry(2), 0);
+    expect(ring.countUpTo(s1.id)).toBe(1);
+    expect(ring.countUpTo(s2.id)).toBe(3);
+    expect(ring.take(0, s1.id)).toEqual({ rows: [hello], dropped: 0 });
+    expect(ring.take(0, s1.id)).toBeUndefined(); // only the newer session's rows are left
+    expect(ring.size).toBe(2);
+    expect(ring.take(0, s2.id)).toEqual({ rows: [hello, entry(2)], dropped: 0 });
+    expect(ring.countUpTo(s2.id)).toBe(0);
+  });
+});

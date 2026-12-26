@@ -1361,6 +1361,43 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(fired).toBeLessThan(1000);
   });
 
+  it('the ended-flush tail leaves a REPLACEMENT session rows (another transport, no sink yet) for its own bridge', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    let a: ReturnType<typeof createHostBridge>;
+    let b: ReturnType<typeof createHostBridge> | undefined;
+    a = t.make({
+      ring,
+      transport: 'android',
+      onError: () => {
+        if (b === undefined) {
+          a.post('{"b":2,"k":"bye"}');
+          a.end(); // the host stops the client from its error handler...
+          b = t.make({ ring, transport: 'webkit' }); // ...and launches another on a transport whose sink is absent
+          b.post('{"b":2,"k":"hello","session":"B"}');
+        }
+      },
+    });
+    a.post('{"b":2,"k":"hello","session":"A"}');
+    a.post('{"b":2,"k":"entry","i":1}');
+    let n = 0;
+    t.global.BugseeBridge = {
+      post: (raw) => {
+        n += 1;
+        if (n === 2) throw new Error('down'); // the entry: onError stops A and starts B mid-flush
+        t.posted.push(raw);
+      },
+    };
+    t.timers.shift()?.();
+    const kinds = t.posted.map(
+      (r) =>
+        `${(JSON.parse(r) as { k: string }).k}:${(JSON.parse(r) as { session?: string }).session ?? ''}`,
+    );
+    expect(kinds).toEqual(['hello:A']); // B's hello never crossed A's sink (A's own bye was dropped when B, another transport, began)
+    expect(ring.size).toBe(1); // B's hello is still held, for B's own sink
+    expect(ring.take(0)?.rows[0]).toContain('"session":"B"');
+  });
+
   it('a stop from inside onError during a flush still delivers the bye held behind the rest', () => {
     const t = setup();
     const ring = createPendingRing();

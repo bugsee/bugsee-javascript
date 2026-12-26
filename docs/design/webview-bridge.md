@@ -348,7 +348,7 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   | `log`, `events.user` | re-stamped on arrival (kept) | 5 s | 4 s (`RING_MAX_AGE_MS`) |
   | breadcrumbs, crash marker | kept (clamped) | 5 s | 4 s |
   | `network` (read through `drain()`) | accepted up to 5 s (the late-transport branch) | 5 s | 4 s |
-  | `resource` | no age check | 5 s | 4 s |
+  | `resource` (a network row with `mechanism: "resource"`, read from the parsed row) | no age check | 5 s | never aged (a `before`/`complete` pair cannot be split by age); still the first rows evicted when the ring is full |
   | `input` | about 1-2 s, ON PURPOSE (a late input is judged against the wrong secure areas) | 5 s | 1 s (`RING_INPUT_MAX_AGE_MS`) |
   | `hello`, `bye`, `blackout`, `report`, `secure` | not aged | not aged | never aged |
 

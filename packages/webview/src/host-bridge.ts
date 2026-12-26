@@ -282,7 +282,9 @@ export function createHostBridge(opts?: {
   const flush = (sink: (raw: string) => void): void => {
     // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
     // posted again) waits for the next flush instead of being retaken here, which would never end.
-    let budget = ring.size;
+    // Only this bridge's own sessions (and earlier ones): a replacement session's rows (another transport, a sink that is not there yet) are
+    // for ITS bridge, and this sink must never carry them.
+    let budget = ring.countUpTo(session.id);
     if (budget === 0) {
       return;
     }
@@ -295,7 +297,11 @@ export function createHostBridge(opts?: {
     flushing = true;
     let dropped = 0;
     try {
-      for (let taken = ring.take(clock()); taken !== undefined; taken = ring.take(clock())) {
+      for (
+        let taken = ring.take(clock(), session.id);
+        taken !== undefined;
+        taken = ring.take(clock(), session.id)
+      ) {
         dropped += taken.dropped;
         for (const raw of taken.rows) {
           send(sink, raw);
@@ -312,7 +318,8 @@ export function createHostBridge(opts?: {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
       onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
     }
-    if (ring.size === 0) {
+    // What is left is judged for THIS bridge's sessions only: a newer session's held rows are not a reason to retry or to loop here.
+    if (ring.countUpTo(session.id) === 0) {
       leftoverTries = 0;
     } else if (ended) {
       flush(sink); // a stop from inside this flush: its `bye` (held behind the rest) must still reach native
