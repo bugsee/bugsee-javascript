@@ -94,6 +94,7 @@ FileTypes with no switch: `input` (the pointer / key interactions; `captureInter
 | `captureNonce` | a second secret minted by native, the same way | stamped on every outgoing message; native drops what does not carry it |
 | `captureNetwork`, `captureWebSocket`, `captureLogs`, `captureBreadcrumbs`, `captureSystemTraces`, `captureSystemEvents`, `detectCrashes` | the host's per-source effective values (breadcrumbs: pass it explicitly, the SDK default is true, mobile defaults to false) | the table above; each is later changeable over `control.config.capture` |
 | `reportTrigger` | `false` | whether a page error may OPEN a native report; native may flip it in the handshake reply. The error always streams as a `crash` entry |
+| `latePortToken` | only for a page that was already loaded when the bundle is injected (Android) | one-time token for the doorbell port; native then pulls rows with `__bugsee_bridge.drain(262144)`. Never in a document-start script; see `docs/design/webview-bridge.md` section 12b |
 | `onError` | optional | invalid options and rejected control messages are reported here, and one diagnostic object (not an `Error`) `{kind:'stale_rows_dropped', count}` when a late-attach flush drops rows held more than 4 s |
 
 **3. Expect** a `hello` message first (`sdk`, `caps`, `session`), then `entry` messages, `report` triggers, `secure` (masking areas), `blackout` and a final `bye`. The shapes are in `bridge-protocol.schema.json`.

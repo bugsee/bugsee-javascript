@@ -960,6 +960,185 @@ describe('launch (webview)', () => {
         expect(posted.filter((r) => r.includes('"k":"bye"'))).toHaveLength(1);
       });
 
+      // #840: the late path. No native sink: rows wait on the per-global slot and native pulls them.
+      describe('late path (#840)', () => {
+        const TOKEN = 'dG9rZW4tdG9rZW4tdG9rZW4';
+        type Api = { sink(): string; drain(max?: number): string };
+        const lateGlobal = () => {
+          const listeners: Array<(e: unknown) => void> = [];
+          const global = {
+            __bugsee_bridge: undefined as unknown as Api,
+            BugseeBridge: undefined as { post(raw: string): void } | undefined,
+            addEventListener: (_t: string, fn: (e: unknown) => void) => void listeners.push(fn),
+            removeEventListener: (_t: string, fn: (e: unknown) => void) => {
+              const k = listeners.indexOf(fn);
+              if (k >= 0) listeners.splice(k, 1);
+            },
+          };
+          return { global, listeners };
+        };
+        const api = (g: object) => (g as { __bugsee_bridge: Api }).__bugsee_bridge;
+        const drained = (g: object, max?: number) =>
+          JSON.parse(api(g).drain(max)) as { m: Array<{ k: string }>; more: boolean };
+
+        it('sink() is none, then bridge once the interface exists; a drain returns the held hello and empties the queue', () => {
+          const { global } = lateGlobal();
+          track('tok', baseOptions({ global, carrier: {} }));
+          expect(api(global).sink()).toBe('none');
+          const first = drained(global);
+          expect(first.m.map((m) => m.k)).toEqual(['hello', 'blackout']);
+          expect(first.more).toBe(false);
+          expect(drained(global)).toEqual({ m: [], more: false });
+          global.BugseeBridge = { post: () => {} };
+          expect(api(global).sink()).toBe('bridge');
+        });
+
+        it('a drain never carries the control token a page could read, and is exactly what BugseeBridge.post would have received (nonce included)', () => {
+          const { global } = lateGlobal();
+          track('tok', baseOptions({ global, carrier: {}, captureNonce: 'cap-nonce' }));
+          const raw = api(global).drain();
+          expect(raw).toContain('"n":"cap-nonce"');
+          expect(raw).not.toContain('"tok"');
+        });
+
+        it('respects maxChars, says more, and a bad maxChars falls back to the default', () => {
+          const { global } = lateGlobal();
+          const c = track('tok', baseOptions({ global, carrier: {} }));
+          for (let i = 0; i < 5; i += 1) c.event(`e${i}`);
+          const small = drained(global, 450); // hello, blackout and one or two events
+          expect(small.m.length).toBeGreaterThanOrEqual(2);
+          expect(small.m.length).toBeLessThan(7);
+          expect(small.more).toBe(true);
+          for (const bad of [undefined, Number.NaN, -5, 0, '10' as unknown as number]) {
+            c.event('z');
+            const got = JSON.parse(api(global).drain(bad)) as { m: unknown[]; more: boolean };
+            expect(got.m.length).toBeGreaterThan(0); // the default budget applies, nothing is dropped as oversize
+            expect(got.more).toBe(false);
+          }
+        });
+
+        it('a message longer than maxChars is dropped and reported, the rest still drains', () => {
+          const { global } = lateGlobal();
+          const errors: unknown[] = [];
+          const c = track(
+            'tok',
+            baseOptions({ global, carrier: {}, onError: (e) => errors.push(e) }),
+          );
+          c.event('x'.repeat(2000));
+          c.event('small');
+          const out = drained(global, 1500);
+          expect(errors).toContainEqual({ kind: 'drain_message_too_large', count: 1 });
+          expect(JSON.stringify(out.m)).toContain('small');
+        });
+
+        it('relaunch with the bundle still in the page: a drain never mixes sessions and the new hello survives a discarded first drain', async () => {
+          const { global } = lateGlobal();
+          const a = launch('tok', baseOptions({ global, carrier: {} }));
+          await a.stop();
+          track('tok', baseOptions({ global, carrier: {} }));
+          const first = drained(global);
+          const second = drained(global);
+          expect(first.m.map((m) => m.k)).toEqual(['hello', 'bye']);
+          expect(first.more).toBe(true);
+          expect(second.m[0]?.k).toBe('hello');
+          expect(second.m.map((m) => m.k)).not.toContain('bye');
+        });
+
+        it('rows older than 4 s at drain are dropped (reported), hello is exempt', () => {
+          vi.useFakeTimers();
+          try {
+            const { global } = lateGlobal();
+            const errors: unknown[] = [];
+            const c = track(
+              'tok',
+              baseOptions({ global, carrier: {}, onError: (e) => errors.push(e) }),
+            );
+            c.event('old');
+            vi.setSystemTime(Date.now() + 6000);
+            const out = drained(global);
+            expect(out.m[0]?.k).toBe('hello');
+            expect(JSON.stringify(out.m)).not.toContain('"old"');
+            expect(errors).toContainEqual({ kind: 'stale_rows_dropped', count: 1 });
+          } finally {
+            vi.useRealTimers();
+          }
+        });
+
+        it('sink() and drain() never throw, even on an inert (stopped) session', async () => {
+          const { global } = lateGlobal();
+          const c = launch('tok', baseOptions({ global, carrier: {} }));
+          await c.stop();
+          expect(api(global).sink()).toBe('none');
+          expect(() => api(global).drain()).not.toThrow();
+        });
+
+        it('the doorbell: the adopted port hears "1" once per empty to non-empty, rings at once when rows wait, and carries nothing else', async () => {
+          const { global, listeners } = lateGlobal();
+          const heard: unknown[] = [];
+          const channel = new MessageChannel();
+          channel.port2.onmessage = (e) => void heard.push(e.data);
+          const c = track(
+            'tok',
+            baseOptions({ global, carrier: {}, latePortToken: TOKEN, captureNonce: 'cap-nonce' }),
+          );
+          expect(listeners).toHaveLength(1);
+          for (const l of [...listeners]) {
+            l({ data: TOKEN, origin: '', source: null, ports: [channel.port1] });
+          }
+          expect(listeners).toHaveLength(0);
+          expect(api(global).sink()).toBe('port');
+          await new Promise((r) => setTimeout(r, 20));
+          expect(heard).toEqual(['1']); // rows (the hello) waited: rung at once
+          c.event('a');
+          c.event('b');
+          await new Promise((r) => setTimeout(r, 20));
+          expect(heard).toEqual(['1']); // the ring was not empty: no second ring
+          api(global).drain();
+          c.event('c');
+          await new Promise((r) => setTimeout(r, 20));
+          expect(heard).toEqual(['1', '1']); // emptied by a pull, then held again: rings again
+          expect(JSON.stringify(heard)).not.toContain('cap-nonce');
+          channel.port1.close();
+          channel.port2.close();
+        });
+
+        it('no latePortToken: no listener; a token while the sink is attached: no listener; stop before the handshake removes it', async () => {
+          const none = lateGlobal();
+          track('tok', baseOptions({ global: none.global, carrier: {} }));
+          expect(none.listeners).toHaveLength(0);
+          const attached = lateGlobal();
+          attached.global.BugseeBridge = { post: () => {} };
+          track('tok', baseOptions({ global: attached.global, carrier: {}, latePortToken: TOKEN }));
+          expect(attached.listeners).toHaveLength(0);
+          const early = lateGlobal();
+          const c = launch(
+            'tok',
+            baseOptions({ global: early.global, carrier: {}, latePortToken: TOKEN }),
+          );
+          expect(early.listeners).toHaveLength(1);
+          await c.stop();
+          expect(early.listeners).toHaveLength(0);
+          const empty = lateGlobal();
+          track('tok', baseOptions({ global: empty.global, carrier: {}, latePortToken: '' }));
+          expect(empty.listeners).toHaveLength(0);
+        });
+
+        it('the adopted port survives stop() and a relaunch: sink() stays port and the relaunch listens for nothing', async () => {
+          const { global, listeners } = lateGlobal();
+          const channel = new MessageChannel();
+          const a = launch('tok', baseOptions({ global, carrier: {}, latePortToken: TOKEN }));
+          for (const l of [...listeners])
+            l({ data: TOKEN, origin: '', source: null, ports: [channel.port1] });
+          await a.stop();
+          expect(api(global).sink()).toBe('port');
+          track('tok', baseOptions({ global, carrier: {}, latePortToken: TOKEN }));
+          expect(listeners).toHaveLength(0);
+          expect(api(global).sink()).toBe('port');
+          channel.port1.close();
+          channel.port2.close();
+        });
+      });
+
       it('a launch without any bridge posts nothing and warns about nothing for an inactive blackout', () => {
         const errors: unknown[] = [];
         track('tok', baseOptions({ global: {}, onError: (e) => errors.push(e) }));

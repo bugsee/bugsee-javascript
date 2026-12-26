@@ -26,6 +26,25 @@ const RETRY_LIMIT = 40;
 // otherwise control how the nonce is serialized on every message we send.
 const jsonStringify = JSONStringify;
 
+/**
+ * A clock that never throws and never answers a non-number. The page owns `Date.now`: a throwing or non-finite reading must not throw out of
+ * `post`/`drain` or age every held row, so the last good reading stands in (capture must never alter the host app).
+ */
+export function createGuardedClock(read: () => number = (): number => Date.now()): () => number {
+  let last = 0;
+  return (): number => {
+    try {
+      const reading = read();
+      if (NumberIsFinite(reading)) {
+        last = reading;
+      }
+    } catch {
+      // keep the last good reading
+    }
+    return last;
+  };
+}
+
 /** What `createHostBridge` returns: the channel plus the end-of-session hook only the launcher uses. */
 export interface EndableHostBridge extends HostBridge {
   /** The session this bridge served ended (after its `bye` was posted): held rows other than `hello`/`bye` are dropped and no retry runs for it. */
@@ -74,6 +93,8 @@ export function createHostBridge(opts?: {
   ring?: PendingRing;
   /** Clock for the age of held rows (tests); `Date.now` by default. */
   now?: () => number;
+  /** Called after a row was HELD into an EMPTY ring (the launcher's doorbell: rows now wait for a pull). */
+  onHeld?: () => void;
   /** Timer seam for the late-attach retry (tests); the realm's `setTimeout` by default. */
   setTimeout?: (fn: () => void, ms: number) => unknown;
   onError?: (error: unknown) => void;
@@ -104,19 +125,7 @@ export function createHostBridge(opts?: {
   const ring = opts?.ring ?? createPendingRing(opts?.maxBuffer ?? DEFAULT_MAX_BUFFER);
   // The page owns `Date.now`: a throwing or non-finite reading must not throw out of `post` or age every held row, so the last good
   // reading stands in (capture must never alter the host app).
-  const readClock = opts?.now ?? ((): number => Date.now());
-  let lastClock = 0;
-  const clock = (): number => {
-    try {
-      const reading = readClock();
-      if (NumberIsFinite(reading)) {
-        lastClock = reading;
-      }
-    } catch {
-      // keep the last good reading
-    }
-    return lastClock;
-  };
+  const clock = createGuardedClock(opts?.now);
   const onError = guardedSink(opts?.onError) ?? ((): void => {});
   const nonce = opts?.nonce;
   const transport = opts?.transport;
@@ -259,6 +268,13 @@ export function createHostBridge(opts?: {
 
   // Held rows are STAMPED when they are pushed (not when they leave): the ring outlives this bridge, and a row held by an earlier
   // launch must keep that launch's nonce.
+  const notifyHeld = (): void => {
+    try {
+      opts?.onHeld?.();
+    } catch {
+      // the doorbell is best-effort
+    }
+  };
   let flushing = false;
   const flush = (sink: (raw: string) => void): void => {
     // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
@@ -373,7 +389,11 @@ export function createHostBridge(opts?: {
       }
       if (sink === undefined || flushing) {
         // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
+        const wasEmpty = ring.size === 0;
         ring.push(session, stampSafe(raw), clock());
+        if (wasEmpty) {
+          notifyHeld();
+        }
         // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
         if (!armed || clock() - armedAt > RETRY_MS * 4) {
           arm(sink !== undefined);
