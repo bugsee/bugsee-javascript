@@ -348,7 +348,7 @@ describe('launchFrame (page-reachable)', () => {
     }
   });
 
-  it('ignores unknown options silently, including a `capture` map (captureResourceTiming ahead of the frame slice): no throw, no onError report', () => {
+  it('ignores unknown top-level options silently: no throw, no onError report', () => {
     const { w } = subWindow();
     (w as { document?: unknown }).document = fakeDoc();
     const restore = setGlobal('window', w);
@@ -356,7 +356,6 @@ describe('launchFrame (page-reachable)', () => {
       const onError = vi.fn();
       const frame = launchFrame({
         onError,
-        capture: { captureResourceTiming: true, captureSomethingElse: 1 },
         bogus: 1,
       } as never);
       live.push(frame);
