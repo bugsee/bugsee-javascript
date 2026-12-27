@@ -225,8 +225,8 @@ export interface BugseeWebViewLaunchOptions {
   /**
    * Mask every frame whose script has not reported as a whole, until it reports (#856). Native sets it for a copy it EVALUATES into a page whose frames
    * loaded earlier (they have no frame script); a document-start copy leaves it off. Default false. Masking fails closed: any value that is
-   * not the boolean `false` turns it ON. A same-origin readable frame is masked finer by the parent-side attachment; a cross-origin one without
-   * a script is masked as a whole rect; a frame that navigates is masked again until its new document reports; an iframe inside a CLOSED
+   * not the boolean `false` turns it ON. The parent attaches to no frame then (#893), so a frame with no script of its own, same-origin or
+   * cross-origin, stays masked as a whole rect; a frame that navigates is masked again until its new document reports; an iframe inside a CLOSED
    * shadow root attached before launch cannot be found.
    */
   maskSilentFrames?: boolean;

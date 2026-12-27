@@ -37,7 +37,7 @@ export interface FrameAttachments {
    * readable frame is left UNATTACHED (over the cap, or the attach failed): the caller masks its own frame whole.
    */
   sync(frames: readonly AttachableFrame[]): boolean;
-  /** A LIVE script of the child's own (stamped on the window's current document) has bubbled: any attachment of ours on this window is for another, older document, so it steps aside (its late feed must never overwrite the script's). */
+  /** A report from this window was accepted: a LIVE script of its current document, or a report while the window shows another (or an unreadable) document than ours. Any attachment on it steps aside (its late feed must never overwrite that report). */
   release(win: unknown): void;
   /** Does the attachment on this window belong to THIS document? False for another document, and for an unreadable one (`undefined`): that attachment is stale. */
   isCurrent(win: unknown, doc: unknown): boolean;

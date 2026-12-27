@@ -563,9 +563,12 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   attachment whose frame turned unreadable, or whose window fired a trusted `pagehide`, is stale: the frame is masked whole until a report
   of its current document arrives (or a new same-origin document is attached to); old areas are never kept. With `maskSilentFrames` the
   parent does not attach at all (an attachment is no report: it cannot see into a closed shadow root or know a text input was a password).
+  BEHAVIOUR CHANGE in the default mode (#893): a frame the parent had attached to, which then shows an unreadable document with no script of
+  ours, is now masked whole until it reports. It used to be legible.
   KNOWN LIMIT: a framed page whose own earlier `pagehide` listener calls `stopImmediatePropagation()` hides the departure from the parent
-  (Chromium runs window listeners in registration order, so a capture listener added later does not get ahead of it); if the frame then commits an unreadable document with no script and holds `load` back, the old areas stay pushed until a `load`, a DOM
-  change or a pull.
+  (Chromium runs window listeners in registration order, so a capture listener added later does not get ahead of it); if the frame then commits any document with no script (unreadable, or a readable same-origin one) and holds `load` back, the old areas stay
+  pushed until a `load`, a DOM change or a pull. WebKit runs a later capture listener first and was measured correcting itself in about
+  110-120 ms.
   Composition only ADDS rects → a malicious bubble can only OVER-mask, never leak. Native does **not** drop its
   legacy masking on the strength of that coverage (**D-A7**): the claim arrives from the page, so it cannot be
   allowed to reduce masking. Tested by `obscuring-composer.test.ts` + a real-iframe scenario in the
