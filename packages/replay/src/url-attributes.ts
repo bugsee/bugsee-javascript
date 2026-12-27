@@ -172,7 +172,8 @@ function scrubSrcset(value: string): string {
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
  * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes. Text GLUED to the `)` of an unquoted url (`url(/a)b(c.png?key=S)`, `url(/a\\(1).png?key=S)`: a browser ends the url at its first unescaped `)`, the recording carries the rest as authored) is scrubbed as a url of its own (`gluedEnd`, #836).
  */
-function scrubCssUrls(value: string, search: boolean): string {
+function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
+  const edits: Edit[] = [];
   resetCommentMemo();
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
   let openLength = 4;
@@ -183,11 +184,6 @@ function scrubCssUrls(value: string, search: boolean): string {
     return index;
   };
   let from = find(0);
-  if (from < 0) {
-    return value;
-  }
-  let out = '';
-  let copied = 0;
   const closeParen = closeParenFinder(value); // for the start of each body (the positions only grow)
   const farCloseParen = closeParenFinder(value); // for one body length further on (grows too, but is its own sequence)
   /**
@@ -200,8 +196,7 @@ function scrubCssUrls(value: string, search: boolean): string {
     const glued = gluedEnd(value, close);
     if (glued - close - 1 > MAX_CSS_URL_CHARS) {
       // glued text over the bound is not read, so not trusted: replaced whole (fail closed)
-      out += `${value.slice(copied, close + 1)}${OVERSIZE_REPLACEMENT}`;
-      copied = glued;
+      edits.push([close + 1, glued, OVERSIZE_REPLACEMENT]);
       return glued;
     }
     if (glued > close + 1) {
@@ -211,11 +206,12 @@ function scrubCssUrls(value: string, search: boolean): string {
       // read as it is: one more `/` would make it a protocol-relative `//host`, whose first segment is not scanned for secrets
       const prefix = piece.startsWith('/') ? '' : '/';
       const prefixed = scrubCssUrl(`${prefix}${piece}`);
-      const scrubbedPiece =
-        prefix !== '' && prefixed.startsWith('/') ? prefixed.slice(1) : prefixed;
-      if (scrubbedPiece !== piece) {
-        out += `${value.slice(copied, close + 1)}${scrubbedPiece}`;
-        copied = glued;
+      const asPath = prefix !== '' && prefixed.startsWith('/') ? prefixed.slice(1) : prefixed;
+      if (asPath !== piece) edits.push([close + 1, glued, asPath]);
+      // absolute text there also reads as a URL, whose userinfo is not part of a path (#899)
+      if (wider !== undefined && ABSOLUTE_URL.test(decodeCssEscapes(piece))) {
+        const asUrl = scrubCssUrl(piece);
+        if (asUrl !== piece) wider.push([close + 1, glued, asUrl]);
       }
     }
     return glued;
@@ -232,8 +228,7 @@ function scrubCssUrls(value: string, search: boolean): string {
         const body = value.slice(first + 1, span.end);
         const scrubbed = scrubCssUrl(body);
         if (scrubbed !== body) {
-          out += `${value.slice(copied, first + 1)}${scrubbed}`;
-          copied = span.end;
+          edits.push([first + 1, span.end, scrubbed]);
         }
         from = find(span.paren);
         continue;
@@ -246,8 +241,7 @@ function scrubCssUrls(value: string, search: boolean): string {
       const closed = end >= 0 && value[end] === quoteChar;
       const next = scrubStringBody(body, closed);
       if (next !== body) {
-        out += `${value.slice(copied, first + 1)}${next}`;
-        copied = bodyEnd;
+        edits.push([first + 1, bodyEnd, next]);
       }
       from = find(bodyEnd);
       continue;
@@ -295,8 +289,7 @@ function scrubCssUrls(value: string, search: boolean): string {
       // an UNQUOTED body (a quoted one was read above, to its closing quote)
       const scrubbed = scrubCssUrl(trimmed);
       if (scrubbed !== trimmed) {
-        out += `${value.slice(copied, bodyStart)}${lead}${scrubbed}${trail}`;
-        copied = close;
+        edits.push([bodyStart + lead.length, close - trail.length, scrubbed]);
       }
       from = find(scrubGlued(close));
     } else {
@@ -306,13 +299,12 @@ function scrubCssUrls(value: string, search: boolean): string {
       } else {
         // a token that starts inside the span and ends past it extends it
         close = extendSpan(value, bodyStart, close, firstClose);
-        out += `${value.slice(copied, bodyStart)}${OVERSIZE_REPLACEMENT}`;
-        copied = close;
+        edits.push([bodyStart, close, OVERSIZE_REPLACEMENT]);
         from = find(scrubGlued(close));
       }
     }
   }
-  return copied === 0 ? value : out + value.slice(copied);
+  return edits;
 }
 
 /** True when the glued text ends at `at`: the end of the text, a blank, `;`, `{`, `}`, a quote or a comment. */
@@ -477,6 +469,29 @@ function stringTokenEnd(value: string, open: number): number {
     else at += 1;
   }
   return value.length;
+}
+
+/**
+ * After the `(` of a well-formed unquoted `url(`: the end of its token (CSS Syntax: blanks, one run with no blank, quote or
+ * `(` other than escaped ones, blanks, `)`); -1 for a quoted, broken or unclosed one. It stops at the first character that
+ * breaks the body, so neither a run of blanks nor `url(url(url(` is read twice.
+ */
+function wellFormedUrlEnd(value: string, bodyStart: number): number {
+  let at = bodyStart;
+  while (isCssBlank(value[at])) at += 1;
+  while (at < value.length) {
+    const char = value[at] as string;
+    if (char === ')') return at + 1;
+    if (isCssBlank(char)) {
+      while (isCssBlank(value[at])) at += 1;
+      return value[at] === ')' ? at + 1 : -1;
+    }
+    if (char === '"' || char === "'" || char === '(') return -1;
+    if (char !== '\\') at += 1;
+    else if (isValidEscape(value, at)) at = escapeEnd(value, at);
+    else return -1;
+  }
+  return -1;
 }
 
 /** After the `(` of an unquoted `url(`: the end of its token. A good one and a bad one both end after the first unescaped `)` (or at the end of the text). */
@@ -705,71 +720,185 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
   return to;
 }
 
+/** One redaction: `[from, to)` of a text and what goes there instead. A list of them is sorted and does not overlap. */
+type Edit = [from: number, to: number, text: string];
+
 /**
- * A CSS text with every `url(...)` and every string or unquoted argument of an `image-set(...)` scrubbed, in three passes: two that scrub, then one for unquoted words only. The first reads the
- * openers a browser sees: function TOKENS (CSS Syntax tokenization, one cursor over the text: a quote opens a string only where the
- * tokenizer opens one, so a stray quote neither hides a real request nor is read as one), with the `image-set(` strings first (that
- * rewrites only string bodies, and a marker holds no quote, newline or backslash, so the text tokenizes the same) and the `url(` pass second (a span that drops a `)` would otherwise
- * change how the rest tokenizes). The second SEARCHES the text for every textual `url(` / `image-set(`, so it also scrubs what a
- * browser would not request but the recording still carries verbatim (a `url(` in a comment or a string, `xurl(`): fail closed, as
- * before the tokenizer. It runs on the first's output. COSTS (accepted): (1) the markers the first pass wrote are longer than the
- * secrets they replaced, so a body (or an `image-set(` string) whose text grew past `MAX_CSS_URL_CHARS` is over the bound the
- * second time and is replaced whole (the band is a few characters per redacted value wide); (2) a first pass that rewrites a bad or
- * closed string removes the textual `url(` the second would have matched (about 0.02% of fuzzed inputs, none of them a request).
- * Last, the unquoted `image-set(` arguments of the openers a browser sees (`words`): the second pass misses them when a textual
- * `image-set(` before (in a comment, a string) leaves the real one at a nested level. Nothing reads its output.
+ * One reading of a CSS text: the redactions it asks for. Given `wider`, it also records there what a wider eye finds: the
+ * words of `image-set(` below its top level (#890), and absolute text glued to a `url(` read as a URL (#899). The scan is
+ * the same either way, so `wider` only ever adds.
+ */
+type Reading = (value: string, wider?: Edit[]) => Edit[];
+
+const whenOpeners =
+  (reading: Reading): Reading =>
+  (value, wider) =>
+    MAY_HOLD_OPENER.test(value) ? reading(value, wider) : [];
+
+// the tokenizer first (what a browser requests: the quoted `image-set()` strings, then the `url()`s), then the text searches
+// (fail closed), and last the unquoted `image-set()` words that no opener search covers (#875)
+const READINGS: readonly Reading[] = [
+  whenOpeners((value) => scrubImageSets(value, 'strings')),
+  whenOpeners((value, wider) => scrubCssUrls(value, false, wider)),
+  (value, wider) => scrubCssUrls(value, true, wider),
+  (value, wider) => scrubImageSets(value, 'search', wider),
+  whenOpeners((value, wider) => scrubImageSets(value, 'words', wider)),
+];
+
+/**
+ * Scrub the URLs of a CSS text. Redacting can remove a `(`, a quote or a comment end that another reading pairs with, so the
+ * redactions are only RECORDED, then applied together, from two sources:
+ * - every reading of the text AS AUTHORED (with the wider finds), where nothing another one redacts can change what it sees (#897, #900);
+ * - the chain of readings, each of the text the one before left: a rewrite can also expose what the next one redacts.
  */
 function scrubCss(value: string): string {
   try {
-    const requested = MAY_HOLD_OPENER.test(value)
-      ? scrubCssUrls(scrubImageSets(value, 'strings'), false)
-      : value;
-    const scrubbed = scrubImageSets(scrubCssUrls(requested, true), 'search');
-    return MAY_HOLD_OPENER.test(scrubbed) ? scrubImageSets(scrubbed, 'words') : scrubbed;
+    const wider: Edit[] = [];
+    const own = READINGS.map((reading) => reading(value, wider));
+    const authored = own.flat().concat(wider);
+    // (the chain's first find is one of these: none here, none at all)
+    if (authored.length === 0) return value;
+    return applyEdits(value, mergeEdits(chainOfReadings(value, own), authored));
   } finally {
     resetCommentMemo();
   }
 }
 
+/** The redactions of the chain of readings, as ranges of `value`. `own` is what each reading finds in `value` itself. */
+function chainOfReadings(value: string, own: readonly Edit[][]): Edit[] {
+  let done: Edit[] = [];
+  let current = value;
+  for (const [index, reading] of READINGS.entries()) {
+    // (until the chain has changed the text, it is the same reading of the same text)
+    const found = current === value ? (own[index] as Edit[]) : reading(current);
+    if (found.length > 0) {
+      done = composeEdits(done, found, current);
+      current = applyEdits(value, done);
+    }
+  }
+  return done;
+}
+
+function applyEdits(value: string, edits: Edit[]): string {
+  let out = '';
+  let copied = 0;
+  for (const [from, to, text] of edits) {
+    out += value.slice(copied, from) + text;
+    copied = to;
+  }
+  return out + value.slice(copied);
+}
+
+/**
+ * `done` are ranges of the authored text, `next` ranges of `current` (the authored text with `done` applied). The result is
+ * both, as ranges of the authored text: edits that touch the same characters become one.
+ */
+function composeEdits(done: Edit[], next: Edit[], current: string): Edit[] {
+  const out: Edit[] = [];
+  let d = 0;
+  let n = 0;
+  let shift = 0; // an offset in `current` is the authored offset plus this, up to `done[d]`
+  while (d < done.length || n < next.length) {
+    const lo = MathMin(
+      d < done.length ? (done[d] as Edit)[0] + shift : current.length,
+      n < next.length ? (next[n] as Edit)[0] : current.length,
+    );
+    const from = lo - shift;
+    let hi = lo;
+    let at = lo;
+    let text = '';
+    for (;;) {
+      const old = done[d];
+      const add = next[n];
+      if (old !== undefined && (old[0] + shift === lo || old[0] + shift < hi)) {
+        hi = MathMax(hi, old[0] + shift + old[2].length);
+        shift += old[2].length - (old[1] - old[0]);
+        d += 1;
+      } else if (add !== undefined && (add[0] === lo || add[0] < hi)) {
+        text += current.slice(at, add[0]) + add[2];
+        at = add[1];
+        hi = MathMax(hi, add[1]);
+        n += 1;
+      } else break;
+    }
+    out.push([from, hi - shift, text + current.slice(at, hi)]);
+  }
+  return out;
+}
+
+/**
+ * Both lists as one. The same edit twice is applied once; two that overlap and differ become one range replaced whole (fail
+ * closed: neither replacement was made with the other in mind). Nothing recorded is ever left out: whether one edit already
+ * does another's work cannot be told from their texts.
+ */
+function mergeEdits(chain: Edit[], authored: Edit[]): Edit[] {
+  const out: Edit[] = [];
+  for (const [from, to, text] of chain.concat(authored).sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last === undefined || from >= last[1]) {
+      out.push([from, to, text]);
+    } else if (from !== last[0] || to !== last[1] || text !== last[2]) {
+      last[1] = MathMax(last[1], to);
+      last[2] = OVERSIZE_REPLACEMENT;
+    }
+  }
+  return out;
+}
+
 /**
  * `image-set("/p?key=S" 1x, "/q?key=S" 2x)` (and `-webkit-image-set`) takes bare quoted strings, not only `url()`; an unquoted argument
- * (`image-set(/p?key=S 1x)`: a browser drops it, the recording carries it) is scrubbed as a path too, at the top level of the body (#875). One
+ * (`image-set(/p?key=S 1x)`: a browser drops it, the recording carries it) is scrubbed as a path too (#875), below the top level of the body as a wider find (#890). One
  * forward pass: from each `image-set(` the strings and words up to its matching `)` are scrubbed, bounded by `MAX_CSS_URL_CHARS`
  * characters, and the search for the next opener resumes where this scan stopped.
  *
  * `strings` finds the openers and reads the body the way the tokenizer does; `search` (fail closed) finds them by plain search and
  * reads strings and unquoted words; `words` reads as `strings` does, and rewrites the unquoted words only.
  */
-function scrubImageSets(value: string, mode: 'strings' | 'search' | 'words'): string {
+function scrubImageSets(
+  value: string,
+  mode: 'strings' | 'search' | 'words',
+  wider?: Edit[],
+): Edit[] {
   const search = mode === 'search';
   resetCommentMemo();
-  let out = '';
-  let copied = 0;
+  const edits: Edit[] = [];
   let resume = 0;
   const next = search ? openerSearch(value, IMAGE_SET_OPENER) : openerFinder(value, IMAGE_SET_NAME);
   for (let index = next(0); index >= 0; index = next(resume)) {
     let depth = 0;
     let at = next.end;
+    let wordsReadTo = at;
     while (at < value.length) {
       const char = value[at] as string;
-      // an UNQUOTED argument (`image-set(/p?key=S 1x)`: a browser drops it, the recording carries it) is scrubbed as a path of its own
-      const wordEnd = mode !== 'strings' && depth === 0 ? bareWordEnd(value, at) : at;
-      // a word that ends in a `url(` / `image-set(` opener (`x?key=Surl(`) is scrubbed up to the opener, which stays (`url(` is read by the url passes)
-      const lookBack = MathMax(at, wordEnd + 1 - OPENER_WINDOW);
-      const opener =
-        value[wordEnd] === '(' ? OPENER_END.exec(value.slice(lookBack, wordEnd + 1)) : null;
-      const textEnd = opener === null ? wordEnd : lookBack + opener.index;
-      // (both passes go on AT the opener: the tokenizer reads a `url(` and its body as one token, and no word is read twice)
-      if (textEnd > at) {
-        const word = value.slice(at, textEnd);
-        const scrubbedWord =
-          word.length > MAX_CSS_URL_CHARS ? OVERSIZE_REPLACEMENT : scrubWord(word);
-        if (scrubbedWord !== word) {
-          out += `${value.slice(copied, at)}${scrubbedWord}`;
-          copied = textEnd;
+      // an UNQUOTED argument (`image-set(/p?key=S 1x)`: a browser drops it, the recording carries it) is scrubbed as a path of its
+      // own. Below the top level (#890) it is only recorded as a wider find, and the scan goes on as if it had not been read
+      if (mode !== 'strings' && (depth === 0 || (wider !== undefined && at >= wordsReadTo))) {
+        // a word that ends in a `url(` / `image-set(` opener (`x?key=Surl(`) is scrubbed up to the opener, which stays (`url(` is read by the url passes)
+        const wordEnd = bareWordEnd(value, at);
+        const lookBack = MathMax(at, wordEnd + 1 - OPENER_WINDOW);
+        const opener =
+          value[wordEnd] === '(' ? OPENER_END.exec(value.slice(lookBack, wordEnd + 1)) : null;
+        const textEnd = opener === null ? wordEnd : lookBack + opener.index;
+        // a well-formed `url(` body is the `url(` readings' to read, whole: below the top level it is not read word by word,
+        // which would cut a URL at its commas. A broken one (a blank, a quote or a `(` inside) is read like anything else
+        if (wider !== undefined && opener !== null && URL_OPENER_IN.test(opener[0])) {
+          const urlEnd = wellFormedUrlEnd(value, wordEnd + 1);
+          if (urlEnd > 0) wordsReadTo = urlEnd;
         }
-        at = textEnd;
-        continue;
+        // (both passes go on AT the opener: the tokenizer reads a `url(` and its body as one token, and no word is read twice)
+        if (textEnd > at) {
+          const word = value.slice(at, textEnd);
+          const scrubbedWord =
+            word.length > MAX_CSS_URL_CHARS ? OVERSIZE_REPLACEMENT : scrubWord(word);
+          if (scrubbedWord !== word) {
+            (depth === 0 ? edits : (wider as Edit[])).push([at, textEnd, scrubbedWord]);
+          }
+          wordsReadTo = MathMax(wordsReadTo, textEnd);
+          if (depth === 0) {
+            at = textEnd;
+            continue;
+          }
+        }
       }
       if (char === '"' || char === "'") {
         const end = closingQuote(value, at);
@@ -779,10 +908,7 @@ function scrubImageSets(value: string, mode: 'strings' | 'search' | 'words'): st
         const closed = end >= 0 && value[end] === char; // a string that never closes or that a newline ends is replaced whole, as for a url()
         // the `words` pass only steps over a string (read again, what was redacted in it can grow into a whole replacement)
         const next = mode === 'words' ? body : scrubStringBody(body, closed);
-        if (next !== body) {
-          out += `${value.slice(copied, at + 1)}${next}`;
-          copied = bodyEnd;
-        }
+        if (next !== body) edits.push([at + 1, bodyEnd, next]);
         at = bodyEnd;
         if (end < 0) break;
       } else if (search) {
@@ -816,7 +942,7 @@ function scrubImageSets(value: string, mode: 'strings' | 'search' | 'words'): st
     }
     resume = at;
   }
-  return copied === 0 ? value : out + value.slice(copied);
+  return edits;
 }
 
 /**

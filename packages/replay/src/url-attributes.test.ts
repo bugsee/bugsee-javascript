@@ -768,7 +768,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     [
       'a word stops before the backslash of a backslash-newline, so what it continues is still redacted',
       `a:url(/x)image\\2dset(/p?key=S1\\\nS2;`,
-      `a:url(/x)image\\2dset(/p?key=${R};`,
+      `a:url(/x)${R};`,
     ],
     ['the same inside a quoted text', `"url("image-set(token=\\\nS1`, `"url("${R}`],
     [
@@ -804,12 +804,12 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     [
       'the last pass steps over strings: what was redacted in one is not read again',
       'a:image\\2d set("{}url(?code=}"',
-      `a:image\\2d set("{}url(?code=${R}`,
+      `a:image\\2d set("${R}`,
     ],
     [
       'the last pass leaves a url( name to the tokenizer, so its body stays one token',
       '/* image-set(( */ a:image-set(url(a() /p?key=S1)',
-      `/* image-set(( */ a:image-set(url(a() /p?key=${R})`,
+      `/* image-set(( */ a:image-set(url(${R})`,
     ],
     [
       'the last pass reads a word that ends at a ( or a quote too',
@@ -847,14 +847,14 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       `--x:"image-set(/p?key=${R} 1x)"`,
     ],
     [
-      'glued text is read as on main: a later quoted string stays covered (longer name)',
+      'absolute glued text is redacted whole, and a later quoted string stays covered (longer name)',
       `a:ximage-set(url(/x)https\\://u:pw@h(1) "/p?key=S1" 2x)`,
-      `a:ximage-set(url(/x)${R}(1) "/p?key=${R}" 2x)`,
+      `a:ximage-set(url(/x)${R}) "/p?key=${R}" 2x)`,
     ],
     [
-      'glued text is read as on main: a later quoted string stays covered (comment)',
+      'absolute glued text is redacted whole, and a later quoted string stays covered (comment)',
       `/* image-set(url(/x)https\\://u:pw@h(1) "/p?key=S1" 2x) */`,
-      `/* image-set(url(/x)${R}(1) "/p?key=${R}" 2x) */`,
+      `/* image-set(url(/x)${R}) "/p?key=${R}" 2x) */`,
     ],
     [
       'escaped slashes of a protocol-relative word',
@@ -1214,8 +1214,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ],
     [
       'an upper-case opener in the glued text',
-      `a:url(/a)bURL(\"/p?key=S1\")`,
-      `a:url(/a)bURL(\"/p?key=${R}\")`,
+      `a:url(/a)bURL("/p?key=S1")`,
+      `a:url(/a)bURL("/p?key=${R}")`,
     ],
     [
       'an escaped opener of full width after glued text',
@@ -1561,6 +1561,234 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       expect(scrubbed(at(BOUND - 1))).toBe(`a:url(${R}) c:d`);
       expect(scrubbed(at(BOUND))).toBe(`a:url(${R})y) c:d`);
       expect(scrubbed(at(BOUND + 1))).toBe(`a:url(${R})y) c:d`);
+    });
+  });
+
+  describe('every reading of the text as authored, with the chain of readings (#897 #899 #900 #890)', () => {
+    it.each([
+      [
+        '#897: a quoted string after glued text that dropped a (',
+        'a:image-set(url(/a(1).png),/x?key=S0,calc(1x) "/b?key=S1" 2x)',
+        `a:image-set(url(/a(1).png)${R}) "/b?key=${R}" 2x)`,
+      ],
+      [
+        '#897: an unquoted argument after glued text that dropped a (',
+        'image-set(url(/i.png),a.png?key=S0,calc(1x) /b?key=S1 2x)',
+        `image-set(url(/i.png)${R}) /b?key=${R} 2x)`,
+      ],
+      [
+        '#897: an opener in a comment ahead of a url( the tokenizer ends early',
+        '/* image-set( */ a:image-set(url(/a(1).png) 1x, /b?key=S1 2x)',
+        `/* image-set( */ a:image-set(url(/a(1).png) 1x, /b?key=${R} 2x)`,
+      ],
+      [
+        '#899: userinfo in absolute text glued after url()',
+        'a:url(/x)https://u:S1@h.com/i;',
+        `a:url(/x)https://u:${R}@h.com/i;`,
+      ],
+      [
+        '#900: a textual url( in a string',
+        'content:"url(";a:image-set(url(/i?key=S0) 1x, "" 1x, /b?key=S1 2x)',
+        `content:"url("${R}"" 1x, /b?key=${R} 2x)`,
+      ],
+      [
+        '#900: a textual url( in an argument string',
+        'a:image-set("url(" 1x, url(/i?key=S0) 1x, "/c.png" 1x, /b?key=S1 2x)',
+        `a:image-set("url("${R}"/c.png" 1x, /b?key=${R} 2x)`,
+      ],
+      [
+        '#900: a textual url( in a comment',
+        'a:image-set(/* url( */ type("image/png") "/i)png", /b?key=S1 2x)',
+        `a:image-set(/* url(${R}, /b?key=${R} 2x)`,
+      ],
+      [
+        '#900: quote pairing after a textual image-set(( in a string',
+        'content:"image-set((";a:image-set( /p?key=S0 type("image/png") 2x, //u:S1@h/p type("image/png") 2x)',
+        `content:"image-set(("${R}"image/png") 2x, //u:${R}@h/p type("image/png"`,
+      ],
+      [
+        '#890: an unquoted argument of a nested image-set(',
+        'a:image-set(image-set(/q?key=S1 1x) 1x)',
+        `a:image-set(image-set(/q?key=${R} 1x) 1x)`,
+      ],
+      [
+        '#870: a quote inside an unquoted url( in a longer name',
+        'a:foo-image-set(url(a"b) "/p?key=S1" 1x)',
+        `a:foo-image-set(url(a"b) "/p?key=${R}"`,
+      ],
+    ])('%s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    // the shortest inputs that tell each rule of the merge apart (found by differential runs against a broken copy)
+    it.each([
+      [
+        'a later reading edits inside what an earlier one rewrote, and the rest of that stretch stays',
+        'a:url(/*image-set("foo- content:\n?code=SECRET0Z',
+        `a:url(${R}`,
+      ],
+      [
+        'two readings that replace different stretches of one spot make one marker',
+        'a: {?q=1&foo-url(url(?code=SECRET0Z',
+        `a: {?q=1&foo-url(${R}`,
+      ],
+      [
+        'a reading whose text the chain already writes adds nothing',
+        "a:image-set({%20'url(u\\72l()",
+        `a:image-set({%20'${R}`,
+      ],
+      [
+        'a reading that removes what the chain wrote back is applied',
+        'a:url(\\?q=1&https\\://u:SECRET0Z@h/-webkit-image-set(?q=1&"\\)',
+        `a:url(${R}`,
+      ],
+      [
+        'a merged range reaches to the further end of the two',
+        "a:image-set(u\\72l(?q=1&'foo-a.}\\(blob:,)x",
+        `a:image-set(u\\72l(${R}`,
+      ],
+      [
+        'a merged range is replaced by the marker, not by one of the two texts',
+        '/* image-set(( */ \\("url(\'u\\72l(',
+        `/* image-set(( */ \\("${R}`,
+      ],
+      [
+        'the last reading finds nested words too',
+        'a:image-set(https://u:SECRET0Z@h.com/\\/a.png\\)url(/*")\\\\72l(https://u:SECRET1Z@h.com/\\)',
+        `a:image-set(https://u:${R}@h.com/\\/a.png\\)url(/*")\\\\72l(https://u:${R}@h.com/\\)`,
+      ],
+      [
+        'reading a nested word does not move the scan',
+        'a:image-set(x(url(a"b)//u:SECRET0Z@h/?key=SECRET1Zurl(a"b))) \\)*/url(a"b) x(/q?key=SECRET2Z',
+        `a:image-set(x(url(a"${R}"b))) \\)*/url(a"b) x(/q?key=${R}`,
+      ],
+      [
+        'two finds of one later reading keep the text between them',
+        'content:"/a;t=SECRET0Zimage-set("image-set(\'*/url("")url(url(#access_token=SECRET1Z")\'/a;t=SECRET2Z\\72l( ,',
+        `content:"/a;t=SECRET0Zimage-set("image-set('${R}`,
+      ],
+      [
+        'a merged range is not cut short by a later, shorter find',
+        'a:image-set(url((" \n\\/*&token=SECRET0Z\' */\\',
+        `a:image-set(url(${R}`,
+      ],
+      [
+        'the last reading steps over a string',
+        'a:image-set(/a.pngu\\72l(?q=1&"content://u:SECRET0Z@h/blob:)"  ',
+        `a:image-set(/a.pngu\\72l(?q=1&"content://u:${R}@h/blob:)"  `,
+      ],
+      [
+        'an escaped ) inside a url( body does not end it',
+        'a:image-set(url(a\\)b.png?q=a,b&sig=S1) 1x)',
+        `a:image-set(url(a\\)b.png?q=a,b&sig=${R}) 1x)`,
+      ],
+      [
+        'a url( body with a blank inside is still read word by word',
+        'a:image-set(url(i,b&sig=S1 x) 1x)',
+        `a:image-set(url(i,b&sig=${R} x) 1x)`,
+      ],
+    ])('merging: %s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    // valid CSS: a wider read must not cut at its comma a URL that a url( reading already has whole
+    it.each([
+      [
+        'a url( inside image-set( with a comma in the query',
+        'a:image-set(url(/i.png?q=a,b&sig=S1) 1x, url(x.png?q=a,b&sig=S2) 2x)',
+        `a:image-set(url(/i.png?q=a,b&sig=${R}) 1x, url(x.png?q=a,b&sig=${R}) 2x)`,
+      ],
+      [
+        'the same with a longer name ahead of the set and blanks in the url(',
+        '-webkit-image-set(url( x?q=a,b&sig=S1 ) 1x)',
+        `-webkit-image-set(url( x?q=a,b&sig=${R} ) 1x)`,
+      ],
+      [
+        'a broken url( body (a ( inside) is still read word by word',
+        'a:image-set(url(x(,//u:S1@h/p) 1x)',
+        `a:image-set(url(x(,//u:${R}@h/p) 1x)`,
+      ],
+      [
+        'a hex escape closed by a blank is part of the url( body',
+        'a:image-set(url(https://h/w_1,h_2/a\\20 b.png?token=S1) 1x)',
+        `a:image-set(url(https://h/w_1,h_2/a\\20 b.png?token=${R}) 1x)`,
+      ],
+      [
+        'a no-break space is not a CSS blank',
+        'a:image-set(url(/i\u00a0b.png?q=a,b&sig=S1) 1x)',
+        `a:image-set(url(/i\u00a0b.png?q=a,b&sig=${R}) 1x)`,
+      ],
+      [
+        'an inline image in a url( below the top level is kept',
+        'a:image-set(url(data:image/svg+xml,%3Csvg\\20 a?key=zz) 1x)',
+        'a:image-set(url(data:image/svg+xml,%3Csvg\\20 a?key=zz) 1x)',
+      ],
+      [
+        'blanks and newlines around a body are part of it',
+        'a:image-set(url(\n x?q=a,b&sig=S1\t\n) 1x)',
+        `a:image-set(url(\n x?q=a,b&sig=${R}\t\n) 1x)`,
+      ],
+      [
+        'a backslash-newline breaks a url( body, which is then read word by word',
+        'a:image-set(url(x,//u:S1@h/p\\\n) 1x)',
+        `a:image-set(url(x,//u:${R}@h/p\\\n) 1x)`,
+      ],
+      [
+        'only a url( body is skipped: a nested image-set( with one argument is read (#890)',
+        'a:image-set(image-set(/q?key=S1) 1x)',
+        `a:image-set(image-set(/q?key=${R}) 1x)`,
+      ],
+      [
+        'two different replacements of one range are one marker, not the first of them',
+        'a:url(?q=1&/*?key=S0\u00a0?key=S1',
+        `a:url(${R}`,
+      ],
+      [
+        'a quote breaks a url( body, which is then read word by word',
+        'a:image-set(url(/a,//u:S1@h/p")',
+        `a:image-set(url(/a,//u:${R}@h/p"`,
+      ],
+      [
+        'an unclosed url( body below the top level is read word by word',
+        'a:image-set(url(/a,//u:S1@h/p',
+        `a:image-set(url(/a,//u:${R}@h/p`,
+      ],
+      [
+        'the tokenizer url( reading records wider finds too',
+        ';token=SECRET0Zurl(u\\72l()https://u:SECRET1Z@h/i)',
+        `;token=SECRET0Zurl(u\\72l()https://u:${R}@h/i)`,
+      ],
+    ])('%s', (_label, input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
+    });
+
+    // a redaction one reading records is never dropped because another one rewrote the stretch around it
+    it.each([
+      [
+        'the chain re-emits another secret redacted',
+        'a:image-set(url(?key=S0 &?key=SECRET1Z#access_token=S2))',
+      ],
+      [
+        'the chain re-emits the userinfo percent-encoded',
+        'a:image-set(url(/i?a=()https://u:SECRET1Z@h/i?key=S2 1x))',
+      ],
+      [
+        'the chain wrote the same marker elsewhere in the stretch',
+        'a:image-set(url(//u:S0@h/ https\\://u:SECRET1Z@h/ /q?key=S2))',
+      ],
+    ])('merging keeps every redaction: %s', (_label, input) => {
+      expect(scrubbed(input)).not.toContain('SECRET1Z');
+    });
+
+    // the authored text read on its own keeps a secret of each of these: a later reading has to see what an earlier one left
+    it.each([
+      ['a:url( url(&token=S1;#access_token=S2Z))=', `a:url(${R}`],
+      ['a:url((?code=S1):)\\( \\/*#access_token=S2', `a:url(${R}`],
+      ["a:url(url()')',type(\"?key=S1foo-\\72l(}(};", `a:url(${R}`],
+      ['a:url(a.a."calc(;)")image-set()"?code=S1', `a:url(${R}`],
+      ['a:url(: }url()")"blob:?code=S1', `a:url(${R}`],
+    ])('a rewrite still exposes what the next reading redacts: %j', (input, expected) => {
+      expect(scrubbed(input)).toBe(expected);
     });
   });
 
@@ -2030,7 +2258,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       [
         'a url( opening inside an image-set( opener chain',
         'image\\2dset(xurl(*/:\\u\\72l(x()ur\\6c (URL(',
-        `image\\2dset(xurl(*/:\\u\\72l(${R}`,
+        `image\\2dset(xurl(${R}`,
       ],
     ])('#845 (exact): %s', (_label, input, expected) => {
       expect(scrubbed(input)).toBe(expected);
@@ -2060,8 +2288,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       '-\\image-set(',
       '_image-set(',
       'éimage-set(',
-    ])('#845: %j is part of a longer name, not an opener (nothing a browser requests)', (prefix) => {
-      expect(scrubbed(`${prefix}${QUOTED_URL_IN_SET}`)).toBe(`${prefix}url(a"b) "/q?key=S1"`);
+    ])('#870: %j is part of a longer name, and the argument after its quote-carrying url( is still redacted', (prefix) => {
+      expect(scrubbed(`${prefix}${QUOTED_URL_IN_SET}`)).toBe(`${prefix}url(a"b) "/q?key=${R}"`);
     });
 
     it.each([
@@ -2096,7 +2324,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     it('#845: a number with an exponent and a name after it is ONE dimension (1e3url( is not a url( function)', () => {
       for (const number of ['1e3', '1E3', '1e-3', '1e+3', '1.5e3', '.5e-2', '1e', '1ex']) {
         expect(scrubbed(`a:${number}image-set(url(a"b) "/q?key=S1" 1x)`)).toBe(
-          `a:${number}image-set(url(a"b) "/q?key=S1"`,
+          `a:${number}image-set(url(a"b) "/q?key=${R}"`,
         );
         expect(scrubbed(`a:${number}url(/p?key=S1)`)).toBe(`a:${number}url(/p?key=${R})`); // still scrubbed as text by the search pass
       }
@@ -2119,7 +2347,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
 
     it('#845: a dimension that ends in a name is not an opener', () => {
       expect(scrubbed('image-set(1url(a"b) "/q?key=S1" 1x)')).toBe(
-        'image-set(1url(a"b) "/q?key=S1"',
+        `image-set(1url(a"b) "/q?key=${R}"`,
       );
     });
 
@@ -2253,6 +2481,28 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       (n) => `/* image-set(( */ image-set(${'a.'.repeat(Math.ceil(n / 2))}x(1)`,
       (n) => `/* image-set(( */ image-set(${'a.'.repeat(Math.ceil(n / 2))}url(x)`,
     ])('an unquoted image-set( argument is read once (#875): %s', expectLinear);
+
+    it.each<Shape>([
+      // every reading records, the chain composes, the two are merged once
+      (n) => 'url(/i?key=S)'.repeat(Math.ceil(n / 13)),
+      (n) =>
+        'content:"url(";b:image-set(url(/i?key=S) 1x, "" 1x, /b?key=S 2x);'.repeat(
+          Math.ceil(n / 64),
+        ),
+      (n) => 'url(/x)https://u:pw@h.com/i?key=S;'.repeat(Math.ceil(n / 33)),
+      (n) => `image-set(${'image-set('.repeat(Math.ceil(n / 10))}x?key=S`,
+      (n) => `url("${'image-set( a?key=S '.repeat(400)}") `.repeat(Math.ceil(n / 7606)),
+      (n) => `image-set(${'url(a) '.repeat(Math.ceil(n / 7))}`,
+      (n) => `image-set(x(${'url('.repeat(Math.ceil(n / 4))})`,
+      // the look for the end of a url( body below the top level reads a run of blanks once
+      (n) => `image-set(url(${' '.repeat(n)}`,
+      (n) => `image-set(x(url(${'\n'.repeat(n)}"a")) 1x)`,
+      (n) => `/*image-set(url(${' '.repeat(n)}*/`,
+      (n) => `image-set(url(x${' '.repeat(n)}y)`,
+      // one chain edit that grows with the text, with a read inside it on every line
+      (n) => `image-set(url(a") ${'"p));?key=S&url((" '.repeat(Math.ceil(n / 4))}`,
+      (n) => `image-set(url(a") ${'"p)) z;?key=S&url((b" '.repeat(Math.ceil(n / 5))}`,
+    ])('redactions recorded by several readings are merged in linear time: %s', expectLinear);
 
     it('image-set( honours a backslash outside a string: an escaped quote or paren is not one', () => {
       expect(noRequestedSecret('a:image-set(\\""/q?key=S1" 1x)')).toBe(
