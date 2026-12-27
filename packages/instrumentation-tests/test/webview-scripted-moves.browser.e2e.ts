@@ -114,6 +114,14 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       w.BugseeBridge = { post: (s) => w.__posts.push(s) };
       const Real = window.IntersectionObserver;
       w.__observers = 0;
+      // the layout reads are counted by a wrapper the bundle takes at load (it keeps the method it found, #907)
+      const counted = window as unknown as { __reads: number };
+      counted.__reads = 0;
+      const read = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function () {
+        counted.__reads += 1;
+        return read.call(this);
+      };
       window.IntersectionObserver = class extends Real {
         constructor(...args: ConstructorParameters<typeof Real>) {
           super(...args);
@@ -320,17 +328,9 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await page.waitForTimeout(600);
     const idle = async () => {
       await page.evaluate(() => {
-        const w = window as unknown as { __posts: string[]; __reads: number; __wrapped?: true };
+        const w = window as unknown as { __posts: string[]; __reads: number };
         w.__posts.length = 0;
         w.__reads = 0;
-        if (!w.__wrapped) {
-          w.__wrapped = true;
-          const real = Element.prototype.getBoundingClientRect;
-          Element.prototype.getBoundingClientRect = function () {
-            w.__reads += 1;
-            return real.call(this);
-          };
-        }
       });
       await page.waitForTimeout(1500);
       return page.evaluate(() => {
@@ -683,13 +683,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     await page.waitForTimeout(6000);
     const before = await secureCount(page);
     await page.evaluate(() => {
-      const w = window as unknown as { __reads: number };
-      w.__reads = 0;
-      const real = Element.prototype.getBoundingClientRect;
-      Element.prototype.getBoundingClientRect = function () {
-        w.__reads += 1;
-        return real.call(this);
-      };
+      (window as unknown as { __reads: number }).__reads = 0;
     });
     await page.waitForTimeout(1500);
     expect((await secureCount(page)) - before).toBe(0);
