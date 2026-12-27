@@ -7,6 +7,7 @@ import {
 } from '@bugsee/core';
 import { ArrayFrom, JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
 import type { SecureArea } from './protocol';
+import { createSecureWatch } from './secure-watch';
 import {
   getShadowTracker,
   type QueryRoot,
@@ -172,6 +173,17 @@ export function collectSecureAreas(
   sink: ObscuringErrorSink = {},
   shadow: Pick<ShadowTracker, 'roots'> = getShadowTracker(),
 ): SecureArea[] {
+  return collectAreas(document, sink, shadow);
+}
+
+/** {@link collectSecureAreas}, also filling `found` with each collected element and the rect it was measured at.
+ *  Apart from the public function, so that one keeps its parameters. */
+function collectAreas(
+  document: SecureDocument,
+  sink: ObscuringErrorSink,
+  shadow: Pick<ShadowTracker, 'roots'>,
+  found?: Map<RectEl, ReturnType<RectEl['getBoundingClientRect']>>,
+): SecureArea[] {
   try {
     const seen = new Set<RectEl>();
     const areas: SecureArea[] = [];
@@ -185,6 +197,7 @@ export function collectSecureAreas(
       }
       seen.add(element);
       const r = element.getBoundingClientRect();
+      found?.set(element, r);
       // `focused` marks the one field a soft keyboard is up for; only a `text` area can have it, and it is
       // present only when true (the payload stays what it was for every unfocused page).
       const focused = type === 'text' && root.activeElement === element;
@@ -240,6 +253,8 @@ export function createObscuringSource(opts: {
   mutationObserver?: MutationObserverCtor;
   /** ResizeObserver constructor; injectable for tests. Default `globalThis.ResizeObserver`; when neither exists a poll stands in. */
   resizeObserver?: ResizeObserverCtor;
+  /** IntersectionObserver for the secure-field watch (#913); injectable for tests. Default the one of the realm at load. */
+  intersectionObserver?: Parameters<typeof createSecureWatch>[0]['intersectionObserver'];
   /** Extra state folded into the change gate: what the composer adds to this frame's own rects (sub-frame offsets). */
   signature?: () => string;
   /** Told first on every DOM mutation batch, with its records (and on every backstop poll, where no ResizeObserver exists, without): what the composer caches about frames is stale. */
@@ -253,6 +268,15 @@ export function createObscuringSource(opts: {
   const onError = opts.onError;
   const shadow = opts.shadow ?? getShadowTracker();
   const areas = (): SecureArea[] => collectSecureAreas(document, { onError }, shadow);
+  /** A collection about to be posted: the watch follows its rects. A pull (`snapshot()`) tells the pushed side nothing, so it does not. */
+  const collectToPost = (): SecureArea[] => {
+    const found = new Map<RectEl, ReturnType<RectEl['getBoundingClientRect']>>();
+    const next = collectAreas(document, { onError }, shadow, found);
+    if (started) {
+      watch.sync(found);
+    }
+    return next;
+  };
   // The signature of the last set posted by `refresh`, so a freshness trigger that finds nothing moved is silent.
   let lastSig: string | undefined;
   let unreadable = 0;
@@ -262,7 +286,7 @@ export function createObscuringSource(opts: {
   const recompute = (): void => {
     lastSig = undefined; // a posted set is no longer the baseline
     try {
-      onChange(areas());
+      onChange(collectToPost());
     } catch (error) {
       onError?.(error);
     }
@@ -270,7 +294,7 @@ export function createObscuringSource(opts: {
   /** The freshness path: post only a set that differs from the last one posted. */
   const refresh = (): void => {
     try {
-      const next = areas();
+      const next = collectToPost();
       // A gate that cannot be read (a hostile or mid-teardown iframe rect) means "unknown", never "unchanged": post, and
       // the composer's own fallback decides what the post says.
       let layout: string;
@@ -326,6 +350,19 @@ export function createObscuringSource(opts: {
     }
   };
   let needScan = false;
+  // A watched field is no longer where it was posted (#913): post now, then once more a sample later for where it came to rest. While a
+  // sample is pending the watch says nothing, so an animation or a scroll costs no read and no post it did not before.
+  const watch = createSecureWatch({
+    document,
+    busy: () => !started || timer !== undefined,
+    moved: () => {
+      refresh();
+      if (started) {
+        arm(); // the post may have stopped the source
+      }
+    },
+    intersectionObserver: opts.intersectionObserver,
+  });
   const pulse = (ms: number): void => {
     until = MathMax(until, Date.now() + ms);
     arm();
@@ -420,11 +457,16 @@ export function createObscuringSource(opts: {
     },
     stop(): void {
       started = false;
-      clearTimeout(timer as number);
+      try {
+        clearTimeout(timer as number);
+      } catch (error) {
+        onError?.(error); // removed or replaced by the page: the teardown below still runs, and `started` gates the sample
+      }
       timer = undefined;
       until = 0;
       running = 0;
       lastSig = undefined;
+      watch.stop();
       lastFocusEvent = undefined; // an Event keeps its target alive
       for (const root of shadow.all()) {
         try {

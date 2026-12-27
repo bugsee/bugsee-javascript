@@ -330,6 +330,20 @@ same-origin srcdoc frame):
    `obscuring` to `hello.caps` ONLY when a DOM is present (the former `captureObscuring` opt-out was retired 2026-12-24: masking is not switchable) — so
    native does NOT drop its legacy masking for any claim the page makes (D-A7) — it unions both sources.
    `secure` wire message + builder added to the protocol. 100% cov, mutator-looped.
+   **Moves with no record (#913).** A stylesheet edited by script moves a field with no mutation and, for an out-of-flow one, no resize.
+   `secure-watch.ts` follows each rect the source posts: an IntersectionObserver rooted at the document with `rootMargin` shrinking the
+   viewport onto the rect (leaving or outgrowing it is a callback) and one plain IntersectionObserver for all (a field coming into view
+   or getting a box). No ResizeObserver per field: a page that sizes a field from its own would get a "loop completed with undelivered
+   notifications" error on `window`. The plain observer is rooted at the document too: its `rootBounds` is the true root size, which the page's numbers are not on a
+   mobile page wider than the screen or a quirks page whose `body` scrolls. A change of viewport size rebuilds all of them; a partly
+   clipped field gets its visible share as a threshold and a second, unshrunk observer for sliding further into view (corrected at most 4
+   times per collected rect). A signal waits one animation frame (a timer behind it,
+   at once without either) and is dropped if a collection happened meanwhile, so a script's scroll adds no post. Constructors are pinned at load; 64 fields of a frame are watched, those with a box first (the rest behave as before); move observers are rebuilt
+   at most every 100 ms; a signal arriving while the sampler is pending is dropped before anything is read. A pull (`snapshot()`) does not
+   re-arm: it tells the pushed side nothing. Open: a rule that moves an `<iframe>` holding secure fields, which only the composer can see; in Chromium mobile, a page made wider
+   only by a stylesheet rule keeps observers for the old root size; a field moved away and back within about 50 ms is bare at its old
+   place until the 100 ms sample (83-91 ms measured on the pushed rects, 40-43 ms without the watch). Carrying the left rect in the push
+   was tried and dropped: both native hosts discard the pushed payload and pull `snapshot()`.
 5. **Redaction wiring (D3) — DONE.** Webview launch options `networkFilter`/`logFilter`/`breadcrumbFilter`/
    `reportHandler` install into the core `filters` service (via the facade `set*`), so the capture providers +
    the report path run them before crossing. A `redaction-provenance.ts` helper maps each crossing to its `red`

@@ -749,7 +749,6 @@ function producerOwnedNames(withUrl: boolean): ReadonlySet<string> {
   ]);
 }
 
-/** {@link launch} with the injectable seams honoured. NOT for page-reachable surfaces (see {@link launch}). */
 /** What a launch tells its wrapper, so a throw can be undone: the slot it published into and the session it installed (if it got that far). */
 interface LaunchProgress {
   slot?: BridgeSlot;
@@ -758,6 +757,7 @@ interface LaunchProgress {
   holds?: true;
 }
 
+/** {@link launch} with the injectable seams honoured. NOT for page-reachable surfaces (see {@link launch}). */
 export function launchWithSeams(
   appToken: string,
   rawOptions: BugseeWebViewLaunchOptions = {},

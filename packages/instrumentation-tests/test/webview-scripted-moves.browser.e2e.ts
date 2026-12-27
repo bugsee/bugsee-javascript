@@ -1,0 +1,718 @@
+// REAL-BROWSER e2e for a secure field moved with no DOM record (#913): a stylesheet edited by script leaves no mutation and, for an
+// out-of-flow field, resizes nothing. The PUSHED rects (`secure`) must follow, in the top frame, a shadow root and a cross-origin
+// sub-frame; so must `snapshot()`, which answers from the sub-frame's last push. Chromium and WebKit only.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+
+const ENGINES = [
+  { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
+  { name: 'WebKit', launch: () => webkit.launch() },
+  { name: 'Firefox', launch: () => firefox.launch() },
+] as const;
+
+const FIELD = '<input type="password" id="f">';
+const BASE =
+  '#f{position:absolute;top:10px;left:10px;width:100px;height:30px;box-sizing:border-box}';
+const CLIP = '#c{position:absolute;top:0;left:0;width:300px;height:100px;overflow:hidden}';
+
+interface Case {
+  name: string;
+  /** The first rule of `<style id=s>`; further markup around the field. */
+  css?: string;
+  wrap?: (field: string) => string;
+  setup?: string;
+  act: string;
+}
+/** `R` is the document or the shadow root that holds the field, `s` its `<style id=s>`. */
+const CASES: Case[] = [
+  { name: 'insertRule', act: "s.sheet.insertRule('#f{top:200px}', s.sheet.cssRules.length)" },
+  {
+    name: 'deleteRule',
+    setup: "s.sheet.insertRule('#f{top:200px}', 1)",
+    act: 's.sheet.deleteRule(1)',
+  },
+  { name: "a rule's style", act: "s.sheet.cssRules[0].style.top = '200px'" },
+  { name: 'a 3px move', act: "s.sheet.cssRules[0].style.top = '13px'" },
+  {
+    name: 'adoptedStyleSheets',
+    act: "const c = new CSSStyleSheet(); c.replaceSync('#f{top:200px !important}'); R.adoptedStyleSheets = [c]",
+  },
+  {
+    name: 'replaceSync',
+    setup: 'window.__sheet = new CSSStyleSheet(); R.adoptedStyleSheets = [window.__sheet]',
+    act: "window.__sheet.replaceSync('#f{top:200px !important}')",
+  },
+  { name: 'a size change', act: "s.sheet.cssRules[0].style.width = '250px'" },
+  { name: 'a transform', act: "s.sheet.cssRules[0].style.transform = 'translateY(120px)'" },
+  {
+    name: 'a reveal from display:none',
+    setup: "s.sheet.cssRules[0].style.display = 'none'",
+    act: "s.sheet.cssRules[0].style.display = 'block'",
+  },
+  {
+    name: 'a clipped field moved into view',
+    css: `#f{position:absolute;top:400px;left:10px} ${CLIP}`,
+    // the field's own rule stays first: the act edits `cssRules[0]`
+    wrap: (field) => `<div id="c">${field}</div>`,
+    act: "s.sheet.cssRules[0].style.top = '20px'",
+  },
+];
+
+const markup = (test: Case, shadow: boolean): string => {
+  const body = `<style id="s">${test.css ?? BASE}</style>${(test.wrap ?? ((f) => f))(FIELD)}`;
+  return shadow
+    ? `<div id="host"></div><script>document.getElementById('host').attachShadow({mode:'open'}).innerHTML='${body}'</script>`
+    : body;
+};
+const attribute = (html: string): string => html.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+
+interface Area {
+  top: number;
+  left: number;
+  right: number;
+  bottom: number;
+}
+
+/** One area, on the field's rect (WebKit rounds a sub-frame's by a fraction of a pixel). */
+function follows(areas: Area[], expected: Area): void {
+  expect(areas).toHaveLength(1);
+  for (const side of ['top', 'left', 'right', 'bottom'] as const) {
+    expect(Math.abs((areas[0] as Area)[side] - expected[side]), side).toBeLessThan(1);
+  }
+}
+
+describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name', (engine) => {
+  let outDir = '';
+  let full: Shipped;
+  let frameShipped: Shipped;
+  let browser: Browser;
+
+  beforeAll(async () => {
+    outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-moves-'));
+    full = await buildShipped(outDir);
+    frameShipped = await buildShipped(outDir, FRAME_NAME);
+    browser = await engine.launch();
+  }, 180_000);
+  afterAll(async () => {
+    await browser?.close();
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  });
+
+  async function boot(page: Page, html?: string): Promise<void> {
+    if (html !== undefined) await page.setContent(html);
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __posts: string[];
+        __observers: number;
+        BugseeBridge: { post(s: string): void };
+      };
+      w.__posts = [];
+      w.BugseeBridge = { post: (s) => w.__posts.push(s) };
+      const Real = window.IntersectionObserver;
+      w.__observers = 0;
+      window.IntersectionObserver = class extends Real {
+        constructor(...args: ConstructorParameters<typeof Real>) {
+          super(...args);
+          w.__observers += 1;
+        }
+      };
+    });
+    await page.addScriptTag({ content: full.code });
+    await page.evaluate(() =>
+      (window as unknown as { BugseeWebView: { launch(t: string): void } }).BugseeWebView.launch(
+        't',
+      ),
+    );
+    for (const child of page.frames().slice(1)) {
+      await child.addScriptTag({ content: frameShipped.code });
+      await child.evaluate(() =>
+        (
+          window as unknown as { BugseeWebViewFrame: { launch(): void } }
+        ).BugseeWebViewFrame.launch(),
+      );
+    }
+    await page.waitForTimeout(400);
+  }
+  const pushed = (page: Page): Promise<Area[]> =>
+    page.evaluate(() => {
+      let last: unknown = [];
+      for (const raw of (window as unknown as { __posts: string[] }).__posts) {
+        const message = JSON.parse(raw) as { k?: string; p?: unknown };
+        if (message.k === 'secure') {
+          last = typeof message.p === 'string' ? JSON.parse(message.p) : message.p;
+        }
+      }
+      // Linux WebKit answers 13.999999 for a rect set to 14: to a hundredth, for the exact comparisons below
+      const round = (v: number): number => Math.round(v * 100) / 100;
+      return (last as Area[]).map((a) => ({
+        ...a,
+        top: round(a.top),
+        left: round(a.left),
+        right: round(a.right),
+        bottom: round(a.bottom),
+      }));
+    });
+  const pulled = (page: Page): Promise<Area[]> =>
+    page.evaluate(
+      () =>
+        JSON.parse(
+          (
+            window as unknown as { __bugsee_bridge: { snapshot(): string } }
+          ).__bugsee_bridge.snapshot(),
+        ) as Area[],
+    );
+
+  describe.each([
+    'the top frame',
+    'a shadow root',
+    'a cross-origin sub-frame',
+  ])('in %s', (where) => {
+    it.each(CASES)('$name: the mask follows', async (test) => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      const shadow = where === 'a shadow root';
+      const framed = where === 'a cross-origin sub-frame';
+      const inner = `<body style="margin:0">${markup(test, shadow)}`;
+      await boot(
+        page,
+        framed
+          ? `<!doctype html><body style="margin:0"><iframe sandbox="allow-scripts" srcdoc="${attribute(inner)}" style="position:absolute;left:50px;top:80px;width:300px;height:500px;border:0"></iframe>`
+          : `<!doctype html>${inner}`,
+      );
+      const target = framed
+        ? (page.frames()[1] as ReturnType<Page['mainFrame']>)
+        : page.mainFrame();
+      const root = shadow ? "document.getElementById('host').shadowRoot" : 'document';
+      const run = (code: string) =>
+        target.evaluate(
+          `(() => { const R = ${root}; const s = R.getElementById('s'); ${code} })()`,
+        );
+      if (test.setup !== undefined) {
+        await run(test.setup);
+        // the start must be what was pushed, or a move back to the old place would pass by accident
+        await target.evaluate(() => window.dispatchEvent(new Event('resize')));
+        await page.waitForTimeout(400);
+      }
+      const rect =
+        "const r = R.getElementById('f').getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom }";
+      const before = (await run(rect)) as Area;
+      await run(test.act);
+      await page.waitForTimeout(600);
+      const now = (await run(rect)) as Area;
+      expect(now).not.toEqual(before); // the act really moves or resizes the field
+      const [x, y] = framed ? [50, 80] : [0, 0];
+      const expected = {
+        top: now.top + y,
+        left: now.left + x,
+        right: now.right + x,
+        bottom: now.bottom + y,
+      };
+      follows(await pushed(page), expected);
+      follows(await pulled(page), expected);
+      await page.close();
+    });
+  });
+
+  // #921: an iframe added after start is masked whole until its report. Its own script then posts its fields, and watches them.
+  it('follows a move of a field in a frame that was pending', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('https://**/*', async (route) => {
+      const url = route.request().url();
+      if (url.endsWith('/held.png')) {
+        await held; // the child's `load` waits, so it stays pending until its script reports
+        await route.fulfill({ body: '' });
+        return;
+      }
+      await route.fulfill({
+        contentType: 'text/html',
+        body: url.includes('child.test')
+          ? `<!doctype html><body style="margin:0"><style id="s">${BASE}</style>${FIELD}<img src="/held.png">`
+          : '<!doctype html><body style="margin:0">',
+      });
+    });
+    await page.goto('https://top.test/');
+    await boot(page);
+    await page.evaluate(() => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText =
+        'position:absolute;left:50px;top:80px;width:300px;height:500px;border:0';
+      frame.src = 'https://child.test/';
+      document.body.append(frame);
+    });
+    await expect.poll(() => page.frames().length).toBe(2);
+    const child = page.frames()[1] as ReturnType<Page['mainFrame']>;
+    await child.waitForSelector('#f', { state: 'attached' });
+    await page.waitForTimeout(400);
+    follows(await pushed(page), { top: 80, left: 50, right: 350, bottom: 580 }); // pending: the whole frame
+    await child.addScriptTag({ content: frameShipped.code });
+    await child.evaluate(() =>
+      (window as unknown as { BugseeWebViewFrame: { launch(): void } }).BugseeWebViewFrame.launch(),
+    );
+    await page.waitForTimeout(600);
+    follows(await pushed(page), { top: 90, left: 60, right: 160, bottom: 120 });
+    await child.evaluate("document.getElementById('s').sheet.cssRules[0].style.top = '200px'");
+    await page.waitForTimeout(600);
+    follows(await pushed(page), { top: 280, left: 60, right: 160, bottom: 310 });
+    follows(await pulled(page), { top: 280, left: 60, right: 160, bottom: 310 });
+    release();
+    await page.close();
+  });
+
+  it('follows a move in a quirks-mode page', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(page, `<body style="margin:0"><style id="s">${BASE}</style>${FIELD}`);
+    expect(await page.evaluate(() => document.compatMode)).toBe('BackCompat');
+    await page.evaluate("document.getElementById('s').sheet.cssRules[0].style.top = '200px'");
+    await page.waitForTimeout(600);
+    expect(await pushed(page)).toEqual([expect.objectContaining({ top: 200 })]);
+    await page.close();
+  });
+
+  it('posts a field moved by a rule while another field animates without end, during and after the sampling window', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">${BASE}@keyframes slide{to{transform:translateX(100px)}}#g{position:absolute;top:400px;left:10px}</style>${FIELD}<input type="password" id="g">`,
+    );
+    const run = (code: string) =>
+      page.evaluate(`(() => { const s = document.getElementById('s'); ${code} })()`);
+    await run("s.sheet.insertRule('#g{animation:slide 0.7s infinite alternate linear}', 0)");
+    const moved = async (top: number) => {
+      await run(`s.sheet.insertRule('#f{top:${top}px}', s.sheet.cssRules.length)`);
+      await page.waitForTimeout(600);
+      const areas = await pushed(page);
+      expect(areas).toHaveLength(2);
+      expect(areas.map((area) => area.top)).toContain(top);
+    };
+    await moved(200); // inside the motion window the animation opened
+    await page.waitForTimeout(5500); // past its cap: the sampler has stopped, the animation has not
+    await moved(300);
+    await page.close();
+  }, 30_000);
+
+  it.each([
+    1, 1.5, 3,
+  ])('a still page goes quiet: no post and no layout read, at fractional positions, scale %s', async (deviceScaleFactor) => {
+    const page = await browser.newPage({
+      viewport: { width: 400, height: 600 },
+      deviceScaleFactor,
+    });
+    const fields = [
+      'top:10.3px;left:7.7px;width:100.5px;height:30.25px',
+      'top:80.6px;left:20.4px;transform:scale(1.33) rotate(7deg)',
+      'top:150.1px;left:380.9px;width:90.3px', // partly past the viewport
+      'top:900.7px;left:10.2px', // below the fold
+      'top:220.5px;left:30.5px;transform:translate(0.333px,0.667px)',
+    ]
+      .map((style) => `<input type="password" style="position:absolute;${style}">`)
+      .join('');
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0">${fields}<div style="zoom:1.5;position:absolute;top:200px;left:3.3px"><input type="password" style="margin:5.5px"></div><div style="position:absolute;top:400px;left:11.7px;width:80.5px;height:20.5px;overflow:hidden;transform:scale(0.77)"><input type="password" style="margin-top:7.3px"></div>`,
+    );
+    await page.waitForTimeout(600);
+    const idle = async () => {
+      await page.evaluate(() => {
+        const w = window as unknown as { __posts: string[]; __reads: number; __wrapped?: true };
+        w.__posts.length = 0;
+        w.__reads = 0;
+        if (!w.__wrapped) {
+          w.__wrapped = true;
+          const real = Element.prototype.getBoundingClientRect;
+          Element.prototype.getBoundingClientRect = function () {
+            w.__reads += 1;
+            return real.call(this);
+          };
+        }
+      });
+      await page.waitForTimeout(1500);
+      return page.evaluate(() => {
+        const w = window as unknown as { __posts: string[]; __reads: number };
+        // only the rects: other message kinds (logs, the SDK's own events) are not what is measured
+        const rects = w.__posts.filter((raw) => (JSON.parse(raw) as { k?: string }).k === 'secure');
+        return { posts: rects.length, reads: w.__reads };
+      });
+    };
+    expect(await idle()).toEqual({ posts: 0, reads: 0 });
+    // the plain observer, one a field, and one rebuild of the clipped one with its second: nothing rebuilding back and forth
+    expect(
+      await page.evaluate(() => (window as unknown as { __observers: number }).__observers),
+    ).toBeLessThanOrEqual(12);
+    // and the counters do count: a scroll reads and posts
+    await page.evaluate(() => window.scrollTo(0, 37.5));
+    await page.waitForTimeout(600);
+    expect(
+      await page.evaluate(() => (window as unknown as { __reads: number }).__reads),
+    ).toBeGreaterThan(0);
+    expect(await pushed(page)).toHaveLength(7);
+    expect(await idle()).toEqual({ posts: 0, reads: 0 });
+    if (engine.name === 'Chromium') {
+      // a pinch zoom: the visual viewport moves, the layout does not
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2.3 });
+      await page.waitForTimeout(600);
+      expect(await idle()).toEqual({ posts: 0, reads: 0 });
+    }
+    await page.close();
+  }, 30_000);
+
+  const secureCount = (page: Page) =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __posts: string[] }).__posts.filter(
+          (raw) => (JSON.parse(raw) as { k?: string }).k === 'secure',
+        ).length,
+    );
+  const setTop = (page: Page, top: number) =>
+    page.evaluate(`document.getElementById('s').sheet.cssRules[0].style.top = '${top}px'`);
+  const tops = async (page: Page) => (await pushed(page)).map((area) => area.top);
+
+  const WIDE = '<div style="width:900px;height:1px"></div>';
+  it.skipIf(engine.name === 'Firefox').each([
+    [
+      'a mobile page wider than the screen',
+      '<meta name="viewport" content="width=device-width,initial-scale=1">',
+      WIDE,
+      '',
+    ],
+    ['a mobile page with no viewport meta', '', '<div style="width:2000px;height:1px"></div>', ''],
+    [
+      'a mobile page that grows wider after the launch',
+      '<meta name="viewport" content="width=device-width,initial-scale=1">',
+      '',
+      WIDE,
+    ],
+  ])(
+    'follows small and large moves in %s',
+    async (_name, meta, content, later) => {
+      const context = await browser.newContext({
+        viewport: { width: 400, height: 600 },
+        isMobile: true,
+        hasTouch: true,
+      });
+      const page = await context.newPage();
+      await boot(
+        page,
+        `<!doctype html>${meta}<body style="margin:0"><style id="s">${BASE}</style>${FIELD}${content}`,
+      );
+      if (later !== '') {
+        await page.evaluate((html) => document.body.insertAdjacentHTML('beforeend', html), later);
+        await page.waitForTimeout(600);
+      }
+      for (const top of [14, 200]) {
+        await setTop(page, top);
+        await page.waitForTimeout(600);
+        expect(await tops(page)).toEqual([top]);
+      }
+      await context.close();
+    },
+    30_000,
+  );
+
+  it.each([
+    [400, 300, 400, 600],
+    [400, 600, 600, 400],
+    [400, 600, 400, 300],
+  ])('follows a move after the viewport went from %sx%s to %sx%s', async (w1, h1, w2, h2) => {
+    const page = await browser.newPage({ viewport: { width: w1, height: h1 } });
+    await boot(page, `<!doctype html><body style="margin:0"><style id="s">${BASE}</style>${FIELD}`);
+    await page.setViewportSize({ width: w2, height: h2 });
+    await page.waitForTimeout(500);
+    for (const top of [14, 200]) {
+      await setTop(page, top);
+      await page.waitForTimeout(600);
+      expect(await tops(page)).toEqual([top]);
+    }
+    await page.close();
+  });
+
+  it('follows a move in a quirks-mode page whose html and body both scroll', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<style>html,body{overflow:auto;margin:0}</style><body><style id="s">${BASE}</style>${FIELD}<div style="height:3000px"></div>`,
+    );
+    await setTop(page, 200);
+    await page.waitForTimeout(600);
+    expect(await tops(page)).toEqual([200]);
+    await page.close();
+  });
+
+  // a 100px field in a 100px box, 40% visible: a move that shows less of it, or more, crosses no fixed threshold
+  it.each([95, 25, -35, -10])('follows a partly clipped field moved by %spx', async (by) => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
+    );
+    await setTop(page, 60 + by);
+    await page.waitForTimeout(600);
+    expect(await tops(page)).toEqual([260 + by]);
+    await page.close();
+  });
+
+  // moves that stay on one side of half visible: no threshold but the field's own share sees them
+  it.each([
+    [60, -5],
+    [80, -29],
+    [90, -35],
+    [40, -35],
+  ])('follows a clipped field at %spx sliding into view by %spx', async (from, by) => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:${from}px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
+    );
+    await setTop(page, from + by);
+    await page.waitForTimeout(600);
+    expect(await tops(page)).toEqual([200 + from + by]);
+    await page.close();
+  });
+
+  it('follows a move after the clip around a field grew', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
+    );
+    await page.evaluate("document.getElementById('s').sheet.cssRules[1].style.height = '130px'");
+    await page.waitForTimeout(600);
+    await setTop(page, 70);
+    await page.waitForTimeout(600);
+    expect(await tops(page)).toEqual([270]);
+    await page.close();
+  });
+
+  it('follows a clipped field moved along the edge that clips it', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
+    );
+    await page.evaluate("document.getElementById('s').sheet.cssRules[0].style.left = '60px'");
+    await page.waitForTimeout(600);
+    expect((await pushed(page))[0]?.left).toBe(60);
+    await page.close();
+  });
+
+  it('builds a bounded number of observers for a clip that changes on every frame', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">#f{position:absolute;top:60px;left:10px;width:100px;height:100px;box-sizing:border-box}#c{position:absolute;top:200px;left:0;width:300px;height:100px;overflow:hidden}</style><div id="c">${FIELD}</div>`,
+    );
+    const built = () =>
+      page.evaluate(() => (window as unknown as { __observers: number }).__observers);
+    const before = await built();
+    const posts = await secureCount(page);
+    // 2 s of frames, the clip going between 70% and 100% of the field's visible part; the field stays
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          const rule = (document.getElementById('s') as HTMLStyleElement).sheet
+            ?.cssRules[1] as CSSStyleRule;
+          let frame = 0;
+          const step = (): void => {
+            rule.style.height = `${71 + (frame % 29)}px`;
+            if (++frame < 120) requestAnimationFrame(step);
+            else done();
+          };
+          requestAnimationFrame(step);
+        }),
+    );
+    await page.waitForTimeout(600);
+    // four corrections of the rect, two observers each
+    expect((await built()) - before).toBeLessThanOrEqual(8);
+    expect((await secureCount(page)) - posts).toBe(0);
+    await page.close();
+  }, 30_000);
+
+  // A page that sizes a field from its own ResizeObserver must not get "loop completed with undelivered notifications" because of us.
+  it.each([
+    [
+      'pads the field when a button beside it grows',
+      "new ResizeObserver(() => { f.style.paddingRight = a.offsetWidth + 'px'; }).observe(a)",
+      "a.textContent = 'Hide the password'",
+    ],
+    [
+      'widens the field from a deeper element',
+      "new ResizeObserver(() => { f.style.width = 100 + a.offsetWidth + 'px'; }).observe(deep)",
+      "deep.style.height = '7px'",
+    ],
+    [
+      'adds a field from the callback',
+      "new ResizeObserver(() => { if (a.offsetWidth > 60) box.append(Object.assign(document.createElement('input'), { type: 'password' })); }).observe(a)",
+      "a.textContent = 'Hide the password'",
+    ],
+  ])('raises no error on a page whose ResizeObserver %s', async (_name, setup, act) => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><div id="box" style="position:relative;height:200px"><input id="f" type="password" style="box-sizing:border-box;width:200px;height:30px"><button id="a" style="position:absolute;left:250px">Show</button><div><div><div id="deep" style="height:5px"></div></div></div></div>`,
+    );
+    const ids =
+      "const [f, a, box, deep] = ['f','a','box','deep'].map((id) => document.getElementById(id));";
+    await page.evaluate(
+      `window.__errors = []; addEventListener('error', (e) => window.__errors.push(e.message)); { ${ids} ${setup} }`,
+    );
+    await page.waitForTimeout(500);
+    await page.evaluate(`{ ${ids} ${act} }`);
+    await page.waitForTimeout(600);
+    expect(await page.evaluate('window.__errors')).toEqual([]);
+    await page.close();
+  });
+
+  it('adds no post and no read to a scroll driven by script, frame by frame', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">${BASE}</style>${FIELD}<div style="height:3000px"></div>`,
+    );
+    const before = await secureCount(page);
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          let left = 60;
+          const step = (): void => {
+            window.scrollBy(0, 7);
+            if (--left > 0) requestAnimationFrame(step);
+            else done();
+          };
+          requestAnimationFrame(step);
+        }),
+    );
+    await page.waitForTimeout(500);
+    // one per scroll event: at most one a step
+    expect((await secureCount(page)) - before).toBeLessThanOrEqual(60);
+    // and a move right after the scroll is still seen
+    await setTop(page, 900);
+    await page.waitForTimeout(600);
+    expect(await tops(page)).toEqual([900]); // document coordinates
+    await page.close();
+  });
+
+  const MOBILE = '<meta name="viewport" content="width=device-width,initial-scale=1">';
+  // Firefox has no mobile emulation
+  it.skipIf(engine.name === 'Firefox').each([
+    ['a rotation', { width: 600, height: 400 }],
+    ['a keyboard opening', { width: 400, height: 320 }],
+  ])(
+    'follows a move on a phone after %s, and after it is undone',
+    async (_name, size) => {
+      const context = await browser.newContext({
+        viewport: { width: 400, height: 600 },
+        isMobile: true,
+        hasTouch: true,
+      });
+      const page = await context.newPage();
+      await boot(
+        page,
+        `<!doctype html>${MOBILE}<body style="margin:0"><style id="s">${BASE}</style>${FIELD}`,
+      );
+      let top = 10;
+      for (const viewport of [size, { width: 400, height: 600 }]) {
+        await page.setViewportSize(viewport);
+        await page.waitForTimeout(500);
+        for (const by of [4, 100]) {
+          top += by;
+          await setTop(page, top);
+          await page.waitForTimeout(600);
+          expect(await tops(page)).toEqual([top]);
+        }
+      }
+      await context.close();
+    },
+    30_000,
+  );
+
+  it.each([0.75, 1.5])('follows a move in a page zoomed to %s', async (zoom) => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><html style="zoom:${zoom}"><body style="margin:0"><style id="s">${BASE}</style>${FIELD}`,
+    );
+    for (const top of [14, 200]) {
+      await setTop(page, top);
+      await page.waitForTimeout(600);
+      const rect = await page.evaluate(
+        () => document.getElementById('f')?.getBoundingClientRect().top,
+      );
+      expect(Math.abs(((await tops(page))[0] as number) - (rect as number))).toBeLessThan(1);
+    }
+    await page.close();
+  });
+
+  it.runIf(engine.name === 'Chromium')('follows a move while pinch zoomed', async () => {
+    const context = await browser.newContext({
+      viewport: { width: 400, height: 600 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    await boot(
+      page,
+      `<!doctype html>${MOBILE}<body style="margin:0"><style id="s">${BASE}</style>${FIELD}`,
+    );
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2.3 });
+    await page.waitForTimeout(500);
+    for (const top of [14, 200]) {
+      await setTop(page, top);
+      await page.waitForTimeout(600);
+      expect(await tops(page)).toEqual([top]);
+    }
+    await context.close();
+  });
+
+  it('pays nothing for an endless animation elsewhere on the page, past the sampling window', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    await boot(
+      page,
+      `<!doctype html><body style="margin:0"><style id="s">${BASE}@keyframes slide{to{transform:translateX(100px)}}#g{position:absolute;top:400px;left:10px;width:50px;height:50px}</style>${FIELD}<div id="g">x</div>`,
+    );
+    await page.evaluate(
+      "document.getElementById('s').sheet.insertRule('#g{animation:slide 0.7s infinite alternate linear}', 0)",
+    );
+    await page.waitForTimeout(6000);
+    const before = await secureCount(page);
+    await page.evaluate(() => {
+      const w = window as unknown as { __reads: number };
+      w.__reads = 0;
+      const real = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function () {
+        w.__reads += 1;
+        return real.call(this);
+      };
+    });
+    await page.waitForTimeout(1500);
+    expect((await secureCount(page)) - before).toBe(0);
+    expect(await page.evaluate(() => (window as unknown as { __reads: number }).__reads)).toBe(0);
+    await page.close();
+  }, 30_000);
+
+  it('creates no IntersectionObserver on a page without secure fields', async () => {
+    const page = await browser.newPage();
+    await boot(page, '<!doctype html><body><input type="text"><div style="height:2000px">x</div>');
+    await page.evaluate(() => window.scrollTo(0, 100));
+    await page.waitForTimeout(400);
+    // The launch pins the constructor, so the count is of the wrapper the bundle saw at load.
+    expect(
+      await page.evaluate(() => (window as unknown as { __observers: number }).__observers),
+    ).toBe(0);
+    await page.evaluate(() =>
+      document.body.append(Object.assign(document.createElement('input'), { type: 'password' })),
+    );
+    await page.waitForTimeout(400);
+    expect(
+      await page.evaluate(() => (window as unknown as { __observers: number }).__observers),
+    ).toBeGreaterThan(0);
+    await page.close();
+  });
+});
