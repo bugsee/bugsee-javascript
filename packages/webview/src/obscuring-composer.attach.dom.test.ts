@@ -526,6 +526,33 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(areasOf(c)).toEqual([]);
   });
 
+  for (const silent of [false, true]) {
+    it(`a late feed of an abandoned attachment (D1) cannot overwrite what D2's script bubbled (maskSilentFrames=${silent})`, async () => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frameBox(frame);
+      const d1 = document.implementation.createHTMLDocument('d1');
+      const field = d1.body.appendChild(d1.createElement('input'));
+      field.type = 'password';
+      field.getBoundingClientRect = () =>
+        ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+      Object.defineProperty(frame, 'contentDocument', { value: d1, configurable: true });
+      const { c } = compose(silent ? { maskSilentFrames: true } : {});
+      expect(areasOf(c)).toHaveLength(1); // attached to D1
+      delete (frame as unknown as Record<string, unknown>).contentDocument; // the frame now shows D2
+      bubbleFromWin(frame.contentWindow, [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]); // D2's script reports BEFORE the parent's sync
+      // the abandoned D1 composer still observes D1: a late change there feeds the parent once more
+      const f2 = d1.body.appendChild(d1.createElement('input'));
+      f2.type = 'password';
+      f2.getBoundingClientRect = () =>
+        ({ top: 60, left: 20, bottom: 90, right: 120, width: 100, height: 30 }) as DOMRect;
+      await new Promise((r) => setTimeout(r, 60));
+      const snap = c.snapshot();
+      // D2's own areas (placed through the frame: inset by the frame origin), never D1's rects
+      expect(snap).toHaveLength(1);
+      expect(snap[0]).toMatchObject({ type: 'text', top: 53, left: 44, bottom: 55, right: 46 });
+    });
+  }
+
   it('without maskSilentFrames, an attached frame turning cross-origin forces no extra push (the next compose or pull masks it, as before)', () => {
     const { frame } = frameWithField();
     const pushed: unknown[] = [];
@@ -577,7 +604,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       expect(areasOf(c)).toHaveLength(1);
       delete (frame as unknown as Record<string, unknown>).contentDocument;
       bubbleFrom(frame.contentWindow, [A]);
-      frame.dispatchEvent(new Event('load'));
+      // (no parent-side load here: D2's script re-posts at its own window load, which is what lifts the mask a load puts on it)
       expect(c.snapshot().some((x) => x.type === 'hidden')).toBe(false);
       expect(areasOf(c)).toHaveLength(1);
     });
@@ -585,6 +612,27 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     it('D0 (scripted) then D1 (attached) then D2 (unreadable): D2 is masked whole until it reports, D1 is no report for it', () => {
       const { c, frame } = d0d1d2(() => silentCompose());
       expect(c.snapshot()).toEqual([whole(frame)]);
+    });
+
+    it('after a script replaced the attachment, the parent load masks the frame whole until a newer report from the script lifts it', () => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frameBox(frame);
+      const { c } = silentCompose();
+      const send = (areas: unknown[], n: string, q: number) => {
+        const event = new MessageEvent('message', {
+          data: { __bugsee_secure_bubble: 1, areas, n, q },
+        });
+        Object.defineProperty(event, 'source', { value: frame.contentWindow });
+        window.dispatchEvent(event);
+      };
+      bubbleFromWin(frame.contentWindow, []); // stamps the document and releases the attachment
+      send([A], 'd2', 1);
+      expect(areasOf(c)).toHaveLength(1);
+      frame.dispatchEvent(new Event('load')); // the parent's load: the old report is not proof for this document
+      expect(c.snapshot()).toEqual([whole(frame)]);
+      send([A], 'd2', 2); // the script's own re-post after its load
+      expect(c.snapshot().some((x) => x.type === 'hidden')).toBe(false);
+      expect(areasOf(c)).toHaveLength(1);
     });
 
     it('a scripted frame that turns cross-origin loses its old areas: masked whole, not left with the stale ones', () => {

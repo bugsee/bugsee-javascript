@@ -98,27 +98,27 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('handoff: a script of its own bubbled, so ours stops and is not started again', () => {
+  it('release: a live script of its own bubbled, so ours stops and is not started again', () => {
     const win = {};
     let scripted = false;
     const { attachments, started } = make(() => scripted);
     const d = doc();
     attachments.sync([frame(win, d)]);
     scripted = true;
-    attachments.handoff(win, d);
+    attachments.release(win);
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
     expect(attachments.has(win)).toBe(false);
     attachments.sync([frame(win, d)]);
     expect(started).toHaveLength(1);
   });
 
-  it('a hand-off from an OLDER document (a stale bubble after a navigation) does not stop the attachment on the new one', () => {
+  it('release stops an attachment on ANY document of the window: a live script is on the current one, so ours is for an older one', () => {
     const { attachments, started } = make();
     const win = {};
     attachments.sync([frame(win, doc())]);
-    attachments.handoff(win, doc());
-    expect(started[0]?.stop).not.toHaveBeenCalled();
-    expect(attachments.has(win)).toBe(true);
+    attachments.release(win);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(attachments.has(win)).toBe(false);
   });
 
   it('a window whose script bubbled from an OLD document is attached to when it holds a new one', () => {
@@ -131,9 +131,9 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     expect(started).toHaveLength(1);
   });
 
-  it('handoff of a window that is not ours does nothing', () => {
+  it('release of a window that is not ours does nothing', () => {
     const { attachments } = make();
-    expect(() => attachments.handoff({}, doc())).not.toThrow();
+    expect(() => attachments.release({})).not.toThrow();
   });
 
   it('is bounded: frames past the cap are not attached, and sync reports it (the caller masks whole)', () => {
