@@ -743,23 +743,9 @@ export function createObscuringComposer(opts: {
       !(sandboxed.has(el) && !proven.has(win as object))
     );
   };
-  /** Is the frame holding this window one that is masked until it reports without `maskSilentFrames`: a sandboxed (or held) one. Unreadable counts as yes:
-   *  it is asked from the `message` listener, where a throw would reach the page and lose the farewell. */
-  const maskedUntilReport = (win: unknown): boolean => {
-    try {
-      for (const el of sandboxedFrames()) {
-        if (el.contentWindow === win) {
-          return true;
-        }
-      }
-      return false;
-    } catch (error) {
-      reportCompose(error);
-      return true;
-    }
-  };
   /** The ONE set of frame elements that are masked whole until a report covers them ({@link reportCovers}): every one under `maskSilentFrames`; in every mode
-   *  a sandboxed or held one (#879) and one whose attachment went stale (#893). */
+   *  a sandboxed or held one (#879), one whose attachment went stale (#893), one whose script said farewell (#896),
+   *  and one still loading its first document (#921). */
   const wholeUntilReport = (
     list: readonly ComposerElement[],
     sandboxed: ReadonlySet<ComposerElement>,
@@ -1236,14 +1222,15 @@ export function createObscuringComposer(opts: {
       return; // not an object
     }
     if (data[BYE_KEY] === BUBBLE_VERSION) {
-      // A farewell: the frame's document is going away, whatever comes next is unknown until it reports. Its `source` is the window of a document
+      // A farewell: the frame's document is going away, and the next one may run no script of ours (#896), so in EVERY mode the frame is masked whole until
+      // it reports. Its `source` is the window of a document
       // that is being unloaded (cross-process in Chromium it fails the admission below), so it is matched by the instance id it carries
       // instead. That can only mask MORE (a forged farewell makes a frame stale, which its own next report lifts), never less.
       if (typeof data.n === 'string') {
         for (const win of childAreas.keys()) {
           if (reportedInstance.get(win as object) === data.n) {
-            if (!silent && !maskedUntilReport(win)) {
-              break; // a frame that is not masked until it reports has nothing to go stale for
+            if (attachments.isCurrent(win, documentOf(win))) {
+              break; // a late one (another process): the parent already reads the document shown now, and nothing would lift the mask on a page that stays as it is
             }
             staleWins.add(win as object);
             // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
@@ -1814,9 +1801,9 @@ export function createObscuringComposer(opts: {
             extraDetach.push(() => window.removeEventListener('load', onWindowLoad));
           }
         }
-        // a frame script says goodbye when its document goes away (a navigation, a close): a parent that masks silent frames masks this one at
-        // once, from the commit of the NEXT document, not only from its load (a slow subresource would leave a window); a restored page
-        // (bfcache) speaks again
+        // a frame script says goodbye when its document goes away (a navigation, a close): the parent masks this frame whole at once (#896),
+        // from the commit of the NEXT document, not only from its load (a slow subresource would leave a window); a restored page (bfcache)
+        // speaks again
         if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
           const onHide = (event?: unknown): void => {
             if ((event as { isTrusted?: unknown } | undefined)?.isTrusted === false) {

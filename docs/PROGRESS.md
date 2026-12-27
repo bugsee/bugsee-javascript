@@ -6,6 +6,10 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## A departed frame keeps no old areas (#896)
+
+The farewell of a frame script is honoured in every mode (in the default mode it was honoured for sandboxed and held frames only): the frame is masked whole until a report of its next document. Before, a navigation to a document with no script kept the previous rects (published beta.11 too). Real-browser test: `webview-departed-frames.browser.e2e.ts` (Chromium, Firefox, WebKit). A farewell is not seen where a listener ahead of the frame script stops it (none at document start), or where the browser gives up on a busy old process: the old areas then stay, as before.
+
 ## 2026-12-27 — trackers: `fps` no longer runs a permanent frame loop (#914)
 
 The `requestAnimationFrame` loop ran for as long as the page was visible, 60 wake-ups a second on a static page, and was most of the SDK's idle CPU (Mac, headless, display on, ms of CPU per 10 s / wakeups per second, Chromium shell, Chromium, WebKit: no SDK 0/1, 10/7, 10/7; defaults on `main` 159/123, 246/129, 326/94; with the fix 59/19, 40/24, 59/40; fps removed 30/4, 49/9, 30/23). Not yet measured on a phone. `UiTracker` now counts in a 500 ms burst every 5 s, and continuously (one value a second) from a pointer, touch, wheel, scroll, key, `change` or `drop` event until about 1 s after the last one. The WebView bundle runs `fps` by default too (`captureSystemTraces`).
