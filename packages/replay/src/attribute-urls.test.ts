@@ -155,3 +155,16 @@ describe("a select's and an option's value", () => {
     expect(scrubEventUrls(changed)).not.toBe(changed);
   });
 });
+
+// Radios and `<details>` group by `name`, a shadow tree places children by `slot`: two values must not become one (#941).
+describe('a name and a slot', () => {
+  it('are identifiers, left as recorded', () => {
+    const attributes = { name: '/q?token=AAA', slot: '/q?token=BBB' };
+    const event = {
+      type: 2,
+      data: { node: { type: 2, id: 2, tagName: 'input', attributes, childNodes: [] } },
+      timestamp: 1,
+    } as unknown as eventWithTime;
+    expect(scrubEventUrls(event)).toBe(event);
+  });
+});

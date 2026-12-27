@@ -22,7 +22,8 @@
 // string or a bad url there, which no browser requests, stays.
 //
 // Any other attribute (`data-*`, a custom element's, `title`, `value`) is scrubbed when its value is wholly an absolute,
-// protocol-relative or root-relative URL. Not the `value` of a `<select>` or `<option>`: it is what the recorded choice says.
+// protocol-relative or root-relative URL. Not the `value` of a `<select>` or `<option>`: it is what the recorded choice says. Not `name` or `slot`: they identify.
+// A CSS selector on a redacted value (`[data-r="/q?token=1"]`) is left as written, so it no longer matches in replay.
 //
 // An HTML comment is recorded with no text, whatever it holds: the node stays, because later changes are placed against it
 // (leaving comments out, rrweb's `slimDOMOptions`, lost elements inserted around one).
@@ -1202,6 +1203,9 @@ function scrubWholeUrl(value: string): string {
   );
 }
 
+/** Radios and `<details>` group by `name`, a shadow tree places children by `slot`: two values must stay two. */
+const IDENTIFIER_ATTRIBUTES: ReadonlySet<string> = new Set(['name', 'slot']);
+
 function scrubValue(name: string, value: unknown): unknown {
   if (typeof value === 'string') {
     // `ping` is a space-separated LIST of URLs: each on its own (each `?` would spend one of the two nested-URL levels)
@@ -1219,7 +1223,7 @@ function scrubValue(name: string, value: unknown): unknown {
       return prefix + scrubUrl(closed ? rest.slice(0, -1) : rest) + (closed ? quote : '');
     }
     // any other attribute: only a value that is wholly a URL
-    return scrubWholeUrl(value);
+    return IDENTIFIER_ATTRIBUTES.has(name) ? value : scrubWholeUrl(value);
   }
   // rrweb's attribute MUTATION carries a style change as an object (`{ background: 'url(…)' }`).
   if (name === 'style' && typeof value === 'object' && value !== null) {
