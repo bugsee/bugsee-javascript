@@ -16,6 +16,7 @@ import {
   SetCtor,
   setHas,
 } from './dom-reads';
+import { type ParserRoots, watchParserRoots } from './parser-roots';
 import type { SecureArea } from './protocol';
 import { createSecureWatch } from './secure-watch';
 import {
@@ -613,6 +614,7 @@ export function createObscuringSource(opts: {
       observer?.observe(root, mutationOptions);
       watchMotion(root as Listenable, true);
     };
+    let parsing: ParserRoots | undefined; // while the document loads (#920)
     if (Observer !== undefined) {
       observer = new Observer((records) => {
         try {
@@ -629,7 +631,11 @@ export function createObscuringSource(opts: {
           for (const record of ArrayFrom(records ?? [])) {
             for (const node of ArrayFrom(record.addedNodes ?? [])) {
               shadow.discover(node);
+              parsing?.added(node);
             }
+          }
+          if (parsing?.check()) {
+            opts.onDomChange?.(records); // again: the root just found may hold frames
           }
           if (headOnly(records)) {
             // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
@@ -670,6 +676,25 @@ export function createObscuringSource(opts: {
         pulse(0); // a new tree may already hold secure fields
       }),
     );
+    parsing = watchParserRoots({
+      document,
+      shadow,
+      onFound: () => {
+        opts.onDomChange?.();
+        refresh();
+      },
+      onParsed: () => {
+        opts.onDomChange?.();
+        rediscover(); // the net under the path: one whole sweep
+        refresh();
+      },
+      onError: fail,
+    });
+    if (parsing !== undefined) {
+      const { stop } = parsing;
+      detach.push(stop);
+      parsing.check();
+    }
     const options = { capture: true, passive: true };
     if (window !== undefined) {
       for (const type of WINDOW_EVENTS) {

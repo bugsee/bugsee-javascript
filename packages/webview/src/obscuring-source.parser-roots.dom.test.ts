@@ -1,0 +1,95 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createObscuringSource } from './obscuring-source';
+import { PARSE_MS } from './parser-roots';
+import { createShadowTracker } from './shadow-roots';
+
+// The real source over jsdom's elements, on a document that says it is loading (#920).
+describe('createObscuringSource: a root the parser attaches', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const setup = () => {
+    document.body.innerHTML = '<div id="h"></div>';
+    const listeners = new Map<string, () => void>();
+    const fake = {
+      readyState: 'loading',
+      documentElement: document.documentElement,
+      body: document.body,
+      activeElement: null,
+      querySelectorAll: (s: string) => document.querySelectorAll(s),
+      addEventListener: (type: string, fn: () => void) => listeners.set(type, fn),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    let batch: ((records: unknown[]) => void) | undefined;
+    class Observer {
+      constructor(fn: (records: unknown[]) => void) {
+        batch = fn;
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    // with one there is no backstop poll, which would find the root by itself
+    class Resize {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    const posts: unknown[][] = [];
+    const changes: unknown[] = [];
+    const source = createObscuringSource({
+      document: fake as never,
+      shadow: createShadowTracker({ proto: {} }),
+      mutationObserver: Observer as never,
+      resizeObserver: Resize as never,
+      onChange: (areas) => posts.push(areas),
+      onDomChange: (records) => changes.push(records),
+    });
+    source.start();
+    const attachField = () => {
+      const host = document.getElementById('h') as HTMLElement;
+      host.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
+    };
+    return { listeners, source, posts, changes, attachField, batch: () => batch?.([]) };
+  };
+
+  it('masks its field within a tick, with no mutation, and says the DOM changed', () => {
+    const s = setup();
+    const before = s.posts.length;
+    s.attachField();
+    vi.advanceTimersByTime(PARSE_MS);
+    expect(s.posts.length).toBeGreaterThan(before);
+    expect(s.posts.at(-1)).toHaveLength(1);
+    expect(s.changes.length).toBeGreaterThan(0);
+    s.source.stop();
+  });
+
+  it('masks it in the batch that follows, and says the DOM changed again', () => {
+    const s = setup();
+    s.attachField();
+    s.batch();
+    expect(s.posts.at(-1)).toHaveLength(1);
+    expect(s.changes).toHaveLength(2);
+    s.source.stop();
+  });
+
+  it('sweeps the whole document once it is parsed, wherever the host is', () => {
+    const s = setup();
+    const early = document.createElement('div');
+    document.body.prepend(early); // never on the path
+    early.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
+    vi.advanceTimersByTime(PARSE_MS * 3);
+    expect(s.posts.at(-1) ?? []).toHaveLength(0);
+    s.listeners.get('DOMContentLoaded')?.();
+    expect(s.posts.at(-1)).toHaveLength(1);
+    s.source.stop();
+  });
+
+  it('leaves no timer or listener behind when stopped while loading', () => {
+    const s = setup();
+    s.source.stop();
+    expect(s.listeners.has('DOMContentLoaded')).toBe(false);
+    vi.advanceTimersByTime(PARSE_MS * 3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

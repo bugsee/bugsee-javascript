@@ -1,0 +1,88 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest';
+import { createObscuringComposer } from './obscuring-composer';
+import { createShadowTracker } from './shadow-roots';
+
+// A shadow root found after the frame in it has loaded (#920): nothing heard that load.
+const made: Array<{ stop(): void }> = [];
+afterEach(() => {
+  for (const c of made.splice(0)) c.stop();
+  document.body.innerHTML = '';
+});
+
+/** A frame whose window is cross-origin: reading its document throws. */
+const frameIn = (root: ShadowRoot) => {
+  const el = root.appendChild(document.createElement('iframe'));
+  const win = {
+    parent: window,
+    get document(): unknown {
+      throw new Error('cross-origin');
+    },
+  };
+  Object.defineProperty(el, 'contentWindow', { value: win });
+  el.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;
+  Object.defineProperty(el, 'offsetWidth', { value: 100 });
+  Object.defineProperty(el, 'offsetHeight', { value: 100 });
+  return win;
+};
+const report = (source: object) => {
+  const event = new MessageEvent('message', {
+    data: {
+      __bugsee_secure_bubble: 1,
+      n: 'child',
+      q: 1,
+      areas: [{ type: 'text', top: 5, left: 6, bottom: 7, right: 8 }],
+    },
+  });
+  Object.defineProperty(event, 'source', { value: source });
+  window.dispatchEvent(event);
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+const setup = () => {
+  const shadow = createShadowTracker({ proto: {} }); // nothing sees `attachShadow`: as with a declared root
+  const host = document.body.appendChild(document.createElement('div'));
+  const composer = createObscuringComposer({
+    document: document as never,
+    window: window as never,
+    isTopFrame: true,
+    shadow,
+  });
+  made.push(composer);
+  /** The root is found, and the page then changes. */
+  const find = async () => {
+    shadow.discover(host);
+    document.body.append(document.createElement('p'));
+    await settle();
+  };
+  return { shadow, host, composer, find };
+};
+const whole = [expect.objectContaining({ top: 0, left: 0, bottom: 100, right: 100 })];
+
+describe('a frame in a root found late', () => {
+  it('is masked whole until its script reports', async () => {
+    const s = setup();
+    s.composer.start();
+    const win = frameIn(s.host.attachShadow({ mode: 'open' }));
+    await s.find();
+    expect(s.composer.snapshot()).toEqual(whole);
+    report(win);
+    expect(s.composer.snapshot()).toEqual([expect.objectContaining({ top: 7, left: 8 })]);
+  });
+
+  it('that reported before the root was found is placed, not masked whole', async () => {
+    const s = setup();
+    s.composer.start();
+    const win = frameIn(s.host.attachShadow({ mode: 'open' }));
+    report(win);
+    await s.find();
+    expect(s.composer.snapshot()).toEqual([expect.objectContaining({ top: 7, left: 8 })]);
+  });
+
+  it('in a root that was there at start is left to the rules for a page already loaded', async () => {
+    const s = setup();
+    frameIn(s.host.attachShadow({ mode: 'open' }));
+    s.composer.start();
+    await s.find();
+    expect(s.composer.snapshot()).toEqual([]);
+  });
+});
