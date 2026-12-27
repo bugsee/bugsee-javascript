@@ -101,13 +101,13 @@ export interface PendingRing {
   /** How many held rows belong to sessions up to `limit` (a bridge's own and earlier ones). */
   countUpTo(limit: number): number;
   /**
-   * Run `send`, a flush of `session`'s bridge, as the ONE sender on this ring (#863). The ring is shared by the bridges of one page, and a host can
-   * stop one and launch the next from inside the first one's `onError`: without turns, the new `hello` would cross between the rows of the old
-   * flush. Re-entrant for the same session. When the outermost `send` returns, the bridge that asked to wait is resumed.
+   * Run `send`, a flush of `session`'s bridge, with `finish` on record while it runs: `finish` sends whatever that flush still owes the wire and is
+   * safe to run from inside `send` (#863). The ring is shared by the bridges of one page, and a host can stop one and launch the next from inside the
+   * first one's `onError`, while rows of the old flush are still to be sent.
    */
-  sending(session: RingSession, send: () => void): void;
-  /** `true` while ANOTHER session is sending: the caller must hold its rows, and `resume` is called once that send has finished (the latest caller wins). */
-  awaitTurn(session: RingSession, resume: () => void): boolean;
+  sending(session: RingSession, finish: () => void, send: () => void): void;
+  /** Before a flush of `session`'s bridge: if ANOTHER session's flush is under way (this call comes from inside it), finish it first. */
+  finishOthers(session: RingSession): void;
   /**
    * The pull flavour of {@link PendingRing.take} (#840): oldest first, rows of ONE session, at most `maxChars` characters of row text
    * (each row costs the length of `encode(row)`, the form it is handed out in, plus one for the separator; `encode` defaults to the row
@@ -250,9 +250,8 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
   // calls an array method (#859).
   const held: SlotList<Held> = createSlotList<Held>();
   let counter = 0;
-  let sender: number | undefined;
-  // Only the latest is kept: it has the highest session id, so its flush takes every earlier session's held rows, oldest first.
-  let waiting: (() => void) | undefined;
+  /** The flush under way, if any. */
+  let underWay: { readonly session: number; readonly finish: () => void } | undefined;
   const heldAt = (i: number): Held => held.get(i);
   const ring: PendingRing = {
     get size(): number {
@@ -335,26 +334,29 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       }
       return count;
     },
-    sending(session, send): void {
-      const outer = sender;
-      sender = session.id;
+    sending(session, finish, send): void {
+      const outer = underWay;
+      underWay = {
+        session: session.id,
+        // A flush nested in one of the same bridge (a post from its stale-rows diagnostic) adds to it: what the outer one owes is older.
+        finish:
+          outer === undefined
+            ? finish
+            : (): void => {
+                outer.finish();
+                finish();
+              },
+      };
       try {
         send();
       } finally {
-        sender = outer;
-        if (outer === undefined) {
-          const next = waiting;
-          waiting = undefined;
-          next?.();
-        }
+        underWay = outer;
       }
     },
-    awaitTurn(session, resume): boolean {
-      if (sender === undefined || sender === session.id) {
-        return false;
+    finishOthers(session): void {
+      if (underWay !== undefined && underWay.session !== session.id) {
+        underWay.finish();
       }
-      waiting = resume;
-      return true;
     },
     peek(now, maxChars, encode = (raw: string): string => raw): Peeked {
       let dropped = 0;

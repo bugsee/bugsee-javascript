@@ -1731,19 +1731,196 @@ describe('createHostBridge — late attach (#838)', () => {
       expect(t.posted.map(id)).toEqual(['helloA', 'byeA', 'x', 'helloB']);
     });
 
-    it('rows waiting for their turn ring no held-rows doorbell, even into an empty ring: they are not waiting for a pull', () => {
+    it('a host that guards re-entry: the chain is bounded by the old rows, and no relaunch is nested inside another', () => {
       const t = setup();
-      let rung = 0;
-      const c = relaunching(t, ['A', 'B'], { onHeld: () => (rung += 1) });
-      c.current().post(row('old'));
+      const ring = createPendingRing();
+      let launches = 0;
+      let busy = false;
+      let nested = 0;
+      let current: Bridge | undefined;
+      const launch = (): void => {
+        launches += 1;
+        const who = String(launches);
+        current = t.make({
+          ring,
+          onError: () => {
+            if (busy) {
+              nested += 1;
+              return;
+            }
+            if (launches > 50) return;
+            busy = true;
+            current?.end();
+            launch();
+            current?.post(hello(who));
+            busy = false;
+          },
+        });
+      };
+      launch();
+      current?.post(row('a1'));
+      current?.post(row('a2'));
+      let sends = 0;
+      t.global.BugseeBridge = {
+        post: () => {
+          sends += 1;
+          throw new Error('always down');
+        },
+      };
+      current?.post(row('x'));
+      // One relaunch per failed old row (`a1`, `a2`, `x`), as before; each new hello fails inside the handler and is ignored by its guard.
+      expect(launches).toBe(4);
+      expect(sends).toBe(6);
+      expect(nested).toBe(3); // the three new hellos only: the old rows' failures were held until their handler had returned
+    });
+
+    it('a failure of an old row sent on behalf of the new client is reported after the handler that launched it returned', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      const log: string[] = [];
+      let a: Bridge;
+      let launched = false;
+      a = t.make({
+        ring,
+        onError: (e: unknown) => {
+          log.push(`enter ${(e as Error).message}`);
+          if (!launched) {
+            launched = true;
+            a.end();
+            t.make({ ring }).post(hello('B'));
+          }
+          log.push('leave');
+        },
+      });
+      a.post(row('a1'));
+      a.post(row('a2'));
+      a.post(row('a3'));
+      failingSink(t, ['a1', 'a2', 'a3', 'x']);
+      a.post(row('x'));
+      expect(log).toEqual([
+        'enter down a1',
+        'leave',
+        'enter down a2',
+        'leave',
+        'enter down a3',
+        'leave',
+        'enter down x',
+        'leave',
+      ]);
+      expect(t.posted.map(id)).toEqual(['helloB']);
+    });
+
+    it('the in-flight row of a stopped session is dropped, and reported, when it can no longer be stamped', () => {
+      const t = setup();
+      const errors: string[] = [];
+      let broken = false;
+      const nonce = {
+        toJSON: (): string => {
+          if (broken) throw new Error('no stamp');
+          return 'n';
+        },
+      };
+      let a: Bridge;
+      a = t.make({
+        nonce: nonce as unknown as string,
+        onError: (e: unknown) => {
+          errors.push((e as Error).message);
+          if (errors.length === 1) {
+            a.end();
+            broken = true;
+          }
+        },
+      });
+      a.post(row('a1'));
+      failingSink(t, ['a1']);
+      a.post(row('x'));
+      expect(t.posted).toEqual([]);
+      expect(errors).toEqual(['down a1', 'no stamp']);
+    });
+
+    it('rows the new client posts and then stops with are all delivered, in order, after the old session', () => {
+      const t = setup();
+      const c = relaunching(t, ['A', 'B'], {
+        onLaunch: (b) => {
+          b.post(row('b1'));
+          for (let i = 0; i < 300; i += 1) b.post(row(`burst${i}`));
+          b.post(byeRow('B'));
+          b.end();
+        },
+      });
+      c.current().post(row('a1'));
+      c.current().post(row('a2'));
+      failingSink(t, ['a1']);
+      t.timers.shift()?.();
+      const ids = t.posted.map(id);
+      expect(ids.slice(0, 4)).toEqual(['a2', 'byeA', 'helloB', 'b1']);
+      expect(ids).toHaveLength(305);
+      expect(ids.at(-1)).toBe('byeB');
+    });
+
+    it('finishes rows of an earlier session and then its own, the in-flight row included, before the new hello', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      const first = t.make({ ring });
+      first.post('{"b":2,"k":"report","i":"r0"}'); // survives its stop
+      first.end();
+      let a: Bridge;
+      let b: Bridge | undefined;
+      a = t.make({
+        ring,
+        onError: () => {
+          if (b === undefined) {
+            a.post(byeRow('A'));
+            a.end();
+            b = t.make({ ring });
+            b.post(hello('B'));
+          }
+        },
+      });
+      a.post('{"b":2,"k":"report","i":"r1"}');
+      t.global.BugseeBridge = {
+        post: (raw) => {
+          if (id(raw) === 'r0') throw new Error('down');
+          t.posted.push(raw);
+        },
+      };
+      a.post(row('x'));
+      // `x` after A's `bye`: the earlier session's rows used up one take, so the `bye` leaves with A's own, as after a stop without a relaunch.
+      expect(t.posted.map(id)).toEqual(['r1', 'byeA', 'x', 'helloB']);
+    });
+
+    it('a relaunch from a flush nested in the stale-rows diagnostic still sends the outer in-flight row first', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      let a: Bridge;
+      let reports = 0;
+      let relaunched = false;
+      a = t.make({
+        ring,
+        onError: (e: unknown) => {
+          if ((e as { kind?: string }).kind === 'stale_rows_dropped') {
+            a.post(row('y')); // flushes `h`, held during the outer flush, and that send fails
+          } else if (!relaunched) {
+            relaunched = true;
+            reports += 1;
+            a.end();
+            t.make({ ring }).post(hello('B'));
+          }
+        },
+      });
+      a.post(row('old'));
       t.tick(60_000);
-      c.current().post(hello('A'));
-      expect(rung).toBe(1);
-      t.attach();
-      // The flush reports the aged row; the stop and relaunch from there find the ring empty (`byeA` goes straight out, `helloB` waits).
-      for (const fire of t.timers.splice(0)) fire(); // the first chain was replaced by a newer one: fire both
-      expect(t.posted.map(id)).toEqual(['helloA', 'byeA', 'helloB']);
-      expect(rung).toBe(1);
+      a.post(row('a1'));
+      t.global.BugseeBridge = {
+        post: (raw) => {
+          if (id(raw) === 'h') throw new Error('down');
+          t.posted.push(raw);
+          if (id(raw) === 'a1') a.post(row('h'));
+        },
+      };
+      a.post(row('x'));
+      expect(reports).toBe(1);
+      expect(t.posted.map(id)).toEqual(['a1', 'x', 'y', 'helloB']);
     });
 
     it('a new client whose sink is not there yet keeps its rows for its own retry', () => {

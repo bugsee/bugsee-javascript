@@ -15,6 +15,7 @@ import {
   type PendingRing,
 } from './pending-ring';
 import { bindSink } from './pinned-bind';
+import { createSlotList, type SlotList } from './slot-list';
 
 export { DEFAULT_MAX_BUFFER };
 // The JS→native channel across the WebView boundary. Two host shapes
@@ -315,67 +316,106 @@ export function createHostBridge(opts?: {
     }
   };
   let flushing = false;
-  /** This bridge's turn came: the flush it could not run while another bridge was sending (#863). */
-  // Asked to wait only with a sink in hand (`post`, or a flush given one), and a sink once resolved stays pinned: it is there.
-  const resume = (): void => flush(resolve() as (raw: string) => void);
   const flush = (sink: (raw: string) => void, inFlight?: { raw: string | undefined }): void => {
-    if (ring.awaitTurn(session, resume)) {
-      return; // a retry timer or `end()` while another bridge is still sending: nothing of this one may cross in between
-    }
-    // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
-    // posted again) waits for the next flush instead of being retaken here, which would never end.
-    // Only this bridge's own sessions (and earlier ones): a replacement session's rows (another transport, a sink that is not there yet) are
-    // for ITS bridge, and this sink must never carry them.
-    const budget = ring.countUpTo(session.id);
-    if (budget === 0) {
-      return;
-    }
     if (flushing) {
       // A retry that fired from inside the sink (a page timer run synchronously): a nested flush would take the next session's rows while this
       // one's batch is still being sent and interleave them. It is dropped, not queued: what it would send is what the outer flush is sending,
       // and rows that arrive meanwhile were armed by the `post` that held them.
       return;
     }
-    // The turn lasts for the WHOLE flush, the in-flight row and the trailing `bye` included, not only for the loop over the batch.
-    ring.sending(session, () => drainHeld(sink, budget, inFlight));
-  };
-  const drainHeld = (
-    sink: (raw: string) => void,
-    held: number,
-    inFlight?: { raw: string | undefined },
-  ): void => {
-    flushing = true;
-    let budget = held;
+    // Another bridge's flush is under way, so this one was reached from inside it (a stop and relaunch in its `onError`): everything it still owes
+    // goes out first, through ITS sink, and only then this bridge's rows (#863). Nothing waits, so a host's own re-entry guard still covers every send.
+    ring.finishOthers(session);
+    // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
+    // posted again) waits for the next flush instead of being retaken here, which would never end.
+    // Only this bridge's own sessions (and earlier ones): a replacement session's rows (another transport, a sink that is not there yet) are
+    // for ITS bridge, and this sink must never carry them.
+    let budget = ring.countUpTo(session.id);
+    if (budget === 0) {
+      return;
+    }
     let dropped = 0;
-    try {
-      for (
-        let taken = ring.take(clock(), session.id);
-        taken !== undefined;
-        taken = ring.take(clock(), session.id)
-      ) {
-        dropped += taken.dropped;
-        // A counted loop over the list (never `for...of`, which reads the page-owned `Array.prototype[Symbol.iterator]`: #859).
-        for (let i = 0; i < taken.rows.length; i += 1) {
-          send(sink, taken.rows.get(i));
-        }
-        budget -= taken.rows.length + taken.dropped;
-        if (budget <= 0) {
-          break;
+    let batch: SlotList<string> | undefined;
+    let next = 0;
+    // While another bridge is running `finish`, the host is already inside a handler this flush called (that is where the other bridge came from),
+    // possibly inside its `launch()`. Calling it again there could nest a second relaunch in the first: failures wait for this flush to report them.
+    let borrowed = false;
+    const failures = createSlotList<unknown>();
+    const sendOld = (raw: string): void => {
+      try {
+        sink(raw);
+      } catch (error) {
+        if (borrowed) {
+          failures.push(error);
+        } else {
+          onError(error);
         }
       }
-    } finally {
-      flushing = false;
-    }
+    };
+    /** Send what this flush has left. The cursor moves BEFORE each send, so it can be re-entered from inside one. */
+    const sendBatches = (): void => {
+      for (;;) {
+        // A counted walk over the list (never `for...of`, which reads the page-owned `Array.prototype[Symbol.iterator]`: #859).
+        if (batch !== undefined && next < batch.length) {
+          const at = next;
+          next += 1;
+          sendOld(batch.get(at));
+          continue;
+        }
+        const taken = budget > 0 ? ring.take(clock(), session.id) : undefined;
+        if (taken === undefined) {
+          return;
+        }
+        dropped += taken.dropped;
+        budget -= taken.rows.length + taken.dropped;
+        batch = taken.rows;
+        next = 0;
+      }
+    };
+    /** A flush that stopped this session (from `onError`): the row whose post started it goes out NOW, before the queued `bye`. */
+    const sendInFlight = (): void => {
+      if (ended && inFlight?.raw !== undefined) {
+        const row = inFlight.raw;
+        inFlight.raw = undefined;
+        const text = stampOrDrop(row);
+        if (text !== undefined) {
+          sendOld(text);
+        }
+      }
+    };
+    const finish = (): void => {
+      const before = borrowed;
+      borrowed = true;
+      try {
+        sendBatches();
+        sendInFlight();
+      } finally {
+        borrowed = before;
+      }
+    };
+    ring.sending(session, finish, () => {
+      flushing = true;
+      try {
+        sendBatches();
+      } finally {
+        flushing = false;
+      }
+      reportAndSettle(sink, dropped, sendInFlight);
+      while (failures.length > 0) {
+        onError(failures.removeAt(0));
+      }
+    });
+  };
+  const reportAndSettle = (
+    sink: (raw: string) => void,
+    dropped: number,
+    sendInFlight: () => void,
+  ): void => {
     if (dropped > 0) {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
       onError({ kind: 'stale_rows_dropped', count: dropped } satisfies StaleRowsDropped);
     }
-    if (ended && inFlight?.raw !== undefined) {
-      // The flush ran `onError`, which stopped this session: the row whose post started it goes out NOW, before the queued `bye` below.
-      const row = inFlight.raw;
-      inFlight.raw = undefined;
-      sendNew(sink, row);
-    }
+    sendInFlight();
     // What is left is judged for THIS bridge's sessions only: a newer session's held rows are not a reason to retry or to loop here.
     if (ring.countUpTo(session.id) === 0) {
       leftoverTries = 0;
@@ -497,12 +537,6 @@ export function createHostBridge(opts?: {
         return;
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
-      // Another bridge is in the middle of its flush and this post came from its `onError` (a stop and relaunch there): this row waits, so the
-      // old session is complete on the wire before the new one starts (#863). No doorbell: the row is not waiting for a pull.
-      if (ring.awaitTurn(session, resume)) {
-        hold(raw);
-        return;
-      }
       // A flush that stops this session from `onError` sends THIS row itself, ahead of the `bye` it queued: it was posted before the stop,
       // and neither held (a newer session's take would carry it over ITS transport) nor sent after the end marker.
       const inFlight = { raw: raw as string | undefined };

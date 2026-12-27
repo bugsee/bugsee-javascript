@@ -46,8 +46,8 @@ const createPendingRing = (
     push: (session, raw, at) => ring.push(session, raw, at),
     endSession: (session) => ring.endSession(session),
     countUpTo: (limit) => ring.countUpTo(limit),
-    sending: (session, send) => ring.sending(session, send),
-    awaitTurn: (session, resume) => ring.awaitTurn(session, resume),
+    sending: (session, finish, send) => ring.sending(session, finish, send),
+    finishOthers: (session) => ring.finishOthers(session),
     take: (now, limit) => plain(ring.take(now, limit)),
     peek: (now, maxChars, encode) => {
       const peeked = ring.peek(now, maxChars, encode);
@@ -929,68 +929,60 @@ describe('classifyRow reads the same kinds the RegExp did, without a RegExp', ()
   });
 });
 
-describe('createPendingRing — one sender at a time (#863)', () => {
+describe('createPendingRing — a flush under way (#863)', () => {
   const two = () => {
     const ring = createRealRing();
     return { ring, a: ring.beginSession('k'), b: ring.beginSession('k') };
   };
 
-  it('nobody waits while nothing is sending', () => {
-    const { ring, b } = two();
-    const resume = vi.fn();
-    expect(ring.awaitTurn(b, resume)).toBe(false);
-    ring.sending(b, () => {});
-    expect(resume).not.toHaveBeenCalled();
+  it('there is nothing to finish while nothing is being sent, before or after a send', () => {
+    const { ring, a, b } = two();
+    const finish = vi.fn();
+    ring.finishOthers(b);
+    ring.sending(a, finish, () => {});
+    ring.finishOthers(b);
+    expect(finish).not.toHaveBeenCalled();
   });
 
-  it('another session waits while one is sending and is resumed once, after the send', () => {
+  it("another session finishes the send under way; the sender's own session never does", () => {
+    const { ring, a, b } = two();
+    const finish = vi.fn();
+    ring.sending(a, finish, () => {
+      ring.finishOthers(a);
+      expect(finish).not.toHaveBeenCalled();
+      ring.finishOthers(b);
+      expect(finish).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('a nested send of the same session is finished after the outer one, and the outer record returns', () => {
     const { ring, a, b } = two();
     const order: string[] = [];
-    ring.sending(a, () => {
-      expect(ring.awaitTurn(b, () => order.push('resume'))).toBe(true);
-      order.push('end of send');
-    });
-    expect(order).toEqual(['end of send', 'resume']);
-    ring.sending(a, () => {});
-    expect(order).toHaveLength(2);
+    ring.sending(
+      a,
+      () => order.push('outer'),
+      () => {
+        ring.sending(
+          a,
+          () => order.push('inner'),
+          () => ring.finishOthers(b),
+        );
+        order.push('-');
+        ring.finishOthers(b);
+      },
+    );
+    expect(order).toEqual(['outer', 'inner', '-', 'outer']);
   });
 
-  it('the sender itself never waits, and a nested send of its own does not end the turn', () => {
+  it('a send that throws leaves nothing on record', () => {
     const { ring, a, b } = two();
-    const order: string[] = [];
-    ring.sending(a, () => {
-      expect(ring.awaitTurn(a, () => order.push('own'))).toBe(false);
-      ring.awaitTurn(b, () => order.push('resume'));
-      ring.sending(a, () => order.push('nested'));
-      order.push('after nested');
-      expect(ring.awaitTurn(b, () => order.push('resume'))).toBe(true);
-    });
-    expect(order).toEqual(['nested', 'after nested', 'resume']);
-  });
-
-  it('only the latest waiter is resumed', () => {
-    const { ring, a, b } = two();
-    const c = ring.beginSession('k');
-    const first = vi.fn();
-    const second = vi.fn();
-    ring.sending(a, () => {
-      ring.awaitTurn(b, first);
-      ring.awaitTurn(c, second);
-    });
-    expect(first).not.toHaveBeenCalled();
-    expect(second).toHaveBeenCalledTimes(1);
-  });
-
-  it('a send that throws still ends the turn and resumes the waiter', () => {
-    const { ring, a, b } = two();
-    const resume = vi.fn();
+    const finish = vi.fn();
     expect(() =>
-      ring.sending(a, () => {
-        ring.awaitTurn(b, resume);
+      ring.sending(a, finish, () => {
         throw new Error('boom');
       }),
     ).toThrow('boom');
-    expect(resume).toHaveBeenCalledTimes(1);
-    expect(ring.awaitTurn(b, resume)).toBe(false);
+    ring.finishOthers(b);
+    expect(finish).not.toHaveBeenCalled();
   });
 });

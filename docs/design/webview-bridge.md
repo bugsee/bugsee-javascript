@@ -424,10 +424,12 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   inside a flush does not recall the rows that flush already took: they are still delivered, ahead of the `bye` that waits behind them. The
   retry chain of a stopped bridge ends at its next tick (`retry` returns once `end()` ran; old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
   once from `end()` when a sink exists.
-- **One sender at a time, across bridges (#863).** The ring is shared by the bridges of a page, so it gives them turns. A flush is the only sender
-  until it returns (its batch, the in-flight row, the trailing `bye`). A client launched from that flush's `onError` holds its rows, rings no
-  held-rows doorbell, and flushes as soon as the turn ends, on the same stack: every row of the old session reaches native before the new `hello`.
-  Only the latest bridge to wait is resumed; its flush takes all earlier sessions' held rows, oldest first.
+- **A relaunch from inside a flush (#863).** The ring is shared by the bridges of a page and records the flush under way. A flush of another bridge,
+  which can only be reached from inside it (a stop and relaunch in its `onError`), first finishes what the old flush still owes (its batches, and the
+  in-flight row if its session ended), through the OLD bridge's sink, then takes the ring as usual: the old session's `bye` and then the new `hello`.
+  Nothing is deferred to a later callback, so a host's own re-entry guard covers every send it covered before. A send that fails while another bridge
+  is doing this is reported by the old flush after control returns to it, not from inside the new `launch()`. On a different declared transport the
+  new bridge still drops the old session's held `bye` (`beginSession`), as before.
 
 ## 12b. The late transport: pull + doorbell (#840)
 
