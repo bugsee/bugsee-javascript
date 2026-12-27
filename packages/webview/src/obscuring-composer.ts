@@ -1267,7 +1267,13 @@ export function createObscuringComposer(opts: {
     // A direct child that cannot be placed (a late-inserted one, an exotic tree) must not be dropped, its fields would go
     // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign and rejected.
     let arrived = false;
-    if (pending.size !== 0 && !isFrameWindow(e.source)) {
+    // only a window that can be in a pending frame is looked up, because the lookup reads them: a child of this one, or (one that replaced its own `parent`) a readable one
+    if (
+      pending.size !== 0 &&
+      e.source !== self &&
+      (isDirectChild(e.source) || documentOf(e.source) !== undefined) &&
+      !isFrameWindow(e.source)
+    ) {
       const el = pendingHolding(e.source);
       if (el !== undefined) {
         if (data.b === 1 && data.areas.length === 0) {

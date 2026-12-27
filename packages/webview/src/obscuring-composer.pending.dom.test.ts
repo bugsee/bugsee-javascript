@@ -64,6 +64,17 @@ const frame = (attrs: Record<string, string> = { src: 'https://other.test/a' }, 
   return { el, win, state, report, add: () => void document.body.appendChild(el) };
 };
 
+/** A readable document with one password field, in a window the parent can attach to. */
+const readable = (f: ReturnType<typeof frame>) => {
+  const doc = document.implementation.createHTMLDocument('');
+  const field = doc.body.appendChild(doc.createElement('input'));
+  field.type = 'password';
+  field.getBoundingClientRect = () =>
+    ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+  Object.assign(f.win, { addEventListener: () => {}, removeEventListener: () => {} });
+  f.state.doc = doc;
+};
+
 const compose = (extra: Record<string, unknown> = {}) => {
   const pushed: unknown[][] = [];
   const loads: Array<(e: unknown) => void> = [];
@@ -249,6 +260,28 @@ describe('what ends it (#921)', () => {
     expect(queries).not.toHaveBeenCalled();
   });
 
+  const post = (source: unknown) => {
+    const event = new MessageEvent('message', { data: { __bugsee_secure_bubble: 1, areas: [] } });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+  };
+
+  it('a bubble from a window that cannot be in a pending frame reads none of them', () => {
+    const { f } = pendingOne();
+    post(window); // the page to itself
+    post({ parent: {} }); // another page's window: not a child, not readable
+    post(null);
+    expect(f.state.reads).toBe(0);
+  });
+
+  it('a readable child that replaced its own parent still ends its pending state by reporting', () => {
+    const { c, f } = pendingOne();
+    readable(f);
+    (f.win as { parent: unknown }).parent = {};
+    f.report([INSIDE]);
+    expect(c.snapshot()).toEqual([PLACED]);
+  });
+
   it('a report while a frame cannot be read is reported, not thrown', () => {
     const onError = vi.fn();
     const { f } = pendingOne({ onError });
@@ -286,12 +319,11 @@ describe('what ends it (#921)', () => {
 
   it('its trusted load, with a readable document: read as today, and pushed', () => {
     const { c, pushed, load, f } = pendingOne();
-    const inner = document.implementation.createHTMLDocument('');
-    f.state.doc = inner;
+    readable(f);
     load(f.el);
     expect(f.state.reads).toBeGreaterThan(0);
     expect(c.snapshot()).toEqual(pushed.at(-1));
-    expect(c.snapshot()).not.toContainEqual(WHOLE);
+    expect(c.snapshot()).toEqual([PLACED]); // attached to: its field is masked, neither the frame nor the whole view
   });
 
   it('a load the page dispatched itself changes nothing and reads nothing', () => {
