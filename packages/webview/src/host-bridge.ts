@@ -384,14 +384,9 @@ export function createHostBridge(opts?: {
       }
     };
     const finish = (): void => {
-      const before = borrowed;
-      borrowed = true;
-      try {
-        sendBatches();
-        sendInFlight();
-      } finally {
-        borrowed = before;
-      }
+      borrowed = true; // never cleared: after this, the flush has nothing left to send
+      sendBatches();
+      sendInFlight();
     };
     ring.sending(session, finish, () => {
       flushing = true;
