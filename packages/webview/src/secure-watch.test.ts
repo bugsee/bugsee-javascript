@@ -466,6 +466,107 @@ describe('a signal waits one frame, so that a collection already on its way wins
     expect(moved).not.toHaveBeenCalled();
   });
 
+  // #937: a request left pending keeps an off-screen frame rendering in WebKit
+  const counted = () => {
+    const pending = new Map<number, () => void>();
+    let next = 0;
+    const made = make({
+      requestAnimationFrame: (run: () => void) => {
+        next += 1;
+        pending.set(next, run);
+        return next;
+      },
+      cancelAnimationFrame: (handle: unknown) => void pending.delete(handle as number),
+    });
+    const el = element(rect(20));
+    made.watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(100);
+    const signal = () =>
+      own()
+        .at(-1)
+        ?.fire([{ target: el, boundingClientRect: rect(200) }]);
+    return { ...made, pending, signal };
+  };
+
+  it('leaves no frame requested when the timer wins', () => {
+    const { moved, pending, signal } = counted();
+    signal();
+    expect(pending.size).toBe(1);
+    vi.advanceTimersByTime(100);
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(pending.size).toBe(0);
+  });
+
+  it('leaves no frame requested after stop()', () => {
+    const { watch, pending, signal } = counted();
+    signal();
+    watch.stop();
+    expect(pending.size).toBe(0);
+  });
+
+  it('cancels nothing once the frame has come', () => {
+    const cancel = vi.fn();
+    const frames: Array<() => void> = [];
+    const { watch, moved } = make({
+      requestAnimationFrame: (run: () => void) => frames.push(run),
+      cancelAnimationFrame: cancel,
+    });
+    const el = element(rect(20));
+    watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(100);
+    own()
+      .at(-1)
+      ?.fire([{ target: el, boundingClientRect: rect(200) }]);
+    frames[0]?.();
+    watch.stop();
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('a cancel that throws costs nothing', () => {
+    const { watch, moved } = make({
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {
+        throw new Error('page');
+      },
+    });
+    const el = element(rect(20));
+    watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(100);
+    own()
+      .at(-1)
+      ?.fire([{ target: el, boundingClientRect: rect(200) }]);
+    expect(() => vi.advanceTimersByTime(100)).not.toThrow();
+    expect(moved).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels with the callback of the realm as it was when the module was loaded', async () => {
+    vi.resetModules();
+    const cancelled: unknown[] = [];
+    vi.stubGlobal('requestAnimationFrame', () => 7);
+    vi.stubGlobal('cancelAnimationFrame', (handle: unknown) => void cancelled.push(handle));
+    const fresh = await import('./secure-watch');
+    const planted = vi.fn();
+    vi.stubGlobal('cancelAnimationFrame', planted);
+    const el = element(rect(20));
+    const watch = fresh.createSecureWatch({
+      document,
+      busy: () => false,
+      moved: () => {},
+      intersectionObserver: FakeObserver as never,
+    });
+    watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(100);
+    own()
+      .at(-1)
+      ?.fire([{ target: el, boundingClientRect: rect(200) }]);
+    vi.advanceTimersByTime(100);
+    expect(cancelled).toEqual([7]);
+    expect(planted).not.toHaveBeenCalled();
+    watch.stop();
+    vi.unstubAllGlobals();
+  });
+
   const unusable = [
     ['missing', null],
     [

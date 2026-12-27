@@ -237,12 +237,23 @@ BugseeWebViewFrame.launch();
     }
   });
 
-  it('a page that cleared every timer is still covered for a bounded time only', async () => {
-    const page = await boot(src('/no-timers'));
+  // #937: nothing but the timer watches the bound, so a page without one keeps the frame covered until the parser gets on
+  it.each([
+    ['a page that cleared every timer', '/no-timers', undefined],
+    [
+      'a setTimeout replaced before the script runs',
+      '/dead-set-timeout',
+      () => {
+        if (location.pathname === '/dead-set-timeout') window.setTimeout = (() => 0) as never;
+      },
+    ],
+  ])('%s keeps the stalled frame covered, until the parser gets to the end', async (_n, path, before) => {
+    const page = await boot(src(path), before);
     try {
-      await sleep(page, 1200);
+      await sleep(page, 4000);
       expect(covers(await snapshot(page), WHOLE)).toBe(true);
-      await sleep(page, 2800);
+      release();
+      await sleep(page, 500);
       expect(await snapshot(page)).toEqual([]);
     } finally {
       release();
@@ -250,15 +261,37 @@ BugseeWebViewFrame.launch();
     }
   });
 
-  it('a setTimeout replaced before the script runs (after document.open) does not leave the frame covered for good', async () => {
-    const page = await boot(src('/dead-set-timeout'), () => {
-      if (location.pathname === '/dead-set-timeout') window.setTimeout = (() => 0) as never;
+  it.each([
+    '/field',
+    '/stall-nothing',
+    '/nothing',
+  ])('%s: no animation frame is left requested in the child frame', async (path) => {
+    const page = await boot(src(path), () => {
+      if (window === window.top) return;
+      const pending = new Set<number>();
+      const ask = window.requestAnimationFrame.bind(window);
+      const cancel = window.cancelAnimationFrame.bind(window);
+      (window as unknown as { __pending: Set<number> }).__pending = pending;
+      window.requestAnimationFrame = (run) => {
+        const handle = ask((at) => {
+          pending.delete(handle);
+          run(at);
+        });
+        pending.add(handle);
+        return handle;
+      };
+      window.cancelAnimationFrame = (handle) => {
+        pending.delete(handle);
+        cancel(handle);
+      };
     });
     try {
       await sleep(page, 1200);
-      expect(covers(await snapshot(page), WHOLE)).toBe(true);
-      await sleep(page, 2800);
-      expect(await snapshot(page)).toEqual([]);
+      const child = page.frames().find((f) => f.url().endsWith(path)) as Frame;
+      const pending = await child.evaluate(
+        () => (window as unknown as { __pending: Set<number> }).__pending.size,
+      );
+      expect(pending).toBe(0);
     } finally {
       release();
       await page.close();
