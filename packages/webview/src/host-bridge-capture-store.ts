@@ -3,6 +3,7 @@ import type { FileType } from '@bugsee/protocol';
 import { JSONParse, MathAbs, resolveTimeOrigin } from '@bugsee/util';
 import { MAX_DATE_MS } from './frame-capture';
 import type { HostBridge } from './host-bridge';
+import { ownOptions } from './own-options';
 import { encode, entryMessage } from './protocol';
 
 // The `CaptureStore` swap that makes the WebView SDK a pure streaming source.
@@ -53,27 +54,30 @@ const pairedMono = (type: FileType, serialized: string): 'open' | 'close' | unde
  *  store logic to core's transport-agnostic `createStreamingCaptureStore`; the WebView specifics are the
  *  bridge sink + the WebView wire codec (`encode(entryMessage(...))`). */
 export function createHostBridgeCaptureStore(opts: HostBridgeCaptureStoreOptions): CaptureStore {
-  const { bridge } = opts;
+  // A null-prototype copy: this object holds the host bridge, and reading a member it lacks (`timeOrigin`, `now`) would walk into `Object.prototype`, whose getter
+  // (planted by the page) would run with `this` = it, and with it `bridge.post` (stamped with the capture nonce) (#859).
+  const options = ownOptions(opts) as HostBridgeCaptureStoreOptions;
+  const { bridge } = options;
   // The envelope's `o` is read ONCE, and native drops every row that has none: an engine without `performance.timeOrigin` (or with a zero or
   // non-number one) gets the wall clock minus `performance.now()`, and a value outside the JS date range is replaced the same way (as the
   // sub-frame sink does).
   const perf = (
     globalThis as unknown as { performance?: { now?: () => number; timeOrigin?: unknown } }
   ).performance;
-  const resolved = opts.timeOrigin ?? resolveTimeOrigin(perf);
+  const resolved = options.timeOrigin ?? resolveTimeOrigin(perf);
   const timeOrigin =
     MathAbs(resolved) <= MAX_DATE_MS
       ? resolved
-      : Date.now() - (opts.now?.() ?? (typeof perf?.now === 'function' ? perf.now() : 0));
+      : Date.now() - (options.now?.() ?? (typeof perf?.now === 'function' ? perf.now() : 0));
   return createStreamingCaptureStore({
     post: (raw) => bridge.post(raw),
     // Provenance (`redacted`) is carried through by the core store per the injected redactedFor.
     encodeEntry: (e) => encode(entryMessage(e)),
-    now: opts.now,
+    now: options.now,
     timeOrigin,
-    seq: opts.seq,
-    paused: opts.paused,
-    redactedFor: opts.redactedFor,
+    seq: options.seq,
+    paused: options.paused,
+    redactedFor: options.redactedFor,
     pairedMono,
   });
 }

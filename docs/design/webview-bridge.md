@@ -506,6 +506,26 @@ WebView and not per copy. `control()` uses the current launch's token, which is 
 `__bugsee_bridge` (already true for late injection). `sink()` is callable by any page script, like `snapshot()`, and only says which transport is in use; `drain` needs the `controlNonce`, so a page that
 has not seen the injected options cannot read or consume held rows, except a page that tampered with built-ins (`Object.keys` and the like) BEFORE the bundle was injected, which can see the options object as the bundle reads it (the stated limit above) (a page-planted sink on a late Android page could still receive new ones). Where the host declares a `webkit` transport the sink exists from the start and nothing is held, so there is nothing to drain. A forged doorbell costs one rate-limited read.
 
+## 12c. Threat model for the page: what is defended, and the stated limit (#859)
+
+**Defended.** A script of the PAGE runs in the SDK's realm and owns every built-in. The bundle defends against what the page does AFTER it loaded (true of a
+document-start copy, which runs before any page script). The nonces (the capture nonce stamped as `"n"` on every row, the control nonce, the native secret, the drain
+secret), the JS-minted control token published on `hello`, the held rows, the ring, the per-global bridge slot, the host bridge handle and the live client are never handed to
+page-patchable code. The rules the code follows on that path:
+
+- No `for...of`, spread, destructuring of arrays, array/string/Object/JSON/Function method call, `RegExp`, or template coercion on a value that holds or is derived from a secret: counted loops, a null-prototype
+  `SlotList` for the ring, rows classified with pinned string methods BEFORE they are stamped (a regex match updates the realm-wide `RegExp.lastMatch`/`$_`, readable with no patching at all).
+- Prototype methods that must touch such a value are pinned at load as `@bugsee/util` intrinsics (`StringPrototype*`, `FunctionPrototypeBind`, `WeakMapPrototype*`, `ObjectPrototypePropertyIsEnumerable`) and applied with `ReflectApply`.
+- Any object the SDK builds that holds a secret is null-prototype (options bags through `ownOptions`, the hello message, the bridge slot, the `launch()` progress record, the resolved launch options), so a read of an absent member, or a write of a new one, cannot reach a getter or setter the page planted on `Object.prototype`.
+- Bindings a page can re-point after load are pinned: the global object (`PinnedGlobalThis`), the `Uint8Array` constructor, `crypto` and its `getRandomValues` (control token).
+
+The proof is `packages/webview/src/launch-page-patch.test.ts`: the whole session (launch, held rows, flush, drain, control, late-port adoption, relaunch, stop) runs under traps
+installed after the modules were loaded, and no trap may ever see a nonce, a secret member, a held-rows holder or the host bridge handle.
+
+**Stated limit.** An EVALUATED or late copy (injected after page script ran) runs after the page and cannot be protected from a page that patched built-ins beforehand; the pinned references it captures are
+already the page's. Native's own checks (the nonce on every row, the origin checks on the late doorbell, the one-time token) are the backstop there. Also not defended: a page that supplies its own `BugseeBridge` before
+native, and designed extension seams reachable from the page (`__BUGSEE__` service manifests), tracked separately.
+
 ## 13. Deferred / open
 
 - **Cordova, HarmonyOS** receivers + channels (D6). The **iOS (WKScriptMessageHandler) channel is BUILT on the
@@ -522,6 +542,13 @@ has not seen the injected options cannot read or consume held rows, except a pag
     MUST treat incoming rects as document-absolute (not viewport).
   - **`.bugsee-show` opt-out — PORTED (slice 4):** the auto-detect secure-input selector excludes
     `.bugsee-show` so an app can keep a password/cc field visible, matching legacy.
+- **KNOWN LIMIT (#879): a sandboxed frame without `allow-scripts` is not masked, on engines that do not inject into it (Android WebView /
+  Chromium; NOT iOS).** A frame whose `sandbox` attribute lacks the `allow-scripts` token can never run the frame script there, so it can
+  never report; at document start, without a native-injected script, it stays legible (a password form works without JS). iOS WKWebView
+  runs injected user scripts even in such a frame, so it reports and is masked by field. With `maskSilentFrames` on it IS masked whole (it never
+  reports), but the option is off for a document-start copy. Planned fix (#879): the composer masks such a frame whole until its window reports, in every mode,
+  whatever the option says (the `sandbox` attribute read case-insensitively, re-evaluated on attribute mutation and navigation,
+  an unreadable attribute failing closed). Also in #879: nested silent frames under a scripted cross-origin intermediate frame.
 - **Bundle-size budget number** (TBD once slice 1 lands).
 - **Sub-frame secure-rect composition (D9 obscuring) — DONE.** Obscuring now runs in EVERY injected frame (the
   legacy `VIEWS_BUBBLE` port — `obscuring-composer.ts`): a sub-frame `postMessage`s its composed VIEWPORT rects up

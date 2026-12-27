@@ -440,4 +440,36 @@ describe('onApplied: the handshake reply has been applied', () => {
     c.control(raw({ session: 'evil', config: { blackout: true } })); // no token: rejected wholesale
     expect(onApplied).not.toHaveBeenCalled();
   });
+
+  it('reads only its own options: a getter planted on Object.prototype never sees the JS-minted token (#859)', () => {
+    const seen: unknown[] = [];
+    const names = [
+      'nativeSecret',
+      'onHostOwned',
+      'onCapture',
+      'onApplied',
+      'onCommand',
+      'onError',
+      'reportTrigger',
+      'auth',
+    ];
+    for (const name of names) {
+      Object.defineProperty(Object.prototype, name, {
+        configurable: true,
+        get(this: unknown) {
+          seen.push(this);
+          return undefined;
+        },
+      });
+    }
+    try {
+      // The launch hands a literal with a JS-minted token and NO native secret: `nativeSecret` is a lookup the literal cannot answer itself.
+      const bc = createBridgeControl({ token: 'JS-TOKEN-SECRET' });
+      bc.control(JSON.stringify({ b: 1, k: 'control', tok: 'JS-TOKEN-SECRET', command: 'flush' }));
+    } finally {
+      for (const name of names)
+        delete (Object.prototype as unknown as Record<string, unknown>)[name];
+    }
+    expect(seen.filter((v) => typeof v === 'object' && v !== null && 'token' in v)).toHaveLength(0);
+  });
 });

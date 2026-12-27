@@ -1,6 +1,7 @@
 import { encodeRequestForMarker, type ReportingRequest, type UploadResult } from '@bugsee/core';
 import { JSONStringify } from '@bugsee/util';
 import type { HostBridge } from './host-bridge';
+import { ownOptions } from './own-options';
 import { encode, entryMessage, reportMessage } from './protocol';
 
 // The WebView report path. A `triggerPipeline` for the core Client:
@@ -37,11 +38,14 @@ export interface WebViewReportPipeline {
 export function createWebViewReportPipeline(
   opts: WebViewReportPipelineOptions,
 ): WebViewReportPipeline {
-  const { bridge, reportTriggerEnabled, seq } = opts;
-  const wallNow = opts.wallNow ?? ((): number => Date.now());
-  const now = opts.now ?? ((): number => performance.now());
-  const timeOrigin = opts.timeOrigin ?? performance.timeOrigin;
-  const redacted = opts.redacted ?? ((): boolean => false);
+  // A null-prototype copy: this object holds the host bridge, and a read of a member it lacks would walk into `Object.prototype`, whose page-planted getter would run with `this` = it, and with it
+  // `bridge.post` (stamped with the capture nonce) (#859).
+  const options = ownOptions(opts) as WebViewReportPipelineOptions;
+  const { bridge, reportTriggerEnabled, seq } = options;
+  const wallNow = options.wallNow ?? ((): number => Date.now());
+  const now = options.now ?? ((): number => performance.now());
+  const timeOrigin = options.timeOrigin ?? performance.timeOrigin;
+  const redacted = options.redacted ?? ((): boolean => false);
 
   return {
     report(request: ReportingRequest): Promise<UploadResult> {

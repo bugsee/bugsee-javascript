@@ -1,4 +1,9 @@
-import { ObjectCreate, ObjectDefineProperty, ObjectGetOwnPropertyDescriptor } from '@bugsee/util';
+import {
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  PinnedGlobalThis,
+} from '@bugsee/util';
 import type { Interceptor } from './contracts';
 import { type FilterStore, FiltersToken } from './filters';
 import { BugseeStatus } from './launch-status';
@@ -135,7 +140,7 @@ type CarrierHost = { [CARRIER_PROPERTY]?: Record<string, BugseeCarrier> };
  * calls on the SAME global return the SAME slot — the mechanism by which duplicated module copies
  * share state. `globalObj` is injectable so tests pass a fresh object instead of the real globalThis.
  */
-export function getCarrier(globalObj: object = globalThis): BugseeCarrier {
+export function getCarrier(globalObj: object = PinnedGlobalThis): BugseeCarrier {
   const host = globalObj as CarrierHost;
   let registry = host[CARRIER_PROPERTY];
   if (registry === undefined) {
@@ -160,7 +165,7 @@ export function getCarrier(globalObj: object = globalThis): BugseeCarrier {
 export function getOrCreateInterceptor<StageMap>(
   name: string,
   factory: () => Interceptor<StageMap>,
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): Interceptor<StageMap> {
   const { interceptors } = getCarrier(globalObj);
   const existing = interceptors.get(name);
@@ -176,7 +181,7 @@ export function getOrCreateInterceptor<StageMap>(
  * The next id of a per-realm sequence (`p1`, `p2`, ...): the counter lives on the carrier, so a stop() and a later launch() in the
  * same document never repeat an id (the interceptors' own counters live on their carrier singletons and behave the same way).
  */
-export function nextCarrierId(prefix: string, globalObj: object = globalThis): string {
+export function nextCarrierId(prefix: string, globalObj: object = PinnedGlobalThis): string {
   const carrier = getCarrier(globalObj);
   carrier.idCounters ??= new Map<string, number>();
   const counters = carrier.idCounters;
@@ -193,7 +198,7 @@ export function nextCarrierId(prefix: string, globalObj: object = globalThis): s
  */
 export function contributeServiceManifest(
   manifest: ServiceManifest,
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): void {
   const carrier = getCarrier(globalObj);
   if (carrier.serviceManifests === undefined) {
@@ -203,17 +208,19 @@ export function contributeServiceManifest(
 }
 
 /** Every service manifest contributed to the carrier, in contribution order (empty if none). */
-export function getServiceManifests(globalObj: object = globalThis): readonly ServiceManifest[] {
+export function getServiceManifests(
+  globalObj: object = PinnedGlobalThis,
+): readonly ServiceManifest[] {
   return getCarrier(globalObj).serviceManifests ?? [];
 }
 
 /** The process-global launched client (Bugsee is a per-process singleton), or undefined if none. */
-export function getCarrierClient<T = unknown>(globalObj: object = globalThis): T | undefined {
+export function getCarrierClient<T = unknown>(globalObj: object = PinnedGlobalThis): T | undefined {
   return getCarrier(globalObj).client as T | undefined;
 }
 
 /** Set (or, with `undefined`, clear) the process-global launched client. */
-export function setCarrierClient(client: unknown, globalObj: object = globalThis): void {
+export function setCarrierClient(client: unknown, globalObj: object = PinnedGlobalThis): void {
   getCarrier(globalObj).client = client;
 }
 
@@ -221,7 +228,7 @@ export function setCarrierClient(client: unknown, globalObj: object = globalThis
  * Clear the process-global client slot, but ONLY if it still holds `client`. A stale `stop()` (called
  * twice, or after a relaunch) must not evict the newer client that has since taken the slot.
  */
-export function clearCarrierClient(client: unknown, globalObj: object = globalThis): void {
+export function clearCarrierClient(client: unknown, globalObj: object = PinnedGlobalThis): void {
   const carrier = getCarrier(globalObj);
   if (carrier.client === client) {
     carrier.client = undefined;
@@ -229,12 +236,12 @@ export function clearCarrierClient(client: unknown, globalObj: object = globalTh
 }
 
 /** The process lifecycle state (Stopped until a launch begins). */
-export function getCarrierStatus(globalObj: object = globalThis): BugseeStatus {
+export function getCarrierStatus(globalObj: object = PinnedGlobalThis): BugseeStatus {
   return getCarrier(globalObj).status ?? BugseeStatus.Stopped;
 }
 
 /** Record the process lifecycle state. */
-export function setCarrierStatus(status: BugseeStatus, globalObj: object = globalThis): void {
+export function setCarrierStatus(status: BugseeStatus, globalObj: object = PinnedGlobalThis): void {
   getCarrier(globalObj).status = status;
 }
 
@@ -243,7 +250,7 @@ export function setCarrierStatus(status: BugseeStatus, globalObj: object = globa
  * there is one (so a killed SDK reads Stopped), else the carrier's (Launching during an async launch,
  * Stopping while the previous client drains, Stopped otherwise).
  */
-export function getProcessStatus(globalObj: object = globalThis): BugseeStatus {
+export function getProcessStatus(globalObj: object = PinnedGlobalThis): BugseeStatus {
   const client = getCarrierClient<{ getStatus(): BugseeStatus }>(globalObj);
   return client !== undefined ? client.getStatus() : getCarrierStatus(globalObj);
 }
@@ -363,7 +370,7 @@ const identityOnlyBindings = (bindings: unknown): Record<string, unknown> | unde
 export function setCarrierLastLaunch(
   appToken: string,
   options: unknown,
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): void {
   const retained: Record<string, unknown> = {};
   if (typeof options === 'object' && options !== null) {
@@ -379,14 +386,14 @@ export function setCarrierLastLaunch(
   // Remember the custom host on the default slot, so a plain relaunch() can find it.
   const host = retained.carrier;
   getCarrier().lastHost =
-    typeof host === 'object' && host !== null && host !== globalThis ? host : undefined;
+    typeof host === 'object' && host !== null && host !== PinnedGlobalThis ? host : undefined;
 }
 
 /**
  * The internal aggregated object (the singleton client's service resolver) for in-process consumers —
  * e.g. the capture pipeline resolving services without importing the Client. Undefined until launched.
  */
-export function getInternal(globalObj: object = globalThis): ServiceResolver | undefined {
+export function getInternal(globalObj: object = PinnedGlobalThis): ServiceResolver | undefined {
   return getCarrierClient<ServiceResolver>(globalObj);
 }
 
@@ -394,7 +401,7 @@ export function getInternal(globalObj: object = globalThis): ServiceResolver | u
  * The process-global redaction filters (the singleton client's `filters` service), for the capture
  * pipeline to read live. Undefined when no client is launched (capture then applies defaults).
  */
-export function getFilters(globalObj: object = globalThis): FilterStore | undefined {
+export function getFilters(globalObj: object = PinnedGlobalThis): FilterStore | undefined {
   return getInternal(globalObj)?.getService(FiltersToken);
 }
 
@@ -417,7 +424,7 @@ const SEALED_LIFECYCLE = new WeakMap<
  * else that is non-configurable (a page plant) is not mistaken for that shape and still throws as before.
  * The owner keeps using {@link getCarrierLifecycleSlot} / {@link setProcessLifecycleEventsListener}.
  */
-export function sealCarrierLifecycleSlot(globalObj: object = globalThis): void {
+export function sealCarrierLifecycleSlot(globalObj: object = PinnedGlobalThis): void {
   const carrier = getCarrier(globalObj);
   if (SEALED_LIFECYCLE.has(carrier)) {
     return;
@@ -447,7 +454,9 @@ export function sealCarrierLifecycleSlot(globalObj: object = globalThis): void {
 }
 
 /** The carrier's lifecycle-listener slot, in the shape the lifecycle emitter reads and writes. */
-export function getCarrierLifecycleSlot(globalObj: object = globalThis): LifecycleListenerSlot {
+export function getCarrierLifecycleSlot(
+  globalObj: object = PinnedGlobalThis,
+): LifecycleListenerSlot {
   const carrier = getCarrier(globalObj);
   const sealed = SEALED_LIFECYCLE.get(carrier);
   if (sealed !== undefined) {
@@ -475,24 +484,24 @@ export function getCarrierLifecycleSlot(globalObj: object = globalThis): Lifecyc
  */
 export function setProcessLifecycleEventsListener(
   listener: LifecycleEventsListener | null,
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): void {
   getCarrierLifecycleSlot(globalObj).set(listener);
 }
 
 /** Whether a blackout is in force process-wide. */
-export function getCarrierBlackout(globalObj: object = globalThis): boolean {
+export function getCarrierBlackout(globalObj: object = PinnedGlobalThis): boolean {
   return getCarrier(globalObj).blackout === true;
 }
 
 /** Record the process-wide blackout state. */
-export function setCarrierBlackout(active: boolean, globalObj: object = globalThis): void {
+export function setCarrierBlackout(active: boolean, globalObj: object = PinnedGlobalThis): void {
   getCarrier(globalObj).blackout = active;
 }
 
 /** The client that owns the process-wide blackout, if any client was ever created on this carrier. */
 export function getCarrierBlackoutOwner(
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): CarrierBlackoutOwner | undefined {
   return getCarrier(globalObj).blackoutOwner;
 }
@@ -500,14 +509,14 @@ export function getCarrierBlackoutOwner(
 /** Make `owner` the client that owns the process-wide blackout (the newest created or launched wins). */
 export function claimCarrierBlackoutOwner(
   owner: CarrierBlackoutOwner,
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): void {
   getCarrier(globalObj).blackoutOwner = owner;
 }
 
 /** The launch that is still being built (async platforms), if any. */
 export function getCarrierPendingLaunch(
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): Promise<unknown> | undefined {
   return getCarrier(globalObj).pendingLaunch;
 }
@@ -515,7 +524,7 @@ export function getCarrierPendingLaunch(
 /** Record (or, with `undefined`, clear) the launch that is still being built. */
 export function setCarrierPendingLaunch(
   pending: Promise<unknown> | undefined,
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): void {
   getCarrier(globalObj).pendingLaunch = pending;
 }
@@ -540,7 +549,7 @@ export interface CarrierRelaunchClaim {
  * is the published one, the claim it REPLACED (an overlapping relaunch still draining) is published again, so a second relaunch ending
  * (a failed one included) never drops the first one's protection; a replaced claim that already ended is skipped.
  */
-export function openCarrierRelaunchClaim(globalObj: object = globalThis): {
+export function openCarrierRelaunchClaim(globalObj: object = PinnedGlobalThis): {
   readonly claim: CarrierRelaunchClaim;
   release(): void;
 } {
@@ -576,7 +585,7 @@ filed, NOT whatever claim is on top of the carrier (an overlapping relaunch's ma
  * stack, because the launch waits (awaits) and must still not take its own claim for a rival's.
  */
 export function getCarrierOwnRelaunchClaim(
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
 ): CarrierRelaunchClaim | undefined {
   const carrier = getCarrier(globalObj);
   return carrier.relaunchOwnLaunch;
@@ -587,7 +596,7 @@ export function getCarrierOwnRelaunchClaim(
  * synchronously, and, given `own` (what {@link getCarrierOwnRelaunchClaim} answered at the launch's entry), for that claim.
  */
 export function getForeignCarrierRelaunchClaim(
-  globalObj: object = globalThis,
+  globalObj: object = PinnedGlobalThis,
   own?: CarrierRelaunchClaim,
 ): CarrierRelaunchClaim | undefined {
   const carrier = getCarrier(globalObj);
@@ -612,22 +621,22 @@ export function runOwnRelaunchLaunch<T>(
 }
 
 /** Whether `relaunch()` is in progress on this carrier (the old client hands its notify backlog over). */
-export function getCarrierRelaunching(globalObj: object = globalThis): boolean {
+export function getCarrierRelaunching(globalObj: object = PinnedGlobalThis): boolean {
   return getCarrier(globalObj).relaunching === true;
 }
 
 /** The failed-relaunch counter a notify hand-over is tied to. */
-export function getCarrierRelaunchEpoch(globalObj: object = globalThis): number {
+export function getCarrierRelaunchEpoch(globalObj: object = PinnedGlobalThis): number {
   return getCarrier(globalObj).relaunchEpoch ?? 0;
 }
 
 /** Record that a `relaunch()` attempt failed: every hand-over issued before now is stale. */
-export function bumpCarrierRelaunchEpoch(globalObj: object = globalThis): void {
+export function bumpCarrierRelaunchEpoch(globalObj: object = PinnedGlobalThis): void {
   const carrier = getCarrier(globalObj);
   carrier.relaunchEpoch = (carrier.relaunchEpoch ?? 0) + 1;
 }
 
 /** Mark `relaunch()` in progress (or finished). */
-export function setCarrierRelaunching(active: boolean, globalObj: object = globalThis): void {
+export function setCarrierRelaunching(active: boolean, globalObj: object = PinnedGlobalThis): void {
   getCarrier(globalObj).relaunching = active;
 }

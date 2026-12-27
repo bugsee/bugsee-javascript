@@ -32,6 +32,38 @@ describe('helloMessage', () => {
   });
 });
 
+describe('helloMessage and a page-owned Object.prototype.toJSON (#859)', () => {
+  it('encoding a hello never hands the JS-minted token to a toJSON planted on Object.prototype', () => {
+    const seen: unknown[] = [];
+    Object.defineProperty(Object.prototype, 'toJSON', {
+      configurable: true,
+      writable: true,
+      value(this: unknown) {
+        seen.push(this);
+        return this;
+      },
+    });
+    let wire = '';
+    try {
+      wire = encode(
+        helloMessage({ sdk: 'x', caps: ['log'], session: 's', token: 'JS-TOKEN-SECRET' }),
+      );
+    } finally {
+      delete (Object.prototype as unknown as Record<string, unknown>).toJSON;
+    }
+    expect(seen.filter((v) => typeof v === 'object' && v !== null && 'tok' in v)).toHaveLength(0);
+    expect(JSON.parse(wire)).toEqual({
+      b: 2,
+      k: 'hello',
+      sdk: 'x',
+      caps: ['log'],
+      session: 's',
+      tok: 'JS-TOKEN-SECRET',
+    });
+    expect(Object.getPrototypeOf(helloMessage({ sdk: 'x', caps: [], session: 's' }))).toBeNull();
+  });
+});
+
 describe('entryMessage', () => {
   it('builds a versioned entry with type/seq/time/redaction and the serialized payload', () => {
     const m = entryMessage({

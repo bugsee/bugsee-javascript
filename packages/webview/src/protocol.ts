@@ -268,14 +268,19 @@ export function helloMessage(opts: {
   /** The per-session control token. Omitted → no `tok` field, i.e. the pre-token wire. */
   token?: string;
 }): HelloMessage {
-  return {
-    b: PROTOCOL_VERSION,
-    k: 'hello',
-    sdk: opts.sdk,
-    caps: opts.caps,
-    session: opts.session,
-    ...(opts.token !== undefined ? { tok: opts.token } : {}),
-  };
+  // A NULL-PROTOTYPE object: `JSON.stringify` looks `toJSON` up on every object it serializes, which on an ordinary literal walks `Object.prototype` (page-owned) and
+  // calls the page's function with `this` = the hello, whose `tok` is the JS-minted control token (#859). With no prototype there is nothing to walk.
+  return ObjectSetPrototypeOf(
+    {
+      b: PROTOCOL_VERSION,
+      k: 'hello',
+      sdk: opts.sdk,
+      caps: opts.caps,
+      session: opts.session,
+      ...(opts.token !== undefined ? { tok: opts.token } : {}),
+    },
+    null,
+  ) as HelloMessage;
 }
 
 /** Build an `entry` message from a serialized capture record + its time/seq/redaction context. */

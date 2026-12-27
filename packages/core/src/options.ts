@@ -1,5 +1,11 @@
 import { BugseeOption } from '@bugsee/protocol';
-import { ArrayIsArray, NumberIsFinite, ObjectHasOwn, reportGuarded } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  NumberIsFinite,
+  ObjectCreate,
+  ObjectHasOwn,
+  reportGuarded,
+} from '@bugsee/util';
 import type { OptionGate } from './capture-coordinator';
 import type { OptionsContainer } from './contracts';
 import { parseLogLevelName } from './log-level';
@@ -218,9 +224,12 @@ export function resolveLaunchOptions(
   definitions: readonly OptionDefinition[],
   onError?: (error: Error) => void,
 ): ResolvedLaunchOptions {
-  const canonical: Record<string, unknown> = {};
-  const host: Record<string, unknown> = {};
-  for (const def of definitions) {
+  // Null-prototype results and a counted loop (#859): these hold the launch options, nonces included. An assignment to a key that is not there yet on a plain
+  // `{}` runs a setter a page planted on `Object.prototype`, and `for...of` runs the page-owned array iterator, which can yield a definition of its own.
+  const canonical = ObjectCreate(null) as Record<string, unknown>;
+  const host = ObjectCreate(null) as Record<string, unknown>;
+  for (let index = 0; index < definitions.length; index += 1) {
+    const def = definitions[index] as OptionDefinition;
     // An option passed as `undefined` is NOT supplied (so `{ captureNetworkDefaultSanitizer: undefined }`
     // keeps the default-on redaction instead of storing `undefined`, which a consumer could read as off).
     const supplied = ObjectHasOwn(values, def.friendly) ? values[def.friendly] : undefined;

@@ -181,8 +181,10 @@ describe('createHostBridgeCaptureStore', () => {
     expect(ring.size).toBe(3);
     const taken = ring.take(RING_MAX_AGE_MS + 10_000);
     expect(taken?.dropped).toBe(1); // the ordinary fetch row aged out
-    expect(taken?.rows).toHaveLength(2); // both rows of the resource pair crossed
-    expect(taken?.rows.every((r) => r.includes('"mechanism":"resource"'))).toBe(true);
+    expect(taken?.rows.length).toBe(2); // both rows of the resource pair crossed
+    for (let i = 0; i < (taken?.rows.length ?? 0); i += 1) {
+      expect(taken?.rows.get(i)).toContain('"mechanism":"resource"');
+    }
   });
 
   describe('the envelope origin `o` (native drops every row without one)', () => {
