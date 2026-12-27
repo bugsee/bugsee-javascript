@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
 import { getShadowTracker } from './shadow-roots';
 
-// #879: a frame whose `sandbox` attribute lacks `allow-scripts` can never run a frame script, so it can never report: it is ALWAYS masked as a whole,
-// whatever `maskSilentFrames` says.
+// #879: a frame whose `sandbox` attribute lacks `allow-scripts` runs no frame script where nothing is injected (Android), so it never reports: it is masked
+// whole UNTIL ITS WINDOW REPORTS (iOS injects, so there it reports), in every mode, whatever `maskSilentFrames` says.
 getShadowTracker();
 
 const made: Array<{ stop(): void }> = [];

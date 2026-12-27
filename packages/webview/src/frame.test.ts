@@ -732,6 +732,27 @@ describe('the sub-frame script forwards maskSilentFrames (#879)', () => {
       (postMessage.mock.calls.at(-1)?.[0] as { areas: unknown[] } | undefined)?.areas ?? [];
     expect(areas).toEqual(masks ? WHOLE : []);
   });
+  it('the page-reachable launchFrame treats a THROWING maskSilentFrames getter as ON (fail closed)', () => {
+    const { w, postMessage } = subWindow();
+    nested.contentWindow.parent = w;
+    w.document = {
+      ...fakeDoc([]),
+      querySelectorAll: (sel: string) => (sel === 'iframe' ? [nested] : []) as never,
+    };
+    vi.stubGlobal('window', w);
+    try {
+      live.push(
+        launchFrame({
+          get maskSilentFrames(): boolean {
+            throw new Error('hostile');
+          },
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect((postMessage.mock.calls.at(-1)?.[0] as { areas: unknown[] }).areas).toEqual(WHOLE);
+  });
   it('the page-reachable launchFrame reads the option once, guarded: a throwing getter or a null options bag cannot fail the page', () => {
     let reads = 0;
     const options = {

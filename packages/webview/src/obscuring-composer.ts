@@ -42,8 +42,8 @@ import {
 // safe; a bubble is accepted ONLY from a DIRECT child window (`source.parent === window`, readable cross-origin; every frame
 // element's `contentWindow` is one), or from a window that a frame element of this frame holds (a same-origin child may replace
 // its own `parent`), looked up in a cache that is rebuilt only when dirty; one that cannot be placed is masked whole. Other
-// windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak (with `maskSilentFrames` a frame's
-// own page can lift ITS OWN silent mask by reporting, as a scripted frame must; it can never mask or unmask another frame).
+// windows are ignored. Composition only ADDS rects, so a malicious bubble can only OVER-mask, never leak (a frame that is masked until it reports, every frame
+// under `maskSilentFrames` and a sandboxed one without allow-scripts in every mode, is lifted by ITS OWN page reporting, as a scripted frame must; a page can never mask or unmask another frame).
 
 /** The cross-frame bubble marker + version (a JS<->JS channel, distinct from the JS<->native bridge protocol). */
 const BUBBLE_KEY = '__bugsee_secure_bubble';
@@ -1091,7 +1091,6 @@ export function createObscuringComposer(opts: {
     const parts: Array<number | string> = [attachFailed ? 'f' : ''];
     const list = frames();
     const sandboxed = sandboxedFrames();
-    anySandboxed = sandboxed.size > 0;
     if (silent) {
       for (const el of silentEmbeds()) {
         const r = el.getBoundingClientRect();

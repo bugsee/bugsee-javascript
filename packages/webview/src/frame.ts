@@ -197,11 +197,11 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
 }
 
 /**
- * Launch the sub-frame script. Page-reachable (it is the `BugseeWebViewFrame.launch` global), so only `onError` is read
- * from `options`: a page cannot hand it a window or document of its own and so cannot make it mask nothing.
+ * Launch the sub-frame script. Page-reachable (it is the `BugseeWebViewFrame.launch` global), so only `onError`, `capture` and `maskSilentFrames`
+ * are read from `options` (each once, guarded): a page cannot hand it a window or document of its own and so cannot make it mask nothing.
  */
 export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebViewFrame {
-  // Only `onError` is read, guarded: a getter or a revoked Proxy must not fail the page.
+  // Only `onError`, `capture` and `maskSilentFrames` are read, each guarded: a getter or a revoked Proxy must not fail the page.
   const onError = hostRead(
     () => (options as { onError?: (error: unknown) => unknown } | null | undefined)?.onError,
   );
@@ -220,11 +220,13 @@ export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebV
   if (capture !== undefined) {
     seams.capture = capture;
   }
-  // `maskSilentFrames` can only switch MORE masking on (any value but `undefined` / `false` is on), read once, guarded.
-  const silent = hostRead(
-    () => (options as { maskSilentFrames?: unknown } | null | undefined)?.maskSilentFrames,
-  );
-  if (silent !== undefined && silent !== false) {
+  // `maskSilentFrames` can only switch MORE masking on (any value but absent / `false` is on, and so is a read that THROWS: fail closed), read once.
+  const ABSENT = {};
+  const silent = hostRead(() => {
+    const value = (options as { maskSilentFrames?: unknown } | null | undefined)?.maskSilentFrames;
+    return value === undefined ? ABSENT : value;
+  });
+  if (silent !== ABSENT && silent !== false) {
     seams.maskSilentFrames = true;
   }
   return launchFrameWithSeams(seams);
