@@ -18,8 +18,8 @@
 //
 // The CSS text outside attributes goes through the same scrubber (#929): inserted and replaced stylesheet rules, style
 // declaration values, adopted stylesheets, and the text of `<style>` elements. Text of any other element is never touched.
-// Whole rules and `<style>` text are read by CSS tokens only (`RULE_READINGS`), so no rule is lost: a secret in a comment or a
-// string there, which no browser requests, stays.
+// Whole rules and `<style>` text are read by CSS tokens only (`RULE_READINGS`), so no rule is lost: a secret in a comment, a
+// string or a bad url there, which no browser requests, stays.
 //
 // NOT COVERED: a `url(` split over two text nodes of one `<style>`, or over two events (the first piece's unclosed `url(`
 // is redacted, the continuation is not); canvas `filter` / `font` values; fonts (`collectFonts` is not set); `srcdoc`
@@ -158,9 +158,23 @@ function keepClosed(body: string, scrubbed: string): string {
   );
 }
 
+const ENCODED_BACKSLASH = /%(?:25)*5c/i;
+/** A CSS escape that can spell a part of a URL: any but of a quote, a parenthesis or a blank. */
+const SPELLING_ESCAPE = /\\[^'"() \t\n\r\f]/;
+/** What makes an unquoted url a bad one, which no browser requests: a blank, a quote, a `(` or a lone backslash in it. */
+const BAD_IN_URL = /[ \t\n\r\f"'(\\]/;
+const CSS_ESCAPE = /\\(?:[0-9a-fA-F]{1,6}[ \t\n\r\f]?|[^\n\r\f])/g;
+const CSS_EDGE_BLANKS = /^[ \t\n\r\f]+|[ \t\n\r\f]+$/g;
+
+const isBadUrl = (body: string): boolean =>
+  BAD_IN_URL.test(body.replace(CSS_ESCAPE, '_').replace(CSS_EDGE_BLANKS, ''));
+
 /** {@link scrubUrl} for a URL inside CSS: a secret hidden behind CSS escapes (`?\6b ey=S`) is found by reading the decoded text. */
 function scrubCssUrl(body: string): string {
   const sanitized = scrubUrl(body);
+  // a CSS escape that the sanitizer re-encoded (`%5C6b`) is no longer read below, so the url is not trusted
+  if (sanitized !== body && SPELLING_ESCAPE.test(body) && ENCODED_BACKSLASH.test(sanitized))
+    return OVERSIZE_REPLACEMENT;
   const scrubbed = sanitized === body ? body : keepClosed(body, sanitized);
   if (!scrubbed.includes('\\')) return scrubbed;
   const decoded = decodeCssEscapes(scrubbed);
@@ -212,7 +226,7 @@ function scrubSrcset(value: string): string {
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
  * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes. Text GLUED to the `)` of an unquoted url (`url(/a)b(c.png?key=S)`, `url(/a\\(1).png?key=S)`: a browser ends the url at its first unescaped `)`, the recording carries the rest as authored) is scrubbed as a url of its own (`gluedEnd`, #836).
  */
-function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
+function scrubCssUrls(value: string, search: boolean, wider?: Edit[], asBrowser = false): Edit[] {
   const edits: Edit[] = [];
   resetCommentMemo();
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
@@ -288,6 +302,10 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
     }
     let close = closeParen(bodyStart);
     const firstClose = close;
+    if (asBrowser && isBadUrl(value.slice(bodyStart, close === -1 ? value.length : close))) {
+      from = find(close === -1 ? value.length : close);
+      continue;
+    }
     let unreadable = false; // true: where this body ends cannot be told, so one body length plus up to the next unescaped `)` is replaced, not read as a URL
     if (
       close !== -1 &&
@@ -331,16 +349,16 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
       if (scrubbed !== trimmed) {
         edits.push([bodyStart + lead.length, close - trail.length, scrubbed]);
       }
-      from = find(scrubGlued(close));
+      from = find(asBrowser ? close : scrubGlued(close));
     } else {
       // over the bound: not read, so not trusted: replaced whole (a `data:` / `blob:` body is an inline image and is kept)
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
         from = find(bodyStart); // the tokenizer pass's cursor is already past this url token (its first `)`: a quote or a `url(` in it is plain text); the search pass has no cursor and looks inside it too (fail closed)
       } else {
         // a token that starts inside the span and ends past it extends it
-        close = extendSpan(value, bodyStart, close, firstClose);
+        if (!asBrowser) close = extendSpan(value, bodyStart, close, firstClose);
         edits.push([bodyStart, close, OVERSIZE_REPLACEMENT]);
-        from = find(scrubGlued(close));
+        from = find(asBrowser ? close : scrubGlued(close));
       }
     }
   }
@@ -788,12 +806,16 @@ const READINGS: readonly Reading[] = [
 
 /**
  * The readings that go by the tokenizer's tokens alone, for a text whose RULES must survive: rule events address rules by
- * index, so none may be lost. These redact inside a url or a string only. The text searches of `READINGS` (fail closed for
+ * index, so none may be lost or added. These redact inside a url or a string only, and read an unquoted url as the browser does:
+ * it ends at its first `)`, and a bad one, never requested, is left alone. The text searches of `READINGS` (fail closed for
  * what no browser requests) can replace everything after a `url(` in a string or a comment (#918).
  */
+const RULE_URLS = whenOpeners((value) => scrubCssUrls(value, false, undefined, true));
 const RULE_READINGS: readonly Reading[] = [
   whenOpeners((value) => scrubImageSets(value, 'strings')),
-  whenOpeners((value, wider) => scrubCssUrls(value, false, wider)),
+  RULE_URLS,
+  // once more, as the url() searches do elsewhere: a secret one level deeper than one pass decodes, which takes a `%25`
+  (value, wider) => (value.includes('%25') ? RULE_URLS(value, wider) : []),
   scrubImportStrings,
 ];
 

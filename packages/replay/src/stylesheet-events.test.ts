@@ -499,3 +499,68 @@ describe('a redaction never brings in a bare quote or parenthesis', () => {
     expect(css(input)).toBe(expected);
   });
 });
+
+describe('rule text is read as the browser reads it', () => {
+  it.each([
+    [
+      'an unbalanced ( in an unquoted url',
+      '.y{background:url(/img/a(1.png)}.z{color:red}.w{color:blue}',
+    ],
+    ['a url( inside an unquoted url', '.y{background:url(url(/a.png)}.z{color:red}'],
+    ['two such urls', '.y{background:url(/a(1.png)}.z{background:url(/q.png)}.w{color:blue}'],
+    ['text glued to a url', '.y{a:url(/a)x(?key=SECRET}.z{color:red}'],
+    ['a bad @import url with a blank', '@import url(/a.css?key=SE CRET);.z{color:red}'],
+    ['a bad @import url with a quote', "@import url(/a.css?key='SECRET');.z{color:red}"],
+    ['a bad url with a double quote', '.y{a:url(/a?key="SECRET")}'],
+    ['a bad url with a lone backslash', '.y{a:url(/a?key=SECRET\\\n)}.z{color:red}'],
+    ['a parenthesis, no browser requests it', '.y{a:url(/img/a(1).png?key=SECRET)}'],
+    ['an over-long bad url', `.y{a:url(/a(?key=SECRET${'x'.repeat(9000)})}.z{color:red}`],
+  ])('%s is left alone', (_name, rule) => {
+    expect(css(rule)).toBe(rule);
+  });
+
+  it.each([
+    [
+      'an escaped blank and parenthesis',
+      '.y{a:url(/a\\ \\(b?key=SECRET)}',
+      `.y{a:url(/a\\ \\(b?key=${R})}`,
+    ],
+    ['blanks around the url', '.y{a:url(  /a?key=SECRET\n)}', `.y{a:url(  /a?key=${R}\n)}`],
+    ['a no-break space inside the url', '.y{a:url(/a\u00a0b?key=SECRET)}', ''],
+    ['an unclosed url at the end', '.y{a:url(/a?key=SECRET', `.y{a:url(/a?key=${R}`],
+    [
+      'an over-long url, and what follows it',
+      `.y{a:url(/a?key=SECRET${'x'.repeat(9000)})}.z{c:"(";d:url(/q.png)}`,
+      `.y{a:url(${R})}.z{c:"(";d:url(/q.png)}`,
+    ],
+  ])('%s is still redacted', (_name, rule, out) => {
+    const scrubbed = css(rule);
+    expect(scrubbed).not.toContain('SECRET');
+    if (out !== '') expect(scrubbed).toBe(out);
+  });
+
+  it('reads a redacted url once more, for a deeper nested secret', () => {
+    const rule = '.y{b:url("/i?u=%2Fx%253Fkey%253DSECRET%3Fkey%3DK")}';
+    expect(css(rule)).toBe(`.y{b:url("${R}")}`);
+  });
+});
+
+describe('a CSS escape that re-encoding would hide', () => {
+  const body = 'background:url(/i?u=%2Fa%281.png%3F\\6b ey=SECRET%26key%3DK)';
+
+  it('replaces the url whole, in a rule and in a declaration', () => {
+    expect(css(`.y{${body}}`)).toBe(`.y{background:url(${R})}`);
+    const value = scrub(incremental({ source: 13, set: { property: 'b', value: body } }));
+    expect(value.data.set.value).not.toContain('SECRET');
+  });
+});
+
+describe('an over-long url in rule text ends where the browser ends it', () => {
+  it.each([
+    ['a comment opener in its body', '/*', '}.z{c:red}/* c */'],
+    ['glued text after it', '', 'x(?key=OTHER)}.z{c:red}'],
+  ])('%s', (_name, end, rest) => {
+    const rule = `.y{a:url(/a${'x'.repeat(9000)}${end})${rest}`;
+    expect(css(rule)).toBe(`.y{a:url(${R})${rest}`);
+  });
+});
