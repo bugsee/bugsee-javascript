@@ -203,6 +203,16 @@ describe('intrinsics when an old library replaced a prototype method before load
     expect(bind).not.toBe(shortcutBind);
   });
 
+  it('a `bind` that goes through the method`s `call` is not taken either', async () => {
+    const callBind = function (this: (...a: unknown[]) => unknown, receiver: unknown) {
+      return (...args: unknown[]) => this.call(receiver, ...args);
+    };
+    replace(Function.prototype, 'bind', callBind);
+    vi.resetModules();
+    const { FunctionPrototypeBind: bind } = await import('./intrinsics');
+    expect(bind).not.toBe(callBind);
+  });
+
   it('the `startsWith` of our own asks no string method the page can replace after load', async () => {
     replace(String.prototype, 'startsWith', oldStartsWith);
     vi.resetModules();
