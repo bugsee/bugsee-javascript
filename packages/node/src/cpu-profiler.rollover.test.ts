@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { type CpuProfile, createCpuProfiler, type ProfilerSession } from './cpu-profiler';
+import { runTsChild, sourceUrl } from './ts-child.test-helper';
 
 // #737: a rollover must not pay V8's re-registration of every compiled function (`Profiler.start` ~20-60 ms). The profiler keeps
 // the sampler running by ALTERNATING which API owns the live profile: `Profiler.start`/`Profiler.stop` and
@@ -554,6 +555,15 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
     expect(await p.collect()).toBe(odd);
   });
 
+  it('a profile with timeDeltas but no samples passes through untouched', async () => {
+    const odd: CpuProfile = { nodes: [], startTime: 1, endTime: 2, timeDeltas: [5] }; // timeDeltas but no samples
+    const r = rig({ profiles: [profileOf('c1', [10]), odd] });
+    const p = make(r);
+    await p.start();
+    await p.collect();
+    expect(await p.collect()).toBe(odd);
+  });
+
   it('a Profiler.start failure at rollover 2 tears the session down', async () => {
     const r = rig();
     const p = make(r);
@@ -587,10 +597,7 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
   // console profile ends with a delivered `Profiler.consoleProfileFinished`, every rolled-over chunk is a full timestamped profile,
   // and the rollover no longer pays the `Profiler.start` re-registration.
   it('rolls over a REAL inspector session: every chunk is a full profile, no sample repeats across chunks, and the sampler is restarted only where it is cheap', async () => {
-    const { execFile } = await import('node:child_process');
-    const { promisify } = await import('node:util');
-    const { fileURLToPath, pathToFileURL } = await import('node:url');
-    const source = pathToFileURL(fileURLToPath(new URL('./cpu-profiler.ts', import.meta.url))).href;
+    const source = sourceUrl('./cpu-profiler.ts');
     const script = `
       import inspectorModule from 'node:inspector';
       import { createCpuProfiler } from ${JSON.stringify(source)};
@@ -629,12 +636,13 @@ describe('createCpuProfiler: alternating rollover (#737)', () => {
         x: x > 0,
       }));
     `;
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      ['--experimental-strip-types', '--no-warnings', '--input-type=module', '--eval', script],
-      { timeout: 25_000 },
-    );
-    const result = JSON.parse(stdout.trim().split('\n').pop() as string);
+    const result = await runTsChild<{
+      ok: boolean;
+      across: boolean;
+      starts: number;
+      stops: number;
+      running: boolean;
+    }>(script);
     expect(result.ok).toBe(true);
     expect(result.across).toBe(true); // no sample repeated across chunks, even though consecutive profiles overlap in V8
     expect(result.running).toBe(false);
