@@ -381,6 +381,23 @@ describe('what is NOT a replacement (no over-masking)', () => {
       expect(isLatchedSensitiveInput(last)).toBe(false);
     });
 
+    it('a bystander is a WEAK loss, not no loss: its key hands a lease (never a latch for good) to a same-key field added elsewhere', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'b' });
+      latchSensitiveInputWhile(bystander, () => true); // masked by a lease only
+      const elsewhere = div();
+      const later = input({ type: 'text', id: 'b' });
+      latchSensitiveReplacements([
+        removal(doc, div(input({ type: 'password', id: 'p' }), bystander, div())),
+        addition(elsewhere, later),
+      ]);
+      advance(100);
+      expect(isLatchedSensitiveInput(later)).toBe(true); // fail closed inside the window
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(later)).toBe(false); // but never for good
+    });
+
     it('a lease-masked field with NO password beside it is taken for the revealed secret, as before: re-rendered, it is latched for good', () => {
       const doc = documentNode();
       const old = input({ type: 'password' });
