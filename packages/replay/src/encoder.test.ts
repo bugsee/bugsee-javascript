@@ -10,7 +10,9 @@ function decode(bytes: Uint8Array): unknown {
 describe('encodeReplay', () => {
   it('writes arrays as arrays when the page put a toJSON on Array.prototype (#912)', () => {
     const proto = Array.prototype as unknown as { toJSON?: unknown };
-    proto.toJSON = () => 'PAGE';
+    proto.toJSON = function (this: unknown[]) {
+      return `[${this.join(', ')}]`; // what a library's answers
+    };
     let bytes: Uint8Array;
     try {
       bytes = encodeReplay([{ type: 4, list: [1] }]);

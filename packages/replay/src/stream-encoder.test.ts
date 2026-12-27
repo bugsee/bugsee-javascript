@@ -69,7 +69,9 @@ describe('createReplayStreamEncoder', () => {
   it('writes arrays as arrays when the page put a toJSON on Array.prototype (#912)', () => {
     const proto = Array.prototype as unknown as { toJSON?: unknown };
     const events = [{ ...ev(META, 100), list: [1] }, ev(FULL, 100)];
-    proto.toJSON = () => 'PAGE';
+    proto.toJSON = function (this: unknown[]) {
+      return `[${this.join(', ')}]`; // what a library's answers
+    };
     let bytes: Uint8Array;
     try {
       bytes = encode(events).bytes;

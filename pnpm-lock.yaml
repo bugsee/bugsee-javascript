@@ -1367,6 +1367,9 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
     devDependencies:
       '@opentelemetry/api':
         specifier: ^1.10.0

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { jsonTree } from './bounded-json';
+import { jsonTree, lenientJsonTree } from './bounded-json';
 import { createMemoryBody } from './bundle-body';
 import { composeFrameEnrichers, type FrameEnricher } from './crash';
 
@@ -33,22 +33,26 @@ describe('a page that replaced Array.prototype.reduce (#935)', () => {
 });
 
 describe('a page that put a toJSON on a prototype (#912)', () => {
-  it('ignores two different ones, one on each prototype', () => {
-    (Object.prototype as { toJSON?: unknown }).toJSON = () => 'OBJECT';
-    (Array.prototype as unknown as { toJSON?: unknown }).toJSON = () => 'ARRAY';
-    expect(jsonTree({ labels: ['a'] })).toEqual({ labels: ['a'] });
-  });
+  const ran = (): never => {
+    throw new Error('the page toJSON ran');
+  };
+  const libraries = {
+    Object: function (this: object) {
+      return Object.keys(this).length === 0 ? '{}' : ran();
+    },
+    Array: function (this: unknown[]) {
+      return this.length === 1 && this[0] === 1 ? '[1]' : ran();
+    },
+  };
 
   it.each([
     ['Object', Object.prototype],
     ['Array', Array.prototype],
   ])('%s: the tree of a report is built from the values themselves', (_name, proto) => {
-    (proto as { toJSON?: unknown }).toJSON = () => 'PAGE';
+    (proto as { toJSON?: unknown }).toJSON = libraries[_name as 'Object' | 'Array'];
     const value = { labels: ['a'], own: { toJSON: () => 'mine' }, when: new Date(0) };
-    expect(jsonTree(value)).toEqual({
-      labels: ['a'],
-      own: 'mine',
-      when: '1970-01-01T00:00:00.000Z',
-    });
+    const expected = { labels: ['a'], own: 'mine', when: '1970-01-01T00:00:00.000Z' };
+    expect(jsonTree(value)).toEqual(expected);
+    expect(lenientJsonTree(value)).toEqual(expected);
   });
 });

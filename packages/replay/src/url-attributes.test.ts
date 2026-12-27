@@ -2850,7 +2850,7 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
 
 describe('scrubEventUrls on a page that replaced Array.prototype.entries (Prototype.js, #935)', () => {
   it('masks as on a clean page', () => {
-    const event = () => snapshot(el({ href: '/a?key=SECRET1&page=2' }));
+    const event = () => snapshot(el({ style: 'background:url(/a?key=SECRET1)' }));
     const clean = attrsOf(scrubEventUrls(event()));
     const spy = vi.spyOn(Array.prototype, 'entries').mockImplementation(function (this: unknown[]) {
       return this.slice();

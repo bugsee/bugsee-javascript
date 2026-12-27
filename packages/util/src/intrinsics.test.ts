@@ -492,7 +492,9 @@ const exported = intrinsics as unknown as Record<string, Fn>;
 
 describe('intrinsics (per-symbol regression)', () => {
   it('has a case for every export and an export for every case', () => {
-    expect(Object.keys(exported).sort()).toEqual(Object.keys(CASES).sort());
+    // (`withoutPageToJSON` is no alias: it is what `JSONStringify` is made with, #912)
+    const aliases = Object.keys(exported).filter((name) => name !== 'withoutPageToJSON');
+    expect(aliases.sort()).toEqual(Object.keys(CASES).sort());
   });
 
   // `JSONStringify` is a wrapper (#912: it ignores a `toJSON` put on `Object.prototype` / `Array.prototype`); every other alias is the host's own.

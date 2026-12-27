@@ -560,9 +560,14 @@ describe('createChunkCaptureStore — one visual lane per source key (per-window
     store.tick(1000);
     store.add({ type: 'log', timestamp: 1, serialized: 'y'.repeat(20) });
     store.tick(2000);
+    // what Prototype 1.6.0.3 does to it: the list itself, or its one member
+    vi.spyOn(Array.prototype, 'reduce').mockImplementation(function (this: unknown[]) {
+      return (this.length > 1 ? this : this[0]) as never;
+    });
     store.add(rec('a', 'A', 2, true, 40)); // 80 bytes: only without BOTH data parts does it fit
     expect(await held(store)).toEqual({ a: ['A'] });
     expect((await store.snapshot().drainAll()).get('log') ?? []).toEqual([]);
+    vi.restoreAllMocks();
   });
 
   it('an unkeyed record resets without an argument (the single-lane contract)', async () => {

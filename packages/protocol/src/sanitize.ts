@@ -243,6 +243,45 @@ function redactSensitiveColonLines(body: string): string {
   return changed ? lines.join('\n') : body;
 }
 
+/**
+ * A JSON document redacted and serialized again. Throws what `JSON.parse` throws, when `text` is not one; answers {@link REDACTED} when it IS
+ * one and cannot be redacted or serialized (too deep, a `toJSON` of the page that throws): the textual passes cannot see into it, so it is
+ * dropped, never sent as it was.
+ */
+function redactDocument(text: string, options?: ShapeRedactionOptions): string {
+  const parsed: unknown = JSONParse(text);
+  try {
+    return JSONStringify(sanitizeJson(parsed, options));
+  } catch {
+    return REDACTED;
+  }
+}
+
+/** A key and its colon, in JSON-shaped text. */
+const JSON_KEY = /[{,]\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([A-Za-z_$][\w$]*))\s*:\s*/g;
+/** A string that ends. */
+const CLOSED_STRING = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/y;
+
+/** Whether a sensitive key holds what the pair pass cannot replace whole: an object, a list, or a string that never ends. */
+function holdsUnmaskable(body: string): boolean {
+  JSON_KEY.lastIndex = 0;
+  for (let found = JSON_KEY.exec(body); found !== null; found = JSON_KEY.exec(body)) {
+    if (!isSensitiveKey((found[1] ?? found[2] ?? found[3]) as string)) {
+      continue;
+    }
+    const at = JSON_KEY.lastIndex;
+    const first = body[at];
+    if (first === '{' || first === '[') {
+      return true;
+    }
+    CLOSED_STRING.lastIndex = at;
+    if ((first === '"' || first === "'") && !CLOSED_STRING.test(body)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Sanitize an NDJSON body line by line, or undefined when it is not NDJSON. */
 function sanitizeNdjson(body: string, options?: ShapeRedactionOptions): string | undefined {
   if (!body.includes('\n')) {
@@ -260,7 +299,11 @@ function sanitizeNdjson(body: string, options?: ShapeRedactionOptions): string |
       // JSON.stringify discards it, so every `\r` in the body was silently deleted — the re-serialized
       // report then differed from the bytes on the wire. Strip it for parsing, put it back after.
       const cr = line.endsWith('\r') ? '\r' : '';
-      out.push(JSONStringify(sanitizeJson(JSONParse(line), options)) + cr);
+      const redacted = redactDocument(line, options);
+      if (redacted === REDACTED) {
+        return REDACTED; // a line that cannot be redacted: none of the body goes out
+      }
+      out.push(redacted + cr);
     } catch {
       return undefined; // one unparseable line → not NDJSON; leave the body to the textual passes
     }
@@ -502,7 +545,7 @@ export function sanitizeBody(
   // STS, and `application/x-ndjson`. A label must never buy a body LESS redaction than its content earns.
   if (isJsonContentType(contentType) || looksLikeJson(body)) {
     try {
-      return JSONStringify(sanitizeJson(JSONParse(body), options));
+      return redactDocument(body, options);
     } catch {
       // Not one JSON document. NDJSON is the common case — `{"a":1}\n{"b":2}` never parses whole, and the
       // textual passes below cannot read JSON at all, so it used to ship verbatim despite the commit that
@@ -516,6 +559,9 @@ export function sanitizeBody(
       // textually rather than hand the body to passes that cannot see JSON keys at all — then still run
       // the form and colon passes, because a body can arrive under a JSON Content-Type and be neither
       // (`password=hunter2` sent as `application/json` is real, and only the form pass reads it).
+      if (holdsUnmaskable(body)) {
+        return REDACTED; // fail closed: the pair pass would leave the value, or part of it, as it is
+      }
       return redactShapes(
         redactSensitiveColonLines(
           redactFormBody(redactJsonPairs(body), isFormContentType(contentType)),

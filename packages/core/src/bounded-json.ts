@@ -1,4 +1,4 @@
-import { ArrayIsArray, NumberIsFinite, ObjectKeys } from '@bugsee/util';
+import { ArrayIsArray, NumberIsFinite, ObjectKeys, withoutPageToJSON } from '@bugsee/util';
 // A JSON copy in BOUNDED work. `JSON.stringify` re-expands an object every time it is referenced, so a value that shares its
 // parts (`suppressed: [e, e]` down a chain, `{ a: x, b: x }` 64 levels deep) is 2^64 nodes of JSON, and a getter that returns a fresh
 // object on every read is an infinite tree: round 15 took a Node host down with "JavaScript heap out of memory" from an `after` handler
@@ -77,13 +77,7 @@ function node(walk: Walk, key: string, input: unknown, depth: number): unknown {
   if (isObject(value) || typeof value === 'bigint') {
     try {
       const toJSON = (value as { toJSON?: unknown }).toJSON;
-      // not one the page put on a prototype (#912): that would turn every array or object into its result
-      if (
-        typeof toJSON === 'function' &&
-        toJSON !== (Object.prototype as { toJSON?: unknown }).toJSON &&
-        toJSON !== (Array.prototype as unknown as { toJSON?: unknown }).toJSON
-      )
-        value = toJSON.call(value, key);
+      if (typeof toJSON === 'function') value = toJSON.call(value, key);
     } catch (error) {
       if (walk.strict) throw error;
       return OMIT; // a throwing toJSON leaves out its own value, nothing around it
@@ -154,7 +148,7 @@ export function jsonTree(
     strict: true,
     ancestors: new Set(),
   };
-  const tree = node(walk, '', value, 0);
+  const tree = withoutPageToJSON(() => node(walk, '', value, 0)); // #912
   return tree === OMIT ? null : tree;
 }
 
@@ -173,5 +167,5 @@ export function lenientJsonTree(
     strict: false,
     ancestors: new Set(),
   };
-  return node(walk, '', value, 0); // lenient: every throw is caught where it sits
+  return withoutPageToJSON(() => node(walk, '', value, 0)); // lenient: every throw is caught where it sits
 }

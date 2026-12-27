@@ -9,6 +9,7 @@ import {
 } from './index';
 import { expectLinearIn, LINEARITY_TEST_TIMEOUT_MS } from './linear-time.test-helper';
 import { XML_ELEMENT } from './sanitize';
+import { REDACTED } from './sensitive';
 
 /** How `redactXml` drives XML_ELEMENT: a match with no `text` (an unterminated tail) is handed back unchanged. */
 const replaceXmlElements = (
@@ -1153,4 +1154,77 @@ describe('sanitizeBody — the gate is not applied to the sensitive key itself',
       expect(sanitizeBody(body, 'text/plain'), body).toBe(body);
     }
   });
+});
+
+// A body that cannot be redacted must not go out as it is: it is dropped whole.
+describe('sanitizeBody — fails closed', () => {
+  const nested = (depth: number): string =>
+    `{"a":${'['.repeat(depth)}${']'.repeat(depth)},"password":{"inner":"hunter2"}}`;
+
+  it.each([20_000, 100_000])('drops a document it parses but cannot redact, %i deep', (depth) => {
+    expect(sanitizeBody(nested(depth), 'application/json')).toBe(REDACTED);
+    expect(sanitizeBody(`{"x":1}\n${nested(depth)}`, 'application/x-ndjson')).toBe(REDACTED);
+  });
+
+  it('drops a document whose redacted form cannot be serialized', () => {
+    // a getter is not set aside (`withoutPageToJSON`), so the page's function runs, and throws
+    Object.defineProperty(Array.prototype, 'toJSON', {
+      configurable: true,
+      get: () => () => {
+        throw new Error('no');
+      },
+    });
+    let out: string[];
+    try {
+      const line = '{"list":[1],"password":{"inner":"hunter2"}}';
+      out = [
+        sanitizeBody(line, 'application/json'),
+        sanitizeBody(`${line}\n${line}`, 'application/x-ndjson'),
+      ];
+    } finally {
+      delete (Array.prototype as unknown as { toJSON?: unknown }).toJSON;
+    }
+    expect(out).toEqual([REDACTED, REDACTED]);
+  });
+
+  it.each([
+    ['an object, cut off', '{"password":{"inner":"hunter2"'],
+    ['a list, cut off', '{"password":["hunter2"'],
+    ['a string that never ends', '{"password":"hunter2'],
+    ['a single-quoted string that never ends', "{'password':'hunter2"],
+    ['one that never ends before a later string', '{"password":\'hunter2, "x":"y"}'],
+    ['an object beside NaN', '{"password":{"a":"hunter2"},"n":NaN}'],
+    ['a list beside NaN', '{"password":["x","hunter2"],"n":NaN}'],
+    ['an object, bare key, trailing comma', '{"a":1,password : {"inner":"hunter2"},}'],
+    ['after a sensitive key that could be masked', '{"token":"t","password":{"a":"hunter2"},}'],
+  ])('drops unparseable JSON holding a sensitive value it cannot mask — %s', (_label, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+
+  it.each([
+    ['a container under an ordinary key', '{"city":{"name":"NY"},"list":[1],"n":NaN}'],
+    ['an ordinary string that never ends', '{"city":"NY'],
+  ])('keeps unparseable JSON with nothing to mask — %s', (_label, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(body);
+  });
+
+  it('masks a closed value in place, whatever follows it', () => {
+    expect(sanitizeBody('{"password":"a\\"{[","n":{"x":1},}', 'application/json')).toBe(
+      `{"password":"${REDACTED}","n":{"x":1},}`,
+    );
+  });
+
+  it(
+    'stays linear on key-like text that never closes',
+    () => {
+      expectLinearIn(
+        (n) => `{"password":1,${',"\\":'.repeat(n)}`,
+        (body) => {
+          sanitizeBody(body, 'application/json');
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
 });
