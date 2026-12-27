@@ -6,6 +6,16 @@ import {
   SENSITIVE_INPUT_MATCHERS,
 } from '@bugsee/core';
 import { ArrayFrom, JSONStringify, MathMax, ObjectFreeze } from '@bugsee/util';
+import {
+  body,
+  documentElement,
+  head,
+  MapCtor,
+  queryAll,
+  rectOf,
+  SetCtor,
+  setHas,
+} from './dom-reads';
 import type { SecureArea } from './protocol';
 import { createSecureWatch } from './secure-watch';
 import {
@@ -185,44 +195,50 @@ function collectAreas(
   found?: Map<RectEl, ReturnType<RectEl['getBoundingClientRect']>>,
 ): SecureArea[] {
   try {
-    const seen = new Set<RectEl>();
+    const seen = new SetCtor<RectEl>();
     const areas: SecureArea[] = [];
     const add = (
       root: Pick<QueryRoot, 'activeElement'>,
       element: RectEl,
       type: SecureArea['type'],
     ): void => {
-      if (seen.has(element)) {
+      if (setHas(seen, element)) {
         return; // an input matched by BOTH selectors is reported once (as `text`, collected first)
       }
       seen.add(element);
-      const r = element.getBoundingClientRect();
-      found?.set(element, r);
+      const r = rectOf(element);
+      found?.set(element, r as ReturnType<RectEl['getBoundingClientRect']>);
       // `focused` marks the one field a soft keyboard is up for; only a `text` area can have it, and it is
       // present only when true (the payload stays what it was for every unfocused page).
       const focused = type === 'text' && root.activeElement === element;
-      areas.push({
+      areas[areas.length] = {
         type,
         top: r.top,
         left: r.left,
         bottom: r.bottom,
         right: r.right,
         ...(focused ? { focused: true as const } : {}),
-      });
+      };
     };
     // The document first, then every shadow root (open or closed) the tracker knows: a query never crosses
     // a shadow boundary, so each tree is read on its own.
-    for (const root of [document as QueryRoot, ...shadow.roots()]) {
-      for (const element of ArrayFrom(root.querySelectorAll(SECURE_INPUT_SELECTOR))) {
-        latchSensitiveInput(element);
-        add(root, element, 'text');
+    const roots = shadow.roots();
+    for (let r = -1; r < roots.length; r += 1) {
+      const root = r < 0 ? (document as QueryRoot) : (roots[r] as QueryRoot);
+      const inputs = queryAll<RectEl>(root, SECURE_INPUT_SELECTOR);
+      for (let i = 0; i < inputs.length; i += 1) {
+        latchSensitiveInput(inputs[i]);
+        add(root, inputs[i] as RectEl, 'text');
       }
-      for (const element of ArrayFrom(root.querySelectorAll(LATCH_CANDIDATE_SELECTOR))) {
-        if (isInsideLatchedSensitiveInput(element)) {
-          add(root, element, 'text');
+      const candidates = queryAll<RectEl>(root, LATCH_CANDIDATE_SELECTOR);
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (isInsideLatchedSensitiveInput(candidates[i])) {
+          add(root, candidates[i] as RectEl, 'text');
         }
       }
-      for (const element of ArrayFrom(root.querySelectorAll(HIDE_SELECTOR))) {
+      const hidden = queryAll<RectEl>(root, HIDE_SELECTOR);
+      for (let i = 0; i < hidden.length; i += 1) {
+        const element = hidden[i] as RectEl;
         add(root, element, TEXT_CONTROLS.includes(element.localName ?? '') ? 'text' : 'hidden');
       }
     }
@@ -270,7 +286,7 @@ export function createObscuringSource(opts: {
   const areas = (): SecureArea[] => collectSecureAreas(document, { onError }, shadow);
   /** A collection about to be posted: the watch follows its rects. A pull (`snapshot()`) tells the pushed side nothing, so it does not. */
   const collectToPost = (): SecureArea[] => {
-    const found = new Map<RectEl, ReturnType<RectEl['getBoundingClientRect']>>();
+    const found = new MapCtor<RectEl, ReturnType<RectEl['getBoundingClientRect']>>();
     const next = collectAreas(document, { onError }, shadow, found);
     if (started) {
       watch.sync(found);
@@ -280,6 +296,23 @@ export function createObscuringSource(opts: {
   // The signature of the last set posted by `refresh`, so a freshness trigger that finds nothing moved is silent.
   let lastSig: string | undefined;
   let unreadable = 0;
+  let netted = false; // a whole-frame post stands, for a push path that threw
+  /**
+   * A push path that threw may leave native with the rects of a page that has since changed: post the whole frame, once
+   * until a collection succeeds again (#907).
+   */
+  const fail = (error: unknown): void => {
+    onError?.(error);
+    if (started && !netted) {
+      netted = true;
+      lastSig = undefined; // the next good set is posted, whatever it is: that lifts this one
+      try {
+        onChange([FAIL_CLOSED_FOCUSED_AREA]);
+      } catch {
+        netted = false; // not posted (the failure is reported above): the next one tries again
+      }
+    }
+  };
   // A recompute that throws used to be swallowed by the event-dispatch machinery, leaving the previous rects
   // in place — so the mask went STALE and silent. `areas()` already fails closed, so the emit that follows a
   // failure obscures the whole frame instead.
@@ -287,8 +320,9 @@ export function createObscuringSource(opts: {
     lastSig = undefined; // a posted set is no longer the baseline
     try {
       onChange(collectToPost());
+      netted = false;
     } catch (error) {
-      onError?.(error);
+      fail(error);
     }
   };
   /** The freshness path: post only a set that differs from the last one posted. */
@@ -309,8 +343,9 @@ export function createObscuringSource(opts: {
         lastSig = sig;
         onChange(next);
       }
+      netted = false;
     } catch (error) {
-      onError?.(error);
+      fail(error);
     }
   };
   const detach: Array<() => void> = [];
@@ -329,11 +364,15 @@ export function createObscuringSource(opts: {
       if (!started) {
         return;
       }
-      if (needScan) {
-        needScan = false;
-        rediscover(); // once per coalesced tick, however many resizes asked
+      try {
+        if (needScan) {
+          needScan = false;
+          rediscover(); // once per coalesced tick, however many resizes asked
+        }
+        refresh();
+      } catch (error) {
+        fail(error);
       }
-      refresh();
       if (Date.now() < until) {
         arm();
       } else {
@@ -438,7 +477,11 @@ export function createObscuringSource(opts: {
   };
 
   return {
-    snapshot: areas,
+    snapshot(): SecureArea[] {
+      const now = areas();
+      netted = false; // native has these rects now: a later failure leaves THEM stale, and is posted again
+      return now;
+    },
     invalidate(): void {
       lastSig = undefined;
     },
@@ -507,8 +550,8 @@ export function createObscuringSource(opts: {
         return;
       }
       const live = {
-        documentElement: document.documentElement ?? undefined,
-        body: document.body ?? undefined,
+        documentElement: documentElement(document) ?? undefined,
+        body: body(document) ?? undefined,
       };
       const keep: unknown[] = [live.documentElement, live.body];
       // Let go first, and only of what is live under NEITHER key (a body promoted to the root is still wanted); then take the new.
@@ -545,12 +588,12 @@ export function createObscuringSource(opts: {
         | ArrayLike<{ target?: unknown; addedNodes?: ArrayLike<unknown>; type?: string }>
         | undefined,
     ): boolean => {
-      const head = document.head;
-      if (head?.contains === undefined || records === undefined || records.length === 0) {
+      const container = head(document);
+      if (container?.contains === undefined || records === undefined || records.length === 0) {
         return false;
       }
       for (const record of ArrayFrom(records)) {
-        if (!head.contains(record.target)) {
+        if (!container.contains(record.target)) {
           return false;
         }
         if (record.type === 'attributes' && takesInput(record.target)) {
@@ -572,29 +615,33 @@ export function createObscuringSource(opts: {
     };
     if (Observer !== undefined) {
       observer = new Observer((records) => {
-        opts.onDomChange?.(records);
-        // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
-        // knows it was secret. The replacement match below needs it latched to see the swap (#773).
-        for (const record of ArrayFrom(records ?? [])) {
-          latchSensitiveTypeFlip(record);
-        }
-        // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
-        latchSensitiveReplacements(ArrayFrom(records ?? []));
-        // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
-        // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
-        for (const record of ArrayFrom(records ?? [])) {
-          for (const node of ArrayFrom(record.addedNodes ?? [])) {
-            shadow.discover(node);
+        try {
+          opts.onDomChange?.(records);
+          // A flip first: a password field flipped to text and removed in the SAME batch reads as `text` by now, and only its record
+          // knows it was secret. The replacement match below needs it latched to see the swap (#773).
+          for (const record of ArrayFrom(records ?? [])) {
+            latchSensitiveTypeFlip(record);
           }
+          // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
+          latchSensitiveReplacements(ArrayFrom(records ?? []));
+          // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
+          // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
+          for (const record of ArrayFrom(records ?? [])) {
+            for (const node of ArrayFrom(record.addedNodes ?? [])) {
+              shadow.discover(node);
+            }
+          }
+          if (headOnly(records)) {
+            // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
+            // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
+            pulse(0);
+            return;
+          }
+          followRoots();
+          refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
+        } catch (error) {
+          fail(error);
         }
-        if (headOnly(records)) {
-          // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
-          // scan per SAMPLE_MS however hard the page churns <head>) rather than one scan per batch. Never dropped (fail-closed).
-          pulse(0);
-          return;
-        }
-        followRoots();
-        refresh(); // post only a set that changed: a mutation that moved nothing is not worth a crossing
       });
       // The DOCUMENT, not `body`: its subtree is every node in the page, so a field or frame appended under <html>, into a
       // body replaced after start, or into a replaced root element is reported (#829). One observer, one batch per
@@ -651,9 +698,13 @@ export function createObscuringSource(opts: {
       detach.push(() => resize.disconnect());
     } else {
       const poll = setInterval(() => {
-        opts.onDomChange?.();
-        rediscover();
-        refresh();
+        try {
+          opts.onDomChange?.();
+          rediscover();
+          refresh();
+        } catch (error) {
+          fail(error);
+        }
       }, BACKSTOP_MS);
       (poll as { unref?: () => void }).unref?.();
       detach.push(() => clearInterval(poll));

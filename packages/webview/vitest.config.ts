@@ -14,6 +14,7 @@ export default defineConfig({
     // this reason; this extends the same convention to the rest.
     testTimeout: 30_000,
     environment: 'node',
+    setupFiles: ['./src/frame-stand-ins.test-helper.ts'],
     include: ['src/**/*.test.ts', 'build/**/*.test.ts'],
     coverage: {
       provider: 'v8',
@@ -25,6 +26,7 @@ export default defineConfig({
         'src/**/*.d.ts',
         'src/page-array-traps.test-helper.ts' /* hostile-page simulations used only by tests (a glob would also drop the other packages' helpers from their gate) */,
         'src/full-page-traps.test-helper.ts',
+        'src/frame-stand-ins.test-helper.ts' /* jsdom stand-ins for the members the source reads through the platform */,
       ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },

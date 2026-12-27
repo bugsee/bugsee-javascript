@@ -8,6 +8,7 @@ import {
   ReflectGet,
   ReflectGetOwnPropertyDescriptor,
 } from '@bugsee/util';
+import { deref, isConnected, queryAll } from './dom-reads';
 
 // Shadow-root tracking for the obscuring source.
 //
@@ -107,6 +108,17 @@ export function createShadowTracker(opts: {
     }
   };
 
+  /** `filter` by index: a replaced one would forget roots without a throw. */
+  const keep = (from: readonly Ref[], wanted: (ref: Ref) => boolean): Ref[] => {
+    const out: Ref[] = [];
+    for (let i = 0; i < from.length; i += 1) {
+      if (wanted(from[i] as Ref)) {
+        out[out.length] = from[i] as Ref;
+      }
+    }
+    return out;
+  };
+
   const add = (root: QueryRoot): void => {
     if (known.has(root)) {
       return;
@@ -114,17 +126,18 @@ export function createShadowTracker(opts: {
     known.add(root);
     const WeakRefCtor = (globalThis as { WeakRef?: new (v: QueryRoot) => Ref }).WeakRef;
     // Without WeakRef a strong reference is the only option; `roots()` still drops disconnected hosts' roots from the answer.
-    refs.push(WeakRefCtor !== undefined ? new WeakRefCtor(root) : { deref: () => root });
+    // indexed: a no-op `push` would mark the root known and never hold it
+    refs[refs.length] = WeakRefCtor !== undefined ? new WeakRefCtor(root) : { deref: () => root };
     if (refs.length % COMPACT_EVERY === 0) {
       // Dead refs are otherwise dropped only when a source reads `roots()`; with none running the list would grow with every
       // component a long session creates.
-      refs = refs.filter((r) => r.deref() !== undefined);
+      refs = keep(refs, (r) => r.deref() !== undefined);
     }
     if (WeakRefCtor === undefined && refs.length > STRONG_CAP) {
       // No WeakRef: nothing else lets a discarded component's root go. Forget the OPEN roots whose host is out of the
       // document: `host.shadowRoot` finds them again. A CLOSED root cannot be found again, so it is never forgotten
       // (on those engines a session that discards closed-root components keeps them; masking wins over memory).
-      refs = refs.filter((r) => {
+      refs = keep(refs, (r) => {
         const kept = r.deref();
         // A hostile page getter must not abort the add (the root would stay unobserved): unreadable = keep it.
         let recoverable = false;
@@ -152,10 +165,10 @@ export function createShadowTracker(opts: {
       if (own != null) {
         add(own);
       }
-      const all = (
-        node as { querySelectorAll?: (s: string) => ArrayLike<RectElement> }
-      )?.querySelectorAll?.('*');
-      for (let i = 0; all !== undefined && i < all.length; i++) {
+      const all =
+        (node as { querySelectorAll?: object } | undefined)?.querySelectorAll &&
+        queryAll<RectElement>(node, '*');
+      for (let i = 0; all && i < all.length; i++) {
         const sr = (all[i] as RectElement).shadowRoot;
         if (sr != null) {
           add(sr);
@@ -312,10 +325,10 @@ export function createShadowTracker(opts: {
     all(): QueryRoot[] {
       ensure();
       const out: QueryRoot[] = [];
-      for (const ref of refs) {
-        const root = ref.deref();
+      for (let i = 0; i < refs.length; i += 1) {
+        const root = deref(refs[i]) as QueryRoot | undefined;
         if (root !== undefined) {
-          out.push(root);
+          out[out.length] = root;
         }
       }
       return out;
@@ -324,14 +337,16 @@ export function createShadowTracker(opts: {
       ensure();
       const live: Ref[] = [];
       const out: QueryRoot[] = [];
-      for (const ref of refs) {
-        const root = ref.deref();
+      for (let i = 0; i < refs.length; i += 1) {
+        const ref = refs[i] as Ref;
+        const root = deref(ref) as QueryRoot | undefined;
         if (root === undefined) {
           continue;
         }
-        live.push(ref);
-        if (root.host?.isConnected !== false) {
-          out.push(root);
+        live[live.length] = ref;
+        const host = root.host;
+        if (host === undefined || isConnected(host) !== false) {
+          out[out.length] = root;
         }
       }
       refs = live;

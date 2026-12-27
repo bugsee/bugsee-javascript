@@ -928,6 +928,9 @@ importers:
       '@types/react-dom':
         specifier: ^18.3.7
         version: 18.3.7(@types/react@18.3.31)
+      '@webcomponents/shadydom':
+        specifier: ^1.11.1
+        version: 1.11.1
       ajv:
         specifier: ^8.20.0
         version: 8.20.0
@@ -955,6 +958,9 @@ importers:
       playwright:
         specifier: ^1.66.0
         version: 1.66.1
+      prototype-js-core:
+        specifier: 1.7.3
+        version: 1.7.3
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -5922,6 +5928,9 @@ packages:
   '@webassemblyjs/wast-printer@1.14.1':
     resolution: {integrity: sha512-kPSSXE6De1XOR820C90RIo2ogvZG+c3KiHzqUoO/F34Y2shGzesfqv7o57xrxovZJH/MetF5UjroJ/R/3isoiw==}
 
+  '@webcomponents/shadydom@1.11.1':
+    resolution: {integrity: sha512-LTcdWqVKjQWCkS84MHaP1x1u/B1EJOBkVNj68UnoiWdvg42ZC0jVfIsmVvo0dKMBZzoa8nuNE+CkmmS/vCMgjg==}
+
   '@xstate/fsm@1.6.5':
     resolution: {integrity: sha512-b5o1I6aLNeYlU/3CPlj/Z91ybk1gUsKT+5NAJI+2W4UjvS5KLG28K9v5UvNoFVjHV8PajVZ00RH3vnjyQO7ZAw==}
 
@@ -9000,6 +9009,9 @@ packages:
 
   property-information@7.2.0:
     resolution: {integrity: sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==}
+
+  prototype-js-core@1.7.3:
+    resolution: {integrity: sha512-3RF4QD0DW/XyBTW1AqnFmPbpu/fq/1PMBcxBvs86wLS39zQBQNAciMVBthCigt1GhN6vKSW4IuddokICb6iZBA==}
 
   proxy-addr@2.0.8:
     resolution: {integrity: sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==}
@@ -16937,6 +16949,8 @@ snapshots:
       '@webassemblyjs/ast': 1.14.1
       '@xtuc/long': 4.2.2
 
+  '@webcomponents/shadydom@1.11.1': {}
+
   '@xstate/fsm@1.6.5': {}
 
   '@xtuc/ieee754@1.2.0': {}
@@ -21177,6 +21191,8 @@ snapshots:
       signal-exit: 3.0.7
 
   property-information@7.2.0: {}
+
+  prototype-js-core@1.7.3: {}
 
   proxy-addr@2.0.8:
     dependencies:

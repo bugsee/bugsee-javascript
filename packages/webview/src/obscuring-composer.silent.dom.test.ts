@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
+import type { SecureArea } from './protocol';
 import { getShadowTracker } from './shadow-roots';
 
 // #856 `maskSilentFrames`: a frame whose window has not reported is secure as a whole, until it reports.
@@ -492,6 +493,100 @@ describe('maskSilentFrames (#856)', () => {
     expect(pushed[pushed.length - 1]).toEqual([
       { type: 'hidden', top: 80, left: 40, bottom: 380, right: 340 },
     ]);
+  });
+
+  it('a frame whose TOP edge alone moves is pushed (#907)', async () => {
+    const { el } = crossOrigin();
+    const { pushed } = compose();
+    const change = async () => {
+      document.body.appendChild(document.createElement('div'));
+      await new Promise((r) => setTimeout(r, 30));
+    };
+    await change(); // the first check after a start posts anyway: it is the baseline
+    (el as HTMLElement).getBoundingClientRect = () =>
+      ({ top: 20, left: 40, bottom: 350, right: 340 }) as DOMRect;
+    await change();
+    expect(pushed.at(-1)).toEqual([{ type: 'hidden', top: 20, left: 40, bottom: 350, right: 340 }]);
+  });
+
+  it('a page that replaced window.scrollX does not move the masks (#907)', () => {
+    crossOrigin();
+    const { c } = compose();
+    const native = Object.getOwnPropertyDescriptor(window, 'scrollX') as PropertyDescriptor;
+    try {
+      Object.defineProperty(window, 'scrollX', { configurable: true, value: 500 });
+      expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
+    } finally {
+      Object.defineProperty(window, 'scrollX', native);
+    }
+  });
+
+  it('a throwing Array.prototype.some does not stop the push (#907)', async () => {
+    const { el } = crossOrigin();
+    const { pushed } = compose();
+    const some = Array.prototype.some;
+    const before = pushed.length;
+    try {
+      Array.prototype.some = () => {
+        throw new Error('page');
+      };
+      (el as HTMLElement).getBoundingClientRect = () =>
+        ({ top: 80, left: 40, bottom: 380, right: 340 }) as DOMRect;
+      document.body.appendChild(document.createElement('div'));
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      Array.prototype.some = some;
+    }
+    expect(pushed.slice(before).at(-1)).toEqual([
+      { type: 'hidden', top: 80, left: 40, bottom: 380, right: 340 },
+    ]);
+  });
+
+  it('a page that shadows Map and Set after the SDK loaded loses and over-masks nothing (#907)', async () => {
+    const [NativeMap, NativeSet] = [Map, Set];
+    const { el } = crossOrigin();
+    const gone = class {
+      constructor() {
+        throw new Error('page');
+      }
+    };
+    let pushed: ReturnType<typeof compose>['pushed'] = [];
+    let areas: SecureArea[] = [];
+    try {
+      globalThis.Map = gone as never;
+      globalThis.Set = gone as never;
+      const made = compose();
+      pushed = made.pushed;
+      await new Promise((r) => setTimeout(r, 30));
+      areas = made.c.snapshot();
+    } finally {
+      globalThis.Map = NativeMap;
+      globalThis.Set = NativeSet;
+    }
+    expect(el).toBeDefined();
+    expect(areas).toHaveLength(1);
+    expect(areas[0]?.right).toBeLessThan(10_000);
+    expect(pushed.at(-1)).toEqual(areas);
+  });
+
+  it('drops every closed child in one pass, deleting while it walks them (#907)', async () => {
+    const children = [crossOrigin(), crossOrigin(), crossOrigin()];
+    const { c } = compose();
+    for (const [i, { win }] of children.entries()) {
+      bubble(win, [{ type: 'text', top: 10 + i, left: 10, bottom: 30, right: 100 }], 'n', 1);
+    }
+    expect(c.snapshot()).toHaveLength(3);
+    for (const { el, win } of [children[0], children[1]] as typeof children) {
+      Object.assign(win, { closed: true });
+      el.remove();
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.snapshot()).toEqual([expect.objectContaining({ top: 64 })]);
+    // forgotten, not only skipped: a window that reads as open again brings nothing back
+    for (const { win } of children) {
+      Object.assign(win, { closed: false });
+    }
+    expect(c.snapshot()).toEqual([expect.objectContaining({ top: 64 })]);
   });
 
   it('a same-origin frame holding a cross-origin one is masked whole (the parent does not attach under maskSilentFrames), covering the nested one (#893)', () => {

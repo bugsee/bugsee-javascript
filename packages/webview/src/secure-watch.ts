@@ -1,4 +1,5 @@
 import { MathAbs, MathFloor, ReflectApply } from '@bugsee/util';
+import { MapCtor, mapHas } from './dom-reads';
 
 // A secure field moved by a stylesheet edit (`insertRule`, a rule's style, `adoptedStyleSheets`, ...) leaves no DOM record and need not
 // resize anything, so nothing asked for its rect again (#913). IntersectionObservers do, per field: one whose root is shrunk onto the
@@ -78,7 +79,7 @@ export function createSecureWatch(opts: {
       : opts.intersectionObserver;
   const frame = opts.requestAnimationFrame === undefined ? PinnedFrame : opts.requestAnimationFrame;
   const cancel = opts.cancelAnimationFrame === undefined ? PinnedCancel : opts.cancelAnimationFrame;
-  const fields = new Map<El, Field>();
+  const fields = new MapCtor<El, Field>();
   /** The frame still asked for. Left pending, it keeps an off-screen frame rendering in WebKit (#937). */
   let requested: unknown;
   const unrequest = (): void => {
@@ -266,7 +267,7 @@ export function createSecureWatch(opts: {
         return;
       }
       quietly(() => {
-        const watched = new Map<El, Rect>();
+        const watched = new MapCtor<El, Rect>();
         // Hidden fields ahead of a visible one must not take every place.
         for (const boxed of [true, false]) {
           for (const [el, rect] of seen) {
@@ -276,7 +277,7 @@ export function createSecureWatch(opts: {
           }
         }
         for (const el of fields.keys()) {
-          if (!watched.has(el)) {
+          if (!mapHas(watched, el)) {
             drop(el);
           }
         }

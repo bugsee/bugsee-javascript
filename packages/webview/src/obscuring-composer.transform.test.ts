@@ -316,6 +316,18 @@ describe('an ANCESTOR that turns or mirrors the frame is seen too (#792)', () =>
     expect(s.c.snapshot()).toEqual([whole()]);
   });
 
+  it('a replaced Set.prototype.has does not make every parent a shadow host (#907)', () => {
+    const s = setup(frame({ ...same, ancestors: [{}] }));
+    const has = Set.prototype.has;
+    try {
+      Set.prototype.has = () => true;
+      s.send([FIELD]);
+      expect(s.c.snapshot()).toEqual([plain]);
+    } finally {
+      Set.prototype.has = has;
+    }
+  });
+
   it('a closed host further UP the chain (its light child is an ancestor, not the frame) fails closed too', () => {
     const s = setup(frame({ ...same, closedHostAt: 2, ancestors: [{}, {}, {}] }));
     s.send([FIELD]);

@@ -226,6 +226,9 @@ const inputsIn = (node: unknown): unknown[] => {
   return typeof node === 'object' && node !== null ? [...light, ...shadowInputsIn(node)] : light;
 };
 
+/** Taken at load: a page's own `class Map` names it for every script's later `new`, and the latch runs on every batch (#907). */
+const MapCtor = Map;
+
 /** `autocomplete` tokens that do not name WHICH field it is: the on/off switch and the contact-modifier / scope words (a `username webauthn` input is not the `current-password webauthn` one). */
 const AUTOCOMPLETE_NOT_A_FIELD: ReadonlySet<string> = new Set([
   'on',
@@ -855,14 +858,14 @@ export function latchSensitiveReplacements(
   shadowBatchLeft = MAX_SHADOW_BATCH;
   if (memory === undefined) {
     memory = {
-      lostParents: new Map(),
-      evicted: new Map(),
-      evictedUnder: new Map(),
-      loneLoss: new Map(),
-      lostKeys: new Map(),
-      lostFields: new Map(),
-      adds: new Map(),
-      returned: new Map(),
+      lostParents: new MapCtor(),
+      evicted: new MapCtor(),
+      evictedUnder: new MapCtor(),
+      loneLoss: new MapCtor(),
+      lostKeys: new MapCtor(),
+      lostFields: new MapCtor(),
+      adds: new MapCtor(),
+      returned: new MapCtor(),
       unclassified: [],
       emptyCount: 0,
       holderCount: 0,
@@ -871,7 +874,7 @@ export function latchSensitiveReplacements(
   const mem = memory;
   expireAll(mem, now);
   let added = false;
-  const batchLoss = new Map<unknown, Loss>(); // this call's own removals, per parent
+  const batchLoss = new MapCtor<unknown, Loss>(); // this call's own removals, per parent
   for (const record of ArrayFrom(records)) {
     if (record.type !== 'childList') {
       continue;

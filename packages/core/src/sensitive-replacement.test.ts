@@ -3220,3 +3220,35 @@ describe('open shadow roots (#803 item 4)', () => {
     });
   });
 });
+
+// #907: a page's own top-level `class Map` names it for every script, so a `new Map` at call time throws (or lies) on every
+// batch of an ordinary page. The constructor is the one the script loaded with.
+describe('a page that shadows Map after the SDK loaded', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('still latches a replacement, with no state from before', () => {
+    const NativeMap = Map;
+    const parent = div();
+    const secret = make('input', { type: 'password' });
+    const shown = make('input', { type: 'text' });
+    vi.stubGlobal(
+      'Map',
+      class {
+        constructor() {
+          throw new Error('page');
+        }
+      },
+    );
+    let failure: unknown;
+    try {
+      latchSensitiveReplacements([
+        { type: 'childList', target: parent, removedNodes: [secret], addedNodes: [shown] },
+      ]);
+    } catch (error) {
+      failure = error;
+    }
+    vi.stubGlobal('Map', NativeMap);
+    expect(failure).toBeUndefined();
+    expect(isLatchedSensitiveInput(shown)).toBe(true);
+  });
+});

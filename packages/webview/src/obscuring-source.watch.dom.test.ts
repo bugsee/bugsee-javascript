@@ -94,6 +94,23 @@ describe('a secure field moved with no DOM record (#913)', () => {
     source.stop();
   });
 
+  it('goes on following a field under a replaced Map.prototype.has (#907)', () => {
+    const el = field();
+    const { source, posts, settle } = make();
+    settle();
+    const has = Map.prototype.has;
+    try {
+      Map.prototype.has = () => false;
+      top = 50;
+      scrolls[0]?.(); // collects, and follows what it found
+      expect(moveObserver()?.observed.has(el)).toBe(true);
+    } finally {
+      Map.prototype.has = has;
+    }
+    expect(posts).toEqual([10, 50]);
+    source.stop();
+  });
+
   it('samples once more after a move, for where the field came to rest', () => {
     const el = field();
     const { source, posts, settle } = make();
