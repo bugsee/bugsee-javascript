@@ -128,9 +128,28 @@ function decodeCssEscapes(text: string): string {
   );
 }
 
+/** An escape, or else (captured) a character that can end a url or its string. */
+const ESCAPE_OR_END = /\\[\s\S]|(["'()\t\n\f\r ])/g;
+
+function endingCharacters(text: string): number {
+  let count = 0;
+  for (const match of text.matchAll(ESCAPE_OR_END)) if (match[1] !== undefined) count += 1;
+  return count;
+}
+
+/**
+ * Whether the sanitizer left a character bare that `body` had escaped: re-encoding a nested URL turns `\'` into `%5C'`, a
+ * live quote.
+ */
+const unescapes = (body: string, scrubbed: string): boolean =>
+  endingCharacters(scrubbed) > endingCharacters(body);
+
 /** {@link scrubUrl} for a URL inside CSS: a secret hidden behind CSS escapes (`?\6b ey=S`) is found by reading the decoded text. */
 function scrubCssUrl(body: string): string {
   const scrubbed = scrubUrl(body);
+  if (scrubbed !== body && body.includes('\\') && unescapes(body, scrubbed)) {
+    return OVERSIZE_REPLACEMENT;
+  }
   if (!scrubbed.includes('\\')) return scrubbed;
   const decoded = decodeCssEscapes(scrubbed);
   return scrubUrl(decoded) === decoded ? scrubbed : OVERSIZE_REPLACEMENT;
@@ -635,6 +654,16 @@ function openerFinder(value: string, names: RegExp): Finder {
   return find;
 }
 
+/** Whether an identifier starts at `at` (CSS Syntax "would start an ident sequence"). */
+function startsIdentifier(value: string, at: number): boolean {
+  const dash = value[at] === '-';
+  return (
+    isNameStart(value[at]) ||
+    isValidEscape(value, at) ||
+    (dash && (isNameStart(value[at + 1]) || value[at + 1] === '-' || isValidEscape(value, at + 1)))
+  );
+}
+
 /**
  * The end of the token that starts at `at` (CSS Syntax tokenization, enough of it): a comment, a string, an identifier or
  * function name (an unquoted `url(` runs through its body), a number, or one character. A bad url and a quote inside an
@@ -648,6 +677,10 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
   }
   if (char === '"' || char === "'") return quoteIsString ? stringTokenEnd(value, at) : at + 1;
   const next = value[at + 1];
+  // a hash or an at-keyword is ONE token: the `url` of `#url(` is not a function
+  if (char === '#' && (isNameChar(next) || isValidEscape(value, at + 1)))
+    return readName(value, at + 1)[1];
+  if (char === '@' && startsIdentifier(value, at + 1)) return readName(value, at + 1)[1];
   const startsNumber =
     isDigit(char) || ((char === '+' || char === '-' || char === '.') && isDigit(next));
   let nameAt = at;
@@ -661,14 +694,7 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
     // no exponent scan: `1e3url(` is the dimension `1e3url` then `(` in CSS, and here `1` then the dimension `e3url`: no opener either way
     if (value[nameAt] === '%') return nameAt + 1;
   }
-  const dash = value[nameAt] === '-';
-  const startsName =
-    isNameStart(value[nameAt]) ||
-    isValidEscape(value, nameAt) ||
-    (dash &&
-      (isNameStart(value[nameAt + 1]) ||
-        value[nameAt + 1] === '-' ||
-        isValidEscape(value, nameAt + 1)));
+  const startsName = startsIdentifier(value, nameAt);
   if (!startsName) return nameAt === at ? at + 1 : nameAt;
   const [name, nameEnd] = readName(value, nameAt);
   if (startsNumber || value[nameEnd] !== '(') return nameEnd;

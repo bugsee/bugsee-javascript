@@ -438,3 +438,57 @@ describe('whole rules keep their structure', () => {
     expect(css(rule)).toBe(rule);
   });
 });
+
+// The sanitizer re-encodes a nested URL: `\'` came back as `%5C'`, a live quote that swallowed the rules after it.
+describe('a redaction never un-escapes a character that ends a url', () => {
+  const NESTED = 'https%3A%2F%2Fcdn.x%2F';
+
+  it.each([
+    [
+      'an escaped quote in a string',
+      `url('/_img?src=${NESTED}bob\\'s.png%3Fkey%3DSECRET')`,
+      `url('${R}')`,
+    ],
+    [
+      'escaped parens in an unquoted url',
+      `url(/_img?src=${NESTED}a\\(1\\).png%3Fkey%3DSECRET)`,
+      `url(${R})`,
+    ],
+  ])('%s', (_label, url, expected) => {
+    const out = css(`.y{background:${url}}.z{color:red}`);
+    expect(out).toBe(`.y{background:${expected}}.z{color:red}`);
+  });
+
+  it('in an @import string too', () => {
+    expect(css(`@import '/a?src=${NESTED}bob\\'s.css%3Fkey%3DSECRET' screen;`)).toBe(
+      `@import '${R}' screen;`,
+    );
+  });
+
+  it.each([
+    [
+      'outside the redacted part',
+      `.y{b:url("/a\\"b.png?key=SECRET")}`,
+      `.y{b:url("/a\\"b.png?key=${R}")}`,
+    ],
+    [
+      'inside the redacted value',
+      `.y{b:url("/a.png?key=SE\\"CRET")}`,
+      `.y{b:url("/a.png?key=${R}")}`,
+    ],
+  ])('an escape the sanitizer leaves alone keeps the url: %s', (_label, input, expected) => {
+    expect(css(input)).toBe(expected);
+  });
+});
+
+describe('a hash or at-keyword is one token', () => {
+  it.each([
+    '#url',
+    '@url',
+    '#1url',
+    '#\\75rl',
+  ])('%s( is not a url( function: the url after it is still read', (name) => {
+    const rule = `.y{--a:${name}(a');');background:url('/h?key=SECRET')}`;
+    expect(css(rule)).toBe(rule.replace('SECRET', R));
+  });
+});
