@@ -1,4 +1,4 @@
-import type { Interceptor } from '@bugsee/core';
+import { buildCrashJson, deferSdkProbes, type Interceptor } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { createFetchInterceptor, type FetchTarget } from './fetch-interceptor';
@@ -1065,6 +1065,24 @@ describe('createFetchInterceptor — request decorators (the transformer seam)',
     expect(decorator).not.toHaveBeenCalled();
     await call('https://api/x');
     expect(decorator).toHaveBeenCalledTimes(1);
+  });
+
+  it('a probe taken later (#922: a script that defers them) runs no decorator and emits nothing either', () => {
+    const { target } = recording();
+    const ic = createFetchInterceptor({ now: () => 1, newId: () => 'r1', target });
+    const decorator = vi.fn(() => undefined);
+    ic.addRequestDecorator(decorator);
+    deferSdkProbes();
+    let events: ReturnType<typeof collect>;
+    try {
+      events = collect(ic);
+    } finally {
+      deferSdkProbes(false);
+    }
+    // whoever builds a crash takes what was put by
+    buildCrashJson(new Error('x'));
+    expect(decorator).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
   });
 
   it('passes the request url/method/headers to the decorator', async () => {

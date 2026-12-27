@@ -73,11 +73,13 @@ class SseInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEvent>>
     }
     // The constructor's `super(...)` (a URL the browser refuses) and the close wrapper's call: the SDK's frames, never the grouping
     // location of what they throw for the application.
-    this.silently(() => {
+    const quiet = (run: () => void): void => this.silently(run); // for a probe taken later, too (#922)
+    quiet(() => {
       markSdkWrapper(
         (thrower) => new (this.#subclass(throwingBase<ESConstructor>(thrower)))('about:blank'),
+        quiet,
       );
-      markSdkWrapper((thrower) => this.#wrapClose({ id: '', url: '' }, thrower)());
+      markSdkWrapper((thrower) => this.#wrapClose({ id: '', url: '' }, thrower)(), quiet);
     });
   }
 

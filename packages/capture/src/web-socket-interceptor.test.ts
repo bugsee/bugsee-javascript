@@ -1,4 +1,4 @@
-import type { Interceptor } from '@bugsee/core';
+import { buildCrashJson, deferSdkProbes, type Interceptor } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { describe, expect, it } from 'vitest';
 import {
@@ -322,5 +322,19 @@ describe('createWebSocketInterceptor — a page library that wrapped over ours (
     expect(installed()).toBe(ours);
     off2();
     expect(installed()).toBe(Native);
+  });
+});
+
+describe('WebSocket: a wrapper probe taken later (#922)', () => {
+  it("emits nothing when whoever builds a crash takes it: the phantom call is not the application's", () => {
+    let events: unknown[];
+    deferSdkProbes();
+    try {
+      events = setup().events;
+    } finally {
+      deferSdkProbes(false);
+    }
+    buildCrashJson(new Error('x'));
+    expect(events).toEqual([]);
   });
 });
