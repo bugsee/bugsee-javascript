@@ -146,7 +146,15 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
           last = typeof message.p === 'string' ? JSON.parse(message.p) : message.p;
         }
       }
-      return last as Area[];
+      // Linux WebKit answers 13.999999 for a rect set to 14: to a hundredth, for the exact comparisons below
+      const round = (v: number): number => Math.round(v * 100) / 100;
+      return (last as Area[]).map((a) => ({
+        ...a,
+        top: round(a.top),
+        left: round(a.left),
+        right: round(a.right),
+        bottom: round(a.bottom),
+      }));
     });
   const pulled = (page: Page): Promise<Area[]> =>
     page.evaluate(
