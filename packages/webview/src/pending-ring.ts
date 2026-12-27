@@ -103,11 +103,12 @@ export interface PendingRing {
   /**
    * Run `send`, a flush of `session`'s bridge, with `finish` on record while it runs: `finish` sends whatever that flush still owes the wire and is
    * safe to run from inside `send` (#863). The ring is shared by the bridges of one page, and a host can stop one and launch the next from inside the
-   * first one's `onError`, while rows of the old flush are still to be sent.
+   * first one's `onError`, while rows of the old flush are still to be sent. `send` is handed `finishOthers`, which finishes the flush of ANOTHER
+   * session that was under way when this one began.
    */
-  sending(session: RingSession, finish: () => void, send: () => void): void;
-  /** Before a flush of `session`'s bridge: if ANOTHER session's flush is under way (this call comes from inside it), finish it first. */
-  finishOthers(session: RingSession): void;
+  sending(session: RingSession, finish: () => void, send: (finishOthers: () => void) => void): void;
+  /** Whether another session's flush is under way (this call comes from inside it). */
+  othersUnderWay(session: RingSession): boolean;
   /**
    * The pull flavour of {@link PendingRing.take} (#840): oldest first, rows of ONE session, at most `maxChars` characters of row text
    * (each row costs the length of `encode(row)`, the form it is handed out in, plus one for the separator; `encode` defaults to the row
@@ -338,7 +339,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
       const outer = underWay;
       underWay = {
         session: session.id,
-        // A flush nested in one of the same bridge (a post from its stale-rows diagnostic) adds to it: what the outer one owes is older.
+        // What a flush already under way owes is older than what this one does, whichever bridge it belongs to.
         finish:
           outer === undefined
             ? finish
@@ -348,15 +349,17 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
               },
       };
       try {
-        send();
+        send((): void => {
+          if (outer !== undefined && outer.session !== session.id) {
+            outer.finish();
+          }
+        });
       } finally {
         underWay = outer;
       }
     },
-    finishOthers(session): void {
-      if (underWay !== undefined && underWay.session !== session.id) {
-        underWay.finish();
-      }
+    othersUnderWay(session): boolean {
+      return underWay !== undefined && underWay.session !== session.id;
     },
     peek(now, maxChars, encode = (raw: string): string => raw): Peeked {
       let dropped = 0;

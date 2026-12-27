@@ -1838,6 +1838,157 @@ describe('createHostBridge — late attach (#838)', () => {
       expect(errors).toEqual(['down a1', 'no stamp']);
     });
 
+    /**
+     * A sink that stops the NEW bridge (B) and launches another (C) while it accepts `a2`, a row B is sending on the old bridge's behalf. Returns
+     * what left through B's sink (with A's) and what left through C's.
+     */
+    const stopWhileFinishing = (
+      t: ReturnType<typeof setup>,
+      transportC: 'android' | 'webkit',
+    ): { android: string[]; webkit: string[] } => {
+      const ring = createPendingRing();
+      const webkit: string[] = [];
+      let a: Bridge;
+      let b: Bridge | undefined;
+      let c: Bridge | undefined;
+      a = t.make({
+        ring,
+        transport: 'android',
+        onError: () => {
+          if (b === undefined) {
+            a.post(byeRow('A'));
+            a.end();
+            b = t.make({ ring, transport: 'android' });
+            b.post(hello('B'));
+          }
+        },
+      });
+      a.post(row('a1'));
+      a.post(row('a2'));
+      t.global.BugseeBridge = {
+        post: (raw) => {
+          if (id(raw) === 'a1') throw new Error('down');
+          t.posted.push(raw);
+          if (id(raw) === 'a2') {
+            b?.post(byeRow('B'));
+            b?.end();
+            c = t.make({ ring, transport: transportC });
+            c.post(hello('C'));
+          }
+        },
+      };
+      for (const fire of t.timers.splice(0)) fire();
+      (t.global as { webkit?: unknown }).webkit = {
+        messageHandlers: { BugseeBridge: { postMessage: (r: string) => webkit.push(r) } },
+      };
+      c?.post(row('c1'));
+      return { android: t.posted.map(id), webkit: webkit.map(id) };
+    };
+
+    it('a sink that stops the new bridge while it finishes the old one: every session is complete before the next', () => {
+      const t = setup();
+      expect(stopWhileFinishing(t, 'android').android).toEqual([
+        'a2',
+        'byeA',
+        'helloB',
+        'byeB',
+        'helloC',
+        'c1',
+      ]);
+    });
+
+    it('a sink that only stops the new bridge while it finishes the old one: its row in flight still goes before its bye', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      let a: Bridge;
+      let b: Bridge | undefined;
+      a = t.make({
+        ring,
+        onError: () => {
+          if (b === undefined) {
+            a.post(byeRow('A'));
+            a.end();
+            b = t.make({ ring });
+            b.post(hello('B'));
+          }
+        },
+      });
+      a.post(row('a1'));
+      a.post(row('a2'));
+      t.global.BugseeBridge = {
+        post: (raw) => {
+          if (id(raw) === 'a1') throw new Error('down');
+          t.posted.push(raw);
+          if (id(raw) === 'a2') {
+            b?.post(byeRow('B'));
+            b?.end();
+          }
+        },
+      };
+      for (const fire of t.timers.splice(0)) fire();
+      expect(t.posted.map(id)).toEqual(['a2', 'byeA', 'helloB', 'byeB']);
+      expect(ring.size).toBe(0);
+    });
+
+    it("a row of the stopped new bridge never leaves through the next one's sink", () => {
+      const t = setup();
+      const got = stopWhileFinishing(t, 'webkit');
+      // C is on another transport, so beginning it drops what is still held for the others (`beginSession`): their `bye` rows. B's row in flight
+      // is not held and leaves through B's own sink.
+      expect(got.android).toEqual(['a2', 'helloB']);
+      expect(got.webkit).toEqual(['helloC', 'c1']);
+    });
+
+    it('a stamp that fails on an old row sent on behalf of the new client is reported after the handler too', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      const log: string[] = [];
+      let broken = false;
+      const nonce = {
+        toJSON: (): string => {
+          if (broken) throw new Error('no stamp');
+          return 'n';
+        },
+      };
+      let a: Bridge;
+      let launched = false;
+      a = t.make({
+        ring,
+        nonce: nonce as unknown as string,
+        onError: (e: unknown) => {
+          log.push(`enter ${(e as Error).message}`);
+          if (!launched) {
+            launched = true;
+            a.end();
+            broken = true;
+            t.make({ ring }).post(hello('B'));
+          }
+          log.push('leave');
+        },
+      });
+      a.post(row('a1'));
+      failingSink(t, ['a1']);
+      a.post(row('x'));
+      expect(log).toEqual(['enter down a1', 'leave', 'enter no stamp', 'leave']);
+      expect(t.posted.map(id)).toEqual(['helloB']);
+    });
+
+    it('counts the rows that aged out of every session one flush takes', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      const first = t.make({ ring });
+      first.post(row('old1'));
+      first.post('{"b":2,"k":"report","i":"r1"}');
+      const second = t.make({ ring });
+      second.post(row('old2'));
+      second.post('{"b":2,"k":"report","i":"r2"}');
+      t.tick(60_000);
+      t.attach();
+      second.post(row('now'));
+      expect(t.posted.map(id)).toEqual(['r1', 'r2', 'now']);
+      expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 2 }]);
+    });
+
     it('rows the new client posts and then stops with are all delivered, in order, after the old session', () => {
       const t = setup();
       const c = relaunching(t, ['A', 'B'], {

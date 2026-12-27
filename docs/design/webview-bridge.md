@@ -425,9 +425,9 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   retry chain of a stopped bridge ends at its next tick (`retry` returns once `end()` ran; old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
   once from `end()` when a sink exists.
 - **A relaunch from inside a flush (#863).** The ring is shared by the bridges of a page and records the flush under way. A flush of another bridge,
-  which can only be reached from inside it (a stop and relaunch in its `onError`), first finishes what the old flush still owes (its batches, and the
+  which is reached from inside it (a stop and relaunch in its `onError`, or a sink that re-enters synchronously), first finishes what the old flush still owes (its batches, and the
   in-flight row if its session ended), through the OLD bridge's sink, then takes the ring as usual: the old session's `bye` and then the new `hello`.
-  Nothing is deferred to a later callback, so a host's own re-entry guard covers every send it covered before. A send that fails while another bridge
+  Nothing is deferred to a later callback, so a host's own re-entry guard covers every send it covered before. A send or a stamp that fails while another bridge
   is doing this is reported by the old flush after control returns to it, not from inside the new `launch()`. On a different declared transport the
   new bridge still drops the old session's held `bye` (`beginSession`), as before.
 

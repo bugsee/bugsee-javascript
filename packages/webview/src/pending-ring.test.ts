@@ -47,7 +47,7 @@ const createPendingRing = (
     endSession: (session) => ring.endSession(session),
     countUpTo: (limit) => ring.countUpTo(limit),
     sending: (session, finish, send) => ring.sending(session, finish, send),
-    finishOthers: (session) => ring.finishOthers(session),
+    othersUnderWay: (session) => ring.othersUnderWay(session),
     take: (now, limit) => plain(ring.take(now, limit)),
     peek: (now, maxChars, encode) => {
       const peeked = ring.peek(now, maxChars, encode);
@@ -935,54 +935,53 @@ describe('createPendingRing — a flush under way (#863)', () => {
     return { ring, a: ring.beginSession('k'), b: ring.beginSession('k') };
   };
 
-  it('there is nothing to finish while nothing is being sent, before or after a send', () => {
+  it('nothing is under way before or after a send', () => {
     const { ring, a, b } = two();
     const finish = vi.fn();
-    ring.finishOthers(b);
+    expect(ring.othersUnderWay(b)).toBe(false);
     ring.sending(a, finish, () => {});
-    ring.finishOthers(b);
+    expect(ring.othersUnderWay(b)).toBe(false);
+    ring.sending(b, vi.fn(), (finishOthers) => finishOthers());
     expect(finish).not.toHaveBeenCalled();
   });
 
-  it("another session finishes the send under way; the sender's own session never does", () => {
+  it("another session sees the send under way and finishes it; the sender's own session does neither", () => {
     const { ring, a, b } = two();
     const finish = vi.fn();
     ring.sending(a, finish, () => {
-      ring.finishOthers(a);
+      expect(ring.othersUnderWay(a)).toBe(false);
+      ring.sending(a, vi.fn(), (finishOthers) => finishOthers());
       expect(finish).not.toHaveBeenCalled();
-      ring.finishOthers(b);
+      expect(ring.othersUnderWay(b)).toBe(true);
+      ring.sending(b, vi.fn(), (finishOthers) => finishOthers());
       expect(finish).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('a nested send of the same session is finished after the outer one, and the outer record returns', () => {
+  it('a third session finishes what is under way oldest first, and each record returns when its send ends', () => {
     const { ring, a, b } = two();
+    const c = ring.beginSession('k');
     const order: string[] = [];
-    ring.sending(
-      a,
-      () => order.push('outer'),
-      () => {
-        ring.sending(
-          a,
-          () => order.push('inner'),
-          () => ring.finishOthers(b),
-        );
-        order.push('-');
-        ring.finishOthers(b);
-      },
-    );
-    expect(order).toEqual(['outer', 'inner', '-', 'outer']);
+    const finishing = (name: string) => () => {
+      order.push(name);
+    };
+    ring.sending(a, finishing('a'), () => {
+      ring.sending(b, finishing('b'), () => {
+        ring.sending(c, finishing('c'), (finishOthers) => finishOthers());
+      });
+      order.push('-');
+      ring.sending(c, finishing('c'), (finishOthers) => finishOthers());
+    });
+    expect(order).toEqual(['a', 'b', '-', 'a']);
   });
 
   it('a send that throws leaves nothing on record', () => {
     const { ring, a, b } = two();
-    const finish = vi.fn();
     expect(() =>
-      ring.sending(a, finish, () => {
+      ring.sending(a, vi.fn(), () => {
         throw new Error('boom');
       }),
     ).toThrow('boom');
-    ring.finishOthers(b);
-    expect(finish).not.toHaveBeenCalled();
+    expect(ring.othersUnderWay(b)).toBe(false);
   });
 });
