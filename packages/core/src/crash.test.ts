@@ -6,6 +6,7 @@ import {
   buildCrashJson,
   type CrashJson,
   composeFrameEnrichers,
+  deferSdkProbes,
   describeCauseValue,
   describeSuppressed,
   describeThrown,
@@ -699,6 +700,87 @@ describe('buildCrashJson', () => {
           }),
         ).not.toThrow();
         expect(() => markSdkWrapper(() => undefined)).not.toThrow();
+      });
+
+      describe('deferred probes (#922: a script that never builds a crash takes none until somebody resolves them)', () => {
+        afterEach(() => deferSdkProbes(false));
+        const fresh = async () => {
+          vi.resetModules();
+          forgetSharedRegistries();
+          return import('./crash');
+        };
+        const users = (crash: typeof import('./crash'), error: unknown) =>
+          (
+            crash.buildCrashJson(error, { parseStack: parseV8Stack }) as CrashJson
+          ).exception.frames.map((f) => [f.data?.member, f.user]);
+
+        it('runs nothing when marked; the first report runs it once, inside `quiet`, and registers the same frames', async () => {
+          const eager = await fresh();
+          const wrapped = wrap(JSON.parse as never);
+          eager.markSdkWrapper((thrower) => wrap(thrower)());
+          const expected = users(eager, thrownThrough(wrapped));
+
+          const crash = await fresh();
+          const log: string[] = [];
+          crash.deferSdkProbes();
+          crash.markSdkWrapper(
+            (thrower) => {
+              log.push('invoke');
+              return wrap(thrower)();
+            },
+            (run) => {
+              log.push('quiet');
+              run();
+              log.push('loud');
+            },
+          );
+          expect(log).toEqual([]);
+          const error = thrownThrough(wrapped);
+          expect(users(crash, error)).toEqual(expected);
+          expect(expected.find(([, user]) => user)?.[0]).toBe('thrownThrough');
+          users(crash, error);
+          expect(log).toEqual(['quiet', 'invoke', 'loud']);
+        });
+
+        it('keeps a bounded number, leaving room for the probes another copy takes at once', async () => {
+          const crash = await fresh();
+          let invoked = 0;
+          crash.deferSdkProbes();
+          for (let i = 0; i < 100; i++) crash.markSdkWrapper(() => void invoked++);
+          crash.deferSdkProbes(false);
+          const wrapped = wrap(JSON.parse as never);
+          crash.markSdkWrapper((thrower) => wrap(thrower)());
+          expect(users(crash, thrownThrough(wrapped)).find(([, user]) => user)?.[0]).toBe(
+            'thrownThrough',
+          );
+          expect(invoked).toBe(32);
+        });
+
+        it('never throws when the runtime refuses the probe itself (a page replaced `Error`)', async () => {
+          const crash = await fresh();
+          vi.stubGlobal('Error', function hostile() {
+            throw new TypeError('refused');
+          });
+          try {
+            expect(() => crash.markSdkWrapper((thrower) => thrower())).not.toThrow();
+          } finally {
+            vi.unstubAllGlobals();
+          }
+        });
+
+        it('never throws: a `quiet` or an invoke that throws registers nothing', async () => {
+          const crash = await fresh();
+          crash.deferSdkProbes();
+          crash.markSdkWrapper(
+            (thrower) => thrower(),
+            () => {
+              throw new Error('refused');
+            },
+          );
+          crash.markSdkWrapper(() => undefined);
+          const error = thrownThrough(wrap(JSON.parse as never));
+          expect(() => users(crash, error)).not.toThrow();
+        });
       });
 
       describe('resolution (a fresh module per test: the registry is process-wide)', () => {

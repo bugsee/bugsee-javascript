@@ -75,11 +75,16 @@ class WebSocketInterceptor extends InterceptorBase<Record<NetworkStage, NetworkE
     }
     // The `super(...)` of the constructor (a URL the browser refuses) and the send wrapper's call (a send before the socket is
     // open) are the top frames of what they throw for the application: the SDK's, never the grouping location.
-    this.silently(() => {
+    const quiet = (run: () => void): void => this.silently(run); // for a probe taken later, too (#922)
+    quiet(() => {
       markSdkWrapper(
         (thrower) => new (this.#subclass(throwingBase<WSConstructor>(thrower)))('about:blank'),
+        quiet,
       );
-      markSdkWrapper((thrower) => this.#wrapSend({ id: '', url: '' }, thrower as never)(undefined));
+      markSdkWrapper(
+        (thrower) => this.#wrapSend({ id: '', url: '' }, thrower as never)(undefined),
+        quiet,
+      );
     });
   }
 

@@ -483,26 +483,86 @@ const ignore = (): void => undefined;
  * knowledge of how an engine or a minifier names anything. Never throws; a probe that cannot be read registers nothing.
  * @internal
  */
-export function markSdkWrapper(invoke: (thrower: (...args: never[]) => never) => unknown): void {
+export function markSdkWrapper(
+  invoke: ProbeInvoke,
+  quiet: (run: () => void) => void = (run) => run(),
+): void {
+  if (probesDeferred) {
+    deferProbe(invoke, quiet);
+    return;
+  }
   try {
-    const outer = new Error().stack;
-    let inner: string | undefined;
-    try {
-      // An async wrapper rejects instead of throwing: read, so the probe never leaves an unhandled rejection in the page.
-      readRejection(
-        invoke(() => {
-          inner = new Error().stack;
-          throw PROBE_THROW;
-        }),
-        ignore,
-      );
-    } catch {
-      // the probe's own throw, or the wrapper refusing the probe before reaching it
-    }
-    if (typeof outer === 'string' && typeof inner === 'string') keepProbe(outer, inner, 1);
+    const taken = takeProbe(invoke);
+    if (taken !== undefined) keepProbe(taken[0], taken[1], 1);
   } catch {
     // best effort: the wrapper's frames simply stay as they were
   }
+}
+
+type ProbeInvoke = (thrower: (...args: never[]) => never) => unknown;
+
+/** The probe itself: its two stacks, whose common caller is whoever called this. */
+function takeProbe(invoke: ProbeInvoke): [outer: string, inner: string] | undefined {
+  const outer = new Error().stack;
+  let inner: string | undefined;
+  try {
+    // An async wrapper rejects instead of throwing: read, so the probe never leaves an unhandled rejection in the page.
+    readRejection(
+      invoke(() => {
+        inner = new Error().stack;
+        throw PROBE_THROW;
+      }),
+      ignore,
+    );
+  } catch {
+    // the probe's own throw, or the wrapper refusing the probe before reaching it
+  }
+  return typeof outer === 'string' && typeof inner === 'string' ? [outer, inner] : undefined;
+}
+
+let probesDeferred = false;
+let deferred = 0;
+/** A script has a dozen probe sites; repeats (a restart) must not fill the pending probes another copy of the SDK shares. */
+const MAX_DEFERRED_PROBES = 32;
+
+/**
+ * For a bundle that never builds a crash (the WebView sub-frame script, #922): from now on a probe is only put by, in the shape every copy
+ * of core reads, and taken when a copy first reads it (another SDK in the same realm, resolving at its report).
+ * @internal
+ */
+export function deferSdkProbes(on = true): void {
+  probesDeferred = on;
+}
+
+function deferProbe(invoke: ProbeInvoke, quiet: (run: () => void) => void): void {
+  if (
+    deferred >= MAX_DEFERRED_PROBES ||
+    PENDING_WRAPPER_PROBES.length >= MAX_PENDING_WRAPPER_PROBES
+  ) {
+    return;
+  }
+  deferred++;
+  let stacks: [string, string] | undefined;
+  const read = (): [string, string] => {
+    if (stacks === undefined) {
+      stacks = ['', '']; // once, whatever happens: a parser places nothing in an empty stack
+      // (A throw is contained where every probe is read: `resolveWrapperProbes`.)
+      quiet(() => {
+        stacks = takeProbe(invoke) ?? ['', ''];
+      });
+    }
+    return stacks;
+  };
+  PENDING_WRAPPER_PROBES.push({
+    get outer() {
+      return read()[0];
+    },
+    get inner() {
+      return read()[1];
+    },
+    skip: 1,
+    failed: new Set(),
+  });
 }
 
 /**

@@ -377,15 +377,23 @@ class FetchInterceptor
     // location. Both are probed: the decorated call, and the pass-through of the SDK's own traffic (or values it cannot read). The probe
     // throws at that call, before the wrapper captures or emits anything; a registered decorator (a public seam that may count requests or
     // open a span) is skipped while probing, so it never hears of the phantom request.
-    this.#probing = true;
-    try {
-      markSdkWrapper((thrower) => this.#wrap(thrower as never)('about:blank', undefined));
-      markSdkWrapper((thrower) =>
-        this.#wrap(thrower as never)('about:blank', { headers: { 'x-bugsee-internal': '1' } }),
+    // (`quiet` also goes to the probe itself, which a sub-frame script takes later, #922: no decorator then either.)
+    const quiet = (run: () => void): void => {
+      this.#probing = true;
+      try {
+        run();
+      } finally {
+        this.#probing = false;
+      }
+    };
+    quiet(() => {
+      markSdkWrapper((thrower) => this.#wrap(thrower as never)('about:blank', undefined), quiet);
+      markSdkWrapper(
+        (thrower) =>
+          this.#wrap(thrower as never)('about:blank', { headers: { 'x-bugsee-internal': '1' } }),
+        quiet,
       );
-    } finally {
-      this.#probing = false;
-    }
+    });
   }
 
   protected override onDeactivate(): void {

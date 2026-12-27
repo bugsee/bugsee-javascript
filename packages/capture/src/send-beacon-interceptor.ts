@@ -129,8 +129,12 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
       return; // no navigator.sendBeacon in this runtime / target
     }
     // The wrapper's call of the native sendBeacon (a URL it refuses): the SDK's frame, never the grouping location.
-    this.silently(() =>
-      markSdkWrapper((thrower) => this.#wrap(thrower as never).call(undefined, 'about:blank')),
+    const quiet = (run: () => void): void => this.silently(run); // for a probe taken later, too (#922)
+    quiet(() =>
+      markSdkWrapper(
+        (thrower) => this.#wrap(thrower as never).call(undefined, 'about:blank'),
+        quiet,
+      ),
     );
   }
 

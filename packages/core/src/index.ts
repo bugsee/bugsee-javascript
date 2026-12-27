@@ -194,6 +194,7 @@ export {
   type CrashJson,
   type CrashProvenance,
   composeFrameEnrichers,
+  deferSdkProbes,
   describeSuppressed,
   describeThrown,
   detachDisplayOnlyContext,
