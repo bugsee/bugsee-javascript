@@ -6,6 +6,14 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-27 — webview: no empty first report from a child frame still being parsed (#926)
+
+A child frame holds its EMPTY first `secure` report until the first secure field, `DOMContentLoaded`, `load` or 3 s, so the parent's cover (#921) stays until the fields are parsed. 15-19% fewer `secure` messages per load with 5-20 cross-origin iframes, no measurable time gain, about +850 B raw / +140 B gzip in the frame script; the limits are listed in PR #934.
+
+## 2026-12-27 — webview: a field moved by a stylesheet edit is posted again (#913, first step)
+
+A CSSOM edit leaves no mutation record and need not resize anything, so the pushed rects (and, for a cross-origin sub-frame, `snapshot()`) kept the old place. `secure-watch.ts`: IntersectionObservers only (one per field, rooted at the document and shrunk onto its rect; one plain one for all, which also gives the true root size; a second one for a partly clipped field), pinned at load, no ResizeObserver per field (it raised "loop completed with undelivered notifications" on pages that size a field from their own), 64 fields only (those with a box first; the rest as before), move observers rebuilt at most once per 100 ms, a signal ignored while a sample is pending. Rejected: wrapping CSSOM methods (camelCase style setters and `adoptedStyleSheets.push` cannot be wrapped) and a slow layout check (a field bare for up to its period, wake-ups for as long as secure fields exist). Open (step 2, after the composer changes of #911/#896): a rule that moves an `<iframe>` that holds secure fields.
+
 ## A departed frame keeps no old areas (#896)
 
 The farewell of a frame script is honoured in every mode (in the default mode it was honoured for sandboxed and held frames only): the frame is masked whole until a report of its next document. Before, a navigation to a document with no script kept the previous rects (published beta.11 too). Real-browser test: `webview-departed-frames.browser.e2e.ts` (Chromium, Firefox, WebKit). A farewell is not seen where a listener ahead of the frame script stops it (none at document start), or where the browser gives up on a busy old process: the old areas then stay, as before.
