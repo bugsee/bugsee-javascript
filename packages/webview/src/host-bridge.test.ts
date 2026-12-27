@@ -2071,9 +2071,8 @@ describe('createHostBridge — late attach (#838)', () => {
       failingSink(t, ['a1']);
       t.timers.shift()?.();
       const ids = t.posted.map(id);
-      expect(ids.slice(0, 4)).toEqual(['a2', 'byeA', 'helloB', 'b1']);
-      expect(ids).toHaveLength(305);
-      expect(ids.at(-1)).toBe('byeB');
+      const burst = Array.from({ length: 300 }, (_, i) => `burst${i}`);
+      expect(ids).toEqual(['a2', 'byeA', 'helloB', 'b1', ...burst, 'byeB']);
     });
 
     it('finishes rows of an earlier session and then its own, the in-flight row included, before the new hello', () => {

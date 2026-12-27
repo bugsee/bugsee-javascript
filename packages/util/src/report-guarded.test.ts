@@ -291,3 +291,22 @@ describe('withGuardedOnError never hands the options (nonces included) to page-p
     expect(copy?.captureNonce).toBe('NONCE-SECRET');
   });
 });
+
+describe('withGuardedOnError with a platform guard (#878)', () => {
+  it('uses the guard it is given for the sink of the copy, and hands it the raw callback', () => {
+    const raw = () => undefined;
+    const sink = (): void => {};
+    const guard = vi.fn(() => sink);
+    const options = { onError: raw, other: 1 };
+    const out = withGuardedOnError(options, guard);
+    expect(guard).toHaveBeenCalledWith(raw);
+    expect(out.onError).toBe(sink);
+    expect(out.other).toBe(1);
+    expect(options.onError).toBe(raw);
+  });
+
+  it('returns the options themselves when the guard changes nothing', () => {
+    const options = {};
+    expect(withGuardedOnError(options, () => undefined)).toBe(options);
+  });
+});

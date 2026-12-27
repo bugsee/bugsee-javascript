@@ -42,7 +42,7 @@ process-wide **through the carrier's client** — we do **not** add a global ser
     "auto-registered, not hard-declared" goal is now served by the **service-manifest registry**
     (`contributeServiceManifest` on the carrier; `launch()` runs each manifest against the internal
     container) — a package contributes a manifest and its services join WITHOUT `launch`/`createClient`
-    naming them. See `PROGRESS.md` §7 "DI Phase 3 / token migration".
+    naming them. `@bugsee/webview` is the exception: it runs none (#878, `webview-bridge.md` 12c). See `PROGRESS.md` §7 "DI Phase 3 / token migration".
 - **No import-time registration** (design §294): platform packages register services imperatively from
   `launch()`/`register(client)`, never at module load — keeps `sideEffects:false` honest.
 

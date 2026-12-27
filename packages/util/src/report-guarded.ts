@@ -54,14 +54,18 @@ export function guardedSink<E = unknown>(
 
 /**
  * `options` with its `onError` guarded ({@link guardedSink}): a copy when there is one to guard, else `options` itself. A launch entry
- * point calls it first, so no part of the SDK is ever handed the application's raw callback.
+ * point calls it first, so no part of the SDK is ever handed the application's raw callback. A platform that wraps its sink further passes
+ * its own `guard`, which must return a {@link guardedSink} (or `undefined` for none).
  * @internal
  */
 export function withGuardedOnError<O extends { onError?: ((error: never) => unknown) | undefined }>(
   options: O,
+  guard: (
+    onError: ((error: unknown) => unknown) | undefined,
+  ) => ((error: unknown) => void) | undefined = guardedSink,
 ): O {
   const onError = options.onError as ((error: unknown) => unknown) | undefined;
-  const guarded = guardedSink(onError);
+  const guarded = guard(onError);
   if (guarded === onError) return options;
   // The copy keeps the original's prototype: a page-reachable launch hands a null-prototype bag so nothing planted on
   // `Object.prototype` is inherited into the launch, and a spread into `{}` would restore exactly that inheritance.

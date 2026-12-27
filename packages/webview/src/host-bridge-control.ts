@@ -2,6 +2,7 @@ import { sanitizeTraceNames } from '@bugsee/capture';
 import { neverThrow } from '@bugsee/core';
 import { ownOptions } from './own-options';
 import { type ControlMessage, parseControl } from './protocol';
+import { droppedNow } from './unnested-sink';
 
 // The native→JS control entry point. Native drives the JS SDK by calling
 // `__bugsee_bridge.control(raw)` via `evaluateJavascript`; the launch exposes this method on the bridge global.
@@ -144,7 +145,8 @@ export function createBridgeControl(opts?: {
         // Contained AND rate-limited. `control()` is documented "never throws" because an exception here
         // propagates into native's `evaluateJavascript` — the fail-open shape fixed earlier — and a host
         // `onError` is arbitrary app code that may throw.
-        if (!reportedRejection) {
+        // Nor is it used up by a report that would be dropped (`onError` is running).
+        if (!reportedRejection && !droppedNow(options.onError)) {
           reportedRejection = true;
           neverThrow(
             () =>
