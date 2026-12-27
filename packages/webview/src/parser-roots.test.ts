@@ -184,4 +184,35 @@ describe('watchParserRoots (#920)', () => {
     });
     expect(reads).toBe(0);
   });
+
+  it('copes with a document that has no root element', () => {
+    const s = setup('<body></body>');
+    Object.defineProperty(s.fake, 'documentElement', { value: null });
+    expect(s.watch?.check()).toBe(false);
+    expect(s.errors).toEqual([]);
+  });
+
+  it('reports a throwing hand-over', () => {
+    const failure = new Error('x');
+    const errors: unknown[] = [];
+    let parsed: (() => void) | undefined;
+    watchParserRoots({
+      document: {
+        readyState: 'loading',
+        documentElement: null,
+        addEventListener: (_type: string, fn: () => void) => {
+          parsed = fn;
+        },
+        removeEventListener: () => {},
+      } as never,
+      shadow: { discover: () => {} },
+      onFound: () => {},
+      onParsed: () => {
+        throw failure;
+      },
+      onError: (e) => errors.push(e),
+    });
+    parsed?.();
+    expect(errors).toEqual([failure]);
+  });
 });

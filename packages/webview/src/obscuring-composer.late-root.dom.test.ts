@@ -41,11 +41,13 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 const setup = () => {
   const shadow = createShadowTracker({ proto: {} }); // nothing sees `attachShadow`: as with a declared root
   const host = document.body.appendChild(document.createElement('div'));
+  const errors: unknown[] = [];
   const composer = createObscuringComposer({
     document: document as never,
     window: window as never,
     isTopFrame: true,
     shadow,
+    onError: (e) => errors.push(e),
   });
   made.push(composer);
   /** The root is found, and the page then changes. */
@@ -54,7 +56,7 @@ const setup = () => {
     document.body.append(document.createElement('p'));
     await settle();
   };
-  return { shadow, host, composer, find };
+  return { shadow, host, composer, find, errors };
 };
 const whole = [expect.objectContaining({ top: 0, left: 0, bottom: 100, right: 100 })];
 
@@ -103,5 +105,24 @@ describe('a frame in a root found late', () => {
     el.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;
     await s.find();
     expect(s.composer.snapshot()).toEqual([]);
+  });
+
+  it('that cannot be looked at is reported, and the next one is still masked', async () => {
+    const s = setup();
+    s.composer.start();
+    const root = s.host.attachShadow({ mode: 'open' });
+    const failure = new Error('hostile');
+    const hostile = root.appendChild(document.createElement('iframe'));
+    Object.defineProperty(hostile, 'contentWindow', {
+      get() {
+        throw failure;
+      },
+    });
+    frameIn(root);
+    await s.find();
+    expect(s.errors).toContain(failure);
+    hostile.remove();
+    await settle();
+    expect(s.composer.snapshot()).toEqual(whole);
   });
 });
