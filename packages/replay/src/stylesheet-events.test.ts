@@ -247,7 +247,18 @@ describe('<style> text in a Mutation', () => {
   ])('for %s scrubs only a text holding a url( with a query', (_name, id, mirror) => {
     const out = scrub(mutation({ texts: [{ id, value: URL_RULE }] }), mirror);
     expect(out.data.texts).toEqual([{ id, value: URL_RULE_OUT }]);
-    for (const value of ['see /p?key=SECRET', '?key=SECRET url(', 'url(/a.png) why', null]) {
+    const upper = scrub(mutation({ texts: [{ id, value: 'a{b:URL(/p?key=SECRET)}' }] }), mirror);
+    expect(upper.data.texts[0].value).toBe(`a{b:URL(/p?key=${R})}`);
+    for (const value of [
+      'see /p?key=SECRET',
+      '?key=SECRET url(',
+      'url(/a.png) why',
+      // each would be changed if read: no url( at all, no query, the query only before the url(
+      '@import "/i?key=SECRET";',
+      'a{b:url("https://u:SECRET@h/a")}',
+      '@import "/i?key=SECRET";a{b:url(/q.png)}',
+      null,
+    ]) {
       const event = mutation({ texts: [{ id, value }] });
       expect(scrub(event, mirror)).toBe(event);
     }
@@ -576,5 +587,13 @@ describe('rule text is read in linear time', () => {
     const started = performance.now();
     css(make(200_000)); // quadratic: tens of seconds
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('a style attribute, a no-break space before the quote', () => {
+  it('is read as before: a string', () => {
+    const node = element('div', []);
+    const event = snapshot({ ...node, attributes: { style: 'a:url(\u00a0"/p?key=SECRET")' } });
+    expect(scrub(event).data.node.attributes.style).toBe(`a:url(\u00a0"/p?key=${R}")`);
   });
 });
