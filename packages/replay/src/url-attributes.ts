@@ -790,7 +790,6 @@ function scrubImageSets(value: string, search: boolean): string {
   return copied === 0 ? value : out + value.slice(copied);
 }
 
-/** The text of one quoted CSS string body, scrubbed: over-long is replaced whole (a `data:` / `blob:` image is kept). */
 /**
  * A string body, scrubbed. One that is not closed by its quote (it ends at a newline or at the end of the text: a bad string, never
  * a request) is not read as a URL: it is replaced whole, by the marker, or by nothing when it is shorter than the marker (so the

@@ -226,6 +226,249 @@ describe('the sub-frame script', () => {
     expect(removed.sort()).toEqual(expect.arrayContaining([...new Set(added)].sort()));
   });
 
+  describe('a second copy of the script in the same window (WebKit and Android re-run a document-start script after document.open())', () => {
+    // A live DOM target: `document.open()` erases the listeners of the window and the document
+    const live2 = () => {
+      const win = new Map<string, Set<() => void>>();
+      const doc = new Map<string, Set<() => void>>();
+      const target = (map: Map<string, Set<() => void>>) => ({
+        addEventListener: (t: string, l: () => void) => {
+          map.set(t, (map.get(t) ?? new Set()).add(l));
+        },
+        removeEventListener: (t: string, l: () => void) => map.get(t)?.delete(l),
+      });
+      const { w, postMessage } = subWindow();
+      const dispatches = vi.fn();
+      const dispatcher = (map: Map<string, Set<() => void>>) => ({
+        dispatchEvent: (e: { type: string }) => {
+          dispatches(e.type);
+          for (const l of [...(map.get(e.type) ?? [])]) l();
+          return true;
+        },
+      });
+      const removals: string[][] = [];
+      const win_ = target(win);
+      Object.assign(w, win_, dispatcher(win), {
+        Event: class {
+          constructor(public type: string) {}
+        },
+        removeEventListener: (t: string, l: () => void) => {
+          removals.push([t, String(postMessage.mock.calls.length)]);
+          return win.get(t)?.delete(l);
+        },
+      });
+      const d = Object.assign(fakeDoc(), target(doc), dispatcher(doc), { write: vi.fn() });
+      const total = () => [...win.values(), ...doc.values()].reduce((n, set) => n + set.size, 0);
+      const erase = () => {
+        win.clear();
+        doc.clear();
+      };
+      return { w, d, postMessage, total, erase, dispatches, removals };
+    };
+
+    it('a second copy re-attaches the first copy listeners, starts NO capture (one wrap, one `f`) but still masks', async () => {
+      const { w, d, postMessage, total, erase } = live2();
+      const startCapture = vi.fn();
+      const first = launchFrameWithSeams({ window: w, document: d, startCapture });
+      live.push(first);
+      const attached = total();
+      expect(attached).toBeGreaterThan(0);
+      const startedAt = startCapture.mock.calls.length;
+      const posts = postMessage.mock.calls.length;
+      erase();
+      vi.resetModules();
+      const copy = await import('./frame');
+      const onError = vi.fn();
+      const startCapture2 = vi.fn();
+      const second = copy.launchFrameWithSeams({
+        window: w,
+        document: d,
+        onError,
+        startCapture: startCapture2,
+        capture: { transport: 'android' } as never,
+      });
+      expect(second.active).toBe(true);
+      expect(second.capturing).toBe(false);
+      expect(total()).toBe(attached * 2); // the first copy's listeners are back (re-armed) AND the second copy's own masking is attached
+      expect(startCapture2).not.toHaveBeenCalled();
+      expect(startCapture.mock.calls.length).toBe(startedAt);
+      expect(postMessage.mock.calls.length).toBeGreaterThan(posts); // masking started again: a claim on the window never switches it off
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('network capture is not started twice'),
+        }),
+      );
+      second.stop();
+    });
+
+    it('a frame rewritten N times carries N+1 composers (documented cost): the older ones stay live and re-attach through their own wrappers', async () => {
+      const { w, d, total, erase, dispatches } = live2();
+      const first = launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() });
+      live.push(first);
+      const attached = total();
+      d.write('x');
+      expect(dispatches.mock.calls.length).toBe(2); // one live guard: one probe on window, one on document
+      for (let n = 1; n <= 3; n += 1) {
+        erase(); // the rewrite erased every listener...
+        d.write('x'); // ...and each live copy's own document wrapper notices and re-attaches its own (the new copy re-arms only the newest older one)
+        vi.resetModules();
+        const copy = await import('./frame');
+        live.push(copy.launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() }));
+        expect(total()).toBe(attached * (n + 1)); // the older composers were re-armed and a new one added: nobody retires an older copy
+        dispatches.mockClear();
+        d.write('x');
+        expect(dispatches.mock.calls.length).toBe(2 * (n + 1)); // each live guard probes once per write
+      }
+    });
+
+    it('nothing reachable through window.__bugsee_guard can stop masking: the handle has no retire door, and calling every member leaves the composer listening', async () => {
+      const { w, d, total } = live2();
+      live.push(launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() }));
+      const attached = total();
+      const handle = (w as Record<string, Record<string, unknown>>).__bugsee_guard as Record<
+        string,
+        unknown
+      >;
+      expect(Object.keys(handle).sort()).toEqual(['adopt', 'alive', 'rearm']);
+      for (const name of Object.keys(handle)) {
+        if (typeof handle[name] === 'function' && name !== 'adopt') (handle[name] as () => void)();
+      }
+      expect(total()).toBe(attached);
+      // a page handing the handle its own entry takes over the marker only: masking keeps running
+      (handle.adopt as (e: unknown) => void)({ alive: () => true, rearm: () => undefined });
+      expect(total()).toBe(attached);
+    });
+
+    it('a marker planted BEFORE launch with its own adopt is handed an entry that can only report alive and re-arm, never stop anything', () => {
+      const { w, d, total } = live2();
+      let received: Record<string, unknown> | undefined;
+      Object.defineProperty(w, '__bugsee_guard', {
+        value: Object.freeze({
+          alive: () => true,
+          rearm: () => undefined,
+          adopt: (entry: Record<string, unknown>) => {
+            received = entry;
+          },
+        }),
+        configurable: false,
+        writable: false,
+      });
+      live.push(launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() }));
+      const attached = total();
+      expect(attached).toBeGreaterThan(0); // masking runs despite the claim
+      expect(Object.keys(received ?? {}).sort()).toEqual(['alive', 'rearm']);
+      for (const fn of Object.values(received ?? {})) (fn as () => void)();
+      expect(total()).toBe(attached);
+    });
+
+    it('a copy whose composer cannot be created leaves the older copy untouched (returns inert, re-armed, nothing retired)', async () => {
+      const { w, d, total, erase } = live2();
+      live.push(launchFrameWithSeams({ window: w, document: d }));
+      const attached = total();
+      erase();
+      vi.resetModules();
+      vi.doMock('./obscuring-composer', async (original) => ({
+        ...(await original<typeof import('./obscuring-composer')>()),
+        createObscuringComposer: () => {
+          throw new Error('no composer');
+        },
+      }));
+      try {
+        const copy = await import('./frame');
+        const onError = vi.fn();
+        const second = copy.launchFrameWithSeams({ window: w, document: d, onError });
+        expect(second.active).toBe(false);
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'no composer' }));
+        expect(total()).toBe(attached); // the older copy was re-armed and is the only composer
+      } finally {
+        vi.doUnmock('./obscuring-composer');
+        vi.resetModules();
+      }
+    });
+
+    it('stop() then a later copy: the marker is adopted, so a third copy re-arms the SECOND (not the dead first)', async () => {
+      const { w, d, total, erase } = live2();
+      const first = launchFrameWithSeams({ window: w, document: d });
+      const attached = total();
+      first.stop();
+      expect(total()).toBe(0);
+      vi.resetModules();
+      const copy = await import('./frame');
+      live.push(copy.launchFrameWithSeams({ window: w, document: d })); // finds the dead marker: a full launch, then adopts it
+      expect(total()).toBe(attached);
+      erase();
+      vi.resetModules();
+      const copy3 = await import('./frame');
+      live.push(copy3.launchFrameWithSeams({ window: w, document: d }));
+      expect(total()).toBe(attached * 2); // the second copy was found alive and re-armed (it would be 1x if adoption were missing)
+    });
+
+    it('a marker planted by page script (the right shape, claiming to be alive) cannot switch masking off', () => {
+      const { w, d, postMessage } = live2();
+      Object.defineProperty(w, '__bugsee_guard', {
+        value: Object.freeze({ alive: () => true, rearm: () => undefined }),
+        configurable: false,
+        writable: false,
+      });
+      const frame = launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() });
+      live.push(frame);
+      expect(frame.active).toBe(true);
+      expect(postMessage).toHaveBeenCalled(); // masking runs: its rects went to the parent
+    });
+
+    it('a launch nested in the repeat notice finds the frame already reserved: it builds nothing', async () => {
+      const { w, d, postMessage } = live2();
+      live.push(launchFrameWithSeams({ window: w, document: d }));
+      vi.resetModules();
+      const copy = await import('./frame');
+      let nested: { active: boolean; stop(): void } | undefined;
+      let reenter = true;
+      const nestedErrors = vi.fn();
+      const onError = vi.fn(() => {
+        if (reenter) {
+          reenter = false;
+          nested = copy.launchFrameWithSeams({ window: w, document: d, onError: nestedErrors });
+        }
+      });
+      const posts = postMessage.mock.calls.length;
+      const outer = copy.launchFrameWithSeams({ window: w, document: d, onError });
+      expect(nested?.active).toBe(true);
+      expect(Object.isFrozen(nested)).toBe(true); // the restricted handle: built nothing, cannot stop anything
+      expect(nestedErrors).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('more than once') }),
+      );
+      nested?.stop();
+      expect(outer.active).toBe(true);
+      expect(postMessage.mock.calls.length).toBeGreaterThan(posts);
+      outer.stop();
+    });
+
+    it('after the first copy stopped, a new copy launches for real (it captures)', async () => {
+      const { w, d } = live2();
+      const first = launchFrameWithSeams({ window: w, document: d });
+      first.stop();
+      vi.resetModules();
+      const copy = await import('./frame');
+      const startCapture = vi.fn(() => ({ stop: () => undefined }));
+      const again = copy.launchFrameWithSeams({
+        window: w,
+        document: d,
+        startCapture: startCapture as never,
+        capture: { transport: 'android' } as never,
+      });
+      expect(startCapture).toHaveBeenCalledTimes(1);
+      expect(again.capturing).toBe(true);
+      again.stop();
+    });
+
+    it('a stopped frame removes everything it added, including the guard probes', () => {
+      const { w, d, total } = live2();
+      const frame = launchFrameWithSeams({ window: w, document: d });
+      frame.stop();
+      expect(total()).toBe(0);
+    });
+  });
+
   it('the shadow tracker reports to the host sink while masking, and is released on stop', () => {
     const onError = vi.fn();
     const hostile = {

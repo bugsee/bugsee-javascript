@@ -4202,7 +4202,8 @@ describe('launch', () => {
         observe(): void {}
         disconnect(): void {}
       }
-      vi.stubGlobal('PerformanceObserver', PO);
+      // The sub-resource source reads the BOUND window's observer, never the host's (#849).
+      Object.defineProperty(w.win, 'PerformanceObserver', { value: PO });
       const launching = launchTracked(
         'tok',
         baseOptions({

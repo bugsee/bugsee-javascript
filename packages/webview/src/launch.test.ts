@@ -140,6 +140,9 @@ function fakeEventTarget() {
       for (const l of [...(listeners.get(type) ?? [])]) l(event as Event);
     },
     count: (type: string) => listeners.get(type)?.size ?? 0,
+    total: () => [...listeners.values()].reduce((n, set) => n + set.size, 0),
+    /** What `document.open()` does to a window/document: every listener goes. */
+    erase: () => listeners.clear(),
   };
 }
 
@@ -175,6 +178,69 @@ const baseOptions = (
   captureNetwork: false, // don't patch the real fetch/XHR globals in unit tests
   carrier: {}, // a fresh per-WebView carrier so the singleton + interceptors are isolated
   ...over,
+});
+
+describe('launch (webview) when the page rewrites its document (document.open erases every window/document listener)', () => {
+  const launchedPage = () => {
+    const win = fakeEventTarget();
+    const doc = fakeEventTarget();
+    const fake = fakeGlobal();
+    // the real `document.open()`: it erases the listeners of the window and the document
+    (doc.target as unknown as { open: () => void }).open = () => {
+      win.erase();
+      doc.erase();
+    };
+    const options = baseOptions({
+      global: fake.global,
+      window: win.target as never,
+      document: doc.target as never,
+    });
+    const client = track('tok', options);
+    return { win, doc, fake, options, client };
+  };
+
+  it('re-attaches what the SDK had on the window and document, from the wrappers alone (no second script run)', () => {
+    const { win, doc } = launchedPage();
+    const w = win.total();
+    const d = doc.total();
+    expect(w).toBeGreaterThan(0);
+    expect(d).toBeGreaterThan(0);
+    win.erase();
+    doc.erase();
+    (doc.target as unknown as { open: () => void }).open();
+    expect(win.total()).toBe(w);
+    expect(doc.total()).toBe(d);
+  });
+
+  it('a SECOND copy of the bundle with the same options is a repeat launch that re-arms the first copy, and starts nothing', async () => {
+    const { win, doc, fake, options } = launchedPage();
+    const w = win.total();
+    const d = doc.total();
+    const posted = fake.msgs().length;
+    win.erase();
+    doc.erase();
+    vi.resetModules();
+    const copy = await import('./launch');
+    const onError = vi.fn();
+    const second = copy.launchWithSeams('tok', { ...options, onError });
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('more than once') }),
+    );
+    expect(win.total()).toBe(w);
+    expect(doc.total()).toBe(d);
+    expect(fake.msgs().length).toBe(posted); // no second hello
+    void second;
+  });
+
+  it('stop() releases the guard: the document methods are the original again and a later rewrite re-attaches nothing', async () => {
+    const { win, doc, client } = launchedPage();
+    await client.stop();
+    win.erase();
+    doc.erase();
+    (doc.target as unknown as { open: () => void }).open();
+    expect(win.total()).toBe(0);
+    expect(doc.total()).toBe(0);
+  });
 });
 
 describe('a bridge that outlives a launch that never finished fails CLOSED (snapshot() === null: native masks the whole view)', () => {
@@ -3905,6 +3971,42 @@ describe('launch (webview)', () => {
       ).toHaveLength(1);
     });
 
+    describe('maskSilentFrames (#856)', () => {
+      const silentFrame = () => ({
+        contentWindow: { stand: 'in' },
+        getBoundingClientRect: () => ({ top: 5, left: 6, bottom: 105, right: 206 }),
+      });
+      const snapshotWith = (option: unknown): string | undefined => {
+        const fake = fakeGlobal();
+        const dom = fakeDomDocument({ iframe: [silentFrame()] });
+        const win = fakeEventTarget();
+        Object.assign(win.target, { self: win.target, top: win.target, parent: win.target });
+        track(
+          'tok',
+          baseOptions({
+            global: fake.global,
+            document: dom.document as unknown as Document,
+            window: win.target as unknown as WindowEvents,
+            ...(option !== undefined ? { maskSilentFrames: option as never } : {}),
+          }),
+        );
+        return fake.global.__bugsee_bridge?.snapshot();
+      };
+      const MASK = JSON.stringify([{ type: 'hidden', top: 5, left: 6, bottom: 105, right: 206 }]);
+
+      it('masks a frame that never reported when the option is true', () => {
+        expect(snapshotWith(true)).toBe(MASK);
+      });
+      it('is off by default and when false', () => {
+        expect(snapshotWith(undefined)).toBe('[]');
+        expect(snapshotWith(false)).toBe('[]');
+      });
+      it('fails closed on a value that is not a boolean: ON', () => {
+        expect(snapshotWith('yes')).toBe(MASK);
+        expect(snapshotWith(1)).toBe(MASK);
+      });
+    });
+
     it('a SUB-frame does NOT declare `obscuring`/post to native, but BUBBLES its rects to the parent', () => {
       const fake = fakeGlobal();
       const dom = fakeDomDocument({ [SECURE_INPUT]: [secureEl(1)] });
@@ -3933,6 +4035,8 @@ describe('launch (webview)', () => {
       expect(parentPost).toHaveBeenCalledWith(
         {
           __bugsee_secure_bubble: 1,
+          n: expect.any(String),
+          q: expect.any(Number),
           areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
         },
         '*',
@@ -6300,31 +6404,35 @@ describe('captureResourceTiming (sub-resource network rows over the bridge)', ()
   it('bounds an already-open page: 250 buffered entries emit the 100 NEWEST-finish pairs (the burst), 200 rows', () => {
     const o = stubObserver();
     const fake = fakeGlobal();
-    const beforeLaunch = performance.now();
-    track(
-      'tok',
-      baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
-    );
-    // oldest first, as a buffered replay arrives; entry i finishes at beforeLaunch - 1000 + i
-    o.deliver(
-      ...Array.from({ length: 250 }, (_, i) =>
-        entry({
-          name: `https://x/${i}.js`,
-          startTime: beforeLaunch - 1100 + i,
-          duration: 100,
-          responseEnd: beforeLaunch - 1000 + i,
-        }),
-      ),
-    );
+    // a FROZEN page clock: the bucket refills 10/s on `performance.now()`, so a stalled (slow, coverage-instrumented) runner would admit extra pairs
+    // between the first and the last of the 250 entries. Frozen, the burst is exact.
+    const frozen = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(frozen);
+    try {
+      const beforeLaunch = frozen;
+      track(
+        'tok',
+        baseOptions({ global: fake.global, captureNetwork: true, captureResourceTiming: true }),
+      );
+      // oldest first, as a buffered replay arrives; entry i finishes at beforeLaunch - 1000 + i
+      o.deliver(
+        ...Array.from({ length: 250 }, (_, i) =>
+          entry({
+            name: `https://x/${i}.js`,
+            startTime: beforeLaunch - 1100 + i,
+            duration: 100,
+            responseEnd: beforeLaunch - 1000 + i,
+          }),
+        ),
+      );
+    } finally {
+      clock.mockRestore();
+    }
     const rows = resourceRows(fake.msgs()).filter((r) => r.mechanism === 'resource');
-    // The burst is 100 pairs (200 rows); the bucket refills 10/s on the REAL clock, so a slow, coverage-instrumented CI machine can admit
-    // several more pairs (a 1 s stall = 10 pairs). Unbounded would be 500 rows: the bound is still proven well below that.
-    expect(rows.length).toBeGreaterThanOrEqual(200);
-    expect(rows.length).toBeLessThanOrEqual(300);
+    expect(rows).toHaveLength(200); // the burst: 100 pairs, never the 500 an unbounded replay would send
     const urls = new Set(rows.map((r) => r.url));
     for (let i = 150; i < 250; i++) expect(urls.has(`https://x/${i}.js`)).toBe(true); // the 100 newest
-    for (let i = 0; i < 100; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out (refill may reach a little below 150)
-    // later deliveries keep arrival order (only the first, buffered batch is re-ordered)
+    for (let i = 0; i < 150; i++) expect(urls.has(`https://x/${i}.js`)).toBe(false); // the oldest are what the burst leaves out
   });
 
   it('is OFF by default (native opts in): absent installs no observer, and no row is sent', () => {
