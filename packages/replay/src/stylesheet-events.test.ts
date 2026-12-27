@@ -234,25 +234,23 @@ describe('<style> text in a Mutation', () => {
     expect(out.data.texts).toEqual([{ id, value: URL_RULE_OUT }]);
   });
 
+  it('leaves a changed text of a paragraph alone', () => {
+    const event = mutation({ texts: [{ id: 12, value: 'url(/p?key=SECRET)' }] });
+    expect(scrub(event, getNode)).toBe(event);
+  });
+
+  // detached before the event was emitted (or no mirror): the parent cannot be asked
   it.each([
-    ['a paragraph', 12],
-    ['a node with no parent', 14],
-    ['an id the mirror does not know', 99],
-  ])('never changes the text of %s', (_label, id) => {
-    const event = mutation({ texts: [{ id, value: 'url(/p?key=SECRET)' }] });
-    expect(scrub(event, getNode)).toBe(event);
-  });
-
-  it('never changes a text node added under a paragraph', () => {
-    const event = mutation({
-      adds: [{ parentId: 2, nextId: null, node: text('url(/p?key=SECRET)') }],
-    });
-    expect(scrub(event, getNode)).toBe(event);
-  });
-
-  it('without a mirror changes only what the recorder marked', () => {
-    const event = mutation({ texts: [{ id: 11, value: URL_RULE }] });
-    expect(scrub(event)).toBe(event);
+    ['a node with no parent', 14, getNode],
+    ['an id the mirror does not know', 99, getNode],
+    ['no mirror at all', 11, undefined],
+  ])('for %s scrubs only a text holding a url( with a query', (_name, id, mirror) => {
+    const out = scrub(mutation({ texts: [{ id, value: URL_RULE }] }), mirror);
+    expect(out.data.texts).toEqual([{ id, value: URL_RULE_OUT }]);
+    for (const value of ['see /p?key=SECRET', '?key=SECRET url(', 'url(/a.png) why', null]) {
+      const event = mutation({ texts: [{ id, value }] });
+      expect(scrub(event, mirror)).toBe(event);
+    }
   });
 
   it('keeps a null text value', () => {

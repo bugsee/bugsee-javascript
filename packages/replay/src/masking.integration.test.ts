@@ -952,3 +952,11 @@ describe('adaptive checkout against REAL rrweb (#485)', () => {
     expect(JSON.stringify(added)).not.toContain('SECRETTEXT');
   });
 });
+
+describe('the real recorder (#929)', () => {
+  it('has the mirror a changed <style> text is told apart by', () => {
+    expect(typeof (record as unknown as { mirror?: { getNode?: unknown } }).mirror?.getNode).toBe(
+      'function',
+    );
+  });
+});

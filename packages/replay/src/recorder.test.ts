@@ -84,11 +84,13 @@ describe('createReplayCaptureProvider — <style> text changes are told apart by
     expect(getNode).toHaveBeenCalledWith(7);
   });
 
-  it.each([
-    ['the node is in a paragraph', { getNode: () => ({ parentNode: { nodeName: 'P' } }) }],
-    ['the record function has no mirror', undefined],
-  ])('keeps it when %s', (_label, mirror) => {
+  it('keeps it when the node is in a paragraph', () => {
+    const mirror = { getNode: () => ({ parentNode: { nodeName: 'P' } }) };
     expect(captured(mirror)).toContain('url(/u?key=SECRET)');
+  });
+
+  it('scrubs it, to be safe, when the record function has no mirror', () => {
+    expect(captured(undefined)).not.toContain('SECRET');
   });
 });
 

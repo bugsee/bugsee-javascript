@@ -1254,6 +1254,13 @@ function mapChanged<T>(items: T[], map: (item: T) => T): T[] {
 
 const scrubRuleText = (value: string): string => scrubCss(value, RULE_READINGS);
 
+/** A `url(` with a `?` somewhere after it: all that makes a text of unknown parent worth reading. */
+function holdsUrlQuery(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const at = value.search(/url\(/i);
+  return at !== -1 && value.includes('?', at);
+}
+
 /** `holder` with the CSS text under `key` scrubbed: the same object when there is no string there, or nothing changes. */
 function scrubKey<T extends object>(holder: T, key: string, scrub = scrubCss): T {
   const value = (holder as Record<string, unknown>)[key];
@@ -1321,12 +1328,13 @@ function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | unde
     const next = scrubAttributes(entry.attributes);
     return next === entry.attributes ? entry : { ...entry, attributes: next };
   });
-  // a changed text comes with an id only: the live node says whether it is a `<style>`'s
+  // a changed text comes with an id only: the live node says whether it is a `<style>`'s. One already detached when the
+  // event is emitted has no parent to ask, so it is read when it holds a `url(` with a query
   const texts = mapList(data.texts, (item) => {
-    const change = item as { id?: number };
-    return isStyleName(getNode?.(change.id as number)?.parentNode?.nodeName)
-      ? scrubKey(change, 'value', scrubRuleText)
-      : change;
+    const change = item as { id?: number; value?: unknown };
+    const parent = getNode?.(change.id as number)?.parentNode;
+    const css = parent ? isStyleName(parent.nodeName) : holdsUrlQuery(change.value);
+    return css ? scrubKey(change, 'value', scrubRuleText) : change;
   });
   return withChanges(data, { adds, attributes, texts });
 }
