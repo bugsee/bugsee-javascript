@@ -139,6 +139,27 @@ describe('a repeat of an empty set is posted later, not dropped (#911)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('a clock that stands still while repeats keep coming does not put the delayed post off', () => {
+    clockFor(() => 10_000);
+    const { pushed, report, from } = settled();
+    for (let i = 0; i < 5; i += 1) {
+      report();
+      vi.advanceTimersByTime(100);
+    }
+    expect(pushed.slice(from, from + 1)).toEqual([[]]);
+  });
+
+  it('a repeat in the same millisecond as a waiting post that was dropped gets its own', () => {
+    const { pushed, report, from } = settled();
+    report(); // waits
+    report([A]); // drops it
+    report(); // posted at once
+    report(); // waits, the clock not having moved
+    expect(pushed.length).toBe(from + 2);
+    vi.advanceTimersByTime(250);
+    expect(pushed.slice(from).map((a) => a.length)).toEqual([1, 0, 0]);
+  });
+
   it('empty to non-empty and back go out at once', () => {
     const { pushed, report, from } = settled();
     report([A]);
@@ -334,6 +355,25 @@ describe('what native last got (#911)', () => {
     const before = got.length;
     report();
     expect(got.length).toBe(before + 1);
+  });
+  it('a post that fails altogether leaves the waiting one to try again', () => {
+    let broken = false;
+    const got: unknown[] = [];
+    const report = child();
+    compose({
+      onCompose: (a: unknown) => {
+        if (broken) throw new Error('sink');
+        got.push(a);
+      },
+      onError: () => {},
+    });
+    report();
+    broken = true;
+    report([A]); // neither the set nor the whole-frame answer gets through
+    broken = false;
+    const before = got.length;
+    vi.advanceTimersByTime(250);
+    expect(got.length).toBeGreaterThan(before);
   });
   it('the snapshot command always publishes', () => {
     const { c, pushed, from } = settled();

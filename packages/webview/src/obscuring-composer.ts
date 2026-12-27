@@ -993,9 +993,14 @@ export function createObscuringComposer(opts: {
       return false;
     }
   };
+  let armedAt = 0;
   const cancelRepeat = (): void => {
+    const timer = repeatTimer;
+    repeatTimer = undefined; // a used id is not kept: a page's own scheduler may hand it out again
     try {
-      clearTimeout(repeatTimer as number);
+      if (timer !== undefined) {
+        clearTimeout(timer as number);
+      }
     } catch {
       // a throwing page timer: what is left posts the current set once more
     }
@@ -1003,15 +1008,22 @@ export function createObscuringComposer(opts: {
   /** Delay such a repeat until the last post is REPEAT_MS old; false where no timer takes it. */
   const holdRepeat = (): boolean => {
     try {
-      cancelRepeat(); // armed anew on each repeat: the page may have cleared the waiting timer
-      const timer: unknown = setTimeout(
-        () => {
-          emptySentAt = undefined; // the delayed post goes out whatever the clock says
-          emit();
-        },
-        (emptySentAt as number) + REPEAT_MS - DateNow(),
-      );
-      repeatTimer = timer ?? undefined;
+      const now = DateNow();
+      // armed anew, for the same deadline, as the page may have cleared the waiting timer; with a clock that stands still the
+      // waiting one is kept, or repeats would put it off for ever
+      if (repeatTimer === undefined || now !== armedAt) {
+        cancelRepeat();
+        armedAt = now;
+        const timer: unknown = setTimeout(
+          () => {
+            repeatTimer = undefined;
+            emptySentAt = undefined; // the delayed post goes out whatever the clock says
+            emit();
+          },
+          (emptySentAt as number) + REPEAT_MS - now,
+        );
+        repeatTimer = timer ?? undefined;
+      }
       return repeatTimer !== undefined;
     } catch {
       return false; // a page with no (or a throwing) timer: post now
@@ -1043,9 +1055,9 @@ export function createObscuringComposer(opts: {
     try {
       if (isTopFrame) {
         if (!(repeatsEmpty(composed) && holdRepeat())) {
-          cancelRepeat(); // this post carries what a waiting one would have
           const out = bound(documentAbsolute(composed));
           onCompose?.(out);
+          cancelRepeat(); // delivered: it carries what a waiting post would have
           noteSent(out);
         }
       } else if (!farewell) {
