@@ -86,4 +86,73 @@ describe('mintControlToken', () => {
     // would otherwise yield the constant token '00…0' — perfectly formatted and perfectly guessable.
     expect(mintControlToken(withCrypto({ getRandomValues: (a: Uint8Array) => a }))).toBeUndefined();
   });
+
+  it('builds the token without calling any patchable built-in with its bytes (#859)', () => {
+    // A page that patched Number.prototype.toString / String.prototype.padStart / %TypedArray%.prototype.every or the iterator would read the secret as it is made.
+    const seen: string[] = [];
+    const proto = Object.getPrototypeOf(Uint8Array.prototype) as Record<string, unknown>;
+    const targets: Array<[Record<string, unknown>, string]> = [
+      [Number.prototype as unknown as Record<string, unknown>, 'toString'],
+      [String.prototype as unknown as Record<string, unknown>, 'padStart'],
+      [proto, 'every'],
+      [proto, 'forEach'],
+    ];
+    const originals = targets.map(([o, k]) => o[k]);
+    targets.forEach(([o, k]) => {
+      const original = o[k] as (...a: unknown[]) => unknown;
+      o[k] = function (this: unknown, ...a: unknown[]) {
+        seen.push(k);
+        return original.apply(this, a);
+      };
+    });
+    const iterator = Object.getOwnPropertyDescriptor(proto, Symbol.iterator);
+    Object.defineProperty(proto, Symbol.iterator, {
+      configurable: true,
+      value() {
+        seen.push('iterator');
+        return (iterator?.value as () => unknown).call(this);
+      },
+    });
+    try {
+      const token = mintControlToken(
+        withCrypto({
+          getRandomValues: (a: Uint8Array) => {
+            a.fill(0x1f);
+            return a;
+          },
+        }),
+      );
+      expect(token).toBe('1f'.repeat(16));
+    } finally {
+      targets.forEach(([o, k], n) => {
+        o[k] = originals[n];
+      });
+      Object.defineProperty(proto, Symbol.iterator, iterator as PropertyDescriptor);
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it('draws from the crypto pinned at load, not from a `crypto` the page swapped in afterwards (#859)', () => {
+    const real = globalThis as unknown as Record<string, unknown>;
+    const descriptor = Object.getOwnPropertyDescriptor(real, 'crypto') as PropertyDescriptor;
+    const pages: Uint8Array[] = [];
+    Object.defineProperty(real, 'crypto', {
+      configurable: true,
+      value: {
+        getRandomValues: (a: Uint8Array) => {
+          pages.push(a);
+          return a.fill(0x42);
+        },
+      },
+    });
+    let token: string | undefined;
+    try {
+      token = mintControlToken();
+    } finally {
+      Object.defineProperty(real, 'crypto', descriptor);
+    }
+    expect(pages).toEqual([]);
+    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    expect(token).not.toBe('42'.repeat(16));
+  });
 });

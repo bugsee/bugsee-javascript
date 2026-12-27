@@ -11,6 +11,7 @@ import {
   type MutationObserverCtor,
   type ResizeObserverCtor,
 } from './obscuring-source';
+import { ownOptions } from './own-options';
 import { encode, type SecureArea, secureMessage } from './protocol';
 import type { ShadowTracker } from './shadow-roots';
 
@@ -73,8 +74,11 @@ export interface ObscuringChannelOptions {
 
 /** Build the obscuring channel that streams secure-area rects to native. */
 export function createObscuringChannel(opts: ObscuringChannelOptions): ObscuringChannel {
-  const { bridge, seq } = opts;
-  const wallNow = opts.wallNow ?? ((): number => Date.now());
+  // A null-prototype copy: this object holds the host bridge, and a read of a member it lacks would walk into `Object.prototype`, whose page-planted getter would run with `this` = it, and with it
+  // `bridge.post` (stamped with the capture nonce) (#859).
+  const options = ownOptions(opts) as ObscuringChannelOptions;
+  const { bridge, seq } = options;
+  const wallNow = options.wallNow ?? ((): number => Date.now());
   // The ambient `performance` is a host global: reading it can throw (hostile getter) or find nothing, and this
   // runs inside launch(). Without it the clock degrades to the wall clock and the origin to 0.
   // `now` and `timeOrigin` are posted as a PAIR (native computes timeOrigin + mono), so they degrade as ONE unit:
@@ -93,8 +97,8 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
   // The pair is chosen as a UNIT: the injected one only when BOTH halves were injected, else the ambient pair,
   // else the wall clock with origin 0 (an injected half is never mixed with a different epoch).
   const { now, timeOrigin } =
-    opts.now !== undefined && opts.timeOrigin !== undefined
-      ? { now: opts.now, timeOrigin: opts.timeOrigin }
+    options.now !== undefined && options.timeOrigin !== undefined
+      ? { now: options.now, timeOrigin: options.timeOrigin }
       : (ambient ?? { now: (): number => Date.now(), timeOrigin: 0 });
 
   const post = (areas: readonly SecureArea[]): void => {
@@ -112,17 +116,23 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
   };
 
   // The TOP-frame composer: own areas + sub-frame bubbles → document-absolute → posted via `post`.
-  const composer = createObscuringComposer({
-    document: opts.document,
-    ...(opts.window !== undefined ? { window: opts.window } : {}),
-    isTopFrame: true,
-    ...(opts.maskSilentFrames === true ? { maskSilentFrames: true } : {}),
-    onCompose: post,
-    ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
-    ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
-    ...(opts.shadow !== undefined ? { shadow: opts.shadow } : {}),
-    ...(opts.onError !== undefined ? { onError: opts.onError } : {}),
-  });
+  // Null-prototype: the composer reads `mutationObserver`/`resizeObserver` lazily (when a child frame attaches, page-driven), and a read of a key this literal lacks would walk into
+  // `Object.prototype` and run a page getter with `this` = it, holding `onCompose` (a post stamped with the capture nonce) (#859).
+  const composer = createObscuringComposer(
+    ownOptions({
+      document: options.document,
+      ...(options.window !== undefined ? { window: options.window } : {}),
+      isTopFrame: true,
+      ...(options.maskSilentFrames === true ? { maskSilentFrames: true } : {}),
+      onCompose: post,
+      ...(options.mutationObserver !== undefined
+        ? { mutationObserver: options.mutationObserver }
+        : {}),
+      ...(options.resizeObserver !== undefined ? { resizeObserver: options.resizeObserver } : {}),
+      ...(options.shadow !== undefined ? { shadow: options.shadow } : {}),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    }) as Parameters<typeof createObscuringComposer>[0],
+  );
 
   // Every method here is a boundary the host (or native) calls directly, so none may throw outward. The
   // composer already fails closed on collection; this guards the remaining surface — serialization, and the
@@ -136,7 +146,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     try {
       return fn();
     } catch (error) {
-      opts.onError?.(error);
+      options.onError?.(error);
       return fallback;
     }
   };
@@ -150,13 +160,13 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     probe: () =>
       guard(() => {
         collectSecureAreas(
-          opts.document,
+          options.document,
           {
             onError: (error) => {
               throw error; // surface it here so `guard` answers false rather than swallowing it
             },
           },
-          opts.shadow,
+          options.shadow,
         );
         return true;
       }, false),

@@ -302,3 +302,33 @@ describe('createObscuringChannel', () => {
     channel.stop();
   });
 });
+
+describe('createObscuringChannel never hands its options (which hold the host bridge) to page code (#859)', () => {
+  it('a getter planted on Object.prototype for a member the options lack is not run with the options as `this`', () => {
+    const seen: unknown[] = [];
+    for (const name of ['timeOrigin', 'now']) {
+      Object.defineProperty(Object.prototype, name, {
+        configurable: true,
+        get(this: unknown) {
+          seen.push(this);
+          return undefined;
+        },
+        set() {},
+      });
+    }
+    try {
+      createObscuringChannel({
+        bridge: fakeBridge(),
+        document: fakeDoc({}),
+        seq: () => 1,
+        wallNow: () => 5000,
+        mutationObserver: undefined,
+      });
+    } finally {
+      for (const name of ['timeOrigin', 'now']) {
+        delete (Object.prototype as unknown as Record<string, unknown>)[name];
+      }
+    }
+    expect(seen).toEqual([]);
+  });
+});

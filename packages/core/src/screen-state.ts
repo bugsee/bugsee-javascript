@@ -1,4 +1,5 @@
 import { ScreenTracker } from '@bugsee/trackers';
+import { PinnedGlobalThis } from '@bugsee/util';
 import { getCarrier } from './carrier';
 
 // The route / view state of the application, shared through the process carrier so that the client that RECEIVES
@@ -14,7 +15,7 @@ export function screenTrackerFor(
   carrier?: object,
   onError?: (error: unknown) => void,
 ): ScreenTracker {
-  const slot = getCarrier(carrier ?? globalThis);
+  const slot = getCarrier(carrier ?? PinnedGlobalThis);
   slot.screenTracker ??= new ScreenTracker(onError);
   return slot.screenTracker as ScreenTracker;
 }

@@ -1,10 +1,59 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPendingRing, RING_INPUT_MAX_AGE_MS, RING_MAX_AGE_MS } from './pending-ring';
+import {
+  classifyRow,
+  createPendingRing as createRealRing,
+  type Drained,
+  type PendingRing,
+  RING_INPUT_MAX_AGE_MS,
+  RING_MAX_AGE_MS,
+  type Taken,
+} from './pending-ring';
 import { encode, entryMessage } from './protocol';
 
 const hello = '{"b":2,"k":"hello","sdk":"x"}';
 const bye = '{"b":2,"k":"bye"}';
 const entry = (n: number): string => `{"b":2,"k":"entry","s":${n}}`;
+
+/** The ring under test, with `take`/`peek`/`drain` answered with plain arrays so the existing assertions stay readable (the real answers hold SlotLists). */
+const asArray = (list: Taken['rows']): string[] => {
+  const rows: string[] = [];
+  for (let i = 0; i < list.length; i += 1) rows.push(list.get(i));
+  return rows;
+};
+const plain = (t: Taken | undefined): { rows: string[]; dropped: number } | undefined =>
+  t === undefined ? undefined : { rows: asArray(t.rows), dropped: t.dropped };
+type PlainDrained = { rows: string[]; dropped: number; oversize: number; more: boolean };
+type PlainPeeked = PlainDrained & { commit(): void };
+const plainDrained = (d: Drained): PlainDrained => ({
+  rows: asArray(d.rows),
+  dropped: d.dropped,
+  oversize: d.oversize,
+  more: d.more,
+});
+const createPendingRing = (
+  max?: number,
+): Omit<PendingRing, 'take' | 'peek' | 'drain'> & {
+  take(now: number | undefined, limit?: number): ReturnType<typeof plain>;
+  peek(now: number | undefined, maxChars: number, encode?: (raw: string) => string): PlainPeeked;
+  drain(now: number | undefined, maxChars: number, encode?: (raw: string) => string): PlainDrained;
+} => {
+  const ring = createRealRing(max);
+  return {
+    get size() {
+      return ring.size;
+    },
+    beginSession: (key) => ring.beginSession(key),
+    push: (session, raw, at) => ring.push(session, raw, at),
+    endSession: (session) => ring.endSession(session),
+    countUpTo: (limit) => ring.countUpTo(limit),
+    take: (now, limit) => plain(ring.take(now, limit)),
+    peek: (now, maxChars, encode) => {
+      const peeked = ring.peek(now, maxChars, encode);
+      return { ...plainDrained(peeked), commit: () => peeked.commit() };
+    },
+    drain: (now, maxChars, encode) => plainDrained(ring.drain(now, maxChars, encode)),
+  };
+};
 
 describe('createPendingRing', () => {
   it('returns held rows oldest first and then nothing', () => {
@@ -768,5 +817,112 @@ describe('createPendingRing - take is limited to the caller sessions', () => {
     expect(ring.size).toBe(2);
     expect(ring.take(0, s2.id)).toEqual({ rows: [hello, entry(2)], dropped: 0 });
     expect(ring.countUpTo(s2.id)).toBe(0);
+  });
+});
+
+// The classifier replaced a RegExp (#859: a match updates the realm-wide legacy statics, readable by any page script). The old pattern is kept here as
+// the ORACLE: every row, valid or mangled, must classify exactly as it did.
+const OLD_KIND_PATTERN =
+  /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(?:(hello|bye|blackout|report|secure)|entry","t":"(input)")/;
+const oldKind = (raw: string): string => {
+  const match = OLD_KIND_PATTERN.exec(raw);
+  return match === null ? 'row' : ((match[1] ?? match[2]) as string);
+};
+
+describe('classifyRow reads the same kinds the RegExp did, without a RegExp', () => {
+  const rows = [
+    'X"b":2,"k":"hello"}', // no opening brace
+    '["b":2,"k":"report"}',
+    '{"n":"a\\\n","b":2,"k":"bye"}', // a backslash before a line break is no escape (the old pattern's `.`)
+    '{"n":"a\\\r","b":2,"k":"bye"}',
+    '{"n":"a\\\u2028","b":2,"k":"bye"}',
+    '{"n":"a\\\u2029","b":2,"k":"bye"}',
+    '{"n":"a\\","b":2,"k":"bye"}', // an escaped quote ends nothing: the string runs off the end
+    '{"b":2,"k":"hello","sdk":"x"}',
+    '{"b":2,"k":"bye"}',
+    '{"b":12,"k":"blackout","a":true}',
+    '{"b":2,"k":"report","n":1}',
+    '{"b":2,"k":"secure","areas":[]}',
+    '{"b":2,"k":"entry","t":"input","s":1}',
+    '{"b":2,"k":"entry","t":"log","s":1}',
+    '{"b":2,"k":"entry","t":"inputs"}', // `input"` needs its closing quote: "inputs" is still input per the old pattern? (checked against the oracle)
+    '{"b":2,"k":"batch","rows":[]}',
+    '{"b":2,"k":"helloworld"}', // no trailing delimiter is required after the kind
+    '{"n":"abc","b":2,"k":"hello"}',
+    '{"n":"a\\"b\\\\c","b":2,"k":"bye"}', // an escaped quote and an escaped backslash inside the nonce
+    '{"n":"","b":2,"k":"report"}',
+    '{"n":"abc"b":2,"k":"hello"}', // the nonce string is not followed by a comma
+    '{"n":"abc',
+    '{"n":"abc\\',
+    '{"n":"abc\\"',
+    '{"b":,"k":"hello"}', // no digits
+    '{"b":x,"k":"hello"}',
+    '{"b":2 "k":"hello"}',
+    '{"b":2,"k":"',
+    '{"b":2,"k":"entry","t":"input',
+    '{"b":2,"k":"entry","t":"input"',
+    '{"b":2,"k":"entry"}',
+    '{ "b":2,"k":"hello"}', // whitespace is not the wire shape
+    '"b":2,"k":"hello"',
+    '{',
+    '',
+    'not json at all',
+    '{"b":2,"k":"hello"}\n{"b":2,"k":"bye"}',
+  ];
+  for (const row of rows) {
+    it(`${JSON.stringify(row)} -> ${oldKind(row)}`, () => {
+      expect(classifyRow(row).kind).toBe(oldKind(row));
+    });
+  }
+
+  it('flags a resource row, from the parsed envelope', () => {
+    const resource = `{"b":2,"k":"entry","t":"network","s":1,"p":{"data":{"mechanism":"resource","id":"r"}}}`;
+    expect(classifyRow(resource)).toEqual({ kind: 'row', resource: true });
+    expect(
+      classifyRow(
+        `{"b":2,"k":"entry","t":"network","s":1,"p":{"data":{"mechanism":"fetch","note":"resource"}}}`,
+      ),
+    ).toEqual({ kind: 'row', resource: false });
+    expect(classifyRow('{"b":2,"k":"hello"}')).toEqual({ kind: 'hello', resource: false });
+  });
+
+  it('leaves the realm-wide RegExp statics exactly as it found them', () => {
+    /sentinel-(\w+)/.exec('xx sentinel-value yy'); // plants input / lastMatch / $1 / leftContext / rightContext
+    const before = JSON.stringify([
+      RegExp.input,
+      RegExp.lastMatch,
+      RegExp.$1,
+      RegExp.leftContext,
+      RegExp.rightContext,
+    ]);
+    const ring = createRealRing();
+    const s1 = ring.beginSession('k');
+    for (const row of rows) {
+      ring.push(s1, row, 0);
+      classifyRow(`{"n":"NONCE-SECRET",${row.slice(1)}`);
+    }
+    expect(
+      JSON.stringify([
+        RegExp.input,
+        RegExp.lastMatch,
+        RegExp.$1,
+        RegExp.leftContext,
+        RegExp.rightContext,
+      ]),
+    ).toBe(before);
+    expect(before).not.toContain('NONCE-SECRET');
+  });
+
+  it('a row classified before stamping is held under that class, whatever the stamped text says', () => {
+    const ring = createRealRing(2);
+    const s1 = ring.beginSession('k');
+    // A stamped text whose own prefix would read as an ordinary row, handed over with the class of the row BEFORE stamping: it is a `hello` (kept), not evictable.
+    ring.push(s1, 'STAMPED-1', 0, { kind: 'hello', resource: false });
+    ring.push(s1, 'STAMPED-2', 0, { kind: 'row', resource: false });
+    ring.push(s1, 'STAMPED-3', 0, { kind: 'row', resource: false });
+    const taken = ring.take(0);
+    const out: string[] = [];
+    for (let i = 0; i < (taken?.rows.length ?? 0); i += 1) out.push(taken?.rows.get(i) as string);
+    expect(out).toEqual(['STAMPED-1', 'STAMPED-3']);
   });
 });

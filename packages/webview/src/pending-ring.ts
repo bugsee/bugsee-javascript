@@ -1,4 +1,12 @@
-import { ArrayPrototypeSplice, JSONParse, ReflectApply } from '@bugsee/util';
+import {
+  JSONParse,
+  NumberIsNaN,
+  ReflectApply,
+  StringPrototypeCharCodeAt,
+  StringPrototypeIncludes,
+  StringPrototypeStartsWith,
+} from '@bugsee/util';
+import { createSlotList, type SlotList } from './slot-list';
 
 // The rows the top frame holds while the native sink is not attached yet (#838).
 //
@@ -52,13 +60,15 @@ interface Held {
 
 /** What one take returns: rows of a SINGLE session, oldest first, and how many aged rows were dropped on the way. */
 export interface Taken {
-  readonly rows: string[];
+  /** A {@link SlotList}, never an array (#859): the rows carry the capture nonce and a page can patch `Array.prototype`. */
+  readonly rows: SlotList<string>;
   readonly dropped: number;
 }
 
 /** What one drain returns: rows of a SINGLE session within the character budget, plus what was dropped and whether more is held. */
 export interface Drained {
-  readonly rows: string[];
+  /** A {@link SlotList}, never an array (the rows carry the capture nonce and a page can patch `Array.prototype`: #859). */
+  readonly rows: SlotList<string>;
   /** Rows dropped for age (hold time) on the way. */
   readonly dropped: number;
   /** Rows dropped because one row alone was longer than the whole budget (a count). */
@@ -78,11 +88,12 @@ export interface PendingRing {
    */
   beginSession(key: string): RingSession;
   /**
-   * Hold one row (already stamped) for `session`. A `secure` replaces the session's earlier `secure`. When full the oldest capture row is
+   * Hold one row (already stamped) for `session`. `rowClass` is the {@link classifyRow} of the row BEFORE it was stamped (the host bridge always passes it, so the
+   * stamped text is never inspected); omitted, the row is classified here, which is only for a row that carries no nonce. A `secure` replaces the session's earlier `secure`. When full the oldest capture row is
    * evicted; only if none is left a protected row goes (a `blackout` a newer one supersedes (coalesced, no overflow), then the NEWEST `report` so the oldest are kept, then a `bye`, ...).
    * Returns true when such a protected row was sacrificed (an overflow the host reports); false otherwise.
    */
-  push(session: RingSession, raw: string, at: number | undefined): boolean;
+  push(session: RingSession, raw: string, at: number | undefined, rowClass?: RowClass): boolean;
   /** `session` ended: its held capture/`secure`/`blackout` rows are dropped (native discards them anyway); `hello`, `bye` and `report` stay. A newer session is untouched. */
   endSession(session: RingSession): void;
   /** Remove and return the oldest session's rows that are still fresh at `now`; `undefined` when nothing is held. */
@@ -94,8 +105,8 @@ export interface PendingRing {
    * (each row costs the length of `encode(row)`, the form it is handed out in, plus one for the separator; `encode` defaults to the row
    * itself). The returned `rows` are the encoded strings. A row whose encoding is longer than `maxChars` can never fit, so it is dropped and counted; a
    * row that merely does not fit NOW stays at the front for the next drain. Aged rows are dropped as in `take`.
+   * `peek` removes nothing until `commit()` is called: the caller assembles the whole answer first, and a failure on the way keeps every row.
    */
-  /** Like `drain`, but removes nothing until `commit()` is called: the caller assembles the whole answer first, and a failure on the way keeps every row. */
   peek(now: number | undefined, maxChars: number, encode?: (raw: string) => string): Peeked;
   drain(now: number | undefined, maxChars: number, encode?: (raw: string) => string): Drained;
   readonly size: number;
@@ -109,14 +120,16 @@ const isAged = (row: Held, now: number | undefined): boolean =>
   now !== undefined &&
   now - row.at > (row.kind === 'input' ? RING_INPUT_MAX_AGE_MS : RING_MAX_AGE_MS);
 
-const KIND_PATTERN =
-  /^\{(?:"n":"(?:[^"\\]|\\.)*",)?"b":\d+,"k":"(?:(hello|bye|blackout|report|secure)|entry","t":"(input)")/;
-// Pinned at load: a page that replaces `RegExp.prototype.exec` afterwards can neither make a row unreadable nor forge its kind.
-const pinnedExec = RegExp.prototype.exec;
+// Row classification reads the text with pinned string methods only, never a RegExp: a successful match updates the realm-wide legacy statics
+// (`RegExp.input`, `lastMatch`, `$_`, `$1`...), readable by any page script without patching a thing (#859). The rows are also classified BEFORE they are
+// stamped, so even the string methods only ever see a row without the capture nonce.
+const startsAt = (raw: string, needle: string, position: number): boolean =>
+  ReflectApply(StringPrototypeStartsWith, raw, [needle, position]) as boolean;
+const codeAt = (raw: string, position: number): number =>
+  ReflectApply(StringPrototypeCharCodeAt, raw, [position]) as number;
 // Likewise `includes`: a held row already carries the capture nonce, so a replaced method must never be handed one.
-const pinnedIncludes = String.prototype.includes;
 const textHas = (raw: string, needle: string): boolean =>
-  ReflectApply(pinnedIncludes, raw, [needle]) as boolean;
+  ReflectApply(StringPrototypeIncludes, raw, [needle]) as boolean;
 
 /**
  * Whether a held `entry` row is a sub-resource network row, read from the PARSED envelope, never from a substring: a header or body that merely
@@ -145,117 +158,156 @@ const isResourceRow = (raw: string): boolean => {
   }
 };
 
+const STATE_KINDS: readonly Kind[] = ['hello', 'bye', 'blackout', 'report', 'secure'];
+
+/**
+ * The kind of a row, from its wire prefix `{"b":N,"k":"<kind>"...` (a row that was already stamped, `{"n":"...","b":...`, reads the same). `hello`, `bye`,
+ * `blackout`, `report` and `secure` are state messages; an `entry` of type `input` is `input`; anything else (including a prefix that is not the wire
+ * shape) is an ordinary capture `row`.
+ */
 const kindOf = (raw: string): Kind => {
-  try {
-    const match = ReflectApply(pinnedExec, KIND_PATTERN, [raw]) as RegExpExecArray | null;
-    return match === null ? 'row' : ((match[1] ?? match[2]) as Kind);
-    /* v8 ignore start -- defensive: the pinned exec on a literal pattern and a string cannot throw */
-  } catch {
-    // Defensive (the pinned exec does not throw): an unreadable row is kept like a state message (never aged).
-    return 'blackout';
-    /* v8 ignore stop */
+  if (!startsAt(raw, '{', 0)) {
+    return 'row';
   }
+  let at = 1; // past the opening brace
+  if (startsAt(raw, '"n":"', at)) {
+    // The capture nonce member of a stamped row: a JSON string (a backslash escapes the next character), then a comma.
+    at += 5;
+    for (;;) {
+      const code = codeAt(raw, at);
+      if (NumberIsNaN(code)) {
+        return 'row'; // ran off the end: not the wire shape
+      }
+      if (code === 92) {
+        // A backslash escapes the next character, which is any but a line terminator (the old pattern's `.`).
+        const escaped = codeAt(raw, at + 1);
+        if (
+          NumberIsNaN(escaped) ||
+          escaped === 10 ||
+          escaped === 13 ||
+          escaped === 0x2028 ||
+          escaped === 0x2029
+        ) {
+          return 'row';
+        }
+        at += 2;
+      } else if (code === 34) {
+        break;
+      } else {
+        at += 1;
+      }
+    }
+    if (!startsAt(raw, ',', at + 1)) {
+      return 'row';
+    }
+    at += 2;
+  }
+  if (!startsAt(raw, '"b":', at)) {
+    return 'row';
+  }
+  at += 4;
+  const digitsFrom = at;
+  while (codeAt(raw, at) >= 48 && codeAt(raw, at) <= 57) {
+    at += 1;
+  }
+  if (at === digitsFrom || !startsAt(raw, ',"k":"', at)) {
+    return 'row';
+  }
+  at += 6;
+  for (let i = 0; i < STATE_KINDS.length; i += 1) {
+    if (startsAt(raw, STATE_KINDS[i] as string, at)) {
+      return STATE_KINDS[i] as Kind;
+    }
+  }
+  return startsAt(raw, 'entry","t":"input"', at) ? 'input' : 'row';
 };
 
-// The held rows are page-derived data (stamped with the capture nonce) in an array the page can reach only through `Array.prototype`. Every
-// operation on it is done with indexed loops or with the methods pinned at load and called through `ReflectApply`, so a page that replaces
-// `Array.prototype.splice`/`shift`/`filter`/... afterwards never receives the array as `this`.
-const keep = (rows: readonly Held[], wanted: (row: Held, index: number) => boolean): Held[] => {
-  const out: Held[] = [];
-  for (let i = 0; i < rows.length; i += 1) {
-    if (wanted(rows[i] as Held, i)) {
-      out[out.length] = rows[i] as Held;
-    }
-  }
-  return out;
-};
-const firstIndex = (
-  rows: readonly Held[],
-  found: (row: Held, index: number) => boolean,
-): number => {
-  for (let i = 0; i < rows.length; i += 1) {
-    if (found(rows[i] as Held, i)) {
-      return i;
-    }
-  }
-  return -1;
-};
-const removeAt = (rows: Held[], index: number, count: number): void => {
-  ReflectApply(ArrayPrototypeSplice, rows, [index, count]);
+/** What the ring needs to know about a row; worked out ONCE, from the row as it was BEFORE it was stamped (see {@link classifyRow}). */
+export interface RowClass {
+  readonly kind: Kind;
+  readonly resource: boolean;
+}
+
+/**
+ * Classify a row. The host bridge calls this on the row BEFORE stamping it, so no string operation (and no realm-wide state a successful match would update)
+ * ever touches a row that carries the capture nonce.
+ */
+export const classifyRow = (raw: string): RowClass => {
+  const kind = kindOf(raw);
+  return { kind, resource: kind === 'row' && isResourceRow(raw) };
 };
 
 export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): PendingRing {
-  let held: Held[] = [];
+  // Held rows carry the capture nonce: they live in a list the page cannot reach (see slot-list.ts), and nothing below builds an array or
+  // calls an array method (#859).
+  const held: SlotList<Held> = createSlotList<Held>();
   let counter = 0;
+  const heldAt = (i: number): Held => held.get(i);
   const ring: PendingRing = {
     get size(): number {
       return held.length;
     },
     beginSession(key): RingSession {
       counter += 1;
-      held = keep(held, (row) => row.key === key);
+      held.retain((row) => row.key === key);
       return { id: counter, key };
     },
-    push(session, raw, at): boolean {
-      const kind = kindOf(raw);
+    push(session, raw, at, rowClass = classifyRow(raw)): boolean {
+      const kind = rowClass.kind;
       if (kind === 'secure') {
-        held = keep(held, (row) => row.session !== session.id || row.kind !== 'secure');
+        held.retain((row) => row.session !== session.id || row.kind !== 'secure');
       }
-      held[held.length] = {
+      held.push({
         raw,
         at,
         session: session.id,
         key: session.key,
         kind,
-        resource: kind === 'row' && isResourceRow(raw),
-      };
+        resource: rowClass.resource,
+      });
       if (held.length <= maxBuffer) {
         return false;
       }
       // Capture rows go first (the oldest is the one most likely already too old). `hello`, `blackout`, `report` and `secure` carry state native
       // cannot recover, so they are touched only when nothing else is left: then a `blackout` that a newer one supersedes (no state is lost), the newest `report` (the oldest are kept), a stopped session's `bye`, and last whatever is oldest (never the newest `blackout`'s state while anything else is left).
-      const ordinary = firstIndex(held, (row) => row.kind === 'row' || row.kind === 'input');
+      const ordinary = held.firstIndex((row) => row.kind === 'row' || row.kind === 'input');
       if (ordinary !== -1) {
-        removeAt(held, ordinary, 1);
+        held.removeAt(ordinary);
         return false;
       }
       // `blackout` is latest-wins state: an OLDER one is superseded by the newest, so it goes (coalescing, no state lost); the newest never does.
       let newestBlackout = -1;
       for (let i = held.length - 1; i >= 0 && newestBlackout === -1; i -= 1) {
-        if ((held[i] as Held).kind === 'blackout') {
+        if (heldAt(i).kind === 'blackout') {
           newestBlackout = i;
         }
       }
-      const superseded = firstIndex(
-        held,
+      const superseded = held.firstIndex(
         (row, i) => row.kind === 'blackout' && i !== newestBlackout,
       );
       if (superseded !== -1) {
-        removeAt(held, superseded, 1);
+        held.removeAt(superseded);
         return false;
       }
       let victim = -1;
-      if (victim === -1) {
-        for (let i = held.length - 1; i >= 0; i -= 1) {
-          if ((held[i] as Held).kind === 'report') {
-            victim = i;
-            break;
-          }
+      for (let i = held.length - 1; i >= 0; i -= 1) {
+        if (heldAt(i).kind === 'report') {
+          victim = i;
+          break;
         }
       }
       if (victim === -1) {
-        victim = firstIndex(held, (row) => row.kind === 'bye');
+        victim = held.firstIndex((row) => row.kind === 'bye');
       }
       if (victim === -1) {
         // Nothing left but state: the oldest that is neither a `hello` nor the newest `blackout` (a `secure`, a `report`), else the oldest.
-        victim = firstIndex(held, (row, i) => row.kind !== 'hello' && i !== newestBlackout);
+        victim = held.firstIndex((row, i) => row.kind !== 'hello' && i !== newestBlackout);
       }
-      removeAt(held, victim === -1 ? 0 : victim, 1);
+      held.removeAt(victim === -1 ? 0 : victim);
       return true;
     },
     endSession(session): void {
-      held = keep(
-        held,
+      held.retain(
         (row) =>
           row.session !== session.id ||
           row.kind === 'hello' ||
@@ -263,17 +315,26 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
           row.kind === 'report',
       );
     },
+    countUpTo(limit): number {
+      let count = 0;
+      for (let i = 0; i < held.length; i += 1) {
+        if (heldAt(i).session <= limit) {
+          count += 1;
+        }
+      }
+      return count;
+    },
     peek(now, maxChars, encode = (raw: string): string => raw): Peeked {
       let dropped = 0;
       let oversize = 0;
-      const rows: string[] = [];
+      const rows = createSlotList<string>();
       let used = 0;
       let consumed = 0; // how many held rows from the front this answer accounts for (sent, aged out or too large)
       let more = false;
       while (consumed < held.length && rows.length === 0) {
-        const first = (held[consumed] as Held).session;
-        while (consumed < held.length && (held[consumed] as Held).session === first) {
-          const row = held[consumed] as Held;
+        const first = heldAt(consumed).session;
+        while (consumed < held.length && heldAt(consumed).session === first) {
+          const row = heldAt(consumed);
           if (isAged(row, now)) {
             dropped += 1;
           } else {
@@ -284,7 +345,7 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
               more = true;
               break;
             } else {
-              rows[rows.length] = text;
+              rows.push(text);
               used += text.length + 1;
             }
           }
@@ -301,7 +362,9 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         oversize,
         more: more || count < held.length,
         commit: (): void => {
-          removeAt(held, 0, count);
+          for (let i = 0; i < count; i += 1) {
+            held.removeAt(0);
+          }
         },
       };
     },
@@ -315,32 +378,22 @@ export function createPendingRing(maxBuffer: number = DEFAULT_MAX_BUFFER): Pendi
         more: peeked.more,
       };
     },
-    countUpTo(limit): number {
-      let count = 0;
-      for (let i = 0; i < held.length; i += 1) {
-        if ((held[i] as Held).session <= limit) {
-          count += 1;
-        }
-      }
-      return count;
-    },
     take(now, limit): Taken | undefined {
       let dropped = 0;
       while (held.length > 0) {
-        const first = (held[0] as Held).session;
+        const first = heldAt(0).session;
         if (limit !== undefined && first > limit) {
-          return dropped > 0 ? { rows: [], dropped } : undefined; // the rest is a newer session's: its own bridge takes it
+          return dropped > 0 ? { rows: createSlotList<string>(), dropped } : undefined; // the rest is a newer session's: its own bridge takes it
         }
         let end = 0;
-        while (end < held.length && (held[end] as Held).session === first) {
+        while (end < held.length && heldAt(end).session === first) {
           end += 1;
         }
-        const batch = ReflectApply(ArrayPrototypeSplice, held, [0, end]) as Held[];
-        const rows: string[] = [];
-        for (let i = 0; i < batch.length; i += 1) {
-          const row = batch[i] as Held;
+        const rows = createSlotList<string>();
+        for (let i = 0; i < end; i += 1) {
+          const row = held.removeAt(0);
           if (!isAged(row, now)) {
-            rows[rows.length] = row.raw;
+            rows.push(row.raw);
           } else {
             dropped += 1;
           }

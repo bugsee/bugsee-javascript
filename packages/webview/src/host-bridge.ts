@@ -1,5 +1,20 @@
-import { guardedSink, JSONStringify, NumberIsFinite, ReflectApply } from '@bugsee/util';
-import { createPendingRing, DEFAULT_MAX_BUFFER, type PendingRing } from './pending-ring';
+import {
+  guardedSink,
+  JSONStringify,
+  NumberIsFinite,
+  PinnedGlobalThis,
+  ReflectApply,
+  StringPrototypeSlice,
+  StringPrototypeStartsWith,
+} from '@bugsee/util';
+import { ownOptions } from './own-options';
+import {
+  classifyRow,
+  createPendingRing,
+  DEFAULT_MAX_BUFFER,
+  type PendingRing,
+} from './pending-ring';
+import { bindSink } from './pinned-bind';
 
 export { DEFAULT_MAX_BUFFER };
 // The JS→native channel across the WebView boundary. Two host shapes
@@ -33,8 +48,6 @@ const jsonStringify = JSONStringify;
 // Likewise the clock that judges a held row's age.
 const pinnedDateNow = Date.now;
 // The string methods stamping uses, pinned for the same reason: a page that replaces them after load must neither steer the splice nor see a row.
-const pinnedStartsWith = String.prototype.startsWith;
-const pinnedSlice = String.prototype.slice;
 
 /**
  * A clock that never throws. The default is the `Date.now` pinned at load (a page that replaces it afterwards does not steer ageing). A
@@ -130,13 +143,16 @@ export function createHostBridge(opts?: {
    */
   transport?: HostBridgeTransport;
 }): EndableHostBridge {
-  const global = (opts?.global ?? globalThis) as HostBridgeGlobal;
-  const ring = opts?.ring ?? createPendingRing(opts?.maxBuffer ?? DEFAULT_MAX_BUFFER);
+  // `opts` is an ordinary object, so a key it does not hold (`now`, `onError`, `transport`, `setTimeout`...) is looked up on `Object.prototype`, which the page
+  // owns: a getter planted there runs with `this === opts` and reads `this.nonce` (#859). Only the own keys are copied, into a prototype-less bag.
+  const options = ownOptions(opts);
+  const global = (options.global ?? PinnedGlobalThis) as HostBridgeGlobal;
+  const ring = options.ring ?? createPendingRing(options.maxBuffer ?? DEFAULT_MAX_BUFFER);
   // The clock: see `createGuardedClock` (the pinned `Date.now`; a failed reading is UNKNOWN, never zero).
-  const clock = createGuardedClock(opts?.now);
-  const onError = guardedSink(opts?.onError) ?? ((): void => {});
-  const nonce = opts?.nonce;
-  const transport = opts?.transport;
+  const clock = createGuardedClock(options.now);
+  const onError = guardedSink(options.onError) ?? ((): void => {});
+  const nonce = options.nonce;
+  const transport = options.transport;
   const session = ring.beginSession(transport ?? 'probe');
 
   // PINNED on first resolve.
@@ -195,7 +211,7 @@ export function createHostBridge(opts?: {
   const androidSink = (): ((raw: string) => void) | undefined =>
     guarded(() => {
       const android = global.BugseeBridge;
-      return typeof android?.post === 'function' ? android.post.bind(android) : undefined;
+      return typeof android?.post === 'function' ? bindSink(android.post, android) : undefined;
     });
 
   /** The iOS `WKScriptMessageHandler` sink, bound — `webkit.messageHandlers.X` is a host object too. */
@@ -203,7 +219,7 @@ export function createHostBridge(opts?: {
     guarded(() => {
       const handler = global.webkit?.messageHandlers?.BugseeBridge;
       return typeof handler?.postMessage === 'function'
-        ? handler.postMessage.bind(handler)
+        ? bindSink(handler.postMessage, handler)
         : undefined;
     });
 
@@ -253,9 +269,9 @@ export function createHostBridge(opts?: {
    * rather than corrupted into `{"n":"…",}`.
    */
   const stamp = (raw: string): string =>
-    nonce === undefined || !(ReflectApply(pinnedStartsWith, raw, ['{"b":']) as boolean)
+    nonce === undefined || !(ReflectApply(StringPrototypeStartsWith, raw, ['{"b":']) as boolean)
       ? raw
-      : `{"n":${jsonStringify(nonce)},${ReflectApply(pinnedSlice, raw, [1]) as string}`;
+      : `{"n":${jsonStringify(nonce)},${ReflectApply(StringPrototypeSlice, raw, [1]) as string}`;
 
   // The page owns `String.prototype`, so stamping can fail. It is inside the same boundary as the send: the failure goes to `onError` (once per
   // bridge, because the page can make every post fail) and the row is NOT sent unstamped. Native would drop it as forged anyway; not sending
@@ -293,7 +309,7 @@ export function createHostBridge(opts?: {
   // launch must keep that launch's nonce.
   const notifyHeld = (): void => {
     try {
-      opts?.onHeld?.();
+      options.onHeld?.();
     } catch {
       // the doorbell is best-effort
     }
@@ -323,8 +339,9 @@ export function createHostBridge(opts?: {
         taken = ring.take(clock(), session.id)
       ) {
         dropped += taken.dropped;
-        for (const raw of taken.rows) {
-          send(sink, raw);
+        // A counted loop over the list (never `for...of`, which reads the page-owned `Array.prototype[Symbol.iterator]`: #859).
+        for (let i = 0; i < taken.rows.length; i += 1) {
+          send(sink, taken.rows.get(i));
         }
         budget -= taken.rows.length + taken.dropped;
         if (budget <= 0) {
@@ -361,7 +378,7 @@ export function createHostBridge(opts?: {
   const realm = global as { setTimeout?: (fn: () => void, ms: number) => unknown };
   // The page owns `setTimeout` and a getter on it can throw: it is read inside the guard, at the moment a timer is wanted, never at construction.
   const timer =
-    opts?.setTimeout ??
+    options.setTimeout ??
     ((fn: () => void, ms: number): unknown => {
       try {
         const set = realm.setTimeout;
@@ -382,11 +399,13 @@ export function createHostBridge(opts?: {
   let overflowReported = false;
   /** Hold one row; a ring that had to sacrifice a protected row (`report`, `secure`, ...) is told once through onError. */
   const hold = (raw: string): void => {
+    // Classified BEFORE stamping: the stamped text must never meet a string operation that touches realm-wide state (the RegExp statics) (#859).
+    const rowClass = classifyRow(raw);
     const text = stampOrDrop(raw);
     if (text === undefined) {
       return;
     }
-    if (ring.push(session, text, clock()) && !overflowReported) {
+    if (ring.push(session, text, clock(), rowClass) && !overflowReported) {
       overflowReported = true;
       onError({ kind: 'held_rows_overflow' } satisfies HeldRowsOverflow);
     }

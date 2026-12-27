@@ -2,8 +2,13 @@ import {
   ObjectCreate,
   ObjectDefineProperty,
   ObjectGetPrototypeOf,
+  ObjectPrototypePropertyIsEnumerable,
+  ReflectApply,
   ReflectOwnKeys,
 } from './intrinsics';
+
+// `Object.prototype.propertyIsEnumerable` is page-patchable, and `.call` on it goes through the page-patchable `Function.prototype.call`: the options bag
+// carries the capture and control nonces, so it is tested through the method pinned at load, applied by `ReflectApply` (#859).
 /**
  * Hand an error to the host's `onError` sink without ever letting the sink hurt the caller. The sink is the application's callback,
  * and the SDK calls it from the application's own paths (launch, a report, a timer, an IPC listener): a sink that throws is swallowed;
@@ -63,8 +68,12 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
   // Its fields are DEFINED, as a spread defines them (review on #344): set, an accessor planted on Object.prototype threw (a getter-only
   // `onError`) or swallowed an own value (a setter for another key) of an ordinary options object.
   const copy = ObjectCreate(ObjectGetPrototypeOf(options)) as O;
-  for (const key of ReflectOwnKeys(options)) {
-    if (Object.prototype.propertyIsEnumerable.call(options, key)) {
+  // A counted loop: `for...of` runs the page-owned array iterator, and a patched `next` that skips a key silently drops an option (the `transport` that
+  // declares the native sink, the `controlNonce`) from the copy (#859).
+  const keys = ReflectOwnKeys(options);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i] as PropertyKey;
+    if (ReflectApply(ObjectPrototypePropertyIsEnumerable, options, [key]) as boolean) {
       define(copy, key, (options as Record<PropertyKey, unknown>)[key]);
     }
   }
@@ -74,10 +83,12 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
 
 /** `target[key] = value` as an own data property (what a spread or an object literal creates), never through a setter. */
 function define(target: object, key: PropertyKey, value: unknown): void {
-  ObjectDefineProperty(target, key, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  // A null-prototype descriptor: defineProperty asks it for `get`/`set`, which on an ordinary literal walks `Object.prototype` (a page getter there
+  // would run with `this` = the descriptor, whose `value` can be a nonce) (#859).
+  const descriptor = ObjectCreate(null) as PropertyDescriptor;
+  descriptor.value = value;
+  descriptor.writable = true;
+  descriptor.enumerable = true;
+  descriptor.configurable = true;
+  ObjectDefineProperty(target, key, descriptor);
 }
