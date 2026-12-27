@@ -299,7 +299,7 @@ describe('maskSilentFrames (#856)', () => {
     expect(c.snapshot()).toEqual([]);
   });
 
-  it('a farewell never trusts its own counter (a forged huge one cannot pin the mask); one from a frame that never reported, or with the option off, does nothing', () => {
+  it('a farewell never trusts its own counter (a forged huge one cannot pin the mask); one from a frame that never reported does nothing, and one with the option off masks too (#896)', () => {
     const { win } = crossOrigin();
     const { c } = compose();
     bubble(win, [], 'doc-1', 3);
@@ -318,7 +318,7 @@ describe('maskSilentFrames (#856)', () => {
     const off = compose({ maskSilentFrames: undefined });
     bubble(other.win, [], 'doc-9', 1);
     bubble(other.win, [], 'doc-9', 2, true);
-    expect(off.c.snapshot()).toEqual([]);
+    expect(off.c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
     const fresh = crossOrigin();
     const on = compose();
     bubble(fresh.win, [], 'doc-8', 1, true); // never reported before: silent already

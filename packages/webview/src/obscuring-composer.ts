@@ -743,21 +743,6 @@ export function createObscuringComposer(opts: {
       !(sandboxed.has(el) && !proven.has(win as object))
     );
   };
-  /** Is the frame holding this window one that is masked until it reports without `maskSilentFrames`: a sandboxed (or held) one. Unreadable counts as yes:
-   *  it is asked from the `message` listener, where a throw would reach the page and lose the farewell. */
-  const maskedUntilReport = (win: unknown): boolean => {
-    try {
-      for (const el of sandboxedFrames()) {
-        if (el.contentWindow === win) {
-          return true;
-        }
-      }
-      return false;
-    } catch (error) {
-      reportCompose(error);
-      return true;
-    }
-  };
   /** The ONE set of frame elements that are masked whole until a report covers them ({@link reportCovers}): every one under `maskSilentFrames`; in every mode
    *  a sandboxed or held one (#879) and one whose attachment went stale (#893). */
   const wholeUntilReport = (
@@ -1236,15 +1221,13 @@ export function createObscuringComposer(opts: {
       return; // not an object
     }
     if (data[BYE_KEY] === BUBBLE_VERSION) {
-      // A farewell: the frame's document is going away, whatever comes next is unknown until it reports. Its `source` is the window of a document
+      // A farewell: the frame's document is going away, and the next one may run no script of ours (#896), so in EVERY mode the frame is masked whole until
+      // it reports. Its `source` is the window of a document
       // that is being unloaded (cross-process in Chromium it fails the admission below), so it is matched by the instance id it carries
       // instead. That can only mask MORE (a forged farewell makes a frame stale, which its own next report lifts), never less.
       if (typeof data.n === 'string') {
         for (const win of childAreas.keys()) {
           if (reportedInstance.get(win as object) === data.n) {
-            if (!silent && !maskedUntilReport(win)) {
-              break; // a frame that is not masked until it reports has nothing to go stale for
-            }
             staleWins.add(win as object);
             // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
             loadMark.set(win as object, { n: data.n, q: reportedSeq.get(win as object) ?? -1 });
