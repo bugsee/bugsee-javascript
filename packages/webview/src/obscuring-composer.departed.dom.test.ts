@@ -123,7 +123,9 @@ describe('a farewell that arrives after the parent has attached to the next docu
     const { c, pushed } = compose();
     report(el.contentWindow, 'a', 1); // the old document's script (unreadable from here)
     delete (el as unknown as { contentDocument?: unknown }).contentDocument; // the next one is same-origin and runs no script
-    const input = (el.contentDocument as Document).body.appendChild(document.createElement('input'));
+    const input = (el.contentDocument as Document).body.appendChild(
+      document.createElement('input'),
+    );
     input.type = 'password';
     input.getBoundingClientRect = () =>
       ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
