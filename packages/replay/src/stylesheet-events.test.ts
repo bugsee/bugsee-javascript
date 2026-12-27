@@ -626,3 +626,32 @@ describe('a style attribute keeps trimming as before', () => {
     expect(out.data.node.attributes.style).toBe(`a:url(\u00a0/a?key=${R}\u00a0)`);
   });
 });
+
+describe('what comes before and inside an unquoted url in rule text', () => {
+  // a browser requests these as relative urls; the userinfo is still redacted, as before
+  it.each([
+    '\u00a0',
+    '\ufeff',
+    '\u3000',
+    ' \u00a0',
+  ])('redacts the userinfo after the leading blank %j', (lead) => {
+    expect(css(`@import url(${lead}https://u:SECRET@h/a);`)).not.toContain('SECRET');
+  });
+
+  // a non-printable character makes the url bad: it is left alone, so the rule stays invalid
+  it.each([
+    '\u000b',
+    '\u0001',
+    '\u0008',
+    '\u000e',
+    '\u001f',
+    '\u007f',
+  ])('leaves a url with %j alone', (char) => {
+    for (const rule of [
+      `@import url(/v?key=SECRET${char});.z{color:red}`,
+      `.y{a:url(/v?key=SECRET${char}\\65 )}`,
+    ]) {
+      expect(css(rule)).toBe(rule);
+    }
+  });
+});

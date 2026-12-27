@@ -116,13 +116,15 @@ const DATA_OR_BLOB = /^\s*(?:data|blob):/i; // of a body with its quote already 
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
 const MAX_CSS_URL_CHARS = 8192;
 
-/** `trim()` for CSS blanks only: a browser keeps a no-break space in a url. By index: an edge regex is quadratic. */
-function trimCssBlanks(text: string): string {
-  let from = 0;
-  let to = text.length;
-  while (from < to && isCssBlank(text[from])) from += 1;
-  while (to > from && isCssBlank(text[to - 1])) to -= 1;
-  return text.slice(from, to);
+/**
+ * `trim()`, but at the end of CSS blanks only: a browser keeps a no-break space there. At the start all of them go, so that
+ * an absolute URL after one is still read as one (its userinfo). By index: an edge regex is quadratic.
+ */
+function trimUrlBody(text: string): string {
+  const started = text.trimStart();
+  let to = started.length;
+  while (to > 0 && isCssBlank(started[to - 1])) to -= 1;
+  return started.slice(0, to);
 }
 
 /** CSS escapes decoded (`\6b ey` is `key`, `\)` is `)`): what the browser reads as the URL. */
@@ -172,7 +174,8 @@ const ENCODED_BACKSLASH = /%(?:25)*5c/i;
 const SPELLING_ESCAPE = /\\[^'"() \t\n\r\f]/;
 /** What makes an unquoted url a bad one, which no browser requests: a blank, a quote, a `(` or a lone backslash in it. */
 // (blanks count only between two other characters: trimming them by regex was quadratic in a long run of blanks)
-const BAD_IN_URL = /["'(\\]|[^ \t\n\r\f][ \t\n\r\f]+[^ \t\n\r\f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: CSS's non-printable characters also make a url bad
+const BAD_IN_URL = /["'(\\\x01-\x08\x0b\x0e-\x1f\x7f]|[^ \t\n\r\f][ \t\n\r\f]+[^ \t\n\r\f]/;
 const CSS_ESCAPE = /\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[^\n\r\f]|$)/g; // (a last `\` is one too)
 
 const isBadUrl = (body: string): boolean => BAD_IN_URL.test(body.replace(CSS_ESCAPE, '_'));
@@ -354,7 +357,7 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[], asBrowser 
     }
     if (!unreadable && close - bodyStart <= MAX_CSS_URL_CHARS) {
       const raw = value.slice(bodyStart, close);
-      const trimmed = asBrowser ? trimCssBlanks(raw) : raw.trim();
+      const trimmed = asBrowser ? trimUrlBody(raw) : raw.trim();
       const lead = raw.slice(0, raw.indexOf(trimmed === '' ? raw : trimmed));
       const trail = raw.slice(lead.length + trimmed.length);
       // an UNQUOTED body (a quoted one was read above, to its closing quote)
