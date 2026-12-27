@@ -109,6 +109,8 @@ export function createSecureWatch(opts: {
   /** By when that hold is surely over, whatever became of its timer (a page can clear every id): twice its length, so as never to
    *  run ahead of a timer that is merely due. */
   let heldUntil = 0;
+  /** Which timer may end it: one that came late, or that the page would not let be cleared, must not end a later hold. */
+  let holds = 0;
   let waiting: (() => void) | undefined;
   let fallback: unknown;
   // Every entry point is a page-run callback or a teardown: nothing here may throw into the page.
@@ -272,9 +274,9 @@ export function createSecureWatch(opts: {
     view.observe(el); // nothing for an element it already observes
   };
   // The collection first: the observers are armed on what it read, and its own sync arms nothing while the hold stands.
-  const release = (): void => {
-    if (held === undefined) {
-      return; // stopped, with a timer the page would not let be cleared
+  const release = (mine: number): void => {
+    if (mine !== holds || held === undefined) {
+      return; // superseded, or stopped
     }
     quietly(() => opts.settled?.());
     held = undefined;
@@ -347,8 +349,9 @@ export function createSecureWatch(opts: {
           if (DateNow() < heldUntil) {
             return;
           }
-          held = undefined; // the timer never came
-          clearTimeout(timer as number); // and a page that cleared it may have cleared this one, which would block the arm
+          quietly(() => clearTimeout(held as number)); // overdue, or cleared by the page
+          held = undefined;
+          quietly(() => clearTimeout(timer as number)); // a page that cleared it may have cleared this one, which would block the arm
           timer = undefined;
           stale = true;
         }
@@ -367,7 +370,8 @@ export function createSecureWatch(opts: {
           return;
         }
         const previous = held;
-        held = setTimeout(release, HOLD_MS); // first: with no timer to end it, nothing is held
+        const mine = ++holds;
+        held = setTimeout(() => release(mine), HOLD_MS); // first: with no timer to end it, nothing is held
         heldUntil = DateNow() + 2 * HOLD_MS;
         (held as { unref?: () => void }).unref?.();
         if (previous !== undefined) {

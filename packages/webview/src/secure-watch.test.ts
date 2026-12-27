@@ -1062,6 +1062,62 @@ describe('hold(): a scroll of the document itself', () => {
     watch.stop();
   });
 
+  /** The clock past a hold's deadline with its timer still queued, as under a blocked page. */
+  const overdue = () => vi.setSystemTime(Date.now() + 250);
+  const scrollOn = (watch: { hold(): void }) => {
+    for (let i = 0; i < 20; i++) {
+      watch.hold();
+      vi.advanceTimersByTime(20);
+      expect(connected()).toHaveLength(0);
+    }
+  };
+
+  it('a hold that was overdue at a collection leaves no timer to cut the next one short', () => {
+    const { watch, settled, el } = setup();
+    watch.hold();
+    overdue();
+    watch.sync(new Map([[el, el.box]]));
+    expect(connected().length).toBeGreaterThan(0); // the deadline re-armed
+    scrollOn(watch);
+    expect(settled).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(80);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    watch.stop();
+  });
+
+  it.each([
+    ['does nothing', () => {}],
+    [
+      'throws',
+      () => {
+        throw new Error('page');
+      },
+    ],
+  ])("no earlier timer ends a later hold where the page's clearTimeout %s", (_name, broken) => {
+    const { watch, settled, el } = setup();
+    watch.hold();
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation(broken);
+    overdue();
+    watch.sync(new Map([[el, el.box]]));
+    expect(connected().length).toBeGreaterThan(0);
+    scrollOn(watch);
+    expect(settled).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(80);
+    expect(settled).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+    watch.stop();
+  });
+
+  it('leaves no timer after stop(), a hold overdue at a collection included', () => {
+    const { watch, el } = setup();
+    watch.hold();
+    overdue();
+    watch.sync(new Map([[el, el.box]]));
+    watch.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('never throws, whatever a page made of Map.prototype.size', () => {
     const { watch } = setup();
     const size = Object.getOwnPropertyDescriptor(Map.prototype, 'size') as PropertyDescriptor;
