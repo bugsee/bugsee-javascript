@@ -98,7 +98,8 @@ describe('launch: the rows of one observer callback cross as one batch (#915)', 
     for (const element of batch.e as unknown as Array<Record<string, unknown>>) {
       expect(element).not.toHaveProperty('n');
       expect(element).toMatchObject({ b: 2, k: 'entry', t: 'network' });
-      for (const member of ['s', 'ts', 'mono', 'o']) expect(element[member]).toEqual(expect.any(Number));
+      for (const member of ['s', 'ts', 'mono', 'o'])
+        expect(element[member]).toEqual(expect.any(Number));
     }
     const seqs = (batch.e as Wire[]).map((m) => m.s as number);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));

@@ -141,6 +141,8 @@ the wrong `k`.
   first. Not derived from `hello.tok`, and distinct from `n` — `n` travels the wire, so sharing them would
   let a script tapping the outgoing stream send commands.
 - **`entry`** — one streamed `CaptureDataEntry`, routed by `t` (§6.4).
+- **Envelope order.** Native may route by text, so the members before the payload are fixed: `n`, `b`, `k`, `t` in an `entry`; `n`, `b`,
+  `k` in a `batch`, followed by `"t":"network"` when every element is a network row. The first `"k":"` of a message is the envelope's.
 - **`batch`** — `{k:"batch","e":[<entry>,…]}` coalescing many entries into one crossing (logs/network can be
   high-volume; one bridge hop beats N). **`batch` carries `entry` messages ONLY** — never `report`s (reports are
   rare + gated, so they cross individually).

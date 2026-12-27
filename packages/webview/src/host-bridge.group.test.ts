@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHostBridge, MAX_BATCH_ENTRIES, MAX_BATCH_UNITS } from './host-bridge';
+import { createPendingRing } from './pending-ring';
 import { encode, entryMessage } from './protocol';
 
 // #915: rows posted inside `group` leave as ONE `batch` message at the end of that synchronous call.
@@ -52,19 +53,23 @@ describe('createHostBridge group (#915)', () => {
       bridge.postEntry(row(2));
       expect(posted).toEqual([]); // nothing leaves before the group ends
     });
-    expect(posted).toEqual([`{"n":"xn","b":2,"k":"batch","e":[${row(1)},${row(2)}]}`]);
+    expect(posted).toEqual([
+      `{"n":"xn","b":2,"k":"batch","t":"network","e":[${row(1)},${row(2)}]}`,
+    ]);
     expect(parsed(posted[0] as string).e).toEqual([JSON.parse(row(1)), JSON.parse(row(2))]);
     expect((posted[0] as string).split('"n":"xn"')).toHaveLength(2);
   });
 
   it('without a nonce the batch carries none', () => {
     const posted: string[] = [];
-    const bridge = createHostBridge({ global: { BugseeBridge: { post: (r: string) => posted.push(r) } } });
+    const bridge = createHostBridge({
+      global: { BugseeBridge: { post: (r: string) => posted.push(r) } },
+    });
     bridge.group(() => {
       bridge.postEntry(row(1));
       bridge.postEntry(row(2));
     });
-    expect(posted).toEqual([`{"b":2,"k":"batch","e":[${row(1)},${row(2)}]}`]);
+    expect(posted).toEqual([`{"b":2,"k":"batch","t":"network","e":[${row(1)},${row(2)}]}`]);
   });
 
   it('a group of one row sends a plain entry, a group of none sends nothing', () => {
@@ -88,7 +93,9 @@ describe('createHostBridge group (#915)', () => {
       expect(posted).toEqual([]);
       bridge.postEntry(row(3));
     });
-    expect(posted).toEqual([`{"n":"xn","b":2,"k":"batch","e":[${row(1)},${row(2)},${row(3)}]}`]);
+    expect(posted).toEqual([
+      `{"n":"xn","b":2,"k":"batch","t":"network","e":[${row(1)},${row(2)},${row(3)}]}`,
+    ]);
   });
 
   it('a throw out of the group still sends what was collected, and the group is closed', () => {
@@ -105,22 +112,25 @@ describe('createHostBridge group (#915)', () => {
     expect(posted[1]).toBe(stamped(row(3)));
   });
 
-  it.each(['secure', 'report', 'bye', 'blackout', 'hello'])(
-    'any other post (%s) sends the collected rows first, then itself at once',
-    (kind) => {
-      const { bridge, posted } = make();
-      const other = `{"b":2,"k":"${kind}"}`;
-      bridge.group(() => {
-        bridge.postEntry(row(1));
-        bridge.postEntry(row(2));
-        bridge.post(other);
-        expect(posted.map((m) => parsed(m).k)).toEqual(['batch', kind]);
-        bridge.postEntry(row(3));
-      });
-      expect(posted.map((m) => parsed(m).k)).toEqual(['batch', kind, 'entry']);
-      expect(posted[1]).toBe(stamped(other));
-    },
-  );
+  it.each([
+    'secure',
+    'report',
+    'bye',
+    'blackout',
+    'hello',
+  ])('any other post (%s) sends the collected rows first, then itself at once', (kind) => {
+    const { bridge, posted } = make();
+    const other = `{"b":2,"k":"${kind}"}`;
+    bridge.group(() => {
+      bridge.postEntry(row(1));
+      bridge.postEntry(row(2));
+      bridge.post(other);
+      expect(posted.map((m) => parsed(m).k)).toEqual(['batch', kind]);
+      bridge.postEntry(row(3));
+    });
+    expect(posted.map((m) => parsed(m).k)).toEqual(['batch', kind, 'entry']);
+    expect(posted[1]).toBe(stamped(other));
+  });
 
   it('end() inside a group sends the collected rows first; later rows go straight out', () => {
     const { bridge, posted } = make();
@@ -148,7 +158,7 @@ describe('createHostBridge group (#915)', () => {
 
   it('never makes a batch longer than MAX_BATCH_UNITS UTF-16 units, counting multi-unit characters, to the unit', () => {
     expect(MAX_BATCH_UNITS).toBe(200_000);
-    const overhead = '{"n":"xn","b":2,"k":"batch","e":[,]}'.length;
+    const overhead = '{"n":"xn","b":2,"k":"batch","t":"network","e":[,]}'.length;
     const base = row(1, '""').length;
     // two rows that together fill the limit exactly: astral characters are two units each
     const fill = MAX_BATCH_UNITS - overhead - 2 * base;
@@ -179,7 +189,7 @@ describe('createHostBridge group (#915)', () => {
       bridge.postEntry(row(3));
       bridge.postEntry(row(4));
     });
-    expect(posted[2]).toBe(`{"n":"xn","b":2,"k":"batch","e":[${row(3)},${row(4)}]}`);
+    expect(posted[2]).toBe(`{"n":"xn","b":2,"k":"batch","t":"network","e":[${row(3)},${row(4)}]}`);
   });
 
   it('a sink that throws on the batch only: reported once, then the rows one by one, in order', () => {
@@ -254,7 +264,7 @@ describe('createHostBridge group (#915)', () => {
       bridge.postEntry(row(2));
     });
     expect(posted).toEqual([
-      `{"n":"xn","b":2,"k":"batch","e":[${row(1)},${row(2)}]}`,
+      `{"n":"xn","b":2,"k":"batch","t":"network","e":[${row(1)},${row(2)}]}`,
       stamped(row(7)),
       stamped('{"b":2,"k":"secure"}'),
     ]);
@@ -304,7 +314,12 @@ describe('createHostBridge group (#915)', () => {
   it('rows posted by the sink during a held-rows flush are held, not batched', () => {
     const posted: string[] = [];
     const global: { BugseeBridge?: { post: (r: string) => void } } = {};
-    const bridge = createHostBridge({ global, nonce: 'xn', transport: 'android', setTimeout: () => 1 });
+    const bridge = createHostBridge({
+      global,
+      nonce: 'xn',
+      transport: 'android',
+      setTimeout: () => 1,
+    });
     bridge.post(row(1));
     let again = true;
     global.BugseeBridge = {
@@ -366,5 +381,100 @@ describe('createHostBridge group (#915)', () => {
     expect(posted).toHaveLength(1);
     expect(JSON.stringify(seen)).not.toContain('xn');
     expect(seen).toEqual([]);
+  });
+});
+
+describe('the envelope order native reads by text (#915)', () => {
+  // Android finds a network row or a batch by the FIRST `"k":"` in the message: it must be the envelope's, and the members before it fixed
+  const SINGLE = /^\{"n":"xn","b":2,"k":"entry","t":"network",/;
+  const BATCH = /^\{"n":"xn","b":2,"k":"batch","t":"network","e":\[/;
+  const firstKind = (raw: string): string =>
+    raw.slice(raw.indexOf('"k":"'), raw.indexOf('"k":"') + 9);
+  /** A payload that quotes an envelope of its own: it must stay behind the real one. */
+  const tricky = '{"url":"x","body":"\\"k\\":\\"batch"}';
+
+  it('a single row, a batch, and rows held for a late sink and drained', () => {
+    const { bridge, posted } = make();
+    bridge.post(row(1, tricky));
+    bridge.group(() => {
+      bridge.postEntry(row(2, tricky));
+      bridge.postEntry(row(3));
+    });
+    bridge.group(() => bridge.postEntry(row(4)));
+    expect(posted).toHaveLength(3);
+    expect(posted[0]).toMatch(SINGLE);
+    expect(posted[1]).toMatch(BATCH);
+    expect(posted[2]).toMatch(SINGLE);
+    expect(posted.map(firstKind)).toEqual(['"k":"entr', '"k":"batc', '"k":"entr']);
+
+    const late: string[] = [];
+    const global: Record<string, unknown> = {};
+    const held = createHostBridge({ global, nonce: 'xn', transport: 'android' });
+    held.group(() => {
+      held.postEntry(row(5));
+      held.postEntry(row(6));
+    });
+    global.BugseeBridge = { post: (raw: string) => late.push(raw) };
+    held.post(row(7));
+    expect(late).toHaveLength(3);
+    for (const raw of late) expect(raw).toMatch(SINGLE);
+  });
+
+  it('the mark is there only when every element is a network row', () => {
+    const { bridge, posted } = make();
+    const log = encode(
+      entryMessage({
+        type: 'log',
+        seq: 9,
+        timestamp: 1,
+        mono: 1,
+        timeOrigin: 0,
+        payload: '{}',
+        redacted: false,
+      }),
+    );
+    bridge.group(() => {
+      bridge.postEntry(row(1));
+      bridge.postEntry(log);
+      bridge.postEntry(row(2));
+    });
+    bridge.group(() => {
+      bridge.postEntry(row(3));
+      bridge.postEntry(row(4));
+    });
+    expect(posted).toEqual([
+      `{"n":"xn","b":2,"k":"batch","e":[${row(1)},${log},${row(2)}]}`,
+      `{"n":"xn","b":2,"k":"batch","t":"network","e":[${row(3)},${row(4)}]}`,
+    ]);
+  });
+
+  it('a log ahead of the rows leaves the batch unmarked', () => {
+    const { bridge, posted } = make();
+    const log = encode(
+      entryMessage({
+        type: 'log',
+        seq: 9,
+        timestamp: 1,
+        mono: 1,
+        timeOrigin: 0,
+        payload: '{}',
+        redacted: false,
+      }),
+    );
+    bridge.group(() => {
+      bridge.postEntry(log);
+      bridge.postEntry(row(1));
+    });
+    expect(posted).toEqual([`{"n":"xn","b":2,"k":"batch","e":[${log},${row(1)}]}`]);
+  });
+
+  it("while another bridge's flush is under way, rows go one by one through the ordinary path", () => {
+    const ring = { ...createPendingRing(), othersUnderWay: () => true };
+    const { bridge, posted } = make({ ring: ring as never });
+    bridge.group(() => {
+      bridge.postEntry(row(1));
+      expect(posted).toHaveLength(1);
+    });
+    expect(posted).toEqual([stamped(row(1))]);
   });
 });

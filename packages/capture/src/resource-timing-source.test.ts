@@ -106,7 +106,9 @@ describe('group (#915)', () => {
         open = undefined;
       },
     });
-    source.onAny((stage, event) => (open ?? outside).push(`${stage} ${event.url.split('/').pop()}`));
+    source.onAny((stage, event) =>
+      (open ?? outside).push(`${stage} ${event.url.split('/').pop()}`),
+    );
     return { ...f, source, calls, outside };
   }
   const named = (name: string, over: Entry = {}) =>

@@ -218,6 +218,10 @@
         "k": {
           "const": "batch"
         },
+        "t": {
+          "const": "network",
+          "description": "Present, right after `k`, only when EVERY element is a network entry: a receiver may then treat the batch as it treats one network row. A batch without it may hold any entry kind. Receivers that predate it ignore it."
+        },
         "n": {
           "type": "string",
           "minLength": 1,

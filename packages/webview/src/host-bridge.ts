@@ -50,6 +50,10 @@ const RETRY_LIMIT = 40;
  */
 export const MAX_BATCH_UNITS = 200_000;
 export const MAX_BATCH_ENTRIES = 500;
+/** A batch of network rows alone says so, right after its kind. */
+const NETWORK_MARK = '"t":"network",';
+/** How an encoded network `entry` begins (see `encode`). */
+const NETWORK_ROW = `{"b":${PROTOCOL_VERSION},"k":"entry","t":"network",`;
 
 // Pinned at module scope, before page script can run: a page that replaces `JSON.stringify` would
 // otherwise control how the nonce is serialized on every message we send.
@@ -516,7 +520,7 @@ export function createHostBridge(opts?: {
   // then take the ordinary path, which reports that once and sends nothing unstamped.
   let batchHead: string | undefined;
   try {
-    batchHead = `${nonce === undefined ? '{' : `{"n":${jsonStringify(nonce)},`}"b":${PROTOCOL_VERSION},"k":"batch","e":[`;
+    batchHead = `${nonce === undefined ? '{' : `{"n":${jsonStringify(nonce)},`}"b":${PROTOCOL_VERSION},"k":"batch",`;
   } catch {
     batchHead = undefined;
   }
@@ -545,7 +549,13 @@ export function createHostBridge(opts?: {
       sendNew(sink, rows.get(0));
       return;
     }
-    let text = (batchHead as string) + rows.get(0);
+    // marked as network rows only when every one is: native may then treat the batch as it treats one such row
+    let network = true;
+    for (let i = 0; i < rows.length; i += 1) {
+      network =
+        network && (ReflectApply(StringPrototypeStartsWith, rows.get(i), [NETWORK_ROW]) as boolean);
+    }
+    let text = `${batchHead as string}${network ? NETWORK_MARK : ''}"e":[${rows.get(0)}`;
     for (let i = 1; i < rows.length; i += 1) {
       text += `,${rows.get(i)}`;
     }
@@ -639,7 +649,7 @@ export function createHostBridge(opts?: {
       return;
     }
     sendNew(sink, raw);
-    };
+  };
 
   /** Send one message now; whatever a group has collected goes first. */
   const post = (raw: string): void => {
@@ -663,7 +673,7 @@ export function createHostBridge(opts?: {
       return;
     }
     // The envelope, its `]}`, and a comma between rows.
-    const alone = batchHead.length + raw.length + 2;
+    const alone = batchHead.length + NETWORK_MARK.length + '"e":['.length + raw.length + 2;
     if (alone > MAX_BATCH_UNITS) {
       post(raw);
       return;
