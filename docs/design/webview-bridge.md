@@ -424,6 +424,10 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   inside a flush does not recall the rows that flush already took: they are still delivered, ahead of the `bye` that waits behind them. The
   retry chain of a stopped bridge ends at its next tick (`retry` returns once `end()` ran; old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
   once from `end()` when a sink exists.
+- **One sender at a time, across bridges (#863).** The ring is shared by the bridges of a page, so it gives them turns. A flush is the only sender
+  until it returns (its batch, the in-flight row, the trailing `bye`). A client launched from that flush's `onError` holds its rows, rings no
+  held-rows doorbell, and flushes as soon as the turn ends, on the same stack: every row of the old session reaches native before the new `hello`.
+  Only the latest bridge to wait is resumed; its flush takes all earlier sessions' held rows, oldest first.
 
 ## 12b. The late transport: pull + doorbell (#840)
 

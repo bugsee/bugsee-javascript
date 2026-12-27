@@ -315,12 +315,18 @@ export function createHostBridge(opts?: {
     }
   };
   let flushing = false;
+  /** This bridge's turn came: the flush it could not run while another bridge was sending (#863). */
+  // Asked to wait only with a sink in hand (`post`, or a flush given one), and a sink once resolved stays pinned: it is there.
+  const resume = (): void => flush(resolve() as (raw: string) => void);
   const flush = (sink: (raw: string) => void, inFlight?: { raw: string | undefined }): void => {
+    if (ring.awaitTurn(session, resume)) {
+      return; // a retry timer or `end()` while another bridge is still sending: nothing of this one may cross in between
+    }
     // At most what is held NOW: a row pushed during the flush (a sink that throws into an `onError` that logs, which is captured and
     // posted again) waits for the next flush instead of being retaken here, which would never end.
     // Only this bridge's own sessions (and earlier ones): a replacement session's rows (another transport, a sink that is not there yet) are
     // for ITS bridge, and this sink must never carry them.
-    let budget = ring.countUpTo(session.id);
+    const budget = ring.countUpTo(session.id);
     if (budget === 0) {
       return;
     }
@@ -330,7 +336,16 @@ export function createHostBridge(opts?: {
       // and rows that arrive meanwhile were armed by the `post` that held them.
       return;
     }
+    // The turn lasts for the WHOLE flush, the in-flight row and the trailing `bye` included, not only for the loop over the batch.
+    ring.sending(session, () => drainHeld(sink, budget, inFlight));
+  };
+  const drainHeld = (
+    sink: (raw: string) => void,
+    held: number,
+    inFlight?: { raw: string | undefined },
+  ): void => {
     flushing = true;
+    let budget = held;
     let dropped = 0;
     try {
       for (
@@ -482,6 +497,12 @@ export function createHostBridge(opts?: {
         return;
       }
       // The bridge is attached: drain any backlog (oldest-first) before the new message.
+      // Another bridge is in the middle of its flush and this post came from its `onError` (a stop and relaunch there): this row waits, so the
+      // old session is complete on the wire before the new one starts (#863). No doorbell: the row is not waiting for a pull.
+      if (ring.awaitTurn(session, resume)) {
+        hold(raw);
+        return;
+      }
       // A flush that stops this session from `onError` sends THIS row itself, ahead of the `bye` it queued: it was posted before the stop,
       // and neither held (a newer session's take would carry it over ITS transport) nor sent after the end marker.
       const inFlight = { raw: raw as string | undefined };

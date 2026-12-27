@@ -1607,6 +1607,178 @@ describe('createHostBridge — late attach (#838)', () => {
     other.end();
     expect(t.posted).toHaveLength(2);
   });
+  describe('a relaunch on the same transport from inside onError, mid-flush (#863)', () => {
+    type Bridge = ReturnType<typeof createHostBridge>;
+    const hello = (who: string): string => `{"b":2,"k":"hello","i":"hello${who}"}`;
+    const row = (i: string): string => `{"b":2,"k":"entry","i":"${i}"}`;
+    const byeRow = (who: string): string => `{"b":2,"k":"bye","i":"bye${who}"}`;
+    const id = (raw: string): string => (JSON.parse(raw) as { i: string }).i;
+
+    /** A sink that records every row it accepts and throws for the ids in `fail`. */
+    const failingSink = (t: ReturnType<typeof setup>, fail: string[]): void => {
+      t.global.BugseeBridge = {
+        post: (raw) => {
+          if (fail.includes(id(raw))) throw new Error(`down ${id(raw)}`);
+          t.posted.push(raw);
+        },
+      };
+    };
+
+    /** A client over a shared ring whose onError stops it and launches the next one, as a host would. */
+    const relaunching = (
+      t: ReturnType<typeof setup>,
+      names: string[],
+      extra: Parameters<typeof createHostBridge>[0] & { onLaunch?: (b: Bridge) => void } = {},
+    ) => {
+      const ring = createPendingRing();
+      let current: Bridge;
+      let who = names.shift() as string;
+      const launch = (): void => {
+        current = t.make({
+          ring,
+          ...extra,
+          onError: () => {
+            const next = names.shift();
+            if (next === undefined) return;
+            current.post(byeRow(who));
+            current.end();
+            who = next;
+            launch();
+            current.post(hello(who));
+            extra.onLaunch?.(current);
+          },
+        });
+      };
+      launch();
+      return { ring, current: () => current };
+    };
+
+    it('the old session finishes, bye included, before the new hello (flush from a retry timer)', () => {
+      const t = setup();
+      const c = relaunching(t, ['A', 'B']);
+      c.current().post(hello('A'));
+      c.current().post(row('a1'));
+      c.current().post(row('a2'));
+      c.current().post(row('a3'));
+      failingSink(t, ['a1']);
+      t.timers.shift()?.();
+      expect(t.posted.map(id)).toEqual(['helloA', 'a2', 'a3', 'byeA', 'helloB']);
+      expect(c.ring.size).toBe(0);
+    });
+
+    it('the row whose post started the flush also crosses before the new hello, and the new rows after it', () => {
+      const t = setup();
+      const c = relaunching(t, ['A', 'B'], { onLaunch: (b) => b.post(row('b1')) });
+      const a = (): Bridge => c.current();
+      a().post(hello('A'));
+      a().post(row('a1'));
+      a().post(row('a2'));
+      failingSink(t, ['a1']);
+      a().post(row('x'));
+      c.current().post(row('b2'));
+      expect(t.posted.map(id)).toEqual(['helloA', 'a2', 'x', 'byeA', 'helloB', 'b1', 'b2']);
+      expect(c.ring.size).toBe(0);
+    });
+
+    it('holds when the only row left behind is the one whose post started the flush', () => {
+      const t = setup();
+      const c = relaunching(t, ['A', 'B']);
+      c.current().post(row('a1'));
+      failingSink(t, ['a1']);
+      c.current().post(row('x'));
+      expect(t.posted.map(id)).toEqual(['x', 'byeA', 'helloB']);
+    });
+
+    it('holds when every send keeps failing into another relaunch', () => {
+      const t = setup();
+      const c = relaunching(t, ['A', 'B', 'C']);
+      c.current().post(hello('A'));
+      c.current().post(row('a1'));
+      c.current().post(row('a2'));
+      c.current().post(row('a3'));
+      failingSink(t, ['a1', 'a2']);
+      t.timers.shift()?.();
+      expect(t.posted.map(id)).toEqual(['helloA', 'a3', 'byeA', 'helloB', 'byeB', 'helloC']);
+      expect(c.ring.size).toBe(0);
+    });
+
+    it('a new client that stops again at once still sends its hello and bye after the old session', () => {
+      const t = setup();
+      const c = relaunching(t, ['A', 'B'], {
+        onLaunch: (b) => {
+          b.post(byeRow('B'));
+          b.end();
+        },
+      });
+      c.current().post(row('a1'));
+      c.current().post(row('a2'));
+      failingSink(t, ['a1']);
+      t.timers.shift()?.();
+      expect(t.posted.map(id)).toEqual(['a2', 'byeA', 'helloB', 'byeB']);
+      expect(c.ring.size).toBe(0);
+    });
+
+    it('a relaunch from the stale-rows diagnostic waits for the in-flight row and the bye', () => {
+      const t = setup();
+      const c = relaunching(t, ['A', 'B']);
+      c.current().post(row('old'));
+      t.tick(60_000);
+      c.current().post(hello('A'));
+      t.attach();
+      c.current().post(row('x'));
+      // `x` after A's `bye` is how a stop from this diagnostic already behaves without a relaunch (the report runs before the in-flight row is
+      // sent); what this pins is that B's hello waits for that row too.
+      expect(t.posted.map(id)).toEqual(['helloA', 'byeA', 'x', 'helloB']);
+    });
+
+    it('rows waiting for their turn ring no held-rows doorbell, even into an empty ring: they are not waiting for a pull', () => {
+      const t = setup();
+      let rung = 0;
+      const c = relaunching(t, ['A', 'B'], { onHeld: () => (rung += 1) });
+      c.current().post(row('old'));
+      t.tick(60_000);
+      c.current().post(hello('A'));
+      expect(rung).toBe(1);
+      t.attach();
+      // The flush reports the aged row; the stop and relaunch from there find the ring empty (`byeA` goes straight out, `helloB` waits).
+      for (const fire of t.timers.splice(0)) fire(); // the first chain was replaced by a newer one: fire both
+      expect(t.posted.map(id)).toEqual(['helloA', 'byeA', 'helloB']);
+      expect(rung).toBe(1);
+    });
+
+    it('a new client whose sink is not there yet keeps its rows for its own retry', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      const other: { webkit?: unknown } = {};
+      const gotB: string[] = [];
+      let a: Bridge;
+      let b: Bridge | undefined;
+      a = t.make({
+        ring,
+        onError: () => {
+          if (b === undefined) {
+            a.end();
+            b = createHostBridge({
+              global: other,
+              ring,
+              setTimeout: (fn) => t.timers.push(fn),
+              now: () => 0,
+            });
+            b.post(hello('B'));
+          }
+        },
+      });
+      a.post(row('a1'));
+      failingSink(t, ['a1']);
+      t.timers.shift()?.();
+      expect(ring.size).toBe(1);
+      other.webkit = {
+        messageHandlers: { BugseeBridge: { postMessage: (r: string) => gotB.push(r) } },
+      };
+      for (const fire of t.timers.splice(0)) fire();
+      expect(gotB.map(id)).toEqual(['helloB']);
+    });
+  });
 });
 
 describe('createHostBridge — onHeld (#840)', () => {
