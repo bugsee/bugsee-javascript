@@ -538,6 +538,31 @@ describe('the sub-frame script', () => {
   });
 });
 
+describe('a repeat launch never throws to its caller (#913, from the #917 review)', () => {
+  const broken = <T>(run: () => T): T => {
+    const original = WeakSet.prototype.has;
+    WeakSet.prototype.has = () => {
+      throw new Error('patched');
+    };
+    try {
+      return run();
+    } finally {
+      WeakSet.prototype.has = original;
+    }
+  };
+
+  it.each([
+    ['launchFrameWithSeams', launchFrameWithSeams],
+    ['launchFrame', launchFrame],
+  ])('%s, with WeakSet.prototype.has patched to throw', (_name, repeat) => {
+    const { w } = subWindow();
+    live.push(launchFrameWithSeams({ window: w, document: fakeDoc() } as never));
+    const second = broken(() => repeat({ onError: () => {} } as never));
+    expect(second.active).toBe(true);
+    second.stop(); // the restricted handle: stops nothing
+  });
+});
+
 describe('launchFrame (page-reachable)', () => {
   const setGlobal = (name: string, value: unknown): (() => void) => {
     const g = globalThis as unknown as Record<string, unknown>;

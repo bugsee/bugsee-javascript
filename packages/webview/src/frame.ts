@@ -96,8 +96,13 @@ function hostRead<T>(read: () => T, onError?: (error: unknown) => void): T | und
 export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): BugseeWebViewFrame {
   if (running !== undefined) {
     if (told.tell(seams.onError)) {
-      unnestedSink(seams.onError)?.(
-        new Error('BugseeWebViewFrame.launch was called more than once: ignored'),
+      // Contained: making the sink reads built-ins the page may have replaced, and a repeat must not throw to its caller.
+      neverThrow(
+        () =>
+          unnestedSink(seams.onError)?.(
+            new Error('BugseeWebViewFrame.launch was called more than once: ignored'),
+          ),
+        undefined,
       );
     }
     return RESTRICTED;
@@ -218,7 +223,7 @@ export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebV
   // field and guarded again, by `parseFrameCapture`. No other member of `options` is read.
   const capture = hostRead(
     () => (options as { capture?: FrameCaptureOptions } | null | undefined)?.capture,
-    typeof onError === 'function' ? unnestedSink(onError) : undefined,
+    typeof onError === 'function' ? neverThrow(() => unnestedSink(onError), undefined) : undefined,
   );
   if (capture !== undefined) {
     seams.capture = capture;
