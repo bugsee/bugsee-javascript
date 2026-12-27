@@ -435,6 +435,69 @@ describe('a report that says its script receives no events keeps the frame whole
     expect(pushed[pushed.length - 1]).toEqual([PLACED]); // the push of the report itself: a pull would read the document afresh
   });
 
+  /** A readable same-origin child whose document can be replaced. `scripted`: the document it shows runs a frame script that passes the liveness probe;
+   *  otherwise it has none, and the parent may attach to it. */
+  const readable = (scripted: boolean) => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    box(el);
+    const state = { doc: document.implementation.createHTMLDocument('first') };
+    const win = {
+      parent: window,
+      get document() {
+        return state.doc;
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      getComputedStyle: window.getComputedStyle.bind(window),
+    };
+    Object.defineProperty(el, 'contentDocument', { get: () => state.doc });
+    Object.defineProperty(el, 'contentWindow', { value: win });
+    if (scripted) {
+      (state.doc as unknown as Record<symbol, unknown>)[Symbol.for('__bugsee_frame_script')] = () =>
+        true;
+    }
+    const navigate = () => {
+      state.doc = document.implementation.createHTMLDocument('next');
+      el.dispatchEvent(new Event('load'));
+    };
+    return { el, win, navigate };
+  };
+
+  // The parent reads the window's document when a report is HANDLED: an `h: 0` still in flight across a navigation marks the next document.
+  it('a late mark on the next document is lifted by the proven report of its own, different, instance', () => {
+    const { win } = readable(true);
+    const { c, pushed } = compose();
+    report(win, { h: 0, n: 'old', q: 7 }); // sent by the document before, handled now
+    expect(c.snapshot()).toEqual([WHOLE]);
+    report(win, { h: 1, n: 'new', q: 1 }, [A]);
+    expect(pushed[pushed.length - 1]).toEqual([PLACED]);
+  });
+
+  it('the instance that said it is unheard cannot prove itself, and another instance without the proof lifts nothing', () => {
+    const { win } = readable(true);
+    const { pushed } = compose();
+    report(win, { h: 0, n: 'x', q: 1 });
+    const from = pushed.length;
+    report(win, { h: 1, n: 'x', q: 2 });
+    report(win, { n: 'y', q: 1 });
+    report(win, { h: '1', n: 'y', q: 2 });
+    for (const push of pushed.slice(from)) expect(push).toEqual([WHOLE]);
+    expect(pushed[pushed.length - 1]).toEqual([WHOLE]);
+  });
+
+  it('a late mark on a next document with no frame script stays (over-masks), and clears at the next navigation', async () => {
+    const { win, navigate } = readable(false);
+    const { c } = compose();
+    report(win, { h: 0, n: 'old', q: 7 });
+    expect(c.snapshot()).toEqual([WHOLE]);
+    await tick();
+    expect(c.snapshot()).toEqual([WHOLE]);
+    navigate();
+    await tick();
+    expect(c.snapshot()).toEqual([]);
+  });
+
   for (const h of [false, '0', null]) {
     it(`only the explicit number 0 marks: h = ${JSON.stringify(h)} does not`, () => {
       const { win } = frame();

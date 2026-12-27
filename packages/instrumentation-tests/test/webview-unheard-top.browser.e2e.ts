@@ -245,4 +245,74 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
       await page.close();
     }
   }, 60_000);
+
+  // The parent reads the frame's document when a report is HANDLED: with a busy parent, an `h: 0` of the sandboxed document can be handled once the
+  // frame already shows the next one. The next document's own proven report must lift that late mark.
+  it('a late unheard mark from the document before does not keep the next same-origin page masked whole', async () => {
+    const WHOLE_FRAME = expect.objectContaining({ type: 'hidden', top: 80, left: 50 });
+    const FORM =
+      '<!doctype html><body style="margin:0;height:900px"><input type="password" style="display:block;width:100px;height:30px"></body>';
+    let lateMarks = 0;
+    // the race is a matter of task order: tried until it was seen (WebKit sees it almost every time)
+    for (let attempt = 0; attempt < 10 && lateMarks < 3; attempt += 1) {
+      page = await browser.newPage();
+      await page.route('http://top.test/**', async (route) => {
+        const url = route.request().url();
+        if (url === 'http://top.test/ok') {
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        return route.fulfill({
+          contentType: 'text/html',
+          ...(url === 'http://top.test/deaf'
+            ? { headers: { 'Content-Security-Policy': 'sandbox allow-same-origin allow-forms' } }
+            : {}),
+          body:
+            url === 'http://top.test/'
+              ? '<!doctype html><body style="margin:0"><iframe id="c" src="http://top.test/deaf" style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>'
+              : FORM,
+        });
+      });
+      await page.addInitScript({
+        content: `if (window === window.top) {
+          window.__late = 0;
+          window.addEventListener('message', (e) => {
+            try { if (e.data.h === 0 && e.source.document.URL === 'http://top.test/ok') window.__late += 1; } catch {}
+          });
+          ${launch()}
+        } else { ${frameShipped.code}; BugseeWebViewFrame.launch(); }`,
+      });
+      try {
+        await page.goto('http://top.test/');
+        await page.waitForTimeout(300);
+        await page.evaluate(`new Promise((done) => {
+          const frame = document.getElementById('c');
+          const old = frame.contentDocument;
+          frame.addEventListener('load', () => setTimeout(done, 300), { once: true });
+          frame.src = 'http://top.test/ok';
+          // 25 ms parent tasks, the old document changing in each, until the frame shows the next one
+          const busy = setInterval(() => {
+            if (frame.contentDocument !== old) return clearInterval(busy);
+            old.body.appendChild(old.createElement('input')).type = 'password';
+            const end = Date.now() + 25;
+            while (Date.now() < end);
+          }, 0);
+        })`);
+        // the next page changes: its live script reports again
+        await page.evaluate(`
+          const next = document.getElementById('c').contentDocument;
+          next.body.appendChild(next.createElement('input')).type = 'password';
+        `);
+        await page.waitForTimeout(500);
+        lateMarks += await page.evaluate(() => (window as unknown as { __late: number }).__late);
+        const areas = await snapshot();
+        expect(areas).not.toContainEqual(WHOLE_FRAME);
+        expect(areas.length).toBeGreaterThan(0);
+      } finally {
+        await page.close();
+      }
+    }
+    if (engine.name === 'WebKit') {
+      expect(lateMarks).toBeGreaterThan(0); // the race was really run
+    }
+  }, 120_000);
 });

@@ -535,8 +535,9 @@ export function createObscuringComposer(opts: {
   const reportedSeq = new WeakMap<object, number>();
   /** The windows whose LAST stored areas came with the proof that the reporting script receives events (#895). */
   const proven = new WeakSet<object>();
-  /** The windows whose LAST script report said it receives no events (#904), with the document that said so (undefined: unreadable): masked whole, whatever it lists. */
-  const unheard = new WeakMap<object, unknown>();
+  /** The windows whose LAST script report said it receives no events (#904), with the script instance that said so and the document the window showed then
+   *  (undefined: unreadable): masked whole, whatever it lists. */
+  const unheard = new WeakMap<object, { doc: unknown; n: string | undefined }>();
   const staleWins = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
@@ -1139,10 +1140,13 @@ export function createObscuringComposer(opts: {
     if (!alive && !saysUnheard && attachments.isCurrent(e.source, doc)) {
       return; // the attachment is the authority on THIS document: a bubble from a script of an older one (or a forged one) changes nothing
     }
-    if (doc !== undefined && unheard.get(e.source as object) === doc) {
-      return; // a readable document that said it receives no events stays whole: saying so released its attachment, nothing else holds it back
-    }
     const reported = typeof data.n === 'string' ? data.n : undefined;
+    const marked = unheard.get(e.source as object);
+    // A readable document that said it receives no events stays whole (saying so released its attachment, nothing else holds it back). The one way out
+    // is the PROOF of another instance: the mark was read off the window when the report was handled, and may be an older document's, still in flight
+    if (doc !== undefined && marked?.doc === doc && !(data.h === 1 && reported !== marked?.n)) {
+      return;
+    }
     const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : undefined;
     const win = e.source as object;
     const mark = loadMark.get(win);
@@ -1160,7 +1164,7 @@ export function createObscuringComposer(opts: {
     }
     scriptedDocs.set(e.source as object, doc);
     if (saysUnheard) {
-      unheard.set(win, doc);
+      unheard.set(win, { doc, n: reported });
     } else {
       unheard.delete(win);
     }
@@ -1252,7 +1256,7 @@ export function createObscuringComposer(opts: {
               }
               const data = message as { areas?: unknown } | null;
               staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
-              if (unheard.get(win as object) !== doc) {
+              if (unheard.get(win as object)?.doc !== doc) {
                 unheard.delete(win as object); // the unheard script was another document's
               }
               acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : [], doc);
