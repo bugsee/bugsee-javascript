@@ -187,7 +187,46 @@ describe('the definitions of our own, against what a page does after load', () =
   });
 });
 
+/** MooTools 1.4+: `call` when there is nothing to pass, the method's `apply` otherwise. */
+// biome-ignore lint/complexity/useArrowFunction: `this` is the method being bound
+function shortcutBind(
+  this: (...a: unknown[]) => unknown,
+  receiver: unknown,
+): (...a: unknown[]) => unknown {
+  return (...args: unknown[]) =>
+    args.length === 0 ? this.call(receiver) : this.apply(receiver, args);
+}
+
 describe('intrinsics when an old library replaced a prototype method before load', () => {
+  it('a `bind` that takes `call` only when there is nothing to pass is not taken', async () => {
+    replace(Function.prototype, 'bind', shortcutBind);
+    vi.resetModules();
+    const { FunctionPrototypeBind: bind } = await import('./intrinsics');
+    expect(bind).not.toBe(shortcutBind);
+  });
+
+  it('the `startsWith` of our own asks no string method the page can replace after load', async () => {
+    replace(String.prototype, 'startsWith', oldStartsWith);
+    vi.resetModules();
+    const { StringPrototypeStartsWith: startsWith } = await import('./intrinsics');
+    const seen: unknown[] = [];
+    const record = function (this: unknown): number {
+      seen.push(String(this));
+      return 0;
+    };
+    let got: boolean;
+    for (const member of ['slice', 'substring', 'substr', 'indexOf', 'lastIndexOf']) {
+      replace(String.prototype, member, record);
+    }
+    try {
+      got = startsWith.call('secret', 'cr', 2);
+    } finally {
+      for (const restore of restores.splice(-5).reverse()) restore();
+    }
+    expect(seen).toEqual([]);
+    expect(got).toBe(true);
+  });
+
   it('startsWith takes the position', async () => {
     replace(String.prototype, 'startsWith', oldStartsWith);
     vi.resetModules();

@@ -193,8 +193,9 @@ function bindTo(
   };
 }
 export const FunctionPrototypeBind: typeof Function.prototype.bind = /* @__PURE__ */ answers(() => {
-  const probe = Object.assign(() => 1, { apply: () => 0 });
-  return (nativeReflectApply(nativeBind, probe, [null]) as () => number)() === 1;
+  // with an argument: MooTools 1.4+ takes `call` for none and `apply` otherwise
+  const probe = Object.assign((_arg: number) => 1, { apply: () => 0, call: () => 0 });
+  return (nativeReflectApply(nativeBind, probe, [null]) as (arg: number) => number)(0) === 1;
 })
   ? nativeBind
   : (bindTo as typeof Function.prototype.bind);
