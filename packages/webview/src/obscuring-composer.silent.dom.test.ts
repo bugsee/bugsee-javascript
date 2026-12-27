@@ -494,7 +494,7 @@ describe('maskSilentFrames (#856)', () => {
     ]);
   });
 
-  it('a nested cross-origin frame inside an attached same-origin frame is masked too', () => {
+  it('a same-origin frame holding a cross-origin one is masked whole (the parent does not attach under maskSilentFrames), covering the nested one (#893)', () => {
     const outer = document.body.appendChild(document.createElement('iframe'));
     box(outer);
     const inner = (outer.contentDocument as Document).body.appendChild(
@@ -506,7 +506,7 @@ describe('maskSilentFrames (#856)', () => {
     Object.defineProperty(inner, 'offsetHeight', { value: 100 });
     Object.defineProperty(inner, 'contentDocument', { value: null, configurable: true });
     const { c } = compose();
-    expect(c.snapshot().some((a) => a.type === 'hidden' && a.right - a.left < 200)).toBe(true);
+    expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
   });
 
   /** A frame script on a fake window that records its listeners and posts. */
@@ -845,13 +845,13 @@ describe('maskSilentFrames (#856)', () => {
     });
   });
 
-  it('a frame the parent ATTACHED to is not re-masked as a whole by its loads (the attachment follows its documents)', () => {
+  it('a same-origin frame with no script is masked whole, and its loads change nothing (an attachment is no report, #893)', () => {
     const frame = document.body.appendChild(document.createElement('iframe'));
     box(frame);
     const { c } = compose();
     frame.dispatchEvent(new Event('load'));
     frame.dispatchEvent(new Event('load'));
-    expect(c.snapshot()).toEqual([]);
+    expect(c.snapshot()).toEqual([{ type: 'hidden', ...rect }]);
   });
 
   it('a load event with no readable target does nothing, and a load handler that throws is reported once', () => {

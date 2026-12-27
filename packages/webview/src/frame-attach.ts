@@ -37,9 +37,10 @@ export interface FrameAttachments {
    * readable frame is left UNATTACHED (over the cap, or the attach failed): the caller masks its own frame whole.
    */
   sync(frames: readonly AttachableFrame[]): boolean;
-  /** A LIVE script of the child's own (stamped on the window's current document) has bubbled: any attachment of ours on this window is for another, older document, so it steps aside (its late feed must never overwrite the script's). */
+  /** A report from this window was accepted: a LIVE script of its current document, or a report while the window shows another (or an unreadable) document than ours. Any attachment on it steps aside (its late feed must never overwrite that report). */
   release(win: unknown): void;
-  has(win: unknown): boolean;
+  /** Does the attachment on this window belong to THIS document? False for another document, and for an unreadable one (`undefined`): that attachment is stale. */
+  isCurrent(win: unknown, doc: unknown): boolean;
   stopAll(): void;
 }
 
@@ -60,6 +61,8 @@ export function createFrameAttachments(opts: {
   hasScript(win: unknown, doc: unknown): boolean;
   /** Run the obscuring on the child document; undefined when it cannot start. */
   start(win: unknown, doc: unknown): FrameAttachment | undefined;
+  /** An attachment was stopped because its frame is still there but its document turned UNREADABLE (a cross-origin one committed): the frame is masked whole until that document reports. */
+  stale?(win: unknown): void;
 }): FrameAttachments {
   const entries = new Map<unknown, Entry>();
 
@@ -76,10 +79,14 @@ export function createFrameAttachments(opts: {
   return {
     sync(frames) {
       const seen = new Set<unknown>();
+      const present = new Set<unknown>();
       const live: Array<{ win: unknown; read: { doc: unknown; root: unknown } }> = [];
       for (const frame of frames) {
         const win = frame.contentWindow;
         const read = win == null ? undefined : readDocument(frame);
+        if (win != null) {
+          present.add(win);
+        }
         if (win == null || read === undefined) {
           continue;
         }
@@ -91,6 +98,9 @@ export function createFrameAttachments(opts: {
       for (const win of ArrayFromKeys(entries)) {
         if (!seen.has(win)) {
           stopEntry(win);
+          if (present.has(win)) {
+            opts.stale?.(win); // the window is still a frame's, its document is not ours to read any more
+          }
         }
       }
       let unattached = false;
@@ -123,7 +133,10 @@ export function createFrameAttachments(opts: {
         stopEntry(win);
       }
     },
-    has: (win) => entries.has(win),
+    isCurrent: (win, doc) => {
+      const entry = entries.get(win);
+      return entry !== undefined && entry.doc === doc;
+    },
     stopAll() {
       for (const win of ArrayFromKeys(entries)) {
         stopEntry(win);

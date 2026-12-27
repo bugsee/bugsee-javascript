@@ -617,7 +617,7 @@ describe('a restriction widened again before the composer could read it is taken
   });
 });
 
-describe('shadow-root load listeners in default mode act only on frames (#879)', () => {
+describe('shadow-root load listeners act only on frames (#879)', () => {
   const tick = () => new Promise((r) => setTimeout(r, 30));
   const countQueries = async (silent: boolean, tag: string) => {
     const root = document.body
@@ -640,13 +640,13 @@ describe('shadow-root load listeners in default mode act only on frames (#879)',
     return queries;
   };
 
-  it('an image load inside a shadow root queries nothing', async () => {
+  it('an image load inside a shadow root queries nothing, in either mode', async () => {
     expect(await countQueries(false, 'img')).toBe(0);
-  });
-  it('a frame load there, and any load under maskSilentFrames, still looks at the frames', async () => {
-    expect(await countQueries(false, 'iframe')).toBeGreaterThan(0);
     document.body.innerHTML = '';
-    expect(await countQueries(true, 'img')).toBeGreaterThan(0);
+    expect(await countQueries(true, 'img')).toBe(0);
+  });
+  it('a frame load there still looks at the frames', async () => {
+    expect(await countQueries(false, 'iframe')).toBeGreaterThan(0);
   });
 });
 

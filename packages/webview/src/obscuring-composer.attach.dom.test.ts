@@ -281,7 +281,8 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(areasOf(c)).toHaveLength(1);
     Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
     frame.dispatchEvent(new Event('load'));
-    expect(c.snapshot()).toEqual([]);
+    // the old areas are gone, and the frame is masked WHOLE until a report of the current document (#893), not left with nothing
+    expect(c.snapshot()).toEqual([{ type: 'hidden', top: 50, left: 40, bottom: 350, right: 340 }]);
     expect(doc).toBeDefined();
   });
 
@@ -537,7 +538,8 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
         ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
       Object.defineProperty(frame, 'contentDocument', { value: d1, configurable: true });
       const { c } = compose(silent ? { maskSilentFrames: true } : {});
-      expect(areasOf(c)).toHaveLength(1); // attached to D1
+      // default mode: attached to D1 (its field). maskSilentFrames: an attachment is no report, the frame is masked whole
+      expect(silent ? c.snapshot()[0]?.type : areasOf(c).length).toBe(silent ? 'hidden' : 1);
       delete (frame as unknown as Record<string, unknown>).contentDocument; // the frame now shows D2
       bubbleFromWin(frame.contentWindow, [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }]); // D2's script reports BEFORE the parent's sync
       // the abandoned D1 composer still observes D1: a late change there feeds the parent once more
@@ -553,15 +555,16 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     });
   }
 
-  it('without maskSilentFrames, an attached frame turning cross-origin forces no extra push (the next compose or pull masks it, as before)', () => {
+  it('without maskSilentFrames, an attached frame turning cross-origin is masked whole and PUSHED at its load (#893)', () => {
     const { frame } = frameWithField();
     const pushed: unknown[] = [];
     const { c } = compose({ onCompose: (a: never) => void pushed.push(a) });
     expect(areasOf(c)).toHaveLength(1);
-    const before = pushed.length;
     Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
     frame.dispatchEvent(new Event('load'));
-    expect(pushed.length).toBe(before);
+    expect(pushed[pushed.length - 1]).toEqual([
+      { type: 'hidden', top: 50, left: 40, bottom: 350, right: 340 },
+    ]);
   });
 
   describe('with maskSilentFrames', () => {
@@ -582,10 +585,11 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       return { type: 'hidden', top: r.top, left: r.left, bottom: r.bottom, right: r.right };
     };
 
-    it('an attached frame that turns cross-origin is masked whole and PUSHED at its load (not only on a pull)', () => {
+    it('a same-origin frame with fields is masked WHOLE (an attachment is no report: the fields may sit where the parent cannot see), and stays so when it turns cross-origin (#893)', () => {
       const { frame } = frameWithField();
       const { c, pushed } = silentCompose();
-      expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+      expect(c.snapshot()).toEqual([whole(frame)]);
+      expect(areasOf(c)).toEqual([]);
       Object.defineProperty(frame, 'contentDocument', { value: null, configurable: true });
       frame.dispatchEvent(new Event('load'));
       expect(pushed[pushed.length - 1]).toEqual([whole(frame)]);
@@ -601,7 +605,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
         ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
       Object.defineProperty(frame, 'contentDocument', { value: d1, configurable: true });
       const { c } = silentCompose();
-      expect(areasOf(c)).toHaveLength(1);
+      expect(c.snapshot()).toEqual([whole(frame)]); // an attachment is no report
       delete (frame as unknown as Record<string, unknown>).contentDocument;
       bubbleFrom(frame.contentWindow, [A]);
       // (no parent-side load here: D2's script re-posts at its own window load, which is what lifts the mask a load puts on it)
@@ -645,7 +649,7 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       expect(pushed[pushed.length - 1]).toEqual([whole(frame)]);
     });
 
-    it('a scripted frame that navigates to a same-origin document with no script is attached to: its fine areas, not a permanent whole-frame mask', () => {
+    it('a scripted frame that navigates to a same-origin document with no script is masked whole (no attachment lifts it), until its script reports (#893)', () => {
       const { frame } = frameWithField();
       const { c } = silentCompose();
       bubbleFrom(frame.contentWindow, [A]);
@@ -656,7 +660,8 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
         ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
       Object.defineProperty(frame, 'contentDocument', { value: next, configurable: true });
       frame.dispatchEvent(new Event('load'));
-      expect(areasOf(c)).toEqual([{ type: 'text', top: 62, left: 62, bottom: 92, right: 162 }]);
+      expect(c.snapshot()).toEqual([whole(frame)]);
+      expect(areasOf(c)).toEqual([]);
     });
   });
 
