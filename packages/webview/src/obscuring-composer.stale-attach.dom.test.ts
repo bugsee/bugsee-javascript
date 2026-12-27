@@ -160,6 +160,20 @@ describe('a stale attachment never drops the new document of its window (default
     expect(c.snapshot()).toEqual([whole]);
   });
 
+  it('focus moving into a stale frame is pushed at the next freshness check (the soft keyboard may be up for a field of the new document)', async () => {
+    const { frame, fire } = reusedWindowFrame();
+    const { pushed } = compose();
+    fire('pagehide');
+    frame.setAttribute('data-moved', '0'); // the first check after a post records the baseline
+    await new Promise((r) => setTimeout(r, 30));
+    // (no focus event: focus moving into a cross-origin frame fires none on this document)
+    Object.defineProperty(document, 'activeElement', { get: () => frame, configurable: true });
+    frame.setAttribute('data-moved', '1'); // any DOM change runs the freshness check
+    await new Promise((r) => setTimeout(r, 30));
+    expect(pushed[pushed.length - 1]).toEqual([{ ...whole, type: 'text', focused: true }]);
+    delete (document as unknown as { activeElement?: unknown }).activeElement;
+  });
+
   it('a bubble that is IGNORED (the same readable document, no live stamp) does not lift the stale mask either', () => {
     const { win, fire } = reusedWindowFrame();
     const { c } = compose();
