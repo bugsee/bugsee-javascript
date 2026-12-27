@@ -495,7 +495,10 @@ describe('intrinsics (per-symbol regression)', () => {
     expect(Object.keys(exported).sort()).toEqual(Object.keys(CASES).sort());
   });
 
-  it.each(Object.entries(CASES))('%s is exactly the host function', (name, { host, member }) => {
+  // `JSONStringify` is a wrapper (#912: it ignores a `toJSON` put on `Object.prototype` / `Array.prototype`); every other alias is the host's own.
+  const HOST_OWN = Object.entries(CASES).filter(([name]) => name !== 'JSONStringify');
+
+  it.each(HOST_OWN)('%s is exactly the host function', (name, { host, member }) => {
     expect(typeof hostOf(host)[member]).toBe('function');
     expect(exported[name]).toBe(hostOf(host)[member]);
   });
@@ -509,10 +512,7 @@ describe('intrinsics (per-symbol regression)', () => {
     expect(run(exported[name]!)).toEqual(run(hostOf(host)[member]!));
   });
 
-  it.each(Object.entries(CASES))('%s keeps the host arity (no wrapper in between)', (name, {
-    host,
-    member,
-  }) => {
+  it.each(HOST_OWN)('%s keeps the host arity (no wrapper in between)', (name, { host, member }) => {
     expect(exported[name]!.length).toBe(hostOf(host)[member]!.length);
     expect(exported[name]!.name).toBe(member);
   });

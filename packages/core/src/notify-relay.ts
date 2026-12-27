@@ -206,7 +206,8 @@ export function createNotifyRelay(options: NotifyRelayOptions): NotifyRelay {
         new Error(`notify: more than ${MAX_PENDING} notifications pending; dropped the oldest`),
       );
     }
-    let bytes = queue.reduce((sum, item) => sum + sizeOf(item), 0);
+    let bytes = 0;
+    for (const item of queue) bytes += sizeOf(item);
     while (bytes > MAX_QUEUE_BYTES && queue.length > 1) {
       bytes -= sizeOf(dropOldest());
       report(new Error('notify: more than 1 MB of notifications pending; dropped the oldest'));

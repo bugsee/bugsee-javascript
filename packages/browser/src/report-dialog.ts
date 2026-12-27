@@ -428,7 +428,8 @@ function showDialog(
   // Enter in a single-line field moves to the next field (the summary is followed by the description),
   // instead of sending a half-written report through implicit form submission. Enter in the LAST field
   // sends. An Enter that confirms an IME composition (CJK input) is the IME's, not ours.
-  for (const [index, control] of controls.entries()) {
+  for (let index = 0; index < controls.length; index += 1) {
+    const control = controls[index] as (typeof controls)[number];
     if (control instanceof HTMLTextAreaElement) {
       continue;
     }

@@ -73,7 +73,7 @@ const opensDataBody = (text: string, from: number, end: number): boolean => {
  */
 const hasDataLocation = (text: string, start: number, end: number): boolean => {
   for (let i = start; i < end; i++) {
-    if (text.charCodeAt(i) !== 100 /* d */ || !text.startsWith('data:', i)) continue;
+    if (text.charCodeAt(i) !== 100 /* d */ || text.slice(i, i + 5) !== 'data:') continue;
     const before = i === start ? SPACE : text.charCodeAt(i - 1);
     if (before === SPACE || before === OPEN_PAREN) {
       // The FIRST data: at a token start decides: a separator missing after it is missing after every later one too (a subset of the line).
@@ -91,7 +91,8 @@ export const isV8Frame = (text: string, start: number, end: number): boolean => 
     endsInLineCol(text, start, bare ? end : end - 1) &&
     hasPathSeparator(text, start, end) &&
     // `at <location>:line:col` is ONE token; prose that merely starts with "at" and ends in a time is not.
-    (!bare || !hasBlank(text, text.startsWith('async ', start + 3) ? start + 9 : start + 3, end))
+    (!bare ||
+      !hasBlank(text, text.slice(start + 3, start + 9) === 'async ' ? start + 9 : start + 3, end))
   ) {
     return true;
   }
@@ -109,7 +110,7 @@ const isAtFrame = (text: string, start: number, end: number): boolean => {
   if (blank && !WHOLE_FILE_NAMES.includes(text.slice(start, at))) return false;
   return (
     (endsInLineCol(text, start, end) && hasPathSeparator(text, at + 1, end)) ||
-    (text.startsWith('data:', at + 1) && opensDataBody(text, at + 6, end))
+    (text.slice(at + 1, at + 6) === 'data:' && opensDataBody(text, at + 6, end))
   );
 };
 
@@ -118,7 +119,9 @@ export const isFrameLine = (text: string, from: number, to: number): boolean => 
   let end = to;
   while (end > start && isBlank(text.charCodeAt(end - 1))) end--;
   while (start < end && isBlank(text.charCodeAt(start))) start++;
-  return text.startsWith('at ', start) ? isV8Frame(text, start, end) : isAtFrame(text, start, end);
+  return text.slice(start, start + 3) === 'at '
+    ? isV8Frame(text, start, end)
+    : isAtFrame(text, start, end);
 };
 
 /** The end of the line holding `from` (the index of its `\n`, or the end of the text). */

@@ -66,6 +66,19 @@ describe('createReplayStreamEncoder', () => {
     vi.unstubAllGlobals();
   });
 
+  it('writes arrays as arrays when the page put a toJSON on Array.prototype (#912)', () => {
+    const proto = Array.prototype as unknown as { toJSON?: unknown };
+    const events = [{ ...ev(META, 100), list: [1] }, ev(FULL, 100)];
+    proto.toJSON = () => 'PAGE';
+    let bytes: Uint8Array;
+    try {
+      bytes = encode(events).bytes;
+    } finally {
+      delete proto.toJSON;
+    }
+    expect(decode(bytes)).toEqual(events);
+  });
+
   it('writes a gzip of the JSON event array that decodes to exactly what the one-shot encoder encodes for a clean stream', () => {
     const events = [ev(META, 100), ev(FULL, 100), ev(INC, 116), ev(INC, 132)];
     const { bytes } = encode(events);

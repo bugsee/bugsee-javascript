@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { JSONStringify } from './intrinsics';
 
 // Stand-ins for what Prototype.js and MooTools do to built-ins (no third-party code here).
 type Holder = Record<string, unknown>;
@@ -284,5 +285,44 @@ describe('intrinsics when an old library replaced a prototype method before load
     const fresh = await import('./intrinsics');
     expect(fresh.FunctionPrototypeBind).toBe(wrappedBind);
     expect(fresh.StringPrototypeStartsWith).toBe(wrappedStartsWith);
+  });
+});
+
+describe('JSONStringify with a toJSON on a prototype (#912)', () => {
+  const value = () => ({
+    list: [1, { deep: ['a'] }],
+    when: new Date(0),
+    own: { toJSON: () => 'mine' },
+    n: null,
+    s: 'x',
+  });
+  const clean = JSON.stringify(value());
+
+  it.each([
+    ['Array', Array.prototype],
+    ['Object', Object.prototype],
+  ])('ignores one on %s.prototype, keeping own and class toJSON', (_name, proto) => {
+    replace(proto, 'toJSON', () => 'PAGE');
+    expect(JSONStringify(value())).toBe(clean);
+    expect(JSONStringify([1, 2])).toBe('[1,2]');
+  });
+
+  it('runs a replacer of the caller on the value itself, and takes indent and allowlists as ever', () => {
+    replace(Array.prototype, 'toJSON', () => 'PAGE');
+    const doubled = (_k: string, v: unknown): unknown => (typeof v === 'number' ? v * 2 : v);
+    expect(JSONStringify({ a: [1] }, doubled)).toBe('{"a":[2]}');
+    expect(JSONStringify({ a: [1] }, null, 1)).toBe('{\n "a": [\n  1\n ]\n}');
+    expect(JSONStringify({ a: 1, b: 2 }, ['a'])).toBe('{"a":1}');
+  });
+
+  it('ignores two different ones, one on each prototype', () => {
+    replace(Object.prototype, 'toJSON', () => 'OBJECT');
+    replace(Array.prototype, 'toJSON', () => 'ARRAY');
+    expect(JSONStringify(value())).toBe(clean);
+  });
+
+  it('is the built-in result when there is none', () => {
+    expect(JSONStringify(value())).toBe(clean);
+    expect(JSONStringify(undefined)).toBeUndefined();
   });
 });

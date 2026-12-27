@@ -550,6 +550,21 @@ describe('createChunkCaptureStore — one visual lane per source key (per-window
     expect(await held(store)).toEqual({ b: ['B', 'b'] });
   });
 
+  it('the byte cap adds up every closed data part before judging that an open visual part cannot fit (#935)', async () => {
+    const store = createChunkCaptureStore(createMemoryChunkBackend(), {
+      clock: clockAt(0),
+      maxRecordingTimeMs: 1_000_000,
+      maxDataSizeBytes: 50,
+    });
+    store.add({ type: 'log', timestamp: 0, serialized: 'x'.repeat(20) });
+    store.tick(1000);
+    store.add({ type: 'log', timestamp: 1, serialized: 'y'.repeat(20) });
+    store.tick(2000);
+    store.add(rec('a', 'A', 2, true, 40)); // 80 bytes: only without BOTH data parts does it fit
+    expect(await held(store)).toEqual({ a: ['A'] });
+    expect((await store.snapshot().drainAll()).get('log') ?? []).toEqual([]);
+  });
+
   it('an unkeyed record resets without an argument (the single-lane contract)', async () => {
     const reset = vi.fn();
     const store = createChunkCaptureStore(createMemoryChunkBackend(), {

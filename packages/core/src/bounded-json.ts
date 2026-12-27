@@ -77,7 +77,13 @@ function node(walk: Walk, key: string, input: unknown, depth: number): unknown {
   if (isObject(value) || typeof value === 'bigint') {
     try {
       const toJSON = (value as { toJSON?: unknown }).toJSON;
-      if (typeof toJSON === 'function') value = toJSON.call(value, key);
+      // not one the page put on a prototype (#912): that would turn every array or object into its result
+      if (
+        typeof toJSON === 'function' &&
+        toJSON !== (Object.prototype as { toJSON?: unknown }).toJSON &&
+        toJSON !== (Array.prototype as unknown as { toJSON?: unknown }).toJSON
+      )
+        value = toJSON.call(value, key);
     } catch (error) {
       if (walk.strict) throw error;
       return OMIT; // a throwing toJSON leaves out its own value, nothing around it

@@ -158,7 +158,35 @@ export const MathLog = Math.log;
 export const MathExp = Math.exp;
 export const MathTan = Math.tan;
 export const JSONParse = JSON.parse;
-export const JSONStringify = JSON.stringify;
+// `JSON.stringify` that ignores a `toJSON` put on `Object.prototype` or `Array.prototype` (Prototype.js 1.5 and 1.6 turn every array into a string
+// that way); a value's own or class `toJSON` (Date, URL) applies as always. Without such a `toJSON` it is the built-in, captured at load.
+const nativeStringify = JSON.stringify;
+type Holder = Record<string, unknown>;
+type Replacer = (this: unknown, key: string, value: unknown) => unknown;
+export const JSONStringify = ((
+  value: unknown,
+  replacer?: Replacer | (string | number)[] | null,
+  space?: string | number,
+): string => {
+  const ofObject = (Object.prototype as unknown as Holder).toJSON;
+  const ofArray = (Array.prototype as unknown as Holder).toJSON;
+  if ((ofObject === undefined && ofArray === undefined) || ArrayIsArray(replacer)) {
+    return nativeStringify(value, replacer as Replacer, space);
+  }
+  return nativeStringify(
+    value,
+    function (this: Holder, key: string, mapped: unknown): unknown {
+      const raw = this[key];
+      let out = mapped;
+      if (typeof raw === 'object' && raw !== null) {
+        const toJSON = (raw as Holder).toJSON;
+        if (toJSON !== undefined && (toJSON === ofObject || toJSON === ofArray)) out = raw;
+      }
+      return typeof replacer === 'function' ? replacer.call(this, key, out) : out;
+    },
+    space,
+  );
+}) as typeof JSON.stringify;
 export const StringFromCharCode = String.fromCharCode;
 export const StringFromCodePoint = String.fromCodePoint;
 

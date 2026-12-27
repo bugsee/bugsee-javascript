@@ -484,7 +484,8 @@ export function createDurableUploadPipeline(
     // that has already failed to upload many times.
     pending.sort((a, b) => a.firstSeenMs - b.firstSeenMs);
 
-    let totalBytes = pending.reduce((sum, p) => sum + p.bytes, 0);
+    let totalBytes = 0;
+    for (const p of pending) totalBytes += p.bytes;
     let count = pending.length;
     const kept: typeof pending = [];
     for (const item of pending) {
