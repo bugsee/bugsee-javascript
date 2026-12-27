@@ -115,19 +115,28 @@ describe('a repeat of an empty set is posted later, not dropped (#911)', () => {
     expect(pushed.length).toBe(from + 1);
   });
 
-  it('a waiting timer the page cancelled: the next repeat arms another, for what is left of the 250 ms', () => {
+  it('a waiting timer the page cancelled: a compose after 250 ms posts, and repeats are delayed again', () => {
     const set = vi.spyOn(globalThis, 'setTimeout');
     const { pushed, report, from } = settled();
     report();
     // the "clear every timer" snippet
     for (const armed of set.mock.results) clearTimeout(armed.value as number);
-    expect(vi.getTimerCount()).toBe(0);
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(250);
     report();
-    vi.advanceTimersByTime(148);
-    expect(pushed.length).toBe(from);
-    vi.advanceTimersByTime(1);
-    expect(pushed.slice(from)).toEqual([[]]);
+    expect(pushed.length).toBe(from + 1);
+    report();
+    vi.advanceTimersByTime(250);
+    expect(pushed.length).toBe(from + 2);
+  });
+
+  it('repeats and pulls that keep coming do not put the delayed post off', () => {
+    const { c, pushed, report, from } = settled();
+    for (let i = 0; i < 3; i += 1) {
+      report();
+      vi.advanceTimersByTime(100);
+      c.snapshot();
+    }
+    expect(pushed.length).toBe(from + 1);
   });
 
   it('a set that is posted meanwhile drops the waiting post: no extra message after it', () => {
@@ -185,6 +194,14 @@ describe('a repeat of an empty set is posted later, not dropped (#911)', () => {
     ]);
   });
 
+  it('a clock behind at the first look: not held on a second look, without a fresh read of the fields', () => {
+    const { pushed, report, from } = settled();
+    let looks = 0;
+    clockFor(() => (looks++ === 0 ? 1 : 10_002));
+    report();
+    expect(pushed.length).toBe(from + 1);
+  });
+
   it('a failing compose is never held', () => {
     const { pushed, report, from } = settled({ onError: () => {} });
     report.el.getBoundingClientRect = () => {
@@ -213,6 +230,33 @@ describe('it is posted at once where the delay cannot be trusted (#911)', () => 
   it('a setTimeout that returns nothing', () => {
     vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => undefined) as never);
     atOnce(() => {});
+  });
+  it('a setTimeout that schedules but returns nothing: one post, not a second one later', () => {
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((f: () => void, ms: number) => {
+      real(f, ms);
+    }) as never);
+    const { pushed, report, from } = settled();
+    report();
+    vi.advanceTimersByTime(300);
+    expect(pushed.length).toBe(from + 1);
+  });
+  it('a clearTimeout that does nothing: a delivered set is not followed by the old wait', () => {
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {});
+    const { pushed, report, from } = settled();
+    report();
+    report([A]);
+    vi.advanceTimersByTime(300);
+    expect(pushed.slice(from).map((a) => a.length)).toEqual([1]);
+  });
+  it('a setTimeout that calls back at once: posted once', () => {
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((f: () => void) => {
+      f();
+      return 7;
+    }) as never);
+    const { pushed, report, from } = settled();
+    report();
+    expect(pushed.length).toBe(from + 1);
   });
   it('a timer that is accepted and never fires: the next compose after 250 ms posts', () => {
     vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 7) as never);

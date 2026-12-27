@@ -8,7 +8,7 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-27 — webview: fewer repeated empty `secure` messages (#911)
 
-Only a repeat of an EMPTY set is held (up to 250 ms, never dropped). Holding any non-empty one left fields bare longer under a CSS transition, so those post as before: the saving exists only on pages with nothing to mask.
+Only a repeat of an EMPTY set is held (up to 250 ms, then posted). Holding any non-empty one left fields bare longer under a CSS transition, so those post as before: the saving exists only on pages with nothing to mask.
 
 ## 2026-12-28 — replay: CSS redactions are recorded by every reading and applied together (#897, #899, #900, #890)
 

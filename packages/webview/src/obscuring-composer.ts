@@ -967,10 +967,11 @@ export function createObscuringComposer(opts: {
   };
 
   // REPEATED EMPTY SETS (#911, top frame). Native pulls on each `secure`. An EMPTY set has nothing that can move, so no extra pull can correct
-  // anything: a repeat of it is delayed, never dropped (it is what gets a lost or failed pull another try). Any other set is posted as it comes.
+  // anything: a repeat of it is delayed, not dropped (it is what gets a lost or failed pull another try). Any other set is posted as it comes.
   /** When native last got an EMPTY set (a push or a pull answer); undefined: the last thing it got was not empty, or is unknown. */
   let emptySentAt: number | undefined;
   let repeatTimer: unknown;
+  let waiting = false; // a delayed post is due: a callback of a dropped one does nothing
   const noteSent = (areas: readonly SecureArea[]): void => {
     emptySentAt = undefined;
     try {
@@ -993,38 +994,31 @@ export function createObscuringComposer(opts: {
       return false;
     }
   };
-  let armedAt = 0;
   const cancelRepeat = (): void => {
-    const timer = repeatTimer;
-    repeatTimer = undefined; // a used id is not kept: a page's own scheduler may hand it out again
+    waiting = false; // also forgets a timer that the page cleared
     try {
-      if (timer !== undefined) {
-        clearTimeout(timer as number);
-      }
+      clearTimeout(repeatTimer as number);
     } catch {
-      // a throwing page timer: what is left posts the current set once more
+      // a throwing page timer: its callback does nothing now
     }
   };
-  /** Delay such a repeat until the last post is REPEAT_MS old; false where no timer takes it. */
+  /** Delay such a repeat until the last post is REPEAT_MS old; false where no timer takes it. One wait at a time, never put off. */
   const holdRepeat = (): boolean => {
     try {
-      const now = DateNow();
-      // armed anew, for the same deadline, as the page may have cleared the waiting timer; with a clock that stands still the
-      // waiting one is kept, or repeats would put it off for ever
-      if (repeatTimer === undefined || now !== armedAt) {
-        cancelRepeat();
-        armedAt = now;
-        const timer: unknown = setTimeout(
+      if (!waiting) {
+        waiting = true;
+        repeatTimer = setTimeout(
           () => {
-            repeatTimer = undefined;
-            emptySentAt = undefined; // the delayed post goes out whatever the clock says
-            emit();
+            if (waiting) {
+              waiting = false;
+              emptySentAt = undefined; // the delayed post goes out whatever the clock says
+              emit();
+            }
           },
-          (emptySentAt as number) + REPEAT_MS - now,
+          (emptySentAt as number) + REPEAT_MS - DateNow(),
         );
-        repeatTimer = timer ?? undefined;
       }
-      return repeatTimer !== undefined;
+      return repeatTimer != null; // nothing taken: post now (a callback that runs all the same then does nothing)
     } catch {
       return false; // a page with no (or a throwing) timer: post now
     }
@@ -1036,7 +1030,8 @@ export function createObscuringComposer(opts: {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     let composed = composeOrFailClosed();
-    if (isTopFrame && !stopped && repeatsEmpty(composed)) {
+    const repeat = isTopFrame && !stopped && repeatsEmpty(composed);
+    if (repeat) {
       ownAreas = source.snapshot(); // held only if a FRESH read of the own fields is empty too
       composed = composeOrFailClosed();
     }
@@ -1054,7 +1049,7 @@ export function createObscuringComposer(opts: {
     }
     try {
       if (isTopFrame) {
-        if (!(repeatsEmpty(composed) && holdRepeat())) {
+        if (!(repeat && repeatsEmpty(composed) && holdRepeat())) {
           const out = bound(documentAbsolute(composed));
           onCompose?.(out);
           cancelRepeat(); // delivered: it carries what a waiting post would have
