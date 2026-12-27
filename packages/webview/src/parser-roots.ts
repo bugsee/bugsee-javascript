@@ -13,13 +13,13 @@ import type { ShadowTracker } from './shadow-roots';
 // Declarative shadow roots on a page that is still parsing (#920). `<template shadowrootmode>` attaches a root with no
 // mutation and no `attachShadow` call, so a host already handled as an added node gains one unseen. It can only attach
 // to an element the parser still has open: from the root element down through last element children (a found root's
-// included). Every element seen on that path is looked at again until the document is parsed; all of them, not just the
-// latest path, since a script appending after an open host takes it off the path. The one script that runs between the
+// included). A script appending after an open element takes it off that path for good, so every element ever seen on it
+// is remembered until the document is parsed, and looked at and followed down again each time. The one script that runs between the
 // parser's insert and the mutation batch is a custom element's reaction, so added custom elements are remembered too.
 //
 // A CLOSED declarative root answers `null` for ever: nothing can find it.
 
-/** How often the open path is looked at, for a server that stalls: the longest a field in such a root stays bare. */
+/** How often the open path is looked at, for a server that stalls: how long a field in such a root stays bare. */
 export const PARSE_MS = 100;
 
 export interface ParserRoots {
@@ -47,56 +47,56 @@ export function watchParserRoots(opts: {
   if (readyState(document) !== 'loading') {
     return undefined;
   }
-  const seen = new SetCtor<object>();
-  /** Seen on the path, with no root found yet. */
-  const waiting: object[] = [];
+  /** Every element seen on the path, each looked at again (and followed down) at every look. */
+  const path: unknown[] = [];
+  /** Added custom elements: looked at for a root only, so a page of them is not walked over and over. */
+  const customs: unknown[] = [];
+  const onPath = new SetCtor<unknown>();
+  const custom = new SetCtor<unknown>();
+  const handedOver = new SetCtor<unknown>();
 
-  const note = (element: object): void => {
-    if (!setHas(seen, element)) {
-      seen.add(element);
-      waiting[waiting.length] = element;
+  const follow = (element: unknown): void => {
+    if (element && !setHas(onPath, element)) {
+      onPath.add(element);
+      path[path.length] = element;
     }
   };
+  const descend = (parent: unknown): void => {
+    const last = lastElementChild(parent);
+    if (!last) {
+      return;
+    }
+    follow(last);
+    // what the parser fosters out of an open table is put BEFORE the table
+    if (localName(last) === 'table') {
+      follow(previousElementSibling(last));
+    }
+  };
+  let found = false;
+  /** Hands the tracker `element`'s root, the first time it has one. */
+  const look = (element: unknown): unknown => {
+    const root = shadowRootOf(element);
+    if (root && !setHas(handedOver, element)) {
+      handedOver.add(element);
+      shadow.discover(element);
+      found = true;
+    }
+    return root;
+  };
 
-  const walk = (): void => {
-    const path: unknown[] = [documentElement(document)];
-    const descend = (parent: unknown): void => {
-      const last = lastElementChild(parent);
-      if (!last) {
-        return;
-      }
-      path[path.length] = last;
-      // what the parser fosters out of an open table is put BEFORE the table
-      const fostered = localName(last) === 'table' ? previousElementSibling(last) : null;
-      if (fostered) {
-        path[path.length] = fostered;
-      }
-    };
+  const check = (): boolean => {
+    found = false;
+    follow(documentElement(document));
+    // (the list grows as it is walked: what a step finds is looked at in the same pass)
     for (let i = 0; i < path.length; i += 1) {
-      const element = path[i] as object | null | undefined;
-      if (!element) {
-        continue;
-      }
-      note(element);
-      descend(element);
-      const root = shadowRootOf(element);
+      const root = look(path[i]);
+      descend(path[i]);
       if (root) {
         descend(root);
       }
     }
-  };
-
-  const check = (): boolean => {
-    walk();
-    let found = false;
-    for (let i = waiting.length - 1; i >= 0; i -= 1) {
-      const element = waiting[i] as object;
-      if (shadowRootOf(element)) {
-        waiting[i] = waiting[waiting.length - 1] as object;
-        waiting.length -= 1;
-        shadow.discover(element);
-        found = true;
-      }
+    for (let i = 0; i < customs.length; i += 1) {
+      look(customs[i]);
     }
     return found;
   };
@@ -104,10 +104,17 @@ export function watchParserRoots(opts: {
   let done = false;
   const stop = (): void => {
     done = true;
-    clearInterval(timer);
+    path.length = 0;
+    customs.length = 0;
+    onPath.clear();
+    custom.clear();
+    handedOver.clear();
+    try {
+      clearInterval(timer); // the page's own function: one that throws must not get out, nor stop the rest
+    } catch (error) {
+      onError(error);
+    }
     document.removeEventListener('DOMContentLoaded', parsed, true);
-    waiting.length = 0;
-    seen.clear();
   };
   const parsed = (): void => {
     if (done) {
@@ -121,6 +128,9 @@ export function watchParserRoots(opts: {
     }
   };
   const timer = setInterval(() => {
+    if (done) {
+      return; // one that could not be cleared
+    }
     try {
       if (readyState(document) !== 'loading') {
         parsed(); // the page kept the event to itself
@@ -137,8 +147,9 @@ export function watchParserRoots(opts: {
   return {
     added: (node: unknown): void => {
       const name = done ? undefined : (localName(node) as string | undefined);
-      if (name !== undefined && name.indexOf('-') !== -1) {
-        note(node as object);
+      if (name !== undefined && name.indexOf('-') !== -1 && !setHas(custom, node)) {
+        custom.add(node);
+        customs[customs.length] = node;
       }
     },
     check: (): boolean => !done && check(),

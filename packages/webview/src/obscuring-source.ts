@@ -676,24 +676,28 @@ export function createObscuringSource(opts: {
         pulse(0); // a new tree may already hold secure fields
       }),
     );
-    parsing = watchParserRoots({
-      document,
-      shadow,
-      onFound: () => {
-        opts.onDomChange?.();
-        refresh();
-      },
-      onParsed: () => {
-        opts.onDomChange?.();
-        rediscover(); // the net under the path: one whole sweep
-        refresh();
-      },
-      onError: fail,
-    });
-    if (parsing !== undefined) {
-      const { stop } = parsing;
-      detach.push(stop);
-      parsing.check();
+    try {
+      parsing = watchParserRoots({
+        document,
+        shadow,
+        onFound: () => {
+          opts.onDomChange?.();
+          refresh();
+        },
+        onParsed: () => {
+          opts.onDomChange?.();
+          rediscover(); // the net under the path: one whole sweep
+          refresh();
+        },
+        onError: fail,
+      });
+      if (parsing !== undefined) {
+        const { stop } = parsing;
+        detach.push(stop);
+        parsing.check();
+      }
+    } catch (error) {
+      fail(error); // the triggers below are still attached
     }
     const options = { capture: true, passive: true };
     if (window !== undefined) {

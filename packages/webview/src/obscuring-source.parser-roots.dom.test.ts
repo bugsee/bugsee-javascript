@@ -37,6 +37,7 @@ describe('createObscuringSource: a root the parser attaches', () => {
     }
     const posts: unknown[][] = [];
     const changes: unknown[] = [];
+    const errors: unknown[] = [];
     const source = createObscuringSource({
       document: fake as never,
       shadow: createShadowTracker({ proto: {} }),
@@ -44,6 +45,7 @@ describe('createObscuringSource: a root the parser attaches', () => {
       resizeObserver: Resize as never,
       onChange: (areas) => posts.push(areas),
       onDomChange: (records) => changes.push(records),
+      onError: (error) => errors.push(error),
     });
     source.start();
     const attachField = () => {
@@ -55,6 +57,7 @@ describe('createObscuringSource: a root the parser attaches', () => {
       source,
       posts,
       changes,
+      errors,
       attachField,
       batch: (records: unknown[] = []) => batch?.(records),
     };
@@ -120,5 +123,22 @@ describe('createObscuringSource: a root the parser attaches', () => {
     vi.advanceTimersByTime(PARSE_MS);
     expect(s.posts.at(-1)).toHaveLength(1);
     s.source.stop();
+  });
+
+  it('still attaches its other triggers when the watch cannot start', () => {
+    const real = globalThis.setInterval;
+    const failure = new Error('no');
+    globalThis.setInterval = (() => {
+      globalThis.setInterval = real;
+      throw failure;
+    }) as never;
+    try {
+      const s = setup();
+      expect(s.errors).toContain(failure);
+      expect(s.listeners.has('focus')).toBe(true);
+      s.source.stop();
+    } finally {
+      globalThis.setInterval = real;
+    }
   });
 });

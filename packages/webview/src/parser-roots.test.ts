@@ -215,4 +215,65 @@ describe('watchParserRoots (#920)', () => {
     parsed?.();
     expect(errors).toEqual([failure]);
   });
+
+  // A widget appends to `body` while `<main>` is still streaming: what is parsed into <main> afterwards is off the path.
+  it('goes on looking into an open element after something is appended behind it', () => {
+    const s = setup('<body><main id="m"></main></body>');
+    s.watch?.check();
+    s.at('m').after(document.createElement('aside'));
+    s.at('m').innerHTML = '<section id="later"><div id="h"></div></section>';
+    s.watch?.check();
+    s.attach(s.at('h'));
+    expect(s.watch?.check()).toBe(true);
+    expect(s.discovered).toEqual(['h']);
+  });
+
+  it('and into a shadow root it found there', () => {
+    const s = setup('<body><div id="h"></div></body>');
+    const root = s.attach(s.at('h'));
+    s.watch?.check();
+    s.at('h').after(document.createElement('aside'));
+    root.innerHTML = '<div id="nested"></div>';
+    s.watch?.check();
+    s.attach(root.querySelector('#nested') as Element);
+    expect(s.watch?.check()).toBe(true);
+    expect(s.discovered).toEqual(['h', 'nested']);
+  });
+
+  it('keeps a page whose clearInterval throws out of it, and still hands over', () => {
+    const real = globalThis.clearInterval;
+    const failure = new Error('no');
+    const s = setup('<body></body>');
+    try {
+      globalThis.clearInterval = () => {
+        throw failure;
+      };
+      expect(s.listeners.get('DOMContentLoaded')).not.toThrow();
+      expect(s.calls.parsed).toBe(1);
+      expect(s.errors).toEqual([failure]);
+      expect(s.listeners.size).toBe(0);
+      s.attach(s.root.querySelector('body') as HTMLElement);
+      vi.advanceTimersByTime(PARSE_MS * 3); // the timer it could not clear does nothing
+      expect(s.discovered).toEqual([]);
+      expect(s.calls).toEqual({ found: 0, parsed: 1 });
+    } finally {
+      globalThis.clearInterval = real;
+    }
+  });
+
+  it('reads each element it remembers once a look, however many looks', () => {
+    let reads = 0;
+    const element = (last: object | null) => ({
+      get lastElementChild() {
+        reads += 1;
+        return last;
+      },
+    });
+    const s = setup('<body></body>');
+    Object.defineProperty(s.fake, 'documentElement', { value: element(element(element(null))) });
+    for (let look = 1; look <= 4; look += 1) {
+      s.watch?.check();
+      expect(reads).toBe(look * 3);
+    }
+  });
 });
