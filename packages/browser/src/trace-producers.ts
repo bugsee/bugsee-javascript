@@ -320,13 +320,15 @@ export class AppStateProducer extends TraceProducerBase {
 }
 
 /**
- * `fps` (Android parity): polled, so each window's rate is emitted and never held or refreshed.
+ * `fps` (Android parity): polled, so each window's rate is emitted and never held or refreshed. Each value is a measured
+ * frame rate, but not of every second: an idle page is measured in a 500 ms burst every 5 s, a page the user is acting
+ * on once a second (issue #914: a permanent frame loop was most of the SDK's idle CPU). A stall with no input shows
+ * only if it overlaps a burst.
  *
- * BOUNDARIES (issue #396). START: no sample. A rate needs a window of frames, and the first window IS the first second, so
- * its value lands at its end; any earlier number would be a guess. END: `sampleNow()` (called right before a report
- * snapshot) emits the rate of the frames counted so far in the current window (`frames / elapsed`), a real measurement,
- * only for a window of at least 500 ms with a frame seen (a count over an unaligned window is off by up to one frame: within 2 fps), and only while the page is visible. The probe consumes nothing:
- * the tick still rates the whole window.
+ * BOUNDARIES (issue #396). START: no sample. A rate needs a window of frames, and the first burst ends half a second in;
+ * any earlier number would be a guess. END: `sampleNow()` (called right before a report snapshot) emits the rate of the
+ * window open at that moment, only if it is at least 500 ms old with a frame seen, and only while the page is visible;
+ * between bursts there is nothing to add. The probe consumes nothing: the tick still rates the whole window.
  */
 export class FpsProducer extends TraceProducerBase {
   readonly name = 'fps';

@@ -3518,7 +3518,7 @@ describe('launch', () => {
             captureStore: store,
             scheduler: {
               setInterval: (cb, ms) => {
-                if (ms === 1000) ticks.push(cb);
+                if (ms === 500) ticks.push(cb);
                 return 'h';
               },
               clearInterval: () => {},
@@ -3526,11 +3526,12 @@ describe('launch', () => {
           }),
         );
         expect(frames).toHaveLength(1); // visible: loop armed on the injected window
-        frames[0]?.(); // one frame, which re-arms
-        frames[1]?.();
-        clock = 500;
+        [100, 200, 300, 600].forEach((at, i) => {
+          clock = at;
+          frames[i]?.(); // each frame re-arms
+        });
         for (const t of ticks) t();
-        expect(await rowsOf(store, 'fps')).toEqual([4]); // 2 frames over 500 ms
+        expect(await rowsOf(store, 'fps')).toEqual([6]); // three frame intervals in 500 ms
         d.setVisible(false);
         expect(cancelled).toHaveLength(1); // hidden: the pending frame is cancelled
       });
