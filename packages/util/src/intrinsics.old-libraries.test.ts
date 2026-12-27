@@ -137,7 +137,6 @@ function oldStartsWith(this: string, pattern: string): boolean {
   return this.indexOf(pattern) === 0;
 }
 /** Prototype / MooTools: `bind` hands the call to whatever `apply` the method shows when it runs. */
-// biome-ignore lint/complexity/useArrowFunction: `this` is the method being bound
 function oldBind(this: (...a: unknown[]) => unknown, receiver: unknown): () => unknown {
   return (...args: unknown[]) => this.apply(receiver, args);
 }
@@ -188,7 +187,6 @@ describe('the definitions of our own, against what a page does after load', () =
 });
 
 /** MooTools 1.4+: `call` when there is nothing to pass, the method's `apply` otherwise. */
-// biome-ignore lint/complexity/useArrowFunction: `this` is the method being bound
 function shortcutBind(
   this: (...a: unknown[]) => unknown,
   receiver: unknown,
