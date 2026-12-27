@@ -1098,6 +1098,10 @@ function launchCore(
         window: win as unknown as ComposerWindow,
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
         isTopFrame: false,
+        // masking fails closed: anything but an explicit `false` (or absent) turns the silent-frame mask on (#879)
+        ...(options.maskSilentFrames !== undefined && options.maskSilentFrames !== false
+          ? { maskSilentFrames: true }
+          : {}),
       });
       // The composer is called directly here, so its failures would escape launch() — and `window.parent`
       // is [Replaceable], so one line of page script is enough to make it throw.

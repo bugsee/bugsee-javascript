@@ -551,13 +551,6 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
     MUST treat incoming rects as document-absolute (not viewport).
   - **`.bugsee-show` opt-out — PORTED (slice 4):** the auto-detect secure-input selector excludes
     `.bugsee-show` so an app can keep a password/cc field visible, matching legacy.
-- **KNOWN LIMIT (#879): a sandboxed frame without `allow-scripts` is not masked, on engines that do not inject into it (Android WebView /
-  Chromium; NOT iOS).** A frame whose `sandbox` attribute lacks the `allow-scripts` token can never run the frame script there, so it can
-  never report; at document start, without a native-injected script, it stays legible (a password form works without JS). iOS WKWebView
-  runs injected user scripts even in such a frame, so it reports and is masked by field. With `maskSilentFrames` on it IS masked whole (it never
-  reports), but the option is off for a document-start copy. Planned fix (#879): the composer masks such a frame whole until its window reports, in every mode,
-  whatever the option says (the `sandbox` attribute read case-insensitively, re-evaluated on attribute mutation and navigation,
-  an unreadable attribute failing closed). Also in #879: nested silent frames under a scripted cross-origin intermediate frame.
 - **Bundle-size budget number** (TBD once slice 1 lands).
 - **Sub-frame secure-rect composition (D9 obscuring) — DONE.** Obscuring now runs in EVERY injected frame (the
   legacy `VIEWS_BUBBLE` port — `obscuring-composer.ts`): a sub-frame `postMessage`s its composed VIEWPORT rects up
@@ -583,6 +576,35 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   legacy masking on the strength of that coverage (**D-A7**): the claim arrives from the page, so it cannot be
   allowed to reduce masking. Tested by `obscuring-composer.test.ts` + a real-iframe scenario in the
   conformance harness.
+- **Sandboxed frames and nested silent frames (#879) — DONE.** An `<iframe sandbox>` whose sandbox attribute lacks the `allow-scripts` token
+  (case-insensitive, split on ASCII whitespace only as browsers do, an unreadable attribute fails closed) is masked whole UNTIL ITS CURRENT WINDOW
+  REPORT WITH PROOF, in EVERY mode (the `maskSilentFrames` release rule plus the proof: a load or a farewell re-masks, a newer proven report lifts).
+  **The proof (#895, owner decision: option 1).** iOS WKWebView runs injected user scripts even in a script-disabled frame but delivers them no events
+  or timers (no `scroll`, focus, `message`, `setTimeout`; only promises and observers), so field rects reported from there cannot be kept fresh. A
+  child composer fires a private event at its own window; only if it HEARS it does each report carry `h: 1`. A sandboxed or held frame is released
+  only by a report carrying exactly that; a missing or other value (an older frame script included) keeps it whole. No option or platform check: an
+  engine that delivers events gets field-by-field masking by itself. `h` travels between frames only, never to native (no wire change).
+  A script that is NOT heard (reachable through a `Content-Security-Policy: sandbox` document, which shows the parent no attribute) also masks the
+  frames nested in it whole, attaches to none of them (it would read one once, often its `about:blank`, and never hear it change) and, since no
+  window `load` reaches it, watches `readyState` from `IntersectionObserver` callbacks on a detached element and posts once more at `complete`
+  (bounded). Two cases are outside this (#904, both behaving as before this change): a same-origin such document (`allow-same-origin`) is attached to by
+  its parent, which drops the unheard script's report and places the nested frames by field; and the top page is not probed. Where nothing is injected (Android WebView / Chromium) such a frame never reports and stays masked whole (the known limit of
+  document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
+  sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
+  a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a
+  frame it has seen without `allow-scripts` under the rule above for as long as it keeps that browsing context, whatever the attribute says later
+  (a proven report unmasks it by field; an element re-inserted in a later task is judged afresh). A `load` does not release the hold: Chromium commits an already started
+  navigation with the old flags. Cost: such a frame, widened and then navigated to a document that nothing reports from, stays masked whole.
+  A restriction added and widened again within one task is taken from the mutation records' old values. A `load` of the same document (a fragment
+  navigation) counts as a load: a reporting frame stays whole until it next reports. Limit: a restriction widened before the composer started
+  observing (before launch) is not known. The frame's own CSP
+  (`Content-Security-Policy: sandbox`) is out of scope of the whole-frame rule: on iOS such a document is masked by field from its report, stale after
+  a scroll, and a focused field in it (or in a frame nested in it) does not carry the keyboard-hide flag, since that script hears no focus event. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
+  native, any value but `undefined`/`false` is ON) and to full-bundle sub-frames, so a silent frame nested in a scripted cross-origin frame is masked.
+  Silent, sandboxed or held, and stale (#893) frames are ONE set masked whole until a report covers them, with one coverage rule for the push, the
+  layout check and the focus signal: no report covers a stale frame, and none without the proof covers a sandboxed or held one.
+  Under `maskSilentFrames`, non-document `<object>`/`<embed>` (an image, a PDF) are masked whole too and never report (over-masking, accepted;
+  follow-up #889).
 - **Entry/origin attribution for sub-frame capture (logs/network) — DECIDED 2026-08-20: NOT NEEDED, because
   sub-frames do not capture. SUPERSEDED for `network` by `webview-subframe-capture.md` (#828): opt-in sub-frame network capture on its own sink, native-authenticated by frame info.** The question was posed before the sub-frame branch landed and is moot against
   the architecture that shipped: `launch()` returns early in any frame that is not the top one

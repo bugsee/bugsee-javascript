@@ -27,6 +27,12 @@ export interface BugseeWebViewFrameOptions {
    * off (the masking-only behaviour). It needs the declared `transport` of the native sink. Never affects masking.
    */
   capture?: FrameCaptureOptions;
+  /**
+   * Mask every frame inside THIS frame whose script has not reported as a whole, until it reports (#879): the option of the full bundle, forwarded to the
+   * frame's composer, so a silent nested frame inside a scripted cross-origin intermediate frame is masked too. Baked by native; masking fails closed: any
+   * value other than `undefined` or the boolean `false` turns it ON. Default off.
+   */
+  maskSilentFrames?: boolean;
 }
 
 /** The injectable seams (tests only; the page-reachable {@link launchFrame} strips them). */
@@ -147,6 +153,9 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       window: win,
       ...(onError !== undefined ? { onError } : {}),
       isTopFrame: false,
+      ...(seams.maskSilentFrames !== undefined && seams.maskSilentFrames !== false
+        ? { maskSilentFrames: true }
+        : {}),
     });
   } catch (error) {
     running = undefined;
@@ -188,11 +197,11 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
 }
 
 /**
- * Launch the sub-frame script. Page-reachable (it is the `BugseeWebViewFrame.launch` global), so only `onError` is read
- * from `options`: a page cannot hand it a window or document of its own and so cannot make it mask nothing.
+ * Launch the sub-frame script. Page-reachable (it is the `BugseeWebViewFrame.launch` global), so only `onError`, `capture` and `maskSilentFrames`
+ * are read from `options` (each once, guarded): a page cannot hand it a window or document of its own and so cannot make it mask nothing.
  */
 export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebViewFrame {
-  // Only `onError` is read, guarded: a getter or a revoked Proxy must not fail the page.
+  // Only `onError`, `capture` and `maskSilentFrames` are read, each guarded: a getter or a revoked Proxy must not fail the page.
   const onError = hostRead(
     () => (options as { onError?: (error: unknown) => unknown } | null | undefined)?.onError,
   );
@@ -210,6 +219,15 @@ export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebV
   );
   if (capture !== undefined) {
     seams.capture = capture;
+  }
+  // `maskSilentFrames` can only switch MORE masking on (any value but absent / `false` is on, and so is a read that THROWS: fail closed), read once.
+  const ABSENT = {};
+  const silent = hostRead(() => {
+    const value = (options as { maskSilentFrames?: unknown } | null | undefined)?.maskSilentFrames;
+    return value === undefined ? ABSENT : value;
+  });
+  if (silent !== ABSENT && silent !== false) {
+    seams.maskSilentFrames = true;
   }
   return launchFrameWithSeams(seams);
 }

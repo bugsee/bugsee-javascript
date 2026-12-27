@@ -5720,6 +5720,38 @@ describe('a sub-frame contributes obscuring only (document-start step 1)', () =>
     expect(removed).toContain('message');
   });
 
+  // #879: a full-bundle sub-frame (a child composer) forwards maskSilentFrames, so a silent frame nested in it is masked.
+  it.each([
+    [true, true],
+    [undefined, false],
+    [false, false],
+    ['yes' as never, true],
+  ])('a sub-frame client with maskSilentFrames=%s masks a silent nested frame: %s (#879)', (value, masks) => {
+    const fake = fakeGlobal();
+    const { win, posted } = subFrameWindow();
+    const nested = {
+      contentWindow: { parent: win.target, closed: false },
+      contentDocument: null,
+      getBoundingClientRect: () => ({ top: 100, left: 200, bottom: 300, right: 400 }),
+    };
+    const dom = fakeDomDocument({
+      iframe: [nested as unknown as { getBoundingClientRect(): object }],
+    });
+    track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        window: win.target as unknown as WindowEvents,
+        document: dom.document as unknown as Document,
+        ...(value !== undefined ? { maskSilentFrames: value } : {}),
+      }),
+    );
+    const areas = (posted.at(-1) as { areas?: unknown[] } | undefined)?.areas ?? [];
+    expect(areas).toEqual(
+      masks ? [{ type: 'hidden', top: 100, left: 200, bottom: 300, right: 400 }] : [],
+    );
+  });
+
   // #740: the top frame's stop() releases the shadow tracker's error sink; a sub-frame's stop() must too, or a stopped sub-frame client keeps
   // receiving the tracker's reports (and a later session's buffered failures would be replayed into it).
   it.each([
