@@ -961,7 +961,7 @@ describe('the real recorder (#929)', () => {
   });
 });
 
-// The SDK's own provider over the real recorder: HTML comments are not recorded (#941).
+// The SDK's own provider over the real recorder: an HTML comment is recorded with no text (#941).
 describe('HTML comments (#941)', () => {
   interface Node {
     id: number;
