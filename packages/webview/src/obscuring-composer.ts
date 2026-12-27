@@ -273,9 +273,6 @@ export function createObscuringComposer(opts: {
     return out;
   };
 
-  /** Every frame element this frame can hold: `<iframe>`, `<frame>` (a frameset page) and `<object>`, in the document AND in every
-   *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). Always a full scan:
-   *  it also REFILLS the admission cache below, since it just read every frame window. */
   // PENDING FRAMES (#921). Reading the `contentWindow` of an iframe that has not navigated yet makes the engine create its temporary
   // `about:blank`, where an injected frame script then runs for nothing. So an `http(s)` iframe added after start is masked whole and
   // nothing is read from it, until a report from its window or its own `load`. Once ended (or seen as anything else) it stays ended.
@@ -297,6 +294,7 @@ export function createObscuringComposer(opts: {
       if (
         pendingOff ||
         frame.localName !== 'iframe' ||
+        el.getRootNode?.() !== document || // in a shadow root its `load` can go unheard
         el.getAttribute?.('srcdoc') != null ||
         el.getAttribute?.('sandbox') != null ||
         !el.getAttribute?.('src') || // an empty one resolves to this page's own URL and loads nothing
@@ -320,6 +318,9 @@ export function createObscuringComposer(opts: {
       return undefined;
     }
   };
+  /** Every frame element this frame can hold: `<iframe>`, `<frame>` (a frameset page) and `<object>`, in the document AND in every
+   *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). Always a full scan:
+   *  it also REFILLS the admission cache below, since it just read every frame window. */
   const scanFrames = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
     const roots = [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])];
@@ -354,7 +355,7 @@ export function createObscuringComposer(opts: {
   /** The `contentWindow` of every frame element, as of the last scan (#784). A bubble from a window whose `parent` is no longer this frame
    *  (a same-origin child may replace its own replaceable `parent`) is still ITS child if a frame element holds it. Rebuilt only when dirty:
    *  at start, on a DOM mutation or backstop poll (a frame added or removed), on any `load` heard at the document; so a forged message costs a set lookup
-   *  (plus a re-read of the window-less frames), and at most one scan after each such change. */
+   *  (plus a re-read of the window-less frames, and of the pending ones while any frame is still loading), and at most one scan after each such change. */
   let frameWindows = new WeakSet<object>();
   /** The frame elements the last scan found with no window yet (re-read on a miss: a few property reads, no query). */
   let windowless: ComposerElement[] = [];
@@ -649,8 +650,7 @@ export function createObscuringComposer(opts: {
       const handler = (event: unknown): void => {
         let frame = true; // unreadable: treated as a frame, whose handling reports it
         try {
-          const { target } = event as { target?: ComposerElement };
-          frame = (target !== undefined && isPending(target)) || target?.contentWindow != null;
+          frame = (event as { target?: { contentWindow?: unknown } }).target?.contentWindow != null;
         } catch {
           // a page-defined getter must not throw out of the listener
         }
@@ -856,9 +856,6 @@ export function createObscuringComposer(opts: {
     for (const [win, areas] of childAreas) {
       const frame = frameIn(list, win);
       if (frame === undefined) {
-        if (pendingHolding(win) !== undefined) {
-          continue; // reported before its shadow root was known: masked whole as a pending frame
-        }
         if (isOpenDirectChild(win)) {
           wholeFrame = true; // a frame we cannot place may hold secure fields: mask this frame whole
           wholeFocus ||= areas === COLLAPSED || areas.some((a) => a.focused === true);
@@ -1266,7 +1263,7 @@ export function createObscuringComposer(opts: {
     // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
     // with a wrapper that still forwards its posts here: rejecting it would leave its secure fields out of the mask (fail OPEN), so a
     // window that a frame element holds is admitted too, looked up in a cache that a scan rebuilds only when dirty: a forged bubble
-    // loop (the key is public) costs a set lookup, and at most one scan after each DOM change (#784).
+    // loop (the key is public) costs a set lookup (and, while frames are loading, a read of each), and at most one scan after each DOM change (#784).
     // A direct child that cannot be placed (a late-inserted one, an exotic tree) must not be dropped, its fields would go
     // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign and rejected.
     let arrived = false;
@@ -1752,7 +1749,7 @@ export function createObscuringComposer(opts: {
       try {
         try {
           // the frames already there may have loaded before we could hear it: they are not pending
-          for (const el of inRoots('iframe')) {
+          for (const el of ArrayFrom(document.querySelectorAll('iframe'))) {
             if (!awaited.has(el)) {
               settled.add(el); // (on a restart: one already pending stays so)
             }
@@ -1897,6 +1894,7 @@ export function createObscuringComposer(opts: {
           document.addEventListener('load', onLoad, true);
           detachLoad = (): void => document.removeEventListener('load', onLoad, true);
         } catch (error) {
+          pendingOff = true; // a frame's `load` would go unheard
           onError?.(error); // only the cache's freshness hint is lost (a page-patched listener API): never worth masking the whole frame
         }
       } catch (error) {

@@ -301,33 +301,6 @@ describe('what ends it (#921)', () => {
     expect(f.state.reads).toBe(0);
   });
 
-  it('a load heard at a shadow root reads nothing while it is loading', () => {
-    const host = document.body.appendChild(document.createElement('div'));
-    const root = host.attachShadow({ mode: 'open' });
-    const heard = vi.spyOn(root, 'addEventListener');
-    const { c } = compose();
-    const f = frame();
-    root.appendChild(f.el);
-    c.snapshot();
-    const handler = heard.mock.calls.find(([t]) => t === 'load')?.[1] as (e: unknown) => void;
-    handler({ target: f.el, isTrusted: false });
-    expect(f.state.reads).toBe(0);
-  });
-
-  it('its trusted load heard at a shadow root ends it', () => {
-    const host = document.body.appendChild(document.createElement('div'));
-    const root = host.attachShadow({ mode: 'open' });
-    const heard = vi.spyOn(root, 'addEventListener');
-    const { c } = compose();
-    const f = frame();
-    root.appendChild(f.el);
-    c.snapshot();
-    const handler = heard.mock.calls.find(([t]) => t === 'load')?.[1] as (e: unknown) => void;
-    f.state.doc = document.implementation.createHTMLDocument('');
-    handler({ target: f.el, isTrusted: true });
-    expect(f.state.reads).toBeGreaterThan(0);
-  });
-
   it('under maskSilentFrames too: not read, masked whole, and its report places it', () => {
     const { c } = compose({ maskSilentFrames: true });
     const f = frame();
@@ -362,7 +335,7 @@ describe('leaving the pending state by any other way does not uncover it (#921)'
       const { c, f } = pendingOne();
       change(f.el);
       expect(c.snapshot()).toContainEqual(WHOLE);
-      expect(c.snapshot()).toContainEqual(WHOLE);
+      expect(f.state.reads).toBe(0);
     });
   }
 
@@ -373,40 +346,53 @@ describe('leaving the pending state by any other way does not uncover it (#921)'
     expect(f.state.reads).toBe(0);
   });
 
+  /** A composer that hears no `load`, or that cannot listen for one. */
+  const withoutLoads = (fail: boolean) => {
+    const add = document.addEventListener.bind(document);
+    vi.spyOn(document, 'addEventListener').mockImplementation(((t: string, l: EventListener) => {
+      if (t !== 'load') add(t, l, true);
+      else if (fail) throw new Error('no');
+    }) as never);
+    const onError = vi.fn();
+    const c = createObscuringComposer({
+      document: document as never,
+      window: window as never,
+      isTopFrame: true,
+      resizeObserver: Sizes as never,
+      onCompose: () => {},
+      onError,
+    });
+    made.push(c);
+    c.start();
+    return { c, onError };
+  };
+
   it('an empty src is not a frame that is loading', () => {
-    const { c } = compose();
+    const { c } = withoutLoads(false); // its own `load`, fired at insertion, must not be what ends it
     const f = frame({ src: '' });
     Object.defineProperty(f.el, 'src', { value: window.location.href }); // as browsers resolve it
-    // in a shadow root not hooked yet, its own `load` (fired at insertion) is not heard
-    const host = document.body.appendChild(document.createElement('div'));
-    host.attachShadow({ mode: 'open' }).appendChild(f.el);
+    f.add();
     c.snapshot();
     expect(f.state.reads).toBeGreaterThan(0);
   });
 
-  it('a report that came before its shadow root was known masks the frame, not the whole page', () => {
-    const roots: ShadowRoot[] = [];
-    const { c } = compose({
-      shadow: {
-        roots: () => roots,
-        all: () => roots,
-        discover: () => {},
-        ensure: () => {},
-        subscribe: () => () => {},
-      },
-    });
+  it('the rule is off where a load cannot be listened for', () => {
+    const { c, onError } = withoutLoads(true);
+    const f = frame();
+    f.add();
+    c.snapshot();
+    expect(f.state.reads).toBeGreaterThan(0);
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it('a frame in a shadow root is read as today: its `load` cannot be counted on to be heard', () => {
     const host = document.body.appendChild(document.createElement('div'));
     const root = host.attachShadow({ mode: 'open' });
+    const { c } = compose();
     const f = frame();
     root.appendChild(f.el);
-    const other = frame();
-    other.add();
     c.snapshot();
-    f.report([INSIDE]);
-    roots.push(root);
-    expect(c.snapshot()).toEqual([WHOLE, WHOLE]);
-    f.report([INSIDE]);
-    expect(c.snapshot()).toContainEqual(PLACED);
+    expect(f.state.reads).toBeGreaterThan(0);
   });
 
   it('a load event whose target cannot be read throws nothing into the page', () => {
