@@ -12,12 +12,13 @@ import { hostRead } from './host-read';
 //   reducedMotion  {reduce}          matchMedia (prefers-reduced-motion: reduce)
 //   visualViewport {scale?,offsetLeft?,offsetTop?,width?,height?} the VISUAL viewport (pinch zoom / pan); its `resize`/`scroll`
 //   displayMode    {mode}            matchMedia (display-mode: fullscreen | standalone | minimal-ui), else 'browser'
-//   frameRate      number            requestAnimationFrame callbacks per second, only while the page is visible
+//   frameRate      number            requestAnimationFrame callbacks per second, only while the page is visible: in 500 ms
+//                                    bursts every 5 s, and continuously (one value a second) while the user is acting
 //
 // It does NOT use the page-lifecycle tracker: the frame-rate gate listens for `visibilitychange` itself.
 //
 // PER-STAGE ACTIVATION. A listener/timer exists only while some subscriber wants a stage it feeds (window `resize`
-// while screenSize or viewport has a listener, the rAF loop + interval + visibilitychange only while frameRate does,
+// while screenSize or viewport has a listener, rAF + interval + visibilitychange + input listeners only while frameRate does,
 // ...). Subscribing attaches, the last unsubscribe detaches, through the emitter's `onListenersChanged` hook.
 //
 // RETENTION. Nothing survives the last unsubscribe except (a) the env seams and (b) the per-stage DE-DUPLICATION
@@ -90,9 +91,21 @@ export type UiStage = keyof UiStages;
 /** The stages that have a readable current state (everything but the polled frame rate). */
 export type UiStateStage = Exclude<UiStage, 'frameRate'>;
 
+interface ListenOptions {
+  capture: boolean;
+  passive: boolean;
+}
 interface TargetLike {
-  addEventListener(type: string, listener: (event?: unknown) => void): void;
-  removeEventListener(type: string, listener: (event?: unknown) => void): void;
+  addEventListener(
+    type: string,
+    listener: (event?: unknown) => void,
+    options?: ListenOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: (event?: unknown) => void,
+    options?: ListenOptions,
+  ): void;
 }
 export interface MediaQueryListLike {
   readonly matches?: unknown;
@@ -154,7 +167,10 @@ export interface UiEnv {
   /** Monotonic ms. Default `performance.now()`, else `Date.now()`. */
   now?: () => number;
   scheduler?: UiSchedulerLike;
-  /** Frame-rate window length. Default 1000. */
+  /**
+   * Frame-rate window length while the user is acting. Default 1000. A burst lasts half of it, one starts every five
+   * of them, and the timer ticks every half.
+   */
   intervalMs?: number;
 }
 
@@ -174,6 +190,43 @@ const defaultNow = (): number => {
 
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+/** What counts as the user acting. `scroll` does not bubble from elements: the capture phase sees it. */
+const INPUT_EVENTS = [
+  'pointerdown',
+  'pointermove',
+  'pointerup',
+  'touchstart',
+  'touchmove',
+  'touchend',
+  'wheel',
+  'keydown',
+  'keyup',
+  'change',
+  'drop',
+  'scroll',
+] as const;
+const INPUT_OPTIONS = { capture: true, passive: true };
+/**
+ * Events delivered as soon as the main thread is free. The rest may be held for the next frame (Chromium does so with
+ * `pointermove` and `wheel`), so before a run's first frame their lateness does not prove a block.
+ */
+const DISCRETE_EVENTS: ReadonlySet<unknown> = new Set([
+  'pointerdown',
+  'pointerup',
+  'keydown',
+  'keyup',
+]);
+const typeOf = (event: unknown): unknown => (event as { type?: unknown } | undefined)?.type;
+/** A gap without a frame longer than this is a stall, not the spacing of frames: it belongs to the measured time. */
+const STALL_MS = 100;
+/** An input `timeStamp` further back than this is not on our clock. */
+const MAX_INPUT_DELAY_MS = 60_000;
+/** A window waits for this many frames (a throttled page), for no longer than this many burst lengths. */
+const MIN_FRAMES = 4;
+const MAX_BURST_LENGTHS = 4;
+/** A timer may fire a little early: a span this close to its target has been reached. */
+const TIMER_SLACK = 0.9;
+
 const UI_STAGES: readonly UiStage[] = [
   'orientation',
   'screenSize',
@@ -259,10 +312,29 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
   #timer: unknown = null;
   #raf: number | undefined;
   #running = false;
-  #frames = 0;
   #seenFrame = false;
-  #windowStart = 0;
   #loop = 0;
+  // the open window (`undefined` = resting: no frame is requested)
+  #open: number | undefined;
+  #frames = 0;
+  #firstFrame = 0;
+  #lastFrame = 0;
+  /** The window opened where the previous one ended, so every frame in it closes an interval. */
+  #continued = false;
+  /** No frame had flowed in this run when the window opened: a late first one does not prove a stall. */
+  #cold = false;
+  /** A late-delivered input proves the main thread was blocked from the window's start. */
+  #proven = false;
+  /** A tick has already found the open window with nothing to rate. */
+  #waited = false;
+  /** The generation of the rAF chain: a callback of an older one does nothing. */
+  #chain = 0;
+  /** Where the last point's time ended: a later window never reaches back past it. */
+  #covered = 0;
+  #burstAt = 0;
+  #active = false;
+  #input = false;
+  #inputAt = 0;
 
   constructor(env: UiEnv, onError?: (error: unknown) => void) {
     const reporter = { fn: onError };
@@ -558,10 +630,11 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
     target: Partial<TargetLike> | undefined,
     type: string,
     listener: (event?: unknown) => void,
+    options?: ListenOptions,
   ): void {
     if (typeof target?.addEventListener !== 'function') return;
-    offs.push(() => target.removeEventListener?.(type, listener));
-    target.addEventListener(type, listener);
+    offs.push(() => target.removeEventListener?.(type, listener, options));
+    target.addEventListener(type, listener, options);
   }
 
   #watchQuery(
@@ -740,6 +813,22 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
       else this.#stopLoop();
     });
     this.#listen(offs, doc, 'visibilitychange', onVisibility);
+    // One handler for every input event, allocating nothing: once active it only raises a flag the tick reads.
+    const onInput = (event?: unknown): void => {
+      if (!this.#running) return;
+      this.#input = true;
+      try {
+        // A cold window not yet proven blocked still looks at a press or a key: a move before it proved nothing.
+        if (this.#active && !(this.#cold && !this.#proven && DISCRETE_EVENTS.has(typeOf(event))))
+          return;
+        this.#wake(event);
+      } catch (error) {
+        this.#report(error);
+      }
+    };
+    const win = hostRead(() => env.window, this.#report);
+    const target = typeof win?.addEventListener === 'function' ? (win as TargetLike) : doc;
+    for (const type of INPUT_EVENTS) this.#listen(offs, target, type, onInput, INPUT_OPTIONS);
     if (this.#isVisible()) this.#startLoop();
   }
 
@@ -747,17 +836,25 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
     return hostRead(() => this.#env.document?.visibilityState, this.#report) === 'visible';
   }
 
+  #now(): number {
+    return (this.#env.now ?? defaultNow)();
+  }
+
+  #windowMs(): number {
+    return this.#env.intervalMs ?? 1000;
+  }
+
   #startLoop(): void {
     if (this.#running) return;
     this.#running = true;
     this.#loop += 1;
     this.#seenFrame = false;
-    this.#frames = 0;
     try {
       // The clock read is inside the guarded setup: a throwing clock must roll the run back like any other setup
       // failure, or `#running` would stay true with no loop and block every later start.
-      this.#windowStart = (this.#env.now ?? defaultNow)();
-      this.#arm();
+      const now = this.#now();
+      this.#covered = now;
+      this.#openBurst(now);
       const scheduler = this.#env.scheduler ?? defaultScheduler;
       const loop = this.#loop;
       this.#timer = scheduler.setInterval(
@@ -765,7 +862,7 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
         this.#guarded(() => {
           if (this.#running && loop === this.#loop) this.#tick();
         }),
-        this.#env.intervalMs ?? 1000,
+        this.#windowMs() / 2,
       );
     } catch (error) {
       this.#report(error);
@@ -783,6 +880,14 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
       }
     }
     this.#timer = null;
+    this.#rest();
+  }
+
+  /** Close the window without a point and stop requesting frames. */
+  #rest(): void {
+    this.#open = undefined;
+    this.#active = false;
+    this.#chain += 1;
     const raf = this.#raf;
     this.#raf = undefined;
     if (raf !== undefined) {
@@ -794,65 +899,193 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
     }
   }
 
-  #arm(): void {
-    const loop = this.#loop;
-    this.#raf = this.#env.requestAnimationFrame?.(() => {
-      // A frame already in flight when its loop stopped (cancelAnimationFrame missing or failed) must not count
-      // or re-arm — not even after a restart, or two loops would run and fps would read double.
-      if (!this.#running || loop !== this.#loop) return;
-      this.#seenFrame = true;
-      this.#frames += 1;
+  #openBurst(now: number): void {
+    this.#burstAt = now;
+    this.#openWindow(now);
+    this.#arm(this.#chain);
+  }
+
+  #openWindow(at: number): void {
+    this.#open = at;
+    this.#frames = 0;
+    this.#continued = false;
+    this.#cold = !this.#seenFrame;
+    this.#proven = false;
+    this.#waited = false;
+  }
+
+  /**
+   * An input while not yet active. The window a burst has open carries on; otherwise one opens. An input delivered
+   * late (the main thread was blocked) opens the window when it HAPPENED, so the point shows the stall. Only a
+   * trusted event is believed: a script can dispatch one that holds any `timeStamp`.
+   */
+  #wake(event: unknown): void {
+    const now = this.#now();
+    const { type, isTrusted, timeStamp } = (event ?? {}) as {
+      type?: unknown;
+      isTrusted?: unknown;
+      timeStamp?: unknown;
+    };
+    const open = this.#open;
+    const cold = open === undefined ? !this.#seenFrame : this.#cold;
+    const proof = isTrusted === true && (!cold || DISCRETE_EVENTS.has(type));
+    const delay = proof && typeof timeStamp === 'number' ? now - timeStamp : 0;
+    const late = delay > STALL_MS && delay < MAX_INPUT_DELAY_MS;
+    const at = late ? Math.max(this.#covered, now - delay) : now;
+    this.#active = true;
+    if (open === undefined) {
+      this.#openWindow(at);
+      this.#proven = late;
+      this.#arm(this.#chain);
+    } else if (
+      late &&
+      (at < open || (this.#cold && !(this.#frames > 0 && this.#firstFrame < at)))
+    ) {
+      this.#open = at;
+      this.#proven = true;
+    }
+  }
+
+  #arm(chain: number): void {
+    const callback = (): void => {
+      // A frame already in flight when its chain ended (cancelAnimationFrame missing or failed) must not count or
+      // re-arm, or two chains would run and fps would read double.
+      if (chain !== this.#chain) return;
       try {
-        this.#arm();
+        this.#arm(chain); // first: a failing clock then costs one frame, not the chain
+        const now = this.#now();
+        if (!Number.isFinite(now)) return;
+        if (this.#frames === 0) this.#firstFrame = now;
+        this.#lastFrame = now;
+        this.#frames += 1;
+        this.#seenFrame = true;
       } catch (error) {
         this.#report(error);
       }
-    });
+    };
+    try {
+      this.#raf = this.#env.requestAnimationFrame?.(callback);
+    } catch (error) {
+      this.#rest(); // no chain: rest, so the next input or burst starts one
+      throw error;
+    }
+  }
+
+  /**
+   * The rate of the open window at `now`, over its real elapsed time. Frames are timed from the first to the last,
+   * so a window that opened or closed between two frames does not read low. A gap at either end longer than
+   * {@link STALL_MS}, and than three of the window's own frame intervals (a throttled page), is a stall and stays in
+   * the measured time. `undefined` when no time can be measured.
+   */
+  #rate(open: number, now: number): { fps: number; end: number } | undefined {
+    if (!Number.isFinite(now - open)) return undefined;
+    const frames = this.#frames;
+    if (frames === 0) return now > open ? { fps: 0, end: now } : undefined;
+    const first = this.#firstFrame;
+    const last = this.#lastFrame;
+    const gap = Math.max(STALL_MS, frames > 1 ? (3 * (last - first)) / (frames - 1) : 0);
+    const aligned = !this.#proven && (this.#cold || (!this.#continued && first - open <= gap));
+    let start = aligned ? first : open;
+    let end = now - last > gap ? now : last;
+    let intervals = aligned ? frames - 1 : frames;
+    // One frame and no interval: it did run, so it is not 0.
+    if (intervals === 0) [start, end, intervals] = [open, now, frames];
+    return { fps: Math.round(((intervals * 1000) / (end - start)) * 10) / 10, end };
+  }
+
+  /** How old the window is: from its first frame when a late one proves nothing, else from its opening. */
+  #age(open: number, now: number): number {
+    if (!this.#cold || this.#proven) return now - open;
+    return this.#frames > 0 ? now - this.#firstFrame : 0;
+  }
+
+  /** Too few frames for a steady rate (a throttled page), and the window may still wait for more. */
+  #waitsForFrames(age: number, half: number): boolean {
+    return this.#frames < MIN_FRAMES && age < MAX_BURST_LENGTHS * half;
+  }
+
+  /** Account for the open window's point: where its time ended, and the value to emit (if any). */
+  #finish(open: number, now: number): { end: number; fps: number | undefined } {
+    const rate = this.#rate(open, now);
+    const end = rate?.end ?? now;
+    this.#covered = end;
+    // The first window without a frame after frames flowed is 0; a continuing stall then waits for one.
+    const fps = rate?.fps;
+    if (fps !== undefined && this.#frames === 0) this.#seenFrame = false;
+    return { end, fps };
+  }
+
+  /** Emitted LAST by a tick: a subscriber may unsubscribe, resubscribe or dispatch input from inside. */
+  #publishRate(fps: number | undefined): void {
+    if (fps !== undefined) this.emit('frameRate', fps); // the emitter isolates and reports a throwing consumer
   }
 
   /**
    * The rate of the frames counted in the CURRENT (partial) window, for a consumer that must close a recording before the
-   * next tick does. It is a probe: it emits nothing and consumes nothing, so the tick still rates the whole window. Undefined
-   * unless the loop is running (visible), a frame has been seen (a stalled stretch with no frames ever is not a rate),
-   * the clock is readable, and the window is at least MIN_PARTIAL_WINDOW_MS (500 ms) long (a handful of milliseconds
-   * holds one frame or none, which would read as a wild rate). A window not aligned to frame boundaries is off by up to one
-   * frame (`frames` is a count), so the reading is within 1000 / MIN_PARTIAL_WINDOW_MS = 2 fps of the true rate. Unlike a lag stall (a one-off block that must
-   * be reported once, see `sampleLag`), a rate over a window is a level, so when recording continues the next tick's rate over
-   * the whole window overlaps this one in time; restarting the window would make that tick rate a few milliseconds of frames.
+   * next tick does. It is a probe: it emits nothing and consumes nothing, so the tick still rates the whole window.
+   * Undefined while resting or hidden, before any frame, when the clock is unreadable, and for a window younger than
+   * {@link MIN_PARTIAL_WINDOW_MS} (a handful of milliseconds holds one frame or none, which would read as a wild rate).
    */
   sampleFrameRate(): number | undefined {
-    if (!this.#running || !this.#seenFrame) return undefined;
+    const open = this.#open;
+    if (!this.#running || !this.#seenFrame || open === undefined) return undefined;
     let now: number;
     try {
-      now = (this.#env.now ?? defaultNow)();
+      now = this.#now();
     } catch (error) {
       this.#report(error);
       return undefined;
     }
-    const elapsed = now - this.#windowStart;
-    if (!(elapsed >= MIN_PARTIAL_WINDOW_MS) || !Number.isFinite(elapsed)) return undefined;
-    return Math.round(((this.#frames * 1000) / elapsed) * 10) / 10;
+    if (!(this.#age(open, now) >= MIN_PARTIAL_WINDOW_MS)) return undefined;
+    return this.#rate(open, now)?.fps;
   }
 
   #tick(): void {
     let now: number;
     try {
-      now = (this.#env.now ?? defaultNow)();
+      now = this.#now();
     } catch (error) {
-      this.#report(error); // an unreadable clock skips this window
+      this.#report(error); // an unreadable clock skips this tick
       return;
     }
-    const elapsed = now - this.#windowStart;
-    if (!(elapsed > 0)) return; // a zero-length (or non-finite) window has no rate
-    if (!this.#seenFrame) {
-      this.#windowStart = now; // the stalled stretch must not dilute the first measured window
+    if (!Number.isFinite(now)) return;
+    const length = this.#windowMs();
+    if (this.#input) {
+      this.#input = false;
+      this.#inputAt = now;
+    }
+    const open = this.#open;
+    if (open === undefined) {
+      // A NaN or future burst time (an unreadable or stepped-back clock) must not silence the bursts.
+      const since = now - this.#burstAt;
+      if (!(since >= 0 && since < 5 * length - (1 - TIMER_SLACK) * length)) this.#openBurst(now);
       return;
     }
-    const fps = Math.round(((this.#frames * 1000) / elapsed) * 10) / 10;
-    if (this.#frames === 0) this.#seenFrame = false;
-    this.#frames = 0;
-    this.#windowStart = now;
-    this.emit('frameRate', fps); // the emitter isolates and reports a throwing consumer
+    if (this.#frames === 0 && !this.#seenFrame) {
+      // Nothing to rate: wait for a frame. The window follows the clock, so a pause in rendering is never part of the
+      // next point. A window a late input proved blocked gets one tick for its first frame to arrive.
+      if (this.#proven && !this.#waited) this.#waited = true;
+      else this.#openWindow(now);
+      return;
+    }
+    const age = this.#age(open, now);
+    const half = (length / 2) * TIMER_SLACK;
+    const quiet = this.#active && now - this.#inputAt >= length * TIMER_SLACK;
+    if (this.#active && !quiet) {
+      if (age < length * TIMER_SLACK || this.#waitsForFrames(age, half)) return;
+      // Carry on: the next window starts where this one's time ended, with the frame chain untouched.
+      const { end, fps } = this.#finish(open, now);
+      this.#openWindow(end);
+      this.#continued = true;
+      this.#publishRate(fps);
+      return;
+    }
+    if (age < half) return; // too young for a rate
+    if (this.#waitsForFrames(age, half)) return;
+    const { fps } = this.#finish(open, now);
+    if (quiet) this.#burstAt = now; // just measured: the next burst is a full pause away
+    this.#rest();
+    this.#publishRate(fps);
   }
 }
 

@@ -152,11 +152,14 @@ describe('FpsProducer', () => {
     const p = new FpsProducer(tracker);
     p.start(sinkOf(out));
     expect(out).toEqual([]);
-    now = 1000;
-    cbs[0]?.();
+    for (const [i, at] of [100, 200, 300, 600].entries()) {
+      now = at;
+      cbs[i]?.();
+    }
     timer?.();
-    expect(out).toEqual([{ name: 'fps', value: 1, hold: false }]);
-    expect(page.doc.count()).toBe(1); // subscribed: the tracker's own visibilitychange (no page-lifecycle tracker)
+    expect(out).toEqual([{ name: 'fps', value: 6, hold: false }]); // three frame intervals in 500 ms
+    // subscribed: the tracker's own visibilitychange and, with no window in this env, its twelve input listeners
+    expect(page.doc.count()).toBe(13);
     p.stop();
     expect(page.doc.count()).toBe(0); // the tracker was released with the last subscriber
     now = 2000;
@@ -195,11 +198,12 @@ describe('FpsProducer.sampleNow (issue #396)', () => {
 
   it('closes the recording with the rate of the partial window, polled (not held)', () => {
     const { p, out, at, frame } = setup();
+    at(100);
     frame();
+    at(600);
     frame();
-    at(500);
     p.sampleNow();
-    expect(out).toEqual([{ name: 'fps', value: 4, hold: false }]);
+    expect(out).toEqual([{ name: 'fps', value: 2, hold: false }]); // one frame interval of 500 ms
   });
 
   it('emits nothing for a window with no frame, a too-short one, or after stop', () => {
@@ -210,7 +214,7 @@ describe('FpsProducer.sampleNow (issue #396)', () => {
     at(100);
     p.sampleNow(); // 100 ms window: too short to rate
     expect(out).toEqual([]);
-    at(1000);
+    at(1400); // 500 ms since the run's first frame
     p.sampleNow();
     expect(out).toHaveLength(1);
     p.stop();
