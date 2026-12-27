@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { getCarrier } from './carrier';
+import { relaunchHost } from './relaunch';
 import { screenTrackerFor } from './screen-state';
 import { forgetSharedRegistries, sharedRegistry } from './shared-registry';
 
@@ -47,6 +48,15 @@ describe('the default global is the one pinned at load (#859)', () => {
       again = getCarrier();
     });
     expect(again).toBe(carrier);
+    expect(looked).toEqual([]);
+  });
+
+  it('relaunchHost() with no remembered or told host picks the same default host as launch (the pinned global)', () => {
+    let chosen: unknown;
+    const looked = underDecoy(() => {
+      chosen = relaunchHost();
+    });
+    expect(chosen).toBe(real);
     expect(looked).toEqual([]);
   });
 

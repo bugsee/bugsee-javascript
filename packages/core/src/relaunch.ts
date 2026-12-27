@@ -1,4 +1,4 @@
-import { normalizeTimeout, reportGuarded } from '@bugsee/util';
+import { normalizeTimeout, PinnedGlobalThis, reportGuarded } from '@bugsee/util';
 import {
   bumpCarrierRelaunchEpoch,
   getCarrier,
@@ -94,7 +94,8 @@ function chooseHost(carrierHost: object | undefined): ChosenHost {
   const told = carrierHost === undefined ? undefined : usableHost(carrierHost);
   if (told !== undefined) return { host: told, notice: undefined };
   const remembered = getCarrier().lastHost;
-  const host = remembered === undefined ? globalThis : usableHost(remembered);
+  // the same default host launch records on (the global captured at load), so a page that re-points `globalThis` cannot split the two (#859)
+  const host = remembered === undefined ? PinnedGlobalThis : usableHost(remembered);
   if (carrierHost !== undefined) {
     const what =
       remembered === undefined
