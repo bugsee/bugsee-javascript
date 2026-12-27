@@ -583,7 +583,7 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
   a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a
   frame it has seen without `allow-scripts` under the rule above for as long as it keeps that browsing context, whatever the attribute says later
-  (a proven report unmasks it by field; a re-inserted element is judged afresh). A `load` does not release the hold: Chromium commits an already started
+  (a proven report unmasks it by field; an element re-inserted in a later task is judged afresh). A `load` does not release the hold: Chromium commits an already started
   navigation with the old flags. Cost: such a frame, widened and then navigated to a document that nothing reports from, stays masked whole.
   A restriction added and widened again within one task is taken from the mutation records' old values. A `load` of the same document (a fragment
   navigation) counts as a load: a reporting frame stays whole until it next reports. Limit: a restriction widened before the composer started

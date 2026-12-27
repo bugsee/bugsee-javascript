@@ -518,7 +518,7 @@ export function createObscuringComposer(opts: {
    *  (or is null) fails closed.
    *  A frame once seen like that is HELD under the same rule for as long as it keeps that browsing context, whatever its attribute says later: the browser applies
    *  a widened attribute only at the next navigation, so the script-less document stays. A `load` is no proof the new flags apply (Chromium commits an already
-   *  started navigation with the old ones), so only a report unmasks it, by field; a new browsing context (a re-inserted element) is judged afresh.
+   *  started navigation with the old ones), so only a report unmasks it, by field; a new browsing context (an element re-inserted in a later task) is judged afresh.
    *  One attribute-selector query per root, plus one for all iframes once a frame has been held. */
   /** The window each held frame element had when it was last seen restrictive (weakly: a removed frame is not kept alive). */
   const held = new WeakMap<ComposerElement, unknown>();
@@ -879,7 +879,10 @@ export function createObscuringComposer(opts: {
     if (stopped) {
       return; // an onError reached from the compose failure stopped the composer: publish nothing after stop() returns
     }
-    if (!composed.some((a) => a.focused === true)) {
+    // the focus baseline is what THIS push claims: a frame focused before it turned masked whole must push again when the focus leaves it
+    if (composed.some((a) => a.focused === true)) {
+      rememberFocus();
+    } else {
       lastFocused = ''; // what was published claims no keyboard: the next frame to take focus is a change (the signature is positional, a replaced frame reads the same)
     }
     try {
@@ -912,10 +915,10 @@ export function createObscuringComposer(opts: {
     }
   };
 
-  /** Is a soft keyboard (possibly) up for a field of THIS frame? From what is stored: own areas, every child's
-   *  areas, and a child that collapsed unread (its focus is unknown, so it is claimed). */
+  /** Is a soft keyboard (possibly) up for a field of THIS frame? From what is stored: the frame element that held the focus at the last push that claimed
+   *  it, own areas, every child's areas, and a child that collapsed unread (its focus is unknown, so it is claimed). */
   const storedFocus = (): boolean => {
-    if (ownAreas.some((a) => a.focused === true)) {
+    if (lastFocused !== '' || ownAreas.some((a) => a.focused === true)) {
       return true;
     }
     for (const areas of childAreas.values()) {
@@ -1109,7 +1112,6 @@ export function createObscuringComposer(opts: {
     }
     staleWins.add(key);
     loadMark.set(key, { n: reportedInstance.get(key), q: reportedSeq.get(key) ?? -1 });
-    rememberFocus(); // the baseline is what this push publishes: focus leaving the frame must push
     source.invalidate();
     emit();
   };
@@ -1580,7 +1582,6 @@ export function createObscuringComposer(opts: {
       }
       startFailed = false;
       syncAttachments(); // the child frames already in the page
-      rememberFocus(); // the baseline is what the first compose below publishes: a blur out of a frame focused at launch must push
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
       // after `load` never pushed at all.

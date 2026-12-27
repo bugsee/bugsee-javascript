@@ -454,3 +454,63 @@ describe('the one set of frames masked whole until they report: silent, sandboxe
     delete (document as unknown as { activeElement?: unknown }).activeElement;
   });
 });
+
+// A frame may hold the focus BEFORE it turns masked whole. That push claims the keyboard, so the focus leaving it afterwards must push again.
+describe('a frame already focused when it turns masked whole pushes when the focus leaves it', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+  const activate = (el: Element) =>
+    Object.defineProperty(document, 'activeElement', { get: () => el, configurable: true });
+  const leave = async () => {
+    activate(document.body);
+    window.dispatchEvent(new Event('focus'));
+    await tick();
+  };
+  afterEach(() => {
+    delete (document as unknown as { activeElement?: unknown }).activeElement;
+  });
+  const focusedWhole = { ...whole, type: 'text', focused: true };
+
+  it('a sandbox attribute added to the focused frame', async () => {
+    const { frame } = reusedWindowFrame(false);
+    const { pushed } = compose();
+    activate(frame);
+    frame.setAttribute('sandbox', 'allow-forms');
+    await tick();
+    expect(pushed[pushed.length - 1]).toEqual([focusedWhole]);
+    await leave();
+    expect(pushed[pushed.length - 1]).toEqual([whole]);
+  });
+
+  for (const [name, turn] of [
+    ['a load', (f: Element) => f.dispatchEvent(new Event('load'))],
+    ['a farewell', () => bubbleBye('a')],
+  ] as const) {
+    it(`${name} of a focused, restricted frame that had reported with proof`, async () => {
+      const { frame, win } = reusedWindowFrame(false);
+      frame.setAttribute('sandbox', 'allow-forms');
+      const { pushed } = compose();
+      bubble(win, [], false, { n: 'a', q: 1, h: 1 });
+      activate(frame);
+      turn(frame);
+      await tick();
+      expect(pushed[pushed.length - 1]).toEqual([focusedWhole]);
+      await leave();
+      expect(pushed[pushed.length - 1]).toEqual([whole]);
+    });
+  }
+
+  it('the whole-page fallback keeps the keyboard flag while a frame masked whole holds the focus', () => {
+    const { frame } = reusedWindowFrame(false);
+    frame.setAttribute('sandbox', 'allow-forms');
+    const { c } = compose({ onError: () => {} });
+    activate(frame);
+    c.refresh();
+    frame.getBoundingClientRect = () => {
+      throw new Error('gone');
+    };
+    expect(c.snapshot()).toEqual([expect.objectContaining({ type: 'text', focused: true })]);
+  });
+});
+const bubbleBye = (n: string) => {
+  window.dispatchEvent(new MessageEvent('message', { data: { __bugsee_secure_bubble_bye: 1, n } }));
+};
