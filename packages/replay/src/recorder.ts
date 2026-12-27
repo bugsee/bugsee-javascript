@@ -432,6 +432,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       // (the Bugsee rrweb fork, `bugsee-port-2.2.0-iframe-block`), and the guard above removes anything of a
       // blocked iframe that reaches `emit` regardless (fail-closed, independent of the recorder).
       recordCrossOriginIframes: false,
+      // HTML comments are not recorded: they are recorded raw whatever the masking says, and a replay draws none. A skipped
+      // node has no id, so later changes to it are skipped too, and siblings are placed against the next recorded one.
+      slimDOMOptions: { comment: true },
       emit: (event) => {
         // rrweb takes its own static-interval checkout synchronously right after this callback, and it never stamps a `tel`/`hidden`
         // flip: stamp whatever is recorded but not yet delivered before it does (an empty `takeRecords()` is the common case).

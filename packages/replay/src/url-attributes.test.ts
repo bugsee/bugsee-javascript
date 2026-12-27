@@ -433,7 +433,7 @@ describe('scrubEventUrls: FullSnapshot', () => {
       href: 'mailto:a@b.com',
       poster: 'blob:https://a/uuid?x=1',
       alt: 'key=SECRET1',
-      title: 'https://a/?code=SECRET2',
+      title: 'see https://a/?code=SECRET2',
     };
     const event = snapshot(el(attributes));
     expect(scrubEventUrls(event)).toBe(event);

@@ -242,6 +242,7 @@ describe('createReplayCaptureProvider', () => {
     expect(o?.maskAllText).toBe(true);
     expect(o?.checkoutEveryNms).toBe(30_000);
     expect(o?.recordCrossOriginIframes).toBe(false);
+    expect(o?.slimDOMOptions).toEqual({ comment: true });
     expect(typeof o?.emit).toBe('function');
   });
 
