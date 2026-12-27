@@ -365,3 +365,152 @@ describe('with maskSilentFrames an attachment is not a report (#893)', () => {
     expect(c.snapshot()).toEqual([whole]);
   });
 });
+
+// One set is masked whole until a report covers it: silent, sandboxed or held (#879) and stale (#893) frames. A report covers a sandboxed or held frame only
+// with the proof that its script receives events (#895), and no report older than the event that made a frame stale covers it.
+describe('the one set of frames masked whole until they report: silent, sandboxed, held and stale together', () => {
+  const HEARD = { h: 1 };
+  const second = (sandbox: string | null) => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    if (sandbox !== null) {
+      el.setAttribute('sandbox', sandbox);
+    }
+    el.getBoundingClientRect = () => ({ top: 500, left: 40, bottom: 800, right: 340 }) as DOMRect;
+    Object.defineProperty(el, 'offsetWidth', { value: 300 });
+    Object.defineProperty(el, 'offsetHeight', { value: 300 });
+    Object.defineProperty(el, 'contentDocument', { value: null, configurable: true });
+    const win = { parent: window };
+    Object.defineProperty(el, 'contentWindow', { value: win, configurable: true });
+    return { el, win };
+  };
+  const wholeSecond = { type: 'hidden', top: 500, left: 40, bottom: 800, right: 340 };
+  /** The password field of the attached document, placed through its frame element. */
+  const FIELD = { type: 'text', top: 62, left: 62, bottom: 92, right: 162 };
+
+  it('default mode: a stale frame and a sandboxed frame are both masked whole, each once', () => {
+    const { fire } = reusedWindowFrame();
+    second('allow-forms');
+    const { c } = compose();
+    expect(c.snapshot()).toEqual([FIELD, wholeSecond]);
+    fire('pagehide');
+    expect(c.snapshot()).toEqual([whole, wholeSecond]);
+  });
+
+  it('default mode: a stale frame and a HELD frame (its sandbox removed) are both masked whole', () => {
+    const { fire } = reusedWindowFrame();
+    const { el } = second('allow-forms');
+    const { c } = compose();
+    el.removeAttribute('sandbox');
+    fire('pagehide');
+    expect(c.snapshot()).toEqual([whole, wholeSecond]);
+  });
+
+  it('maskSilentFrames: a silent frame and a sandboxed one are masked whole once each, and a report lifts only what it covers', () => {
+    const first = reusedWindowFrame(false);
+    const other = second('allow-forms');
+    const { c } = compose({ maskSilentFrames: true });
+    expect(c.snapshot()).toEqual([whole, wholeSecond]);
+    bubble(first.win, [], true);
+    bubble(other.win, [], false); // no proof: the sandboxed one stays
+    expect(c.snapshot()).toEqual([wholeSecond]);
+    bubble(other.win, [], false, HEARD);
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('a frame that is BOTH sandboxed and stale: whole once, no old areas, lifted only by a report that is newer AND proven', () => {
+    const { frame, win, fire } = reusedWindowFrame();
+    const { c } = compose();
+    fire('pagehide'); // stale: the attached document is leaving
+    frame.setAttribute('sandbox', 'allow-forms');
+    expect(c.snapshot()).toEqual([whole]);
+    bubble(win, [A], true, { n: 'x', q: 1 }); // newer than the pagehide, but no proof
+    expect(c.snapshot()).toEqual([whole]);
+    bubble(win, [A], true, { n: 'x', q: 2, ...HEARD });
+    expect(c.snapshot()).toEqual([PLACED_A]);
+    // and stale again (the frame loads another document): the proven report of the old one no longer covers it
+    frame.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual([whole]);
+    bubble(win, [A], true, { n: 'x', q: 2, ...HEARD }); // not newer than that load
+    expect(c.snapshot()).toEqual([whole]);
+    bubble(win, [A], true, { n: 'x', q: 3, ...HEARD });
+    expect(c.snapshot()).toEqual([PLACED_A]);
+  });
+
+  it('default mode: focus moving between a stale frame and a sandboxed one pushes each time, and leaving both does too', async () => {
+    const { frame, fire } = reusedWindowFrame();
+    const other = second('allow-forms');
+    const { pushed } = compose();
+    fire('pagehide');
+    const focusOn = async (el: Element) => {
+      Object.defineProperty(document, 'activeElement', { get: () => el, configurable: true });
+      window.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 10));
+      return pushed[pushed.length - 1];
+    };
+    const focused = (rect: object) => ({ ...rect, type: 'text', focused: true });
+    expect(await focusOn(frame)).toEqual([focused(whole), wholeSecond]);
+    expect(await focusOn(other.el)).toEqual([whole, focused(wholeSecond)]);
+    expect(await focusOn(document.body)).toEqual([whole, wholeSecond]);
+    delete (document as unknown as { activeElement?: unknown }).activeElement;
+  });
+});
+
+// A frame may hold the focus BEFORE it turns masked whole. That push claims the keyboard, so the focus leaving it afterwards must push again.
+describe('a frame already focused when it turns masked whole pushes when the focus leaves it', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+  const activate = (el: Element) =>
+    Object.defineProperty(document, 'activeElement', { get: () => el, configurable: true });
+  const leave = async () => {
+    activate(document.body);
+    window.dispatchEvent(new Event('focus'));
+    await tick();
+  };
+  afterEach(() => {
+    delete (document as unknown as { activeElement?: unknown }).activeElement;
+  });
+  const focusedWhole = { ...whole, type: 'text', focused: true };
+
+  it('a sandbox attribute added to the focused frame', async () => {
+    const { frame } = reusedWindowFrame(false);
+    const { pushed } = compose();
+    activate(frame);
+    frame.setAttribute('sandbox', 'allow-forms');
+    await tick();
+    expect(pushed[pushed.length - 1]).toEqual([focusedWhole]);
+    await leave();
+    expect(pushed[pushed.length - 1]).toEqual([whole]);
+  });
+
+  for (const [name, turn] of [
+    ['a load', (f: Element) => f.dispatchEvent(new Event('load'))],
+    ['a farewell', () => bubbleBye('a')],
+  ] as const) {
+    it(`${name} of a focused, restricted frame that had reported with proof`, async () => {
+      const { frame, win } = reusedWindowFrame(false);
+      frame.setAttribute('sandbox', 'allow-forms');
+      const { pushed } = compose();
+      bubble(win, [], false, { n: 'a', q: 1, h: 1 });
+      activate(frame);
+      turn(frame);
+      await tick();
+      expect(pushed[pushed.length - 1]).toEqual([focusedWhole]);
+      await leave();
+      expect(pushed[pushed.length - 1]).toEqual([whole]);
+    });
+  }
+
+  it('the whole-page fallback keeps the keyboard flag while a frame masked whole holds the focus', () => {
+    const { frame } = reusedWindowFrame(false);
+    frame.setAttribute('sandbox', 'allow-forms');
+    const { c } = compose({ onError: () => {} });
+    activate(frame);
+    c.refresh();
+    frame.getBoundingClientRect = () => {
+      throw new Error('gone');
+    };
+    expect(c.snapshot()).toEqual([expect.objectContaining({ type: 'text', focused: true })]);
+  });
+});
+const bubbleBye = (n: string) => {
+  window.dispatchEvent(new MessageEvent('message', { data: { __bugsee_secure_bubble_bye: 1, n } }));
+};
