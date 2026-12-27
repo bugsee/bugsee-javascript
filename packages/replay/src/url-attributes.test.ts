@@ -536,6 +536,11 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     return out;
   };
 
+  const escaped = (letter: string): string =>
+    `\\${letter.charCodeAt(0).toString(16).padStart(6, '0')}\r\n`;
+  /** `image-set(` at its longest: 75 characters. */
+  const LONGEST_OPENER = `${[...'image'].map(escaped).join('')}\\-${[...'set'].map(escaped).join('')}(`;
+
   it.each([
     ['unquoted', 'a:url(/b.png?key=S1)', `a:url(/b.png?key=${R})`],
     ['double quoted with blanks', 'a:url( "/b.png?key=S1" )', `a:url( "/b.png?key=${R}" )`],
@@ -622,6 +627,346 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       'two image-sets',
       'a:image-set("/p?key=S1" 1x),image-set("/q?key=S2" 1x)',
       `a:image-set("/p?key=${R}" 1x),image-set("/q?key=${R}" 1x)`,
+    ],
+    [
+      'an unquoted image-set argument is scrubbed (#875)',
+      `a:image-set(/b?key=S1 1x)`,
+      `a:image-set(/b?key=${R} 1x)`,
+    ],
+    [
+      'an unquoted argument glued to a url( ) (the issue shape)',
+      `a:url(/a\\(1)image-set(/b?key=S1)`,
+      `a:url(/a\\(1)image-set(/b?key=${R})`,
+    ],
+    [
+      '-webkit-image-set, unquoted, two arguments',
+      `a:-webkit-image-set(/p?key=S1 1x,/q?code=S2 2x)`,
+      `a:-webkit-image-set(/p?key=${R} 1x,/q?code=${R} 2x)`,
+    ],
+    [
+      'an unquoted argument after a quoted one',
+      `a:image-set("/p.png" 1x, /q?key=S1 2x)`,
+      `a:image-set("/p.png" 1x, /q?key=${R} 2x)`,
+    ],
+    [
+      'an unquoted argument hiding the ? behind a blank-closed escape is replaced whole',
+      `a:image-set(/p\\3f key=S1 1x)`,
+      `a:image-set(${R} 1x)`,
+    ],
+    [
+      'an unquoted data: argument is a path (never an inline image)',
+      `a:image-set(data:x?key=S1 1x)`,
+      `a:image-set(data:x?key=${R} 1x)`,
+    ],
+    [
+      'an unquoted argument ends at a comma',
+      `a:image-set(/p?key=S1,/q.png 1x)`,
+      `a:image-set(/p?key=${R},/q.png 1x)`,
+    ],
+    [
+      'a type() function after an unquoted argument is not scrubbed as one',
+      `a:image-set(/p.png type("image/png"))`,
+      `a:image-set(/p.png type("image/png"))`,
+    ],
+    [
+      'unquoted words that carry nothing are kept',
+      `a:image-set(foo 1x, 2x)`,
+      `a:image-set(foo 1x, 2x)`,
+    ],
+    [
+      'an unquoted argument over the bound is replaced whole',
+      `a:image-set(/p?key=S1${'x'.repeat(8200)} 1x)`,
+      `a:image-set(%3Credacted%3E 1x)`,
+    ],
+    [
+      'an unquoted word that opens a function carries its text too',
+      'a:image-set(/p?key=S1(1x))',
+      `a:image-set(/p?key=${R}(1x))`,
+    ],
+    [
+      'an unquoted argument of exactly the bound is read',
+      `a:image-set(/p?key=S1${'x'.repeat(8192 - 9)} 1x)`,
+      `a:image-set(/p?key=${R} 1x)`,
+    ],
+    [
+      'an unquoted argument one past the bound is replaced whole',
+      `a:image-set(/p?key=S1${'x'.repeat(8193 - 9)} 1x)`,
+      `a:image-set(${R} 1x)`,
+    ],
+    [
+      'a word that ends in an opener keeps the opener for the url pass',
+      'a:image-set(a.png?token=S1url(/p?key=S2) 1x)',
+      `a:image-set(a.png?token=${R}url(/p?key=${R}) 1x)`,
+    ],
+    [
+      'a word that ends in an escaped opener',
+      'a:image-set(/p?key=S1u\\72l(/q?key=S2) 1x)',
+      `a:image-set(/p?key=${R}u\\72l(/q?key=${R}) 1x)`,
+    ],
+    [
+      'a backslash before a newline is not an escape: the word ends there, and the next one is read once',
+      'a:image-set(\\\n;&token=S1 1x)',
+      `a:image-set(\\\n;&token=${R} 1x)`,
+    ],
+    [
+      'an opener in a comment that swallows the real one: the tokenizer pass reads its first word',
+      '/* image-set(( */ a:image-set(/p?key=S1 1x)',
+      `/* image-set(( */ a:image-set(/p?key=${R} 1x)`,
+    ],
+    [
+      'a data: word that holds a scheme:// further on is still read as a path',
+      'a:image-set(data:x?key=S1&u=https://h 1x)',
+      `a:image-set(data:x?key=${R}&u=https://h 1x)`,
+    ],
+    [
+      'the tokenizer pass reads a word that ) ends',
+      '/* image-set(( */ a:image-set(/p?key=S1)',
+      `/* image-set(( */ a:image-set(/p?key=${R})`,
+    ],
+    [
+      'the tokenizer pass reads a word that the end of the text ends',
+      '/* image-set(( */ a:image-set(/p?key=S1',
+      `/* image-set(( */ a:image-set(/p?key=${R}`,
+    ],
+    [
+      'glued blob:// text is read as a path',
+      `a:url(/x)blob://h/p?key=S1;`,
+      `a:url(/x)blob://h/p?key=${R};`,
+    ],
+    [
+      'glued data:// text is read as a path',
+      `a:url(/x)data://h/p?key=S1;`,
+      `a:url(/x)data://h/p?key=${R};`,
+    ],
+    [
+      'a key=value in the authority of glued text',
+      `a:url(/x)y://key=S1/i;`,
+      `a:url(/x)y://key=${R}/i;`,
+    ],
+    [
+      'a key=value behind & in the authority',
+      `a:url(/x)y://h&token=S1;`,
+      `a:url(/x)y://h&token=${R};`,
+    ],
+    [
+      'an unquoted data:// word',
+      `a:image-set(data://x?key=S1 1x)`,
+      `a:image-set(data://x?key=${R} 1x)`,
+    ],
+    [
+      'an unquoted blob:// word',
+      `a:image-set(blob://h/x?key=S1 1x)`,
+      `a:image-set(blob://h/x?key=${R} 1x)`,
+    ],
+    [
+      'an escaped colon does not hide the userinfo of an unquoted word',
+      `a:image-set(https\\://u:pw@h/p 1x)`,
+      `a:image-set(${R} 1x)`,
+    ],
+    ['escaped slashes', `a:image-set(https:\\/\\/u:pw@h/p 1x)`, `a:image-set(${R} 1x)`],
+    ['a hex-escaped scheme letter', `a:image-set(ht\\74 ps://u:pw@h/p 1x)`, `a:image-set(${R} 1x)`],
+    [
+      'a word stops before the backslash of a backslash-newline, so what it continues is still redacted',
+      `a:url(/x)image\\2dset(/p?key=S1\\\nS2;`,
+      `a:url(/x)image\\2dset(/p?key=${R};`,
+    ],
+    ['the same inside a quoted text', `"url("image-set(token=\\\nS1`, `"url("${R}`],
+    [
+      'the search pass reads a word glued to a quote',
+      `a:image-set("/x"/b?key=S1 1x)`,
+      `a:image-set("/x"/b?key=${R} 1x)`,
+    ],
+    [
+      'the search pass reads a word glued to a )',
+      `a:image-set(type("a")/b?key=S1 1x)`,
+      `a:image-set(type("a")/b?key=${R} 1x)`,
+    ],
+    [
+      'a long escaped opener is kept whole for the url passes',
+      `a:image-set(/p?key=S1\\000075\\000072\\00006c(/q?key=S2) 1x)`,
+      `a:image-set(/p?key=${R}\\000075\\000072\\00006c(/q?key=${R}) 1x)`,
+    ],
+    [
+      'text that is not an absolute url is read once, as a path (a scheme:// further on does not make it one)',
+      'a:url(/x)\\//@#x://;',
+      'a:url(/x)\\//@#x://;',
+    ],
+    [
+      'what follows a backslash-newline is not redacted with the word before it',
+      'a:image-set(/p?key=S1\\\nkeep.png 1x)',
+      `a:image-set(/p?key=${R}\\\nkeep.png 1x)`,
+    ],
+    [
+      'the first pass reads no words: a url( pass after it still replaces what it replaced before',
+      'a:zurl(\\?SEC1;image-set(=?key=',
+      `a:zurl(${R}`,
+    ],
+    [
+      'the last pass steps over strings: what was redacted in one is not read again',
+      'a:image\\2d set("{}url(?code=}"',
+      `a:image\\2d set("{}url(?code=${R}`,
+    ],
+    [
+      'the last pass leaves a url( name to the tokenizer, so its body stays one token',
+      '/* image-set(( */ a:image-set(url(a() /p?key=S1)',
+      `/* image-set(( */ a:image-set(url(a() /p?key=${R})`,
+    ],
+    [
+      'the last pass reads a word that ends at a ( or a quote too',
+      '/* image-set(( */ a:image-set(/p?key=S1(1x) /q?key=S2"2x")',
+      `/* image-set(( */ a:image-set(/p?key=${R}(1x) /q?key=${R}"2x")`,
+    ],
+    [
+      'the last pass goes on at a url( so that its body stays one token (a /* in it is no comment)',
+      '/* image-set(( */ a:image-set(url(a/*b) /p?key=S1)',
+      `/* image-set(( */ a:image-set(url(a/*b) /p?key=${R})`,
+    ],
+    [
+      'the opener name is not part of the word that is scrubbed',
+      'a:image-set(x?key=S1&a=url(/q?key=S2) 1x)',
+      `a:image-set(x?key=${R}&a=url(/q?key=${R}) 1x)`,
+    ],
+    [
+      'the last pass goes on at a url( glued behind other text, too',
+      '/* image-set(( */ a:image-set(=url(a/*b) /p?key=S1)',
+      `/* image-set(( */ a:image-set(=url(a/*b) /p?key=${R})`,
+    ],
+    [
+      'under a longer name the tokenizer sees no opener: the search pass reads the word',
+      `a:ximage-set(/p?key=S1 1x)`,
+      `a:ximage-set(/p?key=${R} 1x)`,
+    ],
+    [
+      'in a comment only the search pass reads the word',
+      `/* image-set(/p?key=S1 1x) */`,
+      `/* image-set(/p?key=${R} 1x) */`,
+    ],
+    [
+      'in a string only the search pass reads the word',
+      `--x:"image-set(/p?key=S1 1x)"`,
+      `--x:"image-set(/p?key=${R} 1x)"`,
+    ],
+    [
+      'glued text is read as on main: a later quoted string stays covered (longer name)',
+      `a:ximage-set(url(/x)https\\://u:pw@h(1) "/p?key=S1" 2x)`,
+      `a:ximage-set(url(/x)${R}(1) "/p?key=${R}" 2x)`,
+    ],
+    [
+      'glued text is read as on main: a later quoted string stays covered (comment)',
+      `/* image-set(url(/x)https\\://u:pw@h(1) "/p?key=S1" 2x) */`,
+      `/* image-set(url(/x)${R}(1) "/p?key=${R}" 2x) */`,
+    ],
+    [
+      'escaped slashes of a protocol-relative word',
+      `a:image-set(\\/\\/u:pw@h/i.png 1x)`,
+      `a:image-set(${R} 1x)`,
+    ],
+    ['one escaped slash', `a:image-set(\\//u:pw@h/i.png 1x)`, `a:image-set(${R} 1x)`],
+    ['a hex-escaped slash', `a:image-set(\\2f/u:pw@h/i 1x)`, `a:image-set(${R} 1x)`],
+    [
+      'a filesystem: wrapper does not hide the userinfo',
+      `a:image-set(filesystem:https://u:pw@h/i 1x)`,
+      `a:image-set(filesystem:https://u:${R}@h/i 1x)`,
+    ],
+    [
+      'an escaped slash then an escaped key is a path, not a host',
+      `a:image-set(\\/\\6b ey=S1 1x)`,
+      `a:image-set(${R} 1x)`,
+    ],
+    [
+      'a word that is not an absolute url is read once, as a path',
+      'a:ximage-set(?=//@ 1x)',
+      `a:ximage-set(?=//${R}@ 1x)`,
+    ],
+    [
+      'a scheme:// further on does not make a word an absolute url',
+      'a:ximage-set(#/?=x://@ 1x)',
+      `a:ximage-set(#/?=x://${R}@ 1x)`,
+    ],
+    [
+      'a word without a / that the path read replaces whole keeps the marker intact',
+      'a:image-set(x\\3f key=S1 1x)',
+      `a:image-set(${R} 1x)`,
+    ],
+    [
+      'a tab or a newline ends an unquoted argument',
+      'a:image-set(/p?key=S1\t1x,/q?key=S2\n2x)',
+      `a:image-set(/p?key=${R}\t1x,/q?key=${R}\n2x)`,
+    ],
+    [
+      'a backslash before a CRLF or a form feed is no escape either',
+      'a:image-set(/p?key=S1\\\r\nkeep.png 1x,/q?key=S2\\\fmore.png 2x)',
+      `a:image-set(/p?key=${R}\\\r\nkeep.png 1x,/q?key=${R}\\\fmore.png 2x)`,
+    ],
+    [
+      'the longest escaped opener is found whole behind a word (image-set as six-digit escapes, each closed by CRLF)',
+      `a:image-set(/p?key=S1${LONGEST_OPENER}) 1x)`,
+      `a:image-set(/p?key=${R}${LONGEST_OPENER}) 1x)`,
+    ],
+    [
+      'a ; does not end an unquoted argument',
+      'a:image-set(https://u:p;w@h/i 1x)',
+      `a:image-set(https://u:${R}@h/i 1x)`,
+    ],
+    [
+      'a { does not end an unquoted argument',
+      'a:image-set(https://u:p{w@h/i 1x)',
+      `a:image-set(https://u:${R}@h/i 1x)`,
+    ],
+    [
+      'a } does not end an unquoted argument',
+      'a:image-set(/p?key=S1{S2} 1x)',
+      `a:image-set(/p?key=${R} 1x)`,
+    ],
+    [
+      'a word that is an opener name only',
+      'a:image-set(url(/q?key=S2) 1x)',
+      `a:image-set(url(/q?key=${R}) 1x)`,
+    ],
+    [
+      'a multi-token word ending in ( is scrubbed once',
+      `a:image-set(x?key=S1foo(1) 1x)`,
+      `a:image-set(x?key=${R}(1) 1x)`,
+    ],
+    [
+      'a multi-token path word ending in ( is scrubbed once',
+      `a:image-set(ab.c/x#access_token=T1(1) 1x)`,
+      `a:image-set(ab.c/x#access_token=${R}(1) 1x)`,
+    ],
+    [
+      'an absolute unquoted word keeps its userinfo redacted',
+      `a:image-set(https://u:pw@h.com/i 1x)`,
+      `a:image-set(https://u:${R}@h.com/i 1x)`,
+    ],
+    [
+      'an unclosed unquoted argument at the end of the text',
+      `a:image-set(/p?code=SECRETQ`,
+      `a:image-set(/p?code=${R}`,
+    ],
+    [
+      'an unchanged word glued to an opener changes nothing',
+      `a:image-set(S?Simage-set((`,
+      `a:image-set(S?Simage-set((`,
+    ],
+    [
+      'an upper-case scheme is an absolute url',
+      `a:image-set(HTTPS://u:pw@h.com/i 1x)`,
+      `a:image-set(HTTPS://u:${R}@h.com/i 1x)`,
+    ],
+    [
+      'a scheme with + . - digits',
+      `a:image-set(a+b.c-1://u:pw@h.com/i 1x)`,
+      `a:image-set(a+b.c-1://u:${R}@h.com/i 1x)`,
+    ],
+    [
+      'a single slash after the colon is a path',
+      `a:image-set(https:/u:pw@h.com/i 1x)`,
+      `a:image-set(https:/u:pw@h.com/i 1x)`,
+    ],
+    [
+      'a scheme:// that does not start the word is not an absolute url',
+      `a:image-set(x/https://u:pw@h.com/i 1x)`,
+      `a:image-set(x/https://u:pw@h.com/i 1x)`,
     ],
     ['nothing to scrub', 'a:image-set("/p.png" 1x)', 'a:image-set("/p.png" 1x)'],
     [
@@ -1890,6 +2235,24 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       (n) => `url(/a)${'x'.repeat(n)}`,
       (n) => 'url(/a)b\\75rl('.repeat(Math.ceil(n / 14)),
     ])('text glued to the ) of an unquoted url takes linear time (#836): %s', expectLinear);
+
+    it.each<Shape>([
+      // #875: an unquoted image-set( argument is a word, scrubbed once
+      (n) => `image-set(${'x'.repeat(n)}`,
+      (n) => `image-set(${'x '.repeat(Math.ceil(n / 2))}`,
+      (n) => `image-set(${'x,'.repeat(Math.ceil(n / 2))}`,
+      (n) => `image-set(${'x('.repeat(Math.ceil(n / 2))}`,
+      (n) => `image-set(${'\\'.repeat(n)}`,
+      (n) => `image-set(${'url'.repeat(Math.ceil(n / 3))}(`,
+      (n) => 'image-set(x'.repeat(Math.ceil(n / 11)),
+      (n) => `image-set(${'x'.repeat(n)}(`,
+      (n) => `image-set(${'a.'.repeat(Math.ceil(n / 2))}x(1) 1x) url(/i)`,
+      (n) => `image-set(${'a.'.repeat(Math.ceil(n / 2))}x?key=S(1) 1x)`,
+      (n) => `image-set(${'\\\n'.repeat(Math.ceil(n / 2))}`,
+      // the search pass misses these words (the comment's opener leaves them nested): the last pass reads each once
+      (n) => `/* image-set(( */ image-set(${'a.'.repeat(Math.ceil(n / 2))}x(1)`,
+      (n) => `/* image-set(( */ image-set(${'a.'.repeat(Math.ceil(n / 2))}url(x)`,
+    ])('an unquoted image-set( argument is read once (#875): %s', expectLinear);
 
     it('image-set( honours a backslash outside a string: an escaped quote or paren is not one', () => {
       expect(noRequestedSecret('a:image-set(\\""/q?key=S1" 1x)')).toBe(
