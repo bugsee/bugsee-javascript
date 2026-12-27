@@ -1612,10 +1612,15 @@ function launchCore(
       }, options.onError);
       neverThrow(() => clearCarrierClient(facade, carrier), options.onError);
       neverThrow(() => {
-        for (const key of [carrierKey(carrier), global as object]) {
-          if (weakGet(launchedClients, key) === publicClient) {
-            weakDelete(launchedClients, key);
-          }
+        // Two explicit steps, not `for...of` over an array literal: that would read the page-owned array iterator, and a patched one could skip a key,
+        // leaving the stopped client in the map (a later launch() would be refused as already launched) (#859).
+        const byCarrier = carrierKey(carrier);
+        if (weakGet(launchedClients, byCarrier) === publicClient) {
+          weakDelete(launchedClients, byCarrier);
+        }
+        const byGlobal = global as object;
+        if (weakGet(launchedClients, byGlobal) === publicClient) {
+          weakDelete(launchedClients, byGlobal);
         }
       }, options.onError);
       // The binding cannot be removed — the session behind it goes inert instead, so a page script

@@ -5915,6 +5915,26 @@ describe('webview launch lifecycle', () => {
     expect(repeat.isLaunched()).toBe(true);
   });
 
+  it('stop() releases the repeat-launch handle even when the page patched the array iterator after load (#859)', async () => {
+    const fake = fakeGlobal();
+    const carrier = {};
+    const a = launch('tok', baseOptions({ global: fake.global, carrier }));
+    const iteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as { next: () => unknown };
+    const original = iteratorProto.next;
+    iteratorProto.next = () => ({ done: true, value: undefined }); // a page iterator that yields nothing
+    try {
+      await a.stop();
+    } finally {
+      iteratorProto.next = original;
+    }
+    const onError = vi.fn();
+    const b = track('tok', baseOptions({ global: fake.global, carrier, onError }));
+    expect(onError).not.toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/more than once/) }),
+    );
+    expect(b.isLaunched()).toBe(true);
+  });
+
   it('the owning stop() still clears the slot', async () => {
     const carrier = {};
     const a = launch('tok', baseOptions({ carrier }));
