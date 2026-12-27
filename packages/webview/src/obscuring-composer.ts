@@ -1228,6 +1228,9 @@ export function createObscuringComposer(opts: {
       if (typeof data.n === 'string') {
         for (const win of childAreas.keys()) {
           if (reportedInstance.get(win as object) === data.n) {
+            if (attachments.isCurrent(win, documentOf(win))) {
+              break; // a late one (another process): the parent already reads the document shown now, and nothing would lift the mask on a page that stays as it is
+            }
             staleWins.add(win as object);
             // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
             loadMark.set(win as object, { n: data.n, q: reportedSeq.get(win as object) ?? -1 });

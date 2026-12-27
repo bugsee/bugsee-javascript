@@ -12,7 +12,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
 
 const ENGINES = [
-  { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
+  {
+    name: 'Chromium',
+    launch: () => chromium.launch({ headless: true, args: ['--site-per-process'] }),
+  },
   { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
   { name: 'WebKit', launch: () => webkit.launch() },
 ] as const;
@@ -50,6 +53,12 @@ const covers = (areas: Area[]): boolean =>
       a.bottom >= NEW_FIELD.bottom,
   );
 
+const BY_FIELD = expect.objectContaining({
+  type: 'text',
+  left: NEW_FIELD.left,
+  top: NEW_FIELD.top,
+});
+
 describe.each(ENGINES)('a frame leaving for a document with no script - real $name', (engine) => {
   let outDir = '';
   let full: Shipped;
@@ -60,7 +69,7 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
   const hung: Array<{ destroy(): void }> = [];
   let topBody = '';
 
-  const serve = async (): Promise<string> => {
+  const serve = async (host: string): Promise<string> => {
     const server = createServer((req, res) => {
       if (req.url === '/hang') {
         hung.push(res);
@@ -78,15 +87,16 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
     });
     servers.push(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return `http://${host}:${(server.address() as AddressInfo).port}`;
   };
 
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-departed-'));
     full = await buildShipped(outDir);
     frame = await buildShipped(outDir, FRAME_NAME);
-    origins.same = await serve();
-    origins.cross = await serve();
+    // two SITES, not only two origins: Chromium then runs them in two processes
+    origins.same = await serve('127.0.0.1');
+    origins.cross = await serve('localhost');
     browser = await engine.launch();
   }, 180_000);
   afterAll(async () => {
@@ -172,6 +182,10 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
             if (next === 'cross') {
               // unreadable and silent: masked whole for as long as it is there
               expect(await snapshot(page)).toEqual([expect.objectContaining(WHOLE)]);
+            } else {
+              // readable: the parent attaches and masks its field, not the whole frame
+              await expect.poll(() => snapshot(page), { timeout: 15_000 }).toEqual([BY_FIELD]);
+              expect(await lastPush(page)).toEqual([BY_FIELD]);
             }
           } finally {
             await page.close();
@@ -180,4 +194,28 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
       }
     }
   }
+
+  // The old document's process is busy when the next one commits, so its farewell arrives AFTER the parent has attached to the new document.
+  it('a farewell that arrives late leaves a readable document masked by field', async () => {
+    const page = await boot('cross');
+    try {
+      await page.frames()[1]?.evaluate(() => {
+        setTimeout(() => {
+          const until = performance.now() + 500;
+          while (performance.now() < until) {
+            // busy
+          }
+        }, 30);
+      });
+      await page.waitForTimeout(80);
+      await page.evaluate((url) => {
+        (document.getElementById('child') as HTMLIFrameElement).src = url;
+      }, `${origins.same}/done`);
+      await page.waitForTimeout(2000);
+      expect(await snapshot(page)).toEqual([BY_FIELD]);
+      expect(await lastPush(page)).toEqual([BY_FIELD]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
 });

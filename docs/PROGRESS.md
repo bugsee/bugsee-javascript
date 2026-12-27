@@ -8,7 +8,7 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## A departed frame keeps no old areas (#896)
 
-The farewell of a frame script is honoured in every mode, not only under `maskSilentFrames`: the frame is masked whole until a report of its next document. Before, a navigation to a document with no script kept the previous rects (published beta.11 too). Real-browser test: `webview-departed-frames.browser.e2e.ts` (Chromium, Firefox, WebKit). The parent does not see a farewell that a framed page swallows with `stopImmediatePropagation` from a listener registered before the frame script (none at document start).
+The farewell of a frame script is honoured in every mode, not only under `maskSilentFrames`: the frame is masked whole until a report of its next document. Before, a navigation to a document with no script kept the previous rects (published beta.11 too). Real-browser test: `webview-departed-frames.browser.e2e.ts` (Chromium, Firefox, WebKit). A farewell is not seen where a listener ahead of the frame script stops it (none at document start), or where the browser gives up on a busy old process: the old areas then stay, as before.
 
 ## 2026-12-27 — trackers: `fps` no longer runs a permanent frame loop (#914)
 
