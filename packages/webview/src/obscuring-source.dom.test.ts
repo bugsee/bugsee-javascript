@@ -297,6 +297,39 @@ describe('the secure-input latch (show-password toggle)', () => {
     }
   });
 
+  it('stop() forgets the lease deadline: a restarted source does not keep sampling for a lease it never swapped (#884)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    useReplacementClock(() => Date.now());
+    try {
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      );
+      document.body.innerHTML = '<div id="row"><input type="password"></div>';
+      const src = createObscuringSource({ document: document as never, onChange: () => undefined });
+      src.start();
+      const row = document.getElementById('row') as HTMLElement;
+      const old = row.firstElementChild as Element;
+      row.appendChild(document.createElement('input'));
+      old.remove();
+      await vi.advanceTimersByTimeAsync(0); // a swap: the lease pulse is armed
+      src.stop();
+      src.start();
+      document.dispatchEvent(new Event('animationstart'));
+      document.dispatchEvent(new Event('animationend')); // one settled sample, then it must stop
+      await vi.advanceTimersByTimeAsync(1300); // (the latch's own sweep is due by now; only a stale lease deadline could keep a sample armed)
+      const pending = vi.getTimerCount();
+      src.stop();
+      expect(pending).toBe(0);
+    } finally {
+      useReplacementClock(undefined);
+      vi.useRealTimers();
+    }
+  });
+
   it('a password field flipped to text AND removed in the same batch, never collected, still latches its replacement (#773)', async () => {
     document.body.innerHTML = '<div id="row"><input type="password"></div>';
     const src = createObscuringSource({ document: document as never, onChange: () => undefined });

@@ -398,6 +398,66 @@ describe('what is NOT a replacement (no over-masking)', () => {
       expect(isLatchedSensitiveInput(later)).toBe(false); // but never for good
     });
 
+    // Round 3: a signup form (password + confirm) re-rendered whole TWICE. The revealed field is only leased after the first re-render, but
+    // that lease is HELD by the secret's value (not by the clock), so the second re-render must still read it as the secret, not as a
+    // bystander: main latched what carried its value for good, and the branch must never release what main kept masked.
+    describe('a lease held by a real lost value is the secret, not a bystander (signup form re-rendered twice)', () => {
+      const signup = (gap: number, confirmValue: string) => {
+        const doc = documentNode();
+        const withValue = (f: Fake, value: string) => {
+          (f as unknown as { value: string }).value = value;
+          return f;
+        };
+        const old = make('form', {}, [
+          withValue(input({ type: 'password' }), 'hunter2'),
+          withValue(input({ type: 'password' }), confirmValue),
+        ]);
+        const revealed = input({ type: 'text' }); // keyless; the framework writes its value a task later
+        const first = make('form', {}, [
+          revealed,
+          withValue(input({ type: 'password' }), confirmValue),
+        ]);
+        rewrite(doc, old, first);
+        withValue(revealed, 'hunter2');
+        advance(gap);
+        const revealed2 = withValue(input({ type: 'text' }), 'hunter2'); // carries the value when it is inserted
+        const second = make('form', {}, [
+          revealed2,
+          withValue(input({ type: 'password' }), confirmValue),
+        ]);
+        rewrite(doc, first, second);
+        return revealed2;
+      };
+
+      it.each([
+        400, 1300, 1800,
+      ])('re-rendered again after %i ms (confirm empty or filled): latched for good', (gap) => {
+        for (const confirm of ['', 'x']) {
+          const revealed2 = signup(gap, confirm);
+          advance(3000);
+          latchSensitiveReplacements([]);
+          expect(isLatchedSensitiveInput(revealed2)).toBe(true);
+          advance(3000);
+          latchSensitiveReplacements([]);
+          expect(isLatchedSensitiveInput(revealed2)).toBe(true);
+          forgetRecentReplacements();
+        }
+      });
+    });
+
+    it('the weak marks are forgotten with the losses they belong to (nothing of a page is kept past the window)', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'b' });
+      latchSensitiveInputWhile(bystander, () => true);
+      latchSensitiveReplacements([
+        removal(doc, div(input({ type: 'password', id: 'p' }), bystander, div())),
+      ]);
+      expect(rememberedReplacementCount()).toBeGreaterThan(0);
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(0);
+    });
+
     it('a lease-masked field with NO password beside it is taken for the revealed secret, as before: re-rendered, it is latched for good', () => {
       const doc = documentNode();
       const old = input({ type: 'password' });

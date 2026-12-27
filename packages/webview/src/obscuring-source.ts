@@ -431,6 +431,7 @@ export function createObscuringSource(opts: {
       clearTimeout(timer as number);
       timer = undefined;
       until = 0;
+      leaseUntil = 0;
       running = 0;
       lastSig = undefined;
       lastFocusEvent = undefined; // an Event keeps its target alive

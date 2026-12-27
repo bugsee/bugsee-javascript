@@ -352,7 +352,7 @@ interface Memory {
    * of its own plain text field for ever (#884). A strong loss of the same key / field takes the mark off.
    */
   weak: Set<unknown>;
-  /** The removed secret fields themselves, to compare a replacement's value with (never copied: the value is read at the match and dropped). */
+  /** The removed secret fields themselves, to compare a replacement's value with (held until it expires; a lease holds only the secret values as plain strings, read when the swap is matched). */
   lostFields: Map<unknown, number>;
   /**
    * By node, in order of first sight, renewed when seen again (so the oldest are first and expiry stops at the first live one). The
@@ -388,7 +388,8 @@ export function rememberedReplacementCount(): number {
         memory.evicted.size +
         memory.evictedUnder.size +
         memory.lostKeys.size +
-        memory.lostFields.size;
+        memory.lostFields.size +
+        memory.weak.size;
 }
 
 /** Can this added node hold an input? Text nodes and primitives cannot: they are not remembered. An unreadable node might. */
@@ -770,6 +771,12 @@ const realValues = (mem: Memory): string[] => {
   return values;
 };
 
+/** Per leased input: does a real lost key or value (not the clock) hold its lease right now? Weak: nothing of a page is retained. */
+const leaseHeldByLoss = new WeakMap<object, () => boolean>();
+
+/** Is the leased field the secret itself (its lease is held by a real loss), as against a bystander the clock alone masks? Throws as its reads do: the removal loop's own catch reads an unreadable field as a secret (fail closed). */
+const isHeldByLoss = (field: unknown): boolean => leaseHeldByLoss.get(field as object)?.() === true;
+
 /** Does the input carry one of these values? Unreadable: it may. */
 const carriesValueOf = (values: readonly string[], input: unknown): boolean => {
   try {
@@ -833,13 +840,11 @@ const take = (mem: Memory, input: unknown, now: number, forGood = false): void =
     // the secrets themselves (not the weak losses): a value set on the input AFTER the swap was matched (a framework writes it a task
     // later) is the secret's, and keeps it latched past the lease
     const lostValues = realValues(mem);
-    latchSensitiveInputWhile(
-      input,
-      () =>
-        clockNow() - now <= LATCH_LEASE_MS ||
-        keysOf(input).some((key) => lostKeys.includes(key)) ||
-        carriesValueOf(lostValues, input),
-    );
+    // what holds the lease besides the clock: a real lost key, or the secret's own value
+    const heldByLoss = (): boolean =>
+      keysOf(input).some((key) => lostKeys.includes(key)) || carriesValueOf(lostValues, input);
+    leaseHeldByLoss.set(input as object, heldByLoss);
+    latchSensitiveInputWhile(input, () => clockNow() - now <= LATCH_LEASE_MS || heldByLoss());
   } catch {
     latchSensitiveInput(input); // unreadable: latch it regardless
   }
@@ -958,9 +963,9 @@ export function latchSensitiveReplacements(
         // same removed node it is a bystander (the page's own text field): counting it would make the page read as a lone field to
         // toggle, and remembering its keys / value would latch the next page's field FOR GOOD, renewed by every rewrite (#884). So it is
         // only a WEAK loss (it still hands a lease on). With no real secret beside it, it may BE the revealed one and counts in full.
-        const real = masked.filter((field) => !isLatchLeased(field));
+        const real = masked.filter((field) => !isLatchLeased(field) || isHeldByLoss(field));
         const secrets = real.length > 0 ? real : masked;
-        const bystanders = real.length > 0 ? masked.filter((field) => isLatchLeased(field)) : [];
+        const bystanders = real.length > 0 ? masked.filter((field) => !real.includes(field)) : [];
         if (secrets.length === 0) {
           continue;
         }
@@ -973,7 +978,7 @@ export function latchSensitiveReplacements(
           controls: (before?.controls ?? 0) + secrets.length,
         });
         for (const [fields, weak] of [
-          [bystanders, true], // first: a real loss of the same key / field takes the weak mark off
+          [bystanders, true],
           [secrets, false],
         ] as const) {
           for (const field of fields) {
