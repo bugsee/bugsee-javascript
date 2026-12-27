@@ -4,6 +4,7 @@ import { resetUiTracker, type UiEnv, UiTracker, uiTrackerFor } from './ui-tracke
 function mkTarget() {
   const listeners = new Map<string, Set<(e?: unknown) => void>>();
   const added = new Map<string, unknown>();
+  const removedWith = new Map<string, unknown>();
   const set = (t: string) => {
     let s = listeners.get(t);
     if (s === undefined) {
@@ -18,7 +19,11 @@ function mkTarget() {
       added.set(t, options);
     },
     options: (t: string) => added.get(t),
-    removeEventListener: (t: string, l: (e?: unknown) => void) => void listeners.get(t)?.delete(l),
+    removedOptions: (t: string) => removedWith.get(t),
+    removeEventListener: (t: string, l: (e?: unknown) => void, options?: unknown) => {
+      removedWith.set(t, options);
+      listeners.get(t)?.delete(l);
+    },
     fire: (t: string, e?: unknown) =>
       void [...(listeners.get(t) ?? [])].forEach((l) => {
         const plain =
@@ -923,6 +928,10 @@ describe('UiTracker frameRate', () => {
     }
     off();
     expect(w.win.total()).toBe(0);
+    // A real target keeps a capture listener whose removal does not say `capture`.
+    for (const type of INPUTS) {
+      expect(w.win.removedOptions(type)).toEqual({ capture: true, passive: true });
+    }
   });
 
   it('listens on the document when the window cannot; an input while hidden starts nothing', () => {

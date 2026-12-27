@@ -589,7 +589,10 @@ A `launch()` is a repeat, ignored, in two cases: (1) while another `launch()` of
   unreadable) document releases the attachment and is accepted, and a report for the same readable document is ignored (#881). An
   attachment whose frame turned unreadable, or whose window fired a trusted `pagehide`, is stale: the frame is masked whole until a report
   of its current document arrives (or a new same-origin document is attached to, or a back/forward-cache restore brings the attached one back);
-  old areas are never kept. With `maskSilentFrames` the
+  old areas are never kept. The same holds for a frame that reported through its OWN script (#896): its farewell (`pagehide`), honoured in every
+  mode, masks it whole until a report of its next document, which may run no script at all (a readable one is attached to and lifts it; a farewell
+  that arrives after that attachment, from a slower process, is ignored). KNOWN LIMIT, older than #896: where the browser stops waiting for a busy
+  old process (measured in Chromium with a 1.5 s task), no `pagehide` runs, and an unreadable next document with no script keeps the old areas. With `maskSilentFrames` the
   parent does not attach at all (an attachment is no report: it cannot see into a closed shadow root or know a text input was a password).
   BEHAVIOUR CHANGE in the default mode (#893): a frame the parent had attached to, which then shows an unreadable document with no script of
   ours, is now masked whole until it reports. It used to be legible.

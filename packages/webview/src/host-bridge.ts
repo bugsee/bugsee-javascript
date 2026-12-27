@@ -316,7 +316,12 @@ export function createHostBridge(opts?: {
     }
   };
   let flushing = false;
-  const flush = (sink: (raw: string) => void, inFlight?: { raw: string | undefined }): void => {
+  /** `again`: this flush follows one during which the session ended, and no further one follows it. */
+  const flush = (
+    sink: (raw: string) => void,
+    inFlight?: { raw: string | undefined },
+    again = false,
+  ): void => {
     if (flushing) {
       // A retry that fired from inside the sink (a page timer run synchronously): a nested flush would take the next session's rows while this
       // one's batch is still being sent and interleave them. It is dropped, not queued: what it would send is what the outer flush is sending,
@@ -408,7 +413,7 @@ export function createHostBridge(opts?: {
       } finally {
         flushing = false;
       }
-      reportAndSettle(sink, dropped, sendInFlight);
+      reportAndSettle(sink, dropped, sendInFlight, again);
       while (failures.length > 0) {
         onError(failures.removeAt(0));
       }
@@ -418,6 +423,7 @@ export function createHostBridge(opts?: {
     sink: (raw: string) => void,
     dropped: number,
     sendInFlight: () => void,
+    again: boolean,
   ): void => {
     if (dropped > 0) {
       // Once per flush: the ring is empty afterwards and later posts go straight through, so this cannot be driven by the page.
@@ -428,7 +434,11 @@ export function createHostBridge(opts?: {
     if (ring.countUpTo(session.id) === 0) {
       leftoverTries = 0;
     } else if (ended) {
-      flush(sink); // a stop from inside this flush: its `bye` (held behind the rest) must still reach native
+      // A stop from inside this flush: its `bye` (held behind the rest) must still reach native. Only once: what a second flush leaves
+      // is behind a newer session's row, which this bridge may not take, so another would be the same again, without end (#909).
+      if (!again) {
+        flush(sink, undefined, true);
+      }
     } else if (!armed) {
       // A page timer run synchronously by the sink can fire the timer a post armed during this flush while the nested flush was refused:
       // nothing would be pending for the rows that are left.

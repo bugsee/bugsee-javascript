@@ -165,7 +165,7 @@ describe('a sandboxed frame without allow-scripts is masked whole until its wind
     expect(c.snapshot()).toEqual(WHOLE);
   });
 
-  it('a frame that is NOT sandboxed keeps the default behaviour: a load or a farewell never masks it', () => {
+  it('a load never masks a frame that is NOT sandboxed (its farewell does, in every mode: #896)', () => {
     const el = frame(null);
     const { c, pushed } = compose();
     bubble(win(el), [inner], 'doc-1', 1);
@@ -173,7 +173,6 @@ describe('a sandboxed frame without allow-scripts is masked whole until its wind
     const fine = c.snapshot();
     expect(fine).toHaveLength(1);
     el.dispatchEvent(new Event('load'));
-    bubble(win(el), [], 'doc-1', undefined, true);
     expect(c.snapshot()).toEqual(fine);
     expect(pushed.length).toBe(after);
   });
@@ -270,29 +269,26 @@ describe('the keyboard flag of a sandboxed frame (#879)', () => {
 });
 
 describe('review round 2 (#879)', () => {
-  it('a farewell or load of a NON-sandboxed frame never marks it stale, even with a sandboxed frame beside it (default mode)', () => {
+  it('a load of a NON-sandboxed frame never marks it stale, even with a sandboxed frame beside it (default mode)', () => {
     const plain = frame(null);
     frame('allow-forms');
     const { c, pushed } = compose();
-    const bubble = (source: unknown, bye: boolean) => {
+    const report = (source: unknown) => {
       const event = new MessageEvent('message', {
-        data: bye
-          ? { __bugsee_secure_bubble_bye: 1, n: 'doc-p' }
-          : {
-              __bugsee_secure_bubble: 1,
-              h: 1,
-              areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
-              n: 'doc-p',
-              q: 1,
-            },
+        data: {
+          __bugsee_secure_bubble: 1,
+          h: 1,
+          areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
+          n: 'doc-p',
+          q: 1,
+        },
       });
       Object.defineProperty(event, 'source', { value: source });
       window.dispatchEvent(event);
     };
-    bubble((plain as HTMLIFrameElement).contentWindow, false);
+    report((plain as HTMLIFrameElement).contentWindow);
     const before = c.snapshot();
     const count = pushed.length;
-    bubble(null, true);
     plain.dispatchEvent(new Event('load'));
     expect(c.snapshot()).toEqual(before);
     expect(pushed.length).toBe(count);
@@ -1175,42 +1171,6 @@ describe('a child composer proves it receives events only when it heard its own 
     expect(top.snapshot()).toEqual(
       whole ? WHOLE : [expect.objectContaining({ type: 'text', top: 53, left: 44 })],
     );
-  });
-});
-
-describe('a farewell whose sandbox read fails still masks the frame, and never throws into the page (#879)', () => {
-  it('reports the failure and keeps the frame whole until its next report', () => {
-    const root = document.body
-      .appendChild(document.createElement('div'))
-      .attachShadow({ mode: 'open' });
-    const el = frame('allow-forms');
-    const errors: unknown[] = [];
-    const { c, pushed } = compose({ onError: (e: unknown) => errors.push(e) });
-    const report = new MessageEvent('message', {
-      data: { __bugsee_secure_bubble: 1, areas: [], n: 'a', q: 1, h: 1 },
-    });
-    Object.defineProperty(report, 'source', {
-      value: (el as HTMLIFrameElement).contentWindow,
-    });
-    window.dispatchEvent(report);
-    expect(c.snapshot()).toEqual([]);
-    const original = root.querySelectorAll.bind(root);
-    let failures = 1;
-    root.querySelectorAll = ((selector: string) => {
-      if (failures > 0) {
-        failures -= 1;
-        throw new Error('root gone');
-      }
-      return original(selector);
-    }) as never;
-    const before = pushed.length;
-    window.dispatchEvent(
-      new MessageEvent('message', { data: { __bugsee_secure_bubble_bye: 1, n: 'a' } }),
-    );
-    expect(errors).toEqual([new Error('root gone')]);
-    expect(pushed.length).toBeGreaterThan(before);
-    expect(pushed[pushed.length - 1]).toEqual(WHOLE);
-    expect(c.snapshot()).toEqual(WHOLE);
   });
 });
 

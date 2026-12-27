@@ -1461,6 +1461,25 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(ring.take(0)?.rows.get(0)).toContain('"session":"B"');
   });
 
+  it('end() returns when its rows are held behind a newer session, which delivers them later (#909)', () => {
+    const t = setup();
+    const ring = createPendingRing();
+    const older = t.make({ ring });
+    const newer = t.make({ ring });
+    newer.post('{"b":2,"k":"hello","session":"B"}');
+    older.post('{"b":2,"k":"bye","session":"A"}'); // behind the newer session's row: the older bridge cannot take it
+    t.attach();
+    expect(() => older.end()).not.toThrow();
+    expect(t.posted).toEqual([]);
+    expect(ring.size).toBe(2);
+    newer.post('{"b":2,"k":"entry","session":"B"}');
+    expect(t.posted).toEqual([
+      '{"b":2,"k":"hello","session":"B"}',
+      '{"b":2,"k":"bye","session":"A"}',
+      '{"b":2,"k":"entry","session":"B"}',
+    ]);
+  });
+
   it('a stop from inside onError during a flush still delivers the bye held behind the rest', () => {
     const t = setup();
     const ring = createPendingRing();

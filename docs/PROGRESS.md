@@ -6,9 +6,9 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
-## 2026-12-27 — replay: a quote before `data:` / `blob:` no longer keeps an over-long body (#869)
+## A departed frame keeps no old areas (#896)
 
-`DATA_OR_BLOB` allowed a quote before `data:` / `blob:`, but it is only asked of bodies whose quote is already removed. A quote that is left is part of the URL, so an over-long `url('"data:…?key=S')` or `image-set('"blob:…?key=S' 1x)` was kept whole.
+The farewell of a frame script is honoured in every mode (in the default mode it was honoured for sandboxed and held frames only): the frame is masked whole until a report of its next document. Before, a navigation to a document with no script kept the previous rects (published beta.11 too). Real-browser test: `webview-departed-frames.browser.e2e.ts` (Chromium, Firefox, WebKit). A farewell is not seen where a listener ahead of the frame script stops it (none at document start), or where the browser gives up on a busy old process: the old areas then stay, as before.
 
 ## 2026-12-27 — trackers: `fps` no longer runs a permanent frame loop (#914)
 
