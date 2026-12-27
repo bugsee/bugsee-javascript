@@ -584,6 +584,27 @@ A `launch()` is a repeat, ignored, in two cases: (1) while another `launch()` of
   `obscuring` capability. So the top frame reports the whole-page UNION, which native adds to its own mask.
   **A frame still loading its first document (#921).** Reading `contentWindow` of an iframe that has not navigated yet makes the engine create its temporary `about:blank`, where an injected frame script then runs for nothing (WebKit footprint and Chromium CPU grow with the frame count). Such a frame is **pending**: an `iframe` of the document itself (not in a shadow root, where its `load` can go unheard) with an `http(s)` `src`, no `srcdoc`, no `sandbox`, added after the script started, never yet read, with no `load` and no report. It is masked whole, and nothing is read from it. The first report from its window, or its own trusted `load`, ends that for good, and the reconciliation below runs in the same step; a document that cannot be read and has not reported by `load` is masked until it reports. A frame script in the initial `about:blank` marks its bubble (`b: 1`, between frame scripts only, not on the native wire), and such a bubble with no areas ends nothing: it may be handled after the real document has committed. One with areas (the page wrote fields into the blank, as after a `204`) is placed by field. Once pending, later attribute changes, a move or a second `start()` do not end it. If the frames cannot be listed at start, the rule is off.
 
+  **A frame script's first report (#926).** An EMPTY set reported while the frame's document is still being parsed lifted the parent's
+  whole-frame cover, and the fields put it back a moment later. Such a report is not sent: the first one leaves with a field, at
+  `DOMContentLoaded` (heard on the window, capture phase, ahead of the page's listeners), at `load` (the browser's own events only, and the
+  document is read again at that moment), or after 3 s. The bound keeps a parser stalled on a script, or a `document.open` never closed,
+  from leaving the frame masked for good. A page can clear the timer (in every engine `clearTimeout` over every id), or may have replaced
+  `setTimeout` before this script ran again after `document.open`, so the paint clock (`requestAnimationFrame`) watches the same deadline,
+  and any check of the page past the bound sends the report. Not held: a parsed document, a script that receives no events (it must say
+  `h: 0` at once), a parent-side attachment, and any report after the first.
+  Where the wait cannot be set up, the report leaves at once.
+
+  Limits. A frame nested in the held one is masked whole while it loads (#921), and that area counts as the first one: if the nested frame
+  then turns out to hold nothing, the empty set leaves while the outer document may still be parsing (its fields are reported as they are
+  found, as before #926). A field that exists only inside a `srcdoc` frame may
+  not be parsed yet when the outer document is, so an empty set can leave first (also after a rewrite that writes such a frame). Also as
+  before #926, for one message the set that ends the hold can lack a field already in the page: when it is composed while frames beside the
+  field are still being reconciled (a loading frame next to a blank or `srcdoc` one), and after a rewrite whose field sits in a declarative
+  shadow root or was written into an already attached frame.
+
+  After a navigation the frame is masked whole from the old document's farewell (#896) until the new one reports; the previous document's
+  areas are only left where no `pagehide` ran, which covers more, never less.
+
   **Same-origin frames with no script (#856) and their replacement documents (#893).** A readable child document that no script bubbled for is
   attached to from the parent, and the attachment speaks for THAT document only: a report from the window while it shows another (or an
   unreadable) document releases the attachment and is accepted, and a report for the same readable document is ignored (#881). An

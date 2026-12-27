@@ -528,7 +528,8 @@ describe('maskSilentFrames (#856)', () => {
   it('a frame script that started while loading posts once more at its window load, with a higher counter (a parent that masked at the frame load lifts on it)', () => {
     const { win, posts, listeners } = scriptWindow();
     const doc = document.implementation.createHTMLDocument('x');
-    Object.defineProperty(doc, 'readyState', { value: 'loading' });
+    let state = 'loading';
+    Object.defineProperty(doc, 'readyState', { get: () => state });
     const c = createObscuringComposer({
       document: doc as never,
       window: win as never,
@@ -536,6 +537,8 @@ describe('maskSilentFrames (#856)', () => {
     });
     made.push(c);
     c.start();
+    state = 'interactive';
+    for (const l of listeners.DOMContentLoaded ?? []) l(); // the first report (#926)
     const first = posts.length;
     const base = scriptWindow();
     const done = document.implementation.createHTMLDocument('z');
