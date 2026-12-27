@@ -14,6 +14,8 @@ export interface ResourceTimingInstallInput {
   maxDataSizeBytes?: number;
   /** WebView bridge rows only. */
   urlKey?: boolean;
+  /** Sends the rows of one batch of writes as one message (the WebView bridge): see the source's `group`. */
+  group?: (run: () => void) => void;
   /** Told (an Error) once when the per-session cap is reached, and once when `value` is not a boolean (it then turns the source OFF, like every capture option). */
   report?: (error: Error) => void;
 }
@@ -47,6 +49,7 @@ export function resolveResourceTimingInstall(
       recordingWindowMs: input.durationSec * 1000,
       ratePerSecond: resourceRowsPerSecond(input.maxDataSizeBytes, input.durationSec),
       ...(input.urlKey === true ? { urlKey: true } : {}),
+      ...(input.group !== undefined ? { group: input.group } : {}),
       ...(input.report !== undefined
         ? { onLimit: (message: string) => input.report?.(resourceTimingNotice(message)) }
         : {}),

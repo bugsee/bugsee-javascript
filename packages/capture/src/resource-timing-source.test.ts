@@ -90,6 +90,62 @@ function setup(
   return { ...f, source, rows, off };
 }
 
+describe('group (#915)', () => {
+  // records what each `group` call produced, in order
+  function grouped(over: Parameters<typeof createResourceTimingSource>[1] = {}) {
+    const calls: string[][] = [];
+    let open: string[] | undefined;
+    const outside: string[] = [];
+    const f = fakeEnv();
+    const source = createResourceTimingSource(f.env, {
+      ...over,
+      group: (run) => {
+        open = [];
+        calls.push(open);
+        run();
+        open = undefined;
+      },
+    });
+    source.onAny((stage, event) => (open ?? outside).push(`${stage} ${event.url.split('/').pop()}`));
+    return { ...f, source, calls, outside };
+  }
+  const named = (name: string, over: Entry = {}) =>
+    entry({ name: `https://cdn.example.com/${name}`, ...over });
+
+  it('wraps ALL rows of one observer callback in one call', () => {
+    const t = grouped();
+    t.push(named('a.png'), named('b.png'));
+    t.push(named('c.png'));
+    expect(t.calls).toEqual([
+      ['before a.png', 'complete a.png', 'before b.png', 'complete b.png'],
+      ['before c.png', 'complete c.png'],
+    ]);
+    expect(t.outside).toEqual([]);
+  });
+
+  it('wraps the held entries a timer writes, and the ones flushHeld writes, each in one call', () => {
+    const t = grouped();
+    const failed = { responseStatus: 404 };
+    t.push(named('a.png', failed), named('b.png', failed));
+    t.fire();
+    expect(t.calls.at(-1)).toEqual([
+      'before a.png',
+      'complete a.png',
+      'before b.png',
+      'complete b.png',
+    ]);
+    t.push(named('c.png', failed), named('d.png', failed));
+    t.source.flushHeld();
+    expect(t.calls.at(-1)).toEqual([
+      'before c.png',
+      'complete c.png',
+      'before d.png',
+      'complete d.png',
+    ]);
+    expect(t.outside).toEqual([]);
+  });
+});
+
 describe('isResourceTimingSupported', () => {
   it('is true only with a PerformanceObserver that lists the resource type', () => {
     expect(isResourceTimingSupported(fakeEnv().env)).toBe(true);

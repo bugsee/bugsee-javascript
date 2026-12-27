@@ -15,6 +15,7 @@ import {
   type PendingRing,
 } from './pending-ring';
 import { bindSink } from './pinned-bind';
+import { PROTOCOL_VERSION } from './protocol';
 import { createSlotList, type SlotList } from './slot-list';
 
 export { DEFAULT_MAX_BUFFER };
@@ -43,6 +44,13 @@ export interface HeldRowsOverflow {
 const RETRY_MS = 250;
 const RETRY_LIMIT = 40;
 
+/**
+ * The limits of one `batch` message (#915). Both natives take 1,048,576 UTF-16 units and 1,000 entries and drop the rest SILENTLY, so a
+ * batch is closed well below both, before a row is added. A single row longer than the limit goes alone, as it always has.
+ */
+export const MAX_BATCH_UNITS = 200_000;
+export const MAX_BATCH_ENTRIES = 500;
+
 // Pinned at module scope, before page script can run: a page that replaces `JSON.stringify` would
 // otherwise control how the nonce is serialized on every message we send.
 const jsonStringify = JSONStringify;
@@ -70,6 +78,17 @@ export function createGuardedClock(
 
 /** What `createHostBridge` returns: the channel plus the end-of-session hook only the launcher uses. */
 export interface EndableHostBridge extends HostBridge {
+  /**
+   * Post a timeline `entry` envelope. Inside {@link group} it is collected and leaves with the others as one `batch`; anywhere else it
+   * is exactly {@link HostBridge.post}. Only `entry` envelopes may be given: native reads every batch element as one.
+   */
+  postEntry(raw: string): void;
+  /**
+   * Run `run`, a SYNCHRONOUS producer of several rows, and send the entries it posted as one message when it returns (or throws). No
+   * timer and no queue: nothing is held past this call. Any other {@link HostBridge.post} made meanwhile sends the collected entries
+   * first, so the order on the wire is the order of the calls.
+   */
+  group(run: () => void): void;
   /** The session this bridge served ended (after its `bye` was posted): held rows other than `hello`/`bye` are dropped and no retry runs for it. */
   end(): void;
 }
@@ -484,6 +503,65 @@ export function createHostBridge(opts?: {
     }
   };
   let ended = false;
+
+  // The open group (#915). The rows are UNSTAMPED (a batch carries the nonce once) and sit in slot lists the page cannot reach (#859).
+  let depth = 0;
+  let collected = createSlotList<string>();
+  let collectedUnits = 0;
+  // Rows of a batch whose post threw, being sent one by one: `next` moves BEFORE each send, so a re-entrant post finishes the list first.
+  let resend: SlotList<string> | undefined;
+  let next = 0;
+  // Built once. Joining rows to it is plain concatenation: nothing page-patchable is called, so neither the nonce nor a row is handed to
+  // the page (#878), and no row is scanned or copied to have the nonce spliced in. A nonce that cannot be written leaves it unset: rows
+  // then take the ordinary path, which reports that once and sends nothing unstamped.
+  let batchHead: string | undefined;
+  try {
+    batchHead = `${nonce === undefined ? '{' : `{"n":${jsonStringify(nonce)},`}"b":${PROTOCOL_VERSION},"k":"batch","e":[`;
+  } catch {
+    batchHead = undefined;
+  }
+
+  const sendGroup = (): void => {
+    while (resend !== undefined) {
+      const list = resend;
+      if (next >= list.length) {
+        resend = undefined;
+        break;
+      }
+      const row = list.get(next);
+      next += 1;
+      sendNew(pinned as (raw: string) => void, row);
+    }
+    if (collected.length === 0) {
+      return;
+    }
+    // Taken before anything is sent: whatever the send re-enters starts from an empty group.
+    const rows = collected;
+    collected = createSlotList<string>();
+    collectedUnits = 0;
+    // A row is only collected once the sink is pinned.
+    const sink = pinned as (raw: string) => void;
+    if (rows.length === 1) {
+      sendNew(sink, rows.get(0));
+      return;
+    }
+    let text = (batchHead as string) + rows.get(0);
+    for (let i = 1; i < rows.length; i += 1) {
+      text += `,${rows.get(i)}`;
+    }
+    text += ']}';
+    try {
+      sink(text);
+    } catch (error) {
+      // One failed post must not cost every row in it: each is sent again on its own, and fails or succeeds as a row does today. A sink
+      // that delivered the batch and then threw (not a native one: a page's wrapper) receives them twice.
+      resend = rows;
+      next = 0;
+      onError(error);
+      sendGroup();
+    }
+  };
+
   // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded for the LIFE of this
   // bridge (a host that never attaches is valid, and must not keep a timer running as long as the page posts) and quiet: giving up is
   // not an error. After it, a held row still leaves with the next post once the sink exists.
@@ -523,53 +601,105 @@ export function createHostBridge(opts?: {
     }
   };
 
+  const postNow = (raw: string): void => {
+    const sink = resolve();
+    if (ended) {
+      // A stopped session (a late or duplicate stop from a stale handle): nothing is held for it and the shared ring is not its to
+      // flush; with a sink the message goes straight through, as before.
+      if (sink !== undefined) {
+        sendNew(sink, raw);
+      }
+      return;
+    }
+    if (sink === undefined || flushing) {
+      // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
+      const wasEmpty = ring.size === 0;
+      hold(raw);
+      if (wasEmpty) {
+        notifyHeld();
+      }
+      // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
+      const now = clock();
+      if (!armed || (now !== undefined && now - armedAt > RETRY_MS * 4)) {
+        arm(sink !== undefined);
+      }
+      return;
+    }
+    // The bridge is attached: drain any backlog (oldest-first) before the new message.
+    // A flush that stops this session from `onError` sends THIS row itself, ahead of the `bye` it queued: it was posted before the stop,
+    // and neither held (a newer session's take would carry it over ITS transport) nor sent after the end marker.
+    const inFlight = { raw: raw as string | undefined };
+    flush(sink, inFlight);
+    if (inFlight.raw === undefined) {
+      return;
+    }
+    if (ring.size > 0) {
+      // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
+      hold(raw);
+      return;
+    }
+    sendNew(sink, raw);
+    };
+
+  /** Send one message now; whatever a group has collected goes first. */
+  const post = (raw: string): void => {
+    sendGroup();
+    postNow(raw);
+  };
+
+  const postEntry = (raw: string): void => {
+    // Collected only when it would otherwise have gone straight to the sink: with no sink, a held-rows flush under way or rows still
+    // waiting, the row takes the ordinary path, so the ring, its ages, its cap and the drain never see a batch.
+    if (
+      depth === 0 ||
+      batchHead === undefined ||
+      ended ||
+      flushing ||
+      resolve() === undefined ||
+      ring.countUpTo(session.id) > 0 ||
+      ring.othersUnderWay(session)
+    ) {
+      post(raw);
+      return;
+    }
+    // The envelope, its `]}`, and a comma between rows.
+    const alone = batchHead.length + raw.length + 2;
+    if (alone > MAX_BATCH_UNITS) {
+      post(raw);
+      return;
+    }
+    if (
+      collected.length === MAX_BATCH_ENTRIES ||
+      (collected.length > 0 && alone + collectedUnits > MAX_BATCH_UNITS)
+    ) {
+      sendGroup();
+    }
+    collected.push(raw);
+    collectedUnits += raw.length + 1;
+  };
+
   return {
+    postEntry,
+    group(run: () => void): void {
+      depth += 1;
+      try {
+        run();
+      } finally {
+        depth -= 1;
+        if (depth === 0) {
+          sendGroup();
+        }
+      }
+    },
     // A PURE read: this used to call `resolve`, so merely asking "is the bridge there?"
     // pinned the sink as a side effect. A getter that mutates is a trap for any future caller, and it made
     // the pin happen at an arbitrary read rather than at the first message.
     get available(): boolean {
       return pinned !== undefined || findSink() !== undefined;
     },
-    post(raw: string): void {
-      const sink = resolve();
-      if (ended) {
-        // A stopped session (a late or duplicate stop from a stale handle): nothing is held for it and the shared ring is not its to
-        // flush; with a sink the message goes straight through, as before.
-        if (sink !== undefined) {
-          sendNew(sink, raw);
-        }
-        return;
-      }
-      if (sink === undefined || flushing) {
-        // `flushing`: the sink (or an onError) re-entered post; the row waits its turn so sessions are never interleaved on the wire.
-        const wasEmpty = ring.size === 0;
-        hold(raw);
-        if (wasEmpty) {
-          notifyHeld();
-        }
-        // A timer that was set but never fires (a page that swallowed it) is replaced once it is long overdue.
-        const now = clock();
-        if (!armed || (now !== undefined && now - armedAt > RETRY_MS * 4)) {
-          arm(sink !== undefined);
-        }
-        return;
-      }
-      // The bridge is attached: drain any backlog (oldest-first) before the new message.
-      // A flush that stops this session from `onError` sends THIS row itself, ahead of the `bye` it queued: it was posted before the stop,
-      // and neither held (a newer session's take would carry it over ITS transport) nor sent after the end marker.
-      const inFlight = { raw: raw as string | undefined };
-      flush(sink, inFlight);
-      if (inFlight.raw === undefined) {
-        return;
-      }
-      if (ring.size > 0) {
-        // Rows pushed DURING the flush are older than this one: it queues behind them (the timer armed by the flush delivers both).
-        hold(raw);
-        return;
-      }
-      sendNew(sink, raw);
-    },
+    post,
     end(): void {
+      sendGroup(); // while this bridge (and its nonce) still owns them
       if (!ended) {
         ended = true;
         ring.endSession(session);
