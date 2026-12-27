@@ -105,6 +105,8 @@ interface ComposerElement {
   contentWindow?: unknown;
   /** The framed document (same-origin only; null otherwise): read to run the obscuring on a child no script bubbled for (#856). */
   contentDocument?: unknown;
+  /** Read for `sandbox` (#879). */
+  getAttribute?(name: string): string | null;
   getBoundingClientRect(): {
     readonly top: number;
     readonly left: number;
@@ -471,6 +473,31 @@ export function createObscuringComposer(opts: {
       root.addEventListener('load', handler, true);
     }
   };
+  /** The `<iframe sandbox>` elements (document and known shadow roots) whose sandbox lacks the `allow-scripts` token (#879): such a frame can never run a
+   *  frame script, so it can never report. Masked whole ALWAYS, whatever `maskSilentFrames` says. Case-insensitive, whitespace-split; an attribute that
+   *  cannot be read fails closed. One attribute-selector query per root. */
+  const sandboxedFrames = (): Set<ComposerElement> => {
+    const out = new Set<ComposerElement>();
+    for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
+      for (const el of ArrayFrom(
+        root.querySelectorAll('iframe[sandbox]'),
+      ) as unknown as ComposerElement[]) {
+        let scripts: boolean;
+        try {
+          scripts = (el.getAttribute?.('sandbox') ?? '')
+            .toLowerCase()
+            .split(/\s+/)
+            .includes('allow-scripts');
+        } catch {
+          scripts = false;
+        }
+        if (!scripts) {
+          out.add(el);
+        }
+      }
+    }
+    return out;
+  };
   /** The `<embed>` elements of the document and the known shadow roots (silent mode only): one query per root. */
   const silentEmbeds = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
@@ -485,7 +512,8 @@ export function createObscuringComposer(opts: {
   const focusedFrames = (): string => {
     let out = '';
     let i = 0;
-    for (const el of [...frames(), ...silentEmbeds()]) {
+    for (const el of [...frames(), ...(silent ? silentEmbeds() : []), ...sandboxedFrames()]) {
+      // (a sandboxed frame is listed twice when frames() holds it too: only the signature matters)
       if (isActiveElement(el)) {
         out += `${i},`;
       }
@@ -522,6 +550,7 @@ export function createObscuringComposer(opts: {
       return [failClosedArea()];
     }
     const list = frames();
+    const sandboxed = sandboxedFrames();
     const hosts = lazyHosts();
     let wholeFrame = attachFailed; // a readable child we could not attach to is an unmasked one
     let wholeFocus = false; // an unplaced child held (or, never read, may have held) the focused field
@@ -536,6 +565,9 @@ export function createObscuringComposer(opts: {
     }> = [];
     for (const [win, areas] of childAreas) {
       const frame = frameIn(list, win);
+      if (frame !== undefined && sandboxed.has(frame)) {
+        continue; // masked whole below, whatever this window says
+      }
       if (frame === undefined) {
         if (isOpenDirectChild(win)) {
           wholeFrame = true; // a frame we cannot place may hold secure fields: mask this frame whole
@@ -561,6 +593,15 @@ export function createObscuringComposer(opts: {
         inset: contentInset(frame),
       });
     }
+    for (const el of sandboxed) {
+      kids.push({
+        areas: [],
+        rect: el.getBoundingClientRect(),
+        collapsed: true,
+        focus: isActiveElement(el),
+        inset: [0, 0],
+      });
+    }
     if (silent) {
       // an <embed type="text/html"> hosts a document but has no window to report from: always masked whole
       for (const el of silentEmbeds()) {
@@ -576,7 +617,7 @@ export function createObscuringComposer(opts: {
       // rect covers it however it is placed (a transform only grows the box)
       for (const el of list) {
         const win = el.contentWindow;
-        if (win != null && childAreas.has(win) && !staleWins.has(win)) {
+        if ((win != null && childAreas.has(win) && !staleWins.has(win)) || sandboxed.has(el)) {
           continue;
         }
         kids.push({
@@ -983,10 +1024,15 @@ export function createObscuringComposer(opts: {
   /** Every frame element this frame holds (document and known shadow roots), by ONE combined query per root: it leaves the admission cache's own scan, and its dirty flag, alone. */
   const attachCandidates = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
+    const sandboxed = sandboxedFrames(); // masked whole already (#879): never read
     for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
-      out.push(
-        ...(ArrayFrom(root.querySelectorAll(FRAME_SELECTOR)) as unknown as ComposerElement[]),
-      );
+      for (const el of ArrayFrom(
+        root.querySelectorAll(FRAME_SELECTOR),
+      ) as unknown as ComposerElement[]) {
+        if (!sandboxed.has(el)) {
+          out.push(el);
+        }
+      }
     }
     return out;
   };
@@ -1035,6 +1081,11 @@ export function createObscuringComposer(opts: {
   const readLayout = (): string => {
     const parts: Array<number | string> = [attachFailed ? 'f' : ''];
     const list = frames();
+    const sandboxed = sandboxedFrames();
+    for (const el of sandboxed) {
+      const r = el.getBoundingClientRect();
+      parts.push('b', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
+    }
     if (silent) {
       for (const el of silentEmbeds()) {
         const r = el.getBoundingClientRect();
@@ -1042,7 +1093,7 @@ export function createObscuringComposer(opts: {
       }
       for (const el of list) {
         const win = el.contentWindow;
-        if (win == null || !childAreas.has(win) || staleWins.has(win)) {
+        if (!sandboxed.has(el) && (win == null || !childAreas.has(win) || staleWins.has(win))) {
           const r = el.getBoundingClientRect();
           parts.push('s', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
         }
@@ -1239,8 +1290,8 @@ export function createObscuringComposer(opts: {
             window.removeEventListener('pageshow', onShow);
           });
         }
-        // focus moving INTO a silent frame (a tap) fires `blur` on this window and no event on this document: a push, or the keyboard stays up
-        if (silent && window !== undefined) {
+        // focus moving INTO a silent or sandboxed frame (a tap) fires `blur` on this window and no event on this document: a push, or the keyboard stays up
+        if (window !== undefined) {
           const onFocusMoved = (): void => {
             setTimeout(() => {
               // only a CHANGE of which frame element holds the focus is worth a push (every in-page field focus fires these events too)

@@ -27,6 +27,12 @@ export interface BugseeWebViewFrameOptions {
    * off (the masking-only behaviour). It needs the declared `transport` of the native sink. Never affects masking.
    */
   capture?: FrameCaptureOptions;
+  /**
+   * Mask every frame inside THIS frame whose script has not reported as a whole, until it reports (#879): the option of the full bundle, forwarded to the
+   * frame's composer, so a silent nested frame inside a scripted cross-origin intermediate frame is masked too. Baked by native; masking fails closed: any
+   * value other than `undefined` or the boolean `false` turns it ON. Default off.
+   */
+  maskSilentFrames?: boolean;
 }
 
 /** The injectable seams (tests only; the page-reachable {@link launchFrame} strips them). */
@@ -147,6 +153,9 @@ export function launchFrameWithSeams(seams: BugseeWebViewFrameSeams = {}): Bugse
       window: win,
       ...(onError !== undefined ? { onError } : {}),
       isTopFrame: false,
+      ...(seams.maskSilentFrames !== undefined && seams.maskSilentFrames !== false
+        ? { maskSilentFrames: true }
+        : {}),
     });
   } catch (error) {
     running = undefined;
@@ -210,6 +219,13 @@ export function launchFrame(options: BugseeWebViewFrameOptions = {}): BugseeWebV
   );
   if (capture !== undefined) {
     seams.capture = capture;
+  }
+  // `maskSilentFrames` can only switch MORE masking on (any value but `undefined` / `false` is on), read once, guarded.
+  const silent = hostRead(
+    () => (options as { maskSilentFrames?: unknown } | null | undefined)?.maskSilentFrames,
+  );
+  if (silent !== undefined && silent !== false) {
+    seams.maskSilentFrames = true;
   }
   return launchFrameWithSeams(seams);
 }

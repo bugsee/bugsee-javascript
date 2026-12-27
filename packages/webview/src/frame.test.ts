@@ -667,3 +667,60 @@ describe('launchFrame (page-reachable)', () => {
     }
   });
 });
+
+// #879: `maskSilentFrames` reaches the frame script's own composer, so a silent nested frame inside a scripted intermediate frame is masked.
+describe('the sub-frame script forwards maskSilentFrames (#879)', () => {
+  const nested = {
+    contentWindow: { parent: undefined as unknown, closed: false },
+    contentDocument: null,
+    getBoundingClientRect: () => ({ top: 100, left: 200, bottom: 300, right: 400 }),
+  };
+  const run = (launch: (w: Record<string, unknown>, doc: unknown) => { stop(): void }) => {
+    const { w, postMessage } = subWindow();
+    nested.contentWindow.parent = w;
+    const doc = {
+      ...fakeDoc([]),
+      querySelectorAll: (sel: string) => (sel === 'iframe' ? [nested] : []) as never,
+    };
+    const f = launch(w, doc);
+    f.stop();
+    return (postMessage.mock.calls.at(-1)?.[0] as { areas: unknown[] } | undefined)?.areas ?? [];
+  };
+  const WHOLE = [{ type: 'hidden', top: 100, left: 200, bottom: 300, right: 400 }];
+
+  it('masks a silent nested frame whole when the seam is true', () => {
+    expect(
+      run((window, document) => launchFrameWithSeams({ window, document, maskSilentFrames: true })),
+    ).toEqual(WHOLE);
+  });
+  it('leaves a nested frame alone by default and for false', () => {
+    expect(run((window, document) => launchFrameWithSeams({ window, document }))).toEqual([]);
+    expect(
+      run((window, document) =>
+        launchFrameWithSeams({ window, document, maskSilentFrames: false }),
+      ),
+    ).toEqual([]);
+  });
+  it('treats any value but undefined / false as ON (fail closed)', () => {
+    for (const value of [true, 1, 'false', 'no', {}, null]) {
+      expect(
+        run((window, document) =>
+          launchFrameWithSeams({ window, document, maskSilentFrames: value as never }),
+        ),
+      ).toEqual(WHOLE);
+    }
+  });
+  it('the page-reachable launchFrame reads the option once, guarded: a throwing getter or a null options bag cannot fail the page', () => {
+    let reads = 0;
+    const options = {
+      get maskSilentFrames(): boolean {
+        reads++;
+        throw new Error('hostile');
+      },
+    };
+    expect(() => live.push(launchFrame(options))).not.toThrow();
+    expect(reads).toBe(1);
+    expect(() => live.push(launchFrame(null as never))).not.toThrow();
+    expect(() => live.push(launchFrame({ maskSilentFrames: true }))).not.toThrow();
+  });
+});
