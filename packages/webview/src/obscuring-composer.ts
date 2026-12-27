@@ -966,8 +966,8 @@ export function createObscuringComposer(opts: {
     return areas;
   };
 
-  // REPEATED EMPTY SETS (#911, top frame). Native pulls on each `secure`. An EMPTY set has nothing that can move, so no extra pull can correct
-  // anything: a repeat of it is delayed, not dropped (it is what gets a lost or failed pull another try). Any other set is posted as it comes.
+  // REPEATED EMPTY SETS (#911, top frame). Native pulls on each `secure`. An EMPTY set with no child field in it has nothing that can move, so no extra
+  // pull can correct anything (a clipped child field leaves the set empty and can move into view: not held). A repeat of it is delayed, not dropped (it is what gets a lost or failed pull another try). Any other set is posted as it comes.
   /** When native last got an EMPTY set (a push or a pull answer); undefined: the last thing it got was not empty, or is unknown. */
   let emptySentAt: number | undefined;
   let repeatTimer: unknown;
