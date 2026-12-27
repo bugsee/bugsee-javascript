@@ -246,6 +246,38 @@ describe('what is NOT a replacement (no over-masking)', () => {
       expect(isLatchedSensitiveInput(revealed)).toBe(true);
     });
 
+    it('a lease-masked field that IS the revealed secret and is re-rendered within the lease is latched for good by its VALUE', () => {
+      const doc = documentNode();
+      const old = input({ type: 'password' });
+      (old as unknown as { value: string }).value = 'hunter2';
+      const other = input({ type: 'text', id: 'x' });
+      const revealed = input({ type: 'text' }); // keyless; its value is set AFTER the observer ran, so it is only leased by position
+      rewrite(doc, div(old, other), div(revealed, input({ type: 'text', id: 'x' })));
+      (revealed as unknown as { value: string }).value = 'hunter2';
+      advance(1200); // the old password is forgotten (SWAP_WINDOW_MS), the lease (LATCH_LEASE_MS) still holds
+      const again = input({ type: 'text' }); // the framework re-renders it inside the lease
+      (again as unknown as { value: string }).value = 'hunter2';
+      rewrite(doc, div(revealed), div(again));
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(again)).toBe(true);
+    });
+
+    it('a lease-masked field is only remembered by value: a keyless field WITHOUT that value, re-rendered later, is released', () => {
+      const doc = documentNode();
+      const old = input({ type: 'password' });
+      (old as unknown as { value: string }).value = 'hunter2';
+      const other = input({ type: 'text', id: 'x' });
+      const leased = input({ type: 'text' });
+      rewrite(doc, div(old, other), div(leased, input({ type: 'text', id: 'x' })));
+      advance(100);
+      const unrelated = input({ type: 'text' });
+      rewrite(doc, div(leased), div(unrelated));
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(unrelated)).toBe(false);
+    });
+
     it('a field that is latched FOR GOOD (the same field revealed) is still remembered by key when its page is removed again', () => {
       const doc = documentNode();
       const revealed = input({ type: 'text', id: 'p' }); // same id as the password it replaced: latched for good

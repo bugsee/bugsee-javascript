@@ -463,6 +463,7 @@ export {
   latchSensitiveReplacements,
   openShadowRootsIn,
   type ReplacementRecord,
+  useReplacementClock,
 } from './sensitive-replacement';
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {

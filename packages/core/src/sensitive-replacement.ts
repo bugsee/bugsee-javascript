@@ -746,6 +746,17 @@ const carriesLostValue = (mem: Memory, input: unknown): boolean => {
 /** The keys of the losses that are live now (plain strings: nothing of a node is held). */
 const liveLostKeys = (mem: Memory): string[] => ArrayFrom(mem.lostKeys.keys()); // (just expired by the call that gets here)
 
+/** Remember a removed field for the value comparison, the oldest out past the bound. */
+const rememberLostField = (mem: Memory, field: unknown, now: number): void => {
+  mem.lostFields.set(field, now);
+  if (mem.lostFields.size > MAX_LOST_FIELDS) {
+    for (const oldest of mem.lostFields.keys()) {
+      mem.lostFields.delete(oldest);
+      break;
+    }
+  }
+};
+
 /**
  * Latch an input that replaces a secret one. FOR GOOD when it is the same field (it shares a key or the value with the lost one),
  * when the swap has the shape of a toggle (`forGood`: a lone field for a lone field), or when it is unreadable. By POSITION in a
@@ -880,14 +891,20 @@ export function latchSensitiveReplacements(
     for (const removed of ArrayFrom(record.removedNodes ?? [])) {
       try {
         // a `hidden` field is never shown: nothing of it is to be re-created on screen
-        const secrets = inputsIn(removed).filter(
+        const masked = inputsIn(removed).filter(
           (field) =>
-            String((field as NodeLike).type).toLowerCase() !== 'hidden' &&
-            isSensitiveInput(field) &&
-            // a field masked only by a LEASE (a page rewrite handed it the latch by position) is no secret: remembering its keys would latch
-            // the next page's field of that name FOR GOOD, and every rewrite would renew it (#884)
-            !isLatchLeased(field),
+            String((field as NodeLike).type).toLowerCase() !== 'hidden' && isSensitiveInput(field),
         );
+        // A field masked only by a LEASE (a page rewrite handed it the latch by position) is not known to be a secret: counting it, or
+        // remembering its KEYS, would latch the next page's field of that name FOR GOOD, and every rewrite would renew it (#884). Its VALUE
+        // is still remembered: a revealed secret that was only leased and is re-rendered carries it, and is latched by it.
+        const secrets = masked.filter((field) => !isLatchLeased(field));
+        for (const field of masked) {
+          if (isLatchLeased(field)) {
+            mem.lostParents.set(record.target, now); // what is added where it left is judged (by position: a lease; by value: for good)
+            rememberLostField(mem, field, now);
+          }
+        }
         if (secrets.length === 0) {
           continue;
         }
@@ -903,13 +920,7 @@ export function latchSensitiveReplacements(
           for (const key of keysOf(field)) {
             mem.lostKeys.set(key, now);
           }
-          mem.lostFields.set(field, now);
-          if (mem.lostFields.size > MAX_LOST_FIELDS) {
-            for (const oldest of mem.lostFields.keys()) {
-              mem.lostFields.delete(oldest);
-              break;
-            }
-          }
+          rememberLostField(mem, field, now);
         }
       } catch {
         mem.lostParents.set(record.target, now); // unreadable: assume the worst

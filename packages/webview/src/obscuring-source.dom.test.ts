@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { forgetRecentReplacements } from '@bugsee/core';
+import { forgetRecentReplacements, useReplacementClock } from '@bugsee/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectSecureAreas,
@@ -218,35 +218,45 @@ describe('the secure-input latch (show-password toggle)', () => {
   });
 
   it('a field masked only by the swap lease is released and RE-POSTED once the lease lapses (#884)', async () => {
-    // a ResizeObserver that never fires: with none, the source falls back to a slow poll, which would re-post on its own
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe(): void {}
-        disconnect(): void {}
-      },
-    );
-    document.body.innerHTML = '<div id="row"><input type="password"></div>';
-    const posted: number[] = [];
-    const src = createObscuringSource({
-      document: document as never,
-      onChange: (areas) => posted.push(areas.length),
-    });
-    src.start();
-    const row = document.getElementById('row') as HTMLElement;
-    const old = row.firstElementChild as Element;
-    const form = document.createElement('div');
-    form.innerHTML = '<input type="text" name="a"><input type="text" name="b">';
-    row.appendChild(form);
-    await new Promise((r) => setTimeout(r, 0));
-    old.remove();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(posted.at(-1)).toBe(2); // masked inside the lease (fail closed)
-    await new Promise((r) => setTimeout(r, 2600)); // no further DOM change: only the lapse itself can make the page post again
-    expect(posted.at(-1)).toBe(0);
-    expect(src.snapshot()).toEqual([]);
-    src.stop();
-  }, 10_000);
+    // exact timers: the last sample must land AFTER the lease (the margin), not on its boundary, or the field reads as still leased
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    useReplacementClock(() => Date.now()); // the latch's own clock is bound at load: drive it with the same fake time
+    try {
+      // a ResizeObserver that never fires: with none, the source falls back to a slow poll, which would re-post on its own
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      );
+      document.body.innerHTML = '<div id="row"><input type="password"></div>';
+      const posted: number[] = [];
+      const src = createObscuringSource({
+        document: document as never,
+        onChange: (areas) => posted.push(areas.length),
+      });
+      src.start();
+      const row = document.getElementById('row') as HTMLElement;
+      const old = row.firstElementChild as Element;
+      const form = document.createElement('div');
+      form.innerHTML = '<input type="text" name="a"><input type="text" name="b">';
+      row.appendChild(form);
+      await vi.advanceTimersByTimeAsync(0);
+      old.remove();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posted.at(-1)).toBe(2); // masked inside the lease (fail closed)
+      await vi.advanceTimersByTimeAsync(1900);
+      expect(posted.at(-1)).toBe(2); // and still masked just before it lapses
+      await vi.advanceTimersByTimeAsync(600); // no DOM change: only the lapse itself can make the page post again
+      expect(posted.at(-1)).toBe(0);
+      expect(src.snapshot()).toEqual([]);
+      src.stop();
+    } finally {
+      useReplacementClock(undefined);
+      vi.useRealTimers();
+    }
+  });
 
   it('a password field flipped to text AND removed in the same batch, never collected, still latches its replacement (#773)', async () => {
     document.body.innerHTML = '<div id="row"><input type="password"></div>';
