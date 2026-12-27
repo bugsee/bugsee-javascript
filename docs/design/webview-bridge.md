@@ -424,6 +424,20 @@ When `BugseeBridge` (or the iOS handler) is not attached at post time, every wir
   inside a flush does not recall the rows that flush already took: they are still delivered, ahead of the `bye` that waits behind them. The
   retry chain of a stopped bridge ends at its next tick (`retry` returns once `end()` ran; old behaviour): its held `hello`/`bye` leave with the next launch's flush, or at
   once from `end()` when a sink exists.
+- **A relaunch from inside a flush (#863).** The ring is shared by the bridges of a page and records the flush under way. A flush of another bridge,
+  which is reached from inside it (a stop and relaunch in its `onError`, or a sink that re-enters synchronously), first finishes what the old flush still owes (its batches, and the
+  in-flight row if its session ended), through the OLD bridge's sink, then takes the ring as usual: the old session's `bye` and then the new `hello`.
+  Nothing is deferred to a later callback, so a host's own re-entry guard covers every send it covered before. A send or a stamp of an owed row (a
+  batch, or the in-flight row) that fails while another bridge is doing this is reported by the old flush after control returns to it, not from inside
+  the new `launch()`. A failure of the new client's OWN sends during its `launch()` is reported from inside it: the client carries on, and a
+  `launch()` from there is ignored as a repeat (#878). On a different declared transport the new bridge still drops the old session's held `bye`
+  (`beginSession`), as before.
+- **Known limit (#863), same as before it: a held old `bye` is the new bridge's to send.** It was held during the old flush, so the new bridge takes it
+  from the ring after finishing that flush, just ahead of its own `hello`. If that send fails, the NEW bridge's `onError` gets it, from inside the new
+  `launch()`, where a `launch()` is that ignored repeat: the new client carries on. The same holds for any old row no flush under way owes.
+- **Known limit (#863), same as before it: it takes a sink that re-enters synchronously.** If such a sink stops the new bridge while it is finishing
+  the old flush, the old `bye` then fails, and a third client is launched from that report, the third `hello` reaches native before the second.
+  `@JavascriptInterface` and `WKScriptMessageHandler` do not run page code during a send.
 
 ## 12b. The late transport: pull + doorbell (#840)
 
