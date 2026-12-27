@@ -332,3 +332,34 @@ describe('createObscuringChannel never hands its options (which hold the host br
     expect(seen).toEqual([]);
   });
 });
+
+describe('the mask serialization does not ask the page how to serialize (#878)', () => {
+  const rect = { type: 'hidden', top: 10, left: 11, bottom: 12, right: 13 };
+
+  for (const [name, proto] of [
+    ['Array.prototype', Array.prototype],
+    ['Object.prototype', Object.prototype],
+  ] as const) {
+    it(`a toJSON on ${name} empties neither the pull nor the post`, () => {
+      const { bridge, channel } = setup({ [HIDE]: [el(10)] });
+      Object.defineProperty(proto, 'toJSON', { configurable: true, value: () => [] });
+      let pulled: string;
+      try {
+        channel.start();
+        channel.emit();
+        pulled = channel.snapshot();
+      } finally {
+        delete (proto as { toJSON?: unknown }).toJSON;
+        channel.stop();
+      }
+      expect(JSON.parse(pulled)).toEqual([rect]);
+      expect((JSON.parse(bridge.posted.at(-1) as string) as SecureMessage).p).toEqual([rect]);
+    });
+  }
+
+  it('separates several areas, and answers [] for none', () => {
+    const two = setup({ [HIDE]: [el(10), el(20)] });
+    expect(JSON.parse(two.channel.snapshot())).toHaveLength(2);
+    expect(setup({}).channel.snapshot()).toBe('[]');
+  });
+});

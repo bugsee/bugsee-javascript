@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type DoorbellPort,
   type LatePortState,
   listenForLatePort,
   ringDoorbell,
+  type sameToken,
 } from './late-port';
 
 const TOKEN = 'dG9rZW4tdG9rZW4tdG9rZW4';
@@ -302,5 +303,48 @@ describe('ringDoorbell', () => {
       throw new Error('x');
     });
     expect(hostile.adopted).toBe(true); // a hostile event object cannot undo the adoption
+  });
+});
+
+describe('sameToken is constant-time (#878)', () => {
+  const TOKEN = 'dG9rZW4tdG9rZW4tdG9rZW4';
+
+  /** The positions read through the `charCodeAt` the module pins when it is evaluated (a fresh copy, loaded with a counting one in place). */
+  const load = async (seen: number[]): Promise<typeof sameToken> => {
+    const original = String.prototype.charCodeAt;
+    String.prototype.charCodeAt = function (this: string, index: number): number {
+      seen.push(index);
+      return Reflect.apply(original, this, [index]) as number;
+    };
+    try {
+      vi.resetModules();
+      return (await import('./late-port')).sameToken;
+    } finally {
+      String.prototype.charCodeAt = original;
+    }
+  };
+
+  it('reads every position of both strings whether the first, the last or no character differs', async () => {
+    const seen: number[] = [];
+    const compare = await load(seen);
+    const both = Array.from({ length: TOKEN.length }, (_, i) => [i, i]).flat();
+    for (const [given, equal] of [
+      [`X${TOKEN.slice(1)}`, false],
+      [`${TOKEN.slice(0, -1)}X`, false],
+      [TOKEN, true],
+    ] as const) {
+      seen.length = 0;
+      expect(compare(given, TOKEN)).toBe(equal);
+      expect(seen).toEqual(both);
+    }
+  });
+
+  it('refuses a non-string or a different length without comparing', async () => {
+    const seen: number[] = [];
+    const compare = await load(seen);
+    seen.length = 0;
+    expect(compare(`${TOKEN}x`, TOKEN)).toBe(false);
+    expect(compare(42, TOKEN)).toBe(false);
+    expect(seen).toEqual([]);
   });
 });

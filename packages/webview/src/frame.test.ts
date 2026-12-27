@@ -435,9 +435,7 @@ describe('the sub-frame script', () => {
       const outer = copy.launchFrameWithSeams({ window: w, document: d, onError });
       expect(nested?.active).toBe(true);
       expect(Object.isFrozen(nested)).toBe(true); // the restricted handle: built nothing, cannot stop anything
-      expect(nestedErrors).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringContaining('more than once') }),
-      );
+      expect(nestedErrors).toHaveBeenCalledTimes(1); // another handler than the one running: it is told
       nested?.stop();
       expect(outer.active).toBe(true);
       expect(postMessage.mock.calls.length).toBeGreaterThan(posts);

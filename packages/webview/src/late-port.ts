@@ -4,6 +4,7 @@ import {
   ReflectApply,
   StringPrototypeCharCodeAt,
 } from '@bugsee/util';
+import { droppedNow } from './unnested-sink';
 
 // The late transport for a top frame whose page was already loaded when the SDK was injected (#840, Android).
 //
@@ -60,9 +61,10 @@ export function ringDoorbell(
   }
 }
 
-/** Called through the `charCodeAt` pinned at load: a page that replaces `String.prototype.charCodeAt` afterwards must not receive the secret as `this`. */
-
-/** Constant-time string comparison (equal length is not secret: the token's length is fixed). */
+/**
+ * Constant-time string comparison (equal length is not secret: the token's length is fixed). Every character is compared whatever the earlier ones were, through the
+ * `charCodeAt` pinned at load (a page that replaces `String.prototype.charCodeAt` afterwards must not receive the secret as `this`).
+ */
 export function sameToken(given: unknown, token: string): boolean {
   if (typeof given !== 'string' || given.length !== token.length) {
     return false;
@@ -106,7 +108,8 @@ export function listenForLatePort(opts: {
   let reported = false;
   let removed = false;
   const reject = (reason: LatePortRejected['reason']): void => {
-    if (!reported) {
+    // A report that would be dropped (`onError` is running) does not use up the one of the launch.
+    if (!reported && !droppedNow(opts.onError)) {
       reported = true;
       try {
         opts.onError?.({ kind: 'late_port_rejected', reason } satisfies LatePortRejected);
