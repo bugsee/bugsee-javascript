@@ -179,7 +179,10 @@ describe.each([
       const posted = b.raw.slice(count);
       expect(posted.some((m) => m.includes('webview-report-size'))).toBe(true);
       expect(b.raw.slice(count).some((m) => m.includes('webview-pace-line'))).toBe(false); // the captured window is not re-sent
-      expect(posted).toHaveLength(3); // the secure-area refresh, the crash entry and the report: nothing per captured line
+      // The crash entry and the report: nothing per captured line. A `secure` message may land among them (the page's `load` composes
+      // once more; an empty repeat waits 250 ms, #911), so it is not counted.
+      expect(posted.filter((m) => !m.includes('"k":"secure"'))).toHaveLength(2);
+      expect(posted.filter((m) => m.includes('"k":"secure"')).length).toBeLessThanOrEqual(1);
       const delta = b.raw.reduce((sum, m) => sum + m.length, 0) - before;
       expect(b.errors.map((e) => String((e as Error)?.message ?? e))).toEqual([]); // and no lean stub was reached
       await client.stop();

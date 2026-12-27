@@ -6,6 +6,10 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-27 — webview: fewer repeated empty `secure` messages (#911)
+
+Only a repeat of an EMPTY set is held (up to 250 ms, then posted). Holding any non-empty one left fields bare longer under a CSS transition, so those post as before: the saving exists only on pages with nothing to mask.
+
 ## 2026-12-28 — replay: CSS redactions are recorded by every reading and applied together (#897, #899, #900, #890)
 
 `scrubCss` runs several readings of the text (tokenizer and text search, for `image-set(` and `url(`). Each used to REWRITE the text for the next, and a redaction could take away a `(`, a quote or a comment end that a later reading pairs with, leaving a later secret in clear. Now a reading only records `[from, to, replacement]` edits, and two sources are merged and applied once (`mergeEdits`):

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
 import { FAIL_CLOSED_AREA } from './obscuring-source';
 import type { SecureArea } from './protocol';
@@ -128,10 +128,13 @@ describe('admission outcomes of the common cases (#784)', () => {
   });
 
   it('unplaced CLOSED direct child: admitted, then dropped by the next compose', () => {
+    vi.useFakeTimers(); // an empty set native already has is posted a moment later (#911)
+    onTestFinished(() => void vi.useRealTimers());
     const s = setup();
     const kid = { ...s.child(), closed: true };
     s.onCompose.mockClear();
     s.send(kid);
+    vi.advanceTimersByTime(250);
     expect(s.onCompose).toHaveBeenCalledTimes(1); // admitted (a push), not rejected silently
     expect(s.onCompose).toHaveBeenLastCalledWith([]);
     expect(s.c.snapshot()).toEqual([]);

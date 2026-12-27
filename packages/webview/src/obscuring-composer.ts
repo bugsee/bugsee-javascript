@@ -90,6 +90,8 @@ const hasFrameScript = (doc: unknown): boolean => {
 };
 let instanceCounter = 0;
 const DateNow = (): number => Date.now();
+/** A top frame's repeat of an EMPTY set is re-posted at most this often (#911). */
+const REPEAT_MS = 250;
 const FRAME_SELECTOR = FRAME_TAGS.join(',');
 
 /**
@@ -964,12 +966,79 @@ export function createObscuringComposer(opts: {
     return areas;
   };
 
+  // REPEATED EMPTY SETS (#911, top frame). Native pulls on each `secure`. An EMPTY set with no child field in it, read as a pull reads it, has nothing that
+  // can move, so no extra pull can correct anything (a clipped child field leaves the set empty and can move into view: not held). A repeat of it is delayed, not dropped (it is what gets a lost or failed pull another try). Any other set is posted as it comes.
+  /** When native last got an EMPTY set (a push or a pull answer); undefined: the last thing it got was not empty, or is unknown. */
+  let emptySentAt: number | undefined;
+  let repeatTimer: unknown;
+  let waiting = false; // a delayed post is due: a callback of a dropped one does nothing
+  const noteSent = (areas: readonly SecureArea[]): void => {
+    emptySentAt = undefined;
+    try {
+      if (areas.length === 0) {
+        emptySentAt = DateNow();
+      }
+    } catch {
+      // no clock: nothing is ever held
+    }
+  };
+  /** Is this an empty set that native already has? If so, how long its repeat waits; else 0 (also for NaN, a clock that jumped either way, and a set whose time is up). */
+  const repeatsEmpty = (composed: readonly SecureArea[]): number => {
+    try {
+      if (
+        emptySentAt === undefined ||
+        composed.length !== 0 ||
+        // a child's field clipped out of its frame is a set that can move
+        ArrayFrom(childAreas.values()).some((areas) => areas.length !== 0)
+      ) {
+        return 0;
+      }
+      const wait = emptySentAt + REPEAT_MS - DateNow();
+      return wait > 0 && wait <= REPEAT_MS ? wait : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const cancelRepeat = (): void => {
+    waiting = false; // also forgets a timer that the page cleared
+    try {
+      clearTimeout(repeatTimer as number);
+    } catch {
+      // a throwing page timer: its callback does nothing now
+    }
+  };
+  /** Delay such a repeat until the last post is REPEAT_MS old; false where no timer takes it. One wait at a time, never put off. */
+  const holdRepeat = (wait: number): boolean => {
+    try {
+      if (!waiting) {
+        waiting = true;
+        repeatTimer = setTimeout(() => {
+          if (waiting) {
+            waiting = false;
+            emptySentAt = undefined; // the delayed post goes out whatever the clock says
+            emit();
+          }
+        }, wait);
+      }
+      return repeatTimer != null; // nothing taken: post now (a callback that runs all the same then does nothing)
+    } catch {
+      return false; // a page with no (or a throwing) timer: post now
+    }
+  };
+
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
   const emit = (): void => {
     if (stopped) {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
-    const composed = composeOrFailClosed();
+    let composed = composeOrFailClosed();
+    const repeat = isTopFrame && !stopped && repeatsEmpty(composed) !== 0;
+    if (repeat) {
+      // held only if a FRESH read, as a pull makes it, is empty too: the child documents reconciled and the own fields re-read
+      syncAttachments();
+      ownAreas = source.snapshot();
+      composed = composeOrFailClosed();
+    }
     if (stopped) {
       return; // an onError reached from the compose failure stopped the composer: publish nothing after stop() returns
     }
@@ -984,7 +1053,13 @@ export function createObscuringComposer(opts: {
     }
     try {
       if (isTopFrame) {
-        onCompose?.(bound(documentAbsolute(composed)));
+        const wait = repeat ? repeatsEmpty(composed) : 0; // looked at again: the fresh read may have found something
+        if (!(wait !== 0 && holdRepeat(wait))) {
+          const out = bound(documentAbsolute(composed));
+          onCompose?.(out);
+          cancelRepeat(); // delivered: it carries what a waiting post would have
+          noteSent(out);
+        }
       } else if (!farewell) {
         window?.parent?.postMessage(
           {
@@ -1055,6 +1130,7 @@ export function createObscuringComposer(opts: {
 
   /** Push the whole-frame rect, so a failure obscures MORE rather than leaving native's list stale. */
   const failClosed = (): void => {
+    emptySentAt = undefined;
     if (stopped) {
       return; // an onError that stopped the composer (#789): no publication after stop() returns
     }
@@ -1529,8 +1605,12 @@ export function createObscuringComposer(opts: {
         const composed = compose();
         const out = bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
         composeBroken = false; // the whole pull worked: the next failure is a new episode
+        if (isTopFrame) {
+          noteSent(out); // native now holds exactly this
+        }
         return out;
       } catch (error) {
+        emptySentAt = undefined; // a waiting repeat stays: it posts, and native pulls again
         reportCompose(error);
         return [failClosedArea()];
       }
@@ -1549,9 +1629,11 @@ export function createObscuringComposer(opts: {
       ownAreas = source.snapshot();
       syncAttachments();
       source.invalidate(); // this post is the new baseline for the change gate
+      emptySentAt = undefined; // native asked: always publish
       emit();
     },
     start(): void {
+      emptySentAt = undefined;
       framesDirty = true; // what a frame holds is unknown until the next lookup
       lastFocused = '';
       if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
@@ -1723,6 +1805,7 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
+      cancelRepeat();
       try {
         unstamp?.();
       } catch {
