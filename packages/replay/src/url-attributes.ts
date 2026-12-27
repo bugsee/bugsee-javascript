@@ -22,7 +22,10 @@
 // string or a bad url there, which no browser requests, stays.
 //
 // Any other attribute (`data-*`, a custom element's, `title`, `value`) is scrubbed when its value is wholly an absolute,
-// protocol-relative or root-relative URL. HTML comments are not recorded at all (`recorder.ts`, `slimDOMOptions`).
+// protocol-relative or root-relative URL.
+//
+// An HTML comment is recorded with no text, whatever it holds: the node stays, because later changes are placed against it
+// (leaving comments out, rrweb's `slimDOMOptions`, lost elements inserted around one).
 //
 // NOT COVERED: a URL that is only PART of an attribute value (JSON in `data-*`, an inline `on*` handler, a sentence in
 // `<meta content>` or `<object><param value>`) or relative without a leading `/`; a string URL in a CSS custom property;
@@ -30,7 +33,9 @@
 // of one `<style>`, or over two events (the first piece's unclosed `url(` is redacted, the continuation is not); canvas
 // `filter` / `font` values; fonts (`collectFonts` is not set); `data:` and `blob:` values (kept: inline images are what the
 // replay shows, and neither carries a query key). The `srcdoc` attribute itself is not recorded; a recorded iframe's
-// document is read like any other.
+// document is read like any other. A comment a script puts INSIDE a `<textarea>` is part of the value the recorder reads for
+// that field, so an unmasked field shows it. A URL that holds a blank, or is written `https:/h` or with backslashes, is not
+// seen as a whole URL.
 import { sanitizeUrl } from '@bugsee/protocol';
 import type { eventWithTime } from '@bugsee/rrweb';
 import {
@@ -1309,8 +1314,16 @@ function withChanges(data: Record<string, unknown>, changes: Record<string, unkn
   return data;
 }
 
+/** A comment keeps its place, which later changes are placed against, and none of its text. */
+function emptyText<T extends object>(holder: T, key: string): T {
+  return (holder as Record<string, unknown>)[key] ? { ...holder, [key]: '' } : holder;
+}
+
 /** `inStyle`: the parent is a `<style>`, so a text node here is CSS. The text of any other element is left alone. */
 function scrubNode(node: SerializedNode, inStyle = false): SerializedNode {
+  if (node.type === COMMENT_NODE) {
+    return emptyText(node, 'textContent');
+  }
   if (node.type === TEXT_NODE) {
     return inStyle || node.isStyle === true ? scrubKey(node, 'textContent', scrubRuleText) : node;
   }
@@ -1338,9 +1351,7 @@ const STYLE_SHEET_RULE = 8;
 const STYLE_DECLARATION = 13;
 const ADOPTED_STYLE_SHEET = 15;
 const TEXT_NODE = 3;
-
-/** A change of a node the recorder left out (a comment: a negative id). No replayed node has it, and it holds the text. */
-const isOfSkippedNode = (change: object): boolean => ((change as { id?: number }).id ?? 0) < 0;
+const COMMENT_NODE = 5;
 
 function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | undefined) {
   // an added node's parent is in the mirror by the time the mutation is emitted, a `<style>` that arrives in it included
@@ -1360,13 +1371,11 @@ function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | unde
   });
   // a changed text comes with an id only: the live node says whether it is a `<style>`'s. One already detached when the
   // event is emitted has no parent to ask, so it is read when it holds a `url(` with a query
-  const recorded =
-    ArrayIsArray(data.texts) && data.texts.some(isOfSkippedNode)
-      ? data.texts.filter((change: object) => !isOfSkippedNode(change))
-      : data.texts;
-  const texts = mapList(recorded, (item) => {
+  const texts = mapList(data.texts, (item) => {
     const change = item as { id?: number; value?: unknown };
-    const parent = getNode?.(change.id as number)?.parentNode;
+    const live = getNode?.(change.id as number);
+    if (live?.nodeName === '#comment') return emptyText(change, 'value');
+    const parent = live?.parentNode;
     const css = parent ? isStyleName(parent.nodeName) : holdsUrlQuery(change.value);
     return css ? scrubKey(change, 'value', scrubRuleText) : change;
   });

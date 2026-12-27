@@ -993,22 +993,39 @@ describe('HTML comments (#941)', () => {
     return { events, nodes: flat(snapshot.data.node), json: JSON.stringify(events) };
   }
 
-  it('records no comment, whether there at the start, added later or changed', async () => {
+  it('records each comment with no text, whether there at the start, added later or changed', async () => {
     const { json, nodes } = await recordWith(
-      '<div id="d"><!--SECRET-start--><p>a</p></div>',
+      '<div id="d"><!--SECRET-start--><p>a</p><style></style></div>',
       () => {
         const div = document.getElementById('d') as HTMLElement;
         const comment = document.createComment('SECRET-added');
         div.append(comment);
         comment.data = 'SECRET-changed';
         (div.firstChild as Comment).data = 'SECRET-start-changed';
+        (div.querySelector('style') as HTMLElement).append(document.createComment('SECRET-style'));
       },
     );
     expect(json.match(/.{120}SECRET-[a-z-]+.{40}/g)).toBeNull();
-    expect(nodes.some((node) => node.type === 5)).toBe(false);
+    expect(nodes.filter((node) => node.type === 5)).toEqual([
+      expect.objectContaining({ textContent: '' }),
+    ]);
   });
 
-  it('places a node added before a comment against the next recorded sibling', async () => {
+  // Leaving comments out (rrweb's `slimDOMOptions`) lost the first of these from the recording.
+  it('records every element inserted around comments in one task', async () => {
+    const { events } = await recordWith('<div id="d"><!--v1--><!--v2--><b>x</b></div>', () => {
+      const div = document.getElementById('d') as HTMLElement;
+      const [first, second] = [...div.childNodes] as [ChildNode, ChildNode];
+      div.insertBefore(document.createElement('i'), first);
+      div.insertBefore(document.createElement('u'), second);
+    });
+    const added = events.flatMap(
+      (event) => (event.data as { adds?: Array<{ node: Node }> }).adds ?? [],
+    );
+    expect(added.map((add) => add.node.tagName).sort()).toEqual(['i', 'u']);
+  });
+
+  it('places a node added before a comment against that comment, which is still recorded', async () => {
     const { events, nodes } = await recordWith(
       '<div id="d"><i></i><!--anchor--><b></b></div>',
       () => {
@@ -1016,13 +1033,13 @@ describe('HTML comments (#941)', () => {
         div.insertBefore(document.createElement('u'), div.childNodes[1] as Comment);
       },
     );
-    const bold = nodes.find((node) => node.tagName === 'b') as Node;
+    const anchor = nodes.find((node) => node.type === 5) as Node;
     const added = events
       .flatMap(
         (event) =>
           (event.data as { adds?: Array<{ nextId: number | null; node: Node }> }).adds ?? [],
       )
       .find((add) => add.node.tagName === 'u');
-    expect(added?.nextId).toBe(bold.id);
+    expect(added?.nextId).toBe(anchor.id);
   });
 });

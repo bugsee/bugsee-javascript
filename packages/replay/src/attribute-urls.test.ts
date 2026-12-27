@@ -65,32 +65,52 @@ describe('an attribute that is wholly a URL', () => {
   });
 });
 
-// A comment added and changed in one task is not yet known as skipped when its change is read (#941).
-describe('a text change of a node the recorder skipped', () => {
-  const mutation = (texts: unknown[]) =>
-    ({
-      type: 3,
-      data: { source: 0, texts, attributes: [], removes: [], adds: [] },
-      timestamp: 1,
-    }) as unknown as eventWithTime;
-  const textsOf = (event: eventWithTime) =>
-    (event as unknown as { data: { texts: unknown } }).data.texts;
+// An HTML comment is recorded with no text: the node keeps its place, which later changes are placed against (#941).
+describe('HTML comments', () => {
+  const event = (type: number, data: unknown) =>
+    ({ type, data, timestamp: 1 }) as unknown as eventWithTime;
+  const comment = { type: 5, id: 3, textContent: 'SECRET' };
+  const emptied = { type: 5, id: 3, textContent: '' };
+  const element = (child: unknown) => ({
+    type: 2,
+    id: 2,
+    tagName: 'div',
+    attributes: {},
+    childNodes: [child],
+  });
 
-  it('is dropped, whatever it holds, and the others are kept', () => {
-    const event = mutation([
-      { id: -2, value: 'SECRET' },
-      { id: 5, value: 'kept' },
-      { id: -1, value: 'SECRET' },
-      { id: 0, value: 'zero' },
-    ]);
-    expect(textsOf(scrubEventUrls(event))).toEqual([
-      { id: 5, value: 'kept' },
-      { id: 0, value: 'zero' },
+  it('are emptied in a snapshot and in an added node', () => {
+    const dataOf = (e: eventWithTime) => (e as unknown as { data: unknown }).data;
+    expect(dataOf(scrubEventUrls(event(2, { node: element(comment) })))).toEqual({
+      node: element(emptied),
+    });
+    const adds = (node: unknown) => [{ parentId: 1, nextId: null, node }];
+    expect(dataOf(scrubEventUrls(event(3, { source: 0, adds: adds(comment) })))).toEqual({
+      source: 0,
+      adds: adds(emptied),
+    });
+  });
+
+  it('are emptied when their text changes, which the live node says, and no other text is', () => {
+    const texts = [
+      { id: 3, value: 'SECRET' },
+      { id: 4, value: 'kept' },
+    ];
+    const live: Record<number, { nodeName: string; parentNode: { nodeName: string } }> = {
+      3: { nodeName: '#comment', parentNode: { nodeName: 'DIV' } },
+      4: { nodeName: '#text', parentNode: { nodeName: 'DIV' } },
+    };
+    const out = scrubEventUrls(event(3, { source: 0, texts }), (id) => live[id]);
+    expect((out as unknown as { data: { texts: unknown } }).data.texts).toEqual([
+      { id: 3, value: '' },
+      { id: 4, value: 'kept' },
     ]);
   });
 
-  it('leaves an event with none as the same event', () => {
-    const event = mutation([{ id: 5, value: 'kept' }]);
-    expect(scrubEventUrls(event)).toBe(event);
+  it('that are empty already leave the event as it was', () => {
+    const snapshot = event(2, { node: element(emptied) });
+    expect(scrubEventUrls(snapshot)).toBe(snapshot);
+    const change = event(3, { source: 0, texts: [{ id: 3, value: '' }] });
+    expect(scrubEventUrls(change, () => ({ nodeName: '#comment' }))).toBe(change);
   });
 });
