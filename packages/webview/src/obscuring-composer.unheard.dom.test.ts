@@ -396,7 +396,7 @@ describe('a report that says its script receives no events keeps the frame whole
     expect(c.snapshot()).toEqual([PLACED]);
   });
 
-  it('an older script (no marker) is placed by field, and lifts an unheard document before it', () => {
+  it('an older script (no marker) is placed by field, and lifts an unheard unreadable frame (another document may be there)', () => {
     const { win } = frame();
     const { c } = compose();
     report(win, {}, [A]);
@@ -404,6 +404,35 @@ describe('a report that says its script receives no events keeps the frame whole
     report(win, { h: 0 }, [A]);
     report(win, {}, [A]);
     expect(c.snapshot()).toEqual([PLACED]);
+  });
+
+  it('an attached same-origin frame cannot lift its own mark with a later report of the same document that omits it', () => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    box(el);
+    let child = document.implementation.createHTMLDocument('child');
+    const win = {
+      parent: window,
+      get document() {
+        return child;
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      getComputedStyle: window.getComputedStyle.bind(window),
+    };
+    Object.defineProperty(el, 'contentDocument', { get: () => child });
+    Object.defineProperty(el, 'contentWindow', { value: win });
+    const { c, pushed } = compose();
+    report(win, { h: 0 });
+    expect(pushed[pushed.length - 1]).toEqual([WHOLE]);
+    const from = pushed.length;
+    report(win, {});
+    report(win, { h: 1 });
+    for (const push of pushed.slice(from)) expect(push).toEqual([WHOLE]);
+    expect(c.snapshot()).toEqual([WHOLE]);
+    child = document.implementation.createHTMLDocument('next'); // a navigation: the mark was the old document's
+    report(win, {}, [A]);
+    expect(pushed[pushed.length - 1]).toEqual([PLACED]); // the push of the report itself: a pull would read the document afresh
   });
 
   for (const h of [false, '0', null]) {

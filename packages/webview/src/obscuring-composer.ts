@@ -1139,6 +1139,9 @@ export function createObscuringComposer(opts: {
     if (!alive && !saysUnheard && attachments.isCurrent(e.source, doc)) {
       return; // the attachment is the authority on THIS document: a bubble from a script of an older one (or a forged one) changes nothing
     }
+    if (doc !== undefined && unheard.get(e.source as object) === doc) {
+      return; // a readable document that said it receives no events stays whole: saying so released its attachment, nothing else holds it back
+    }
     const reported = typeof data.n === 'string' ? data.n : undefined;
     const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : undefined;
     const win = e.source as object;

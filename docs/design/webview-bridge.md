@@ -580,7 +580,8 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   parent accepts it even for a same-origin frame it had attached to (the unheard script fails the liveness probe, which is why it was dropped before).
   A page can only make its own frame more masked with it.
   **The top frame (#904, owner decision).** An unheard TOP script publishes the whole view (one full-view area, `focused: true`, on push and pull, not
-  offset by the scroll), reported once through `onError`. A wrong verdict there blanks the whole video, so it needs TWO independent signs: the probe
+  offset by the scroll), reported once through `onError`. A real WKWebView refuses a page-world `evaluateJavaScript` there (`WKErrorDomain` code 4;
+  measured on macOS, Playwright's `evaluate` is not refused): the host treats that as unreadable and masks the whole view. A wrong verdict there blanks the whole video, so it needs TWO independent signs: the probe
   goes unheard, and the HTML parser says the document runs no scripts (`innerHTML` of a `<noscript>` yields an element only then; measured reliable in
   Chromium and WebKit at document start, in a late evaluated copy and after `document.open()`). The parser is asked once, and only in a `text/html`
   document (the XML parser of an XHTML page always makes elements). Where it cannot be asked (XHTML, or Trusted Types refusing `innerHTML`) the
