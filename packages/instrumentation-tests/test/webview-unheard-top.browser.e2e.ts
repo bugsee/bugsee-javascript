@@ -200,6 +200,40 @@ describe.each(ENGINES)('a top page that runs no scripts - real $name', (engine) 
     }, 60_000);
   }
 
+  for (const how of ['document-start', 'late'] as const) {
+    it(`a sandboxed page that also enforces Trusted Types is pushed and pulled whole (${how})`, async () => {
+      await open("sandbox allow-forms; require-trusted-types-for 'script'", how);
+      try {
+        await expect
+          .poll(async () => (await secures()).at(-1), { timeout: 15_000 })
+          .toEqual([VIEW]);
+        expect(await snapshot()).toEqual([VIEW]);
+      } finally {
+        await page.close();
+      }
+    }, 60_000);
+  }
+
+  it('an XHTML page with a swallowing dispatchEvent is not blacked out', async () => {
+    page = await browser.newPage();
+    await page.route('http://top.test/', (route) =>
+      route.fulfill({
+        contentType: 'application/xhtml+xml',
+        body: '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body style="margin:0"><input type="password" style="position:absolute;left:0;top:100px"/></body></html>',
+      }),
+    );
+    try {
+      await page.goto('http://top.test/');
+      await page.evaluate(`${TAMPERED['a dispatchEvent that swallows']} undefined`);
+      await page.evaluate(launch());
+      await page.waitForTimeout(300);
+      expect(await snapshot()).toEqual([FIELD]);
+      await neverWholeView();
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   it('the sandboxed page is still masked whole after going away and back', async () => {
     await open('sandbox allow-forms', 'document-start');
     try {

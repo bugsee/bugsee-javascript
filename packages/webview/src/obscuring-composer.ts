@@ -471,27 +471,40 @@ export function createObscuringComposer(opts: {
   const proof = hearing === true ? { h: 1 as const } : unheardMark;
   const silent = opts.maskSilentFrames === true || deaf;
   /** Does the PARSER say that this document runs no scripts? `<noscript>` is parsed into elements only then, whatever a page does to events (a page whose
-   *  scripts do not run cannot tamper with anything). Where Trusted Types refuse `innerHTML`, the `scripting` media feature answers. Unreadable is no. */
-  const runsNoScripts = (): boolean => {
+   *  scripts do not run cannot tamper with anything). Only the HTML parser: the XML one of an XHTML page always makes elements. Asked ONCE (under Trusted
+   *  Types the attempt is a violation the page reports); `undefined` = it could not be asked. */
+  const askParser = (): boolean | undefined => {
     try {
-      const box = (
-        document as unknown as {
-          createElement(tag: string): {
-            innerHTML: string;
-            firstElementChild?: { childElementCount?: number } | null;
-          };
-        }
-      ).createElement('div');
+      const doc = document as unknown as {
+        contentType?: string;
+        createElement(tag: string): {
+          innerHTML: string;
+          firstElementChild?: { childElementCount?: number } | null;
+        };
+      };
+      if (doc.contentType !== 'text/html') {
+        return undefined;
+      }
+      const box = doc.createElement('div');
       // biome-ignore lint/plugin: the PARSER is what is asked; under Trusted Types this throws and the media feature answers instead
       box.innerHTML = '<noscript><i></i></noscript>';
       return box.firstElementChild?.childElementCount === 1;
     } catch {
-      try {
-        const media = window as unknown as { matchMedia?(query: string): { matches?: unknown } };
-        return media.matchMedia?.('(scripting: none)').matches === true;
-      } catch {
-        return false;
-      }
+      return undefined;
+    }
+  };
+  let parsed: { answer: boolean | undefined } | undefined;
+  /** The parser's word, or the `scripting` media feature's where the parser cannot be asked (asked again each time: WebKit says no at document start). */
+  const runsNoScripts = (): boolean => {
+    parsed ??= { answer: askParser() };
+    if (parsed.answer !== undefined) {
+      return parsed.answer;
+    }
+    try {
+      const media = window as unknown as { matchMedia?(query: string): { matches?: unknown } };
+      return media.matchMedia?.('(scripting: none)').matches === true;
+    } catch {
+      return false;
     }
   };
   let recovered = false;
@@ -522,8 +535,8 @@ export function createObscuringComposer(opts: {
   const reportedSeq = new WeakMap<object, number>();
   /** The windows whose LAST stored areas came with the proof that the reporting script receives events (#895). */
   const proven = new WeakSet<object>();
-  /** The windows whose LAST script report said it receives no events (#904): masked whole, whatever it lists. */
-  const unheard = new WeakSet<object>();
+  /** The windows whose LAST script report said it receives no events (#904), with the document that said so (undefined: unreadable): masked whole, whatever it lists. */
+  const unheard = new WeakMap<object, unknown>();
   const staleWins = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
@@ -1144,7 +1157,7 @@ export function createObscuringComposer(opts: {
     }
     scriptedDocs.set(e.source as object, doc);
     if (saysUnheard) {
-      unheard.add(win);
+      unheard.set(win, doc);
     } else {
       unheard.delete(win);
     }
@@ -1236,6 +1249,9 @@ export function createObscuringComposer(opts: {
               }
               const data = message as { areas?: unknown } | null;
               staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
+              if (unheard.get(win as object) !== doc) {
+                unheard.delete(win as object); // the unheard script was another document's
+              }
               acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : [], doc);
               syncAttachments(); // a re-opened document is noticed from its first change
             },
@@ -1426,7 +1442,7 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
-  /** For a deaf frame script only: an IntersectionObserver callback does reach it, one per rendering step for each `observe`. Watch until the document is
+  /** For a deaf frame script, or a top one whose probe went unheard: an IntersectionObserver callback does reach it, one per rendering step for each `observe`. Watch until the document is
    *  complete, then post the areas as they are now: that report is newer than the frame's `load` in the parent, which masked it whole. */
   const postWhenLoaded = (): void => {
     try {
@@ -1581,7 +1597,7 @@ export function createObscuringComposer(opts: {
         undoExtras();
         // a frame script that started while its document was still loading posts once more when the document has loaded: a parent that
         // masked the frame at its `load` (maskSilentFrames) lifts that mask on this report, which is provably newer than the load
-        if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
+        if ((!isTopFrame || topUnheard) && opts.selfWindow === undefined && window !== undefined) {
           let state: unknown;
           try {
             state = (document as unknown as { readyState?: unknown }).readyState;
@@ -1589,7 +1605,7 @@ export function createObscuringComposer(opts: {
             state = 'complete'; // unreadable: the extra post is only a convenience for a parent that masked at the frame load
           }
           if (state !== 'complete') {
-            if (deaf) {
+            if (deaf || (topUnheard && !isBlind())) {
               postWhenLoaded(); // the window `load` below never reaches a deaf script
             }
             const onWindowLoad = (): void => emit();

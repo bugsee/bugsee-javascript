@@ -582,11 +582,12 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   **The top frame (#904, owner decision).** An unheard TOP script publishes the whole view (one full-view area, `focused: true`, on push and pull, not
   offset by the scroll), reported once through `onError`. A wrong verdict there blanks the whole video, so it needs TWO independent signs: the probe
   goes unheard, and the HTML parser says the document runs no scripts (`innerHTML` of a `<noscript>` yields an element only then; measured reliable in
-  Chromium and WebKit at document start, in a late evaluated copy and after `document.open()`). Where Trusted Types refuse `innerHTML` the
-  `(scripting: none)` media feature answers, asked again at each compose (WebKit answers no at document start). A page that runs scripts can do
-  nothing to event APIs that satisfies the second sign. The first trusted `message`, `scroll`, `resize`, `focus`, `blur`, `load`, `pointerdown` or
+  Chromium and WebKit at document start, in a late evaluated copy and after `document.open()`). The parser is asked once, and only in a `text/html`
+  document (the XML parser of an XHTML page always makes elements). Where it cannot be asked (XHTML, or Trusted Types refusing `innerHTML`) the
+  `(scripting: none)` media feature answers, asked again at each compose and once more when the document has loaded (WebKit answers no at document
+  start). Wrapping or replacing event APIs does not satisfy the second sign. The first trusted `message`, `scroll`, `resize`, `focus`, `blur`, `load`, `pointerdown` or
   `keydown` proves the script is heard: the mask lifts and the field rects are pushed.
-A script that is NOT heard (reachable through a `Content-Security-Policy: sandbox` document, which shows the parent no attribute) also masks the
+  A script that is NOT heard (reachable through a `Content-Security-Policy: sandbox` document, which shows the parent no attribute) also masks the
   frames nested in it whole, attaches to none of them (it would read one once, often its `about:blank`, and never hear it change) and, since no
   window `load` reaches it, watches `readyState` from `IntersectionObserver` callbacks on a detached element and posts once more at `complete`
   (bounded). Where nothing is injected (Android WebView / Chromium) such a frame never reports and stays masked whole (the known limit of

@@ -4,7 +4,7 @@ import { createObscuringComposer } from './obscuring-composer';
 import { getShadowTracker } from './shadow-roots';
 
 // #904: a script that receives no events (a `Content-Security-Policy: sandbox` document on iOS shows its parent no attribute) says so in its report
-// (`h: 0`), and the parent masks that frame whole. The TOP frame asks itself the same question: a top page like that masks every frame whole.
+// (`h: 0`), and the parent masks that frame whole. The TOP frame asks itself the same question: a top page like that is masked as a whole view.
 getShadowTracker();
 
 const made: Array<{ stop(): void }> = [];
@@ -170,6 +170,72 @@ describe('a top page that runs no scripts is masked as a whole view (#904)', () 
         tag === 'div' ? { innerHTML: '', firstElementChild: null } : real(tag)) as never);
     const { win } = topWindow(() => true);
     expect(compose({ window: win as never }).c.snapshot()).toEqual([FIELD]);
+  });
+
+  it('on a document that is not text/html the parser proves nothing (XML parses <noscript> into elements): only the media feature speaks', () => {
+    field();
+    parser = noScripts();
+    Object.defineProperty(document, 'contentType', {
+      get: () => 'application/xhtml+xml',
+      configurable: true,
+    });
+    try {
+      const { win } = topWindow(() => true);
+      expect(compose({ window: win as never }).c.snapshot()).toEqual([FIELD]);
+      const off = topWindow(() => true, { matchMedia: () => ({ matches: true }) });
+      expect(compose({ window: off.win as never }).c.snapshot()).toEqual([VIEW]);
+    } finally {
+      delete (document as unknown as { contentType?: unknown }).contentType;
+    }
+  });
+
+  for (const [name, innerHTML] of [
+    ['answered no', () => {}],
+    [
+      'refused',
+      () => {
+        throw new TypeError('TrustedHTML');
+      },
+    ],
+  ] as const) {
+    it(`the parser is asked once, when it ${name}: a refusal is a CSP violation the page reports`, () => {
+      let asked = 0;
+      parser = stubDivs(() => {
+        asked += 1;
+        innerHTML();
+      }, 0);
+      const { win } = topWindow(() => true);
+      const { c } = compose({ window: win as never });
+      c.snapshot();
+      c.snapshot();
+      expect(asked).toBe(1);
+    });
+  }
+
+  it('at document start it posts again once the document has loaded: the media feature may only then say yes', () => {
+    let state = 'loading';
+    Object.defineProperty(document, 'readyState', { get: () => state, configurable: true });
+    parser = stubDivs(() => {
+      throw new TypeError('TrustedHTML');
+    }, 0);
+    const callbacks: Array<() => void> = [];
+    class Observer {
+      constructor(cb: () => void) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    let off = false;
+    const { win } = topWindow(() => true, {
+      IntersectionObserver: Observer,
+      matchMedia: () => ({ matches: off }),
+    });
+    const { pushed } = compose({ window: win as never });
+    off = true;
+    state = 'complete';
+    for (const cb of callbacks) cb();
+    expect(pushed[pushed.length - 1]).toEqual([VIEW]);
   });
 
   it('a top page that hears its probe is not asked about scripts at all', () => {
@@ -382,6 +448,47 @@ describe('a report that says its script receives no events keeps the frame whole
     d.body.appendChild(d.createElement('input'));
     await tick();
     expect(c.snapshot()).toEqual([WHOLE]);
+  });
+
+  /** An attached frame whose window is reused across documents. */
+  const reused = () => {
+    const make = (withField: boolean) => {
+      const d = document.implementation.createHTMLDocument('d');
+      if (withField) {
+        const f = d.body.appendChild(d.createElement('input'));
+        f.type = 'password';
+        f.getBoundingClientRect = () =>
+          ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+      }
+      return d;
+    };
+    const el = document.body.appendChild(document.createElement('iframe'));
+    box(el);
+    const state = { doc: make(true) };
+    const win = {
+      parent: window,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getComputedStyle: window.getComputedStyle.bind(window),
+      get document() {
+        return state.doc;
+      },
+    };
+    Object.defineProperty(el, 'contentWindow', { value: win });
+    Object.defineProperty(el, 'contentDocument', { get: () => state.doc });
+    return { el, win, state, make };
+  };
+
+  it('an attachment to ANOTHER document of that window lifts the mark: that document is read from here', async () => {
+    const { win, state, make } = reused();
+    const { c } = compose();
+    report(win, { h: 0 }, [A]);
+    expect(c.snapshot()).toEqual([WHOLE]);
+    state.doc = make(true); // a navigation to a same-origin document nothing was injected into
+    document.body.appendChild(document.createElement('p'));
+    await tick();
+    expect(c.snapshot()).toEqual([expect.objectContaining({ type: 'text' })]);
+    expect(c.snapshot()).not.toEqual([WHOLE]);
   });
 
   it('focus moving into and out of such a frame pushes the keyboard flag (only a blur / focus on the window says so)', async () => {
