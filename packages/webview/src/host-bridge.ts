@@ -512,9 +512,6 @@ export function createHostBridge(opts?: {
   let depth = 0;
   let collected = createSlotList<string>();
   let collectedUnits = 0;
-  // Rows of a batch whose post threw, being sent one by one: `next` moves BEFORE each send, so a re-entrant post finishes the list first.
-  let resend: SlotList<string> | undefined;
-  let next = 0;
   // Built once. Joining rows to it is plain concatenation: nothing page-patchable is called, so neither the nonce nor a row is handed to
   // the page (#878), and no row is scanned or copied to have the nonce spliced in. A nonce that cannot be written leaves it unset: rows
   // then take the ordinary path, which reports that once and sends nothing unstamped.
@@ -525,9 +522,9 @@ export function createHostBridge(opts?: {
     batchHead = undefined;
   }
 
-  // Batches closed and not yet sent, oldest first. EVERYTHING waiting is in `resend`, `closed` or `collected` before the sink is called,
-  // so whatever a send re-enters finds it there and queues behind it.
-  let closed = createSlotList<SlotList<string>>();
+  // What waits to be sent, oldest first: a closed batch, or one message. EVERYTHING waiting is in here or in `collected` before the sink
+  // is called, so whatever a send re-enters finds it there and queues behind it.
+  let closed = createSlotList<SlotList<string> | string>();
   let closedSent = 0;
 
   /** End the collected batch: the next row starts another. */
@@ -563,34 +560,32 @@ export function createHostBridge(opts?: {
     } catch (error) {
       // One failed post must not cost every row in it: each is sent again on its own, and fails or succeeds as a row does today. A sink
       // that delivered the batch and then threw (not a native one: a page's wrapper) receives them twice.
-      resend = rows;
-      next = 0;
+      const waiting = createSlotList<SlotList<string> | string>();
+      for (let i = 0; i < rows.length; i += 1) {
+        waiting.push(rows.get(i));
+      }
+      for (; closedSent < closed.length; closedSent += 1) {
+        waiting.push(closed.get(closedSent));
+      }
+      closed = waiting;
+      closedSent = 0;
       onError(error);
     }
   };
 
   /** Send what is waiting, oldest first. A send may re-enter this: it takes up where the outer call is. */
   const drainGroups = (): void => {
-    for (;;) {
-      if (resend !== undefined) {
-        const list = resend;
-        if (next >= list.length) {
-          resend = undefined;
-        } else {
-          const row = list.get(next);
-          next += 1;
-          sendNew(pinned as (raw: string) => void, row);
-        }
-      } else if (closedSent < closed.length) {
-        const rows = closed.get(closedSent);
-        closedSent += 1;
-        sendBatch(rows);
+    while (closedSent < closed.length) {
+      const item = closed.get(closedSent);
+      closedSent += 1;
+      if (typeof item === 'string') {
+        sendNew(pinned as (raw: string) => void, item);
       } else {
-        break;
+        sendBatch(item);
       }
     }
     if (closedSent > 0) {
-      closed = createSlotList<SlotList<string>>(); // nothing left in it: release the rows
+      closed = createSlotList<SlotList<string> | string>(); // nothing left in it: release the rows
       closedSent = 0;
     }
   };
@@ -682,11 +677,9 @@ export function createHostBridge(opts?: {
   /** Send one message now; whatever a group has collected goes first. */
   const post = (raw: string): void => {
     closeGroup();
-    if (!ended && (resend !== undefined || closedSent < closed.length)) {
+    if (!ended && closedSent < closed.length) {
       // Rows are waiting: this message takes its place behind them BEFORE they are sent, never inside a batch.
-      const alone = createSlotList<string>();
-      alone.push(raw);
-      closed.push(alone);
+      closed.push(raw);
       drainGroups();
       return;
     }
