@@ -213,10 +213,14 @@ describe('it is never held where the delay cannot be trusted (#911)', () => {
       });
     });
   }
-  const brokenClock = () =>
-    vi.spyOn(Date, 'now').mockImplementation(() => {
-      throw new Error('no');
+  /** Broken for the composer only: the DOM's own events read the clock too. */
+  const brokenClock = () => {
+    const real = Date.now.bind(Date);
+    return vi.spyOn(Date, 'now').mockImplementation(() => {
+      if (/obscuring-composer\.ts:/.test(String(new Error().stack))) throw new Error('no');
+      return real();
     });
+  };
   it('a clock that throws at the post: no baseline', () => {
     const { pushed, report } = settled();
     const clock = brokenClock();
