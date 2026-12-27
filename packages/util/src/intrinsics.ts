@@ -9,10 +9,86 @@
 //  - nothing a test or host legitimately swaps at runtime — `Date.now` (fake timers), `Math.random` (spies) and
 //    `Promise.*` (patched by zone.js and by this SDK's own rejection-origin probe) are deliberately NOT aliased.
 // Bonus: the reference is captured at load, so a later monkey-patch of `Object.keys` by the host cannot reach us.
+//
+// A library already on the page at load may have replaced a built-in with something that answers differently (Prototype.js, MooTools). The five they do
+// that to are asked once, by behaviour, and replaced by our own definition when the answer is wrong; a correct replacement (core-js, zone.js) is kept.
+// Not by source text: `toString` can be patched, and a correct replacement is not native code.
+const nativeReflectApply = Reflect.apply;
+const answers = (probe: () => boolean): boolean => {
+  try {
+    return probe();
+  } catch {
+    return false;
+  }
+};
 
-export const ObjectKeys = Object.keys;
+/** A replaced `keys` / `values` walks with for-in and no own-property check. */
+const isOwnOnly = (list: (o: object) => unknown[]): boolean =>
+  answers(() => list(Object.create({ inherited: 1 }) as object).length === 0);
+const ownNames = Object.getOwnPropertyNames;
+const describeOwn = Object.getOwnPropertyDescriptor;
+const define = Object.defineProperty;
+/** Adds to a list by defining the index: an assignment would hand the value to an index setter the page put on `Array.prototype`. */
+const append = <T>(list: T[], value: T): void => {
+  define(list, list.length, {
+    __proto__: null,
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  } as PropertyDescriptor);
+};
+const ownKeys = (target: object): string[] => {
+  const names = ownNames(target);
+  const keys: string[] = [];
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i] as string;
+    // not `propertyIsEnumerable`: Chromium answers false for the indexes of a NodeList
+    if (describeOwn(target, name)?.enumerable) append(keys, name);
+  }
+  return keys;
+};
+const ownValues = (target: object): unknown[] => {
+  const keys = ownKeys(target);
+  const values: unknown[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    append(values, (target as Record<string, unknown>)[keys[i] as string]);
+  }
+  return values;
+};
+
+/** A replaced `Array.from` gives nothing, or the iterable itself, for a `Set` or a `Map`'s keys, and drops the mapper. */
+const listFrom = (
+  source: Iterable<unknown> | ArrayLike<unknown>,
+  map?: (value: unknown, index: number) => unknown,
+  thisArg?: unknown,
+): unknown[] => {
+  if (source === null || source === undefined) {
+    throw new TypeError('Array.from requires an array-like object');
+  }
+  if (map !== undefined && typeof map !== 'function') {
+    throw new TypeError('Array.from: the mapper is not a function');
+  }
+  const out: unknown[] = [];
+  const add = (value: unknown): void => {
+    append(out, map === undefined ? value : nativeReflectApply(map, thisArg, [value, out.length]));
+  };
+  if (typeof (source as Partial<Iterable<unknown>>)[Symbol.iterator] === 'function') {
+    for (const value of source as Iterable<unknown>) add(value);
+  } else {
+    const list = source as ArrayLike<unknown>;
+    for (let i = 0; i < list.length; i += 1) add(list[i]);
+  }
+  return out;
+};
+
+export const ObjectKeys: typeof Object.keys = /* @__PURE__ */ isOwnOnly(Object.keys)
+  ? Object.keys
+  : (ownKeys as typeof Object.keys);
 export const ObjectEntries = Object.entries;
-export const ObjectValues = Object.values;
+export const ObjectValues: typeof Object.values = /* @__PURE__ */ isOwnOnly(Object.values)
+  ? Object.values
+  : (ownValues as typeof Object.values);
 export const ObjectAssign = Object.assign;
 export const ObjectCreate = Object.create;
 export const ObjectFreeze = Object.freeze;
@@ -39,7 +115,11 @@ export const ObjectGetOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
 export const ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
 export const ObjectGetOwnPropertySymbols = Object.getOwnPropertySymbols;
 export const ArrayIsArray = Array.isArray;
-export const ArrayFrom = Array.from;
+export const ArrayFrom: typeof Array.from = /* @__PURE__ */ answers(
+  () => Array.from(new Set([1]), (x) => x + 1)[0] === 2,
+)
+  ? Array.from
+  : (listFrom as typeof Array.from);
 export const ArrayBufferIsView = ArrayBuffer.isView;
 export const ArrayOf = Array.of;
 export const ReflectApply = Reflect.apply;
@@ -85,11 +165,40 @@ export const StringFromCodePoint = String.fromCodePoint;
 // The one exception to the rule above (`this`-dependent): prototype methods, pinned at load for the places that hold secrets or page-derived data with a secret in it
 // (the WebView held rows, the nonces, the late-port token). A page that replaces e.g. `String.prototype.startsWith` AFTER the bundle loaded would otherwise receive
 // the text as `this` (#859). They are only ever called through `ReflectApply(StringPrototypeX, text, args)`, never as `text.x()`.
-export const StringPrototypeStartsWith = String.prototype.startsWith;
+const nativeSlice = String.prototype.slice;
+/** Prototype 1.6's takes no position, and asks the text's own `indexOf`, which the page can replace later. */
+function startsWithAt(this: string, needle: string, position = 0): boolean {
+  const from = position > 0 ? position : 0;
+  return nativeReflectApply(nativeSlice, this, [from, from + needle.length]) === needle;
+}
+export const StringPrototypeStartsWith: typeof String.prototype.startsWith =
+  /* @__PURE__ */ answers(() => 'ab'.startsWith('b', 1))
+    ? String.prototype.startsWith
+    : startsWithAt;
 export const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
 export const StringPrototypeIncludes = String.prototype.includes;
 export const StringPrototypeSlice = String.prototype.slice;
-export const FunctionPrototypeBind = Function.prototype.bind;
+const nativeBind = Function.prototype.bind;
+/** Prototype's and MooTools' call the method's `apply` at CALL time, so a page replacing that later is handed the arguments. */
+function bindTo(
+  this: (...args: unknown[]) => unknown,
+  receiver: unknown,
+  ...first: unknown[]
+): (...args: unknown[]) => unknown {
+  return (...rest: unknown[]) => {
+    const args: unknown[] = [];
+    for (let i = 0; i < first.length; i += 1) append(args, first[i]);
+    for (let i = 0; i < rest.length; i += 1) append(args, rest[i]);
+    return nativeReflectApply(this, receiver, args);
+  };
+}
+export const FunctionPrototypeBind: typeof Function.prototype.bind = /* @__PURE__ */ answers(() => {
+  // with an argument: MooTools 1.4+ takes `call` for none and `apply` otherwise
+  const probe = Object.assign((_arg: number) => 1, { apply: () => 0, call: () => 0 });
+  return (nativeReflectApply(nativeBind, probe, [null]) as (arg: number) => number)(0) === 1;
+})
+  ? nativeBind
+  : (bindTo as typeof Function.prototype.bind);
 export const WeakMapPrototypeGet = WeakMap.prototype.get;
 export const WeakMapPrototypeSet = WeakMap.prototype.set;
 export const WeakMapPrototypeDelete = WeakMap.prototype.delete;
