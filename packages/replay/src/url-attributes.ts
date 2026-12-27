@@ -16,9 +16,13 @@
 //
 // `image-set(...)` quoted strings and unquoted arguments are scrubbed like `url()`.
 //
-// NOT COVERED: CSS rule text of stylesheets (`StyleSheetRule` / `AdoptedStyleSheet` events), text nodes, `<style>`
-// contents (a `url()` in them), `srcdoc` documents, `data:` and `blob:` values (kept: inline images are what the replay shows, and neither
-// carries a query key), and URLs in `data-*` attributes other than the listed ones.
+// The CSS text outside attributes goes through the same scrubber (#929): inserted and replaced stylesheet rules, style
+// declaration values, adopted stylesheets, and the text of `<style>` elements. Text of any other element is never touched.
+//
+// NOT COVERED: a `url(` split over two text nodes of one `<style>`, or over two events (the first piece's unclosed `url(`
+// is redacted, the continuation is not); canvas `filter` / `font` values; fonts (`collectFonts` is not set); `srcdoc`
+// documents, `data:` and `blob:` values (kept: inline images are what the replay shows, and neither carries a query key),
+// and URLs in `data-*` attributes other than the listed ones.
 import { sanitizeUrl } from '@bugsee/protocol';
 import type { eventWithTime } from '@bugsee/rrweb';
 import {
@@ -102,6 +106,9 @@ const OPENER_END = new RegExp(`(?:${URL_OPENER.source}|${IMAGE_SET_OPENER.source
 const OPENER_WINDOW = 8 * 9 + 2 + 1;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
+// what a CSS text holds when any reading can find something in it: the cheap test, asked before all of them
+const MAY_HOLD_URL = /url\(|image-set\(|@import|\\/i;
+const IMPORT_NAME = /^import$/i;
 const ABSOLUTE_URL = /^(?:[a-z][a-z0-9+.-]*:)+\/\//i; // (`https://`, `filesystem:https://`)
 const DATA_OR_BLOB = /^\s*(?:data|blob):/i; // of a body with its quote already removed: one that is left is part of the URL
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -743,7 +750,34 @@ const READINGS: readonly Reading[] = [
   (value, wider) => scrubCssUrls(value, true, wider),
   (value, wider) => scrubImageSets(value, 'search', wider),
   whenOpeners((value, wider) => scrubImageSets(value, 'words', wider)),
+  scrubImportStrings,
 ];
+
+/**
+ * The URL an `@import` gives as a string, which no `url(` or `image-set(` reading sees. The tokenizer's walk, so one inside a
+ * string or a comment is not an at-rule.
+ */
+function scrubImportStrings(value: string): Edit[] {
+  const edits: Edit[] = [];
+  if (!value.includes('@')) return edits;
+  resetCommentMemo();
+  for (let at = 0; at < value.length; at = tokenEnd(value, at, true, true)) {
+    if (value[at] !== '@') continue;
+    const [name, nameEnd] = readName(value, at + 1);
+    if (!IMPORT_NAME.test(name)) continue;
+    let open = nameEnd;
+    while (isCssBlank(value[open]) || value.startsWith('/*', open)) {
+      open = isCssBlank(value[open]) ? open + 1 : tokenEnd(value, open, true);
+    }
+    if (value[open] !== '"' && value[open] !== "'") continue;
+    const end = closingQuote(value, open);
+    const bodyEnd = end < 0 ? value.length : end;
+    const body = value.slice(open + 1, bodyEnd);
+    const next = scrubStringBody(body, end >= 0 && value[end] === value[open]);
+    if (next !== body) edits.push([open + 1, bodyEnd, next]);
+  }
+  return edits;
+}
 
 /**
  * Scrub the URLs of a CSS text. Redacting can remove a `(`, a quote or a comment end that another reading pairs with, so the
@@ -752,6 +786,7 @@ const READINGS: readonly Reading[] = [
  * - the chain of readings, each of the text the one before left: a rewrite can also expose what the next one redacts.
  */
 function scrubCss(value: string): string {
+  if (!MAY_HOLD_URL.test(value)) return value;
   try {
     const wider: Edit[] = [];
     const own = READINGS.map((reading) => reading(value, wider));
@@ -1113,21 +1148,127 @@ function scrubAttributes(attributes: Attributes): Attributes {
 }
 
 interface SerializedNode {
+  type?: number;
+  tagName?: string;
+  textContent?: unknown;
+  isStyle?: boolean;
   attributes?: Attributes;
   childNodes?: SerializedNode[];
 }
 
-function scrubNode(node: SerializedNode): SerializedNode {
+/** A node of the live DOM, as far as this pass asks. */
+interface LiveNode {
+  nodeName?: string;
+  parentNode?: LiveNode | null;
+}
+
+/** The recorder's own mirror (`record.mirror.getNode`): the live node an event's id stands for. */
+export type NodeLookup = (id: number) => LiveNode | null | undefined;
+
+const STYLE_NAME = /^style$/i; // (HTML's `STYLE`, SVG's `style`)
+
+const isStyleName = (name: string | undefined): boolean => STYLE_NAME.test(name ?? '');
+
+/** `items` with `map` applied: the same array when it changed none of them. */
+function mapChanged<T>(items: T[], map: (item: T) => T): T[] {
+  let out: T[] | undefined;
+  for (let at = 0; at < items.length; at += 1) {
+    const item = items[at] as T;
+    const next = map(item);
+    if (next === item) continue;
+    out ??= items.slice();
+    out[at] = next;
+  }
+  return out ?? items;
+}
+
+/** Whether the token `[at, end)`, which ends with `(`, is a name and its `(`. */
+function isFunctionToken(value: string, at: number, end: number): boolean {
+  const first = value[at];
+  return first !== '"' && first !== "'" && first !== '/' && value.indexOf('(', at) === end - 1;
+}
+
+/** The brackets the tokenizer sees, those in strings, comments and unquoted urls left out: what a rule's blocks are made of. */
+function blocksOf(value: string): string {
+  let blocks = '';
+  resetCommentMemo();
+  for (let at = 0; at < value.length; ) {
+    const end = tokenEnd(value, at, true, true);
+    const last = value[end - 1] as string;
+    // a bracket on its own, or the `(` of a function: the last character of a string, a comment or a url token that never
+    // closes can be one too
+    const lone = end - at === 1 && '{}()[]'.includes(last);
+    if (lone || (last === '(' && isFunctionToken(value, at, end))) blocks += last;
+    at = end;
+  }
+  return blocks;
+}
+
+/** `value` cut at its `{`, `}`, `;` and comments, with `scrub` applied to each piece between them and inside each comment. */
+function scrubPieces(value: string, scrub: (piece: string) => string): string {
+  let out = '';
+  let start = 0;
+  resetCommentMemo();
+  for (let at = 0; at < value.length; ) {
+    const end = tokenEnd(value, at, true, true);
+    const comment = value.startsWith('/*', at);
+    if (comment || value[at] === '{' || value[at] === '}' || value[at] === ';') {
+      out += scrub(value.slice(start, at));
+      const token = value.slice(at, end);
+      out += comment && token.endsWith('*/') ? `/*${scrub(token.slice(2, -2))}*/` : token;
+      start = end;
+    }
+    at = end;
+  }
+  return out + scrub(value.slice(start)); // (`scrub` leaves the memo clear)
+}
+
+/**
+ * `scrubCss` for the text of stylesheet rules. A text search for `url(` in a string or a comment can replace everything after
+ * it (#918): here that would drop nested rules, and later events address rules by index. So a redaction that changes the
+ * blocks is redone piece by piece, where none can reach past its own piece; a piece that even then would, is emptied.
+ */
+function scrubRules(value: string): string {
+  const whole = scrubCss(value);
+  if (whole === value) return value;
+  const blocks = blocksOf(value);
+  if (blocksOf(whole) === blocks) return whole;
+  const pieces = scrubPieces(value, scrubCss);
+  if (blocksOf(pieces) === blocks) return pieces;
+  return scrubPieces(value, (piece) => (scrubCss(piece) === piece ? piece : ''));
+}
+
+/** `holder` with the CSS text under `key` scrubbed: the same object when there is no string there, or nothing changes. */
+function scrubKey<T extends object>(holder: T, key: string, scrub = scrubCss): T {
+  const value = (holder as Record<string, unknown>)[key];
+  if (typeof value !== 'string') return holder;
+  const next = scrub(value);
+  return next === value ? holder : { ...holder, [key]: next };
+}
+
+/** As `mapChanged`, for a list the event may not have. */
+function mapList(value: unknown, map: (item: object) => object): unknown {
+  return ArrayIsArray(value) ? mapChanged(value as object[], map) : value;
+}
+
+/** `data` with `changes`: the same object when each of them is what is there. */
+function withChanges(data: Record<string, unknown>, changes: Record<string, unknown>) {
+  for (const [key, value] of ObjectEntries(changes)) {
+    if (value !== data[key]) return { ...data, ...changes };
+  }
+  return data;
+}
+
+/** `inStyle`: the parent is a `<style>`, so a text node here is CSS. The text of any other element is left alone. */
+function scrubNode(node: SerializedNode, inStyle = false): SerializedNode {
+  if (node.type === TEXT_NODE) {
+    return inStyle || node.isStyle === true ? scrubKey(node, 'textContent') : node;
+  }
   const attributes = node.attributes === undefined ? undefined : scrubAttributes(node.attributes);
   let childNodes = node.childNodes;
   if (childNodes !== undefined) {
-    let changed = false;
-    const next = childNodes.map((child) => {
-      const scrubbed = scrubNode(child);
-      if (scrubbed !== child) changed = true;
-      return scrubbed;
-    });
-    childNodes = changed ? next : childNodes;
+    const style = isStyleName(node.tagName);
+    childNodes = mapChanged(childNodes, (child) => scrubNode(child, style));
   }
   if (attributes === node.attributes && childNodes === node.childNodes) {
     return node;
@@ -1139,17 +1280,77 @@ function scrubNode(node: SerializedNode): SerializedNode {
   };
 }
 
-/** rrweb event types and the incremental source that this pass reads. */
+/** rrweb event types, incremental sources and node types that this pass reads. */
 const FULL_SNAPSHOT = 2;
 const INCREMENTAL_SNAPSHOT = 3;
 const MUTATION = 0;
+const STYLE_SHEET_RULE = 8;
+const STYLE_DECLARATION = 13;
+const ADOPTED_STYLE_SHEET = 15;
+const TEXT_NODE = 3;
+
+function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | undefined) {
+  // an added node's parent is in the mirror by the time the mutation is emitted, a `<style>` that arrives in it included
+  const adds = mapList(data.adds, (item) => {
+    const add = item as { node?: SerializedNode; parentId?: number };
+    if (add.node === undefined) return add;
+    const inStyle =
+      add.node.type === TEXT_NODE && isStyleName(getNode?.(add.parentId as number)?.nodeName);
+    const node = scrubNode(add.node, inStyle);
+    return node === add.node ? add : { ...add, node };
+  });
+  const attributes = mapList(data.attributes, (item) => {
+    const entry = item as { attributes?: Attributes };
+    if (entry.attributes === undefined) return entry;
+    const next = scrubAttributes(entry.attributes);
+    return next === entry.attributes ? entry : { ...entry, attributes: next };
+  });
+  // a changed text comes with an id only: the live node says whether it is a `<style>`'s
+  const texts = mapList(data.texts, (item) => {
+    const change = item as { id?: number };
+    return isStyleName(getNode?.(change.id as number)?.parentNode?.nodeName)
+      ? scrubKey(change, 'value')
+      : change;
+  });
+  return withChanges(data, { adds, attributes, texts });
+}
+
+const scrubRule = (rule: object): object => scrubKey(rule, 'rule', scrubRules);
+
+function scrubIncremental(data: Record<string, unknown>, getNode: NodeLookup | undefined) {
+  switch (data.source) {
+    case MUTATION:
+      return scrubMutation(data, getNode);
+    case STYLE_SHEET_RULE: {
+      const replaced = scrubKey(scrubKey(data, 'replace', scrubRules), 'replaceSync', scrubRules);
+      return withChanges(replaced, { adds: mapList(data.adds, scrubRule) });
+    }
+    case STYLE_DECLARATION: {
+      const set = data.set;
+      return typeof set === 'object' && set !== null
+        ? withChanges(data, { set: scrubKey(set, 'value') })
+        : data;
+    }
+    case ADOPTED_STYLE_SHEET: {
+      const styles = mapList(data.styles, (item) => {
+        const sheet = item as { rules?: unknown };
+        const rules = mapList(sheet.rules, scrubRule);
+        return rules === sheet.rules ? sheet : { ...sheet, rules };
+      });
+      return withChanges(data, { styles });
+    }
+    default:
+      return data;
+  }
+}
 
 /**
- * The event with every URL-carrying attribute run through the shared URL sanitizer: a FullSnapshot's node tree, and a
- * Mutation's `adds[].node` trees and `attributes[].attributes`. Any other event is returned as it is. THROWS on a shape it
- * cannot walk; the recorder drops the event then (fail closed).
+ * The event with every URL-carrying attribute run through the shared URL sanitizer and every CSS text through `scrubCss`: a
+ * FullSnapshot's node tree, a Mutation's `adds[].node` trees, `attributes[].attributes` and `<style>` text changes, and the
+ * stylesheet rule, style declaration and adopted stylesheet events. Any other event is returned as it is. THROWS on a shape
+ * it cannot walk; the recorder drops the event then (fail closed).
  */
-export function scrubEventUrls(event: eventWithTime): eventWithTime {
+export function scrubEventUrls(event: eventWithTime, getNode?: NodeLookup): eventWithTime {
   const type = (event as { type: number }).type;
   const data = (event as { data?: unknown }).data as Record<string, unknown> | undefined;
   if (data === undefined || data === null) {
@@ -1163,27 +1364,9 @@ export function scrubEventUrls(event: eventWithTime): eventWithTime {
       ? event
       : ({ ...event, data: { ...data, node: scrubbed } } as eventWithTime);
   }
-  if (type === INCREMENTAL_SNAPSHOT && data.source === MUTATION) {
-    let changed = false;
-    const adds = ArrayIsArray(data.adds)
-      ? (data.adds as Array<{ node?: SerializedNode }>).map((add) => {
-          if (add.node === undefined) return add;
-          const node = scrubNode(add.node);
-          if (node === add.node) return add;
-          changed = true;
-          return { ...add, node };
-        })
-      : data.adds;
-    const attributes = ArrayIsArray(data.attributes)
-      ? (data.attributes as Array<{ attributes?: Attributes }>).map((entry) => {
-          if (entry.attributes === undefined) return entry;
-          const next = scrubAttributes(entry.attributes);
-          if (next === entry.attributes) return entry;
-          changed = true;
-          return { ...entry, attributes: next };
-        })
-      : data.attributes;
-    return changed ? ({ ...event, data: { ...data, adds, attributes } } as eventWithTime) : event;
+  if (type === INCREMENTAL_SNAPSHOT) {
+    const next = scrubIncremental(data, getNode);
+    return next === data ? event : ({ ...event, data: next } as eventWithTime);
   }
   return event;
 }
