@@ -264,6 +264,60 @@ export function createObscuringComposer(opts: {
   };
 
   const shadow = opts.shadow ?? getShadowTracker();
+  /** Every match in the document and the known shadow roots: one query per root. */
+  const inRoots = (selector: string): ComposerElement[] => {
+    const out: ComposerElement[] = [];
+    for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
+      out.push(...(ArrayFrom(root.querySelectorAll(selector)) as unknown as ComposerElement[]));
+    }
+    return out;
+  };
+
+  // PENDING FRAMES (#921). Reading the `contentWindow` of an iframe that has not navigated yet makes the engine create its temporary
+  // `about:blank`, where an injected frame script then runs for nothing. So an `http(s)` iframe added after start is masked whole and
+  // nothing is read from it, until a report from its window or its own `load`. Once ended (or seen as anything else) it stays ended.
+  const settled = new WeakSet<object>();
+  /** Every frame that was ever pending: whatever its attributes say later, only a report or its `load` ends that. */
+  const awaited = new WeakSet<object>();
+  /** The pending frames, as of the last reconciliation. */
+  const pending = new Set<ComposerElement>();
+  let pendingOff = false;
+  const isPending = (el: ComposerElement): boolean => {
+    try {
+      if (settled.has(el)) {
+        return false;
+      }
+      if (awaited.has(el)) {
+        return true;
+      }
+      const frame = el as ComposerElement & { localName?: unknown; src?: unknown };
+      if (
+        pendingOff ||
+        frame.localName !== 'iframe' ||
+        el.getRootNode?.() !== document || // in a shadow root its `load` can go unheard
+        el.getAttribute?.('srcdoc') != null ||
+        el.getAttribute?.('sandbox') != null ||
+        !el.getAttribute?.('src') || // an empty one resolves to this page's own URL and loads nothing
+        !/^https?:/i.test(String(frame.src))
+      ) {
+        return false;
+      }
+      awaited.add(el);
+      return true;
+    } catch {
+      return false; // unreadable: handled as any other frame
+    }
+  };
+  const windowOf = (el: ComposerElement): unknown => (isPending(el) ? null : el.contentWindow);
+  const pendingNow = (): ComposerElement[] => ArrayFrom(pending).filter(isPending);
+  const pendingHolding = (win: unknown): ComposerElement | undefined => {
+    try {
+      return pendingNow().find((el) => el.contentWindow === win);
+    } catch (error) {
+      reportCompose(error);
+      return undefined;
+    }
+  };
   /** Every frame element this frame can hold: `<iframe>`, `<frame>` (a frameset page) and `<object>`, in the document AND in every
    *  shadow root the tracker knows (open, closed and nested ones alike; a query never crosses a shadow boundary). Always a full scan:
    *  it also REFILLS the admission cache below, since it just read every frame window. */
@@ -278,6 +332,9 @@ export function createObscuringComposer(opts: {
     const windows = new WeakSet<object>();
     const waiting: ComposerElement[] = [];
     for (const el of out) {
+      if (isPending(el)) {
+        continue;
+      }
       if (el.contentWindow != null) {
         windows.add(el.contentWindow as object);
       } else {
@@ -298,7 +355,7 @@ export function createObscuringComposer(opts: {
   /** The `contentWindow` of every frame element, as of the last scan (#784). A bubble from a window whose `parent` is no longer this frame
    *  (a same-origin child may replace its own replaceable `parent`) is still ITS child if a frame element holds it. Rebuilt only when dirty:
    *  at start, on a DOM mutation or backstop poll (a frame added or removed), on any `load` heard at the document; so a forged message costs a set lookup
-   *  (plus a re-read of the window-less frames), and at most one scan after each such change. */
+   *  (plus a re-read of the window-less frames, and of the pending ones while any frame is still loading), and at most one scan after each such change. */
   let frameWindows = new WeakSet<object>();
   /** The frame elements the last scan found with no window yet (re-read on a miss: a few property reads, no query). */
   let windowless: ComposerElement[] = [];
@@ -331,7 +388,7 @@ export function createObscuringComposer(opts: {
   const frameIn = (list: readonly ComposerElement[], win: unknown): ComposerElement | undefined => {
     // `win` is always a stored child window (a bubble is admitted only from a direct child or a frame element's window: never null)
     for (const el of list) {
-      if (el.contentWindow === win) {
+      if (windowOf(el) === win) {
         return el;
       }
     }
@@ -563,6 +620,17 @@ export function createObscuringComposer(opts: {
       reportCompose(error);
     }
   };
+  /** A pending frame loaded without having reported. A document that cannot be read stays masked whole until its script reports. */
+  const landed = (el: ComposerElement): void => {
+    try {
+      const win = el.contentWindow;
+      if (win != null && documentOf(win) === undefined) {
+        markStale(win);
+      } // a readable one was attached to by the reconciliation just made, which posts
+    } catch (error) {
+      reportCompose(error);
+    }
+  };
   let loadHandler: ((event?: unknown) => void) | undefined;
   /** The shadow roots whose `load` events this frame hears (a load does not cross a shadow boundary). */
   const hookedRoots = new WeakMap<object, (e: unknown) => void>();
@@ -666,7 +734,7 @@ export function createObscuringComposer(opts: {
   /** May this frame's mask stay lifted, and its reported areas be placed? Its window has reported, has not loaded anew since and, for a sandboxed or held
    *  frame, the report proves that its script receives events: one that receives none cannot keep its rects fresh (#895). */
   const reportCovers = (el: ComposerElement, sandboxed: ReadonlySet<ComposerElement>): boolean => {
-    const win = el.contentWindow;
+    const win = windowOf(el);
     return (
       win != null &&
       childAreas.has(win) &&
@@ -699,20 +767,11 @@ export function createObscuringComposer(opts: {
     new Set([
       ...list.filter(
         (el) =>
-          silent ||
-          staleWins.has(el.contentWindow as object) ||
-          unheard.has(el.contentWindow as object),
+          silent || staleWins.has(windowOf(el) as object) || unheard.has(windowOf(el) as object),
       ),
+      ...pendingNow(),
       ...sandboxed,
     ]);
-  /** The `<embed>` elements of the document and the known shadow roots (silent mode only): one query per root. */
-  const silentEmbeds = (): ComposerElement[] => {
-    const out: ComposerElement[] = [];
-    for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
-      out.push(...(ArrayFrom(root.querySelectorAll('embed')) as unknown as ComposerElement[]));
-    }
-    return out;
-  };
   let lastFocused = '';
   let focusFailures = 0;
   /** Which frame / embed elements hold the focus of their own tree, as a signature (the cheap part of the layout check: no compose). */
@@ -722,7 +781,7 @@ export function createObscuringComposer(opts: {
     // (under `maskSilentFrames` the set holds every frame, reported ones too)
     for (const el of [
       ...wholeUntilReport(frames(), sandboxedFrames()),
-      ...(silent ? silentEmbeds() : []),
+      ...(silent ? inRoots('embed') : []),
     ]) {
       if (isActiveElement(el)) {
         out += `${i},`;
@@ -823,7 +882,7 @@ export function createObscuringComposer(opts: {
     }
     if (silent) {
       // an <embed type="text/html"> hosts a document but has no window to report from: always masked whole
-      for (const el of silentEmbeds()) {
+      for (const el of inRoots('embed')) {
         kids.push({
           areas: [],
           rect: el.getBoundingClientRect(),
@@ -1068,6 +1127,8 @@ export function createObscuringComposer(opts: {
             n: instance,
             q: nextSeq(),
             ...proof,
+            // a report of the initial `about:blank` must not end a parent's wait for the real document (#921)
+            ...((document as unknown as { URL?: unknown }).URL === 'about:blank' ? { b: 1 } : {}),
           },
           '*',
         );
@@ -1167,6 +1228,7 @@ export function createObscuringComposer(opts: {
           n?: unknown;
           q?: unknown;
           h?: unknown;
+          b?: unknown;
         }
       | null
       | undefined;
@@ -1201,9 +1263,26 @@ export function createObscuringComposer(opts: {
     // cross-origin; every frame element's `contentWindow` is one). A same-origin child may replace its own (replaceable) `parent`
     // with a wrapper that still forwards its posts here: rejecting it would leave its secure fields out of the mask (fail OPEN), so a
     // window that a frame element holds is admitted too, looked up in a cache that a scan rebuilds only when dirty: a forged bubble
-    // loop (the key is public) costs a set lookup, and at most one scan after each DOM change (#784).
+    // loop (the key is public) costs a set lookup (and, while frames are loading, a read of each), and at most one scan after each DOM change (#784).
     // A direct child that cannot be placed (a late-inserted one, an exotic tree) must not be dropped, its fields would go
     // unmasked: compose() places it, or masks this frame whole until it resolves. Any other window is foreign and rejected.
+    let arrived = false;
+    // only a window that can be in a pending frame is looked up, because the lookup reads them: a child of this one, or (one that replaced its own `parent`) a readable one
+    if (
+      pending.size !== 0 &&
+      e.source !== self &&
+      (isDirectChild(e.source) || documentOf(e.source) !== undefined) &&
+      !isFrameWindow(e.source)
+    ) {
+      const el = pendingHolding(e.source);
+      if (el !== undefined) {
+        if (data.b === 1 && data.areas.length === 0) {
+          return; // the empty initial `about:blank`, not the document that was asked for (which may have committed since)
+        }
+        settled.add(el);
+        arrived = framesDirty = true;
+      }
+    }
     if (!isDirectChild(e.source) && !isFrameWindow(e.source)) {
       return;
     }
@@ -1249,6 +1328,9 @@ export function createObscuringComposer(opts: {
     // so this report, from the current document's script, must not be dropped (#893)
     attachments.release(e.source);
     acceptBubble(e.source, data.areas, doc, data.h === 1);
+    if (arrived) {
+      syncAttachments(); // in the same step: the frame is read from now on
+    }
   };
   /** Store a child's areas (a bubble from its script, or the feed of an attachment) and re-emit. */
   const acceptBubble = (
@@ -1418,15 +1500,17 @@ export function createObscuringComposer(opts: {
   /** Every frame element this frame holds (document and known shadow roots), by ONE combined query per root: it leaves the admission cache's own scan, and its dirty flag, alone. */
   const attachCandidates = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
-    if (silent) {
-      return out; // an attachment is not a report (#893): a frame with no script of its own is masked whole, and nothing here may lift that (a field in a closed shadow root, or already a text input, is not found by reading the document). A deaf script is silent too: an attachment it made would read a child once and never hear it change
-    }
-    const sandboxed = sandboxedFrames(); // masked whole already (#879): never read
-    for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
-      for (const el of ArrayFrom(
-        root.querySelectorAll(FRAME_SELECTOR),
-      ) as unknown as ComposerElement[]) {
-        if (!sandboxed.has(el)) {
+    pending.clear();
+    // under `maskSilentFrames` nothing is attached to: an attachment is not a report (#893), a frame with no script of its own is masked
+    // whole, and nothing here may lift that (a field in a closed shadow root, or already a text input, is not found by reading the
+    // document). A deaf script is silent too: an attachment it made would read a child once and never hear it change
+    const sandboxed = silent ? undefined : sandboxedFrames(); // masked whole already (#879): never read
+    for (const el of inRoots(FRAME_SELECTOR)) {
+      if (isPending(el)) {
+        pending.add(el);
+      } else {
+        settled.add(el); // its window may be read from here on: it never turns pending
+        if (sandboxed?.has(el) === false) {
           out.push(el);
         }
       }
@@ -1472,7 +1556,7 @@ export function createObscuringComposer(opts: {
     const list = frames();
     const sandboxed = sandboxedFrames();
     if (silent) {
-      for (const el of silentEmbeds()) {
+      for (const el of inRoots('embed')) {
         const r = el.getBoundingClientRect();
         parts.push('e', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
       }
@@ -1669,6 +1753,17 @@ export function createObscuringComposer(opts: {
         }
       }
       try {
+        try {
+          // the frames already there may have loaded before we could hear it: they are not pending
+          for (const el of ArrayFrom(document.querySelectorAll('iframe'))) {
+            if (!awaited.has(el)) {
+              settled.add(el); // (on a restart: one already pending stays so)
+            }
+          }
+        } catch (error) {
+          pendingOff = true;
+          reportCompose(error);
+        }
         ownAreas = source.snapshot();
         source.start();
         if (window !== undefined) {
@@ -1679,8 +1774,25 @@ export function createObscuringComposer(opts: {
         // An `<object>`'s window can change when it loads, with no mutation (an iframe keeps its window across navigation). `load` does not bubble: capture phase.
         const onLoad = (event?: unknown): void => {
           framesDirty = true;
-          noteLoad(event);
+          let arrived: ComposerElement | undefined;
+          try {
+            const { target, isTrusted } = (event ?? {}) as {
+              target?: ComposerElement;
+              isTrusted?: unknown;
+            };
+            if (target === undefined || !isPending(target)) {
+              noteLoad(event);
+            } else if (isTrusted !== false) {
+              settled.add(target); // (a `load` the page dispatched itself ends nothing)
+              arrived = target;
+            }
+          } catch (error) {
+            reportCompose(error);
+          }
           syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
+          if (arrived !== undefined) {
+            landed(arrived);
+          }
         };
         loadHandler = onLoad;
         undoExtras();
@@ -1756,7 +1868,10 @@ export function createObscuringComposer(opts: {
           const onFocusMoved = (): void => {
             setTimeout(() => {
               // only a CHANGE of which frame element holds the focus is worth a push (every in-page field focus fires these events too)
-              if (stopped || (!silent && !anySandboxed && !anyWholeWindow())) {
+              if (
+                stopped ||
+                (!silent && !anySandboxed && !anyWholeWindow() && pending.size === 0)
+              ) {
                 return; // (a default-mode page with no sandboxed or stale frame pays no query for a focus change)
               }
               let now: string;
@@ -1785,6 +1900,7 @@ export function createObscuringComposer(opts: {
           document.addEventListener('load', onLoad, true);
           detachLoad = (): void => document.removeEventListener('load', onLoad, true);
         } catch (error) {
+          pendingOff = true; // a frame's `load` would go unheard
           onError?.(error); // only the cache's freshness hint is lost (a page-patched listener API): never worth masking the whole frame
         }
       } catch (error) {
@@ -1805,6 +1921,7 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
+      pending.clear(); // a strong set: a stopped composer keeps no frame alive
       cancelRepeat();
       try {
         unstamp?.();

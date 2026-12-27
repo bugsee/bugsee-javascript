@@ -6,6 +6,10 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-27 — webview: a frame still loading is not read (#921)
+
+An `http(s)` iframe added after start is masked whole, unread, until its report or `load`. Design: `docs/design/webview-bridge.md`, "A frame still loading its first document".
+
 ## 2026-12-27 — webview: fewer repeated empty `secure` messages (#911)
 
 Only a repeat of an EMPTY set is held (up to 250 ms, then posted). Holding any non-empty one left fields bare longer under a CSS transition, so those post as before: the saving exists only on pages with nothing to mask.
