@@ -102,8 +102,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     if (outDir) rmSync(outDir, { recursive: true, force: true });
   });
 
-  async function boot(page: Page, html: string): Promise<void> {
-    await page.setContent(html);
+  async function boot(page: Page, html?: string): Promise<void> {
+    if (html !== undefined) await page.setContent(html);
     await page.evaluate(() => {
       const w = window as unknown as {
         __posts: string[];
@@ -206,6 +206,55 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       follows(await pulled(page), expected);
       await page.close();
     });
+  });
+
+  // #921: an iframe added after start is masked whole until its report. Its own script then posts its fields, and watches them.
+  it('follows a move of a field in a frame that was pending', async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('http://**/*', async (route) => {
+      const url = route.request().url();
+      if (url.endsWith('/held.png')) {
+        await held; // the child's `load` waits, so it stays pending until its script reports
+        await route.fulfill({ body: '' });
+        return;
+      }
+      await route.fulfill({
+        contentType: 'text/html',
+        body: url.includes('child.test')
+          ? `<!doctype html><body style="margin:0"><style id="s">${BASE}</style>${FIELD}<img src="/held.png">`
+          : '<!doctype html><body style="margin:0">',
+      });
+    });
+    await page.goto('http://top.test/');
+    await boot(page);
+    await page.evaluate(() => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText =
+        'position:absolute;left:50px;top:80px;width:300px;height:500px;border:0';
+      frame.src = 'http://child.test/';
+      document.body.append(frame);
+    });
+    await expect.poll(() => page.frames().length).toBe(2);
+    const child = page.frames()[1] as ReturnType<Page['mainFrame']>;
+    await child.waitForSelector('#f', { state: 'attached' });
+    await page.waitForTimeout(400);
+    follows(await pushed(page), { top: 80, left: 50, right: 350, bottom: 580 }); // pending: the whole frame
+    await child.addScriptTag({ content: frameShipped.code });
+    await child.evaluate(() =>
+      (window as unknown as { BugseeWebViewFrame: { launch(): void } }).BugseeWebViewFrame.launch(),
+    );
+    await page.waitForTimeout(600);
+    follows(await pushed(page), { top: 90, left: 60, right: 160, bottom: 120 });
+    await child.evaluate("document.getElementById('s').sheet.cssRules[0].style.top = '200px'");
+    await page.waitForTimeout(600);
+    follows(await pushed(page), { top: 280, left: 60, right: 160, bottom: 310 });
+    follows(await pulled(page), { top: 280, left: 60, right: 160, bottom: 310 });
+    release();
+    await page.close();
   });
 
   it('follows a move in a quirks-mode page', async () => {
