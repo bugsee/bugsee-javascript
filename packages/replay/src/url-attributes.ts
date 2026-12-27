@@ -116,6 +116,15 @@ const DATA_OR_BLOB = /^\s*(?:data|blob):/i; // of a body with its quote already 
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
 const MAX_CSS_URL_CHARS = 8192;
 
+/** `trim()` for CSS blanks only: a browser keeps a no-break space in a url. By index: an edge regex is quadratic. */
+function trimCssBlanks(text: string): string {
+  let from = 0;
+  let to = text.length;
+  while (from < to && isCssBlank(text[from])) from += 1;
+  while (to > from && isCssBlank(text[to - 1])) to -= 1;
+  return text.slice(from, to);
+}
+
 /** CSS escapes decoded (`\6b ey` is `key`, `\)` is `)`): what the browser reads as the URL. */
 function decodeCssEscapes(text: string): string {
   return text.replace(
@@ -345,7 +354,7 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[], asBrowser 
     }
     if (!unreadable && close - bodyStart <= MAX_CSS_URL_CHARS) {
       const raw = value.slice(bodyStart, close);
-      const trimmed = raw.trim();
+      const trimmed = asBrowser ? trimCssBlanks(raw) : raw.trim();
       const lead = raw.slice(0, raw.indexOf(trimmed === '' ? raw : trimmed));
       const trail = raw.slice(lead.length + trimmed.length);
       // an UNQUOTED body (a quoted one was read above, to its closing quote)

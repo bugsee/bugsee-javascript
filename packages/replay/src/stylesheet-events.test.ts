@@ -597,3 +597,32 @@ describe('a style attribute, a no-break space before the quote', () => {
     expect(scrub(event).data.node.attributes.style).toBe(`a:url(\u00a0"/p?key=${R}")`);
   });
 });
+
+describe('only CSS blanks are trimmed from an unquoted url in rule text', () => {
+  // a no-break space is part of the url: trimmed as a blank, the escape's own blank stayed before it and made a bad url
+  it.each([
+    ['a CRLF after a hex escape', '\\65\r\n\u00a0'],
+    ['a space after a hex escape', '\\65 \u00a0'],
+    ['a byte order mark', '\\65 \ufeff'],
+    ['an escaped space', '\\ \u00a0'],
+  ])('%s: the @import stays valid', (_name, tail) => {
+    const out = css(`@import url(/a?key=SECRET${tail});.z{color:red}`);
+    expect(out).toBe(`@import url(/a?key=${R});.z{color:red}`);
+  });
+
+  it('reads an absolute url after blanks as one', () => {
+    expect(css('.y{a:url(  https://u:SECRET@h/a)}')).not.toContain('SECRET');
+  });
+
+  it('keeps the blanks around the url', () => {
+    expect(css('.y{a:url(\t\n /a?key=SECRET \r\f)}')).toBe(`.y{a:url(\t\n /a?key=${R} \r\f)}`);
+  });
+});
+
+describe('a style attribute keeps trimming as before', () => {
+  it('leaves a no-break space outside the url', () => {
+    const style = 'a:url(\u00a0/a?key=SECRET\u00a0)';
+    const out = scrub(snapshot({ ...element('div', []), attributes: { style } }));
+    expect(out.data.node.attributes.style).toBe(`a:url(\u00a0/a?key=${R}\u00a0)`);
+  });
+});
