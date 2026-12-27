@@ -46,6 +46,8 @@ const createPendingRing = (
     push: (session, raw, at) => ring.push(session, raw, at),
     endSession: (session) => ring.endSession(session),
     countUpTo: (limit) => ring.countUpTo(limit),
+    sending: (session, finish, send) => ring.sending(session, finish, send),
+    othersUnderWay: (session) => ring.othersUnderWay(session),
     take: (now, limit) => plain(ring.take(now, limit)),
     peek: (now, maxChars, encode) => {
       const peeked = ring.peek(now, maxChars, encode);
@@ -924,5 +926,62 @@ describe('classifyRow reads the same kinds the RegExp did, without a RegExp', ()
     const out: string[] = [];
     for (let i = 0; i < (taken?.rows.length ?? 0); i += 1) out.push(taken?.rows.get(i) as string);
     expect(out).toEqual(['STAMPED-1', 'STAMPED-3']);
+  });
+});
+
+describe('createPendingRing — a flush under way (#863)', () => {
+  const two = () => {
+    const ring = createRealRing();
+    return { ring, a: ring.beginSession('k'), b: ring.beginSession('k') };
+  };
+
+  it('nothing is under way before or after a send', () => {
+    const { ring, a, b } = two();
+    const finish = vi.fn();
+    expect(ring.othersUnderWay(b)).toBe(false);
+    ring.sending(a, finish, () => {});
+    expect(ring.othersUnderWay(b)).toBe(false);
+    ring.sending(b, vi.fn(), (finishOthers) => finishOthers());
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  it("another session sees the send under way and finishes it; the sender's own session does neither", () => {
+    const { ring, a, b } = two();
+    const finish = vi.fn();
+    ring.sending(a, finish, () => {
+      expect(ring.othersUnderWay(a)).toBe(false);
+      ring.sending(a, vi.fn(), (finishOthers) => finishOthers());
+      expect(finish).not.toHaveBeenCalled();
+      expect(ring.othersUnderWay(b)).toBe(true);
+      ring.sending(b, vi.fn(), (finishOthers) => finishOthers());
+      expect(finish).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('a third session finishes what is under way oldest first, and each record returns when its send ends', () => {
+    const { ring, a, b } = two();
+    const c = ring.beginSession('k');
+    const order: string[] = [];
+    const finishing = (name: string) => () => {
+      order.push(name);
+    };
+    ring.sending(a, finishing('a'), () => {
+      ring.sending(b, finishing('b'), () => {
+        ring.sending(c, finishing('c'), (finishOthers) => finishOthers());
+      });
+      order.push('-');
+      ring.sending(c, finishing('c'), (finishOthers) => finishOthers());
+    });
+    expect(order).toEqual(['a', 'b', '-', 'a']);
+  });
+
+  it('a send that throws leaves nothing on record', () => {
+    const { ring, a, b } = two();
+    expect(() =>
+      ring.sending(a, vi.fn(), () => {
+        throw new Error('boom');
+      }),
+    ).toThrow('boom');
+    expect(ring.othersUnderWay(b)).toBe(false);
   });
 });
