@@ -129,9 +129,8 @@ function decodeCssEscapes(text: string): string {
 }
 
 /** An escape, or else (captured) a character that can end a url or its string. */
-const ESCAPE_OR_END = /\\[\s\S]|(["'()])/g;
+const ESCAPE_OR_END = /\\[\s\S]|(['()])/g; // (a `"` is always re-encoded as `%22`)
 const PERCENT: Readonly<Record<string, string>> = {
-  '"': '%22',
   "'": '%27',
   '(': '%28',
   ')': '%29',
@@ -146,7 +145,7 @@ function bareCounts(text: string): Record<string, number> {
 }
 
 /**
- * `scrubbed` with no quote or parenthesis bare that `body` did not have bare: re-encoding a nested URL turns `%27` (or `\'`)
+ * `scrubbed` with no `'` or parenthesis bare that `body` did not have bare: re-encoding a nested URL turns `%27` (or `\'`)
  * into a live `'`, which would end the string early and swallow what follows. Percent-encoded, the URL reads the same.
  */
 function keepClosed(body: string, scrubbed: string): string {
