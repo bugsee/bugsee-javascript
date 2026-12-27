@@ -326,7 +326,8 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
       Object.defineProperty(snapshot, 'timeZone', {
         enumerable: true,
         get: () => {
-          if (this.#zonePending) this.#publishTimeZone();
+          // Not after a stop: a reading stored then would become the baseline a restart compares with.
+          if (this.#zonePending && this.#running) this.#publishTimeZone();
           return this.#timeZone;
         },
       });
@@ -584,6 +585,7 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
   }
 
   #publishTimeZone(withId = true): void {
+    const filling = withId && this.#zonePending; // the first read of the id
     // Cleared before the read: a `current()` from inside it must not read again.
     this.#zonePending = !withId;
     if (withId) this.#cancelDeferredZone(); // read now: the task has nothing left to do
@@ -592,8 +594,8 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
     const previous = this.#timeZone;
     this.#timeZone = next;
     if (previous === undefined || same(previous, next)) return;
-    // An id read for the first time is not a change; only the offset could be compared until then.
-    if (previous.timeZone !== undefined || previous.utcOffsetMinutes !== next.utcOffsetMinutes) {
+    // The first read of the id is not a change; only the offset could be compared until then.
+    if (!filling || previous.utcOffsetMinutes !== next.utcOffsetMinutes) {
       this.emit('timezone', { ...next, previous });
     }
   }

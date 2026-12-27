@@ -2278,6 +2278,34 @@ describe('EnvironmentTracker: the zone id waits (#942)', () => {
     expect(d.tasks).toHaveLength(1);
   });
 
+  it('a snapshot read after the stop reads nothing, so a restart still reports the change', () => {
+    const d = deferred();
+    const off = d.listen();
+    const snapshot = d.tracker.current();
+    off();
+    d.zone.offset = 180;
+    expect(snapshot.timeZone).toEqual({ utcOffsetMinutes: 120 });
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    d.listen();
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 180, previous: { utcOffsetMinutes: 120 } },
+    ]);
+  });
+
+  it('after the first read of the id, an id that goes away and comes back is reported', () => {
+    const d = deferred();
+    d.listen();
+    d.tasks[0]?.run();
+    d.zone.id = '';
+    d.scheduler.tick();
+    d.zone.id = 'Asia/Tokyo';
+    d.scheduler.tick();
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      { utcOffsetMinutes: 120, previous: { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 120 } },
+      { timeZone: 'Asia/Tokyo', utcOffsetMinutes: 120, previous: { utcOffsetMinutes: 120 } },
+    ]);
+  });
+
   it('a restart with a whole reading reads at once and compares the zone', () => {
     const d = deferred();
     const off = d.listen();
