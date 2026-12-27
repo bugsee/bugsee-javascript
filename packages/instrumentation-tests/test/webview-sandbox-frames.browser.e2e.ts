@@ -178,9 +178,9 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
       await page.evaluate((form) => {
         (document.getElementById('child') as HTMLIFrameElement).srcdoc = `${form}<p>next</p>`;
       }, FORM);
-      await expect.poll(() => page.frames()[1]?.evaluate(() => !!document.querySelector('p'))).toBe(
-        true,
-      );
+      await expect
+        .poll(() => page.frames()[1]?.evaluate(() => !!document.querySelector('p')))
+        .toBe(true);
       expect(await snapshot()).toEqual([expect.objectContaining(WHOLE)]); // nothing reported yet
       const child = page.frames()[1];
       await child?.evaluate(frameShipped.code);
