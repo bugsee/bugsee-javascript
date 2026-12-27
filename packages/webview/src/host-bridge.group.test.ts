@@ -154,6 +154,8 @@ describe('createHostBridge group (#915)', () => {
     expect(parsed(posted[0] as string).e).toHaveLength(MAX_BATCH_ENTRIES);
     expect(posted[1]).toBe(stamped(row(MAX_BATCH_ENTRIES)));
     expect(MAX_BATCH_ENTRIES).toBe(500);
+    // iOS takes at most 1000 rows of one batch and silently drops the rest: the limit must never pass that.
+    expect(MAX_BATCH_ENTRIES).toBeLessThanOrEqual(1000);
   });
 
   it('never makes a batch longer than MAX_BATCH_UNITS UTF-16 units, counting multi-unit characters, to the unit', () => {
