@@ -16,7 +16,7 @@ Limits: a value that goes on past a `(`, `,`, quote, comment or backslash-newlin
 
 ## 2026-12-27 — webview: a script that receives no events is masked whole by its parent; the top frame probes too (#904)
 
-A `Content-Security-Policy: sandbox` document shows its parent no `sandbox` attribute, and on iOS its injected script receives no events. That script now says so (`h: 0`, frame to frame only) and the parent masks its frame whole. A top page like that is masked as a whole view (probe unheard AND the parser confirms no scripts run), reported once through `onError`.
+A `Content-Security-Policy: sandbox` document shows its parent no `sandbox` attribute, and on iOS its injected script receives no events. That script now says so (`h: 0`, frame to frame only) and the parent masks its frame whole. A top page like that is masked as a whole view (probe unheard AND the parser confirms no scripts run), reported once through `onError`. WKWebView refuses a page-world pull on such a page, so the host must treat an unreadable pull as mask-whole. Sub-frame script budget raised to 95 KiB raw, full to 332 KiB.
 
 ## 2026-12-27 — sandboxed frames without `allow-scripts` are masked whole; `maskSilentFrames` reaches nested frames (#879)
 
