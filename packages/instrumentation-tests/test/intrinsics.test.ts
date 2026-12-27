@@ -37,12 +37,26 @@ describe('intrinsics (integration)', () => {
 
   it('a patch applied BEFORE load is what the alias captures (polyfills/instrumentation installed first stay in effect)', async () => {
     const original = Object.keys;
-    const patched = ((o: object) => [...original(o), 'extra']) as typeof Object.keys;
+    const patched = vi.fn(original) as unknown as typeof Object.keys;
     Object.keys = patched;
     try {
       const m = await load();
       expect(m.ObjectKeys).toBe(patched);
-      expect(m.ObjectKeys!({ a: 1 } as never)).toEqual(['a', 'extra']);
+      expect(m.ObjectKeys!({ a: 1 } as never)).toEqual(['a']);
+      expect(patched).toHaveBeenLastCalledWith({ a: 1 });
+    } finally {
+      Object.keys = original;
+    }
+  });
+
+  it('one that answers differently from the built-in is not captured (#944)', async () => {
+    const original = Object.keys;
+    const patched = ((o: object) => [...original(o), 'extra']) as typeof Object.keys;
+    Object.keys = patched;
+    try {
+      const m = await load();
+      expect(m.ObjectKeys).not.toBe(patched);
+      expect(m.ObjectKeys!({ a: 1 } as never)).toEqual(['a']);
     } finally {
       Object.keys = original;
     }
@@ -204,7 +218,8 @@ describe('intrinsics (integration)', () => {
         `import { ObjectKeys } from INTRINSICS; const o = { a: 1 }; (globalThis as any).__r = [${calls('ObjectKeys')}];`,
         true,
       );
-      expect(aliased.match(/Object\.keys/g)?.length).toBe(1); // the single declaration, however many call sites
+      // the declaration only, however many call sites: once handed to the load-time check, once as the value kept
+      expect(aliased.match(/Object\.keys/g)?.length).toBe(2);
       expect(aliased).not.toContain('ObjectKeys'); // the identifier itself was mangled
       expect(aliased.length).toBeLessThan(long.length);
     });
