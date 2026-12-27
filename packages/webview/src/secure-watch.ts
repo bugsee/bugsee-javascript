@@ -22,6 +22,7 @@ interface Observer {
 type Ctor = new (callback: (entries: Entry[]) => void, options?: unknown) => Observer;
 type Size = { clientWidth: number; clientHeight: number };
 type Frame = (run: () => void) => unknown;
+type Cancel = (handle: unknown) => void;
 type Field = {
   at: Rect;
   own?: Observer | undefined;
@@ -38,6 +39,7 @@ type Field = {
 const realm = globalThis as unknown as {
   IntersectionObserver?: Ctor;
   requestAnimationFrame?: Frame;
+  cancelAnimationFrame?: Cancel;
   innerWidth?: number;
   innerHeight?: number;
 };
@@ -45,6 +47,11 @@ const PinnedIntersectionObserver = realm.IntersectionObserver;
 const rawFrame = realm.requestAnimationFrame;
 const PinnedFrame: Frame | undefined =
   typeof rawFrame === 'function' ? (run) => ReflectApply(rawFrame, realm, [run]) : undefined;
+const rawCancel = realm.cancelAnimationFrame;
+const PinnedCancel: Cancel | undefined =
+  typeof rawCancel === 'function'
+    ? (handle) => void ReflectApply(rawCancel, realm, [handle])
+    : undefined;
 
 /** The most fields watched at once: those with a box first, then collection order (inputs before `.bugsee-hide`). The rest are as
  *  without a watch. */
@@ -63,13 +70,24 @@ export function createSecureWatch(opts: {
   moved: () => void;
   intersectionObserver?: Ctor | null;
   requestAnimationFrame?: Frame | null;
+  cancelAnimationFrame?: Cancel | null;
 }): { sync(seen: ReadonlyMap<El, Rect>): void; stop(): void } {
   const Io =
     opts.intersectionObserver === undefined
       ? PinnedIntersectionObserver
       : opts.intersectionObserver;
   const frame = opts.requestAnimationFrame === undefined ? PinnedFrame : opts.requestAnimationFrame;
+  const cancel = opts.cancelAnimationFrame === undefined ? PinnedCancel : opts.cancelAnimationFrame;
   const fields = new Map<El, Field>();
+  /** The frame still asked for. Left pending, it keeps an off-screen frame rendering in WebKit (#937). */
+  let requested: unknown;
+  const unrequest = (): void => {
+    if (requested !== undefined) {
+      const handle = requested;
+      requested = undefined;
+      quietly(() => cancel?.(handle));
+    }
+  };
   let view: Observer | undefined;
   let timer: unknown;
   /** The size of the observers' root, and what the page said it was when that was last taken. */
@@ -121,6 +139,7 @@ export function createSecureWatch(opts: {
       }
       waiting = undefined;
       quietly(() => clearTimeout(fallback as number));
+      unrequest();
       if (since === collections && !opts.busy()) {
         quietly(opts.moved);
       }
@@ -133,7 +152,10 @@ export function createSecureWatch(opts: {
       }
       fallback = setTimeout(act, ARM_MS);
       (fallback as { unref?: () => void }).unref?.();
-      frame(act);
+      requested = frame(() => {
+        requested = undefined;
+        act();
+      });
     } catch {
       act();
     }
@@ -298,6 +320,7 @@ export function createSecureWatch(opts: {
     },
     stop(): void {
       waiting = undefined;
+      unrequest();
       viewport = '';
       quietly(() => {
         for (const el of fields.keys()) {

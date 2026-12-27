@@ -155,7 +155,6 @@ export interface ComposerDocument {
 }
 /** The window surface — a change-event target + `message` channel, the page scroll, and `parent` to bubble to. */
 export interface ComposerWindow {
-  requestAnimationFrame?(callback: () => void): number;
   addEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
   removeEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
   /** Dispatches the private liveness probe a frame script hears on its own window. */
@@ -1106,24 +1105,8 @@ export function createObscuringComposer(opts: {
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    /** A page can clear the timer (`clearTimeout` over every id), or may have replaced `setTimeout` before this script ran again after
-     *  `document.open`: the paint clock watches the same deadline. It stops with the wait, and does not run in a frame that is not painted. */
-    const tick = (): void => {
-      if (endHold !== end) {
-        return;
-      }
-      if (DateNow() >= (holdUntil as number)) {
-        release();
-        return;
-      }
-      try {
-        window?.requestAnimationFrame?.(tick);
-      } catch (error) {
-        onError?.(error); // the timer still ends the wait
-      }
-    };
     const release = (event?: unknown): void => {
-      // a page-made event ends nothing, and neither does a timer or a paint that outlived its hold
+      // a page-made event ends nothing, and neither does a timer that outlived its hold
       if (endHold !== end || (event as { isTrusted?: unknown } | undefined)?.isTrusted === false) {
         return;
       }
@@ -1146,7 +1129,6 @@ export function createObscuringComposer(opts: {
       window?.addEventListener('DOMContentLoaded', release, true);
       holdUntil ??= DateNow() + FIRST_REPORT_WAIT_MS;
       timer = setTimeout(release, MathMax(0, holdUntil - DateNow()));
-      window?.requestAnimationFrame?.(tick);
     } catch (error) {
       end();
       onError?.(error); // no way to come back to it: report at once
