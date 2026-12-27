@@ -744,7 +744,8 @@ export function createObscuringComposer(opts: {
     );
   };
   /** The ONE set of frame elements that are masked whole until a report covers them ({@link reportCovers}): every one under `maskSilentFrames`; in every mode
-   *  a sandboxed or held one (#879) and one whose attachment went stale (#893). */
+   *  a sandboxed or held one (#879), one whose attachment went stale (#893), one whose script said farewell (#896),
+   *  and one still loading its first document (#921). */
   const wholeUntilReport = (
     list: readonly ComposerElement[],
     sandboxed: ReadonlySet<ComposerElement>,
@@ -1800,9 +1801,9 @@ export function createObscuringComposer(opts: {
             extraDetach.push(() => window.removeEventListener('load', onWindowLoad));
           }
         }
-        // a frame script says goodbye when its document goes away (a navigation, a close): a parent that masks silent frames masks this one at
-        // once, from the commit of the NEXT document, not only from its load (a slow subresource would leave a window); a restored page
-        // (bfcache) speaks again
+        // a frame script says goodbye when its document goes away (a navigation, a close): the parent masks this frame whole at once (#896),
+        // from the commit of the NEXT document, not only from its load (a slow subresource would leave a window); a restored page (bfcache)
+        // speaks again
         if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
           const onHide = (event?: unknown): void => {
             if ((event as { isTrusted?: unknown } | undefined)?.isTrusted === false) {

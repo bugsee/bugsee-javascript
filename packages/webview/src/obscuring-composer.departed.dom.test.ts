@@ -138,3 +138,22 @@ describe('a farewell that arrives after the parent has attached to the next docu
     expect(pushed.length).toBe(count);
   });
 });
+
+describe('a farewell while the attachment is on another document than the one shown (#896)', () => {
+  it('is honoured: the attachment says nothing about what the frame shows', () => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    el.getBoundingClientRect = () => ({ ...rect }) as DOMRect;
+    Object.defineProperty(el, 'offsetWidth', { value: 300 });
+    Object.defineProperty(el, 'offsetHeight', { value: 300 });
+    Object.defineProperty(el, 'contentDocument', { value: null, configurable: true });
+    const { c, pushed } = compose();
+    report(el.contentWindow, 'a', 1);
+    // attached to one document while the window shows another (`contentWindow.document` is the frame's own, real one)
+    const other = document.implementation.createHTMLDocument('other');
+    Object.defineProperty(el, 'contentDocument', { value: other, configurable: true });
+    el.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual([]);
+    bye('a');
+    expect(pushed[pushed.length - 1]).toEqual([expect.objectContaining({ type: 'hidden' })]);
+  });
+});
