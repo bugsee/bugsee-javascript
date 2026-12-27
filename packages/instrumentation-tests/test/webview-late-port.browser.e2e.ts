@@ -1,7 +1,7 @@
 // REAL-BROWSER e2e for the late transport of a top frame loaded BEFORE the SDK (#840): the SHIPPED full bundle injected into an already-loaded page
 // with NO native sink, in headless Chromium, Firefox and WebKit. Native PULLS the held rows through `__bugsee_bridge.drain(controlNonce, maxChars)` and a
 // MessagePort handed over with a one-time token is only a doorbell (the string "1", nothing else). Proves what the unit fakes cannot:
-// - a drain returns the held hello (nonce-stamped) and empties the queue; `sink()` is none, then port once adopted;
+// - a drain returns the held hello (nonce-stamped) and takes what it returns out of the queue (the running SDK goes on adding rows); `sink()` is none, then port once adopted;
 // - the doorbell rings once per empty to non-empty transition, at once if rows wait at adoption, and carries nothing but "1", also after the page
 //   replaced `MessagePort.prototype.postMessage` (pinned at load);
 // - a hijacking page listener registered first (stopImmediatePropagation) blocks the adoption, and the poll (drain) still gets every row;
@@ -26,10 +26,24 @@ const TOKEN = 'dG9rZW4tdG9rZW4tdG9rZW4';
 const CAPTURE_NONCE = 'late-capture-nonce';
 const CONTROL_NONCE = 'late-control-nonce';
 
+interface Row {
+  k: string;
+  n?: string;
+  t?: string;
+  p?: unknown;
+}
 interface Drained {
-  m: Array<{ k: string; n?: string }>;
+  m: Row[];
   more: boolean;
 }
+
+/**
+ * A row the running SDK may add on its own between two drains of the idle page: a sampled system trace (every second),
+ * or the layout observer's one post of the page's secure areas shortly after launch (this page has none).
+ */
+const isBackgroundRow = (row: Row): boolean =>
+  (row.k === 'entry' && row.t === 'traces.system') ||
+  (row.k === 'secure' && Array.isArray(row.p) && row.p.length === 0);
 
 describe.each(ENGINES)('WebView late port - real $name', (engine) => {
   let outDir = '';
@@ -91,7 +105,7 @@ describe.each(ENGINES)('WebView late port - real $name', (engine) => {
       expect(typeof element).toBe('string');
     }
     return {
-      m: (answer.m as string[]).map((row) => JSON.parse(row) as { k: string; n?: string }),
+      m: (answer.m as string[]).map((row) => JSON.parse(row) as Row),
       more: answer.more,
     };
   };
@@ -127,14 +141,22 @@ describe.each(ENGINES)('WebView late port - real $name', (engine) => {
     return page.evaluate(() => (window as unknown as { __heard: unknown[] }).__heard);
   };
 
-  it('late attach: sink is none, a drain returns the nonce-stamped hello and empties the queue', async () => {
+  it('late attach: sink is none, a drain returns the nonce-stamped hello and takes what it returns out of the queue', async () => {
     await boot();
     expect(await sink()).toBe('none');
     const first = await drain();
     expect(first.m[0]?.k).toBe('hello');
     expect(first.m[0]?.n).toBe(CAPTURE_NONCE);
     expect(first.more).toBe(false);
-    expect(await drain()).toEqual({ m: [], more: false });
+    // At once: a row left behind is still there (a later post of the secure areas would replace a leftover one).
+    const atOnce = await drain();
+    await page.waitForTimeout(1200); // past a sampling tick: the queue is NOT empty, as on a slow machine
+    const later = await drain();
+    expect([atOnce.more, later.more]).toEqual([false, false]);
+    const after = [...atOnce.m, ...later.m];
+    expect(after.filter((row) => !isBackgroundRow(row))).toEqual([]); // no hello, nor any other launch row
+    const rows = [...first.m, ...after].map((row) => JSON.stringify(row));
+    expect(new Set(rows).size).toBe(rows.length); // nothing was handed over twice
     await page.close();
   });
 
