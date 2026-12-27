@@ -101,7 +101,6 @@ const OPENER_END = new RegExp(`(?:${URL_OPENER.source}|${IMAGE_SET_OPENER.source
 /** The longest escaped opener: eight letters of `image-set` as `\\` + six hex digits + a CRLF, the `-` as `\\-`, and the `(`. */
 const OPENER_WINDOW = 8 * 9 + 2 + 1;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
-const URL_OPENER_AT = escapedOpener(URL_LETTERS, 'iy'); // is there one AT `lastIndex`?
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const ABSOLUTE_URL = /^(?:[a-z][a-z0-9+.-]*:)+\/\//i; // (`https://`, `filesystem:https://`)
 const DATA_OR_BLOB = /^\s*(?:data|blob):/i; // of a body with its quote already removed: one that is left is part of the URL
@@ -865,26 +864,12 @@ function scrubImageSets(
   const edits: Edit[] = [];
   let resume = 0;
   const next = search ? openerSearch(value, IMAGE_SET_OPENER) : openerFinder(value, IMAGE_SET_NAME);
-  // for the plain character scan: the positions each is asked only grow
-  const urlBody = urlBodyFinder(value);
-  const inCode = codeFinder(value);
   for (let index = next(0); index >= 0; index = next(resume)) {
     let depth = 0;
     let at = next.end;
     let wordsReadTo = at;
-    // the plain character scan only. `urlEnd` is the `)` of the unquoted `url(` it is in; up to `plainTo` (that `)`, or nowhere) a quote or a
-    // `/*` is part of the url, as to the tokenizer (read as a string or a comment it pairs with a later one, and a secret or the rest of the
-    // text is lost, #870)
-    let urlEnd = -1;
-    let plainTo = -1;
     while (at < value.length) {
       const char = value[at] as string;
-      if (search && at >= urlEnd) {
-        const argument = unquotedUrlStart(value, at);
-        if (argument >= 0 && inCode(at)) {
-          [urlEnd, plainTo] = urlBody(argument);
-        }
-      }
       // an UNQUOTED argument (`image-set(/p?key=S 1x)`: a browser drops it, the recording carries it) is scrubbed as a path of its
       // own. Below the top level (#890) it is only recorded as a wider find, and the scan goes on as if it had not been read
       if (mode !== 'strings' && (depth === 0 || (wider !== undefined && at >= wordsReadTo))) {
@@ -915,7 +900,7 @@ function scrubImageSets(
           }
         }
       }
-      if ((char === '"' || char === "'") && at >= plainTo) {
+      if (char === '"' || char === "'") {
         const end = closingQuote(value, at);
         const bodyEnd = end < 0 ? value.length : end; // unclosed: a string token at the end of the text is still a request
         const body = value.slice(at + 1, bodyEnd);
@@ -930,7 +915,7 @@ function scrubImageSets(
         // the fail-closed pass reads the body the way a plain character scan does (what an unreadable text still hides is its business)
         if (char === '\\') {
           at = escapeEnd(value, at) - 1; // an escaped quote or paren is not one
-        } else if (char === '/' && value[at + 1] === '*' && at >= plainTo) {
+        } else if (char === '/' && value[at + 1] === '*') {
           // a comment is not CSS: its quotes pair with nothing
           const endComment = commentEnd(value, at + 2);
           if (endComment < 0) break;
@@ -958,78 +943,6 @@ function scrubImageSets(
     resume = at;
   }
   return edits;
-}
-
-/**
- * For the unquoted `url(` body that starts at `from`: its `)` (-1: none), and the same again when it is a plain file name, which the plain
- * scan can take as ONE url up to there (see `lastNameBreak`), else -1. Any other body is scanned as before: its mispaired quotes are what covers a secret that the
- * `url(` readings do not find there (userinfo in the middle of a body), and such a body is more likely a `url(` in running text. The
- * positions asked MUST NOT go backwards: each body is read once, however many openers share its `)`.
- */
-function urlBodyFinder(value: string): (from: number) => [close: number, plainTo: number] {
-  const closeOf = closeParenFinder(value);
-  let read = -1;
-  let broken = -1;
-  return (from) => {
-    const close = closeOf(from);
-    if (close >= 0 && close !== read) {
-      read = close;
-      broken = lastNameBreak(value, from, close);
-    }
-    return [close, from > broken ? close : -1];
-  };
-}
-
-/** The last place in `[from, to)` that no plain file name has, escapes decoded: a `(`, `;`, brace, `@`, or a blank with more after it. */
-function lastNameBreak(value: string, from: number, to: number): number {
-  let last = -1;
-  let blank = -1;
-  let at = from;
-  while (at < to) {
-    const start = at;
-    let char = value[at] as string;
-    if (char === '\\') [char, at] = readEscape(value, at + 1);
-    else at += 1;
-    if (isCssBlank(char)) blank = start;
-    else {
-      last = MathMax(last, blank);
-      if ('(;{}@'.includes(char)) last = start;
-    }
-  }
-  return last;
-}
-
-/**
- * Whether the tokenizer reads the character at `at` outside every string and comment. Only there is a `url(` taken as one url: quotes in a
- * string or a comment are free text (`isn't`), and pairing them another way can delete the rest of a stylesheet that was kept before. The
- * positions asked MUST NOT go backwards: one forward cursor.
- */
-function codeFinder(value: string): (at: number) => boolean {
-  let start = 0;
-  let end = 0;
-  return (at) => {
-    while (end <= at) {
-      start = end;
-      end = tokenEnd(value, start, true, true);
-    }
-    // (a `url(` never starts at a `/`: a token that holds it and starts with one is a comment)
-    const first = value[start];
-    return first !== '"' && first !== "'" && first !== '/';
-  };
-}
-
-/**
- * Where the body of an unquoted `url(` that starts at `at` begins (past its blanks); -1 when none starts there: no opener, the end of a
- * longer name (`xurl(`), or a quoted argument.
- */
-function unquotedUrlStart(value: string, at: number): number {
-  const first = value[at]; // (the cheap test first: the scan asks this of every character)
-  if (first !== 'u' && first !== 'U' && first !== '\\') return -1;
-  URL_OPENER_AT.lastIndex = at;
-  if (isNameChar(value[at - 1]) || !URL_OPENER_AT.test(value)) return -1;
-  let argument = URL_OPENER_AT.lastIndex;
-  while (isCssBlank(value[argument])) argument += 1;
-  return value[argument] === '"' || value[argument] === "'" ? -1 : argument;
 }
 
 /**
