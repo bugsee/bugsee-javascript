@@ -695,6 +695,354 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     expect(scrubbed(input)).toBe(expected);
   });
 
+  // #836: an unquoted url ends at its first unescaped ) in a browser, but the recording carries the text as authored: what is glued
+  // to that ) (no blank, `;` or `}` between) up to the next delimiter is scrubbed too, as a URL of its own
+  it.each([
+    ['an escaped ( before the first )', 'a:url(/a\\(1).png?key=S1)', `a:url(/a\\(1).png?key=${R})`],
+    [
+      'a hex-escaped ( before the first )',
+      'a:url(/a\\28 1).png?key=S1)',
+      `a:url(/a\\28 1).png?key=${R})`,
+    ],
+    [
+      'a ) inside a comment that balances early',
+      'a:url(/a(1)/*)*/.png?key=S1)',
+      `a:url(/a(1)/*)*/.png?key=${R})`,
+    ],
+    [
+      'a second ) right after the balancing one',
+      'a:url(/a(1)).png?key=S1)',
+      `a:url(/a(1)).png?key=${R})`,
+    ],
+    ['a ) then a ( in what follows', 'a:url(/a)b(c.png?key=S1)', `a:url(/a)b(c.png?key=${R})`],
+    [
+      'the same, with more css after',
+      'a:url(/a\\(1).png?key=S1);b:c',
+      `a:url(/a\\(1).png?key=${R});b:c`,
+    ],
+    [
+      'two of them in a row',
+      'a:url(/a)b?key=S1;c:url(/d)e?key=S2',
+      `a:url(/a)b?key=${R};c:url(/d)e?key=${R}`,
+    ],
+    [
+      'a secret in the body and in the glued part',
+      'a:url(/a?key=S1)b?key=S2;c:d',
+      `a:url(/a?key=${R})b?key=${R};c:d`,
+    ],
+    [
+      'glued text that ends at a blank',
+      'a:url(/a)b?key=S1 c?key=S2',
+      `a:url(/a)b?key=${R} c?key=S2`,
+    ],
+    [
+      'a , is part of the glued text (comma-separated path segments)',
+      'a:url(/a)b?key=S1,c?key=S2',
+      `a:url(/a)b?key=${R}`,
+    ],
+    ['glued text that ends at a }', 'a:url(/a)b?key=S1}c?key=S2', `a:url(/a)b?key=${R}}c?key=S2`],
+    ['an unquoted url that is not glued to anything', 'a:url(/a) b?key=S1', 'a:url(/a) b?key=S1'],
+    [
+      'a , inside parens of the glued text does not end it',
+      'a:url(/a)b(c,d?key=S1);e:f',
+      `a:url(/a)b(c,d?key=${R});e:f`,
+    ],
+    [
+      'a ! inside parens of the glued text does not end it',
+      'a:url(/a)b(c!d?key=S1);e:f',
+      `a:url(/a)b(c!d?key=${R});e:f`,
+    ],
+    [
+      'a ; inside parens of the glued text ends it',
+      'a:url(/a)b(c;d?key=S1)',
+      'a:url(/a)b(c;d?key=S1)',
+    ],
+    ['a quote ends the glued text', 'a:url(/a)b"?key=S1"', 'a:url(/a)b"?key=S1"'],
+    ['a { ends the glued text', 'a:url(/a)b{c?key=S1}', 'a:url(/a)b{c?key=S1}'],
+    ['a comment ends the glued text', 'a:url(/a)b/*c*/?key=S1', 'a:url(/a)b/*c*/?key=S1'],
+    [
+      'an escaped ) is part of the glued text',
+      'a:url(/a)b\\)c?key=S1;d:e',
+      `a:url(/a)b\\)c?key=${R};d:e`,
+    ],
+    [
+      'nested parens in the glued text (the secret value runs to the end of the glued text)',
+      'a:url(/a)b(c(d)e?key=S1)f',
+      `a:url(/a)b(c(d)e?key=${R}`,
+    ],
+    [
+      'an escaped url( opener in the glued text is found on its own',
+      'a:url(/a)bu\\72l(/p?key=S1)',
+      `a:url(/a)bu\\72l(/p?key=${R})`,
+    ],
+    [
+      'an image-set( opener in the glued text is found on its own',
+      'a:url(/a)bimage-set("/p?key=S1" 1x)',
+      `a:url(/a)bimage-set("/p?key=${R}" 1x)`,
+    ],
+    [
+      'an over-long unquoted body, then glued text',
+      `a:url(${'x'.repeat(8200)})b?key=S1;c:d`,
+      `a:url(${R})b?key=${R};c:d`,
+    ],
+    [
+      'an escaped ; is part of the glued text',
+      'a:url(/a)b\\;c?key=S1;d:e',
+      `a:url(/a)b\\;c?key=${R};d:e`,
+    ],
+    [
+      'a ) that closes a ( of the glued text, then a , and more of it',
+      'a:url(/a)b(c),d?key=S1',
+      `a:url(/a)b(c),d?key=${R}`,
+    ],
+    [
+      'an escaped ) at the end of the glued text is kept in it',
+      'a:url(/a)b?key=S1\\);c:d',
+      `a:url(/a)b?key=${R};c:d`,
+    ],
+    [
+      'glued text is read up to the bound less the marker growth (past it: accepted over-redaction)',
+      `a:url(/a)b${'x'.repeat(8180 - 1 - 7)}?key=S1;c:d`,
+      `a:url(/a)b${'x'.repeat(8180 - 1 - 7)}?key=${R};c:d`,
+    ],
+    [
+      'glued text one character past that is replaced whole',
+      `a:url(/a)b${'x'.repeat(8181 - 1 - 7)}?key=S1;c:d`,
+      `a:url(/a)${R};c:d`,
+    ],
+    [
+      'an over-long body after a stray quote (pass 2 alone reads it), then glued text',
+      `a:"url(${'x'.repeat(8200)})b?key=S1`,
+      `a:"url(${R})b?key=${R}`,
+    ],
+    [
+      'a ! is part of the glued text',
+      'a:url(/a)b!important?key=S1;c:d',
+      `a:url(/a)b!important?key=${R};c:d`,
+    ],
+    ['stray ) after it, then a , and more of it', 'a:url(/a)),d?key=S1', `a:url(/a)),d?key=${R}`],
+    [
+      'a comma-separated path after an escaped (',
+      'a:url(/a\\(1)/w_1,h_1/a.png?key=S1)',
+      `a:url(/a\\(1)/w_1,h_1/a.png?key=${R})`,
+    ],
+    [
+      'an opener after a ( that the glued text opened keeps the ) out of the scrubbed text',
+      'a:url(/a)b(c?key=S1)url(/d?key=S2)',
+      `a:url(/a)b(c?key=${R})url(/d?key=${R})`,
+    ],
+    [
+      'an escaped image-set( opener (spelled out in hex) in the glued text is found on its own',
+      'a:url(/a)b\\69mage-set("/p?key=S1" 1x)',
+      `a:url(/a)b\\69mage-set("/p?key=${R}" 1x)`,
+    ],
+    [
+      'an escaped url( opener with a quoted argument in the glued text is found on its own',
+      'a:url(/a)b\\75rl("/p?key=S1")',
+      `a:url(/a)b\\75rl("/p?key=${R}")`,
+    ],
+    ['stray ) at the very end of the text', 'a:url(/a)))', 'a:url(/a)))'],
+    [
+      'a hex escape with its closing blank is one unit in the glued text (a secret behind an escape: replaced whole)',
+      'a:url(/a)b.png?x=1&\\6b ey=S1);c:d',
+      `a:url(/a)${R});c:d`,
+    ],
+    [
+      'a hex escape of the ? with its closing blank',
+      'a:url(/a)b.png\\3f key=S1);c:d',
+      `a:url(/a)${R});c:d`,
+    ],
+    [
+      'an escaped url( opener with its closing blank is found on its own',
+      `a:url(/a)u\\72 l("/p?key=S1")`,
+      `a:url(/a)u\\72 l("/p?key=${R}")`,
+    ],
+    [
+      'an unquoted escaped opener with a closing blank',
+      `a:url(/a)u\\72 l(/p?key=S1)`,
+      `a:url(/a)u\\72 l(/p?key=${R})`,
+    ],
+    [
+      'a fully escaped opener with CRLF',
+      `a:url(/a)\\000075\\000072\\00006c\r\n("/p?key=S1")`,
+      `a:url(/a)\\000075\\000072\\00006c\r\n("/p?key=${R}")`,
+    ],
+    [
+      'an upper-case opener in the glued text',
+      `a:url(/a)bURL(\"/p?key=S1\")`,
+      `a:url(/a)bURL(\"/p?key=${R}\")`,
+    ],
+    [
+      'an escaped opener of full width after glued text',
+      `a:url(/a)b\\000075\\000072\\00006c("/p?key=S1")`,
+      `a:url(/a)b\\000075\\000072\\00006c("/p?key=${R}")`,
+    ],
+    [
+      'an escaped letter inside an opener',
+      `a:url(/a)ur\\l("/p?key=S1")`,
+      `a:url(/a)ur\\l("/p?key=${R}")`,
+    ],
+    ['a single quote ends the glued text', `a:url(/a)b'?key=S1'`, `a:url(/a)b'?key=S1'`],
+    ['a tab ends the glued text', `a:url(/a)b\t?key=S1`, `a:url(/a)b\t?key=S1`],
+    ['a newline ends the glued text', `a:url(/a)b\n?key=S1`, `a:url(/a)b\n?key=S1`],
+    ['a lone / is not a comment', `a:url(/a)b?key=SECRET*`, `a:url(/a)b?key=${R}`],
+    ['a run of ) then a blank keeps every )', `a:url(/a)b?key=S1)) c`, `a:url(/a)b?key=${R})) c`],
+    [
+      'glued text starting with data: is a path continuation, scrubbed',
+      `a:url(/a\\(1)data:x?key=S1)`,
+      `a:url(/a\\(1)data:x?key=${R})`,
+    ],
+    [
+      'glued text starting with blob: is a path continuation, scrubbed',
+      `a:url(/a)blob:x?key=S1;c:d`,
+      `a:url(/a)blob:x?key=${R};c:d`,
+    ],
+    [
+      'a run of ) at the end of the text keeps every )',
+      `a:url(/a)b?key=S1))`,
+      `a:url(/a)b?key=${R}))`,
+    ],
+    [
+      'an escaped image-set( opener of full width (75 characters) is found on its own',
+      `a:url(/a)b\\000069\r\n\\00006d\r\n\\000061\r\n\\000067\r\n\\000065\r\n\\-\\000073\r\n\\000065\r\n\\000074\r\n("/p?key=S1" 1x)`,
+      `a:url(/a)b\\000069\r\n\\00006d\r\n\\000061\r\n\\000067\r\n\\000065\r\n\\-\\000073\r\n\\000065\r\n\\000074\r\n("/p?key=${R}" 1x)`,
+    ],
+    [
+      'a ) run before an opener: one ) stays out of the scrubbed text, the sanitizer takes the other',
+      `a:url(/a)b?key=S1))url(/c)?key=S2`,
+      `a:url(/a)b?key=${R})url(/c)?key=${R}`,
+    ],
+    [
+      'a ) run followed by an escaped paren and a quote',
+      `a:url(\\28 ))?key=S1\\)))'`,
+      `a:url(\\28 ))?key=${R}))'`,
+    ],
+    ['a ) run in the middle of glued text', 'a:url(/a))))b?key=S1;c', `a:url(/a))))b?key=${R};c`],
+    [
+      'an escape-encoded data: at the start of the glued text is scrubbed',
+      `a:url(/a)d\\61ta:x\\3f key=S1`,
+      `a:url(/a)%3Credacted%3E`,
+    ],
+    [
+      'an escape-encoded data: with a blank',
+      `a:url(/a)\\64 ata:x\\3f key=S1`,
+      `a:url(/a)%3Credacted%3E`,
+    ],
+    ['an escape-encoded blob:', `a:url(/a)b\\6c ob:x\\3f key=S1`, `a:url(/a)%3Credacted%3E`],
+    ['an escaped colon after data', `a:url(/a)data\\3a x\\3f key=S1`, `a:url(/a)%3Credacted%3E`],
+    [
+      'a data: piece replaced whole keeps the whole marker',
+      `a:url(/a)data:x\\3f key=S1`,
+      `a:url(/a)%3Credacted%3E`,
+    ],
+    [
+      'an upper-case DATA: glued is a path',
+      `a:url(/a)DATA:x#token=S1`,
+      `a:url(/a)DATA:x#token=${R}`,
+    ],
+    [
+      'a blob: piece with an escaped & carries a secret',
+      `a:url(/a)blob:x\\26 token=S1?a`,
+      `a:url(/a)blob:x\\26 token=${R}?a`,
+    ],
+    [
+      'a glued piece starting with / keeps its first segment scanned',
+      `a{b:url(/a)/token=S1/x.png}`,
+      `a{b:url(/a)/token=${R}/x.png}`,
+    ],
+    [
+      'a glued piece starting with / and an & pair',
+      `a{b:url(/a)/&key=S1/.png}`,
+      `a{b:url(/a)/&key=${R}/.png}`,
+    ],
+    [
+      'a glued piece starting with / and a password pair',
+      `a{b:url(/a)/password=S3)}`,
+      `a{b:url(/a)/password=${R})}`,
+    ],
+    [
+      'a glued piece starting with // keeps its userinfo redacted',
+      `a{b:url(/a)//u:S2@h/x}`,
+      `a{b:url(/a)//u:${R}@h/x}`,
+    ],
+    [
+      'a glued scoped-package path is not over-redacted',
+      `a{b:url(/a)/@scope/pkg}`,
+      `a{b:url(/a)/@scope/pkg}`,
+    ],
+    [
+      'a glued piece starting with // : the part after the host is scanned',
+      `a{b:url(/a)//S1secret.host/token=S2/x.png}`,
+      `a{b:url(/a)//S1secret.host/token=${R}/x.png}`,
+    ],
+    ['a glued //host/?key=', `a{b:url(/a)//host/?key=S1}`, `a{b:url(/a)//host/?key=${R}}`],
+    [
+      'a glued //host with a query and more css',
+      `a{b:url(/a)//host.com/x?key=S1;c:d}`,
+      `a{b:url(/a)//host.com/x?key=${R};c:d}`,
+    ],
+    [
+      'a glued // piece: the host position is a host, as for a plain url (not a secret to the sanitizer)',
+      `a{b:url(/a)//S1secret/x.png}`,
+      `a{b:url(/a)//S1secret/x.png}`,
+    ],
+    ['stray ) after it, then glued text', 'a:url(/a))?key=S1;b:c', `a:url(/a))?key=${R};b:c`],
+    [
+      'a run of stray ) after it, then glued text',
+      'a:url(/a))))?key=S1;b:c',
+      `a:url(/a))))?key=${R};b:c`,
+    ],
+    [
+      'stray ) inside the glued text, then more of it',
+      'a:url(/a)b))c?key=S1;d:e',
+      `a:url(/a)b))c?key=${R};d:e`,
+    ],
+    ['stray ) after it and nothing glued', 'a:url(/a)) b?key=S1', 'a:url(/a)) b?key=S1'],
+    ['a comment after the ) is not glued text', 'a:url(/a)/*c?key=S1*/', 'a:url(/a)/*c?key=S1*/'],
+    [
+      'a url( glued right after the ) is found as its own',
+      'a:url(/a)url(/b?key=S1)',
+      `a:url(/a)url(/b?key=${R})`,
+    ],
+    [
+      'a url( inside glued text is found with its quoted argument',
+      'a:url(/a)burl("/p?key=S1")',
+      `a:url(/a)burl("/p?key=${R}")`,
+    ],
+    [
+      'a font src with a format( glued to it keeps the format',
+      'a:url(f.woff?key=S1)format("woff")',
+      `a:url(f.woff?key=${R})format("woff")`,
+    ],
+    [
+      'a font src with a format( glued to it and nothing to scrub',
+      'a:url(f.woff)format("woff")',
+      'a:url(f.woff)format("woff")',
+    ],
+    [
+      'a !important glued to it',
+      'a:url(/a)!important;b:c?key=S1',
+      'a:url(/a)!important;b:c?key=S1',
+    ],
+  ])('#836: what is glued to an unquoted url after its ): %s', (_label, input, expected) => {
+    expect(scrubbed(input)).toBe(expected);
+  });
+
+  it('#836: glued text past the bound is replaced whole, and what follows it is read again', () => {
+    expect(scrubbed(`a:url(/a)${'x'.repeat(8200)}?key=S1;b:url(/c?key=S2)`)).toBe(
+      `a:url(/a)${R};b:url(/c?key=${R})`,
+    );
+  });
+
+  it('#836: text glued to a data: url is scrubbed, the data: url itself is kept', () => {
+    expect(scrubbed('a:url(data:image/png;base64,AAAA)b?key=S1')).toBe(
+      `a:url(data:image/png;base64,AAAA)b?key=${R}`,
+    );
+    expect(scrubbed('a:url(data:image/png;base64,AAAA)b;c:d')).toBe(
+      'a:url(data:image/png;base64,AAAA)b;c:d',
+    );
+  });
+
   it.each([
     ['an unbalanced ( in the body', 'a:url(/a(1.png?key=S1)'],
     ['an unbalanced ( then more css', 'a:url(/a(1.png?key=S1);b:c'],
@@ -1509,6 +1857,16 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
         (n) => 'image-set(/*'.repeat(Math.ceil(n / 12)),
         (n) => '\\69\r\nmage-set(/*'.repeat(Math.ceil(n / 17)),
         (n) => `'${'url('.repeat(Math.ceil(n / 4))}\n"${'image-set('.repeat(Math.ceil(n / 10))}`,
+        // #836: text glued to the ) of an unquoted url is read once, whatever it holds
+        (n) => 'url(/a)b('.repeat(Math.ceil(n / 9)),
+        (n) => 'url(/a)burl('.repeat(Math.ceil(n / 11)),
+        (n) => 'url(/a))'.repeat(Math.ceil(n / 8)),
+        (n) => `url(/a)${'('.repeat(n)}`,
+        (n) => `url(/a)${'u('.repeat(Math.ceil(n / 2))}`,
+        (n) => `url(/a)${'ur('.repeat(Math.ceil(n / 3))}`,
+        (n) => `url(/a)${'\\'.repeat(n)}`,
+        (n) => `url(/a)${'x'.repeat(n)}`,
+        (n) => 'url(/a)b\\75rl('.repeat(Math.ceil(n / 14)),
       ];
       for (const shape of shapes) {
         const small = measure(shape(10_000));
@@ -1529,8 +1887,9 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     });
 
     it('a ( where the browser reads no secret is not over-redacted: the url ends at its first )', () => {
-      // the browser's bad url ends at the first `)`; `?key=SECRETQ` after it is plain text, not a request
-      expect(scrubbed(`a:url(/a(1 ${X(8180)}url((/q)?key=SECRETQ`)).toBe(`a:url(${R})?key=SECRETQ`);
+      // the browser's bad url ends at the first `)`; `?key=SECRETQ` after it is plain text, not a request, but it is glued to the url, and
+      // the recording carries it as authored: it is scrubbed as a url of its own (#836)
+      expect(scrubbed(`a:url(/a(1 ${X(8180)}url((/q)?key=SECRETQ`)).toBe(`a:url(${R})?key=${R}`);
     });
 
     it('a quote inside an unquoted body is plain; after its first ) a quote opens a string', () => {

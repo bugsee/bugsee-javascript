@@ -23,6 +23,7 @@ import { sanitizeUrl } from '@bugsee/protocol';
 import type { eventWithTime } from '@bugsee/rrweb';
 import {
   ArrayIsArray,
+  MathMax,
   MathMin,
   NumberParseInt,
   ObjectEntries,
@@ -95,6 +96,10 @@ const IMAGE_SET_NAME = /^(?:-webkit-)?image-set$/i;
  * (the search pass still sees all).
  */
 const MAY_HOLD_OPENER = /url\(|-set\(|\\/i;
+/** A `url(` / `image-set(` opener (escapes allowed) that ENDS a text: the glued-text scan asks it of the characters before each `(`. */
+const OPENER_END = new RegExp(`(?:${URL_OPENER.source}|${IMAGE_SET_OPENER.source})$`, 'i');
+/** The longest escaped opener: eight letters of `image-set` as `\\` + six hex digits + a CRLF, the `-` as `\\-`, and the `(`. */
+const OPENER_WINDOW = 8 * 9 + 2 + 1;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
@@ -164,7 +169,7 @@ function scrubSrcset(value: string): string {
  * styles). Each `)` is looked up once (the next one is cached until the scan passes it), and a body longer than
  * `MAX_CSS_URL_CHARS` or with no closing `)` is left alone. An UNQUOTED body with parentheses of its own
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
- * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes.
+ * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes. Text GLUED to the `)` of an unquoted url (`url(/a)b(c.png?key=S)`, `url(/a\\(1).png?key=S)`: a browser ends the url at its first unescaped `)`, the recording carries the rest as authored) is scrubbed as a url of its own (`gluedEnd`, #836).
  */
 function scrubCssUrls(value: string, search: boolean): string {
   resetCommentMemo();
@@ -184,6 +189,36 @@ function scrubCssUrls(value: string, search: boolean): string {
   let copied = 0;
   const closeParen = closeParenFinder(value); // for the start of each body (the positions only grow)
   const farCloseParen = closeParenFinder(value); // for one body length further on (grows too, but is its own sequence)
+  /**
+   * What is glued to the `)` at `close` (no blank, `;`, `{`, `}`, quote or comment between): a browser reads it as css after the url, the recording
+   * carries it as authored, so it is scrubbed as a url of its own (#836), after a `data:` / `blob:` image or an unreadable body too.
+   * Returns where reading resumes.
+   */
+  const scrubGlued = (close: number): number => {
+    if (value[close] !== ')') return close;
+    const glued = gluedEnd(value, close);
+    if (glued - close - 1 > MAX_CSS_URL_CHARS) {
+      // glued text over the bound is not read, so not trusted: replaced whole (fail closed)
+      out += `${value.slice(copied, close + 1)}${OVERSIZE_REPLACEMENT}`;
+      copied = glued;
+      return glued;
+    }
+    if (glued > close + 1) {
+      const piece = value.slice(close + 1, glued);
+      // glued text is a continuation of the path, never an inline image (nor a decoded `data:` one): a leading `/` makes it read as a path, and goes
+      // away again when the text is kept (a replaced text starts with the marker's own `%`, never with `/`). A piece that already starts with `/` is
+      // read as it is: one more `/` would make it a protocol-relative `//host`, whose first segment is not scanned for secrets
+      const prefix = piece.startsWith('/') ? '' : '/';
+      const prefixed = scrubCssUrl(`${prefix}${piece}`);
+      const scrubbedPiece =
+        prefix !== '' && prefixed.startsWith('/') ? prefixed.slice(1) : prefixed;
+      if (scrubbedPiece !== piece) {
+        out += `${value.slice(copied, close + 1)}${scrubbedPiece}`;
+        copied = glued;
+      }
+    }
+    return glued;
+  };
   while (from >= 0) {
     const bodyStart = from + openLength;
     let first = bodyStart;
@@ -262,7 +297,7 @@ function scrubCssUrls(value: string, search: boolean): string {
         out += `${value.slice(copied, bodyStart)}${lead}${scrubbed}${trail}`;
         copied = close;
       }
-      from = find(close);
+      from = find(scrubGlued(close));
     } else {
       // over the bound: not read, so not trusted: replaced whole (a `data:` / `blob:` body is an inline image and is kept)
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
@@ -272,11 +307,62 @@ function scrubCssUrls(value: string, search: boolean): string {
         close = extendSpan(value, bodyStart, close, firstClose);
         out += `${value.slice(copied, bodyStart)}${OVERSIZE_REPLACEMENT}`;
         copied = close;
-        from = find(close);
+        from = find(scrubGlued(close));
       }
     }
   }
   return copied === 0 ? value : out + value.slice(copied);
+}
+
+/** True when the glued text ends at `at`: the end of the text, a blank, `;`, `{`, `}`, a quote or a comment. */
+function endsGlued(value: string, at: number): boolean {
+  const char = value[at];
+  return (
+    char === undefined ||
+    isCssBlank(char) ||
+    ';{}"\''.includes(char) ||
+    (char === '/' && value[at + 1] === '*')
+  );
+}
+
+/**
+ * Where the text glued to the `)` of an unquoted `url(` at `close` ends (exclusive; `close + 1` when nothing is glued to it). A browser ends the url at its first unescaped `)` and reads what follows as css, but the
+ * recording holds the text as authored (`url(/a\(1).png?key=S)`, `url(/a)b(c.png?key=S)`), so it is read as a url of its own: it ends at a
+ * blank, `;`, `{`, `}`, a quote or a comment, the end of the text, at a `)` that is not followed by more glued text, and
+ * before any `url(` / `image-set(` opener (which is found on its own). A
+ * `)` that ends it is left outside it. Each character is read once by the scan (the caller resumes at its end), plus a look-back of at most `OPENER_WINDOW` characters at each `(`.
+ */
+function gluedEnd(value: string, close: number): number {
+  const start = close + 1;
+  let at = start;
+  let end = -2; // -2: the scan is not over
+  while (end === -2 && at < value.length) {
+    const char = value[at] as string;
+    if (char === '\\') {
+      at = escapeEnd(value, at); // an escape is one unit, with the blank that closes a hex escape
+    } else if (endsGlued(value, at)) {
+      end = at;
+    } else if (char === '(') {
+      const windowStart = MathMax(start, at + 1 - OPENER_WINDOW);
+      const opener = OPENER_END.exec(value.slice(windowStart, at + 1));
+      if (opener !== null) {
+        end = windowStart + opener.index; // the opener is found on its own
+      } else {
+        at += 1;
+      }
+    } else if (char === ')') {
+      // a run of `)`s is part of the glued text only when more of it follows the run
+      let after = at + 1;
+      while (value[after] === ')') after += 1;
+      if (endsGlued(value, after)) end = at;
+      else at = after;
+    } else {
+      at += 1;
+    }
+  }
+  if (end === -2) end = value.length;
+  // a `)` that closed a `(` of the glued text is not part of what is scrubbed (the sanitizer would swallow it with a query value)
+  return end > start && value[end - 1] === ')' && !isEscaped(value, end - 1) ? end - 1 : end;
 }
 
 /**
