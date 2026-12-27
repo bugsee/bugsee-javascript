@@ -39,7 +39,6 @@ interface Area {
 
 /** The iframe sits at (50, 80), border-free: a field at (30, 30) in it is placed at (80, 110). */
 const FIELD_AT_30 = [expect.objectContaining({ type: 'text', top: 110, left: 80 })];
-const FIELD_AT_10 = [expect.objectContaining({ type: 'text', top: 90, left: 60 })];
 const WHOLE = [
   expect.objectContaining({ type: 'hidden', top: 80, left: 50, bottom: 380, right: 350 }),
 ];
