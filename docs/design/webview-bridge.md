@@ -581,6 +581,13 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   legacy masking on the strength of that coverage (**D-A7**): the claim arrives from the page, so it cannot be
   allowed to reduce masking. Tested by `obscuring-composer.test.ts` + a real-iframe scenario in the
   conformance harness.
+- **Repeated `secure` messages (#911) — DONE.** Native pulls on every `secure`, and frames loading made the top post the same set over and over.
+  An unchanged set of areas is no longer re-posted at once: the top frame re-posts it at most once per 250 ms, delayed and never dropped. The bound is 250 ms plus ordinary scheduling delay on a visible page.
+  A changed set goes out at once. Nothing is held where `document.visibilityState` is not `visible` (an unreadable or unknown value counts as hidden), where page timers are missing or throw, in a top script whose probe went unheard, or while the page scrolled or resized in the last 250 ms and there is something to mask; a waiting repeat is sent at once when the page is hidden or on `pagehide`. A timer that is accepted but never fires is caught by the next compose.
+  A repeat is held only if a FRESH read of the own fields still equals what native last got (push or pull answer: a pull sets the baseline, it does
+  not reset it). No holding while the page moves: native's pull for a repeat can read a newer position than the compose did (measured on iOS: a
+  `position: fixed` field was bare longer when repeats were held during a scroll), so scrolling a page with something to mask posts as before. Child
+  frames' reports are not throttled (an identical report lifts a stale mark), and a frame already masked whole posts no second stale mask.
 - **Sandboxed frames and nested silent frames (#879) — DONE.** An `<iframe sandbox>` whose sandbox attribute lacks the `allow-scripts` token
   (case-insensitive, split on ASCII whitespace only as browsers do, an unreadable attribute fails closed) is masked whole UNTIL ITS CURRENT WINDOW
   REPORT WITH PROOF, in EVERY mode (the `maskSilentFrames` release rule plus the proof: a load or a farewell re-masks, a newer proven report lifts).
