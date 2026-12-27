@@ -303,6 +303,31 @@ describe('createHostBridge group (#915)', () => {
     expect(seqs).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it('a message posted over a waiting batch keeps its place before what the failed batch makes others post', () => {
+    let bridge!: ReturnType<typeof make>['bridge'];
+    let once = false;
+    const t = make({
+      onError: () => {
+        if (!once) {
+          once = true;
+          bridge.post(row(4)); // then the session stops
+          bridge.end();
+        }
+      },
+    });
+    bridge = t.bridge;
+    t.setSink((raw) => {
+      if (parsed(raw).k === 'batch') throw new Error('x');
+      t.posted.push(raw);
+    });
+    bridge.group(() => {
+      bridge.postEntry(row(1));
+      bridge.postEntry(row(2));
+      bridge.post(row(3));
+    });
+    expect(t.posted).toEqual([1, 2, 3, 4].map((n) => stamped(row(n))));
+  });
+
   it('a sink that posts while a row is being resent gets each row once', () => {
     let bridge!: ReturnType<typeof make>['bridge'];
     const t = make();

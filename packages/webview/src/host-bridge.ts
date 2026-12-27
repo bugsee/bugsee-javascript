@@ -681,7 +681,15 @@ export function createHostBridge(opts?: {
 
   /** Send one message now; whatever a group has collected goes first. */
   const post = (raw: string): void => {
-    sendGroup();
+    closeGroup();
+    if (!ended && (resend !== undefined || closedSent < closed.length)) {
+      // Rows are waiting: this message takes its place behind them BEFORE they are sent, never inside a batch.
+      const alone = createSlotList<string>();
+      alone.push(raw);
+      closed.push(alone);
+      drainGroups();
+      return;
+    }
     postNow(raw);
   };
 
