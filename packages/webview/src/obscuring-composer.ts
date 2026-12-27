@@ -60,6 +60,9 @@ const FRAME_SCRIPT_STAMP = Symbol.for('__bugsee_frame_script');
 const FRAME_PING = '__bugsee_frame_ping';
 /** The private event a child composer fires at its own window to learn whether it is heard at all, see `probeHearing`. */
 const HEARING_PROBE = '__bugsee_hearing_probe';
+/** The longest a child frame holds its empty first report while its document is still being parsed (#926): a parser stalled on a script, or a
+ *  `document.open` that is never closed, may keep it `loading` for good, and the report must leave all the same. */
+const FIRST_REPORT_WAIT_MS = 3000;
 /** How many rendering steps a deaf frame script watches for its document to finish loading (about a minute), see `postWhenLoaded`. */
 const MAX_LOAD_CHECKS = 3600;
 /** What a top page that runs no scripts publishes: the whole view, the keyboard claimed (no event will ever say a field took the focus). An object of its own, never offset by the scroll: a later scroll would uncover what is above it, and no push would follow. */
@@ -152,6 +155,7 @@ export interface ComposerDocument {
 }
 /** The window surface — a change-event target + `message` channel, the page scroll, and `parent` to bubble to. */
 export interface ComposerWindow {
+  requestAnimationFrame?(callback: () => void): number;
   addEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
   removeEventListener(type: string, listener: (event: unknown) => void, options?: unknown): void;
   /** Dispatches the private liveness probe a frame script hears on its own window. */
@@ -1071,12 +1075,97 @@ export function createObscuringComposer(opts: {
     }
   };
 
+  // THE FIRST REPORT OF A CHILD FRAME (#926). An empty set posted while the document is still being parsed says "nothing to mask" about
+  // fields not parsed yet: the parent lifts the frame's whole-frame cover and the fields put it back. So it is not sent. The first report
+  // leaves with the first field, at DOMContentLoaded, at `load`, or after FIRST_REPORT_WAIT_MS, and the frame stays covered until then.
+  /** True until the first report has left. */
+  let unreported = true;
+  /** Ends the wait; undefined where nothing is held. */
+  let endHold: (() => void) | undefined;
+  /** When the wait is over, counted from the first hold: a restart does not start it again. */
+  let holdUntil: number | undefined;
+  const parsing = (): boolean => {
+    try {
+      return (document as unknown as { readyState?: unknown }).readyState === 'loading';
+    } catch {
+      return false; // unknown: report
+    }
+  };
+  /** Is an empty first report still to be held back? Asked at each push: past the bound it is not, whatever became of the timers. */
+  const holding = (): boolean =>
+    endHold !== undefined && DateNow() < (holdUntil as number) && parsing();
+  /** `document.close()` raises its events before the change observer has run: read the fields AND the frames as they are now. */
+  const readAgain = (): void => {
+    ownAreas = source.snapshot(); // first: an attachment made by the reconciliation emits at once
+    syncAttachments();
+  };
+  const holdFirstReport = (): void => {
+    endHold?.(); // a restart: never two listeners
+    // a script that receives no events must say so at once (`h: 0`), and neither a listener nor a later read would reach it
+    if (isTopFrame || deaf || !unreported || opts.selfWindow !== undefined || !parsing()) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    /** A page can clear the timer (`clearTimeout` over every id), or may have replaced `setTimeout` before this script ran again after
+     *  `document.open`: the paint clock watches the same deadline. It stops with the wait, and does not run in a frame that is not painted. */
+    const tick = (): void => {
+      if (endHold !== end) {
+        return;
+      }
+      if (DateNow() >= (holdUntil as number)) {
+        release();
+        return;
+      }
+      try {
+        window?.requestAnimationFrame?.(tick);
+      } catch (error) {
+        onError?.(error); // the timer still ends the wait
+      }
+    };
+    const release = (event?: unknown): void => {
+      // a page-made event ends nothing, and neither does a timer or a paint that outlived its hold
+      if (endHold !== end || (event as { isTrusted?: unknown } | undefined)?.isTrusted === false) {
+        return;
+      }
+      end();
+      readAgain();
+      emit();
+    };
+    const end = (): void => {
+      endHold = undefined;
+      try {
+        clearTimeout(timer);
+        window?.removeEventListener('DOMContentLoaded', release, true);
+      } catch (error) {
+        onError?.(error);
+      }
+    };
+    endHold = end;
+    try {
+      // on the window, in the capture phase: registered at document start, ahead of any listener the page adds
+      window?.addEventListener('DOMContentLoaded', release, true);
+      holdUntil ??= DateNow() + FIRST_REPORT_WAIT_MS;
+      timer = setTimeout(release, MathMax(0, holdUntil - DateNow()));
+      window?.requestAnimationFrame?.(tick);
+    } catch (error) {
+      end();
+      onError?.(error); // no way to come back to it: report at once
+    }
+  };
+
   /** Emit: top frame → composed+scrolled to native; child frame → bubble composed (viewport) to the parent. */
   const emit = (): void => {
     if (stopped) {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     let composed = composeOrFailClosed();
+    // The wait is over, and this push comes before the change observer's own re-read (a frame attached from its first callback emits at
+    // once): read the fields now, or the set that ends the wait may miss them (#926)
+    if (endHold !== undefined && composed.length === 0 && !holding()) {
+      endHold();
+      ownAreas = source.snapshot();
+      composed = composeOrFailClosed();
+    }
     const repeat = isTopFrame && !stopped && repeatsEmpty(composed) !== 0;
     if (repeat) {
       // held only if a FRESH read, as a pull makes it, is empty too: the child documents reconciled and the own fields re-read
@@ -1105,7 +1194,11 @@ export function createObscuringComposer(opts: {
           cancelRepeat(); // delivered: it carries what a waiting post would have
           noteSent(out);
         }
+      } else if (!farewell && composed.length === 0 && holding()) {
+        source.invalidate(); // nothing was sent: the next check must come here again
       } else if (!farewell) {
+        endHold?.();
+        unreported = false;
         window?.parent?.postMessage(
           {
             [BUBBLE_KEY]: BUBBLE_VERSION,
@@ -1796,7 +1889,16 @@ export function createObscuringComposer(opts: {
             if (deaf || (topUnheard && !isBlind())) {
               postWhenLoaded(); // the window `load` below never reaches a deaf script
             }
-            const onWindowLoad = (): void => emit();
+            const onWindowLoad = (event?: unknown): void => {
+              if (
+                endHold !== undefined &&
+                (event as { isTrusted?: unknown } | undefined)?.isTrusted !== false
+              ) {
+                endHold(); // loaded, whatever `readyState` says
+                readAgain();
+              }
+              emit();
+            };
             window.addEventListener('load', onWindowLoad);
             extraDetach.push(() => window.removeEventListener('load', onWindowLoad));
           }
@@ -1901,6 +2003,7 @@ export function createObscuringComposer(opts: {
       }
       startFailed = false;
       syncAttachments(); // the child frames already in the page
+      holdFirstReport();
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected
       // after `load` never pushed at all.
@@ -1908,6 +2011,7 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
+      endHold?.();
       pending.clear(); // a strong set: a stopped composer keeps no frame alive
       cancelRepeat();
       try {
