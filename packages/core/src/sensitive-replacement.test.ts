@@ -209,90 +209,53 @@ describe('what is NOT a replacement (no over-masking)', () => {
     expect(isLatchedSensitiveInput(next)).toBe(false);
   });
 
-  // #884: `document.open()` removes the old ROOT from the DOCUMENT node and the rewrite adds a new one there. That is a whole-document
-  // replacement, not the swap of one field: the new page's inputs are judged by their own type, not handed the old password's latch because
-  // they were added "where it left".
-  describe('a document rewrite (the batch target is the Document) is not a field swap (#884)', () => {
+  // #884: `document.open()` removes the old root from the DOCUMENT and adds a new one there. Main masks what reappears for the lease (fail
+  // closed: a revealed password may come back as any text field), but a field that was only masked by that LEASE is not a secret: removing it
+  // again must not turn its key into a "lost secret" that latches the next page's field FOR GOOD (the lease renewed itself at every rewrite).
+  describe('a document rewrite masks for the lease only, at any rewrite count (#884)', () => {
     const documentNode = () => ({ ...div(), nodeType: 9 }) as Fake;
-    const page = (passwordId: string) =>
-      div(input({ type: 'password', id: passwordId }), input({ type: 'text', id: 't' }));
+    const rewrite = (doc: Fake, previous: Fake, next: Fake) =>
+      latchSensitiveReplacements([removal(doc, previous), addition(doc, next)]);
 
-    it('a text field written next to a password in the new document is NOT latched', () => {
+    it('the text field next to a password is masked in the window, and free once it has passed, after 20 rewrites', () => {
       const doc = documentNode();
-      const nextText = input({ type: 'text', id: 't' });
-      latchSensitiveReplacements([
-        removal(doc, page('p')),
-        addition(doc, div(input({ type: 'password', id: 'p' }), nextText)),
-      ]);
+      let previous = div(input({ type: 'password', id: 'p' }), input({ type: 'text', id: 't' }));
+      let nextText = input({ type: 'text', id: 't' });
+      for (let i = 0; i < 20; i += 1) {
+        nextText = input({ type: 'text', id: 't' });
+        const next = div(input({ type: 'password', id: 'p' }), nextText);
+        rewrite(doc, previous, next);
+        previous = next;
+        advance(60);
+      }
+      expect(isLatchedSensitiveInput(nextText)).toBe(true); // fail closed inside the window, as before
+      advance(3000);
+      latchSensitiveReplacements([]);
       expect(isLatchedSensitiveInput(nextText)).toBe(false);
     });
 
-    it('repeated rewrites never latch the text field (every batch removes the previous page and adds a new one)', () => {
+    it('a reappearing control whose value a script sets AFTER the observer ran is still masked inside the window', () => {
       const doc = documentNode();
-      let previous = page('p');
-      for (let i = 0; i < 20; i += 1) {
-        const nextText = input({ type: 'text', id: 't' });
-        const next = div(input({ type: 'password', id: 'p' }), nextText);
-        latchSensitiveReplacements([removal(doc, previous), addition(doc, next)]);
-        expect(isLatchedSensitiveInput(nextText)).toBe(false);
-        previous = next;
-      }
-    });
-
-    it('the removed secret is still REMEMBERED by key: the same field re-created as text in the new document is latched', () => {
-      const doc = documentNode();
-      const revealed = input({ type: 'text', id: 'p' });
-      latchSensitiveReplacements([removal(doc, page('p')), addition(doc, div(revealed))]);
+      const revealed = input({ type: 'text' }); // no id, name or autocomplete
+      rewrite(
+        doc,
+        div(input({ type: 'password' }), input({ type: 'text', id: 'x' })),
+        div(revealed, input({ type: 'text', id: 'x' })),
+      );
+      (revealed as unknown as { value: string }).value = 'hunter2'; // set later
       expect(isLatchedSensitiveInput(revealed)).toBe(true);
     });
 
-    it('a KEYLESS password re-created as a text field that carries its value is still latched (the value is remembered, fail closed)', () => {
+    it('a field that is latched FOR GOOD (the same field revealed) is still remembered by key when its page is removed again', () => {
       const doc = documentNode();
-      const old = input({ type: 'password' });
-      (old as unknown as { value: string }).value = 'hunter2';
-      const revealed = input({ type: 'text' }); // no id, name or autocomplete: only its value gives it away
-      (revealed as unknown as { value: string }).value = 'hunter2';
-      const other = input({ type: 'text' });
-      (other as unknown as { value: string }).value = 'not the secret';
-      latchSensitiveReplacements([removal(doc, div(old)), addition(doc, div(revealed, other))]);
-      expect(isLatchedSensitiveInput(revealed)).toBe(true);
-      expect(isLatchedSensitiveInput(other)).toBe(false);
-    });
-
-    it('the document-lost value is matched only for the swap window: afterwards the remembered adds are not read again (per-call cost)', () => {
-      const doc = documentNode();
-      const other = Array.from({ length: 20 }, () => input({ type: 'tel', id: 'f' }));
-      const attrs = other.map((o) => vi.spyOn(o, 'getAttribute'));
-      latchSensitiveReplacements([addition(doc, div(...other))]);
-      latchSensitiveReplacements([removal(doc, div(input({ type: 'password' })))]);
-      const during = attrs.reduce((n, spy) => n + spy.mock.calls.length, 0);
+      const revealed = input({ type: 'text', id: 'p' }); // same id as the password it replaced: latched for good
+      rewrite(doc, div(input({ type: 'password', id: 'p' })), div(revealed));
+      advance(3000);
       latchSensitiveReplacements([]);
-      expect(attrs.reduce((n, spy) => n + spy.mock.calls.length, 0)).toBeGreaterThan(during); // live: read again
-      advance(1500); // past SWAP_WINDOW_MS: the loss is forgotten
-      const later = Array.from({ length: 20 }, () => input({ type: 'tel', id: 'g' }));
-      const laterAttrs = later.map((o) => vi.spyOn(o, 'getAttribute'));
-      latchSensitiveReplacements([addition(doc, div(...later))]);
-      for (let i = 0; i < 5; i += 1) latchSensitiveReplacements([]);
-      expect(laterAttrs.reduce((n, spy) => n + spy.mock.calls.length, 0)).toBe(0); // expired: an add is not read at all
-    });
-
-    it('a target whose nodeType cannot be read is not taken for a Document: the position handover stays (fails closed)', () => {
-      const parent = div();
-      Object.defineProperty(parent, 'nodeType', {
-        get: () => {
-          throw new Error('hostile');
-        },
-      });
-      const next = input({ type: 'text', id: 't' });
-      latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]);
-      expect(isLatchedSensitiveInput(next)).toBe(true);
-    });
-
-    it('an element parent is still a swap (the position handover stays for a field replaced in place)', () => {
-      const parent = div();
-      const next = input({ type: 'text', id: 't' });
-      latchSensitiveReplacements([removal(parent, secret()), addition(parent, next)]);
-      expect(isLatchedSensitiveInput(next)).toBe(true);
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+      const again = input({ type: 'text', id: 'p' });
+      rewrite(doc, div(revealed), div(again));
+      expect(isLatchedSensitiveInput(again)).toBe(true);
     });
   });
 

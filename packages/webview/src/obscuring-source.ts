@@ -1,5 +1,6 @@
 import {
   isInsideLatchedSensitiveInput,
+  LATCH_LEASE_MS,
   latchSensitiveInput,
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
@@ -53,6 +54,8 @@ const LATCH_CANDIDATE_SELECTOR = 'input:not(.bugsee-show)';
 const CONTROL_SELECTOR = 'input, textarea, select, [contenteditable]';
 /** Elements an app/integrator explicitly marks to mask. */
 const HIDE_SELECTOR = '.bugsee-hide';
+/** Sampling continues this long past the swap lease so the sample after it sees the release. */
+const LEASE_LAPSE_MARGIN_MS = 250;
 // The events that can move/add/remove a secure area. `load` (window) matters for COMPOSITION: when the frame
 // tree finishes loading, a recompute re-bubbles a static sub-frame's rects up — so a deep static child that
 // bubbled on its own start() before its parent's `message` listener was attached is not lost (legacy parity:
@@ -537,7 +540,11 @@ export function createObscuringSource(opts: {
           latchSensitiveTypeFlip(record);
         }
         // A show-password toggle that REPLACES the input: the new field inherits the latch of the secret one removed in this batch (#773).
-        latchSensitiveReplacements(ArrayFrom(records ?? []));
+        // A field masked only by the swap lease is released when it lapses with NO mutation to say so: keep sampling until then, so the
+        // page re-posts the smaller set (a posted set is what native masks by; only a pull would see the release otherwise, #884).
+        if (latchSensitiveReplacements(ArrayFrom(records ?? [])).length > 0) {
+          pulse(LATCH_LEASE_MS + LEASE_LAPSE_MARGIN_MS);
+        }
         // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
         // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
         for (const record of ArrayFrom(records ?? [])) {

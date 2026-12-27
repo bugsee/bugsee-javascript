@@ -70,23 +70,6 @@ const nativeNodeType: ((this: unknown) => unknown) | undefined = (() => {
   }
 })();
 
-/** Is it a Document (`nodeType` 9)? Read the platform's way first, like {@link isElementNode}. Never throws. */
-const isDocumentNode = (node: unknown): boolean => {
-  if (typeof node !== 'object' || node === null) {
-    return false;
-  }
-  try {
-    return (
-      (nativeNodeType === undefined
-        ? (node as { nodeType?: unknown }).nodeType
-        : nativeNodeType.call(node)) === 9
-    );
-  } catch {
-    // Unreadable: not a Document, so the position handover stays (fails closed).
-    return false;
-  }
-};
-
 /** Is it an element (`nodeType` 1)? A text node has no query: asking the platform one throws, caught, for every removed text node of a page. */
 const isElementNode = (node: object): boolean => {
   try {
@@ -304,7 +287,7 @@ const clockNow = (): number => clockOverride?.() ?? hostNow?.() ?? Date.now();
  * Within the window it is masked like the secret; after it, released unless it turned out to be one (a secret `type`, which
  * latches for good) or its keys match a loss that is still live. A repeated toggle is a new swap, so a new window.
  */
-const LATCH_LEASE_MS = 2000;
+export const LATCH_LEASE_MS = 2000;
 /** Bound on the lost fields remembered for the value comparison (oldest out). */
 const MAX_LOST_FIELDS = 64;
 
@@ -365,8 +348,6 @@ interface Memory {
   lostKeys: Map<string, number>;
   /** The removed secret fields themselves, to compare a replacement's value with (never copied: the value is read at the match and dropped). */
   lostFields: Map<unknown, number>;
-  /** When a secret was last lost to a whole-DOCUMENT replacement (#884): only then are the remembered adds also matched by the lost VALUES (a keyless re-created field has nothing else to match by). */
-  docLossAt?: number;
   /**
    * By node, in order of first sight, renewed when seen again (so the oldest are first and expiry stops at the first live one). The
    * same batch reaches this once per observer (browser, replay, webview) and a consumer may be drained mid-batch (a focus, an rrweb
@@ -643,9 +624,6 @@ const expireMap = <K>(map: Map<K, number>, now: number): void => {
 /** Expire what is older than the window. `adds` and `returned` are in order of time, so they stop at the first live entry. */
 const expireAll = (mem: Memory, now: number): void => {
   expireMap(mem.lostParents, now);
-  if (mem.docLossAt !== undefined && now - mem.docLossAt > SWAP_WINDOW_MS) {
-    mem.docLossAt = undefined;
-  }
   if (mem.evictedOldest !== undefined && now - mem.evictedOldest > SWAP_WINDOW_MS) {
     // something in the evicted books is due (they are bounded, but not in order of time, and a call is made per mutation batch)
     expireMap(mem.evictedUnder, now);
@@ -809,9 +787,8 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   }
   const lostAt = mem.lostParents.size > 0 ? addedWhereLost(mem, entry) : NO_LOSS;
   const where = lostAt !== NO_LOSS;
-  const byValue = mem.docLossAt !== undefined;
-  if (!where && mem.lostKeys.size === 0 && !byValue) {
-    return; // nothing to match it by (no place, no key, no document-lost value): not read at all
+  if (!where && mem.lostKeys.size === 0) {
+    return; // nothing to match it by: not read at all
   }
   let inputs: unknown[];
   try {
@@ -846,9 +823,7 @@ const matchEntry = (mem: Memory, entry: Added, now: number): void => {
   for (const input of inputs) {
     let same: boolean;
     try {
-      same =
-        keysOf(input).some((key) => mem.lostKeys.has(key)) ||
-        (byValue && carriesLostValue(mem, input));
+      same = keysOf(input).some((key) => mem.lostKeys.has(key));
     } catch {
       same = true; // it may be the same field
     }
@@ -907,27 +882,23 @@ export function latchSensitiveReplacements(
         // a `hidden` field is never shown: nothing of it is to be re-created on screen
         const secrets = inputsIn(removed).filter(
           (field) =>
-            String((field as NodeLike).type).toLowerCase() !== 'hidden' && isSensitiveInput(field),
+            String((field as NodeLike).type).toLowerCase() !== 'hidden' &&
+            isSensitiveInput(field) &&
+            // a field masked only by a LEASE (a page rewrite handed it the latch by position) is no secret: remembering its keys would latch
+            // the next page's field of that name FOR GOOD, and every rewrite would renew it (#884)
+            !isLatchLeased(field),
         );
         if (secrets.length === 0) {
           continue;
         }
-        // A removal FROM THE DOCUMENT NODE is a whole-document replacement (`document.open()` drops the old root, the rewrite adds a new one), not
-        // the swap of one field: the new page's inputs must not be handed the old password's latch just because they were added "where it left"
-        // (#884: a plain text field next to a password was masked after the second rewrite). The secret's keys and values are still remembered
-        // below, so the same field re-created as text is latched; only the position-only handover is skipped.
-        if (isDocumentNode(record.target)) {
-          mem.docLossAt = now;
-        } else {
-          mem.lostParents.set(record.target, now);
-          // a field row whose only text controls are the secrets themselves (one field, or a password and its confirmation)
-          const lone = isFieldRow(removed) && textControlCount(removed) <= secrets.length;
-          const before = batchLoss.get(record.target);
-          batchLoss.set(record.target, {
-            lone: (before?.lone ?? true) && lone,
-            controls: (before?.controls ?? 0) + secrets.length,
-          });
-        }
+        mem.lostParents.set(record.target, now);
+        // a field row whose only text controls are the secrets themselves (one field, or a password and its confirmation)
+        const lone = isFieldRow(removed) && textControlCount(removed) <= secrets.length;
+        const before = batchLoss.get(record.target);
+        batchLoss.set(record.target, {
+          lone: (before?.lone ?? true) && lone,
+          controls: (before?.controls ?? 0) + secrets.length,
+        });
         for (const field of secrets) {
           for (const key of keysOf(field)) {
             mem.lostKeys.set(key, now);
@@ -982,8 +953,8 @@ export function latchSensitiveReplacements(
       entry.done = false;
     }
   }
-  if (mem.lostParents.size > 0 || mem.docLossAt !== undefined) {
-    // (a key is lost together with its parent, except for a whole-document replacement, which remembers the keys and the values only: #884)
+  if (mem.lostParents.size > 0) {
+    // (a key is only ever lost together with its parent, and the parent entry is never older than its keys)
     // (the evicted adds are NOT matched: they only anchor a later fill. What a cap pushed out is not read again, which is what
     // bounds the work of a call; the inputs an evicted add already holds, and the re-judging of an evicted lease, are known limits)
     shadowBatchLeft = MAX_SHADOW_MATCH;

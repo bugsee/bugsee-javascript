@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { forgetRecentReplacements } from '@bugsee/core';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectSecureAreas,
   createObscuringSource,
@@ -10,6 +10,7 @@ import { getShadowTracker } from './shadow-roots';
 
 // Each test's `innerHTML` reset removes password fields: that must not bleed into the next test's swap.
 beforeEach(() => forgetRecentReplacements());
+afterEach(() => vi.unstubAllGlobals());
 
 // The native-side masking floor, asserted against REAL elements.
 //
@@ -215,6 +216,37 @@ describe('the secure-input latch (show-password toggle)', () => {
     expect(src.snapshot()).toHaveLength(2);
     src.stop();
   });
+
+  it('a field masked only by the swap lease is released and RE-POSTED once the lease lapses (#884)', async () => {
+    // a ResizeObserver that never fires: with none, the source falls back to a slow poll, which would re-post on its own
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+    document.body.innerHTML = '<div id="row"><input type="password"></div>';
+    const posted: number[] = [];
+    const src = createObscuringSource({
+      document: document as never,
+      onChange: (areas) => posted.push(areas.length),
+    });
+    src.start();
+    const row = document.getElementById('row') as HTMLElement;
+    const old = row.firstElementChild as Element;
+    const form = document.createElement('div');
+    form.innerHTML = '<input type="text" name="a"><input type="text" name="b">';
+    row.appendChild(form);
+    await new Promise((r) => setTimeout(r, 0));
+    old.remove();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(posted.at(-1)).toBe(2); // masked inside the lease (fail closed)
+    await new Promise((r) => setTimeout(r, 2600)); // no further DOM change: only the lapse itself can make the page post again
+    expect(posted.at(-1)).toBe(0);
+    expect(src.snapshot()).toEqual([]);
+    src.stop();
+  }, 10_000);
 
   it('a password field flipped to text AND removed in the same batch, never collected, still latches its replacement (#773)', async () => {
     document.body.innerHTML = '<div id="row"><input type="password"></div>';

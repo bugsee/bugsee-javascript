@@ -459,6 +459,7 @@ export {
 } from './sensitive-input';
 export {
   forgetRecentReplacements,
+  LATCH_LEASE_MS,
   latchSensitiveReplacements,
   openShadowRootsIn,
   type ReplacementRecord,

@@ -196,7 +196,7 @@ describe.each(ENGINES)('document rewrite - real $name', (engine) => {
 
     // #884: after the SECOND rewrite a plain text field written next to the password was masked as secure (the swap latch took the new
     // document's inputs for the replacement of the old password, because they were added to the same Document node it was removed from).
-    it(`top frame, ${mode.name}: 20 rewrites of a page with a password and a plain text field never mask the text field (#884)`, async () => {
+    it(`top frame, ${mode.name}: 20 rewrites of a page with a password and a plain text field leave the text field unmasked once the swap latch has expired (#884)`, async () => {
       const { page, context, top } = await boot();
       const PAGE = `<!doctype html><html><head></head><body><input id="p" type="password" style="position:absolute;top:240px;left:20px;width:120px;height:24px"><input id="t" type="text" style="position:absolute;top:320px;left:20px;width:120px;height:24px"></body></html>`;
       try {
@@ -227,23 +227,19 @@ describe.each(ENGINES)('document rewrite - real $name', (engine) => {
           }
           await page.waitForTimeout(60);
         }
+        // right after a rewrite the field may be masked (the timed latch, fail closed); it must not stay so, at any rewrite count
         await page.focus('#t');
-        await page.waitForTimeout(500);
-        // the pull answer: the password only, the text field never
+        await page.waitForTimeout(3500); // past the 2 s lease
         const snapshot = await page.evaluate(() =>
           (
             window as unknown as { __bugsee_bridge: { snapshot(): string } }
           ).__bugsee_bridge.snapshot(),
         );
         expect((JSON.parse(snapshot) as Array<{ top: number }>).map((a) => a.top)).toEqual([240]);
-        // and every set the page posted once it had two rewrites behind it: never a text-field area, focused or not
-        const tops = secureSets(top).flatMap((set) => set.map((a) => a.top));
-        expect(tops.filter((t) => t !== 240)).toEqual([]);
-        expect(
-          secureSets(top)
-            .at(-1)
-            ?.some((a) => a.focused === true),
-        ).toBe(false);
+        // and the last set the page posted is the password only, the focused text field not in it
+        const last = secureSets(top).at(-1) ?? [];
+        expect(last.map((a) => a.top)).toEqual([240]);
+        expect(last.some((a) => a.focused === true)).toBe(false);
       } finally {
         await context.close();
       }
