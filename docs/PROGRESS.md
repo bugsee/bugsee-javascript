@@ -6,9 +6,9 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
-## 2026-12-27 — webview: fewer repeated `secure` messages (#911)
+## 2026-12-27 — webview: fewer repeated empty `secure` messages (#911)
 
-The top frame holds an unchanged set for up to 250 ms instead of posting it again (never where the delay cannot be trusted, never while a page with something to mask scrolls, and only after a fresh read of its own fields agrees). The saving is at load and on pages with nothing to mask; scrolling a page with fields posts as before.
+Only a repeat of an EMPTY set is held (up to 250 ms, never dropped). Holding any non-empty one left fields bare longer under a CSS transition, so those post as before: the saving exists only on pages with nothing to mask.
 
 ## 2026-12-27 — webview: a relaunch from `onError` waits for the old client's flush (#863)
 

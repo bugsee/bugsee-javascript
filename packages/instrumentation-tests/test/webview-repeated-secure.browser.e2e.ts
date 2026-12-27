@@ -1,5 +1,5 @@
-// REAL-BROWSER e2e for the repeated `secure` rule (#911): an unchanged set is re-posted later (never dropped), and nothing that is new, or that may
-// have moved under a scroll, waits. Chromium and WebKit. Order and counts only: no wall-clock assertion beyond "it arrives".
+// REAL-BROWSER e2e for the repeated `secure` rule (#911): a repeat of an EMPTY set is posted later (never dropped); every other set as it comes.
+// Chromium and WebKit. Counts only: no wall-clock assertion beyond "it arrives".
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,11 +21,9 @@ interface Area {
   right: number;
 }
 
-const field = (style: string) =>
-  `<input id="f" type="password" style="display:block;width:100px;height:30px;${style}">`;
-const KID = `<!doctype html><body style="margin:0">${field('')}</body>`;
-const page1 = (style: string) =>
-  `<!doctype html><body style="margin:0;height:5000px">${field(style)}<iframe src="http://kid.test/" style="position:absolute;left:200px;top:300px;width:200px;height:60px;border:0"></iframe></body>`;
+const KID = '<!doctype html><body style="margin:0"><p>ad</p></body>';
+const page1 = (field: boolean) =>
+  `<!doctype html><body style="margin:0">${field ? '<input type="password">' : ''}<iframe src="http://kid.test/" style="width:200px;height:60px;border:0"></iframe></body>`;
 
 describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
   let outDir = '';
@@ -39,14 +37,14 @@ describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
       .map((raw) => JSON.parse(raw) as { k?: string; p?: string | Area[] })
       .filter((m) => m.k === 'secure')
       .map((m) => (typeof m.p === 'string' ? (JSON.parse(m.p) as Area[]) : (m.p ?? [])));
-  /** The frame sends the report it has just sent, `times` over: the top composes an unchanged set each time. */
+  /** The frame sends an empty report `times` over: the top composes an unchanged set each time. */
   const repeat = (times: number) =>
     page.frames()[1]?.evaluate((n) => {
       for (let i = 0; i < n; i += 1) {
         window.parent.postMessage(
           {
             __bugsee_secure_bubble: 1,
-            areas: [{ type: 'text', top: 0, left: 0, bottom: 30, right: 100 }],
+            areas: [],
             h: 1,
           },
           '*',
@@ -82,17 +80,16 @@ describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
       } else { ${frameShipped.code}; BugseeWebViewFrame.launch(); }`,
     });
     await page.goto('http://top.test/');
-    await expect.poll(async () => (await secures()).at(-1)?.length).toBe(2);
-    await page.waitForTimeout(600);
+    await expect.poll(async () => (await secures()).length).toBeGreaterThan(0);
+    await page.waitForTimeout(800);
   }
 
-  it('twenty unchanged composes cost at most two posts, and the last set is posted again afterwards', async () => {
-    await open(page1(''));
+  it('twenty repeats of the empty set cost at most one post at once, and it is posted again afterwards', async () => {
+    await open(page1(false));
     try {
-      await repeat(1); // the set that is then repeated
+      await repeat(1);
       await page.waitForTimeout(600);
       const before = (await secures()).length;
-      const last = (await secures()).at(-1);
       await repeat(20);
       await page.waitForTimeout(50);
       expect((await secures()).length - before).toBeLessThanOrEqual(1);
@@ -100,43 +97,15 @@ describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
       await page.waitForTimeout(600);
       const after = (await secures()).slice(before);
       expect(after.length).toBeLessThanOrEqual(3);
-      expect(after.at(-1)).toEqual(last);
+      expect(after.every((a) => a.length === 0)).toBe(true);
     } finally {
       await page.close();
     }
   }, 60_000);
 
-  for (const [name, style, moved] of [
-    ['a fixed field', 'position:fixed;left:0;top:100px', 100 + 400],
-    ['a sticky field', 'position:sticky;left:0;top:50px;margin-top:100px', 50 + 400],
-  ] as const) {
-    it(`${name} is posted at its new place as the page scrolls, repeats and all`, async () => {
-      await open(page1(style));
-      try {
-        await repeat(3);
-        await page.evaluate(() => window.scrollTo(0, 400));
-        // two rendering steps: the scroll event and its freshness check
-        await page.evaluate(
-          () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-        );
-        await repeat(1);
-        await expect
-          .poll(async () => (await secures()).at(-1)?.some((a) => a.top === moved), {
-            interval: 5,
-            timeout: 200,
-          })
-          .toBe(true);
-      } finally {
-        await page.close();
-      }
-    }, 60_000);
-  }
-
-  it('while the page scrolls with something to mask, no compose is held', async () => {
-    await open(page1(''));
+  it('with something to mask every repeat is posted', async () => {
+    await open(page1(true));
     try {
-      await page.evaluate(() => window.scrollTo(0, 40));
-      await page.waitForTimeout(30);
       const before = (await secures()).length;
       await repeat(5);
       await page.waitForTimeout(100);

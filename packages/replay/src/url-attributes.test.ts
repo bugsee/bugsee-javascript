@@ -1214,8 +1214,8 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ],
     [
       'an upper-case opener in the glued text',
-      `a:url(/a)bURL(\"/p?key=S1\")`,
-      `a:url(/a)bURL(\"/p?key=${R}\")`,
+      `a:url(/a)bURL("/p?key=S1")`,
+      `a:url(/a)bURL("/p?key=${R}")`,
     ],
     [
       'an escaped opener of full width after glued text',

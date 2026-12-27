@@ -90,24 +90,8 @@ const hasFrameScript = (doc: unknown): boolean => {
 };
 let instanceCounter = 0;
 const DateNow = (): number => Date.now();
-/** A top frame's UNCHANGED set is re-posted at most this often (#911), and a scroll or resize this recent means the page is still moving. */
+/** A top frame's repeat of an EMPTY set is re-posted at most this often (#911). */
 const REPEAT_MS = 250;
-/** A bound on the repeats held in a row, for a page whose timer never fires and whose clock stands still. */
-const MAX_HELD_REPEATS = 32;
-/** Would native be told anything new? */
-const sameAreas = (a: readonly SecureArea[], b: readonly SecureArea[]): boolean =>
-  a.length === b.length &&
-  a.every((x, i) => {
-    const y = b[i] as SecureArea;
-    return (
-      x.type === y.type &&
-      x.top === y.top &&
-      x.left === y.left &&
-      x.bottom === y.bottom &&
-      x.right === y.right &&
-      x.focused === y.focused
-    );
-  });
 const FRAME_SELECTOR = FRAME_TAGS.join(',');
 
 /**
@@ -982,154 +966,50 @@ export function createObscuringComposer(opts: {
     return areas;
   };
 
-  // REPEATED POSTS (#911, top frame). Native pulls on each `secure`, so an unchanged set is held back, but never longer than REPEAT_MS on a visible
-  // page, and never where the delay cannot be trusted or where the page may have moved past what was composed.
-  /** What native last got (the last push or pull answer); undefined: the next compose posts, whatever it says. */
-  let sent: readonly SecureArea[] | undefined;
-  let sentAt = 0;
-  let movedAt: number | undefined;
-  let heldRepeats = 0;
+  // REPEATED EMPTY SETS (#911, top frame). Native pulls on each `secure`. An EMPTY set has nothing that can move, so no extra pull can correct
+  // anything: a repeat of it is delayed, never dropped (it is what gets a lost or failed pull another try). Any other set is posted as it comes.
+  /** When native last got an EMPTY set (a push or a pull answer); undefined: the last thing it got was not empty, or is unknown. */
+  let emptySentAt: number | undefined;
   let repeatTimer: unknown;
-  /** False where the page takes no listener for what flushes a waiting repeat or marks motion: nothing is ever held there. */
-  let mayHold = false;
-  const dropRepeat = (): void => {
-    const timer = repeatTimer;
-    repeatTimer = undefined;
-    heldRepeats = 0;
-    if (timer !== undefined) {
-      try {
-        clearTimeout(timer as number); // (read here, inside the guard: a page may have removed it)
-      } catch {
-        // a page-patched timer API: a repeat that still fires only posts the current set
+  const noteSent = (areas: readonly SecureArea[]): void => {
+    emptySentAt = undefined;
+    try {
+      if (areas.length === 0) {
+        emptySentAt = DateNow();
       }
-    }
-  };
-  const forgetSent = (): void => {
-    sent = undefined;
-    dropRepeat();
-  };
-  const remember = (areas: readonly SecureArea[]): void => {
-    sent = areas;
-    try {
-      sentAt = DateNow();
     } catch {
-      sent = undefined; // no clock: nothing is ever held
+      // no clock: nothing is ever held
     }
   };
-  /** An unknown or unreadable state counts as hidden: a hidden page's timers are late. */
-  const isVisible = (): boolean => {
+  /** Is this an empty set that native already has? (NaN, or a clock that jumped either way, answers no, and so does a set whose time is up.) */
+  const repeatsEmpty = (composed: readonly SecureArea[]): boolean => {
     try {
-      return (document as unknown as { visibilityState?: unknown }).visibilityState === 'visible';
-    } catch {
-      return false;
-    }
-  };
-  /** May this top compose wait, being what native already has? */
-  const isRepeat = (composed: readonly SecureArea[]): boolean => {
-    try {
-      if (
-        sent === undefined ||
-        !mayHold ||
-        !composeOk ||
-        (topUnheard && !recovered) || // no timer reaches such a script
-        !isVisible() ||
-        heldRepeats >= MAX_HELD_REPEATS
-      ) {
+      if (emptySentAt === undefined || composed.length !== 0) {
         return false;
       }
-      const now = DateNow();
-      const age = now - sentAt;
-      if (!(age >= 0 && age < REPEAT_MS)) {
-        return false; // (NaN and a clock that jumped back included)
-      }
-      if (composed.length > 0 && movedAt !== undefined && !(now - movedAt >= REPEAT_MS)) {
-        return false; // the page is moving: native's pull for a repeat may read a newer position than this compose did
-      }
-      return sameAreas(bound(documentAbsolute(composed)), sent);
+      const wait = emptySentAt + REPEAT_MS - DateNow();
+      return wait > 0 && wait <= REPEAT_MS;
     } catch {
       return false;
     }
   };
-  /** Hold a repeat: it is sent when the last post is REPEAT_MS old. False when no timer takes it. */
+  /** Delay such a repeat until the last post is REPEAT_MS old; false where no timer takes it. */
   const holdRepeat = (): boolean => {
-    if (repeatTimer === undefined) {
-      try {
+    try {
+      if (repeatTimer === undefined) {
         const timer: unknown = setTimeout(
           () => {
             repeatTimer = undefined;
-            sent = undefined; // the trailing post goes out whatever the clock says
+            emptySentAt = undefined; // the delayed post goes out whatever the clock says
             emit();
           },
-          REPEAT_MS - (DateNow() - sentAt),
+          (emptySentAt as number) + REPEAT_MS - DateNow(),
         );
-        if (timer === undefined || timer === null) {
-          return false;
-        }
-        repeatTimer = timer;
-      } catch {
-        return false;
+        repeatTimer = timer ?? undefined;
       }
-    }
-    heldRepeats += 1;
-    return true;
-  };
-  /** A page going away (hidden, or unloading) sends what waits at once. */
-  const flushRepeat = (): void => {
-    if (repeatTimer !== undefined) {
-      forgetSent();
-      emit();
-    }
-  };
-  /** The listeners that make holding safe: motion, and everything that flushes or voids a waiting repeat. Without all of them nothing is held. */
-  const markMoved = (): void => {
-    try {
-      movedAt = DateNow();
+      return repeatTimer !== undefined;
     } catch {
-      mayHold = false;
-    }
-  };
-  const repeatDetach: Array<() => void> = [];
-  const unwatchRepeats = (): void => {
-    mayHold = false;
-    for (const undo of repeatDetach.splice(0)) {
-      try {
-        undo();
-      } catch (error) {
-        onError?.(error);
-      }
-    }
-  };
-  const watchRepeats = (win: ComposerWindow): void => {
-    unwatchRepeats(); // a restart: never two sets
-    const onHidden = (): void => {
-      if (!isVisible()) {
-        flushRepeat();
-      }
-    };
-    const onShown = (event: unknown): void => {
-      if ((event as { persisted?: unknown } | undefined)?.persisted === true) {
-        sent = undefined; // restored from the back-forward cache: what native holds is unknown (a waiting repeat stays)
-      }
-    };
-    const doc = document as unknown as {
-      addEventListener(type: string, listener: (e: unknown) => void, options?: unknown): void;
-      removeEventListener(type: string, listener: (e: unknown) => void, options?: unknown): void;
-    };
-    const listeners = [
-      [win, 'scroll', markMoved],
-      [win, 'resize', markMoved],
-      [win, 'pagehide', flushRepeat],
-      [win, 'pageshow', onShown],
-      [doc, 'visibilitychange', onHidden],
-    ] as const;
-    try {
-      for (const [target, type, listener] of listeners) {
-        target.addEventListener(type, listener, true);
-        repeatDetach.push(() => target.removeEventListener(type, listener, true));
-      }
-      mayHold = true;
-    } catch (error) {
-      onError?.(error);
+      return false; // a page with no (or a throwing) timer: post now
     }
   };
 
@@ -1139,8 +1019,8 @@ export function createObscuringComposer(opts: {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     let composed = composeOrFailClosed();
-    if (isTopFrame && !stopped && isRepeat(composed)) {
-      ownAreas = source.snapshot(); // a repeat is held only if a FRESH read of the own fields still says what native got
+    if (isTopFrame && !stopped && repeatsEmpty(composed)) {
+      ownAreas = source.snapshot(); // held only if a FRESH read of the own fields is empty too
       composed = composeOrFailClosed();
     }
     if (stopped) {
@@ -1157,11 +1037,10 @@ export function createObscuringComposer(opts: {
     }
     try {
       if (isTopFrame) {
-        if (!(isRepeat(composed) && holdRepeat())) {
+        if (!(repeatsEmpty(composed) && holdRepeat())) {
           const out = bound(documentAbsolute(composed));
-          dropRepeat();
           onCompose?.(out);
-          remember(out);
+          noteSent(out);
         }
       } else if (!farewell) {
         window?.parent?.postMessage(
@@ -1233,7 +1112,7 @@ export function createObscuringComposer(opts: {
 
   /** Push the whole-frame rect, so a failure obscures MORE rather than leaving native's list stale. */
   const failClosed = (): void => {
-    forgetSent();
+    emptySentAt = undefined;
     if (stopped) {
       return; // an onError that stopped the composer (#789): no publication after stop() returns
     }
@@ -1398,12 +1277,8 @@ export function createObscuringComposer(opts: {
     if (!childAreas.has(win)) {
       childAreas.set(win, []); // (a frame element is found through its window: the entry makes the compose and the layout check look at it)
     }
-    const alreadyStale = staleWins.has(key);
     staleWins.add(key);
     loadMark.set(key, { n: reportedInstance.get(key), q: reportedSeq.get(key) ?? -1 });
-    if (alreadyStale) {
-      return; // the whole-frame rect is already published (#911)
-    }
     source.invalidate();
     emit();
   };
@@ -1614,7 +1489,6 @@ export function createObscuringComposer(opts: {
 
   const source = createObscuringSource({
     signature: layoutSignature,
-    onScroll: () => markMoved(), // a scroller inside a shadow tree never reaches the window listener
     onDomChange: (records) => {
       framesDirty = true; // a frame may have been added or removed
       holdFromRecords(records); // before anything reads or attaches to the frames
@@ -1714,11 +1588,11 @@ export function createObscuringComposer(opts: {
         const out = bound(isTopFrame ? documentAbsolute(composed) : [...composed]);
         composeBroken = false; // the whole pull worked: the next failure is a new episode
         if (isTopFrame) {
-          remember(out); // native now holds exactly this (#911)
+          noteSent(out); // native now holds exactly this
         }
         return out;
       } catch (error) {
-        sent = undefined; // a waiting repeat stays: it posts, and native pulls again
+        emptySentAt = undefined; // a waiting repeat stays: it posts, and native pulls again
         reportCompose(error);
         return [failClosedArea()];
       }
@@ -1737,12 +1611,11 @@ export function createObscuringComposer(opts: {
       ownAreas = source.snapshot();
       syncAttachments();
       source.invalidate(); // this post is the new baseline for the change gate
-      forgetSent(); // native asked: always publish
+      emptySentAt = undefined; // native asked: always publish
       emit();
     },
     start(): void {
-      forgetSent();
-      movedAt = undefined;
+      emptySentAt = undefined;
       framesDirty = true; // what a frame holds is unknown until the next lookup
       lastFocused = '';
       if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
@@ -1779,9 +1652,6 @@ export function createObscuringComposer(opts: {
       }
       try {
         ownAreas = source.snapshot();
-        if (isTopFrame && window !== undefined) {
-          watchRepeats(window); // before the source's own listeners: a scroll marks motion before anything composes for it
-        }
         source.start();
         if (window !== undefined) {
           const handler = (e: unknown): void => onMessage(e);
@@ -1917,8 +1787,11 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
-      dropRepeat();
-      unwatchRepeats();
+      try {
+        clearTimeout(repeatTimer as number);
+      } catch {
+        // a page-patched timer API: a stopped composer publishes nothing anyway
+      }
       try {
         unstamp?.();
       } catch {
