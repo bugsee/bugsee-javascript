@@ -585,15 +585,36 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   (case-insensitive, split on ASCII whitespace only as browsers do, an unreadable attribute fails closed) is masked whole UNTIL ITS CURRENT WINDOW
   REPORT WITH PROOF, in EVERY mode (the `maskSilentFrames` release rule plus the proof: a load or a farewell re-masks, a newer proven report lifts).
   **The proof (#895, owner decision: option 1).** iOS WKWebView runs injected user scripts even in a script-disabled frame but delivers them no events
-  or timers (no `scroll`, focus, `message`, `setTimeout`; only promises and observers), so field rects reported from there cannot be kept fresh. A
+  or timers (measured on 18.5 and 27.3: `dispatchEvent` does not throw and its listener is never called; no `scroll`, `message` or `setTimeout`
+  arrives; `requestAnimationFrame` fires on 18.5 but not on 27.3; promises and observers do), so field rects reported from there cannot be kept
+  fresh. Nothing on this path may rely on timers or `requestAnimationFrame`. A
   child composer fires a private event at its own window; only if it HEARS it does each report carry `h: 1`. A sandboxed or held frame is released
   only by a report carrying exactly that; a missing or other value (an older frame script included) keeps it whole. No option or platform check: an
   engine that delivers events gets field-by-field masking by itself. `h` travels between frames only, never to native (no wire change).
+  **An unheard script says so (#904).** A frame's report from such a script carries `h: 0`, and the parent masks that frame whole, focus signal
+  included, until a later report lifts it (only the number 0 marks, so an older or missing marker changes nothing for a normal frame). The
+  parent accepts it even for a same-origin frame it had attached to (the unheard script fails the liveness probe, which is why it was dropped before).
+  A page controls only what is said about its own frame: a document sandboxed without `allow-scripts` cannot run page script, so it cannot forge
+  anything, and a page that can already reports what it likes about itself.
+  **The late mark.** The parent reads the frame's document when a report is HANDLED, so with a busy parent an `h: 0` can be applied to the NEXT
+  document of that frame (reproduced in WebKit). A readable document therefore stays whole against its own reports, EXCEPT one that carries the
+  proof `h: 1` from ANOTHER script instance than the marked one (one instance asks whether it is heard once, so it never says both). Remaining
+  case, over-masks only: the next document has no frame script (or one with no way to probe), so nothing proves it; it stays whole until the frame's
+  next navigation to a document that reports or that the parent reads (a cross-origin one with no script stays whole).
+  **The top frame (#904, owner decision).** An unheard TOP script publishes the whole view (one full-view area, `focused: true`, on push and pull, not
+  offset by the scroll), reported once through `onError`. A real WKWebView refuses a page-world `evaluateJavaScript` there (`WKErrorDomain` code 4;
+  measured on macOS and iOS, Playwright's `evaluate` is not refused): the host treats that as unreadable and masks the whole view (iOS does, #393).
+  A bundle cannot be injected late into such a page at all, so on iOS this behaviour applies to the document-start copy only. A wrong verdict there blanks the whole video, so it needs TWO independent signs: the probe
+  goes unheard, and the HTML parser says the document runs no scripts (`innerHTML` of a `<noscript>` yields an element only then; measured reliable in
+  Chromium and WebKit at document start, in a late evaluated copy and after `document.open()`). The parser is asked once, and only in a `text/html`
+  document (the XML parser of an XHTML page always makes elements). Where it cannot be asked (XHTML, or Trusted Types refusing `innerHTML`) the
+  `(scripting: none)` media feature answers, asked again at each compose and once more when the document has loaded (WebKit answers no at document
+  start). Wrapping or replacing event APIs does not satisfy the second sign. The first trusted `message`, `scroll`, `resize`, `focus`, `blur`, `load`, `pointerdown` or
+  `keydown` proves the script is heard: the mask lifts and the field rects are pushed.
   A script that is NOT heard (reachable through a `Content-Security-Policy: sandbox` document, which shows the parent no attribute) also masks the
   frames nested in it whole, attaches to none of them (it would read one once, often its `about:blank`, and never hear it change) and, since no
   window `load` reaches it, watches `readyState` from `IntersectionObserver` callbacks on a detached element and posts once more at `complete`
-  (bounded). Two cases are outside this (#904, both behaving as before this change): a same-origin such document (`allow-same-origin`) is attached to by
-  its parent, which drops the unheard script's report and places the nested frames by field; and the top page is not probed. Where nothing is injected (Android WebView / Chromium) such a frame never reports and stays masked whole (the known limit of
+  (bounded). Where nothing is injected (Android WebView / Chromium) such a frame never reports and stays masked whole (the known limit of
   document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
   sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
   a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a
@@ -603,8 +624,8 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   A restriction added and widened again within one task is taken from the mutation records' old values. A `load` of the same document (a fragment
   navigation) counts as a load: a reporting frame stays whole until it next reports. Limit: a restriction widened before the composer started
   observing (before launch) is not known. The frame's own CSP
-  (`Content-Security-Policy: sandbox`) is out of scope of the whole-frame rule: on iOS such a document is masked by field from its report, stale after
-  a scroll, and a focused field in it (or in a frame nested in it) does not carry the keyboard-hide flag, since that script hears no focus event. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
+  (`Content-Security-Policy: sandbox`) is invisible to the parent; see the unheard marker above.
+  `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
   native, any value but `undefined`/`false` is ON) and to full-bundle sub-frames, so a silent frame nested in a scripted cross-origin frame is masked.
   Silent, sandboxed or held, and stale (#893) frames are ONE set masked whole until a report covers them, with one coverage rule for the push, the
   layout check and the focus signal: no report covers a stale frame, and none without the proof covers a sandboxed or held one.

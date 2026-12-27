@@ -62,6 +62,19 @@ const FRAME_PING = '__bugsee_frame_ping';
 const HEARING_PROBE = '__bugsee_hearing_probe';
 /** How many rendering steps a deaf frame script watches for its document to finish loading (about a minute), see `postWhenLoaded`. */
 const MAX_LOAD_CHECKS = 3600;
+/** What a top page that runs no scripts publishes: the whole view, the keyboard claimed (no event will ever say a field took the focus). An object of its own, never offset by the scroll: a later scroll would uncover what is above it, and no push would follow. */
+const BLIND_AREA: SecureArea = { ...FAIL_CLOSED_FOCUSED_AREA };
+/** The events whose first REAL delivery proves that a top script taken for unheard is heard after all. */
+const PROOF_EVENTS = [
+  'message',
+  'scroll',
+  'resize',
+  'focus',
+  'blur',
+  'load',
+  'pointerdown',
+  'keydown',
+] as const;
 /**
  * Is a frame script alive on this document? The stamp is the script's probe: it fires {@link FRAME_PING} at the script's own window and
  * answers whether the listener heard it. `document.open()` keeps the Document object (and its stamp) but ERASES the window's listeners, so
@@ -424,11 +437,12 @@ export function createObscuringComposer(opts: {
   };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const self = opts.selfWindow ?? window;
-  /** Does this composer's script receive events? WebKit runs an injected script in a frame sandboxed without `allow-scripts` but delivers it NO events,
-   *  `message` and `scroll` included: its rects go stale and it never hears its sub-frames. Asked of an injected child only (the top frame runs scripts, a
-   *  parent-side attachment listens from the parent's realm): `undefined` where it is not asked, and a probe that throws counts as unheard. */
+  /** Does this composer's script receive events? WebKit runs an injected script in a document without `allow-scripts` (a sandboxed frame, or a
+   *  `Content-Security-Policy: sandbox` page, top or framed) but delivers it NO events, `message` and `scroll` included: its rects go stale and it never
+   *  hears its sub-frames. Asked of an injected script only (a parent-side attachment listens from the parent's realm): `undefined` where it is not asked,
+   *  and a probe that throws counts as unheard. */
   const probeHearing = (): boolean | undefined => {
-    if (isTopFrame || opts.selfWindow !== undefined || window?.dispatchEvent === undefined) {
+    if (opts.selfWindow !== undefined || window?.dispatchEvent === undefined) {
       return undefined;
     }
     let heard = false;
@@ -448,11 +462,64 @@ export function createObscuringComposer(opts: {
     return heard;
   };
   const hearing = probeHearing();
-  /** The PROOF a report of the composed areas by a script that was heard carries, between frames only: a parent lifts a sandboxed frame's mask for nothing less.
-   *  The whole-frame answer of a failed post carries none. */
-  const proof = hearing === true ? { h: 1 as const } : {};
-  const deaf = hearing === false;
+  const deaf = !isTopFrame && hearing === false;
+  /** The top script's probe went unheard: the whole view is masked if the parser confirms that this document runs no scripts ({@link isBlind}). */
+  const topUnheard = isTopFrame && hearing === false;
+  /** What a report tells the parent about this script, between frames only. `h: 1` is the PROOF that it was heard: a parent lifts a sandboxed frame's mask
+   *  for nothing less (the whole-frame answer of a failed post carries none). `h: 0` says it receives no events: the parent masks the frame whole. */
+  const unheardMark = deaf ? { h: 0 as const } : {};
+  const proof = hearing === true ? { h: 1 as const } : unheardMark;
   const silent = opts.maskSilentFrames === true || deaf;
+  /** Does the PARSER say that this document runs no scripts? `<noscript>` is parsed into elements only then, whatever a page does to events (a page whose
+   *  scripts do not run cannot tamper with anything). Only the HTML parser: the XML one of an XHTML page always makes elements. Asked ONCE (under Trusted
+   *  Types the attempt is a violation the page reports); `undefined` = it could not be asked. */
+  const askParser = (): boolean | undefined => {
+    try {
+      const doc = document as unknown as {
+        contentType?: string;
+        createElement(tag: string): {
+          innerHTML: string;
+          firstElementChild?: { childElementCount?: number } | null;
+        };
+      };
+      if (doc.contentType !== 'text/html') {
+        return undefined;
+      }
+      const box = doc.createElement('div');
+      // biome-ignore lint/plugin: the PARSER is what is asked; under Trusted Types this throws and the media feature answers instead
+      box.innerHTML = '<noscript><i></i></noscript>';
+      return box.firstElementChild?.childElementCount === 1;
+    } catch {
+      return undefined;
+    }
+  };
+  let parsed: { answer: boolean | undefined } | undefined;
+  /** The parser's word, or the `scripting` media feature's where the parser cannot be asked (asked again each time: WebKit says no at document start). */
+  const runsNoScripts = (): boolean => {
+    parsed ??= { answer: askParser() };
+    if (parsed.answer !== undefined) {
+      return parsed.answer;
+    }
+    try {
+      const media = window as unknown as { matchMedia?(query: string): { matches?: unknown } };
+      return media.matchMedia?.('(scripting: none)').matches === true;
+    } catch {
+      return false;
+    }
+  };
+  let recovered = false;
+  let blindConfirmed = false;
+  /** Is this a TOP page that runs no scripts (an unheard probe AND the parser's word, #904)? Asked at each compose until it says yes. */
+  const isBlind = (): boolean => {
+    if (!topUnheard || recovered) {
+      return false;
+    }
+    if (!blindConfirmed && runsNoScripts()) {
+      blindConfirmed = true;
+      onError?.(new Error('Bugsee: this page runs no scripts, so the whole WebView is masked'));
+    }
+    return blindConfirmed;
+  };
   /** This document's instance id and a post counter, sent with every bubble: a parent tells a NEW document's report from the old one's by the id, and a report sent after a given load by the counter. */
   instanceCounter += 1;
   const instance = `${DateNow().toString(36)}.${instanceCounter.toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
@@ -468,6 +535,9 @@ export function createObscuringComposer(opts: {
   const reportedSeq = new WeakMap<object, number>();
   /** The windows whose LAST stored areas came with the proof that the reporting script receives events (#895). */
   const proven = new WeakSet<object>();
+  /** The windows whose LAST script report said it receives no events (#904), with the script instance that said so and the document the window showed then
+   *  (undefined: unreadable): masked whole, whatever it lists. */
+  const unheard = new WeakMap<object, { doc: unknown; n: string | undefined }>();
   const staleWins = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
@@ -599,6 +669,7 @@ export function createObscuringComposer(opts: {
       win != null &&
       childAreas.has(win) &&
       !staleWins.has(win as object) &&
+      !unheard.has(win as object) &&
       !(sandboxed.has(el) && !proven.has(win as object))
     );
   };
@@ -624,7 +695,12 @@ export function createObscuringComposer(opts: {
     sandboxed: ReadonlySet<ComposerElement>,
   ): Set<ComposerElement> =>
     new Set([
-      ...list.filter((el) => silent || staleWins.has(el.contentWindow as object)),
+      ...list.filter(
+        (el) =>
+          silent ||
+          staleWins.has(el.contentWindow as object) ||
+          unheard.has(el.contentWindow as object),
+      ),
       ...sandboxed,
     ]);
   /** The `<embed>` elements of the document and the known shadow roots (silent mode only): one query per root. */
@@ -662,9 +738,9 @@ export function createObscuringComposer(opts: {
       lastFocused = `!${focusFailures++}`; // unknown: the first focus event pushes
     }
   };
-  const anyStale = (): boolean => {
+  const anyWholeWindow = (): boolean => {
     for (const win of childAreas.keys()) {
-      if (staleWins.has(win as object)) {
+      if (staleWins.has(win as object) || unheard.has(win as object)) {
         return true;
       }
     }
@@ -697,6 +773,9 @@ export function createObscuringComposer(opts: {
       // start() failed after the source attached (#785): no child bubble can ever arrive, so the frame's own rects alone would leave every
       // sub-frame unmasked. Every compose, push and pull answers whole-frame until a start() succeeds.
       return [failClosedArea()];
+    }
+    if (isBlind()) {
+      return [BLIND_AREA];
     }
     const list = frames();
     const sandboxed = sandboxedFrames();
@@ -905,9 +984,7 @@ export function createObscuringComposer(opts: {
     }
     try {
       if (isTopFrame) {
-        onCompose?.(
-          bound(offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0))),
-        );
+        onCompose?.(bound(documentAbsolute(composed)));
       } else if (!farewell) {
         window?.parent?.postMessage(
           {
@@ -991,6 +1068,7 @@ export function createObscuringComposer(opts: {
             areas: [failClosedArea()],
             n: instance,
             q: nextSeq(),
+            ...unheardMark,
           },
           '*',
         );
@@ -1057,10 +1135,18 @@ export function createObscuringComposer(opts: {
     // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
     const doc = documentOf(e.source);
     const alive = hasFrameScript(doc); // asked ONCE: a probe is a call into the page
-    if (!alive && attachments.isCurrent(e.source, doc)) {
+    // (a script that says it receives no events fails the liveness probe for that very reason: it is heard here, not dropped)
+    const saysUnheard = data.h === 0;
+    if (!alive && !saysUnheard && attachments.isCurrent(e.source, doc)) {
       return; // the attachment is the authority on THIS document: a bubble from a script of an older one (or a forged one) changes nothing
     }
     const reported = typeof data.n === 'string' ? data.n : undefined;
+    const marked = unheard.get(e.source as object);
+    // A readable document that said it receives no events stays whole (saying so released its attachment, nothing else holds it back). The one way out
+    // is the PROOF of another instance: the mark was read off the window when the report was handled, and may be an older document's, still in flight
+    if (doc !== undefined && marked?.doc === doc && !(data.h === 1 && reported !== marked?.n)) {
+      return;
+    }
     const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : undefined;
     const win = e.source as object;
     const mark = loadMark.get(win);
@@ -1077,6 +1163,11 @@ export function createObscuringComposer(opts: {
       reportedSeq.set(win, seq);
     }
     scriptedDocs.set(e.source as object, doc);
+    if (saysUnheard) {
+      unheard.set(win, { doc, n: reported });
+    } else {
+      unheard.delete(win);
+    }
     // Any attachment left on this window steps aside: a live script is on the current document; and without one, the window now shows ANOTHER
     // document than the attachment's (a cross-origin one committed: unreadable, so it carries no stamp we can see; or a new same-origin one),
     // so this report, from the current document's script, must not be dropped (#893)
@@ -1165,6 +1256,9 @@ export function createObscuringComposer(opts: {
               }
               const data = message as { areas?: unknown } | null;
               staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
+              if (unheard.get(win as object)?.doc !== doc) {
+                unheard.delete(win as object); // the unheard script was another document's
+              }
               acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : [], doc);
               syncAttachments(); // a re-opened document is noticed from its first change
             },
@@ -1355,7 +1449,7 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
-  /** For a deaf frame script only: an IntersectionObserver callback does reach it, one per rendering step for each `observe`. Watch until the document is
+  /** For a deaf frame script, or a top one whose probe went unheard: an IntersectionObserver callback does reach it, one per rendering step for each `observe`. Watch until the document is
    *  complete, then post the areas as they are now: that report is newer than the frame's `load` in the parent, which masked it whole. */
   const postWhenLoaded = (): void => {
     try {
@@ -1420,7 +1514,9 @@ export function createObscuringComposer(opts: {
   // is half-stopped must not publish rects into a parent's slot ahead of its replacement.
   let stopped = false;
   const documentAbsolute = (composed: readonly SecureArea[]): SecureArea[] =>
-    offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0));
+    composed[0] === BLIND_AREA
+      ? [{ ...BLIND_AREA }]
+      : offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0));
 
   return {
     snapshot(): SecureArea[] {
@@ -1508,7 +1604,7 @@ export function createObscuringComposer(opts: {
         undoExtras();
         // a frame script that started while its document was still loading posts once more when the document has loaded: a parent that
         // masked the frame at its `load` (maskSilentFrames) lifts that mask on this report, which is provably newer than the load
-        if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
+        if ((!isTopFrame || topUnheard) && opts.selfWindow === undefined && window !== undefined) {
           let state: unknown;
           try {
             state = (document as unknown as { readyState?: unknown }).readyState;
@@ -1516,7 +1612,7 @@ export function createObscuringComposer(opts: {
             state = 'complete'; // unreadable: the extra post is only a convenience for a parent that masked at the frame load
           }
           if (state !== 'complete') {
-            if (deaf) {
+            if (deaf || (topUnheard && !isBlind())) {
               postWhenLoaded(); // the window `load` below never reaches a deaf script
             }
             const onWindowLoad = (): void => emit();
@@ -1553,12 +1649,32 @@ export function createObscuringComposer(opts: {
             window.removeEventListener('pageshow', onShow);
           });
         }
+        // a top script taken for unheard that does receive an event is heard: back to masking by field, at once
+        if (topUnheard && window !== undefined) {
+          const onProof = (event?: unknown): void => {
+            if (recovered || (event as { isTrusted?: unknown } | undefined)?.isTrusted !== true) {
+              return; // a page-made event proves nothing
+            }
+            recovered = true;
+            ownAreas = source.snapshot();
+            source.invalidate();
+            emit();
+          };
+          for (const type of PROOF_EVENTS) {
+            window.addEventListener(type, onProof, true);
+          }
+          extraDetach.push(() => {
+            for (const type of PROOF_EVENTS) {
+              window.removeEventListener(type, onProof, true);
+            }
+          });
+        }
         // focus moving INTO a masked-whole frame (silent, sandboxed or stale) fires `blur` on this window and no event on this document: a push, or the keyboard stays up
         if (window !== undefined) {
           const onFocusMoved = (): void => {
             setTimeout(() => {
               // only a CHANGE of which frame element holds the focus is worth a push (every in-page field focus fires these events too)
-              if (stopped || (!silent && !anySandboxed && !anyStale())) {
+              if (stopped || (!silent && !anySandboxed && !anyWholeWindow())) {
                 return; // (a default-mode page with no sandboxed or stale frame pays no query for a focus change)
               }
               let now: string;

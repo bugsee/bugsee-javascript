@@ -252,8 +252,10 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
   // These need the frame script injected at document start, as iOS does it. WebKit only: it runs such a script and delivers it no events.
   describe.runIf(engine.name === 'WebKit')('a frame script injected at document start', () => {
     /** Both bundles at document start, as native injects them: the full one in the top frame, the frame script in every other. The child is a srcdoc
-     *  iframe with a `sandbox` attribute, or (`'csp'`) a plain iframe whose document a `Content-Security-Policy: sandbox` header makes script-disabled. */
-    async function bootInjected(how: { sandbox: string } | 'csp', inner: string): Promise<void> {
+     *  iframe with a `sandbox` attribute, or a plain iframe whose document a `Content-Security-Policy: sandbox` header makes script-disabled (`'csp'`: another
+     *  origin; `'csp-same-origin'`: the top page's own, with a cross-origin form nested in it), or (`'csp-top'`) the TOP page is under that header. */
+    type How = { sandbox: string } | 'csp' | 'csp-same-origin' | 'csp-top';
+    async function bootInjected(how: How, inner: string): Promise<void> {
       page = await browser.newPage();
       await page.route('http://slow.test/**', async (route) => {
         await new Promise((r) => setTimeout(r, 700));
@@ -273,10 +275,25 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
           BugseeWebViewFrame.launch();
         }`,
       });
+      const sources = {
+        csp: 'src="http://csp.test/"',
+        'csp-same-origin': 'src="http://top.test/csp"',
+        'csp-top': 'src="http://kid.test/"',
+      };
       const attrs =
-        how === 'csp'
-          ? 'src="http://csp.test/"'
+        typeof how === 'string'
+          ? sources[how]
           : `sandbox="${how.sandbox}" srcdoc="${inner.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`;
+      await page.route('http://kid.test/', (route) =>
+        route.fulfill({ contentType: 'text/html', body: FORM }),
+      );
+      await page.route('http://top.test/csp', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          headers: { 'Content-Security-Policy': 'sandbox allow-same-origin allow-forms' },
+          body: '<body style="margin:0"><iframe src="http://kid.test/" style="position:absolute;left:20px;top:30px;width:200px;height:100px;border:0"></iframe></body>',
+        }),
+      );
       await page.route('http://csp.test/', (route) =>
         route.fulfill({
           contentType: 'text/html',
@@ -288,6 +305,9 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
       await page.route('http://top.test/', (route) =>
         route.fulfill({
           contentType: 'text/html',
+          ...(how === 'csp-top'
+            ? { headers: { 'Content-Security-Policy': 'sandbox allow-forms' } }
+            : {}),
           body: `<!doctype html><body style="margin:0"><iframe id="child" ${attrs} style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>`,
         }),
       );
@@ -314,32 +334,65 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
       }
     }, 60_000);
 
-    // A CSP sandbox leaves the parent no attribute to see, so the script's report is placed by field: it must still be refreshed once the document has
-    // loaded (no window `load` reaches it), and must not stand for frames it cannot hear.
-    it('a CSP-sandboxed document: its field rect is posted again after a late layout shift', async () => {
+    // A CSP sandbox leaves the parent no attribute to see: the script itself says it receives no events (`h: 0`, #904), and the parent masks its frame whole.
+    it('a CSP-sandboxed document is masked whole, through a late layout shift, with the frames nested in it', async () => {
       await bootInjected(
         'csp',
-        '<body style="margin:0"><img src="http://slow.test/x" style="display:block"><input type="password" style="display:block;width:100px;height:30px"></body>',
+        `<body style="margin:0"><img src="http://slow.test/x" style="display:block"><input type="password" style="display:block;width:100px;height:30px"><iframe srcdoc="${FORM.replace(/"/g, '&quot;')}" style="width:200px;height:100px;border:0"></iframe></body>`,
       );
       try {
-        await expect
-          .poll(snapshot, { timeout: 15_000 })
-          .toEqual([expect.objectContaining({ type: 'text', top: 180, left: 50 })]);
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([WHOLE]);
+        await page.waitForTimeout(1500);
+        expect(await snapshot()).toEqual([WHOLE]);
+        expect((await secures()).at(-1)).toEqual([WHOLE]);
       } finally {
         await page.close();
       }
     }, 60_000);
 
-    it('a CSP-sandboxed document masks the frames nested in it whole', async () => {
-      await bootInjected(
-        'csp',
-        `<body style="margin:0"><iframe srcdoc="${FORM.replace(/"/g, '&quot;')}" style="position:absolute;left:20px;top:30px;width:200px;height:100px;border:0"></iframe></body>`,
-      );
+    it('claims the keyboard when a CSP-sandboxed frame is focused, and drops it when the focus leaves', async () => {
+      await bootInjected('csp', FORM);
       try {
-        const nestedRect = { type: 'hidden', top: 110, left: 70, bottom: 210, right: 270 };
-        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([nestedRect]);
-        await page.waitForTimeout(1000);
-        expect(await snapshot()).toEqual([nestedRect]);
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([WHOLE]);
+        await page.mouse.click(70, 100);
+        await expect
+          .poll(async () => (await secures()).at(-1))
+          .toEqual([{ ...WHOLE, type: 'text', focused: true }]);
+        await page.mouse.click(600, 500);
+        await expect.poll(async () => (await secures()).at(-1)).toEqual([WHOLE]);
+      } finally {
+        await page.close();
+      }
+    }, 60_000);
+
+    // The parent can read this document, and drops reports of a script that fails its liveness probe: one that says it is unheard must not be dropped.
+    it('a same-origin CSP-sandboxed document is masked whole, the cross-origin frame nested in it included', async () => {
+      await bootInjected('csp-same-origin', '');
+      try {
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([WHOLE]);
+        await page.waitForTimeout(1500);
+        expect(await snapshot()).toEqual([WHOLE]);
+        expect((await secures()).at(-1)).toEqual([WHOLE]);
+      } finally {
+        await page.close();
+      }
+    }, 60_000);
+
+    it('a TOP page under a CSP sandbox is masked as a whole view, its frames with it', async () => {
+      await bootInjected('csp-top', '');
+      const view = [
+        {
+          type: 'text',
+          top: 0,
+          left: 0,
+          bottom: 10_000_000,
+          right: 10_000_000,
+          focused: true,
+        },
+      ];
+      try {
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual(view);
+        await expect.poll(async () => (await secures()).at(-1)).toEqual(view);
       } finally {
         await page.close();
       }
