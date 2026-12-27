@@ -439,30 +439,48 @@ describe('whole rules keep their structure', () => {
   });
 });
 
-// The sanitizer re-encodes a nested URL: `\'` came back as `%5C'`, a live quote that swallowed the rules after it.
-describe('a redaction never un-escapes a character that ends a url', () => {
-  const NESTED = 'https%3A%2F%2Fcdn.x%2F';
+// The sanitizer re-encodes a nested URL, and leaves quotes and parentheses bare: `%27` (or `\'`) came back as a live quote
+// that swallowed the rules after it.
+describe('a redaction never brings in a bare quote or parenthesis', () => {
+  const NESTED = '/_img?src=https%3A%2F%2Fcdn.x%2F';
+  const OUT = '/_img?src=https%3A%2F%2Fcdn.x%2F';
+  const TAIL = '%3Fkey%3D%253Credacted%253E';
 
   it.each([
     [
-      'an escaped quote in a string',
-      `url('/_img?src=${NESTED}bob\\'s.png%3Fkey%3DSECRET')`,
-      `url('${R}')`,
+      'a percent-encoded quote',
+      `'${NESTED}bob%27s.png%3Fkey%3DSECRET'`,
+      `'${OUT}bob%27s.png${TAIL}'`,
+    ],
+    ['an escaped quote', `'${NESTED}bob\\'s.png%3Fkey%3DSECRET'`, `'${OUT}bob%5C%27s.png${TAIL}'`],
+    [
+      'a blank the sanitizer encodes beside it',
+      `'${NESTED}my pic bob%27s.png%3Fkey%3DSECRET'`,
+      `'${OUT}my%20pic%20bob%27s.png${TAIL}'`,
     ],
     [
-      'escaped parens in an unquoted url',
-      `url(/_img?src=${NESTED}a\\(1\\).png%3Fkey%3DSECRET)`,
-      `url(${R})`,
+      'unquoted, percent-encoded parentheses',
+      `${NESTED}a%281%29.png%3Fkey%3DSECRET`,
+      `${OUT}a%281%29.png${TAIL}`,
     ],
-  ])('%s', (_label, url, expected) => {
-    const out = css(`.y{background:${url}}.z{color:red}`);
-    expect(out).toBe(`.y{background:${expected}}.z{color:red}`);
+    [
+      'a quote the url already held stays',
+      `"${NESTED}bob's.png%3Fkey%3DSECRET"`,
+      `"${OUT}bob's.png${TAIL}"`,
+    ],
+  ])('%s', (_label, argument, expected) => {
+    expect(css(`.y{background:url(${argument})}.z{color:red}`)).toBe(
+      `.y{background:url(${expected})}.z{color:red}`,
+    );
   });
 
-  it('in an @import string too', () => {
-    expect(css(`@import '/a?src=${NESTED}bob\\'s.css%3Fkey%3DSECRET' screen;`)).toBe(
-      `@import '${R}' screen;`,
-    );
+  it('in an attribute and an @import string too', () => {
+    const rule = `@import '${NESTED}bob%27s.css%3Fkey%3DSECRET' screen;`;
+    const out = `@import '${OUT}bob%27s.css${TAIL}' screen;`;
+    expect(css(rule)).toBe(out);
+    const node = element('style', []);
+    const event = snapshot({ ...node, attributes: { _cssText: rule } });
+    expect(scrub(event).data.node.attributes._cssText).toBe(out);
   });
 
   it.each([
@@ -476,7 +494,7 @@ describe('a redaction never un-escapes a character that ends a url', () => {
       `.y{b:url("/a.png?key=SE\\"CRET")}`,
       `.y{b:url("/a.png?key=${R}")}`,
     ],
-  ])('an escape the sanitizer leaves alone keeps the url: %s', (_label, input, expected) => {
+  ])('an escape the sanitizer leaves alone stays: %s', (_label, input, expected) => {
     expect(css(input)).toBe(expected);
   });
 });

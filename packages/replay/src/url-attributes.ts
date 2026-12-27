@@ -129,27 +129,40 @@ function decodeCssEscapes(text: string): string {
 }
 
 /** An escape, or else (captured) a character that can end a url or its string. */
-const ESCAPE_OR_END = /\\[\s\S]|(["'()\t\n\f\r ])/g;
+const ESCAPE_OR_END = /\\[\s\S]|(["'()])/g;
+const PERCENT: Readonly<Record<string, string>> = {
+  '"': '%22',
+  "'": '%27',
+  '(': '%28',
+  ')': '%29',
+};
 
-function endingCharacters(text: string): number {
-  let count = 0;
-  for (const match of text.matchAll(ESCAPE_OR_END)) if (match[1] !== undefined) count += 1;
-  return count;
+function bareCounts(text: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const [, bare] of text.matchAll(ESCAPE_OR_END)) {
+    if (bare !== undefined) counts[bare] = (counts[bare] ?? 0) + 1;
+  }
+  return counts;
 }
 
 /**
- * Whether the sanitizer left a character bare that `body` had escaped: re-encoding a nested URL turns `\'` into `%5C'`, a
- * live quote.
+ * `scrubbed` with no quote or parenthesis bare that `body` did not have bare: re-encoding a nested URL turns `%27` (or `\'`)
+ * into a live `'`, which would end the string early and swallow what follows. Percent-encoded, the URL reads the same.
  */
-const unescapes = (body: string, scrubbed: string): boolean =>
-  endingCharacters(scrubbed) > endingCharacters(body);
+function keepClosed(body: string, scrubbed: string): string {
+  const had = bareCounts(body);
+  const has = bareCounts(scrubbed);
+  return scrubbed.replace(ESCAPE_OR_END, (found, bare: string | undefined) =>
+    bare !== undefined && (has[bare] as number) > (had[bare] ?? 0)
+      ? (PERCENT[bare] as string)
+      : found,
+  );
+}
 
 /** {@link scrubUrl} for a URL inside CSS: a secret hidden behind CSS escapes (`?\6b ey=S`) is found by reading the decoded text. */
 function scrubCssUrl(body: string): string {
-  const scrubbed = scrubUrl(body);
-  if (scrubbed !== body && body.includes('\\') && unescapes(body, scrubbed)) {
-    return OVERSIZE_REPLACEMENT;
-  }
+  const sanitized = scrubUrl(body);
+  const scrubbed = sanitized === body ? body : keepClosed(body, sanitized);
   if (!scrubbed.includes('\\')) return scrubbed;
   const decoded = decodeCssEscapes(scrubbed);
   return scrubUrl(decoded) === decoded ? scrubbed : OVERSIZE_REPLACEMENT;
