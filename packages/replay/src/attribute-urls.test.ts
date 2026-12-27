@@ -114,3 +114,44 @@ describe('HTML comments', () => {
     expect(scrubEventUrls(change, () => ({ nodeName: '#comment' }))).toBe(change);
   });
 });
+
+// The recorded choice (an input event) carries the option's value as it is, and replay matches the two (#941).
+describe("a select's and an option's value", () => {
+  const url = '/b?token=SECRET';
+  const scrubbed = '/b?token=%3Credacted%3E';
+  const event = (type: number, data: unknown) =>
+    ({ type, data, timestamp: 1 }) as unknown as eventWithTime;
+  const element = (tagName: string, childNodes: unknown[] = []) => ({
+    type: 2,
+    id: 2,
+    tagName,
+    attributes: { value: url, 'data-url': url },
+    childNodes,
+  });
+  const attributesOf = (tagName: string) => {
+    const out = scrubEventUrls(event(2, { node: element(tagName) }));
+    return (out as unknown as { data: { node: { attributes: unknown } } }).data.node.attributes;
+  };
+
+  it('stays as recorded, and their other attributes are scrubbed', () => {
+    for (const tagName of ['select', 'option']) {
+      expect(attributesOf(tagName)).toEqual({ value: url, 'data-url': scrubbed });
+    }
+    expect(attributesOf('input')).toEqual({ value: scrubbed, 'data-url': scrubbed });
+  });
+
+  it('stays as recorded when it changes, which the live node says', () => {
+    const attributes = [{ id: 3, attributes: { value: url } }];
+    const changed = event(3, { source: 0, attributes });
+    for (const nodeName of ['SELECT', 'OPTION']) {
+      expect(scrubEventUrls(changed, () => ({ nodeName }))).toBe(changed);
+    }
+    for (const nodeName of ['INPUT', 'MY-OPTION', 'OPTIONS']) {
+      const out = scrubEventUrls(changed, () => ({ nodeName }));
+      expect((out as unknown as { data: { attributes: unknown } }).data.attributes).toEqual([
+        { id: 3, attributes: { value: scrubbed } },
+      ]);
+    }
+    expect(scrubEventUrls(changed)).not.toBe(changed);
+  });
+});

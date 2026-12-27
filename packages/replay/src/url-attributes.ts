@@ -22,7 +22,7 @@
 // string or a bad url there, which no browser requests, stays.
 //
 // Any other attribute (`data-*`, a custom element's, `title`, `value`) is scrubbed when its value is wholly an absolute,
-// protocol-relative or root-relative URL.
+// protocol-relative or root-relative URL. Not the `value` of a `<select>` or `<option>`: it is what the recorded choice says.
 //
 // An HTML comment is recorded with no text, whatever it holds: the node stays, because later changes are placed against it
 // (leaving comments out, rrweb's `slimDOMOptions`, lost elements inserted around one).
@@ -1237,9 +1237,17 @@ function scrubValue(name: string, value: unknown): unknown {
 
 type Attributes = Record<string, unknown>;
 
-function scrubAttributes(attributes: Attributes): Attributes {
+/**
+ * A `<select>` and its `<option>`s keep `value` as recorded: the choice (an input event) carries it as it is, and replay
+ * selects the option that matches, so redacting one side only blanks the field.
+ */
+const CHOICE_NAME = /^(?:select|option)$/i;
+const isChoiceName = (name: string | undefined): boolean => CHOICE_NAME.test(name ?? '');
+
+function scrubAttributes(attributes: Attributes, choice: boolean): Attributes {
   let out: Attributes | undefined;
   for (const [name, value] of ObjectEntries(attributes)) {
+    if (choice && name === 'value') continue;
     const next = scrubValue(name.toLowerCase(), value);
     if (next !== value) {
       out ??= { ...attributes };
@@ -1327,7 +1335,10 @@ function scrubNode(node: SerializedNode, inStyle = false): SerializedNode {
   if (node.type === TEXT_NODE) {
     return inStyle || node.isStyle === true ? scrubKey(node, 'textContent', scrubRuleText) : node;
   }
-  const attributes = node.attributes === undefined ? undefined : scrubAttributes(node.attributes);
+  const attributes =
+    node.attributes === undefined
+      ? undefined
+      : scrubAttributes(node.attributes, isChoiceName(node.tagName));
   let childNodes = node.childNodes;
   if (childNodes !== undefined) {
     const style = isStyleName(node.tagName);
@@ -1364,9 +1375,12 @@ function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | unde
     return node === add.node ? add : { ...add, node };
   });
   const attributes = mapList(data.attributes, (item) => {
-    const entry = item as { attributes?: Attributes };
+    const entry = item as { id?: number; attributes?: Attributes };
     if (entry.attributes === undefined) return entry;
-    const next = scrubAttributes(entry.attributes);
+    const next = scrubAttributes(
+      entry.attributes,
+      isChoiceName(getNode?.(entry.id as number)?.nodeName),
+    );
     return next === entry.attributes ? entry : { ...entry, attributes: next };
   });
   // a changed text comes with an id only: the live node says whether it is a `<style>`'s. One already detached when the
