@@ -10,10 +10,14 @@ const frame = (win: object | null, contentDocument: unknown) => ({
   contentDocument,
 });
 
-const make = (scripted: (win: unknown, doc: unknown) => boolean = () => false) => {
+const make = (
+  scripted: (win: unknown, doc: unknown) => boolean = () => false,
+  stale?: (win: unknown) => void,
+) => {
   const started: Array<{ win: unknown; doc: unknown; stop: ReturnType<typeof vi.fn> }> = [];
   const attachments = createFrameAttachments({
     hasScript: scripted,
+    ...(stale !== undefined ? { stale } : {}),
     start(win, d) {
       const stop = vi.fn();
       started.push({ win, doc: d, stop });
@@ -203,5 +207,35 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     expect(started).toHaveLength(1);
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
     expect(attachments.has(win)).toBe(false);
+  });
+
+  it('isCurrent: true only for the document the attachment holds; another document, an unreadable one (undefined) and a window of nobody answer false', () => {
+    const { attachments } = make();
+    const win = {};
+    const d = doc();
+    attachments.sync([frame(win, d)]);
+    expect(attachments.isCurrent(win, d)).toBe(true);
+    expect(attachments.isCurrent(win, doc())).toBe(false);
+    expect(attachments.isCurrent(win, undefined)).toBe(false);
+    expect(attachments.isCurrent({}, d)).toBe(false);
+  });
+
+  it('stale: told when an attached frame is still there but its document turned unreadable, never when the frame is gone or the document only changed', () => {
+    const stale = vi.fn();
+    const { attachments, started } = make(() => false, stale);
+    const win = {};
+    attachments.sync([frame(win, doc())]);
+    attachments.sync([frame(win, null)]); // turned cross-origin
+    expect(stale).toHaveBeenCalledTimes(1);
+    expect(stale).toHaveBeenCalledWith(win);
+    expect(started[0]?.stop).toHaveBeenCalledTimes(1);
+    const other = {};
+    attachments.sync([frame(other, doc())]);
+    attachments.sync([]); // the frame is gone
+    expect(stale).toHaveBeenCalledTimes(1);
+    const third = {};
+    attachments.sync([frame(third, doc())]);
+    attachments.sync([frame(third, doc())]); // a new document: re-attached, not stale
+    expect(stale).toHaveBeenCalledTimes(1);
   });
 });
