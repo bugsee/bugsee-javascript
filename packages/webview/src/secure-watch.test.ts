@@ -1033,6 +1033,38 @@ describe('hold(): a scroll of the document itself', () => {
     watch.stop();
   });
 
+  it('watches again at the next collection after a page cleared its timer', () => {
+    const { watch, el } = setup();
+    vi.spyOn(globalThis, 'setTimeout').mockReturnValueOnce(0 as never); // a timer that never fires
+    watch.hold();
+    vi.restoreAllMocks();
+    vi.advanceTimersByTime(199);
+    watch.sync(new Map([[el, el.box]]));
+    expect(connected()).toHaveLength(0); // still within the hold
+    vi.advanceTimersByTime(1);
+    watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(100);
+    expect(connected()).toHaveLength(2);
+    watch.stop();
+  });
+
+  it('never throws, whatever a page made of Map.prototype.size', () => {
+    const { watch } = setup();
+    const size = Object.getOwnPropertyDescriptor(Map.prototype, 'size') as PropertyDescriptor;
+    Object.defineProperty(Map.prototype, 'size', {
+      configurable: true,
+      get: () => {
+        throw new Error('page');
+      },
+    });
+    try {
+      expect(() => watch.hold()).not.toThrow();
+    } finally {
+      Object.defineProperty(Map.prototype, 'size', size);
+    }
+    watch.stop();
+  });
+
   it('is nothing with no field: no timer, no collection', () => {
     const settled = vi.fn();
     const { watch } = make({ settled });
@@ -1074,7 +1106,10 @@ describe('hold(): a scroll of the document itself', () => {
     vi.restoreAllMocks();
   });
 
-  it.each(['throwing', 'missing'])('keeps watching where setTimeout is %s: no hold without an end', (how) => {
+  it.each([
+    'throwing',
+    'missing',
+  ])('keeps watching where setTimeout is %s: no hold without an end', (how) => {
     const { watch } = setup();
     vi.stubGlobal(
       'setTimeout',

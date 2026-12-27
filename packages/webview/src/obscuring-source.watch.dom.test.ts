@@ -438,6 +438,22 @@ describe("the document's own scroll (#953)", () => {
     source.stop();
   });
 
+  it('holds for a scroller inside a shadow root, whose scroll the window never hears', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<div><input type="password"></div>';
+    const input = root.querySelector('input') as HTMLInputElement;
+    input.getBoundingClientRect = () => rectOf() as DOMRect;
+    const { source, posts, settle } = make();
+    settle();
+    expect(connected()).toHaveLength(2);
+    top = 40;
+    root.querySelector('div')?.dispatchEvent(new Event('scroll'));
+    expect(posts.at(-1)).toBe(40);
+    expect(connected()).toHaveLength(0);
+    source.stop();
+  });
+
   it('keeps posting through a scroll that never ends, with no observer and no timer of its own piling up', () => {
     field();
     const { source, posts, settle } = make();

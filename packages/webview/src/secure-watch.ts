@@ -7,6 +7,8 @@ import { MapCtor, mapHas } from './dom-reads';
 // No frame loop, no standing timer, no patched page API, nothing on a page without secure fields. Pinned at load: what a page replaces
 // afterwards is not used. No ResizeObserver per field: a page that sizes a field from its own would get a "loop completed with
 // undelivered notifications" error on `window` because of ours.
+// Not an intrinsic alias: fake timers and spies must keep working.
+const DateNow = (): number => Date.now();
 type Rect = { top: number; left: number; right: number; bottom: number };
 type El = { getBoundingClientRect(): Rect };
 type Entry = {
@@ -104,6 +106,9 @@ export function createSecureWatch(opts: {
   let collections = 0;
   /** The timer that ends a hold: while there is one, nothing is observed. */
   let held: unknown;
+  /** By when that hold is surely over, whatever became of its timer (a page can clear every id): twice its length, so as never to
+   *  run ahead of a timer that is merely due. */
+  let heldUntil = 0;
   let waiting: (() => void) | undefined;
   let fallback: unknown;
   // Every entry point is a page-run callback or a teardown: nothing here may throw into the page.
@@ -339,7 +344,11 @@ export function createSecureWatch(opts: {
           stale = true;
         }
         if (held !== undefined) {
-          return;
+          if (DateNow() < heldUntil) {
+            return;
+          }
+          held = undefined; // the timer never came
+          stale = true;
         }
         for (const el of watched.keys()) {
           look(el);
@@ -351,12 +360,13 @@ export function createSecureWatch(opts: {
     },
     // The document is scrolling: each event collects anyway, and observers being rebuilt under it delay the mask (#953).
     hold(): void {
-      if (!Io || fields.size === 0) {
-        return;
-      }
       quietly(() => {
+        if (!Io || fields.size === 0) {
+          return;
+        }
         const previous = held;
         held = setTimeout(release, HOLD_MS); // first: with no timer to end it, nothing is held
+        heldUntil = DateNow() + 2 * HOLD_MS;
         (held as { unref?: () => void }).unref?.();
         if (previous !== undefined) {
           clearTimeout(previous as number);
