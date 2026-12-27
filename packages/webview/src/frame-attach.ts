@@ -37,8 +37,8 @@ export interface FrameAttachments {
    * readable frame is left UNATTACHED (over the cap, or the attach failed): the caller masks its own frame whole.
    */
   sync(frames: readonly AttachableFrame[]): boolean;
-  /** A script of the child's own has bubbled from this document: ours, if it runs on that document, steps aside (one on an older document is already stale). */
-  handoff(win: unknown, doc: unknown): void;
+  /** A LIVE script of the child's own (stamped on the window's current document) has bubbled: any attachment of ours on this window is for another, older document, so it steps aside (its late feed must never overwrite the script's). */
+  release(win: unknown): void;
   has(win: unknown): boolean;
   stopAll(): void;
 }
@@ -118,8 +118,8 @@ export function createFrameAttachments(opts: {
       }
       return unattached;
     },
-    handoff(win, doc) {
-      if (entries.get(win)?.doc === doc) {
+    release(win) {
+      if (entries.has(win)) {
         stopEntry(win);
       }
     },
