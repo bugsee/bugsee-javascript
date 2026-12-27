@@ -51,6 +51,49 @@ const real = (entries: CaptureDataEntry[]) =>
 
 const options = () => ({}) as never; // OptionsContainer — unused by the replay provider
 
+describe('createReplayCaptureProvider — <style> text changes are told apart by the recorder mirror (#929)', () => {
+  const change = () =>
+    ({
+      type: 3,
+      data: {
+        source: 0,
+        adds: [],
+        attributes: [],
+        removes: [],
+        texts: [{ id: 7, value: 'a{b:url(/u?key=SECRET)}' }],
+      },
+      timestamp: 1,
+    }) as unknown as eventWithTime;
+  const captured = (mirror: ReplayRecordFn['mirror']) => {
+    const f = fakeRecord();
+    const { init, added } = fakeInit();
+    const provider = createReplayCaptureProvider({
+      record: f.record,
+      masking: resolveReplayMaskingOptions(),
+    });
+    provider.init(init);
+    provider.start(options());
+    f.record.mirror = mirror; // read when the event arrives, not when the provider is built
+    f.emit(change());
+    return JSON.stringify(added.map((entry) => entry.data));
+  };
+
+  it('scrubs the change when the node is in a <style>', () => {
+    const getNode = vi.fn(() => ({ nodeName: '#text', parentNode: { nodeName: 'STYLE' } }));
+    expect(captured({ getNode })).not.toContain('SECRET');
+    expect(getNode).toHaveBeenCalledWith(7);
+  });
+
+  it('keeps it when the node is in a paragraph', () => {
+    const mirror = { getNode: () => ({ parentNode: { nodeName: 'P' } }) };
+    expect(captured(mirror)).toContain('url(/u?key=SECRET)');
+  });
+
+  it('scrubs it, to be safe, when the record function has no mirror', () => {
+    expect(captured(undefined)).not.toContain('SECRET');
+  });
+});
+
 describe('createReplayCaptureProvider — checkout() (a fresh snapshot after an unpersisted gap)', () => {
   const started = () => {
     const f = fakeRecord();

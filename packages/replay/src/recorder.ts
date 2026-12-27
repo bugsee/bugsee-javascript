@@ -22,7 +22,7 @@ import {
   type SensitiveStamp,
   type SensitiveStampEnv,
 } from './sensitive-stamp';
-import { scrubEventUrls } from './url-attributes';
+import { type NodeLookup, scrubEventUrls } from './url-attributes';
 
 /**
  * The rrweb `record` function shape (from `@bugsee/rrweb`), with the fork's `record.flush()` (P17): it emits at once what the
@@ -36,6 +36,8 @@ export type ReplayRecordFn = ((
   takeFullSnapshot?: (isCheckout?: boolean) => void;
   /** The fork's P26: the recorder's own main-thread time on the last full snapshot, readable when its FullSnapshot is emitted. */
   lastSnapshotCost?: () => number | undefined;
+  /** rrweb's mirror of the live DOM: which node an event's id stands for (`<style>` text changes are told apart by it). */
+  mirror?: { getNode(id: number): ReturnType<NodeLookup> };
   /**
    * The fork's P30: whether the canvas snapshot worker can be built on this page (through `policy`, else the recorder's own
    * `bugsee-rrweb` Trusted Types policy, else plain strings), by building and terminating it.
@@ -253,6 +255,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   readonly name = 'replay';
   readonly #record: ReplayRecordFn;
   readonly #masking: ResolvedReplayMasking;
+  readonly #getNode: NodeLookup = (id) => this.#record.mirror?.getNode(id);
   readonly #checkoutEveryNms: number;
   readonly #adaptive: AdaptiveCheckoutOptions | undefined;
   readonly #now: () => number;
@@ -460,7 +463,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
             let clean: eventWithTime;
             try {
               // URL attributes (`href`/`src`/`srcset`/…) pass `maskAttributeFn` unmasked (replay needs them): scrub them here (url-attributes.ts).
-              clean = withSafeHref(scrubEventUrls(safe));
+              clean = withSafeHref(scrubEventUrls(safe, this.#getNode));
             } catch (error) {
               // An event this pass cannot read is dropped, never captured unscrubbed (fail closed), and reported.
               try {

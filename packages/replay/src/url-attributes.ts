@@ -16,9 +16,15 @@
 //
 // `image-set(...)` quoted strings and unquoted arguments are scrubbed like `url()`.
 //
-// NOT COVERED: CSS rule text of stylesheets (`StyleSheetRule` / `AdoptedStyleSheet` events), text nodes, `<style>`
-// contents (a `url()` in them), `srcdoc` documents, `data:` and `blob:` values (kept: inline images are what the replay shows, and neither
-// carries a query key), and URLs in `data-*` attributes other than the listed ones.
+// The CSS text outside attributes goes through the same scrubber (#929): inserted and replaced stylesheet rules, style
+// declaration values, adopted stylesheets, and the text of `<style>` elements. Text of any other element is never touched.
+// Whole rules and `<style>` text are read by CSS tokens only (`RULE_READINGS`), so no rule is lost: a secret in a comment, a
+// string or a bad url there, which no browser requests, stays.
+//
+// NOT COVERED: a `url(` split over two text nodes of one `<style>`, or over two events (the first piece's unclosed `url(`
+// is redacted, the continuation is not); canvas `filter` / `font` values; fonts (`collectFonts` is not set); `srcdoc`
+// documents, `data:` and `blob:` values (kept: inline images are what the replay shows, and neither carries a query key),
+// and URLs in `data-*` attributes other than the listed ones.
 import { sanitizeUrl } from '@bugsee/protocol';
 import type { eventWithTime } from '@bugsee/rrweb';
 import {
@@ -102,10 +108,24 @@ const OPENER_END = new RegExp(`(?:${URL_OPENER.source}|${IMAGE_SET_OPENER.source
 const OPENER_WINDOW = 8 * 9 + 2 + 1;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
+// what a CSS text holds when any reading can find something in it: the cheap test, asked before all of them
+const MAY_HOLD_URL = /url\(|image-set\(|@import|\\/i;
+const IMPORT_NAME = /^import$/i;
 const ABSOLUTE_URL = /^(?:[a-z][a-z0-9+.-]*:)+\/\//i; // (`https://`, `filesystem:https://`)
 const DATA_OR_BLOB = /^\s*(?:data|blob):/i; // of a body with its quote already removed: one that is left is part of the URL
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
 const MAX_CSS_URL_CHARS = 8192;
+
+/**
+ * `trim()`, but at the end of CSS blanks only: a browser keeps a no-break space there. At the start all of them go, so that
+ * an absolute URL after one is still read as one (its userinfo). By index: an edge regex is quadratic.
+ */
+function trimUrlBody(text: string): string {
+  const started = text.trimStart();
+  let to = started.length;
+  while (to > 0 && isCssBlank(started[to - 1])) to -= 1;
+  return started.slice(0, to);
+}
 
 /** CSS escapes decoded (`\6b ey` is `key`, `\)` is `)`): what the browser reads as the URL. */
 function decodeCssEscapes(text: string): string {
@@ -119,9 +139,54 @@ function decodeCssEscapes(text: string): string {
   );
 }
 
+/** An escape, or else (captured) a character that can end a url or its string. */
+const ESCAPE_OR_END = /\\[\s\S]|(['()])/g; // (a `"` is always re-encoded as `%22`)
+const PERCENT: Readonly<Record<string, string>> = {
+  "'": '%27',
+  '(': '%28',
+  ')': '%29',
+};
+
+function bareCounts(text: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const [, bare] of text.matchAll(ESCAPE_OR_END)) {
+    if (bare !== undefined) counts[bare] = (counts[bare] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * `scrubbed` with no `'` or parenthesis bare that `body` did not have bare: re-encoding a nested URL turns `%27` (or `\'`)
+ * into a live `'`, which would end the string early and swallow what follows. Percent-encoded, the URL reads the same.
+ */
+function keepClosed(body: string, scrubbed: string): string {
+  const had = bareCounts(body);
+  const has = bareCounts(scrubbed);
+  return scrubbed.replace(ESCAPE_OR_END, (found, bare: string | undefined) =>
+    bare !== undefined && (has[bare] as number) > (had[bare] ?? 0)
+      ? (PERCENT[bare] as string)
+      : found,
+  );
+}
+
+const ENCODED_BACKSLASH = /%(?:25)*5c/i;
+/** A CSS escape that can spell a part of a URL: any but of a quote, a parenthesis or a blank. */
+const SPELLING_ESCAPE = /\\[^'"() \t\n\r\f]/;
+/** What makes an unquoted url a bad one, which no browser requests: a blank, a quote, a `(` or a lone backslash in it. */
+// (blanks count only between two other characters: trimming them by regex was quadratic in a long run of blanks)
+// biome-ignore lint/suspicious/noControlCharactersInRegex: CSS's non-printable characters also make a url bad
+const BAD_IN_URL = /["'(\\\x01-\x08\x0b\x0e-\x1f\x7f]|[^ \t\n\r\f][ \t\n\r\f]+[^ \t\n\r\f]/;
+const CSS_ESCAPE = /\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[^\n\r\f]|$)/g; // (a last `\` is one too)
+
+const isBadUrl = (body: string): boolean => BAD_IN_URL.test(body.replace(CSS_ESCAPE, '_'));
+
 /** {@link scrubUrl} for a URL inside CSS: a secret hidden behind CSS escapes (`?\6b ey=S`) is found by reading the decoded text. */
 function scrubCssUrl(body: string): string {
-  const scrubbed = scrubUrl(body);
+  const sanitized = scrubUrl(body);
+  // a CSS escape that the sanitizer re-encoded (`%5C6b`) is no longer read below, so the url is not trusted
+  if (sanitized !== body && SPELLING_ESCAPE.test(body) && ENCODED_BACKSLASH.test(sanitized))
+    return OVERSIZE_REPLACEMENT;
+  const scrubbed = sanitized === body ? body : keepClosed(body, sanitized);
   if (!scrubbed.includes('\\')) return scrubbed;
   const decoded = decodeCssEscapes(scrubbed);
   return scrubUrl(decoded) === decoded ? scrubbed : OVERSIZE_REPLACEMENT;
@@ -172,7 +237,7 @@ function scrubSrcset(value: string): string {
  * (`url(/img/a(1).png?key=S)`, invalid CSS but a real secret carrier) ends at the `)` that balances the opener, found by counting
  * parens (bounded by `MAX_CSS_URL_CHARS`); one that cannot be paired (an unbalanced `(`, a quote in it) is replaced from the opener up to the first unescaped `)` at or after one body length (`MAX_CSS_URL_CHARS`) on; a span is never shortened, and a `url(` / `image-set(` that opens inside it and closes past it extends it to where it closes. Text GLUED to the `)` of an unquoted url (`url(/a)b(c.png?key=S)`, `url(/a\\(1).png?key=S)`: a browser ends the url at its first unescaped `)`, the recording carries the rest as authored) is scrubbed as a url of its own (`gluedEnd`, #836).
  */
-function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
+function scrubCssUrls(value: string, search: boolean, wider?: Edit[], asBrowser = false): Edit[] {
   const edits: Edit[] = [];
   resetCommentMemo();
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
@@ -219,7 +284,12 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
   while (from >= 0) {
     const bodyStart = from + openLength;
     let first = bodyStart;
-    while (first < value.length && /\s/.test(value[first] as string)) first += 1;
+    // (in rule text only CSS's blanks: after `url(<no-break space>"` a browser reads an unquoted, bad url, not a string)
+    while (
+      first < value.length &&
+      (asBrowser ? isCssBlank(value[first]) : /\s/.test(value[first] as string))
+    )
+      first += 1;
     const quoteChar = value[first];
     if (quoteChar === '"' || quoteChar === "'") {
       // QUOTED: the body ends at the matching unescaped quote, so a `)` inside it (`photo%20(1).jpg`) is not the end
@@ -248,6 +318,10 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
     }
     let close = closeParen(bodyStart);
     const firstClose = close;
+    if (asBrowser && isBadUrl(value.slice(bodyStart, close === -1 ? value.length : close))) {
+      from = find(close === -1 ? value.length : close);
+      continue;
+    }
     let unreadable = false; // true: where this body ends cannot be told, so one body length plus up to the next unescaped `)` is replaced, not read as a URL
     if (
       close !== -1 &&
@@ -283,7 +357,7 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
     }
     if (!unreadable && close - bodyStart <= MAX_CSS_URL_CHARS) {
       const raw = value.slice(bodyStart, close);
-      const trimmed = raw.trim();
+      const trimmed = asBrowser ? trimUrlBody(raw) : raw.trim();
       const lead = raw.slice(0, raw.indexOf(trimmed === '' ? raw : trimmed));
       const trail = raw.slice(lead.length + trimmed.length);
       // an UNQUOTED body (a quoted one was read above, to its closing quote)
@@ -291,16 +365,16 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[]): Edit[] {
       if (scrubbed !== trimmed) {
         edits.push([bodyStart + lead.length, close - trail.length, scrubbed]);
       }
-      from = find(scrubGlued(close));
+      from = find(asBrowser ? close : scrubGlued(close));
     } else {
       // over the bound: not read, so not trusted: replaced whole (a `data:` / `blob:` body is an inline image and is kept)
       if (DATA_OR_BLOB.test(value.slice(bodyStart, bodyStart + 64))) {
         from = find(bodyStart); // the tokenizer pass's cursor is already past this url token (its first `)`: a quote or a `url(` in it is plain text); the search pass has no cursor and looks inside it too (fail closed)
       } else {
         // a token that starts inside the span and ends past it extends it
-        close = extendSpan(value, bodyStart, close, firstClose);
+        if (!asBrowser) close = extendSpan(value, bodyStart, close, firstClose);
         edits.push([bodyStart, close, OVERSIZE_REPLACEMENT]);
-        from = find(scrubGlued(close));
+        from = find(asBrowser ? close : scrubGlued(close));
       }
     }
   }
@@ -743,7 +817,49 @@ const READINGS: readonly Reading[] = [
   (value, wider) => scrubCssUrls(value, true, wider),
   (value, wider) => scrubImageSets(value, 'search', wider),
   whenOpeners((value, wider) => scrubImageSets(value, 'words', wider)),
+  scrubImportStrings,
 ];
+
+/**
+ * The readings that go by the tokenizer's tokens alone, for a text whose RULES must survive: rule events address rules by
+ * index, so none may be lost or added. These redact inside a url or a string only, and read an unquoted url as the browser does:
+ * it ends at its first `)`, and a bad one, never requested, is left alone. The text searches of `READINGS` (fail closed for
+ * what no browser requests) can replace everything after a `url(` in a string or a comment (#918).
+ */
+const RULE_URLS = whenOpeners((value) => scrubCssUrls(value, false, undefined, true));
+const RULE_READINGS: readonly Reading[] = [
+  whenOpeners((value) => scrubImageSets(value, 'strings')),
+  RULE_URLS,
+  // once more, as the url() searches do elsewhere: a secret one level deeper than one pass decodes, which takes a `%25`
+  (value, wider) => (value.includes('%25') ? RULE_URLS(value, wider) : []),
+  scrubImportStrings,
+];
+
+/**
+ * The URL an `@import` gives as a string, which no `url(` or `image-set(` reading sees. The tokenizer's walk, so one inside a
+ * string or a comment is not an at-rule.
+ */
+function scrubImportStrings(value: string): Edit[] {
+  const edits: Edit[] = [];
+  if (!value.includes('@')) return edits;
+  resetCommentMemo();
+  for (let at = 0; at < value.length; at = tokenEnd(value, at, true, true)) {
+    if (value[at] !== '@') continue;
+    const [name, nameEnd] = readName(value, at + 1);
+    if (!IMPORT_NAME.test(name)) continue;
+    let open = nameEnd;
+    while (isCssBlank(value[open]) || value.startsWith('/*', open)) {
+      open = isCssBlank(value[open]) ? open + 1 : tokenEnd(value, open, true);
+    }
+    if (value[open] !== '"' && value[open] !== "'") continue;
+    const end = closingQuote(value, open);
+    const bodyEnd = end < 0 ? value.length : end;
+    const body = value.slice(open + 1, bodyEnd);
+    const next = scrubStringBody(body, end >= 0 && value[end] === value[open]);
+    if (next !== body) edits.push([open + 1, bodyEnd, next]);
+  }
+  return edits;
+}
 
 /**
  * Scrub the URLs of a CSS text. Redacting can remove a `(`, a quote or a comment end that another reading pairs with, so the
@@ -751,24 +867,29 @@ const READINGS: readonly Reading[] = [
  * - every reading of the text AS AUTHORED (with the wider finds), where nothing another one redacts can change what it sees (#897, #900);
  * - the chain of readings, each of the text the one before left: a rewrite can also expose what the next one redacts.
  */
-function scrubCss(value: string): string {
+function scrubCss(value: string, readings: readonly Reading[] = READINGS): string {
+  if (!MAY_HOLD_URL.test(value)) return value;
   try {
     const wider: Edit[] = [];
-    const own = READINGS.map((reading) => reading(value, wider));
+    const own = readings.map((reading) => reading(value, wider));
     const authored = own.flat().concat(wider);
     // (the chain's first find is one of these: none here, none at all)
     if (authored.length === 0) return value;
-    return applyEdits(value, mergeEdits(chainOfReadings(value, own), authored));
+    return applyEdits(value, mergeEdits(chainOfReadings(value, own, readings), authored));
   } finally {
     resetCommentMemo();
   }
 }
 
 /** The redactions of the chain of readings, as ranges of `value`. `own` is what each reading finds in `value` itself. */
-function chainOfReadings(value: string, own: readonly Edit[][]): Edit[] {
+function chainOfReadings(
+  value: string,
+  own: readonly Edit[][],
+  readings: readonly Reading[],
+): Edit[] {
   let done: Edit[] = [];
   let current = value;
-  for (const [index, reading] of READINGS.entries()) {
+  for (const [index, reading] of readings.entries()) {
     // (until the chain has changed the text, it is the same reading of the same text)
     const found = current === value ? (own[index] as Edit[]) : reading(current);
     if (found.length > 0) {
@@ -1113,21 +1234,80 @@ function scrubAttributes(attributes: Attributes): Attributes {
 }
 
 interface SerializedNode {
+  type?: number;
+  tagName?: string;
+  textContent?: unknown;
+  isStyle?: boolean;
   attributes?: Attributes;
   childNodes?: SerializedNode[];
 }
 
-function scrubNode(node: SerializedNode): SerializedNode {
+/** A node of the live DOM, as far as this pass asks. */
+interface LiveNode {
+  nodeName?: string;
+  parentNode?: LiveNode | null;
+}
+
+/** The recorder's own mirror (`record.mirror.getNode`): the live node an event's id stands for. */
+export type NodeLookup = (id: number) => LiveNode | null | undefined;
+
+const STYLE_NAME = /^style$/i; // (HTML's `STYLE`, SVG's `style`)
+
+const isStyleName = (name: string | undefined): boolean => STYLE_NAME.test(name ?? '');
+
+/** `items` with `map` applied: the same array when it changed none of them. */
+function mapChanged<T>(items: T[], map: (item: T) => T): T[] {
+  let out: T[] | undefined;
+  for (let at = 0; at < items.length; at += 1) {
+    const item = items[at] as T;
+    const next = map(item);
+    if (next === item) continue;
+    out ??= items.slice();
+    out[at] = next;
+  }
+  return out ?? items;
+}
+
+const scrubRuleText = (value: string): string => scrubCss(value, RULE_READINGS);
+
+/** A `url(` with a `?` somewhere after it: all that makes a text of unknown parent worth reading. */
+function holdsUrlQuery(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const at = value.search(/url\(/i);
+  return at !== -1 && value.includes('?', at);
+}
+
+/** `holder` with the CSS text under `key` scrubbed: the same object when there is no string there, or nothing changes. */
+function scrubKey<T extends object>(holder: T, key: string, scrub = scrubCss): T {
+  const value = (holder as Record<string, unknown>)[key];
+  if (typeof value !== 'string') return holder;
+  const next = scrub(value);
+  return next === value ? holder : { ...holder, [key]: next };
+}
+
+/** As `mapChanged`, for a list the event may not have. */
+function mapList(value: unknown, map: (item: object) => object): unknown {
+  return ArrayIsArray(value) ? mapChanged(value as object[], map) : value;
+}
+
+/** `data` with `changes`: the same object when each of them is what is there. */
+function withChanges(data: Record<string, unknown>, changes: Record<string, unknown>) {
+  for (const [key, value] of ObjectEntries(changes)) {
+    if (value !== data[key]) return { ...data, ...changes };
+  }
+  return data;
+}
+
+/** `inStyle`: the parent is a `<style>`, so a text node here is CSS. The text of any other element is left alone. */
+function scrubNode(node: SerializedNode, inStyle = false): SerializedNode {
+  if (node.type === TEXT_NODE) {
+    return inStyle || node.isStyle === true ? scrubKey(node, 'textContent', scrubRuleText) : node;
+  }
   const attributes = node.attributes === undefined ? undefined : scrubAttributes(node.attributes);
   let childNodes = node.childNodes;
   if (childNodes !== undefined) {
-    let changed = false;
-    const next = childNodes.map((child) => {
-      const scrubbed = scrubNode(child);
-      if (scrubbed !== child) changed = true;
-      return scrubbed;
-    });
-    childNodes = changed ? next : childNodes;
+    const style = isStyleName(node.tagName);
+    childNodes = mapChanged(childNodes, (child) => scrubNode(child, style));
   }
   if (attributes === node.attributes && childNodes === node.childNodes) {
     return node;
@@ -1139,17 +1319,82 @@ function scrubNode(node: SerializedNode): SerializedNode {
   };
 }
 
-/** rrweb event types and the incremental source that this pass reads. */
+/** rrweb event types, incremental sources and node types that this pass reads. */
 const FULL_SNAPSHOT = 2;
 const INCREMENTAL_SNAPSHOT = 3;
 const MUTATION = 0;
+const STYLE_SHEET_RULE = 8;
+const STYLE_DECLARATION = 13;
+const ADOPTED_STYLE_SHEET = 15;
+const TEXT_NODE = 3;
+
+function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | undefined) {
+  // an added node's parent is in the mirror by the time the mutation is emitted, a `<style>` that arrives in it included
+  const adds = mapList(data.adds, (item) => {
+    const add = item as { node?: SerializedNode; parentId?: number };
+    if (add.node === undefined) return add;
+    const inStyle =
+      add.node.type === TEXT_NODE && isStyleName(getNode?.(add.parentId as number)?.nodeName);
+    const node = scrubNode(add.node, inStyle);
+    return node === add.node ? add : { ...add, node };
+  });
+  const attributes = mapList(data.attributes, (item) => {
+    const entry = item as { attributes?: Attributes };
+    if (entry.attributes === undefined) return entry;
+    const next = scrubAttributes(entry.attributes);
+    return next === entry.attributes ? entry : { ...entry, attributes: next };
+  });
+  // a changed text comes with an id only: the live node says whether it is a `<style>`'s. One already detached when the
+  // event is emitted has no parent to ask, so it is read when it holds a `url(` with a query
+  const texts = mapList(data.texts, (item) => {
+    const change = item as { id?: number; value?: unknown };
+    const parent = getNode?.(change.id as number)?.parentNode;
+    const css = parent ? isStyleName(parent.nodeName) : holdsUrlQuery(change.value);
+    return css ? scrubKey(change, 'value', scrubRuleText) : change;
+  });
+  return withChanges(data, { adds, attributes, texts });
+}
+
+const scrubRule = (rule: object): object => scrubKey(rule, 'rule', scrubRuleText);
+
+function scrubIncremental(data: Record<string, unknown>, getNode: NodeLookup | undefined) {
+  switch (data.source) {
+    case MUTATION:
+      return scrubMutation(data, getNode);
+    case STYLE_SHEET_RULE: {
+      const replaced = scrubKey(
+        scrubKey(data, 'replace', scrubRuleText),
+        'replaceSync',
+        scrubRuleText,
+      );
+      return withChanges(replaced, { adds: mapList(data.adds, scrubRule) });
+    }
+    case STYLE_DECLARATION: {
+      const set = data.set;
+      return typeof set === 'object' && set !== null
+        ? withChanges(data, { set: scrubKey(set, 'value') })
+        : data;
+    }
+    case ADOPTED_STYLE_SHEET: {
+      const styles = mapList(data.styles, (item) => {
+        const sheet = item as { rules?: unknown };
+        const rules = mapList(sheet.rules, scrubRule);
+        return rules === sheet.rules ? sheet : { ...sheet, rules };
+      });
+      return withChanges(data, { styles });
+    }
+    default:
+      return data;
+  }
+}
 
 /**
- * The event with every URL-carrying attribute run through the shared URL sanitizer: a FullSnapshot's node tree, and a
- * Mutation's `adds[].node` trees and `attributes[].attributes`. Any other event is returned as it is. THROWS on a shape it
- * cannot walk; the recorder drops the event then (fail closed).
+ * The event with every URL-carrying attribute run through the shared URL sanitizer and every CSS text through `scrubCss`: a
+ * FullSnapshot's node tree, a Mutation's `adds[].node` trees, `attributes[].attributes` and `<style>` text changes, and the
+ * stylesheet rule, style declaration and adopted stylesheet events. Any other event is returned as it is. THROWS on a shape
+ * it cannot walk; the recorder drops the event then (fail closed).
  */
-export function scrubEventUrls(event: eventWithTime): eventWithTime {
+export function scrubEventUrls(event: eventWithTime, getNode?: NodeLookup): eventWithTime {
   const type = (event as { type: number }).type;
   const data = (event as { data?: unknown }).data as Record<string, unknown> | undefined;
   if (data === undefined || data === null) {
@@ -1163,27 +1408,9 @@ export function scrubEventUrls(event: eventWithTime): eventWithTime {
       ? event
       : ({ ...event, data: { ...data, node: scrubbed } } as eventWithTime);
   }
-  if (type === INCREMENTAL_SNAPSHOT && data.source === MUTATION) {
-    let changed = false;
-    const adds = ArrayIsArray(data.adds)
-      ? (data.adds as Array<{ node?: SerializedNode }>).map((add) => {
-          if (add.node === undefined) return add;
-          const node = scrubNode(add.node);
-          if (node === add.node) return add;
-          changed = true;
-          return { ...add, node };
-        })
-      : data.adds;
-    const attributes = ArrayIsArray(data.attributes)
-      ? (data.attributes as Array<{ attributes?: Attributes }>).map((entry) => {
-          if (entry.attributes === undefined) return entry;
-          const next = scrubAttributes(entry.attributes);
-          if (next === entry.attributes) return entry;
-          changed = true;
-          return { ...entry, attributes: next };
-        })
-      : data.attributes;
-    return changed ? ({ ...event, data: { ...data, adds, attributes } } as eventWithTime) : event;
+  if (type === INCREMENTAL_SNAPSHOT) {
+    const next = scrubIncremental(data, getNode);
+    return next === data ? event : ({ ...event, data: next } as eventWithTime);
   }
   return event;
 }
