@@ -238,11 +238,13 @@ describe('captureResourceTiming (browser)', () => {
 
     it("a window without timers of its own falls back to the host's: the hold releases the row, and stop() clears a pending hold's handle on the host", async () => {
       stubObserver();
-      const t0 = Date.now();
+      // A clock the test moves: the source arms what is LEFT of a hold from a second read, so one that runs on its own can
+      // arm 99 ms instead of 100 and the timer below is not found (#947).
+      let now = 5_000;
       const { win, seen } = otherWindow({
         setTimeout: undefined,
         clearTimeout: undefined,
-        performance: { timeOrigin: 1_000, now: () => 5_000 + (Date.now() - t0) }, // a clock that advances: the hold ages out
+        performance: { timeOrigin: 1_000, now: () => now },
       });
       const hostSet = vi.spyOn(globalThis, 'setTimeout');
       const hostClear = vi.spyOn(globalThis, 'clearTimeout');
@@ -261,6 +263,7 @@ describe('captureResourceTiming (browser)', () => {
         }),
       );
       expect(holdTimers()).toHaveLength(1); // the hold ran on the HOST timer
+      now += 100; // the hold is over by the time its timer fires
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect((await networkRows(store)).filter((r) => r.mechanism === 'resource')).toHaveLength(2);
       deliverTo(
