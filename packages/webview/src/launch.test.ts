@@ -4949,6 +4949,75 @@ describe('sub-frame obscuring failures never escape launch()', () => {
   });
 });
 
+describe('a page that patches WeakMap.prototype (#859)', () => {
+  const patchWeakMap = () => {
+    const proto = WeakMap.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const originals = {
+      get: proto.get as (...a: unknown[]) => unknown,
+      set: proto.set as (...a: unknown[]) => unknown,
+      delete: proto.delete as (...a: unknown[]) => unknown,
+    };
+    const seen: unknown[] = []; // every value that went in or came out of a map through the patched methods
+    proto.get = function (this: WeakMap<object, unknown>, key: unknown): unknown {
+      const result = originals.get.call(this, key);
+      seen.push(result);
+      return result;
+    };
+    proto.set = function (this: WeakMap<object, unknown>, key: unknown, value: unknown): unknown {
+      seen.push(value);
+      return originals.set.call(this, key, value);
+    };
+    proto.delete = function (this: WeakMap<object, unknown>, key: unknown): unknown {
+      seen.push(key);
+      return originals.delete.call(this, key);
+    };
+    return {
+      seen,
+      restore: () => {
+        proto.get = originals.get;
+        proto.set = originals.set;
+        proto.delete = originals.delete;
+      },
+    };
+  };
+
+  it('never sees the bridge slot (and so its held, nonce-stamped rows) through get/set', () => {
+    const traps = patchWeakMap();
+    try {
+      const fake = fakeGlobal();
+      track('tok', baseOptions({ global: fake.global }));
+      track('tok', baseOptions({ global: fake.global })); // a repeat launch reads both maps again
+    } finally {
+      traps.restore();
+    }
+    const slots = traps.seen.filter((v) => typeof v === 'object' && v !== null && 'ring' in v);
+    expect(slots).toHaveLength(0);
+    expect(traps.seen.length).toBeGreaterThan(0); // the hooks were live
+  });
+
+  it('never sees the launched client (read on a repeat launch, deleted on stop) through get/set/delete', async () => {
+    const fake = fakeGlobal();
+    const carrier = {};
+    const traps = patchWeakMap();
+    let first: ReturnType<typeof track>;
+    let second: ReturnType<typeof track>;
+    try {
+      first = track('tok', baseOptions({ global: fake.global, carrier }));
+      second = track('tok', baseOptions({ global: fake.global, carrier })); // reads the first launch's map entry
+      await first.stop();
+      await second.stop(); // takes the entry back out
+    } finally {
+      traps.restore();
+    }
+    expect(traps.seen.includes(first)).toBe(false);
+    expect(traps.seen.includes(second)).toBe(false);
+    // `delete` is handed only the KEY (the carrier / the global the entry was filed under): the pinned delete never exposes it either.
+    expect(traps.seen.includes(carrier)).toBe(false);
+    expect(traps.seen.includes(fake.global)).toBe(false);
+    expect(traps.seen.length).toBeGreaterThan(0);
+  });
+});
+
 // The control global's BINDING is closed, not just its object.
 //
 // `global.__bugsee_bridge = Object.freeze({…})` froze the OBJECT while leaving the BINDING
@@ -5356,6 +5425,63 @@ describe('the control surface fails closed and cannot be reset by the page', () 
       }).not.toThrow();
       expect(client?.isLaunched()).toBe(true);
       expect(events.length).toBeGreaterThan(0); // the readable listener was installed
+    } finally {
+      await client?.stop();
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+    }
+  });
+
+  it('the page-reachable launch() copies the options without the page-owned array iterator or `includes` (#859)', async () => {
+    // Native's bootstrap object holds both nonces. A patched array iterator can yield a key `options` does not own, whose read walks into
+    // Object.prototype with `this` = the options; a patched `includes` can strip an option (here the listener, which proves the options applied).
+    const arrayIteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as {
+      next: (...a: unknown[]) => IteratorResult<unknown>;
+    };
+    const originalNext = arrayIteratorProto.next;
+    const originalIncludes = Array.prototype.includes;
+    const seen: unknown[] = [];
+    const events: string[] = [];
+    const options = {
+      captureNetwork: false,
+      captureNonce: 'CAPNONCE-iter',
+      controlNonce: 'CTLNONCE-iter',
+      lifecycleEventsListener: (type: string) => events.push(type),
+    };
+    let phantomYielded = false;
+    arrayIteratorProto.next = function (
+      this: unknown,
+      ...args: unknown[]
+    ): IteratorResult<unknown> {
+      const result = originalNext.apply(this, args);
+      if (result.done === true && !phantomYielded) {
+        phantomYielded = true;
+        return { done: false, value: 'phantom' };
+      }
+      return result;
+    };
+    Array.prototype.includes = (): boolean => {
+      return true; // every seam/nonce lookup "matches": the old copy stripped everything
+    };
+    Object.defineProperty(Object.prototype, 'phantom', {
+      configurable: true,
+      get(this: unknown) {
+        seen.push(this);
+        return undefined;
+      },
+    });
+    let client: ReturnType<typeof publicLaunch> | undefined;
+    try {
+      client = publicLaunch('tok', options as BugseeWebViewLaunchOptions);
+    } finally {
+      arrayIteratorProto.next = originalNext;
+      Array.prototype.includes = originalIncludes;
+      delete (Object.prototype as unknown as Record<string, unknown>).phantom;
+    }
+    try {
+      expect(
+        seen.filter((v) => typeof v === 'object' && v !== null && 'captureNonce' in v),
+      ).toHaveLength(0);
+      expect(events.length).toBeGreaterThan(0); // the options were applied, none stripped
     } finally {
       await client?.stop();
       delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
@@ -5819,6 +5945,26 @@ describe('webview launch lifecycle', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(repeat.isLaunched()).toBe(b.isLaunched());
     expect(repeat.isLaunched()).toBe(true);
+  });
+
+  it('stop() releases the repeat-launch handle even when the page patched the array iterator after load (#859)', async () => {
+    const fake = fakeGlobal();
+    const carrier = {};
+    const a = launch('tok', baseOptions({ global: fake.global, carrier }));
+    const iteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as { next: () => unknown };
+    const original = iteratorProto.next;
+    iteratorProto.next = () => ({ done: true, value: undefined }); // a page iterator that yields nothing
+    try {
+      await a.stop();
+    } finally {
+      iteratorProto.next = original;
+    }
+    const onError = vi.fn();
+    const b = track('tok', baseOptions({ global: fake.global, carrier, onError }));
+    expect(onError).not.toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/more than once/) }),
+    );
+    expect(b.isLaunched()).toBe(true);
   });
 
   it('the owning stop() still clears the slot', async () => {

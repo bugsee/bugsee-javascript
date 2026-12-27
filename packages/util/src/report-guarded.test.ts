@@ -184,3 +184,110 @@ describe('withGuardedOnError (launch options whose onError is guarded once)', ()
     expect(Object.hasOwn(guarded, 'hidden')).toBe(false);
   });
 });
+
+describe('withGuardedOnError never hands the options (nonces included) to page-patchable code (#859)', () => {
+  it('survives a page that patches propertyIsEnumerable and the descriptor lookups (get/set/value)', () => {
+    const bag = Object.create(null) as Record<string, unknown>;
+    bag.captureNonce = 'NONCE-SECRET';
+    bag.controlNonce = 'CONTROL-SECRET';
+    bag.onError = (): void => {};
+    let seen = '';
+    const originals = {
+      isEnum: Object.prototype.propertyIsEnumerable,
+    };
+    const get = Object.getOwnPropertyDescriptor(Object.prototype, 'get');
+    const set = Object.getOwnPropertyDescriptor(Object.prototype, 'set');
+    const note = (value: unknown): void => {
+      if (typeof value === 'object' && value !== null) {
+        const v = (value as { value?: unknown }).value;
+        if (typeof v === 'string' && v.includes('SECRET')) seen += `${v};`;
+        // the receiver itself: the options bag holds the nonces as own members
+        for (const own of Reflect.ownKeys(value)) {
+          const member = Reflect.get(value, own);
+          if (typeof member === 'string' && member.includes('SECRET')) seen += `${member};`;
+        }
+      }
+      if (typeof value === 'string' && value.includes('SECRET')) seen += `${value};`;
+    };
+    // Planted BEFORE the guarded copy is made, restored after.
+    Object.defineProperty(Object.prototype, 'propertyIsEnumerable', {
+      configurable: true,
+      writable: true,
+      value: function (this: unknown, key: PropertyKey): boolean {
+        note(this);
+        return Reflect.apply(originals.isEnum, this, [key]);
+      },
+    });
+    Object.defineProperty(Object.prototype, 'get', {
+      configurable: true,
+      get(this: unknown) {
+        note(this);
+        return undefined;
+      },
+      set() {},
+    });
+    Object.defineProperty(Object.prototype, 'set', {
+      configurable: true,
+      get(this: unknown) {
+        note(this);
+        return undefined;
+      },
+      set() {},
+    });
+    let copy: Record<string, unknown> | undefined;
+    try {
+      copy = withGuardedOnError(bag as { onError?: () => void });
+    } finally {
+      for (const [k, d] of [
+        ['get', get],
+        ['set', set],
+      ] as const) {
+        if (d === undefined) delete (Object.prototype as unknown as Record<string, unknown>)[k];
+        else Object.defineProperty(Object.prototype, k, d);
+      }
+      Object.defineProperty(Object.prototype, 'propertyIsEnumerable', {
+        configurable: true,
+        writable: true,
+        value: originals.isEnum,
+      });
+    }
+    expect(seen).toBe('');
+    expect(copy?.captureNonce).toBe('NONCE-SECRET');
+    expect(copy?.controlNonce).toBe('CONTROL-SECRET');
+    expect(copy?.onError).not.toBe(bag.onError);
+  });
+
+  it('copies every option even when the page patched the array iterator to skip keys, and never hands the iterator the keys of the options (#859)', () => {
+    const bag = Object.create(null) as Record<string, unknown>;
+    bag.transport = 'webkit';
+    bag.controlNonce = 'CONTROL-SECRET';
+    bag.captureNonce = 'NONCE-SECRET';
+    bag.onError = (): void => {};
+    const iteratorProto = Object.getPrototypeOf([][Symbol.iterator]()) as {
+      next: (...a: unknown[]) => IteratorResult<unknown>;
+    };
+    const originalNext = iteratorProto.next;
+    let nexts = 0;
+    iteratorProto.next = function (this: unknown, ...args: unknown[]): IteratorResult<unknown> {
+      nexts += 1;
+      let result = originalNext.apply(this, args);
+      while (
+        result.done !== true &&
+        (result.value === 'transport' || result.value === 'controlNonce')
+      ) {
+        result = originalNext.apply(this, args); // the page skips the keys it wants dropped
+      }
+      return result;
+    };
+    let copy: Record<string, unknown> | undefined;
+    try {
+      copy = withGuardedOnError(bag as { onError?: () => void });
+    } finally {
+      iteratorProto.next = originalNext;
+    }
+    expect(nexts).toBe(0); // the copy never ran the array iterator
+    expect(copy?.transport).toBe('webkit');
+    expect(copy?.controlNonce).toBe('CONTROL-SECRET');
+    expect(copy?.captureNonce).toBe('NONCE-SECRET');
+  });
+});

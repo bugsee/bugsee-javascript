@@ -1,5 +1,6 @@
 import { sanitizeTraceNames } from '@bugsee/capture';
 import { neverThrow } from '@bugsee/core';
+import { ownOptions } from './own-options';
 import { type ControlMessage, parseControl } from './protocol';
 
 // The native→JS control entry point. Native drives the JS SDK by calling
@@ -80,12 +81,15 @@ export function createBridgeControl(opts?: {
    */
   auth?: { authenticated: boolean };
 }): BridgeControl {
+  // `opts` is a plain literal: a member it does not hold (`nativeSecret` when native minted none, `onHostOwned`...) would be looked up on `Object.prototype`,
+  // where a page getter runs with `this` = the literal and reads the JS-minted `token` off it (#859). Own members only, in a prototype-less bag.
+  const options = ownOptions(opts);
   const config: BridgeControlConfig = {
-    reportTrigger: opts?.reportTrigger ?? false,
+    reportTrigger: options.reportTrigger ?? false,
     nativeBlackout: false,
   };
-  const token = opts?.token;
-  const nativeSecret = opts?.nativeSecret;
+  const token = options.token;
+  const nativeSecret = options.nativeSecret;
   // The one-way upgrade — the FALLBACK path only, reached when native injected no `nativeSecret`.
   // There, requiring a token immediately would break every host whose receiver echoes none, so the channel
   // starts open and latches CLOSED the first time a correctly-tokened message proves native speaks the new
@@ -94,7 +98,7 @@ export function createBridgeControl(opts?: {
   // With a native-minted secret there is no upgrade and no latch: the channel is closed from the first
   // message (see `admits`). The open period is precisely what the native-minted secret removed, because a page script could
   // stop capture inside it — and forever, when the realm had no CSPRNG to mint a token with.
-  const auth = opts?.auth ?? { authenticated: false };
+  const auth = options.auth ?? { authenticated: false };
   // A page script can call `__bugsee_bridge.control(...)` in a loop, so the rejection report is ONCE per
   // handler. The host bridge declined to report sink swaps for exactly this reason ("a page could trigger it at will
   // to flood `onError`"); applying the opposite rule here would have been inconsistent.
@@ -144,7 +148,7 @@ export function createBridgeControl(opts?: {
           reportedRejection = true;
           neverThrow(
             () =>
-              opts?.onError?.(
+              options.onError?.(
                 new Error(
                   'Bugsee: rejected an unauthenticated control message on the WebView bridge',
                 ),
@@ -165,17 +169,17 @@ export function createBridgeControl(opts?: {
       }
       const hostOwned = sanitizeTraceNames(msg.config?.hostOwnedTraces);
       if (hostOwned !== undefined) {
-        neverThrow(() => opts?.onHostOwned?.(hostOwned), opts?.onError);
+        neverThrow(() => options.onHostOwned?.(hostOwned), options.onError);
       }
       if (msg.config?.capture !== undefined) {
         const capture = msg.config.capture;
-        neverThrow(() => opts?.onCapture?.(capture), opts?.onError);
+        neverThrow(() => options.onCapture?.(capture), options.onError);
       }
       if (msg.session !== undefined || msg.config !== undefined) {
-        opts?.onApplied?.();
+        options.onApplied?.();
       }
       if (msg.command !== undefined) {
-        opts?.onCommand?.(msg.command);
+        options.onCommand?.(msg.command);
       }
     },
   };

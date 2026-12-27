@@ -18,7 +18,14 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts', 'build/**/*.ts'],
-      exclude: ['src/**/*.test.ts', 'build/**/*.test.ts', 'src/**/*.test-d.ts', 'src/**/*.d.ts'],
+      exclude: [
+        'src/**/*.test.ts',
+        'build/**/*.test.ts',
+        'src/**/*.test-d.ts',
+        'src/**/*.d.ts',
+        'src/page-array-traps.test-helper.ts' /* hostile-page simulations used only by tests (a glob would also drop the other packages' helpers from their gate) */,
+        'src/full-page-traps.test-helper.ts',
+      ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },
   },

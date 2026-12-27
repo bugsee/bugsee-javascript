@@ -82,8 +82,15 @@ export const JSONStringify = JSON.stringify;
 export const StringFromCharCode = String.fromCharCode;
 export const StringFromCodePoint = String.fromCodePoint;
 
-// The one exception to the rule above (`this`-dependent): prototype methods, pinned at load for the places that hold PRIVATE arrays of page-derived data (the WebView held-rows ring).
-// A page that replaces `Array.prototype.join`/`splice` AFTER the bundle loaded would otherwise receive the array as `this` on the next
-// call (the encoded rows carry the capture nonce). They are only ever called through `ReflectApply(ArrayPrototypeX, array, args)`.
-export const ArrayPrototypeJoin = Array.prototype.join;
-export const ArrayPrototypeSplice = Array.prototype.splice;
+// The one exception to the rule above (`this`-dependent): prototype methods, pinned at load for the places that hold secrets or page-derived data with a secret in it
+// (the WebView held rows, the nonces, the late-port token). A page that replaces e.g. `String.prototype.startsWith` AFTER the bundle loaded would otherwise receive
+// the text as `this` (#859). They are only ever called through `ReflectApply(StringPrototypeX, text, args)`, never as `text.x()`.
+export const StringPrototypeStartsWith = String.prototype.startsWith;
+export const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
+export const StringPrototypeIncludes = String.prototype.includes;
+export const StringPrototypeSlice = String.prototype.slice;
+export const FunctionPrototypeBind = Function.prototype.bind;
+export const WeakMapPrototypeGet = WeakMap.prototype.get;
+export const WeakMapPrototypeSet = WeakMap.prototype.set;
+export const WeakMapPrototypeDelete = WeakMap.prototype.delete;
+export const ObjectPrototypePropertyIsEnumerable = Object.prototype.propertyIsEnumerable;

@@ -1,4 +1,9 @@
-import { ReflectApply } from '@bugsee/util';
+import {
+  ObjectDefineProperty,
+  ObjectSetPrototypeOf,
+  ReflectApply,
+  StringPrototypeCharCodeAt,
+} from '@bugsee/util';
 
 // The late transport for a top frame whose page was already loaded when the SDK was injected (#840, Android).
 //
@@ -55,8 +60,7 @@ export function ringDoorbell(
   }
 }
 
-/** Pinned at load: a page that replaces `String.prototype.charCodeAt` afterwards must not receive the secret as `this`. */
-const pinnedCharCodeAt = String.prototype.charCodeAt;
+/** Called through the `charCodeAt` pinned at load: a page that replaces `String.prototype.charCodeAt` afterwards must not receive the secret as `this`. */
 
 /** Constant-time string comparison (equal length is not secret: the token's length is fixed). */
 export function sameToken(given: unknown, token: string): boolean {
@@ -66,8 +70,8 @@ export function sameToken(given: unknown, token: string): boolean {
   let difference = 0;
   for (let i = 0; i < token.length; i += 1) {
     difference |=
-      (ReflectApply(pinnedCharCodeAt, given, [i]) as number) ^
-      (ReflectApply(pinnedCharCodeAt, token, [i]) as number);
+      (ReflectApply(StringPrototypeCharCodeAt, given, [i]) as number) ^
+      (ReflectApply(StringPrototypeCharCodeAt, token, [i]) as number);
   }
   return difference === 0;
 }
@@ -135,7 +139,15 @@ export function listenForLatePort(opts: {
         reject('port');
         return;
       }
-      opts.state.port = port as DoorbellPort;
+      // defined, not assigned: an assignment to a member that is not there yet would run a setter a page planted on `Object.prototype`, and hand it the port
+      ObjectDefineProperty(
+        opts.state,
+        'port',
+        ObjectSetPrototypeOf(
+          { value: port, writable: true, enumerable: true, configurable: true },
+          null,
+        ),
+      );
       opts.state.adopted = true;
       stop();
       try {

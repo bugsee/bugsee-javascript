@@ -943,7 +943,7 @@ export function createObscuringComposer(opts: {
     }
     scriptedDocs.set(e.source as object, doc);
     if (alive) {
-      attachments.handoff(e.source, doc); // (a bubble from a script of an OLDER document of the reused window carries no stamp on the new one)
+      attachments.release(e.source); // (a bubble from a script of an OLDER document of the reused window carries no stamp on the new one: `alive` is false for it)
     }
     acceptBubble(e.source, data.areas, doc);
   };

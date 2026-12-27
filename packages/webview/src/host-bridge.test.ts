@@ -814,6 +814,36 @@ describe('createHostBridge — late attach (#838)', () => {
     expect(t.posted.map((r) => /"n":"(\w+)"/.exec(r)?.[1])).toEqual(['one', 'two', 'two']);
   });
 
+  it('classifies a row BEFORE stamping it and hands the ring that class, never the stamped text to inspect (#859)', () => {
+    const t = setup();
+    const real = createPendingRing();
+    const pushes: Array<{ raw: string; kind: string | undefined }> = [];
+    const ring = {
+      get size() {
+        return real.size;
+      },
+      beginSession: (key: string) => real.beginSession(key),
+      push: (
+        session: ReturnType<typeof real.beginSession>,
+        raw: string,
+        at: number | undefined,
+        rowClass?: { kind: string },
+      ) => {
+        pushes.push({ raw, kind: rowClass?.kind });
+        return real.push(session, raw, at, rowClass as never);
+      },
+      endSession: (session: ReturnType<typeof real.beginSession>) => real.endSession(session),
+      take: (now: number | undefined, limit?: number) => real.take(now, limit),
+      countUpTo: (limit: number) => real.countUpTo(limit),
+    };
+    const bridge = t.make({ ring, nonce: 'NONCE-X' });
+    bridge.post('{"b":2,"k":"hello"}');
+    bridge.post('{"b":2,"k":"entry","t":"input","s":1}');
+    bridge.post('{"b":2,"k":"entry","t":"log","s":2}');
+    expect(pushes.map((p) => p.kind)).toEqual(['hello', 'input', 'row']);
+    expect(pushes[0]?.raw).toContain('"n":"NONCE-X"'); // what is held is stamped; the class came from the unstamped row
+  });
+
   it('end() drops the stopped session rows, keeps hello/bye, and silences its retry', () => {
     const t = setup();
     const ring = createPendingRing();
@@ -1428,7 +1458,7 @@ describe('createHostBridge — late attach (#838)', () => {
     );
     expect(kinds).toEqual(['hello:A']); // B's hello never crossed A's sink (A's own bye was dropped when B, another transport, began)
     expect(ring.size).toBe(1); // B's hello is still held, for B's own sink
-    expect(ring.take(0)?.rows[0]).toContain('"session":"B"');
+    expect(ring.take(0)?.rows.get(0)).toContain('"session":"B"');
   });
 
   it('a stop from inside onError during a flush still delivers the bye held behind the rest', () => {
@@ -1612,5 +1642,27 @@ describe('createHostBridge — onHeld (#840)', () => {
       },
     });
     expect(() => bridge.post('a')).not.toThrow();
+  });
+});
+
+describe('createHostBridge picks the default global through the binding pinned at load (#859)', () => {
+  it('does not look the bridge up on a `globalThis` the page re-pointed after load', () => {
+    const real = globalThis as unknown as Record<string, unknown>;
+    const looked: string[] = [];
+    const decoy = new Proxy(real, {
+      get(target, key) {
+        looked.push(String(key));
+        return Reflect.get(target, key, target);
+      },
+    });
+    const descriptor = Object.getOwnPropertyDescriptor(real, 'globalThis') as PropertyDescriptor;
+    Object.defineProperty(real, 'globalThis', { ...descriptor, value: decoy });
+    try {
+      createHostBridge({}).post('{}'); // the bridge is resolved lazily, on the first post
+    } finally {
+      Object.defineProperty(real, 'globalThis', descriptor);
+    }
+    expect(looked).not.toContain('BugseeBridge');
+    expect(looked).not.toContain('webkit');
   });
 });

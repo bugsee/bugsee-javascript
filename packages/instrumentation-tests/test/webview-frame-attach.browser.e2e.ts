@@ -297,4 +297,68 @@ describe.each(ENGINES)('WebView child frames with no injected script - real $nam
       await page.close();
     }
   }, 60_000);
+
+  it('a late change of the ABANDONED first document cannot unmask the new scripted document (#881)', async () => {
+    await boot();
+    await page.route('http://t.test/slow.png', (route) =>
+      new Promise((r) => setTimeout(r, 2000)).then(() => route.fulfill({ status: 404, body: '' })),
+    ); // D2 stays 'loading': its load event is late, so only the script and its first bubble run first
+    try {
+      // D1: a script-created about:blank filled by document.write: no script, the parent attaches to it
+      await page.evaluate(
+        (html) => {
+          const f = document.createElement('iframe');
+          f.id = 'child';
+          f.style.cssText =
+            'position:absolute;left:50px;top:80px;width:300px;height:300px;border:0';
+          document.body.appendChild(f);
+          const d = f.contentDocument as Document;
+          d.open();
+          d.write(html);
+          d.close();
+          (window as unknown as { oldDoc: Document }).oldDoc = d;
+        },
+        FIELD_HTML(10, 10),
+      );
+      await expect
+        .poll(fields, { timeout: 15_000 })
+        .toEqual([expect.objectContaining(placed(10, 10))]);
+      // D2: a srcdoc with the frame script, its field elsewhere. The moment D2's FIRST report reaches the parent, D1 (still observed by the
+      // abandoned attachment) changes: its late feed used to overwrite D2's areas and delete the entry
+      await page.evaluate(
+        ({ code, html }) => {
+          const f = document.getElementById('child') as HTMLIFrameElement;
+          let fired = false;
+          window.addEventListener('message', (e) => {
+            const data = e.data as { areas?: unknown[] } | null;
+            if (fired || e.source !== f.contentWindow || !data?.areas?.length) return;
+            fired = true;
+            const old = (window as unknown as { oldDoc: Document }).oldDoc;
+            (old.getElementById('pw') as HTMLElement | null)?.style.setProperty('left', '5px');
+          });
+          const scripts = `<script>${code.replace(/<\/script/gi, '<\\/script')}</script><script>BugseeWebViewFrame.launch()</script><img src="http://t.test/slow.png">`;
+          (window as unknown as { fired: () => boolean }).fired = () => fired;
+          f.srcdoc = html.replace('<body', () => `<head>${scripts}</head><body`); // (a function: the code holds `$` patterns)
+        },
+        { code: frame.code, html: FIELD_HTML(100, 100) },
+      );
+      await expect
+        .poll(() => page.evaluate(() => (window as unknown as { fired: () => boolean }).fired()), {
+          timeout: 15_000,
+        })
+        .toBe(true); // D2's script really reported, and D1 changed at that moment
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 150))); // a tight poll would hide the gap: its pull syncs first
+      const seen: Area[][] = [];
+      for (let i = 0; i < 20; i++) {
+        seen.push(await fields());
+        await page.evaluate(() => new Promise((r) => setTimeout(r, 25)));
+      }
+      const want = placed(100, 100);
+      for (const f of seen) {
+        expect(f).toEqual([expect.objectContaining(want)]); // the new document's field, masked at every observation
+      }
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
 });
