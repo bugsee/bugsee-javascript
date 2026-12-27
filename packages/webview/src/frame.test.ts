@@ -306,6 +306,7 @@ describe('the sub-frame script', () => {
       const first = launchFrameWithSeams({ window: w, document: d, startCapture: vi.fn() });
       live.push(first);
       const attached = total();
+      dispatches.mockClear(); // (launch fires its own one-off probes)
       d.write('x');
       expect(dispatches.mock.calls.length).toBe(2); // one live guard: one probe on window, one on document
       for (let n = 1; n <= 3; n += 1) {

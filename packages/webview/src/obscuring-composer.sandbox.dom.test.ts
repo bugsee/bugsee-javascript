@@ -711,3 +711,90 @@ describe('review round 3 (#879)', () => {
     }
   });
 });
+
+// WebKit runs an injected script in a frame without allow-scripts but delivers it NO events, `message` included: it never hears its own sub-frames' reports,
+// so its report must not stand for them.
+describe('a child frame whose script receives no events masks its nested frames whole (#879)', () => {
+  const nestedAreas = (dispatch: ((event: Event) => unknown) | undefined, isTopFrame = false) => {
+    frame(null);
+    const posts: Array<{ areas?: unknown[] }> = [];
+    const pushed: unknown[][] = [];
+    const childWindow = {
+      addEventListener: window.addEventListener.bind(window),
+      removeEventListener: window.removeEventListener.bind(window),
+      getComputedStyle: window.getComputedStyle.bind(window),
+      ...(dispatch !== undefined ? { dispatchEvent: dispatch } : {}),
+      parent: { postMessage: (m: { areas?: unknown[] }) => posts.push(m) },
+    };
+    const c = createObscuringComposer({
+      document: document as never,
+      window: childWindow as never,
+      isTopFrame,
+      onCompose: (a) => {
+        pushed.push(a);
+      },
+    });
+    made.push(c);
+    c.start();
+    return isTopFrame ? pushed[pushed.length - 1] : posts[posts.length - 1]?.areas;
+  };
+
+  it('a deaf child posts the nested frame as a whole rect', () => {
+    expect(nestedAreas(() => true)).toEqual(WHOLE);
+  });
+  it('a probe that throws counts as deaf (fail closed)', () => {
+    expect(
+      nestedAreas(() => {
+        throw new Error('patched');
+      }),
+    ).toEqual(WHOLE);
+  });
+  it('a child that hears its probe keeps the default: a silent nested frame is not masked', () => {
+    expect(nestedAreas((e) => window.dispatchEvent(e))).toEqual([]);
+  });
+  it('a window without dispatchEvent, and the top frame, are not probed', () => {
+    expect(nestedAreas(undefined)).toEqual([]);
+    document.body.innerHTML = '';
+    expect(nestedAreas(() => true, true)).toEqual([]);
+  });
+  it('the probe leaves no listener behind', () => {
+    const added: string[] = [];
+    const removed: string[] = [];
+    const add = vi.spyOn(window, 'addEventListener').mockImplementation(((t: string) => {
+      added.push(t);
+    }) as never);
+    const remove = vi.spyOn(window, 'removeEventListener').mockImplementation(((t: string) => {
+      removed.push(t);
+    }) as never);
+    try {
+      createObscuringComposer({
+        document: document as never,
+        window: window as never,
+        isTopFrame: false,
+      });
+      expect(added).toHaveLength(1);
+      expect(removed).toEqual(added);
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
+  });
+});
+
+describe('the record hold runs before the attachments are reconciled (#879)', () => {
+  it('an attached same-origin frame restricted and widened in one task is masked whole in that very push', async () => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    box(el);
+    const d = el.contentDocument as Document;
+    const field = d.body.appendChild(d.createElement('input'));
+    field.type = 'password';
+    field.getBoundingClientRect = () =>
+      ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+    const { pushed } = compose();
+    expect(pushed[pushed.length - 1]).toEqual([expect.objectContaining({ type: 'text' })]);
+    el.setAttribute('sandbox', '');
+    el.removeAttribute('sandbox');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+  });
+});

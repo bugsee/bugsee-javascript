@@ -58,6 +58,8 @@ const childTrackers = new WeakMap<object, ShadowTracker>();
 const FRAME_SCRIPT_STAMP = Symbol.for('__bugsee_frame_script');
 /** The private event a frame script listens for on its own window: a LIVENESS probe, see {@link hasFrameScript}. */
 const FRAME_PING = '__bugsee_frame_ping';
+/** The private event a child composer fires at its own window to learn whether it is heard at all, see `hearsNothing`. */
+const HEARING_PROBE = '__bugsee_hearing_probe';
 /**
  * Is a frame script alive on this document? The stamp is the script's probe: it fires {@link FRAME_PING} at the script's own window and
  * answers whether the listener heard it. `document.open()` keeps the Document object (and its stamp) but ERASES the window's listeners, so
@@ -420,7 +422,27 @@ export function createObscuringComposer(opts: {
   };
   /** Is `win` a DIRECT child frame of this window? Readable cross-origin (`parent` is), unlike its document. */
   const self = opts.selfWindow ?? window;
-  const silent = opts.maskSilentFrames === true;
+  /** WebKit runs an injected script in a frame sandboxed without `allow-scripts` but delivers it NO events, `message` included: such a composer never hears
+   *  its sub-frames' reports, so its own report must not stand for them (it lifts its parent's whole-frame mask). Asked of an injected child only: the top
+   *  frame runs scripts, and a parent-side attachment listens from the parent's realm. A probe that throws counts as deaf. */
+  const hearsNothing = (): boolean => {
+    if (isTopFrame || opts.selfWindow !== undefined || window?.dispatchEvent === undefined) {
+      return false;
+    }
+    let heard = false;
+    const listen = (): void => {
+      heard = true;
+    };
+    try {
+      window.addEventListener(HEARING_PROBE, listen);
+      window.dispatchEvent(new Event(HEARING_PROBE));
+      window.removeEventListener(HEARING_PROBE, listen);
+    } catch {
+      return true;
+    }
+    return !heard;
+  };
+  const silent = opts.maskSilentFrames === true || hearsNothing();
   /** This document's instance id and a post counter, sent with every bubble: a parent tells a NEW document's report from the old one's by the id, and a report sent after a given load by the counter. */
   instanceCounter += 1;
   const instance = `${DateNow().toString(36)}.${instanceCounter.toString(36)}.${Math.random().toString(36).slice(2, 8)}`;

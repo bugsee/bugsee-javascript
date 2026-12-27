@@ -66,11 +66,11 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
   });
 
   /** A page whose srcdoc iframe carries `sandbox` (null = no attribute) is loaded FIRST, then the bundle is evaluated (maskSilentFrames off). */
-  async function boot(sandbox: string | null): Promise<void> {
+  async function boot(sandbox: string | null, inner: string = FORM): Promise<void> {
     page = await browser.newPage();
     const attr = sandbox === null ? '' : ` sandbox="${sandbox}"`;
     await page.setContent(
-      `<!doctype html><body style="margin:0"><iframe id="child"${attr} srcdoc="${FORM.replace(/"/g, '&quot;')}" style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>`,
+      `<!doctype html><body style="margin:0"><iframe id="child"${attr} srcdoc="${inner.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>`,
     );
     await page.frames()[1]?.waitForLoadState('load');
     await page.evaluate(() => {
@@ -190,6 +190,27 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
         ).BugseeWebViewFrame.launch(),
       );
       await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
+  // A script-disabled document receives no `message` events, so its injected script never hears its own sub-frames: its report must not stand for them.
+  it('an injected script in a sandboxed frame masks that frame’s nested frames whole', async () => {
+    const nested = `<body style="margin:0"><iframe srcdoc="${FORM.replace(/"/g, '&quot;')}" style="position:absolute;left:20px;top:30px;width:200px;height:100px;border:0"></iframe></body>`;
+    await boot('allow-forms', nested);
+    try {
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([expect.objectContaining(WHOLE)]);
+      const child = page.frames().find((f) => f.parentFrame() === page.mainFrame());
+      await child?.evaluate(frameShipped.code);
+      await child?.evaluate(() =>
+        (
+          window as unknown as { BugseeWebViewFrame: { launch(): { active: boolean } } }
+        ).BugseeWebViewFrame.launch(),
+      );
+      await expect
+        .poll(snapshot, { timeout: 15_000 })
+        .toEqual([{ type: 'hidden', top: 110, left: 70, bottom: 210, right: 270 }]);
     } finally {
       await page.close();
     }
