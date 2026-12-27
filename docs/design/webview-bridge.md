@@ -578,7 +578,8 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   A script that is NOT heard (reachable through a `Content-Security-Policy: sandbox` document, which shows the parent no attribute) also masks the
   frames nested in it whole, attaches to none of them (it would read one once, often its `about:blank`, and never hear it change) and, since no
   window `load` reaches it, watches `readyState` from `IntersectionObserver` callbacks on a detached element and posts once more at `complete`
-  (bounded). Where nothing is injected (Android WebView / Chromium) such a frame never reports and stays masked whole (the known limit of
+  (bounded). Two cases are outside this (#904, both behaving as before this change): a same-origin such document (`allow-same-origin`) is attached to by
+  its parent, which drops the unheard script's report and places the nested frames by field; and the top page is not probed. Where nothing is injected (Android WebView / Chromium) such a frame never reports and stays masked whole (the known limit of
   document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
   sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
   a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a
