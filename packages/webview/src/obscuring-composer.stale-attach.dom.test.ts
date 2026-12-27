@@ -180,6 +180,16 @@ describe('a stale attachment never drops the new document of its window (default
     expect(pushed[pushed.length - 1]).toEqual([]); // no pull: the push alone
   });
 
+  it('with NO pagehide heard (a page suppressed it), a post for a window that no longer shows the attached document is not accepted: whole, never old or empty areas', () => {
+    const { fire, state } = reusedWindowFrame();
+    const { pushed } = compose();
+    const from = pushed.length;
+    state.doc.querySelector('input')?.remove();
+    state.readable = false; // the cross-origin document committed
+    fire('resize'); // the old composer posts once more
+    expect(pushed.slice(from)).toEqual([[whole]]);
+  });
+
   it('a restored page feeds again, with its CURRENT fields, pushed at once', () => {
     const { fire, state } = reusedWindowFrame();
     const { pushed } = compose();

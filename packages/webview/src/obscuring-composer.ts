@@ -962,13 +962,15 @@ export function createObscuringComposer(opts: {
         // set by the window's `pagehide`: the document is LEAVING, and whatever its composer still posts (its page tearing down, a nested frame's own
         // `pagehide`) is for a document that is going away, so it feeds nothing
         let leaving = false;
+        const shown = documentOf(win); // the window's document now, the one `doc` is (read through the window, as the check below reads it)
         const childWindow: ComposerWindow = {
           addEventListener: (t, l, o) => w.addEventListener(t, l, o),
           removeEventListener: (t, l, o) => w.removeEventListener(t, l, o),
           getComputedStyle: (el) => w.getComputedStyle?.(el),
           parent: {
             postMessage: (message) => {
-              if (leaving) {
+              // a window that no longer shows OUR document (no `pagehide` heard) is as good as left: nothing of ours is accepted for it
+              if (leaving || documentOf(win) !== shown) {
                 syncAttachments(); // what replaced the document may be attached to by now
                 return;
               }
