@@ -341,82 +341,96 @@ describe('the cheap check', () => {
   });
 });
 
-// A text search for `url(` in a string or a comment can replace everything after it. In a rule event that would drop nested
-// rules and move the indexes later events use, so such a rule is scrubbed piece by piece instead.
-describe('a rule keeps its blocks', () => {
+// Rule events address rules by index, and a `<style>`'s text is its rules: only the readings that go by CSS tokens run
+// there, so a redaction stays inside a url or a string.
+describe('whole rules keep their structure', () => {
   it.each([
     [
       'a url( in a string, a nested rule after it',
       '@media screen{.c{content:"url(";background:url(/u?key=SECRET)}.d{color:blue}}',
-      `@media screen{.c{content:"url(";background:url(/u?key=${R})}.d{color:blue}}`,
     ],
     [
       'a url( in a comment',
       `@media screen{.c{/* isn't url( */background:url("/u?key=SECRET")}.d{color:blue}}`,
-      `@media screen{.c{/* isn't url( */background:url("/u?key=${R}")}.d{color:blue}}`,
     ],
+    ['@import behind a comment holding url(', '@import /* url( */ "/i?key=SECRET" layer(a);'],
+    ['@import with no blank and such a comment', '@import/* url( */"/i?key=SECRET";'],
     [
-      'a secret in the comment itself',
-      `.c{content:"url(";x:y/* url(/u?key=SECRET) */;background:url(/v?key=SECRET)}`,
-      `.c{content:"url(";x:y/* url(/u?key=${R}) */;background:url(/v?key=${R})}`,
+      'an image-set() string behind such a comment',
+      '.a{background:/* url( */image-set(/*c*/"/i?key=SECRET" 1x)}',
     ],
-    [
-      'braces and semicolons inside strings and urls are not boundaries',
-      '.c{content:"url(";a:"};";b:url(/u;}?key=SECRET)}',
-      `.c{content:"url(";a:"};";b:url(/u;}?key=${R})}`,
-    ],
-  ])('%s', (_label, input, expected) => {
-    expect(css(input)).toBe(expected);
+  ])('%s', (_label, input) => {
+    expect(css(input)).toBe(input.replace('SECRET', R));
   });
 
-  it('in replaceSync() and in adopted sheets too', () => {
+  it.each([
+    '[style*="url("]{color:red}',
+    'div[style*="background:url("]{background-size:cover}',
+    '@media screen{[style*="url("]{color:red}.b{color:blue}}',
+    '.k::after{content:"url("}.a{color:blue}',
+  ])('a url( inside a string is not one: %s', (rule) => {
+    expect(css(rule)).toBe(rule);
+    const styleText = snapshot(element('style', [text(rule)]));
+    expect(scrub(styleText)).toBe(styleText);
+  });
+
+  it('leaves text no browser requests, which the text search of an attribute redacts', () => {
+    const rule = '.a{}/* url(/u?key=SECRET) */';
+    expect(css(rule)).toBe(rule);
+  });
+
+  it.each(['replace', 'replaceSync'])('the same for %s()', (method) => {
     const rule = '.c{content:"url(";background:url(/u?key=SECRET)}';
-    const out = `.c{content:"url(";background:url(/u?key=${R})}`;
-    expect(scrub(incremental({ source: 8, styleId: 1, replaceSync: rule })).data.replaceSync).toBe(
-      out,
+    expect(scrub(incremental({ source: 8, styleId: 1, [method]: rule })).data[method]).toBe(
+      rule.replace('SECRET', R),
     );
+  });
+
+  it('the same for adopted sheets and <style> text', () => {
+    const rule = '.c{content:"url(";background:url(/u?key=SECRET)}';
     const adopted = incremental({
       source: 15,
       id: 1,
       styles: [{ styleId: 1, rules: [{ rule, index: 0 }] }],
     });
-    expect(scrub(adopted).data.styles[0].rules[0].rule).toBe(out);
+    expect(scrub(adopted).data.styles[0].rules[0].rule).toBe(rule.replace('SECRET', R));
+    const style = snapshot(element('style', [text(rule)]));
+    expect(scrub(style).data.node.childNodes[0].textContent).toBe(rule.replace('SECRET', R));
   });
 
-  it('empties a piece whose own redaction would still open a block or a string over the rest', () => {
-    // the piece ends in a url( that never closes: redacting it takes the text after it, and it is one piece
-    const input = '.c{x:f(url(/u?key=SECRET-LONG-ENOUGH) "url(" )}.d{color:blue}';
-    const out = css(input);
-    expect(out).not.toContain('SECRET');
-    expect(out.endsWith('}.d{color:blue}')).toBe(true);
-  });
-});
-
-describe('what counts as a block', () => {
-  it('braces on their own: a redaction that loses only those is redone', () => {
-    const rule = '.c{content:"url(";a:b}'; // the text search would take `;a:b}` with it
-    expect(css(rule)).toBe(rule);
-  });
-
-  it.each(['{', '('])('not the last character of a string that never closes: %s', (bracket) => {
-    expect(css(`url("${bracket}`)).toBe('url("');
-  });
-
-  it('a piece by piece redo does not use what was remembered of the whole text', () => {
-    expect(css('/*url(";*/)')).toBe('/*url("*/)');
+  it('the same for a changed or added <style> text', () => {
+    const rule = '.k::after{content:"url("}.a{color:blue}';
+    const getNode = () => ({ nodeName: 'STYLE', parentNode: { nodeName: 'STYLE' } });
+    const changed = incremental({
+      source: 0,
+      texts: [{ id: 1, value: rule }],
+      attributes: [],
+      adds: [],
+    });
+    expect(scrub(changed, getNode)).toBe(changed);
+    const added = incremental({
+      source: 0,
+      texts: [],
+      attributes: [],
+      adds: [{ parentId: 2, node: text(rule) }],
+    });
+    expect(scrub(added, getNode)).toBe(added);
   });
 
-  it('empties a piece whose redaction would still change the blocks', () => {
-    // the trailing ( goes with the secret, piece or not
-    expect(css('url()?key=SECRET-LONG-ENOUGH(')).toBe('');
+  it('a declaration value is not a rule: the text searches still run there', () => {
+    const event = incremental({
+      source: 13,
+      id: 1,
+      set: { property: 'a', value: '/* url(/u?key=SECRET) */' },
+      index: [0],
+    });
+    expect(scrub(event).data.set.value).toBe(`/* url(/u?key=${R}) */`);
   });
 
-  it('not the last character of a url that never closes', () => {
-    expect(css('url(?key=SECRET-LONG-ENOUGH(')).toBe(`url(?key=${R}`);
-  });
-
-  it('the count does not read one text with what was remembered of another', () => {
-    expect(css('/*url(*/";/*())')).toBe('/*url(%3Credacted%3E)');
+  it('an @import string is redacted in an attribute too, where every reading runs', () => {
+    const node = element('style', []);
+    const event = snapshot({ ...node, attributes: { _cssText: '@import "/i?key=SECRET";' } });
+    expect(scrub(event).data.node.attributes._cssText).toBe(`@import "/i?key=${R}";`);
   });
 
   it('an @import needs the at-keyword itself, not a longer name ending in it', () => {

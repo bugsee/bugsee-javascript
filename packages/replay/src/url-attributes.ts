@@ -18,6 +18,8 @@
 //
 // The CSS text outside attributes goes through the same scrubber (#929): inserted and replaced stylesheet rules, style
 // declaration values, adopted stylesheets, and the text of `<style>` elements. Text of any other element is never touched.
+// Whole rules and `<style>` text are read by CSS tokens only (`RULE_READINGS`), so no rule is lost: a secret in a comment or a
+// string there, which no browser requests, stays.
 //
 // NOT COVERED: a `url(` split over two text nodes of one `<style>`, or over two events (the first piece's unclosed `url(`
 // is redacted, the continuation is not); canvas `filter` / `font` values; fonts (`collectFonts` is not set); `srcdoc`
@@ -754,6 +756,17 @@ const READINGS: readonly Reading[] = [
 ];
 
 /**
+ * The readings that go by the tokenizer's tokens alone, for a text whose RULES must survive: rule events address rules by
+ * index, so none may be lost. These redact inside a url or a string only. The text searches of `READINGS` (fail closed for
+ * what no browser requests) can replace everything after a `url(` in a string or a comment (#918).
+ */
+const RULE_READINGS: readonly Reading[] = [
+  whenOpeners((value) => scrubImageSets(value, 'strings')),
+  whenOpeners((value, wider) => scrubCssUrls(value, false, wider)),
+  scrubImportStrings,
+];
+
+/**
  * The URL an `@import` gives as a string, which no `url(` or `image-set(` reading sees. The tokenizer's walk, so one inside a
  * string or a comment is not an at-rule.
  */
@@ -785,25 +798,29 @@ function scrubImportStrings(value: string): Edit[] {
  * - every reading of the text AS AUTHORED (with the wider finds), where nothing another one redacts can change what it sees (#897, #900);
  * - the chain of readings, each of the text the one before left: a rewrite can also expose what the next one redacts.
  */
-function scrubCss(value: string): string {
+function scrubCss(value: string, readings: readonly Reading[] = READINGS): string {
   if (!MAY_HOLD_URL.test(value)) return value;
   try {
     const wider: Edit[] = [];
-    const own = READINGS.map((reading) => reading(value, wider));
+    const own = readings.map((reading) => reading(value, wider));
     const authored = own.flat().concat(wider);
     // (the chain's first find is one of these: none here, none at all)
     if (authored.length === 0) return value;
-    return applyEdits(value, mergeEdits(chainOfReadings(value, own), authored));
+    return applyEdits(value, mergeEdits(chainOfReadings(value, own, readings), authored));
   } finally {
     resetCommentMemo();
   }
 }
 
 /** The redactions of the chain of readings, as ranges of `value`. `own` is what each reading finds in `value` itself. */
-function chainOfReadings(value: string, own: readonly Edit[][]): Edit[] {
+function chainOfReadings(
+  value: string,
+  own: readonly Edit[][],
+  readings: readonly Reading[],
+): Edit[] {
   let done: Edit[] = [];
   let current = value;
-  for (const [index, reading] of READINGS.entries()) {
+  for (const [index, reading] of readings.entries()) {
     // (until the chain has changed the text, it is the same reading of the same text)
     const found = current === value ? (own[index] as Edit[]) : reading(current);
     if (found.length > 0) {
@@ -1182,61 +1199,7 @@ function mapChanged<T>(items: T[], map: (item: T) => T): T[] {
   return out ?? items;
 }
 
-/** Whether the token `[at, end)`, which ends with `(`, is a name and its `(`. */
-function isFunctionToken(value: string, at: number, end: number): boolean {
-  const first = value[at];
-  return first !== '"' && first !== "'" && first !== '/' && value.indexOf('(', at) === end - 1;
-}
-
-/** The brackets the tokenizer sees, those in strings, comments and unquoted urls left out: what a rule's blocks are made of. */
-function blocksOf(value: string): string {
-  let blocks = '';
-  resetCommentMemo();
-  for (let at = 0; at < value.length; ) {
-    const end = tokenEnd(value, at, true, true);
-    const last = value[end - 1] as string;
-    // a bracket on its own, or the `(` of a function: the last character of a string, a comment or a url token that never
-    // closes can be one too
-    const lone = end - at === 1 && '{}()[]'.includes(last);
-    if (lone || (last === '(' && isFunctionToken(value, at, end))) blocks += last;
-    at = end;
-  }
-  return blocks;
-}
-
-/** `value` cut at its `{`, `}`, `;` and comments, with `scrub` applied to each piece between them and inside each comment. */
-function scrubPieces(value: string, scrub: (piece: string) => string): string {
-  let out = '';
-  let start = 0;
-  resetCommentMemo();
-  for (let at = 0; at < value.length; ) {
-    const end = tokenEnd(value, at, true, true);
-    const comment = value.startsWith('/*', at);
-    if (comment || value[at] === '{' || value[at] === '}' || value[at] === ';') {
-      out += scrub(value.slice(start, at));
-      const token = value.slice(at, end);
-      out += comment && token.endsWith('*/') ? `/*${scrub(token.slice(2, -2))}*/` : token;
-      start = end;
-    }
-    at = end;
-  }
-  return out + scrub(value.slice(start)); // (`scrub` leaves the memo clear)
-}
-
-/**
- * `scrubCss` for the text of stylesheet rules. A text search for `url(` in a string or a comment can replace everything after
- * it (#918): here that would drop nested rules, and later events address rules by index. So a redaction that changes the
- * blocks is redone piece by piece, where none can reach past its own piece; a piece that even then would, is emptied.
- */
-function scrubRules(value: string): string {
-  const whole = scrubCss(value);
-  if (whole === value) return value;
-  const blocks = blocksOf(value);
-  if (blocksOf(whole) === blocks) return whole;
-  const pieces = scrubPieces(value, scrubCss);
-  if (blocksOf(pieces) === blocks) return pieces;
-  return scrubPieces(value, (piece) => (scrubCss(piece) === piece ? piece : ''));
-}
+const scrubRuleText = (value: string): string => scrubCss(value, RULE_READINGS);
 
 /** `holder` with the CSS text under `key` scrubbed: the same object when there is no string there, or nothing changes. */
 function scrubKey<T extends object>(holder: T, key: string, scrub = scrubCss): T {
@@ -1262,7 +1225,7 @@ function withChanges(data: Record<string, unknown>, changes: Record<string, unkn
 /** `inStyle`: the parent is a `<style>`, so a text node here is CSS. The text of any other element is left alone. */
 function scrubNode(node: SerializedNode, inStyle = false): SerializedNode {
   if (node.type === TEXT_NODE) {
-    return inStyle || node.isStyle === true ? scrubKey(node, 'textContent') : node;
+    return inStyle || node.isStyle === true ? scrubKey(node, 'textContent', scrubRuleText) : node;
   }
   const attributes = node.attributes === undefined ? undefined : scrubAttributes(node.attributes);
   let childNodes = node.childNodes;
@@ -1309,20 +1272,24 @@ function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | unde
   const texts = mapList(data.texts, (item) => {
     const change = item as { id?: number };
     return isStyleName(getNode?.(change.id as number)?.parentNode?.nodeName)
-      ? scrubKey(change, 'value')
+      ? scrubKey(change, 'value', scrubRuleText)
       : change;
   });
   return withChanges(data, { adds, attributes, texts });
 }
 
-const scrubRule = (rule: object): object => scrubKey(rule, 'rule', scrubRules);
+const scrubRule = (rule: object): object => scrubKey(rule, 'rule', scrubRuleText);
 
 function scrubIncremental(data: Record<string, unknown>, getNode: NodeLookup | undefined) {
   switch (data.source) {
     case MUTATION:
       return scrubMutation(data, getNode);
     case STYLE_SHEET_RULE: {
-      const replaced = scrubKey(scrubKey(data, 'replace', scrubRules), 'replaceSync', scrubRules);
+      const replaced = scrubKey(
+        scrubKey(data, 'replace', scrubRuleText),
+        'replaceSync',
+        scrubRuleText,
+      );
       return withChanges(replaced, { adds: mapList(data.adds, scrubRule) });
     }
     case STYLE_DECLARATION: {
