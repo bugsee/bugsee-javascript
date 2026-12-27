@@ -4,7 +4,7 @@ import { createObscuringComposer } from './obscuring-composer';
 import { getShadowTracker } from './shadow-roots';
 
 // #911: a top frame's repeat of an EMPTY set is re-posted at most once per 250 ms, delayed and never dropped. An empty set has nothing that can move,
-// so no extra native pull can correct anything. Every other set is posted as it comes.
+// so no extra native pull, after the same reading, can correct anything. Every other set is posted as it comes.
 getShadowTracker();
 
 const made: Array<{ stop(): void }> = [];
@@ -208,6 +208,39 @@ describe('a repeat of an empty set is posted later, not dropped (#911)', () => {
     clockFor(() => (looks++ === 0 ? 1 : 10_002));
     report();
     expect(pushed.length).toBe(from + 1);
+  });
+
+  it('a same-origin child whose document was replaced with no `load` is attached to before an empty repeat is held', () => {
+    const { c, pushed, report } = settled();
+    let inner = document.implementation.createHTMLDocument('');
+    const el = document.body.appendChild(document.createElement('div'));
+    const frameEl = document.createElement('iframe');
+    el.appendChild(frameEl);
+    frameEl.getBoundingClientRect = () =>
+      ({ top: 50, left: 40, bottom: 350, right: 340 }) as DOMRect;
+    Object.defineProperty(frameEl, 'offsetWidth', { value: 300 });
+    Object.defineProperty(frameEl, 'offsetHeight', { value: 300 });
+    const win = {
+      parent: window,
+      get document() {
+        return inner;
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getComputedStyle: window.getComputedStyle.bind(window),
+    };
+    Object.defineProperty(frameEl, 'contentDocument', { get: () => inner });
+    Object.defineProperty(frameEl, 'contentWindow', { value: win });
+    c.snapshot(); // attached to the first document, which holds nothing
+    vi.advanceTimersByTime(1);
+    inner = document.implementation.createHTMLDocument('');
+    inner.body.innerHTML = '<input type="password">';
+    (inner.querySelector('input') as HTMLInputElement).getBoundingClientRect = () =>
+      ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+    const before = pushed.length;
+    report();
+    expect(pushed.length).toBeGreaterThan(before);
+    expect(pushed.at(-1)).not.toEqual([]);
   });
 
   it('a failing compose is never held', () => {
