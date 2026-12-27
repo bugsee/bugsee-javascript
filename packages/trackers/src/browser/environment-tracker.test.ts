@@ -2242,10 +2242,40 @@ describe('EnvironmentTracker: the zone id waits (#942)', () => {
     expect(d.tasks[0]?.cancelled).toBe(true);
     expect(d.tracker.current().timeZone).toEqual({ utcOffsetMinutes: 120 });
     expect(d.timeZoneId).not.toHaveBeenCalled();
-    d.tracker.on('timezone', () => {}); // a restart asks again
-    expect(d.tasks).toHaveLength(2);
-    d.tasks[1]?.run();
-    expect(d.tracker.current().timeZone?.timeZone).toBe('Europe/Kyiv');
+    d.listen(); // a restart has a reading to compare with: it reads the whole zone at once
+    expect(d.tasks).toHaveLength(1);
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+    expect(evs(d.seen, 'timezone')).toEqual([]);
+  });
+
+  it('an offset that changed between a stop and a restart is reported with its zone', () => {
+    const d = deferred();
+    d.listen()();
+    d.zone.offset = 180;
+    d.listen();
+    expect(evs(d.seen, 'timezone').map(([, payload]) => payload)).toEqual([
+      { timeZone: 'Europe/Kyiv', utcOffsetMinutes: 180, previous: { utcOffsetMinutes: 120 } },
+    ]);
+  });
+
+  it('a listener that unsubscribes during the first reading leaves no wait behind', () => {
+    const nav = { language: 'en' };
+    let failing = true;
+    const d = deferred({
+      navigator: nav,
+      utcOffsetMinutes: () => {
+        if (failing) throw new Error('offset');
+        return 120;
+      },
+      timeZoneId: () => {
+        throw new Error('id');
+      },
+    });
+    d.listen()(); // a language is retained, no time zone
+    failing = true;
+    nav.language = 'de';
+    d.tracker.once('language', () => {});
+    expect(d.tasks).toHaveLength(1);
   });
 
   it('a restart with a whole reading reads at once and compares the zone', () => {
@@ -2265,11 +2295,13 @@ describe('EnvironmentTracker: the zone id waits (#942)', () => {
     ]);
   });
 
-  it('reset() forgets that it was pending', () => {
+  it('reset() forgets that it was pending, also for a snapshot taken before', () => {
     const d = deferred();
     d.listen();
+    const before = d.tracker.current();
     d.tracker.reset();
     expect(d.tracker.current()).toEqual({});
+    expect(before.timeZone).toBeUndefined();
     expect(d.timeZoneId).not.toHaveBeenCalled();
   });
 
@@ -2335,6 +2367,26 @@ describe('EnvironmentTracker: the zone id waits (#942)', () => {
       expect(request.mock.calls[0]?.[1]).toEqual({ timeout: 5_000 });
       off();
       expect(cancel).toHaveBeenCalledWith(7);
+    });
+
+    it('a browser that throws inside the load dispatch is reported, not thrown at the page', () => {
+      vi.stubGlobal('requestIdleCallback', () => {
+        throw new Error('polyfill');
+      });
+      const window = mkTarget();
+      const onError = vi.fn();
+      const tracker = new EnvironmentTracker(
+        {
+          window,
+          document: mkTarget({ readyState: 'loading' }),
+          scheduler: mkScheduler(),
+          utcOffsetMinutes: () => 0,
+        },
+        onError,
+      );
+      tracker.on('timezone', () => {});
+      expect(() => window.fire('load')).not.toThrow();
+      expect(onError).toHaveBeenCalledTimes(1);
     });
 
     it('a stop before load removes its listener', () => {

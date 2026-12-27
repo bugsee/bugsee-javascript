@@ -189,7 +189,11 @@ const idle = (task: () => void): (() => void) => {
 };
 
 // After `load`, so the task is not moved from the launch into the page's own loading.
-const idleAfterLoad = (env: EnvironmentEnv, task: () => void): (() => void) => {
+const idleAfterLoad = (
+  env: EnvironmentEnv,
+  task: () => void,
+  onError: (error: unknown) => void,
+): (() => void) => {
   const target = asTarget(env.window);
   if (env.document?.readyState === undefined || env.document.readyState === 'complete') {
     return idle(task);
@@ -197,8 +201,12 @@ const idleAfterLoad = (env: EnvironmentEnv, task: () => void): (() => void) => {
   if (typeof target?.addEventListener !== 'function') return idle(task);
   let cancel = (): void => target.removeEventListener?.('load', onLoad);
   const onLoad = (): void => {
-    cancel();
-    cancel = idle(task);
+    try {
+      cancel();
+      cancel = idle(task);
+    } catch (error) {
+      onError(error); // inside the page's `load` dispatch: never an uncaught error of the page
+    }
   };
   target.addEventListener('load', onLoad);
   return () => cancel();
@@ -335,6 +343,7 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
     this.#release();
     this.#language = undefined;
     this.#timeZone = undefined;
+    this.#zonePending = false;
     this.#hints = undefined;
     this.#permissions = undefined;
     this.#private = undefined;
@@ -360,7 +369,8 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
       if (this.#visibility() === 'visible') this.#refresh();
     });
     this.#arm();
-    if (this.#timeZone === undefined || this.#zonePending) {
+    // Only a first reading waits. With one retained there is something to compare, so a restart reads the whole zone.
+    if (this.#timeZone === undefined) {
       this.#publishLanguage();
       this.#publishTimeZone(false);
       this.#publishHints();
@@ -411,6 +421,7 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
   }
 
   #deferZone(): void {
+    if (!this.#running) return; // a listener of the reading above unsubscribed
     const task = (): void => {
       try {
         if (this.#zonePending) this.#publishTimeZone();
@@ -419,7 +430,8 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
       }
     };
     try {
-      this.#cancelZone = this.#env.whenIdle?.(task) ?? idleAfterLoad(this.#env, task);
+      this.#cancelZone =
+        this.#env.whenIdle?.(task) ?? idleAfterLoad(this.#env, task, (e) => this.#onError(e));
     } catch (error) {
       this.#onError(error); // no way to wait: the next refresh or `current()` reads it
     }
