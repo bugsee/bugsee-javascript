@@ -923,3 +923,170 @@ describe('a page that broke Map iteration (#913)', () => {
     expect(view()?.disconnected).toBe(true);
   });
 });
+
+// #953: the observers delay a field's mask while its document scrolls, and every scroll event collects anyway.
+describe('hold(): a scroll of the document itself', () => {
+  const setup = (extra: Record<string, unknown> = {}) => {
+    const settled = vi.fn();
+    const all = make({ settled, ...extra });
+    const el = element(rect(20));
+    all.watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(100);
+    return { ...all, settled, el };
+  };
+  const connected = () => FakeObserver.made.filter((o) => !o.disconnected && o.observed.size > 0);
+
+  it('disconnects every observer at the first call, both kinds', () => {
+    const { watch } = setup();
+    expect(connected()).toHaveLength(2);
+    watch.hold();
+    expect(connected()).toHaveLength(0);
+    watch.stop();
+  });
+
+  it('arms nothing for the collections made while it holds, whatever they moved', () => {
+    const { watch, el } = setup();
+    watch.hold();
+    const made = FakeObserver.made.length;
+    for (const top of [40, 60, 80]) {
+      el.box = rect(top);
+      watch.sync(new Map([[el, el.box]]));
+      vi.advanceTimersByTime(20);
+      watch.hold();
+    }
+    expect(FakeObserver.made).toHaveLength(made);
+    expect(connected()).toHaveLength(0);
+    watch.stop();
+  });
+
+  it('arms nothing from an arm that was already pending', () => {
+    const { watch, el } = setup();
+    el.box = rect(60);
+    watch.sync(new Map([[el, el.box]])); // schedules an arm, due in 100 ms
+    vi.advanceTimersByTime(50);
+    watch.hold();
+    const made = FakeObserver.made.length;
+    vi.advanceTimersByTime(60); // the arm is due, the hold is not over
+    expect(FakeObserver.made).toHaveLength(made);
+    watch.stop();
+  });
+
+  it('ends 100 ms after the LAST call: one fresh collection, then both kinds armed at once', () => {
+    const { watch, settled, el } = setup();
+    watch.hold();
+    for (let i = 0; i < 10; i += 1) {
+      vi.advanceTimersByTime(99);
+      watch.hold();
+    }
+    vi.advanceTimersByTime(99);
+    expect(settled).not.toHaveBeenCalled();
+    expect(connected()).toHaveLength(0);
+    settled.mockImplementation(() => {
+      expect(connected()).toHaveLength(0); // the collection comes first
+      el.box = rect(200);
+      watch.sync(new Map([[el, el.box]]));
+    });
+    vi.advanceTimersByTime(1);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(connected()).toHaveLength(2);
+    expect(live()[0]?.options?.rootMargin).toBe('-200px -290px -370px -10px'); // on the rect just collected
+    expect(vi.getTimerCount()).toBe(0); // nothing runs on
+  });
+
+  it('re-arms a field that did not move, and reports its next move', () => {
+    const { watch, moved, el } = setup();
+    watch.hold();
+    vi.advanceTimersByTime(100);
+    expect(connected()).toHaveLength(2);
+    el.box = rect(300);
+    report(el);
+    vi.advanceTimersByTime(100);
+    expect(moved).toHaveBeenCalledTimes(1);
+    watch.stop();
+  });
+
+  it('re-arms though the fresh collection throws', () => {
+    const { watch, settled } = setup();
+    settled.mockImplementation(() => {
+      throw new Error('page');
+    });
+    watch.hold();
+    vi.advanceTimersByTime(100);
+    expect(connected()).toHaveLength(2);
+    watch.stop();
+  });
+
+  it('cancels a frame it had asked for, and drops the signal that waited on it', () => {
+    let next = 0;
+    const cancelled: unknown[] = [];
+    const { watch, moved, el } = setup({
+      requestAnimationFrame: () => (next += 1),
+      cancelAnimationFrame: (handle: unknown) => void cancelled.push(handle),
+    });
+    el.box = rect(300);
+    report(el);
+    expect(next).toBe(1);
+    watch.hold();
+    expect(cancelled).toEqual([1]);
+    vi.advanceTimersByTime(500);
+    expect(moved).not.toHaveBeenCalled();
+    watch.stop();
+  });
+
+  it('is nothing with no field: no timer, no collection', () => {
+    const settled = vi.fn();
+    const { watch } = make({ settled });
+    watch.hold();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(500);
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  it('is nothing without an IntersectionObserver', () => {
+    const settled = vi.fn();
+    const { watch } = make({ settled, intersectionObserver: null });
+    watch.sync(new Map([[element(rect(20)), rect(20)]]));
+    watch.hold();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stop() ends it: no timer, no collection, and the next launch of it watches', () => {
+    const { watch, settled, el } = setup();
+    watch.hold();
+    watch.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(500);
+    expect(settled).not.toHaveBeenCalled();
+    watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(100);
+    expect(connected()).toHaveLength(2);
+    watch.stop();
+  });
+
+  it('a timer the page would not let be cleared does nothing after stop()', () => {
+    const { watch, settled } = setup();
+    watch.hold();
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {});
+    watch.stop();
+    vi.advanceTimersByTime(500);
+    expect(settled).not.toHaveBeenCalled();
+    expect(connected()).toHaveLength(0);
+    vi.restoreAllMocks();
+  });
+
+  it.each(['throwing', 'missing'])('keeps watching where setTimeout is %s: no hold without an end', (how) => {
+    const { watch } = setup();
+    vi.stubGlobal(
+      'setTimeout',
+      how === 'missing'
+        ? undefined
+        : () => {
+            throw new Error('page');
+          },
+    );
+    expect(() => watch.hold()).not.toThrow();
+    expect(connected()).toHaveLength(2);
+    vi.unstubAllGlobals();
+    watch.stop();
+  });
+});

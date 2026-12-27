@@ -60,6 +60,9 @@ export const MAX_WATCHED = 64;
 const hasBox = ({ top, left, right, bottom }: Rect): boolean => right > left && bottom > top;
 /** Move observers are rebuilt at most once per period, however often the rects change. */
 const ARM_MS = 100;
+/** A scroll's hold ends this long after its LAST event. They come 16-20 ms apart, so a few dropped ones do not end it early; ending
+ *  early costs one rebuild, no more. It is also the longest a field moved after the last event waits for the collection. */
+const HOLD_MS = 100;
 /** Corrections of a clipped field's share, per collected rect. */
 const MAX_TUNES = 4;
 
@@ -69,10 +72,12 @@ export function createSecureWatch(opts: {
   busy: () => boolean;
   /** A watched field is no longer where it was collected. */
   moved: () => void;
+  /** A hold ended: collect afresh, now. */
+  settled?: () => void;
   intersectionObserver?: Ctor | null;
   requestAnimationFrame?: Frame | null;
   cancelAnimationFrame?: Cancel | null;
-}): { sync(seen: ReadonlyMap<El, Rect>): void; stop(): void } {
+}): { sync(seen: ReadonlyMap<El, Rect>): void; hold(): void; stop(): void } {
   const Io =
     opts.intersectionObserver === undefined
       ? PinnedIntersectionObserver
@@ -97,6 +102,8 @@ export function createSecureWatch(opts: {
   let viewport = '';
   /** Collections seen: a signal older than the latest is already answered. */
   let collections = 0;
+  /** The timer that ends a hold: while there is one, nothing is observed. */
+  let held: unknown;
   let waiting: (() => void) | undefined;
   let fallback: unknown;
   // Every entry point is a page-run callback or a teardown: nothing here may throw into the page.
@@ -215,6 +222,9 @@ export function createSecureWatch(opts: {
     quietly(armStale);
   };
   const armStale = (): void => {
+    if (held !== undefined) {
+      return; // an arm that was already pending when the hold began
+    }
     for (const [el, field] of fields) {
       if (!field.stale) {
         continue;
@@ -251,6 +261,24 @@ export function createSecureWatch(opts: {
     quietly(() => field.own?.disconnect());
     quietly(() => field.clipped?.disconnect());
     field.own = field.clipped = undefined;
+  };
+  const look = (el: El): void => {
+    view ??= viewObserver();
+    view.observe(el); // nothing for an element it already observes
+  };
+  // The collection first: the observers are armed on what it read, and its own sync arms nothing while the hold stands.
+  const release = (): void => {
+    if (held === undefined) {
+      return; // stopped, with a timer the page would not let be cleared
+    }
+    quietly(() => opts.settled?.());
+    held = undefined;
+    quietly(() => {
+      for (const el of fields.keys()) {
+        look(el);
+      }
+    });
+    quietly(armStale);
   };
   const drop = (el: El): void => {
     const field = fields.get(el);
@@ -310,16 +338,43 @@ export function createSecureWatch(opts: {
           }
           stale = true;
         }
+        if (held !== undefined) {
+          return;
+        }
         for (const el of watched.keys()) {
-          view ??= viewObserver();
-          view.observe(el); // nothing for an element it already observes
+          look(el);
         }
         if (stale) {
           schedule();
         }
       });
     },
+    // The document is scrolling: each event collects anyway, and observers being rebuilt under it delay the mask (#953).
+    hold(): void {
+      if (!Io || fields.size === 0) {
+        return;
+      }
+      quietly(() => {
+        const previous = held;
+        held = setTimeout(release, HOLD_MS); // first: with no timer to end it, nothing is held
+        (held as { unref?: () => void }).unref?.();
+        if (previous !== undefined) {
+          clearTimeout(previous as number);
+          return;
+        }
+        waiting = undefined;
+        unrequest();
+        fields.forEach((field) => {
+          disarm(field);
+          restale(field);
+        });
+        view?.disconnect();
+        view = undefined;
+      });
+    },
     stop(): void {
+      quietly(() => clearTimeout(held as number));
+      held = undefined;
       waiting = undefined;
       unrequest();
       viewport = '';
