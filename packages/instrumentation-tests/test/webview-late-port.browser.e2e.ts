@@ -148,11 +148,14 @@ describe.each(ENGINES)('WebView late port - real $name', (engine) => {
     expect(first.m[0]?.k).toBe('hello');
     expect(first.m[0]?.n).toBe(CAPTURE_NONCE);
     expect(first.more).toBe(false);
+    // At once: a row left behind is still there (a later post of the secure areas would replace a leftover one).
+    const atOnce = await drain();
     await page.waitForTimeout(1200); // past a sampling tick: the queue is NOT empty, as on a slow machine
-    const second = await drain();
-    expect(second.more).toBe(false);
-    expect(second.m.filter((row) => !isBackgroundRow(row))).toEqual([]); // no hello, nor any other launch row
-    const rows = [...first.m, ...second.m].map((row) => JSON.stringify(row));
+    const later = await drain();
+    expect([atOnce.more, later.more]).toEqual([false, false]);
+    const after = [...atOnce.m, ...later.m];
+    expect(after.filter((row) => !isBackgroundRow(row))).toEqual([]); // no hello, nor any other launch row
+    const rows = [...first.m, ...after].map((row) => JSON.stringify(row));
     expect(new Set(rows).size).toBe(rows.length); // nothing was handed over twice
     await page.close();
   });
