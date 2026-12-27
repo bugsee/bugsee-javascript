@@ -273,7 +273,10 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[], asBrowser 
     const bodyStart = from + openLength;
     let first = bodyStart;
     // (in rule text only CSS's blanks: after `url(<no-break space>"` a browser reads an unquoted, bad url, not a string)
-    while (first < value.length && (asBrowser ? isCssBlank(value[first]) : /\s/.test(value[first] as string)))
+    while (
+      first < value.length &&
+      (asBrowser ? isCssBlank(value[first]) : /\s/.test(value[first] as string))
+    )
       first += 1;
     const quoteChar = value[first];
     if (quoteChar === '"' || quoteChar === "'") {
