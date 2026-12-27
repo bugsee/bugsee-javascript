@@ -298,6 +298,7 @@ export function createObscuringSource(opts: {
   // motion window is open.
   let timer: unknown;
   let until = 0;
+  let leaseUntil = 0; // the swap lease has its own deadline: the end of a motion (`until = 0`) must not cancel it
   let running = 0;
   const arm = (): void => {
     if (timer !== undefined) {
@@ -313,7 +314,7 @@ export function createObscuringSource(opts: {
         rediscover(); // once per coalesced tick, however many resizes asked
       }
       refresh();
-      if (Date.now() < until) {
+      if (Date.now() < MathMax(until, leaseUntil)) {
         arm();
       } else {
         running = 0;
@@ -331,6 +332,10 @@ export function createObscuringSource(opts: {
   let needScan = false;
   const pulse = (ms: number): void => {
     until = MathMax(until, Date.now() + ms);
+    arm();
+  };
+  const pulseLease = (ms: number): void => {
+    leaseUntil = MathMax(leaseUntil, Date.now() + ms);
     arm();
   };
   const onMotion = (event: unknown): void => {
@@ -543,7 +548,7 @@ export function createObscuringSource(opts: {
         // A field masked only by the swap lease is released when it lapses with NO mutation to say so: keep sampling until then, so the
         // page re-posts the smaller set (a posted set is what native masks by; only a pull would see the release otherwise, #884).
         if (latchSensitiveReplacements(ArrayFrom(records ?? [])).length > 0) {
-          pulse(LATCH_LEASE_MS + LEASE_LAPSE_MARGIN_MS);
+          pulseLease(LATCH_LEASE_MS + LEASE_LAPSE_MARGIN_MS);
         }
         // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
         // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).

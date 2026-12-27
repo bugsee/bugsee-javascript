@@ -4,6 +4,7 @@ import {
   isLatchLeased,
   isSensitiveInput,
   latchSensitiveInput,
+  latchSensitiveInputWhile,
 } from './sensitive-input';
 import {
   forgetRecentReplacements,
@@ -246,36 +247,100 @@ describe('what is NOT a replacement (no over-masking)', () => {
       expect(isLatchedSensitiveInput(revealed)).toBe(true);
     });
 
-    it('a lease-masked field that IS the revealed secret and is re-rendered within the lease is latched for good by its VALUE', () => {
+    it('a lease-masked BYSTANDER next to a password never latches its successor for good, by key or by value, at any rewrite count', () => {
+      const doc = documentNode();
+      const text = (id: string | undefined) => {
+        const t = input(id === undefined ? { type: 'text' } : { type: 'text', id });
+        (t as unknown as { value: string }).value = 'alice'; // prefilled, like a username
+        return t;
+      };
+      for (const id of ['t', undefined]) {
+        let previous = div(input({ type: 'password', id: 'p' }), text(id), div());
+        let last = text(id);
+        for (let i = 0; i < 6; i += 1) {
+          last = text(id);
+          const next = div(input({ type: 'password', id: 'p' }), last, div());
+          rewrite(doc, previous, next);
+          previous = next;
+          advance(60);
+        }
+        advance(3000);
+        latchSensitiveReplacements([]);
+        expect(isLatchedSensitiveInput(last)).toBe(false);
+      }
+    });
+
+    it('a value written to the revealed field AFTER the swap was matched keeps it latched past the lease (the secret is the old password)', () => {
       const doc = documentNode();
       const old = input({ type: 'password' });
       (old as unknown as { value: string }).value = 'hunter2';
+      const revealed = input({ type: 'text' });
+      const bystander = input({ type: 'text' });
+      rewrite(doc, div(old, input({ type: 'text', id: 'x' })), div(revealed, bystander));
+      advance(100);
+      (revealed as unknown as { value: string }).value = 'hunter2'; // an async framework write
+      (bystander as unknown as { value: string }).value = 'not it';
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+      expect(isLatchedSensitiveInput(bystander)).toBe(false);
+    });
+
+    it('a REAL secret and a lease-masked bystander sharing a key in one removal: the key is a real loss (the next field of that name is latched for good)', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'k' });
+      latchSensitiveInputWhile(bystander, () => true); // masked by a lease only
+      const next = input({ type: 'text', id: 'k' });
+      rewrite(doc, div(bystander, input({ type: 'password', id: 'k' }), div()), div(next));
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    });
+
+    it('a key first lost WEAKLY and then lost by a real secret within the window is a real loss', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'q' });
+      latchSensitiveInputWhile(bystander, () => true);
+      rewrite(doc, div(bystander, input({ type: 'password', id: 'other' }), div()), div());
+      advance(100);
+      const next = input({ type: 'text', id: 'q' });
+      rewrite(doc, div(input({ type: 'password', id: 'q' })), div(next));
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    });
+
+    it('a revealed field whose value cannot be read past the lease stays latched (fail closed)', () => {
+      const doc = documentNode();
+      const revealed = input({ type: 'text' });
+      rewrite(
+        doc,
+        div(input({ type: 'password' }), input({ type: 'text', id: 'x' })),
+        div(revealed, input({ type: 'text', id: 'x' })),
+      );
+      Object.defineProperty(revealed, 'value', {
+        get: () => {
+          throw new Error('hostile');
+        },
+      });
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+    });
+
+    it('a lease-masked field with NO password beside it is taken for the revealed secret, as before: re-rendered, it is latched for good', () => {
+      const doc = documentNode();
+      const old = input({ type: 'password' });
       const other = input({ type: 'text', id: 'x' });
       const revealed = input({ type: 'text' }); // keyless; its value is set AFTER the observer ran, so it is only leased by position
       rewrite(doc, div(old, other), div(revealed, input({ type: 'text', id: 'x' })));
       (revealed as unknown as { value: string }).value = 'hunter2';
-      advance(1200); // the old password is forgotten (SWAP_WINDOW_MS), the lease (LATCH_LEASE_MS) still holds
-      const again = input({ type: 'text' }); // the framework re-renders it inside the lease
-      (again as unknown as { value: string }).value = 'hunter2';
-      rewrite(doc, div(revealed), div(again));
+      advance(1200);
+      const again = input({ type: 'text' });
+      rewrite(doc, div(revealed), div(again)); // alone: a lone field for a lone field
       advance(3000);
       latchSensitiveReplacements([]);
       expect(isLatchedSensitiveInput(again)).toBe(true);
-    });
-
-    it('a lease-masked field is only remembered by value: a keyless field WITHOUT that value, re-rendered later, is released', () => {
-      const doc = documentNode();
-      const old = input({ type: 'password' });
-      (old as unknown as { value: string }).value = 'hunter2';
-      const other = input({ type: 'text', id: 'x' });
-      const leased = input({ type: 'text' });
-      rewrite(doc, div(old, other), div(leased, input({ type: 'text', id: 'x' })));
-      advance(100);
-      const unrelated = input({ type: 'text' });
-      rewrite(doc, div(leased), div(unrelated));
-      advance(3000);
-      latchSensitiveReplacements([]);
-      expect(isLatchedSensitiveInput(unrelated)).toBe(false);
     });
 
     it('a field that is latched FOR GOOD (the same field revealed) is still remembered by key when its page is removed again', () => {

@@ -258,6 +258,45 @@ describe('the secure-input latch (show-password toggle)', () => {
     }
   });
 
+  it('the end of a CSS motion inside the lease does not cancel the re-post when it lapses (#884)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    useReplacementClock(() => Date.now());
+    try {
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(): void {}
+          disconnect(): void {}
+        },
+      );
+      document.body.innerHTML = '<div id="row"><input type="password"></div>';
+      const posted: number[] = [];
+      const src = createObscuringSource({
+        document: document as never,
+        onChange: (areas) => posted.push(areas.length),
+      });
+      src.start();
+      const row = document.getElementById('row') as HTMLElement;
+      const old = row.firstElementChild as Element;
+      const form = document.createElement('div');
+      form.innerHTML = '<input type="text" name="a"><input type="text" name="b">';
+      row.appendChild(form);
+      await vi.advanceTimersByTimeAsync(0);
+      old.remove();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posted.at(-1)).toBe(2);
+      await vi.advanceTimersByTimeAsync(500);
+      document.dispatchEvent(new Event('animationstart'));
+      document.dispatchEvent(new Event('animationend')); // the last motion ended: it asks the sampler to stop
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(posted.at(-1)).toBe(0);
+      src.stop();
+    } finally {
+      useReplacementClock(undefined);
+      vi.useRealTimers();
+    }
+  });
+
   it('a password field flipped to text AND removed in the same batch, never collected, still latches its replacement (#773)', async () => {
     document.body.innerHTML = '<div id="row"><input type="password"></div>';
     const src = createObscuringSource({ document: document as never, onChange: () => undefined });
