@@ -662,6 +662,7 @@ describe('createBrowserSystemTraceProducers: recording boundaries (issue #396, B
     });
     sched.advance(1000); // the 1 s tick
     out.length = 0;
+    doc.fire('keydown'); // the user acts: fps counts continuously again
     now = 2870; // blocked since the next tick was due at 2000
     frames.splice(0).forEach((f) => {
       f();
@@ -669,7 +670,7 @@ describe('createBrowserSystemTraceProducers: recording boundaries (issue #396, B
     for (const p of wanted) p.sampleNow?.();
     expect(out.map((e) => e.name).sort()).toEqual(['fps', 'main_thread_lag_ms']); // idle has no honest end sample
     expect(out.find((e) => e.name === 'main_thread_lag_ms')?.value).toBe(870);
-    expect(out.find((e) => e.name === 'fps')?.value).toBe(0.5); // 1 frame over the 1870 ms since the last tick
+    expect(out.find((e) => e.name === 'fps')?.value).toBe(0.5); // 1 frame over the 1870 ms since the input
     expect(out.every((e) => e.hold === false)).toBe(true);
     for (const p of wanted) p.stop();
   });

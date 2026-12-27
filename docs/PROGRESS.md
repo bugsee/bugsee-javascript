@@ -10,6 +10,14 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 `DATA_OR_BLOB` allowed a quote before `data:` / `blob:`, but it is only asked of bodies whose quote is already removed. A quote that is left is part of the URL, so an over-long `url('"data:…?key=S')` or `image-set('"blob:…?key=S' 1x)` was kept whole.
 
+## 2026-12-27 — trackers: `fps` no longer runs a permanent frame loop (#914)
+
+The `requestAnimationFrame` loop ran for as long as the page was visible, 60 wake-ups a second on a static page, and was most of the SDK's idle CPU (Mac, headless, display on, ms of CPU per 10 s / wakeups per second, Chromium shell, Chromium, WebKit: no SDK 0/1, 10/7, 10/7; defaults on `main` 159/123, 246/129, 326/94; with the fix 59/19, 40/24, 59/40; fps removed 30/4, 49/9, 30/23). Not yet measured on a phone. `UiTracker` now counts in a 500 ms burst every 5 s, and continuously (one value a second) from a pointer, touch, wheel, scroll, key, `change` or `drop` event until about 1 s after the last one. The WebView bundle runs `fps` by default too (`captureSystemTraces`).
+
+Each value is still a measured rate: frames are timed first to last, a gap over 100 ms at either end of a window stays in it, and an input delivered late (blocked main thread) opens its window at the event's own `timeStamp` (trusted events only: a script can dispatch one holding any time). A run's first window starts at its first frame unless such an input proves a block, because a late first frame also means rendering had not begun (a blocking stylesheet, a tab just shown). Before that first frame only a press or a key counts as proof: Chromium holds `pointermove` and `wheel` for the next frame, so their lateness there says nothing about the thread. A window on a throttled page waits for four frames, up to 2 s. A script that scrolls the page (a ticker, a carousel) counts as the user acting: its `scroll` events cannot be told apart, so such a page is still counted continuously. What is lost: a stall with no input shows only if it overlaps a burst.
+
+Viewer (read 2026-12-27): `rendering_fps` is an `areas` chart, not `sparse`, so points 5 s apart are joined; it already drops consecutive equal values; nothing counts points or assumes one a second. The worker does not read the trace.
+
 ## 2026-12-27 — webview: a frame still loading is not read (#921)
 
 An `http(s)` iframe added after start is masked whole, unread, until its report or `load`. Design: `docs/design/webview-bridge.md`, "A frame still loading its first document".

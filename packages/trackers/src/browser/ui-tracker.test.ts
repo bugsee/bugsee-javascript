@@ -3,6 +3,7 @@ import { resetUiTracker, type UiEnv, UiTracker, uiTrackerFor } from './ui-tracke
 
 function mkTarget() {
   const listeners = new Map<string, Set<(e?: unknown) => void>>();
+  const added = new Map<string, unknown>();
   const set = (t: string) => {
     let s = listeners.get(t);
     if (s === undefined) {
@@ -12,11 +13,17 @@ function mkTarget() {
     return s;
   };
   return {
-    addEventListener: (t: string, l: (e?: unknown) => void) => void set(t).add(l),
+    addEventListener: (t: string, l: (e?: unknown) => void, options?: unknown) => {
+      set(t).add(l);
+      added.set(t, options);
+    },
+    options: (t: string) => added.get(t),
     removeEventListener: (t: string, l: (e?: unknown) => void) => void listeners.get(t)?.delete(l),
     fire: (t: string, e?: unknown) =>
       void [...(listeners.get(t) ?? [])].forEach((l) => {
-        l(e);
+        const plain =
+          typeof e === 'object' && e !== null && Object.getPrototypeOf(e) === Object.prototype;
+        l(plain ? { type: t, ...(e as object) } : e);
       }),
     count: (t: string) => listeners.get(t)?.size ?? 0,
     total: () => [...listeners.values()].reduce((n, s) => n + s.size, 0),
@@ -72,12 +79,39 @@ function mkWorld(init: { visible?: boolean } = {}) {
         f();
       }),
     pendingFrames: () => frames.length,
+    time: () => t,
     tick: () =>
       void intervals.forEach((f) => {
         f();
       }),
     cleared,
   };
+}
+
+type World = ReturnType<typeof mkWorld>;
+
+/** `ms` of a free main thread: a frame every `period` ms (50 fps by default), the 500 ms tick after it. */
+function run(w: World, ms: number, period = 20, phase = 0) {
+  for (let i = 0; i < ms; i++) {
+    w.advance(1);
+    if (w.time() % period === phase) w.frame();
+    if (w.time() % 500 === 0) w.tick();
+  }
+}
+
+/** `count` frames, one every `ms`, with no tick. */
+function frames(w: World, count: number, ms = 20) {
+  for (let i = 0; i < count; i++) {
+    w.advance(ms);
+    w.frame();
+  }
+}
+
+function watch(w: World, env: UiEnv = w.env) {
+  const t = new UiTracker(env);
+  const got: number[] = [];
+  const off = t.on('frameRate', (f) => got.push(f));
+  return { t, got, off };
 }
 
 /** The media query list the tracker asked `matchMedia` for (a missing one is a test failure, not an undefined). */
@@ -712,60 +746,769 @@ describe('UiTracker media-query stages', () => {
 });
 
 describe('UiTracker frameRate', () => {
-  it('counts rAF frames per window while visible; emits nothing before the first frame', () => {
+  it('idle: a 500 ms burst every 5 s, each point the measured rate, and no frame requested between them', () => {
     const w = mkWorld();
-    const t = new UiTracker(w.env);
-    const got: number[] = [];
-    t.on('frameRate', (f) => got.push(f));
+    const { got } = watch(w);
     expect(w.doc.count('visibilitychange')).toBe(1);
-    w.advance(1000);
-    w.tick(); // no frame yet
+    expect(w.env.scheduler.setInterval).toHaveBeenCalledWith(expect.any(Function), 500);
+    run(w, 499);
     expect(got).toEqual([]);
-    for (let i = 0; i < 3; i++) w.frame();
-    w.advance(1000);
-    w.tick();
-    expect(got).toEqual([3]);
-    w.advance(1000);
-    w.tick(); // first frameless window after frames: 0
-    w.advance(1000);
-    w.tick(); // continuing stall: quiet
-    expect(got).toEqual([3, 0]);
+    run(w, 1);
+    expect(got).toEqual([50]);
+    w.frame(); // the request in flight when the burst closed
+    const resting = w.env.requestAnimationFrame.mock.calls.length;
+    run(w, 4499);
+    expect(w.env.requestAnimationFrame.mock.calls.length).toBe(resting);
+    run(w, 501); // t = 5500: the second burst has closed
+    expect(got).toEqual([50, 50]);
+    run(w, 10_000);
+    expect(got).toEqual([50, 50, 50, 50]);
+  });
+
+  it('reports 0 once when frames stop after having flowed, and nothing before the first frame', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 20_000, 1_000_000); // rAF never fires
+    expect(got).toEqual([]);
+    run(w, 5_000);
+    const seen = got.length;
+    expect(seen).toBeGreaterThan(0);
+    run(w, 20_000, 1_000_000);
+    expect(got.slice(seen)).toEqual([0]);
   });
 
   it('rounds to one decimal and skips a zero-length window', () => {
     const w = mkWorld();
-    const t = new UiTracker(w.env);
-    const got: number[] = [];
-    t.on('frameRate', (f) => got.push(f));
-    w.frame();
-    w.frame();
-    w.frame();
+    const { got } = watch(w);
     w.tick(); // elapsed 0
     expect(got).toEqual([]);
-    w.advance(900);
-    w.tick();
-    expect(got).toEqual([3.3]);
+    for (let i = 0; i < 4; i++) {
+      w.advance(90);
+      w.frame(); // 90, 180, 270, 360
+    }
+    w.advance(180);
+    w.tick(); // 540: 3 intervals in 270 ms
+    expect(got).toEqual([11.1]);
   });
 
-  it('tears the loop down on hidden and starts a fresh window on visible', () => {
+  it('a hidden page drops the window without a point; visible again starts a fresh burst with no low value', () => {
     const w = mkWorld();
-    const t = new UiTracker(w.env);
-    const got: number[] = [];
-    t.on('frameRate', (f) => got.push(f));
-    w.frame();
+    const { got } = watch(w);
+    run(w, 200);
     w.doc.visibilityState = 'hidden';
     w.doc.fire('visibilitychange');
     expect(w.env.cancelAnimationFrame).toHaveBeenCalledTimes(1);
     expect(w.env.scheduler.clearInterval).toHaveBeenCalledTimes(1);
+    w.frame();
     w.advance(60_000);
     w.doc.visibilityState = 'visible';
     w.doc.fire('visibilitychange');
     w.doc.fire('visibilitychange'); // already running: no second loop
     expect(w.env.scheduler.setInterval).toHaveBeenCalledTimes(2);
+    expect(w.pendingFrames()).toBe(1);
+    run(w, 800);
+    expect(got).toEqual([50]);
+  });
+
+  const INPUTS = [
+    'pointerdown',
+    'pointermove',
+    'pointerup',
+    'touchstart',
+    'touchmove',
+    'touchend',
+    'wheel',
+    'keydown',
+    'keyup',
+    'change',
+    'drop',
+    'scroll',
+  ];
+
+  it.each(
+    INPUTS,
+  )('%s: continuous while it lasts and about 1 s after, one point per second', (type) => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 1_000); // one burst, then resting
+    for (let i = 0; i < 40; i++) {
+      w.win.fire(type, { timeStamp: w.time() });
+      run(w, 100);
+    }
+    expect(got).toEqual([50, 50, 50, 50, 50]); // the burst, then t = 2000, 3000, 4000, 5000
+    run(w, 1_500);
+    expect(got).toEqual([50, 50, 50, 50, 50, 50]); // and t = 6000, 1.1 s after the last input, then rest
     w.frame();
-    w.advance(1000);
+    const resting = w.env.requestAnimationFrame.mock.calls.length;
+    run(w, 3_000);
+    expect(w.env.requestAnimationFrame.mock.calls.length).toBe(resting);
+  });
+
+  it('while active an input only raises a flag: no clock read, no frame request', () => {
+    const w = mkWorld();
+    const now = vi.fn(() => w.env.now());
+    watch(w, { ...w.env, now });
+    run(w, 1_000);
+    w.win.fire('scroll', {});
+    const reads = now.mock.calls.length;
+    const armed = w.env.requestAnimationFrame.mock.calls.length;
+    for (let i = 0; i < 50; i++) w.win.fire('scroll', {});
+    expect(now.mock.calls.length).toBe(reads);
+    expect(w.env.requestAnimationFrame.mock.calls.length).toBe(armed);
+  });
+
+  it('an input right after the continuous stretch has ended starts it again', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 1_000);
+    w.win.fire('keydown', {});
+    run(w, 1_500); // t = 2500: quiet, resting
+    const seen = got.length;
+    w.win.fire('keydown', {});
+    run(w, 1_000);
+    expect(got.slice(seen)).toEqual([50]);
+  });
+
+  it('a jank that straddles two continuous windows is counted in the second', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 500);
+    w.win.fire('keydown', {});
+    const key = () => w.win.fire('keydown', {});
+    for (let i = 0; i < 10; i++) {
+      run(w, 100);
+      key();
+    }
+    expect(got).toEqual([50, 50]); // the window from 500 closed at 1500
+    run(w, 80, 1_000_000); // no frame for 80 ms
+    for (let i = 0; i < 10; i++) {
+      run(w, 100);
+      key();
+    }
+    expect(got).toEqual([50, 50, 46]);
+  });
+
+  it('continuous windows meet where the last frame was, so none reads high or low', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    for (let i = 0; i < 60; i++) {
+      w.win.fire('wheel', {});
+      run(w, 100, 30);
+    }
+    expect(new Set(got)).toEqual(new Set([33.3]));
+    expect(got.length).toBeGreaterThan(4);
+  });
+
+  it('an input stamped before the page became visible reaches back only to then', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 500);
+    w.doc.visibilityState = 'hidden';
+    w.doc.fire('visibilitychange');
+    w.advance(10_000);
+    w.doc.visibilityState = 'visible';
+    w.doc.fire('visibilitychange');
+    w.advance(1_000); // blocked right after becoming visible
+    w.win.fire('keydown', { isTrusted: true, timeStamp: 600 });
+    run(w, 500);
+    expect(got).toEqual([50, 16.7]); // 25 frames in the 1.5 s since visible
+  });
+
+  it('listens capture + passive on the window with one shared handler, and removes it', () => {
+    const w = mkWorld();
+    const { off } = watch(w);
+    for (const type of INPUTS) {
+      expect(w.win.count(type)).toBe(1);
+      expect(w.win.options(type)).toEqual({ capture: true, passive: true });
+    }
+    off();
+    expect(w.win.total()).toBe(0);
+  });
+
+  it('listens on the document when the window cannot; an input while hidden starts nothing', () => {
+    const w = mkWorld();
+    const { got } = watch(w, { ...w.env, window: {} });
+    expect(w.doc.count('keydown')).toBe(1);
+    w.doc.visibilityState = 'hidden';
+    w.doc.fire('visibilitychange');
+    w.doc.fire('keydown', { timeStamp: w.time() });
+    expect(w.pendingFrames()).toBe(1); // only the cancelled request of the first burst
+    w.frame();
+    expect(w.pendingFrames()).toBe(0);
+    expect(got).toEqual([]);
+  });
+
+  it('input delivered after a stall shows the stall: the window starts at the input, not at its delivery', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 1_000);
+    w.advance(2_000); // main thread blocked: no frame, no tick
+    w.win.fire('pointerdown', { isTrusted: true, timeStamp: 1_000 });
+    run(w, 500);
+    expect(got).toEqual([50, 10]); // 25 frames in the 2.5 s since the input
+    run(w, 1_000);
+    expect(got).toEqual([50, 10, 50]);
+  });
+
+  it('the late tick opening the due burst before the input is delivered does not hide the stall', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 4_900);
+    w.advance(2_100); // blocked across the burst due at 5000
+    w.tick(); // the overdue tick runs first and opens it
+    w.win.fire('keydown', { isTrusted: true, timeStamp: 4_900 });
+    run(w, 500);
+    expect(got).toEqual([50, 9.6]); // 25 frames in 2.6 s
+  });
+
+  it('a stall already covered by a point is not counted again', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 500); // point ending at 500
+    w.advance(1_500);
+    w.win.fire('keydown', { isTrusted: true, timeStamp: 100 });
+    run(w, 500);
+    expect(got).toEqual([50, 12.5]); // 25 frames in the 2 s since 500, not since 100
+  });
+
+  it.each([
+    ['no event', undefined],
+    ['no timeStamp', {}],
+    ['an epoch timeStamp', { isTrusted: true, timeStamp: 1.7e12 }],
+    ['a future timeStamp', { isTrusted: true, timeStamp: 9_000 }],
+    ['an ancient timeStamp', { isTrusted: true, timeStamp: -100_000 }],
+    ['a script-made event holding an old timeStamp', { isTrusted: false, timeStamp: 100 }],
+    ['a timeStamp over a minute old', { isTrusted: true, timeStamp: -61_000 }],
+  ])('input with %s starts the window now', (_name, event) => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 1_000);
+    w.win.fire('wheel', event);
+    run(w, 1_000);
+    expect(got).toEqual([50, 50]);
+  });
+
+  it('reports a clock that throws when an input arrives, and throws nothing into the dispatch', () => {
+    const w = mkWorld();
+    const errors: unknown[] = [];
+    let broken = false;
+    const t = new UiTracker(
+      {
+        ...w.env,
+        now: () => {
+          if (broken) throw new Error('clock');
+          return w.env.now();
+        },
+      },
+      (e) => errors.push(e),
+    );
+    t.on('frameRate', () => {});
+    run(w, 1_000);
+    broken = true;
+    expect(() => w.win.fire('keydown', {})).not.toThrow();
+    expect(errors).toHaveLength(1);
+  });
+
+  it.each([
+    ['the late tick first', true],
+    ['the input first', false],
+  ])('a stall before the first frame of a run shows when an input proves it (%s)', (_name, tickFirst) => {
+    const w = mkWorld();
+    const { t, got } = watch(w);
+    w.advance(3_000); // blocked from the start: no frame has ever run
+    const key = () => w.win.fire('keydown', { isTrusted: true, timeStamp: 1_000 });
+    if (tickFirst) w.tick();
+    key();
+    if (!tickFirst) w.tick();
+    expect(got).toEqual([]); // nothing to rate until a frame runs
+    expect(t.sampleFrameRate()).toBeUndefined();
+    run(w, 500);
+    expect(got).toEqual([10]); // 25 frames in the 2.5 s since the input
+  });
+
+  it.each([
+    350, 600, 2_500,
+  ])('a first frame %s ms late, with no proof of a stall, does not make the first point read low', (late) => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, late, 1_000_000); // rendering has not started (a blocking stylesheet, a tab just shown)
+    expect(got).toEqual([]);
+    run(w, 1_000);
+    expect(got).toEqual([50]);
+  });
+
+  it.each([
+    [1, 1_000],
+    [2, 500],
+    [4, 250],
+    [8, 125],
+  ])('a page throttled to %s fps reads that in its bursts, never 0', (fps, period) => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 60_000, period);
+    expect(got.length).toBeGreaterThan(8);
+    expect(new Set(got)).toEqual(new Set([fps]));
+  });
+
+  it.each([
+    [80, 50], // no frame for 80 ms before the burst closes: not a stall
+    [400, 8.3], // no frame for 400 ms: a stall, counted
+  ])('a gap of %s ms at the end of a burst reads %s', (gap, fps) => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 500);
+    run(w, 4_500 + 500 - gap); // the burst due at 5000 is running
+    run(w, gap, 1_000_000);
+    expect(got).toEqual([50, fps]);
+  });
+
+  it('a tick that follows right after another (a timer catching up) does not close a young burst', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 100);
     w.tick();
-    expect(got).toEqual([1]);
+    expect(got).toEqual([]);
+    run(w, 400);
+    expect(got).toEqual([50]);
+  });
+
+  it('frames that ran before a block stay in the window a late input lands in', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 40); // two frames, then the thread blocks
+    w.advance(2_000);
+    w.win.fire('keydown', { isTrusted: true, timeStamp: 1_000 });
+    run(w, 500);
+    expect(got).toEqual([9.7]); // 24 intervals from 20 to 2500
+  });
+
+  it('a late input after a reported 0 shows the stall, and leaves no trace on the windows after it', () => {
+    const w = mkWorld();
+    const { t, got } = watch(w);
+    run(w, 500);
+    run(w, 7_500, 1_000_000); // rendering stops: one 0, then a window waits
+    expect(got).toEqual([50, 0]);
+    expect(t.sampleFrameRate()).toBeUndefined(); // nothing to rate
+    run(w, 1_000);
+    const before = got.length;
+    w.advance(2_000);
+    w.win.fire('keydown', { isTrusted: true, timeStamp: w.time() - 2_000 });
+    run(w, 500);
+    expect(got.length).toBe(before + 1);
+    expect(got.at(-1)).toBeLessThan(15);
+    run(w, 3_000); // quiet again
+    run(w, 20_000, 1_000_000); // 0, then waiting
+    const stalled = got.length;
+    run(w, 300, 1_000_000); // still no frame
+    run(w, 6_000);
+    expect(new Set(got.slice(stalled))).toEqual(new Set([50]));
+  });
+
+  it('a subscriber that resubscribes from inside a continuous point starts clean', () => {
+    const w = mkWorld();
+    const t = new UiTracker(w.env);
+    const got: number[] = [];
+    const later: number[] = [];
+    let off = () => {};
+    off = t.on('frameRate', (f) => {
+      got.push(f);
+      if (got.length === 2) {
+        off();
+        t.on('frameRate', (v) => void later.push(v));
+      }
+    });
+    run(w, 500);
+    w.win.fire('keydown', {});
+    run(w, 1_000);
+    expect(got).toHaveLength(2);
+    run(w, 300, 1_000_000); // the new run's first frame is late
+    run(w, 1_000);
+    expect(later).toEqual([50]);
+  });
+
+  it('frames that pause while the user keeps typing, then resume, give no point divided by the pause', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 500);
+    const type = (ms: number, period: number) => {
+      for (let i = 0; i < ms / 100; i++) {
+        w.win.fire('keydown', {});
+        run(w, 100, period);
+      }
+    };
+    type(1_000, 20);
+    type(60_000, 1_000_000); // an iframe scrolled out of view: no frames, still `visible`
+    type(3_000, 20);
+    expect(got.filter((f) => f !== 0 && f !== 50)).toEqual([]);
+    expect(got.filter((f) => f === 0)).toHaveLength(1);
+    expect(got.at(-1)).toBe(50);
+  });
+
+  it('frames that resume soon after a reported 0 do not read low', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    const type = (ms: number, period: number) => {
+      for (let i = 0; i < ms / 100; i++) {
+        w.win.fire('keydown', {});
+        run(w, 100, period);
+      }
+    };
+    run(w, 500);
+    type(2_700, 1_000_000); // the 0 is out, and the window after it has just opened
+    type(3_000, 20);
+    expect(got.filter((f) => f !== 0 && f !== 50)).toEqual([]);
+  });
+
+  it('frames that resume within the window after a reported 0 are timed from the first of them', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    const key = () => w.win.fire('keydown', {});
+    run(w, 500);
+    for (let i = 0; i < 200 && !got.includes(0); i++) {
+      key();
+      run(w, 100, 1_000_000);
+    }
+    run(w, 300, 1_000_000); // still paused, before the next tick
+    for (let i = 0; i < 30; i++) {
+      key();
+      run(w, 100);
+    }
+    expect(got.filter((f) => f !== 0 && f !== 50)).toEqual([]);
+  });
+
+  it('the grace for a proven window is per window: a second stall is shown as well', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    const stall = () => {
+      w.advance(3_000);
+      w.win.fire('keydown', { isTrusted: true, timeStamp: w.time() - 2_000 });
+      w.tick(); // the overdue tick finds no frame yet
+      run(w, 1_000);
+    };
+    stall();
+    w.doc.visibilityState = 'hidden';
+    w.doc.fire('visibilitychange');
+    w.frame();
+    w.doc.visibilityState = 'visible';
+    w.doc.fire('visibilitychange');
+    const first = got.length;
+    stall();
+    expect(got[0]).toBeLessThan(20);
+    expect(got[first]).toBeLessThan(20);
+  });
+
+  it('a window proven by a late input stops waiting once ticks run with no frames', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    w.advance(3_000);
+    w.win.fire('keydown', { isTrusted: true, timeStamp: 1_000 });
+    run(w, 30_000, 1_000_000); // rendering never started
+    run(w, 3_000);
+    expect(got.length).toBeGreaterThan(0);
+    expect(new Set(got)).toEqual(new Set([50]));
+  });
+
+  it.each([
+    [1, 1_000],
+    [2, 500],
+  ])('%s fps with the user acting reads that, never 0 or a swing', (fps, period) => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    for (let i = 0; i < 200; i++) {
+      if (i % 3 === 0) w.win.fire('pointermove', {});
+      run(w, 100, period);
+    }
+    run(w, 10_000, period);
+    for (let i = 0; i < 6; i++) {
+      w.win.fire('keydown', {}); // one input, then quiet
+      run(w, 7_000, period);
+    }
+    expect(got.length).toBeGreaterThan(8);
+    expect(new Set(got)).toEqual(new Set([fps]));
+  });
+
+  it('under 1 fps with the user acting is never read as 0', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    for (let i = 0; i < 100; i++) {
+      w.win.fire('pointermove', {});
+      run(w, 300, 1_200);
+    }
+    expect(got.length).toBeGreaterThan(5);
+    expect(got.every((f) => f > 0.4 && f < 1.5)).toBe(true);
+  });
+
+  it('2 fps frames out of step with the ticks read 2 while the user acts', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    for (let i = 0; i < 100; i++) {
+      w.win.fire('pointermove', {});
+      run(w, 300, 500, 240);
+    }
+    expect(got.length).toBeGreaterThan(8);
+    expect(new Set(got)).toEqual(new Set([2]));
+  });
+
+  it('a clock that throws or answers NaN inside a frame costs that frame only', () => {
+    for (const bad of ['throw', 'nan'] as const) {
+      const w = mkWorld();
+      let broken = false;
+      const got: number[] = [];
+      const t = new UiTracker({
+        ...w.env,
+        now: () => {
+          if (!broken) return w.env.now();
+          if (bad === 'throw') throw new Error('clock');
+          return Number.NaN;
+        },
+      });
+      t.on('frameRate', (f) => got.push(f));
+      w.advance(20);
+      broken = true;
+      w.frame(); // the run's first frame
+      broken = false;
+      expect(w.pendingFrames()).toBe(1);
+      run(w, 2_000);
+      expect(got.length).toBeGreaterThan(0);
+      expect(got.every((f) => f >= 48 && f <= 50)).toBe(true);
+    }
+  });
+
+  it('one frame in a window that then has none is not rated 0', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 500);
+    run(w, 4_500, 1_000_000); // the burst opens at 5000
+    w.advance(100);
+    w.frame();
+    run(w, 1_900, 1_000_000);
+    expect(got).toEqual([50, 0.5]);
+  });
+
+  it('a requestAnimationFrame that throws once, on an input or a burst, does not stop the sampling', () => {
+    const w = mkWorld();
+    const errors: unknown[] = [];
+    let fails = 0;
+    const got: number[] = [];
+    const t = new UiTracker(
+      {
+        ...w.env,
+        requestAnimationFrame: (cb: (t: number) => void) => {
+          if (fails > 0) {
+            fails -= 1;
+            throw new Error('raf');
+          }
+          return w.env.requestAnimationFrame(cb);
+        },
+      },
+      (e) => errors.push(e),
+    );
+    t.on('frameRate', (f) => got.push(f));
+    run(w, 1_000);
+    fails = 1;
+    w.win.fire('pointermove', {});
+    expect(errors).toHaveLength(1);
+    w.win.fire('pointermove', {}); // the next input starts it
+    run(w, 1_000);
+    expect(got).toEqual([50, 50]);
+    run(w, 3_000); // resting again
+    fails = 1;
+    run(w, 6_000); // the due burst fails to arm, the one after works
+    expect(errors).toHaveLength(2);
+    expect(got.at(-1)).toBe(50);
+    expect(got).not.toContain(0);
+  });
+
+  it.each([
+    ['NaN at start', Number.NaN],
+    ['ahead at start, then stepping back', 600_000],
+  ])('a clock that was %s does not silence the bursts', (_name, first) => {
+    const w = mkWorld();
+    let bad: number | undefined = first;
+    const got: number[] = [];
+    const t = new UiTracker({ ...w.env, now: () => bad ?? w.env.now() });
+    t.on('frameRate', (f) => got.push(f));
+    bad = undefined;
+    run(w, 20_000);
+    expect(got.at(-1)).toBe(50);
+  });
+
+  it('a subscriber that resubscribes from inside a point keeps the new burst', () => {
+    const w = mkWorld();
+    const t = new UiTracker(w.env);
+    const got: number[] = [];
+    const second = (f: number) => void got.push(f);
+    let off = () => {};
+    off = t.on('frameRate', () => {
+      off();
+      t.on('frameRate', second);
+    });
+    run(w, 500);
+    run(w, 500);
+    expect(got).toEqual([50]);
+  });
+
+  it('an input dispatched from inside a point is not dropped', () => {
+    const w = mkWorld();
+    const t = new UiTracker(w.env);
+    const got: number[] = [];
+    t.on('frameRate', (f) => {
+      got.push(f);
+      if (got.length === 1) w.win.fire('keydown', {});
+    });
+    run(w, 1_500);
+    expect(got).toEqual([50, 50]);
+  });
+
+  it.each([
+    ['pointerdown', 10],
+    ['pointerup', 10],
+    ['keydown', 10],
+    ['keyup', 10],
+    ['pointermove', 50],
+    ['wheel', 50],
+    ['touchmove', 50],
+    ['touchstart', 50],
+    ['scroll', 50],
+  ])('before the first frame, a late %s gives a first point of %s: a move held for a frame is no proof', (type, fps) => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    w.advance(3_000); // no frame yet: rendering blocked by a stylesheet, or the thread by a script
+    w.win.fire(type, { isTrusted: true, timeStamp: 1_000 });
+    run(w, 1_000);
+    expect(got[0]).toBe(fps);
+  });
+
+  it('resting after a reported 0, a late pointermove is no proof either', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 500);
+    for (let i = 0; i < 200 && !got.includes(0); i++) run(w, 100, 1_000_000);
+    w.advance(2_000);
+    w.win.fire('pointermove', { isTrusted: true, timeStamp: w.time() - 2_000 });
+    run(w, 1_000);
+    expect(got.slice(got.indexOf(0) + 1)).toEqual([50]);
+  });
+
+  it('a move before the click does not hide the stall the click proves, before the first frame', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    w.advance(3_000);
+    w.win.fire('pointermove', { isTrusted: true, timeStamp: 500 });
+    w.win.fire('pointerdown', { isTrusted: true, timeStamp: 1_000 });
+    run(w, 1_000);
+    expect(got[0]).toBe(10);
+  });
+
+  it('a second late press before the first frame does not shorten the stall the first one proved', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    w.advance(3_000);
+    w.win.fire('keydown', { isTrusted: true, timeStamp: 1_000 });
+    w.win.fire('keyup', { isTrusted: true, timeStamp: 2_000 });
+    run(w, 1_000);
+    expect(got[0]).toBe(10);
+  });
+
+  it.each([
+    ['before the first frame, a move or a scroll', 0, 'scroll'],
+    ['once frames have run, a press', 1_000, 'keydown'],
+  ])('while active, %s reads no clock', (_name, warmUp, type) => {
+    const w = mkWorld();
+    const now = vi.fn(() => w.env.now());
+    watch(w, { ...w.env, now });
+    run(w, warmUp);
+    w.win.fire('pointermove', {});
+    const reads = now.mock.calls.length;
+    for (let i = 0; i < 20; i++) w.win.fire(type, {});
+    expect(now.mock.calls.length).toBe(reads);
+  });
+
+  it('once frames have run, a late pointermove does show the stall', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 1_000);
+    w.advance(2_000);
+    w.win.fire('pointermove', { isTrusted: true, timeStamp: 1_000 });
+    run(w, 500);
+    expect(got).toEqual([50, 10]);
+  });
+
+  it('reports an event whose type cannot be read instead of throwing into the dispatch', () => {
+    const w = mkWorld();
+    const errors: unknown[] = [];
+    const t = new UiTracker(w.env, (e) => errors.push(e));
+    t.on('frameRate', () => {});
+    w.win.fire('keydown', {}); // active, in a window with no frame yet
+    const hostile = {
+      get type(): never {
+        throw new Error('type');
+      },
+    };
+    const listener = () => w.win.fire('keydown', Object.create(hostile));
+    expect(listener).not.toThrow();
+    expect(errors).toHaveLength(1);
+  });
+
+  it('a stall inside a burst reads low; one before the first frame or after the last too', () => {
+    const inside = mkWorld();
+    const a = watch(inside);
+    run(inside, 5_100);
+    inside.advance(2_000);
+    inside.frame();
+    inside.tick();
+    expect(a.got).toEqual([50, 2.4]); // 5 intervals from 5020 to 7100
+
+    const after = mkWorld();
+    const b = watch(after);
+    run(after, 5_100);
+    after.advance(2_000);
+    after.tick(); // no frame since 5100
+    expect(b.got).toEqual([50, 1.9]); // 4 intervals from 5020 to 7100
+
+    const before = mkWorld();
+    const c = watch(before);
+    run(before, 5_000); // the burst opens at 5000
+    before.advance(2_000);
+    for (let i = 0; i < 5; i++) {
+      before.frame();
+      before.advance(20);
+    }
+    before.tick();
+    expect(c.got).toEqual([50, 2.4]); // 5 frames from 5000 to 7100 (no frame for 20 ms is not a stall)
+  });
+
+  it('input during a burst keeps the burst window: no short or low point', () => {
+    const w = mkWorld();
+    const { got } = watch(w);
+    run(w, 5_200);
+    w.win.fire('touchstart', { isTrusted: true, timeStamp: 5_200 });
+    run(w, 800);
+    expect(got).toEqual([50, 50]); // one point for 5000..6000
+  });
+
+  it('a frame still in flight from a closed burst neither counts nor doubles the loop', () => {
+    const w = mkWorld();
+    const { got } = watch(w, { ...w.env, cancelAnimationFrame: undefined });
+    run(w, 500); // closed; one request is still queued
+    w.win.fire('keydown', { isTrusted: true, timeStamp: 500 });
+    expect(w.pendingFrames()).toBe(2);
+    w.frame();
+    expect(w.pendingFrames()).toBe(1);
+    run(w, 1_000);
+    expect(got).toEqual([50, 50]);
+  });
+
+  it('sampleFrameRate: nothing while resting, the running window once it is 500 ms old', () => {
+    const w = mkWorld();
+    const { t } = watch(w);
+    run(w, 1_000);
+    expect(t.sampleFrameRate()).toBeUndefined();
+    w.win.fire('keydown', { timeStamp: w.time() });
+    run(w, 499);
+    expect(t.sampleFrameRate()).toBeUndefined();
+    run(w, 1);
+    expect(t.sampleFrameRate()).toBe(50);
   });
 
   it('a frame in flight from a stopped loop neither counts nor re-arms', () => {
@@ -861,9 +1604,12 @@ describe('UiTracker frameRate', () => {
       });
       const got: number[] = [];
       const off = t.on('frameRate', (f) => got.push(f));
-      w.frame();
-      vi.advanceTimersByTime(50);
-      expect(got).toHaveLength(1);
+      for (let i = 0; i < 4; i++) {
+        w.frame();
+        vi.advanceTimersByTime(10);
+      }
+      vi.advanceTimersByTime(10);
+      expect(got).toEqual([100]); // one frame interval of 10 ms
       expect(() => off()).not.toThrow();
       const t2 = new UiTracker({
         ...w.env,
@@ -890,9 +1636,12 @@ describe('UiTracker frameRate', () => {
       const t = new UiTracker({ ...w.env, scheduler: undefined, now: undefined, intervalMs: 100 });
       const got: number[] = [];
       t.on('frameRate', (f) => got.push(f));
-      w.frame();
-      vi.advanceTimersByTime(100);
-      expect(got).toEqual([10]);
+      for (let i = 0; i < 4; i++) {
+        w.frame();
+        vi.advanceTimersByTime(20);
+      }
+      vi.advanceTimersByTime(20);
+      expect(got).toEqual([50]);
     } finally {
       if (perf !== undefined) Object.defineProperty(globalThis, 'performance', perf);
       vi.useRealTimers();
@@ -1173,13 +1922,11 @@ describe('UiTracker review fixes', () => {
     expect(a.cleared).toEqual([0]); // cleared with the handle A handed out, on A
     expect(b.cleared).toEqual([]);
     expect(b.cbs).toHaveLength(1);
-    w.frame();
-    w.frame();
-    w.advance(1000);
+    frames(w, 25);
     a.cbs[0]?.(); // a stale tick from the old interval is ignored (loop guard)
     expect(got).toEqual([]);
     b.cbs[0]?.();
-    expect(got).toEqual([2]);
+    expect(got).toEqual([50]);
     resetUiTracker({ window: w.win });
   });
 
@@ -1194,12 +1941,11 @@ describe('UiTracker review fixes', () => {
     const off = t.on('frameRate', (f) => got.push(f));
     off();
     t.on('frameRate', (f) => got.push(f));
-    w.frame();
-    w.advance(1000);
+    frames(w, 25);
     cbs[0]?.(); // old loop's tick: ignored
     expect(got).toEqual([]);
     cbs[1]?.();
-    expect(got).toEqual([1]);
+    expect(got).toEqual([50]);
   });
 
   it('a tick from a loop stopped by a hidden page is ignored even when the clear is a no-op (running guard)', () => {
@@ -1265,15 +2011,14 @@ describe('UiTracker review fixes', () => {
     const t = uiTrackerFor(fresh());
     const got: number[] = [];
     t.on('frameRate', (f) => got.push(f));
-    w.frame();
+    frames(w, 10);
     uiTrackerFor(fresh());
     uiTrackerFor(fresh());
     expect(w.env.scheduler.setInterval).toHaveBeenCalledTimes(1);
     expect(w.env.scheduler.clearInterval).not.toHaveBeenCalled();
-    w.frame();
-    w.advance(1000);
+    frames(w, 15);
     w.tick();
-    expect(got).toEqual([2]); // the frame counted before the relaunches is kept
+    expect(got).toEqual([50]); // the window opened before the relaunches is the one that closed
     expect(w.doc.count('visibilitychange')).toBe(1);
     resetUiTracker({ window: w.win });
   });
@@ -1392,14 +2137,21 @@ describe('UiTracker review fixes', () => {
 describe('UiTracker sampleFrameRate (issue #396)', () => {
   it('never answers NaN for a non-finite clock', () => {
     const w = mkWorld();
-    let now = 0;
-    const t = new UiTracker({ ...w.env, now: () => now });
-    t.on('frameRate', () => {});
-    w.frame();
-    now = Number.NaN;
+    let broken: number | undefined;
+    const t = new UiTracker({ ...w.env, now: () => broken ?? w.env.now() });
+    const got: number[] = [];
+    t.on('frameRate', (f) => got.push(f));
+    frames(w, 25);
+    broken = Number.NaN;
     expect(t.sampleFrameRate()).toBeUndefined();
-    now = Number.POSITIVE_INFINITY; // would otherwise rate as a measured 0
+    w.tick();
+    broken = Number.POSITIVE_INFINITY; // would otherwise rate as a measured 0
     expect(t.sampleFrameRate()).toBeUndefined();
+    w.tick();
+    expect(got).toEqual([]);
+    broken = undefined;
+    w.tick();
+    expect(got).toEqual([50]); // the window survived the bad readings
   });
 
   it('rates the frames of the partial window so far, without consuming it', () => {
@@ -1407,15 +2159,12 @@ describe('UiTracker sampleFrameRate (issue #396)', () => {
     const t = new UiTracker(w.env);
     const got: number[] = [];
     t.on('frameRate', (f) => got.push(f));
-    w.frame();
-    w.frame();
-    w.frame();
-    w.advance(500);
-    expect(t.sampleFrameRate()).toBe(6); // 3 frames in 500 ms
+    frames(w, 26);
+    expect(t.sampleFrameRate()).toBe(50);
     expect(got).toEqual([]);
-    w.advance(500);
+    frames(w, 12, 40);
     w.tick();
-    expect(got).toEqual([3]); // the window is intact: the tick still rates all 1000 ms
+    expect(got).toEqual([37.8]); // the window is intact: 37 intervals from 20 to 1000
   });
 
   it('is undefined for a too-short window, before any frame, while hidden and with no loop', () => {
@@ -1425,15 +2174,12 @@ describe('UiTracker sampleFrameRate (issue #396)', () => {
     t.on('frameRate', () => {});
     w.advance(900);
     expect(t.sampleFrameRate()).toBeUndefined(); // no frame yet (stall or no rAF): nothing to rate
-    w.frame();
-    w.advance(-800); // window is now 100 ms
-    expect(t.sampleFrameRate()).toBeUndefined(); // too short for a rate
-    w.advance(399); // 499 ms: one millisecond short of the minimum
+    w.advance(-900);
+    frames(w, 24);
+    w.advance(39); // 499 ms of frames: one millisecond short of the minimum
     expect(t.sampleFrameRate()).toBeUndefined();
-    w.advance(1); // exactly the 500 ms minimum
-    expect(t.sampleFrameRate()).toBe(2);
-    w.advance(500);
-    expect(t.sampleFrameRate()).toBeDefined();
+    w.advance(1);
+    expect(t.sampleFrameRate()).toBe(50);
     w.doc.visibilityState = 'hidden';
     w.doc.fire('visibilitychange');
     expect(t.sampleFrameRate()).toBeUndefined();
@@ -1443,9 +2189,8 @@ describe('UiTracker sampleFrameRate (issue #396)', () => {
     const w = mkWorld();
     const t = new UiTracker(w.env);
     t.on('frameRate', () => {});
-    w.frame();
-    w.advance(1000);
-    w.tick();
+    run(w, 1_000);
+    w.win.fire('keydown', { timeStamp: w.time() });
     w.advance(500);
     expect(t.sampleFrameRate()).toBe(0);
   });
