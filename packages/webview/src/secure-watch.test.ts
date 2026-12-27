@@ -1048,6 +1048,20 @@ describe('hold(): a scroll of the document itself', () => {
     watch.stop();
   });
 
+  it('arms again after a page cleared the hold timer and a pending arm with it', () => {
+    const { watch, el } = setup();
+    watch.sync(new Map([[el, { ...el.box, top: el.box.top + 30 }]])); // moved: an arm is pending
+    vi.spyOn(globalThis, 'setTimeout').mockReturnValueOnce(0 as never);
+    watch.hold();
+    vi.restoreAllMocks();
+    vi.clearAllTimers();
+    vi.advanceTimersByTime(400); // (clearAllTimers also rewinds the fake clock)
+    watch.sync(new Map([[el, el.box]]));
+    vi.advanceTimersByTime(300);
+    expect(connected()).toHaveLength(2);
+    watch.stop();
+  });
+
   it('never throws, whatever a page made of Map.prototype.size', () => {
     const { watch } = setup();
     const size = Object.getOwnPropertyDescriptor(Map.prototype, 'size') as PropertyDescriptor;

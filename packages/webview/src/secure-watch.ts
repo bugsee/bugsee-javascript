@@ -348,6 +348,8 @@ export function createSecureWatch(opts: {
             return;
           }
           held = undefined; // the timer never came
+          clearTimeout(timer as number); // and a page that cleared it may have cleared this one, which would block the arm
+          timer = undefined;
           stale = true;
         }
         for (const el of watched.keys()) {

@@ -497,6 +497,14 @@ export function createObscuringSource(opts: {
   return {
     snapshot(): SecureArea[] {
       const now = areas();
+      try {
+        // Native may now hold another set than the one posted, so the end of a scroll hold must not compare with that one (#953).
+        if (JSONStringify(now) !== JSONStringify(sent)) {
+          sent = undefined;
+        }
+      } catch {
+        sent = undefined; // a page's own `toJSON`
+      }
       netted = false; // native has these rects now: a later failure leaves THEM stale, and is posted again
       return now;
     },

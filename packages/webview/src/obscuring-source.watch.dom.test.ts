@@ -332,6 +332,57 @@ describe("the document's own scroll (#953)", () => {
     source.stop();
   });
 
+  it('posts again at the end when a pull during the hold handed native another set', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    top = 90; // a style rule
+    expect(source.snapshot()[0]?.top).toBe(90); // native now masks there
+    top = 40; // and the rule is undone before the hold ends
+    vi.advanceTimersByTime(100);
+    expect(posts.at(-1)).toBe(40);
+    expect(posts.filter((p) => p === 40)).toHaveLength(2);
+    source.stop();
+  });
+
+  it('a pull of the set already posted costs no post at the end of the hold', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    const count = posts.length;
+    source.snapshot();
+    vi.advanceTimersByTime(100);
+    expect(posts).toHaveLength(count);
+    source.stop();
+  });
+
+  it('a pull that cannot be compared still answers, and the hold posts again', () => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    const count = posts.length;
+    Object.defineProperty(Object.prototype, 'toJSON', {
+      configurable: true,
+      value: () => {
+        throw new Error('page');
+      },
+    });
+    try {
+      expect(source.snapshot()[0]?.top).toBe(40);
+    } finally {
+      delete (Object.prototype as { toJSON?: unknown }).toJSON;
+    }
+    vi.advanceTimersByTime(100);
+    expect(posts).toHaveLength(count + 1);
+    source.stop();
+  });
+
   it('posts nothing at the end when nothing moved since the last event', () => {
     field();
     const { source, posts, settle } = make();

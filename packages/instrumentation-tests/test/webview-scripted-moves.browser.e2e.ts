@@ -390,12 +390,19 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     ])('follows a rule move made %s', async (_name, when, within) => {
       const { page, child } = await open();
       if (when === 'during') {
-        const scrolling = scroll(child, 40);
+        let over = false;
+        const scrolling = scroll(child, 100, 1).then(() => {
+          over = true;
+        });
         await page.waitForTimeout(200);
         await move(child);
-        await page.waitForTimeout(within);
         // still scrolling, so only the edge the rule moved is compared: 50 (the frame) + 150
-        expect(Math.round((await pushed(page))[0]?.left ?? -1)).toBe(200);
+        await expect
+          .poll(async () => Math.round((await pushed(page))[0]?.left ?? -1), {
+            timeout: within * 10,
+          })
+          .toBe(200);
+        expect(over).toBe(false);
         await scrolling;
       } else {
         await scroll(child);
