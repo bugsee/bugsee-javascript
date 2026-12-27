@@ -437,8 +437,11 @@ export function createObscuringComposer(opts: {
     };
     try {
       window.addEventListener(HEARING_PROBE, listen);
-      window.dispatchEvent(new Event(HEARING_PROBE));
-      window.removeEventListener(HEARING_PROBE, listen);
+      try {
+        window.dispatchEvent(new Event(HEARING_PROBE));
+      } finally {
+        window.removeEventListener(HEARING_PROBE, listen);
+      }
     } catch {
       return false;
     }
@@ -467,7 +470,7 @@ export function createObscuringComposer(opts: {
   const proven = new WeakSet<object>();
   const staleWins = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
-  /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only under `maskSilentFrames`, where the parent attaches to nothing. */
+  /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
   const noteLoad = (event: unknown): void => {
     try {
       const target = (event as { target?: unknown } | undefined)?.target as
@@ -505,7 +508,13 @@ export function createObscuringComposer(opts: {
       const onLoad = loadHandler;
       // only a FRAME's load matters here: an image load must not rescan every root
       const handler = (event: unknown): void => {
-        if ((event as { target?: { contentWindow?: unknown } }).target?.contentWindow != null) {
+        let frame = true; // unreadable: treated as a frame, whose handling reports it
+        try {
+          frame = (event as { target?: { contentWindow?: unknown } }).target?.contentWindow != null;
+        } catch {
+          // a page-defined getter must not throw out of the listener
+        }
+        if (frame) {
           onLoad(event);
         }
       };
@@ -890,6 +899,9 @@ export function createObscuringComposer(opts: {
       rememberFocus();
     } else {
       lastFocused = ''; // what was published claims no keyboard: the next frame to take focus is a change (the signature is positional, a replaced frame reads the same)
+    }
+    if (stopped) {
+      return; // an onError reached from the focus read stopped the composer
     }
     try {
       if (isTopFrame) {

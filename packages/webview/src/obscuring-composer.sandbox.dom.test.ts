@@ -1215,3 +1215,97 @@ describe('a farewell whose sandbox read fails still masks the frame, and never t
     expect(c.snapshot()).toEqual(WHOLE);
   });
 });
+
+describe('review round 5 (#879)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+
+  it('a shadow-root load whose target cannot be read is reported, never thrown into the page', async () => {
+    const root = document.body
+      .appendChild(document.createElement('div'))
+      .attachShadow({ mode: 'open' });
+    const el = root.appendChild(document.createElement('img'));
+    const errors: unknown[] = [];
+    compose({ onError: (e: unknown) => errors.push(e) });
+    await tick();
+    Object.defineProperty(el, 'contentWindow', {
+      get: () => {
+        throw new Error('page getter');
+      },
+    });
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: ErrorEvent) => {
+      uncaught.push(e.error);
+      e.preventDefault();
+    };
+    window.addEventListener('error', onUncaught);
+    el.dispatchEvent(new Event('load'));
+    window.removeEventListener('error', onUncaught);
+    expect(uncaught).toEqual([]);
+    expect(errors).toEqual([new Error('page getter')]); // unreadable: treated as a frame, so it is looked at
+  });
+
+  it('a stop() from onError while the focus baseline is read publishes nothing after it', () => {
+    const el = frame('');
+    Object.defineProperty(document, 'activeElement', { get: () => el, configurable: true });
+    let armed = false;
+    let afterStop = 0;
+    let stopped = false;
+    const c = createObscuringComposer({
+      document: document as never,
+      window: window as never,
+      isTopFrame: true,
+      onCompose: () => {
+        if (stopped) afterStop += 1;
+      },
+      onError: () => {
+        c.stop();
+        stopped = true;
+      },
+    });
+    made.push(c);
+    c.start();
+    const original = document.querySelectorAll.bind(document);
+    let reads = 0;
+    document.querySelectorAll = ((selector: string) => {
+      // the reconcile and the compose read first; the third read is the baseline's
+      if (armed && selector === 'iframe[sandbox]' && ++reads === 3) {
+        throw new Error('baseline');
+      }
+      return original(selector);
+    }) as never;
+    try {
+      armed = true;
+      c.refresh();
+    } finally {
+      document.querySelectorAll = original;
+      delete (document as unknown as { activeElement?: unknown }).activeElement;
+    }
+    expect(stopped).toBe(true);
+    expect(afterStop).toBe(0);
+  });
+
+  it('a probe whose dispatch throws leaves no listener behind', () => {
+    const added: unknown[] = [];
+    const removed: unknown[] = [];
+    const c = createObscuringComposer({
+      document: document as never,
+      window: {
+        addEventListener: (type: string, l: unknown) => {
+          if (type === '__bugsee_hearing_probe') added.push(l);
+        },
+        removeEventListener: (type: string, l: unknown) => {
+          if (type === '__bugsee_hearing_probe') removed.push(l);
+        },
+        dispatchEvent: () => {
+          throw new Error('patched');
+        },
+        getComputedStyle: window.getComputedStyle.bind(window),
+        parent: { postMessage: () => {} },
+      } as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    expect(added).toHaveLength(1);
+    expect(removed).toEqual(added);
+  });
+});
