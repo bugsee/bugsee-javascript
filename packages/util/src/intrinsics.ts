@@ -25,14 +25,26 @@ const answers = (probe: () => boolean): boolean => {
 /** A replaced `keys` / `values` walks with for-in and no own-property check. */
 const isOwnOnly = (list: (o: object) => unknown[]): boolean =>
   answers(() => list(Object.create({ inherited: 1 }) as object).length === 0);
-const isEnumerable = Object.prototype.propertyIsEnumerable;
 const ownNames = Object.getOwnPropertyNames;
+const describeOwn = Object.getOwnPropertyDescriptor;
+const define = Object.defineProperty;
+/** Adds to a list by defining the index: an assignment would hand the value to an index setter the page put on `Array.prototype`. */
+const append = <T>(list: T[], value: T): void => {
+  define(list, list.length, {
+    __proto__: null,
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  } as PropertyDescriptor);
+};
 const ownKeys = (target: object): string[] => {
   const names = ownNames(target);
   const keys: string[] = [];
   for (let i = 0; i < names.length; i += 1) {
     const name = names[i] as string;
-    if (nativeReflectApply(isEnumerable, target, [name])) keys[keys.length] = name;
+    // not `propertyIsEnumerable`: Chromium answers false for the indexes of a NodeList
+    if (describeOwn(target, name)?.enumerable) append(keys, name);
   }
   return keys;
 };
@@ -40,7 +52,7 @@ const ownValues = (target: object): unknown[] => {
   const keys = ownKeys(target);
   const values: unknown[] = [];
   for (let i = 0; i < keys.length; i += 1) {
-    values[i] = (target as Record<string, unknown>)[keys[i] as string];
+    append(values, (target as Record<string, unknown>)[keys[i] as string]);
   }
   return values;
 };
@@ -59,8 +71,7 @@ const listFrom = (
   }
   const out: unknown[] = [];
   const add = (value: unknown): void => {
-    out[out.length] =
-      map === undefined ? value : nativeReflectApply(map, thisArg, [value, out.length]);
+    append(out, map === undefined ? value : nativeReflectApply(map, thisArg, [value, out.length]));
   };
   if (typeof (source as Partial<Iterable<unknown>>)[Symbol.iterator] === 'function') {
     for (const value of source as Iterable<unknown>) add(value);
@@ -176,8 +187,8 @@ function bindTo(
 ): (...args: unknown[]) => unknown {
   return (...rest: unknown[]) => {
     const args: unknown[] = [];
-    for (let i = 0; i < first.length; i += 1) args[args.length] = first[i];
-    for (let i = 0; i < rest.length; i += 1) args[args.length] = rest[i];
+    for (let i = 0; i < first.length; i += 1) append(args, first[i]);
+    for (let i = 0; i < rest.length; i += 1) append(args, rest[i]);
     return nativeReflectApply(this, receiver, args);
   };
 }

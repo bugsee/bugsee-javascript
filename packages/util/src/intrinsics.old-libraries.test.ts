@@ -142,6 +142,51 @@ function oldBind(this: (...a: unknown[]) => unknown, receiver: unknown): () => u
   return (...args: unknown[]) => this.apply(receiver, args);
 }
 
+describe('the definitions of our own, against what a page does after load', () => {
+  it('write their lists past an index setter on Array.prototype', async () => {
+    replace(Array, 'from', oldFrom);
+    replace(Object, 'keys', oldKeys);
+    replace(Object, 'values', oldValues);
+    replace(Function.prototype, 'bind', oldBind);
+    vi.resetModules();
+    const { ArrayFrom, ObjectKeys, ObjectValues, FunctionPrototypeBind } = await import(
+      './intrinsics'
+    );
+    const set = new Set(['row']);
+    const object = { a: 'row' };
+    let got: unknown;
+    const sink = (row: unknown): void => {
+      got = row;
+    };
+    const bound = FunctionPrototypeBind.call(sink, null) as (row: string) => void;
+    const taken: unknown[] = [];
+    Object.defineProperty(Array.prototype, '0', {
+      configurable: true,
+      set: (value: unknown) => {
+        taken.push(value);
+      },
+    });
+    let results: unknown[][];
+    try {
+      bound('secret');
+      results = [ArrayFrom(set), ObjectKeys(object), ObjectValues(object)];
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+    expect(taken).toEqual([]);
+    expect(got).toBe('secret');
+    expect(results).toEqual([['row'], ['a'], ['row']]);
+  });
+
+  it('asks the descriptor what is enumerable, not `propertyIsEnumerable` (Chromium says no for a NodeList)', async () => {
+    replace(Object, 'keys', oldKeys);
+    replace(Object.prototype, 'propertyIsEnumerable', () => false);
+    vi.resetModules();
+    const { ObjectKeys } = await import('./intrinsics');
+    expect(ObjectKeys({ a: 1 })).toEqual(['a']);
+  });
+});
+
 describe('intrinsics when an old library replaced a prototype method before load', () => {
   it('startsWith takes the position', async () => {
     replace(String.prototype, 'startsWith', oldStartsWith);
