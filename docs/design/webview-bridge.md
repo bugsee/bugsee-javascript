@@ -522,6 +522,12 @@ has not seen the injected options cannot read or consume held rows, except a pag
     MUST treat incoming rects as document-absolute (not viewport).
   - **`.bugsee-show` opt-out — PORTED (slice 4):** the auto-detect secure-input selector excludes
     `.bugsee-show` so an app can keep a password/cc field visible, matching legacy.
+- **KNOWN LIMIT (#879): a sandboxed frame without `allow-scripts` is not masked.** A frame whose `sandbox` attribute lacks the
+  `allow-scripts` token can never run the frame script, so it can never report; at document start, without a native-injected
+  script, it stays legible (a password form works without JS). With `maskSilentFrames` on it IS masked whole (it never
+  reports), but the option is off for a document-start copy. Planned fix (#879): the composer always masks such a frame whole,
+  whatever the option says (the `sandbox` attribute read case-insensitively, re-evaluated on attribute mutation and navigation,
+  an unreadable attribute failing closed). Also in #879: nested silent frames under a scripted cross-origin intermediate frame.
 - **Bundle-size budget number** (TBD once slice 1 lands).
 - **Sub-frame secure-rect composition (D9 obscuring) — DONE.** Obscuring now runs in EVERY injected frame (the
   legacy `VIEWS_BUBBLE` port — `obscuring-composer.ts`): a sub-frame `postMessage`s its composed VIEWPORT rects up
