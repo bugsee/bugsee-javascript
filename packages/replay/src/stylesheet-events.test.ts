@@ -463,6 +463,7 @@ describe('a redaction never brings in a bare quote or parenthesis', () => {
       `${NESTED}a%281%29.png%3Fkey%3DSECRET`,
       `${OUT}a%281%29.png${TAIL}`,
     ],
+    ['a double quote', `"${NESTED}bob%22s.png%3Fkey%3DSECRET"`, `"${OUT}bob%22s.png${TAIL}"`],
     [
       'a quote the url already held stays',
       `"${NESTED}bob's.png%3Fkey%3DSECRET"`,
