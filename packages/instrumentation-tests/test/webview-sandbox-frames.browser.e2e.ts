@@ -195,6 +195,23 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
     }
   }, 90_000);
 
+  // Restricted, navigated and widened again in ONE task: the composer never sees the restrictive attribute, only the records' old values.
+  it('a restriction widened again in the same task still masks the document loaded under it', async () => {
+    await boot('allow-scripts');
+    try {
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([]);
+      await page.evaluate((form) => {
+        const f = document.getElementById('child') as HTMLIFrameElement;
+        f.setAttribute('sandbox', 'allow-forms');
+        f.srcdoc = `${form}<p>next</p>`;
+        f.setAttribute('sandbox', 'allow-scripts');
+      }, FORM);
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([expect.objectContaining(WHOLE)]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   it('a sandboxed frame added after launch is masked', async () => {
     await boot('allow-scripts');
     try {

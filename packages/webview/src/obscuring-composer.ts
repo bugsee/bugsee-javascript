@@ -471,7 +471,16 @@ export function createObscuringComposer(opts: {
       if (hookedRoots.has(root) || root.addEventListener === undefined) {
         continue;
       }
-      const handler = loadHandler;
+      const onLoad = loadHandler;
+      // in default mode only a FRAME's load matters here (the sandbox rule): an image load must not rescan every root
+      const handler = (event: unknown): void => {
+        if (
+          silent ||
+          (event as { target?: { contentWindow?: unknown } }).target?.contentWindow != null
+        ) {
+          onLoad(event);
+        }
+      };
       hookedRoots.set(root, handler); // weakly: the tracker holds its roots weakly too, a closure per root would pin every discarded one
       root.addEventListener('load', handler, true);
     }
@@ -487,8 +496,31 @@ export function createObscuringComposer(opts: {
   /** The window each held frame element had when it was last seen restrictive (weakly: a removed frame is not kept alive). */
   const held = new WeakMap<ComposerElement, unknown>();
   let anyHeld = false;
-  /** Whether the last compose / layout read saw a sandboxed frame: a default-mode page without one pays no query on a focus change. */
+  /** Whether the last compose saw a sandboxed frame: a default-mode page without one pays no query on a focus change. */
   let anySandboxed = false;
+  /** Does this `sandbox` value hold the `allow-scripts` token? Split on ASCII whitespace ONLY, as the browser tokenizes: a NBSP / vertical tab joins tokens into one unknown token (no scripts). */
+  const allowsScripts = (sandbox: string): boolean =>
+    sandbox
+      .toLowerCase()
+      .split(/[\t\n\f\r ]+/)
+      .includes('allow-scripts');
+  const hold = (el: ComposerElement): void => {
+    held.set(el, el.contentWindow);
+    anyHeld = true;
+  };
+  /** A restriction added and widened again before any compose read it (in one task, a navigation in between) shows only in the OLD value of a later record. */
+  const holdFromRecords = (records: ArrayLike<unknown> | undefined): void => {
+    for (const record of ArrayFrom(records ?? [])) {
+      const { attributeName, oldValue, target } = record as {
+        attributeName?: string | null;
+        oldValue?: string | null;
+        target?: ComposerElement;
+      };
+      if (attributeName === 'sandbox' && oldValue != null && !allowsScripts(oldValue)) {
+        hold(target as ComposerElement);
+      }
+    }
+  };
   const sandboxedFrames = (): Set<ComposerElement> => {
     const out = new Set<ComposerElement>();
     for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
@@ -497,17 +529,13 @@ export function createObscuringComposer(opts: {
       ) as unknown as ComposerElement[]) {
         let scripts: boolean;
         try {
-          scripts = (el.getAttribute?.('sandbox') ?? '')
-            .toLowerCase()
-            .split(/[\t\n\f\r ]+/) // ASCII whitespace ONLY, as the browser tokenizes: a NBSP / vertical tab joins tokens into one unknown token (no scripts)
-            .includes('allow-scripts');
+          scripts = allowsScripts(el.getAttribute?.('sandbox') ?? '');
         } catch {
           scripts = false;
         }
         if (!scripts) {
           out.add(el);
-          held.set(el, el.contentWindow);
-          anyHeld = true;
+          hold(el);
         }
       }
       if (anyHeld) {
@@ -1146,8 +1174,9 @@ export function createObscuringComposer(opts: {
 
   const source = createObscuringSource({
     signature: layoutSignature,
-    onDomChange: () => {
+    onDomChange: (records) => {
       framesDirty = true; // a frame may have been added or removed
+      holdFromRecords(records); // before anything reads or attaches to the frames
       syncAttachments();
     },
     document,

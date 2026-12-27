@@ -565,7 +565,9 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   frame it has seen without `allow-scripts` under the rule above for as long as it keeps that browsing context, whatever the attribute says later
   (a report unmasks it by field; a re-inserted element is judged afresh). A `load` does not release the hold: Chromium commits an already started
   navigation with the old flags. Cost: such a frame, widened and then navigated to a document that nothing reports from, stays masked whole.
-  Limit: a frame whose attribute was widened before the composer ever saw it (before launch, or in the task that inserted it) is not held. The frame's own CSP
+  A restriction added and widened again within one task is taken from the mutation records' old values. A `load` of the same document (a fragment
+  navigation) counts as a load: a reporting frame stays whole until it next reports. Limit: a restriction widened before the composer started
+  observing (before launch) is not known. The frame's own CSP
   (`Content-Security-Policy: sandbox`) is out of scope. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
   native, any value but `undefined`/`false` is ON) and to full-bundle sub-frames, so a silent frame nested in a scripted cross-origin frame is masked.
   Under `maskSilentFrames`, non-document `<object>`/`<embed>` (an image, a PDF) are masked whole too and never report (over-masking, accepted;

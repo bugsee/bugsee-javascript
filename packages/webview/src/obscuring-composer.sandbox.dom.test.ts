@@ -337,8 +337,11 @@ describe('review round 2 (#879)', () => {
     const el = frame('');
     const { c, pushed } = compose();
     expect(c.snapshot()).toEqual(WHOLE);
+    // a first gated trigger takes the baseline (a recompute leaves none, so the next check would post whatever it finds)
+    document.dispatchEvent(new Event('transitionend', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 250));
     box(el, 50, 90);
-    window.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(new Event('transitionend', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 400));
     expect(pushed[pushed.length - 1]).toEqual([
       { type: 'hidden', top: 50, left: 90, bottom: 350, right: 390 },
@@ -369,12 +372,15 @@ describe('review round 2 (#879)', () => {
 });
 
 describe('the layout gate sees a sandboxed frame (#879)', () => {
-  it('a frame that MOVES without any DOM mutation is re-pushed (a poll or scroll, never a mutation)', async () => {
+  it('a frame that MOVES without any DOM mutation is re-pushed (a finished CSS transition, never a mutation)', async () => {
     const el = frame('');
     const { c, pushed } = compose();
     expect(c.snapshot()).toEqual(WHOLE);
+    // a first gated trigger takes the baseline (a recompute leaves none, so the next check would post whatever it finds)
+    document.dispatchEvent(new Event('transitionend', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 250));
     box(el, 120, 90);
-    window.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(new Event('transitionend', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 400));
     expect(pushed[pushed.length - 1]).toEqual([
       { type: 'hidden', top: 120, left: 90, bottom: 420, right: 390 },
@@ -548,5 +554,94 @@ describe('a frame once seen sandboxed keeps the rule after the attribute is wide
     await tick();
     expect(c.snapshot()).toEqual(WHOLE);
     expect(reads).toBe(0);
+  });
+});
+
+describe('a restriction widened again before the composer could read it is taken from the mutation records (#879)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+  const reportEmpty = (el: Element) => {
+    const event = new MessageEvent('message', {
+      data: { __bugsee_secure_bubble: 1, areas: [], n: 'doc-1', q: 1 },
+    });
+    Object.defineProperty(event, 'source', { value: (el as HTMLIFrameElement).contentWindow });
+    window.dispatchEvent(event);
+  };
+
+  it('narrow, navigate, re-widen in ONE task: the load masks the frame whole (nothing will report)', async () => {
+    const el = frame('allow-scripts');
+    const { c } = compose();
+    reportEmpty(el);
+    expect(c.snapshot()).toEqual([]);
+    el.setAttribute('sandbox', 'allow-forms');
+    el.setAttribute('sandbox', 'allow-scripts');
+    await tick();
+    el.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('adding then removing the restriction in one task holds a never-reported frame', async () => {
+    const el = frame(null);
+    const { c, pushed } = compose();
+    el.setAttribute('sandbox', '');
+    el.removeAttribute('sandbox');
+    await tick();
+    expect(c.snapshot()).toEqual(WHOLE);
+    expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+  });
+
+  it('a frame inserted restrictive and widened in the same task is held, in a shadow root too', async () => {
+    const root = document.body
+      .appendChild(document.createElement('div'))
+      .attachShadow({ mode: 'open' });
+    const { c } = compose();
+    const el = frame('', root);
+    el.setAttribute('sandbox', 'allow-scripts');
+    await tick();
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('a change that never lacked allow-scripts holds nothing', async () => {
+    const el = frame(null);
+    const other = frame('allow-scripts');
+    const { c } = compose();
+    el.setAttribute('sandbox', 'allow-scripts'); // was absent
+    other.setAttribute('sandbox', 'allow-scripts allow-forms'); // had scripts
+    el.setAttribute('title', 'x');
+    el.setAttribute('title', 'y'); // an old value without the token, on another attribute
+    await tick();
+    expect(c.snapshot()).toEqual([]);
+  });
+});
+
+describe('shadow-root load listeners in default mode act only on frames (#879)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+  const countQueries = async (silent: boolean, tag: string) => {
+    const root = document.body
+      .appendChild(document.createElement('div'))
+      .attachShadow({ mode: 'open' });
+    const el = root.appendChild(document.createElement(tag));
+    if (tag === 'iframe') {
+      // jsdom gives an iframe in a shadow root no window
+      Object.defineProperty(el, 'contentWindow', { value: { parent: window } });
+    }
+    compose({ maskSilentFrames: silent });
+    await tick();
+    const original = root.querySelectorAll.bind(root);
+    let queries = 0;
+    root.querySelectorAll = ((s: string) => {
+      queries++;
+      return original(s);
+    }) as never;
+    el.dispatchEvent(new Event('load'));
+    return queries;
+  };
+
+  it('an image load inside a shadow root queries nothing', async () => {
+    expect(await countQueries(false, 'img')).toBe(0);
+  });
+  it('a frame load there, and any load under maskSilentFrames, still looks at the frames', async () => {
+    expect(await countQueries(false, 'iframe')).toBeGreaterThan(0);
+    document.body.innerHTML = '';
+    expect(await countQueries(true, 'img')).toBeGreaterThan(0);
   });
 });
