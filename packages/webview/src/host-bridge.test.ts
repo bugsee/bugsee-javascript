@@ -1989,6 +1989,73 @@ describe('createHostBridge — late attach (#838)', () => {
       expect(t.errors).toEqual([{ kind: 'stale_rows_dropped', count: 2 }]);
     });
 
+    // The two tests below pin behaviour that is ACCEPTED, not wanted. Both behave the same on the code before #863.
+    it('known limit: a held old `bye` that fails is reported to the new bridge, from inside its hello', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      const log: string[] = [];
+      let a: Bridge;
+      let launched = false;
+      let launching = false;
+      const onError = (who: string) => (e: unknown) => {
+        log.push(`${who} ${(e as Error).message}${launching ? ' while B posts its hello' : ''}`);
+        if (!launched) {
+          launched = true;
+          a.post(byeRow('A'));
+          a.end();
+          const b = t.make({ ring, onError: onError('B') });
+          launching = true;
+          b.post(hello('B'));
+          launching = false;
+        }
+      };
+      a = t.make({ ring, onError: onError('A') });
+      a.post(row('a1'));
+      a.post(row('a2'));
+      failingSink(t, ['a1', 'byeA']);
+      for (const fire of t.timers.splice(0)) fire();
+      expect(log).toEqual(['A down a1', 'B down byeA while B posts its hello']);
+      expect(t.posted.map(id)).toEqual(['a2', 'helloB']);
+    });
+
+    it('known limit: a sink that re-enters and stops the new bridge, with the old `bye` failing, puts the third hello first', () => {
+      const t = setup();
+      const ring = createPendingRing();
+      let a: Bridge;
+      let b: Bridge | undefined;
+      let c: Bridge | undefined;
+      a = t.make({
+        ring,
+        onError: () => {
+          if (b === undefined) {
+            a.post(byeRow('A'));
+            a.end();
+            b = t.make({
+              ring,
+              onError: () => {
+                if (c === undefined) {
+                  c = t.make({ ring });
+                  c.post(hello('C'));
+                }
+              },
+            });
+            b.post(hello('B'));
+          }
+        },
+      });
+      a.post(row('a1'));
+      a.post(row('a2'));
+      t.global.BugseeBridge = {
+        post: (raw) => {
+          if (id(raw) === 'a1' || id(raw) === 'byeA') throw new Error('down');
+          t.posted.push(raw);
+          if (id(raw) === 'a2') b?.end(); // a native sink never runs page code like this
+        },
+      };
+      for (const fire of t.timers.splice(0)) fire();
+      expect(t.posted.map(id)).toEqual(['a2', 'helloC', 'helloB']);
+    });
+
     it('rows the new client posts and then stops with are all delivered, in order, after the old session', () => {
       const t = setup();
       const c = relaunching(t, ['A', 'B'], {
