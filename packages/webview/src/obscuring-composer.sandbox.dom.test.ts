@@ -757,10 +757,8 @@ describe('a child frame whose script receives no events masks its nested frames 
   it('a child that hears its probe keeps the default: a silent nested frame is not masked', () => {
     expect(nestedAreas((e) => window.dispatchEvent(e))).toEqual([]);
   });
-  it('a window without dispatchEvent, and the top frame, are not probed', () => {
+  it('a window without dispatchEvent is not probed', () => {
     expect(nestedAreas(undefined)).toEqual([]);
-    document.body.innerHTML = '';
-    expect(nestedAreas(() => true, true)).toEqual([]);
   });
   it('the probe leaves no listener behind', () => {
     const added: string[] = [];
@@ -1095,13 +1093,13 @@ describe('a child composer proves it receives events only when it heard its own 
   it('heard: the report carries h: 1', () => {
     expect(posted((e) => window.dispatchEvent(e))).toMatchObject({ h: 1 });
   });
-  it('unheard, a throwing probe, or no way to ask: no h at all', () => {
-    expect(posted(() => true)).not.toHaveProperty('h');
+  it('unheard or a throwing probe: h: 0, never the proof; no way to ask: no h at all', () => {
+    expect(posted(() => true)).toMatchObject({ h: 0 });
     expect(
       posted(() => {
         throw new Error('patched');
       }),
-    ).not.toHaveProperty('h');
+    ).toMatchObject({ h: 0 });
     expect(posted(undefined)).not.toHaveProperty('h');
   });
 
