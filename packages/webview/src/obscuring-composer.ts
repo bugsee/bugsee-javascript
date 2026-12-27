@@ -982,8 +982,8 @@ export function createObscuringComposer(opts: {
       // no clock: nothing is ever held
     }
   };
-  /** Is this an empty set that native already has? (NaN, or a clock that jumped either way, answers no, and so does a set whose time is up.) */
-  const repeatsEmpty = (composed: readonly SecureArea[]): boolean => {
+  /** Is this an empty set that native already has? If so, how long its repeat waits; else 0 (also for NaN, a clock that jumped either way, and a set whose time is up). */
+  const repeatsEmpty = (composed: readonly SecureArea[]): number => {
     try {
       if (
         emptySentAt === undefined ||
@@ -991,12 +991,12 @@ export function createObscuringComposer(opts: {
         // a child's field clipped out of its frame is a set that can move
         ArrayFrom(childAreas.values()).some((areas) => areas.length !== 0)
       ) {
-        return false;
+        return 0;
       }
       const wait = emptySentAt + REPEAT_MS - DateNow();
-      return wait > 0 && wait <= REPEAT_MS;
+      return wait > 0 && wait <= REPEAT_MS ? wait : 0;
     } catch {
-      return false;
+      return 0;
     }
   };
   const cancelRepeat = (): void => {
@@ -1008,20 +1008,17 @@ export function createObscuringComposer(opts: {
     }
   };
   /** Delay such a repeat until the last post is REPEAT_MS old; false where no timer takes it. One wait at a time, never put off. */
-  const holdRepeat = (): boolean => {
+  const holdRepeat = (wait: number): boolean => {
     try {
       if (!waiting) {
         waiting = true;
-        repeatTimer = setTimeout(
-          () => {
-            if (waiting) {
-              waiting = false;
-              emptySentAt = undefined; // the delayed post goes out whatever the clock says
-              emit();
-            }
-          },
-          (emptySentAt as number) + REPEAT_MS - DateNow(),
-        );
+        repeatTimer = setTimeout(() => {
+          if (waiting) {
+            waiting = false;
+            emptySentAt = undefined; // the delayed post goes out whatever the clock says
+            emit();
+          }
+        }, wait);
       }
       return repeatTimer != null; // nothing taken: post now (a callback that runs all the same then does nothing)
     } catch {
@@ -1035,7 +1032,7 @@ export function createObscuringComposer(opts: {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
     let composed = composeOrFailClosed();
-    const repeat = isTopFrame && !stopped && repeatsEmpty(composed);
+    const repeat = isTopFrame && !stopped && repeatsEmpty(composed) !== 0;
     if (repeat) {
       // held only if a FRESH read, as a pull makes it, is empty too: the child documents reconciled and the own fields re-read
       syncAttachments();
@@ -1056,7 +1053,8 @@ export function createObscuringComposer(opts: {
     }
     try {
       if (isTopFrame) {
-        if (!(repeat && repeatsEmpty(composed) && holdRepeat())) {
+        const wait = repeat ? repeatsEmpty(composed) : 0; // looked at again: the fresh read may have found something
+        if (!(wait !== 0 && holdRepeat(wait))) {
           const out = bound(documentAbsolute(composed));
           onCompose?.(out);
           cancelRepeat(); // delivered: it carries what a waiting post would have

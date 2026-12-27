@@ -243,6 +243,18 @@ describe('a repeat of an empty set is posted later, not dropped (#911)', () => {
     expect(pushed.at(-1)).not.toEqual([]);
   });
 
+  it('the timer gets the wait that was checked, not one from a later clock read', () => {
+    const { report } = settled();
+    vi.advanceTimersByTime(250); // the wait armed there is over: native has the empty set again
+    const delays = vi.spyOn(globalThis, 'setTimeout');
+    let reads = 0;
+    const now = Date.now() + 1;
+    clockFor(() => (reads++ < 3 ? now : 1));
+    report();
+    const ours = delays.mock.calls.map(([, ms]) => ms as number).filter((ms) => ms > 100);
+    expect(ours).toEqual([248]); // 250 less the age of the last post, not 250 less a clock that reads 1
+  });
+
   it('a failing compose is never held', () => {
     const { pushed, report, from } = settled({ onError: () => {} });
     report.el.getBoundingClientRect = () => {

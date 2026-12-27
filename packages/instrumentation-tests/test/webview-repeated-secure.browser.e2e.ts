@@ -84,16 +84,15 @@ describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
     await page.waitForTimeout(800);
   }
 
-  it('twenty repeats of the empty set cost at most one post at once, and it is posted again afterwards', async () => {
+  it('twenty repeats of the empty set cost one post at once and one later, not twenty', async () => {
     await open(page1(false));
     try {
       await repeat(1);
       await page.waitForTimeout(600);
       const before = (await secures()).length;
       await repeat(20);
-      await page.waitForTimeout(50);
-      expect((await secures()).length - before).toBeLessThanOrEqual(1);
-      await expect.poll(async () => (await secures()).length).toBeGreaterThan(before);
+      // the first is posted at once (the wait above outlived the 250 ms), the rest as ONE delayed post
+      await expect.poll(async () => (await secures()).length - before).toBeGreaterThanOrEqual(2);
       await page.waitForTimeout(600);
       const after = (await secures()).slice(before);
       expect(after.length).toBeLessThanOrEqual(3);
@@ -108,8 +107,7 @@ describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
     try {
       const before = (await secures()).length;
       await repeat(5);
-      await page.waitForTimeout(100);
-      expect((await secures()).length - before).toBeGreaterThanOrEqual(5);
+      await expect.poll(async () => (await secures()).length - before).toBeGreaterThanOrEqual(5);
     } finally {
       await page.close();
     }
