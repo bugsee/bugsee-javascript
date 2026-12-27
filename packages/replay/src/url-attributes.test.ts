@@ -567,6 +567,29 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     }
   });
 
+  const LONG = 'x'.repeat(8200);
+  it.each([
+    ['url(), a double quote inside single', `a:url('"data:${LONG}?key=SECRET1')`, `a:url('${R}')`],
+    ['url(), a single quote inside double', `a:url("'data:${LONG}?key=SECRET1")`, `a:url("${R}")`],
+    [
+      'an image-set() string',
+      `a:image-set('"blob:${LONG}?key=SECRET1' 1x)`,
+      `a:image-set('${R}' 1x)`,
+    ],
+    ['a string that never closes', `a:url("'data:${LONG}?key=SECRET1`, `a:url("${R}`],
+    ['a short string that never closes', `a:url("'data:x?key=SECRET1`, `a:url("${R}`],
+  ])('#869: a body starting with a quote is not a data: / blob: URL: %s', (_label, input, expected) => {
+    expect(scrubbed(input)).toBe(expected);
+  });
+
+  it.each([
+    ['double quoted', `a:url("  data:image/svg+xml,${LONG}")`],
+    ['image-set, single quoted', `a:image-set(' blob:${LONG}' 1x)`],
+    ['upper case', `a:url("DATA:image/png,${LONG}")`],
+  ])('#869: an over-long inline image with leading blanks is still kept: %s', (_label, input) => {
+    expect(scrubbed(input)).toBe(input);
+  });
+
   it.each([
     ['a CSS-escaped parameter name', 'a:url("/p?\\6b ey=SECRET1")'],
     ['an escaped name after a normal secret', 'a:url("/p?code=SECRET2&\\6b ey=SECRET1")'],

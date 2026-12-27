@@ -103,7 +103,7 @@ const OPENER_WINDOW = 8 * 9 + 2 + 1;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const ABSOLUTE_URL = /^(?:[a-z][a-z0-9+.-]*:)+\/\//i; // (`https://`, `filesystem:https://`)
-const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
+const DATA_OR_BLOB = /^\s*(?:data|blob):/i; // of a body with its quote already removed: one that is left is part of the URL
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
 const MAX_CSS_URL_CHARS = 8192;
 
@@ -128,7 +128,7 @@ function scrubCssUrl(body: string): string {
 }
 
 function scrubUrl(value: string): string {
-  if (/^\s*(?:data|blob):/i.test(value)) {
+  if (DATA_OR_BLOB.test(value)) {
     return value;
   }
   // always the full sanitizer: a value with no query / fragment / matrix / userinfo can still hold a JWT or `sk_live_` in its path
