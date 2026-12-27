@@ -612,3 +612,32 @@ describe('a report that says its script receives no events keeps the frame whole
     });
   });
 });
+
+// MooTools, loaded before our late-injected script, replaces `window.Event` with one that throws on a type string (#907).
+describe('a page that replaced window.Event', () => {
+  const replaced = () =>
+    vi.stubGlobal('Event', (): never => {
+      throw new TypeError('not the platform Event');
+    });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is not taken for a page that receives no events', () => {
+    replaced();
+    const parser = noScripts(); // only the probe can then tell this page from one that runs no scripts
+    const { c } = compose();
+    expect(c.snapshot()).toEqual([]);
+    parser.mockRestore();
+  });
+
+  it('a child frame still answers for its own document', () => {
+    replaced();
+    compose({
+      isTopFrame: false,
+      window: windowWith((e) => window.dispatchEvent(e), { parent: window }),
+    });
+    const stamp = (document as unknown as Record<symbol, () => boolean>)[
+      Symbol.for('__bugsee_frame_script')
+    ];
+    expect(stamp?.()).toBe(true);
+  });
+});

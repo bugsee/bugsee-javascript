@@ -688,8 +688,9 @@ describe('review round 3 (#879)', () => {
       let reads = 0;
       Object.defineProperty(bad, 'contentWindow', {
         get: () => {
-          // only the FIRST read (the record's) throws, so the report below is that path's, not a later compose's
-          if (reads++ === 0) {
+          // only the FIRST read (the record's: the platform's read, then the element's own) throws, so the report below is
+          // that path's, not a later compose's
+          if (reads++ < 2) {
             throw new Error('hostile window');
           }
           return null;
@@ -1225,8 +1226,9 @@ describe('review round 5 (#879)', () => {
     const original = document.querySelectorAll.bind(document);
     let reads = 0;
     document.querySelectorAll = ((selector: string) => {
-      // the reconcile and the compose read first; the third read is the baseline's
-      if (armed && selector === 'iframe[sandbox]' && ++reads === 3) {
+      // the reconcile and the compose read first; the third read is the baseline's (tried twice: the platform's way,
+      // then the document's own)
+      if (armed && selector === 'iframe[sandbox]' && (++reads === 3 || reads === 4)) {
         throw new Error('baseline');
       }
       return original(selector);

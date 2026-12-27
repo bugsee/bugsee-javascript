@@ -8,6 +8,9 @@
 // checkable JSON Schema (`packages/webview/bridge-protocol.schema.json`), and (b) the exact semantic round-trips
 // native must implement. The schema + this scenario together define the wire contract the native receiver
 // consumes; if this is green, a conforming native receiver can be written against the same schema.
+// First, before the SDK: the SDK reads a frame's `contentWindow` through the platform getter (#907), and this jsdom
+// harness stands a sub-frame's window in as the element's own property.
+import '../../webview/src/frame-stand-ins.test-helper';
 import {
   type Bugsee,
   encode,

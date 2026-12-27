@@ -1,4 +1,5 @@
 import { ArrayFrom } from '@bugsee/util';
+import { frameDocument, frameWindow, MapCtor, SetCtor } from './dom-reads';
 
 // Same-origin child frames that no script of ours bubbled for (#856).
 //
@@ -46,7 +47,7 @@ export interface FrameAttachments {
 
 const readDocument = (frame: AttachableFrame): { doc: unknown; root: unknown } | undefined => {
   try {
-    const doc = frame.contentDocument;
+    const doc = frameDocument(frame);
     if (doc == null) {
       return undefined;
     }
@@ -64,7 +65,7 @@ export function createFrameAttachments(opts: {
   /** An attachment was stopped because its frame is still there but its document turned UNREADABLE (a cross-origin one committed): the frame is masked whole until that document reports. */
   stale?(win: unknown): void;
 }): FrameAttachments {
-  const entries = new Map<unknown, Entry>();
+  const entries = new MapCtor<unknown, Entry>();
 
   const stopEntry = (win: unknown): void => {
     const entry = entries.get(win);
@@ -78,11 +79,12 @@ export function createFrameAttachments(opts: {
 
   return {
     sync(frames) {
-      const seen = new Set<unknown>();
-      const present = new Set<unknown>();
+      const seen = new SetCtor<unknown>();
+      const present = new SetCtor<unknown>();
       const live: Array<{ win: unknown; read: { doc: unknown; root: unknown } }> = [];
-      for (const frame of frames) {
-        const win = frame.contentWindow;
+      for (let f = 0; f < frames.length; f += 1) {
+        const frame = frames[f] as AttachableFrame;
+        const win = frameWindow(frame);
         const read = win == null ? undefined : readDocument(frame);
         if (win != null) {
           present.add(win);
@@ -91,7 +93,7 @@ export function createFrameAttachments(opts: {
           continue;
         }
         seen.add(win);
-        live.push({ win, read });
+        live[live.length] = { win, read };
       }
       // the attachments of frames that are gone (or turned unreadable) go FIRST: a frame swapped for another in one batch at the cap must not
       // count the leaving one against it
@@ -104,7 +106,8 @@ export function createFrameAttachments(opts: {
         }
       }
       let unattached = false;
-      for (const { win, read } of live) {
+      for (let i = 0; i < live.length; i += 1) {
+        const { win, read } = live[i] as (typeof live)[number];
         const entry = entries.get(win);
         if (entry !== undefined) {
           if (entry.doc === read.doc && entry.root === read.root) {

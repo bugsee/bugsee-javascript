@@ -928,3 +928,32 @@ describe('getShadowTracker()', () => {
     expect(seq).toBeGreaterThan(0);
   });
 });
+
+describe('a tracker made after the page shadowed Set (#907)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('still keeps its subscribers: a child realm’s tracker is made long after load', () => {
+    const NativeSet = Set;
+    // (an immutable set: `add` answers a new one, and nothing throws)
+    vi.stubGlobal(
+      'Set',
+      class {
+        add(): unknown {
+          return new NativeSet();
+        }
+      },
+    );
+    class Host {
+      attachShadow(_init: unknown): object {
+        return { nodeType: 11 };
+      }
+    }
+    const tracker = createShadowTracker({ proto: Host.prototype as never });
+    vi.stubGlobal('Set', NativeSet);
+    const seen: unknown[] = [];
+    tracker.subscribe((root) => seen.push(root));
+    tracker.ensure();
+    new Host().attachShadow({ mode: 'open' });
+    expect(seen).toHaveLength(1);
+  });
+});
