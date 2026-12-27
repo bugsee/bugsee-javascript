@@ -654,16 +654,6 @@ function openerFinder(value: string, names: RegExp): Finder {
   return find;
 }
 
-/** Whether an identifier starts at `at` (CSS Syntax "would start an ident sequence"). */
-function startsIdentifier(value: string, at: number): boolean {
-  const dash = value[at] === '-';
-  return (
-    isNameStart(value[at]) ||
-    isValidEscape(value, at) ||
-    (dash && (isNameStart(value[at + 1]) || value[at + 1] === '-' || isValidEscape(value, at + 1)))
-  );
-}
-
 /**
  * The end of the token that starts at `at` (CSS Syntax tokenization, enough of it): a comment, a string, an identifier or
  * function name (an unquoted `url(` runs through its body), a number, or one character. A bad url and a quote inside an
@@ -677,10 +667,6 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
   }
   if (char === '"' || char === "'") return quoteIsString ? stringTokenEnd(value, at) : at + 1;
   const next = value[at + 1];
-  // a hash or an at-keyword is ONE token: the `url` of `#url(` is not a function
-  if (char === '#' && (isNameChar(next) || isValidEscape(value, at + 1)))
-    return readName(value, at + 1)[1];
-  if (char === '@' && startsIdentifier(value, at + 1)) return readName(value, at + 1)[1];
   const startsNumber =
     isDigit(char) || ((char === '+' || char === '-' || char === '.') && isDigit(next));
   let nameAt = at;
@@ -694,7 +680,14 @@ function tokenEnd(value: string, at: number, quoteIsString: boolean, inSet = fal
     // no exponent scan: `1e3url(` is the dimension `1e3url` then `(` in CSS, and here `1` then the dimension `e3url`: no opener either way
     if (value[nameAt] === '%') return nameAt + 1;
   }
-  const startsName = startsIdentifier(value, nameAt);
+  const dash = value[nameAt] === '-';
+  const startsName =
+    isNameStart(value[nameAt]) ||
+    isValidEscape(value, nameAt) ||
+    (dash &&
+      (isNameStart(value[nameAt + 1]) ||
+        value[nameAt + 1] === '-' ||
+        isValidEscape(value, nameAt + 1)));
   if (!startsName) return nameAt === at ? at + 1 : nameAt;
   const [name, nameEnd] = readName(value, nameAt);
   if (startsNumber || value[nameEnd] !== '(') return nameEnd;

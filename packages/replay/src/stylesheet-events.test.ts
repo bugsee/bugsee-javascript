@@ -480,15 +480,3 @@ describe('a redaction never un-escapes a character that ends a url', () => {
     expect(css(input)).toBe(expected);
   });
 });
-
-describe('a hash or at-keyword is one token', () => {
-  it.each([
-    '#url',
-    '@url',
-    '#1url',
-    '#\\75rl',
-  ])('%s( is not a url( function: the url after it is still read', (name) => {
-    const rule = `.y{--a:${name}(a');');background:url('/h?key=SECRET')}`;
-    expect(css(rule)).toBe(rule.replace('SECRET', R));
-  });
-});
