@@ -50,7 +50,7 @@ const compose = (extra: Record<string, unknown> = {}) => {
 };
 const WHOLE = [{ type: 'hidden', ...rect }];
 
-describe('a sandboxed frame without allow-scripts is always masked whole (#879)', () => {
+describe('a sandboxed frame without allow-scripts is masked whole until its window reports, in every mode (#879)', () => {
   for (const sandbox of ['', 'allow-same-origin', 'allow-forms allow-popups', '  allow-modals ']) {
     it(`sandbox="${sandbox}" is masked whole with maskSilentFrames OFF`, () => {
       frame(sandbox);
@@ -264,6 +264,107 @@ describe('the keyboard flag of a sandboxed frame (#879)', () => {
     window.dispatchEvent(new Event('blur'));
     await new Promise((r) => setTimeout(r, 30));
     expect(pushed[pushed.length - 1]).toEqual([{ type: 'text', ...rect, focused: true }]);
+  });
+});
+
+describe('review round 2 (#879)', () => {
+  it('a farewell or load of a NON-sandboxed frame never marks it stale, even with a sandboxed frame beside it (default mode)', () => {
+    const plain = frame(null);
+    frame('allow-forms');
+    const { c, pushed } = compose();
+    const bubble = (source: unknown, bye: boolean) => {
+      const event = new MessageEvent('message', {
+        data: bye
+          ? { __bugsee_secure_bubble_bye: 1, n: 'doc-p' }
+          : {
+              __bugsee_secure_bubble: 1,
+              areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
+              n: 'doc-p',
+              q: 1,
+            },
+      });
+      Object.defineProperty(event, 'source', { value: source });
+      window.dispatchEvent(event);
+    };
+    bubble((plain as HTMLIFrameElement).contentWindow, false);
+    const before = c.snapshot();
+    const count = pushed.length;
+    bubble(null, true);
+    plain.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual(before);
+    expect(pushed.length).toBe(count);
+  });
+
+  it('default mode: focus moving in and out of a PLAIN frame beside a sandboxed one pushes nothing', async () => {
+    const plain = frame(null) as HTMLElement;
+    plain.tabIndex = 0;
+    frame('allow-forms');
+    let active: Element | null = document.body;
+    Object.defineProperty(document, 'activeElement', { get: () => active, configurable: true });
+    try {
+      const { pushed } = compose();
+      const event = new MessageEvent('message', {
+        data: {
+          __bugsee_secure_bubble: 1,
+          areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
+        },
+      });
+      Object.defineProperty(event, 'source', {
+        value: (plain as unknown as HTMLIFrameElement).contentWindow,
+      });
+      window.dispatchEvent(event); // the plain frame has reported: frames() now lists it
+      const count = pushed.length;
+      active = plain;
+      window.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 30));
+      active = document.body;
+      window.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(pushed.length).toBe(count);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).activeElement;
+    }
+  });
+
+  it('an attribute that reads as null fails closed (masked whole)', () => {
+    const el = frame('allow-scripts');
+    el.getAttribute = (() => null) as never;
+    const { c } = compose();
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('a sandboxed frame that moves only SIDEWAYS is re-pushed', async () => {
+    const el = frame('');
+    const { c, pushed } = compose();
+    expect(c.snapshot()).toEqual(WHOLE);
+    box(el, 50, 90);
+    window.dispatchEvent(new Event('scroll'));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(pushed[pushed.length - 1]).toEqual([
+      { type: 'hidden', top: 50, left: 90, bottom: 350, right: 390 },
+    ]);
+  });
+
+  it('default mode: focus moving in and out of an ordinary frame pushes nothing and queries nothing', async () => {
+    const plain = frame(null) as HTMLElement;
+    plain.tabIndex = 0;
+    const { pushed } = compose();
+    const count = pushed.length;
+    const original = document.querySelectorAll.bind(document);
+    let queries = 0;
+    document.querySelectorAll = ((s: string) => {
+      queries++;
+      return original(s);
+    }) as never;
+    try {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      document.querySelectorAll = original as never;
+    }
+    expect(pushed.length).toBe(count);
+    expect(queries).toBe(0);
   });
 });
 

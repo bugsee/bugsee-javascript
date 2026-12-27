@@ -477,8 +477,11 @@ export function createObscuringComposer(opts: {
     }
   };
   /** The `<iframe sandbox>` elements (document and known shadow roots) whose sandbox lacks the `allow-scripts` token (#879): such a frame can never run a
-   *  frame script, so it can never report. Masked whole ALWAYS, whatever `maskSilentFrames` says. Case-insensitive, whitespace-split; an attribute that
-   *  cannot be read fails closed. One attribute-selector query per root. */
+   *  frame script wherever nothing is injected (Android / Chromium), so it never reports; where native injects one anyway (iOS) it does. Masked whole until its
+   *  current window reports, in EVERY mode (whatever `maskSilentFrames` says). Split on ASCII whitespace, case-insensitive; an attribute that cannot be read
+   *  (or is null) fails closed. One attribute-selector query per root. */
+  /** Whether the last compose / layout read saw a sandboxed frame: a default-mode page without one pays no query on a focus change. */
+  let anySandboxed = false;
   const sandboxedFrames = (): Set<ComposerElement> => {
     const out = new Set<ComposerElement>();
     for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
@@ -525,8 +528,8 @@ export function createObscuringComposer(opts: {
   const focusedFrames = (): string => {
     let out = '';
     let i = 0;
-    for (const el of [...frames(), ...(silent ? silentEmbeds() : []), ...sandboxedFrames()]) {
-      // (a sandboxed frame is listed twice when frames() holds it too: only the signature matters)
+    // (default mode signs only the sandboxed frames: a plain frame's focus is not this mode's concern; under `maskSilentFrames` a sandboxed frame is listed twice, which only the signature sees)
+    for (const el of [...(silent ? [...frames(), ...silentEmbeds()] : []), ...sandboxedFrames()]) {
       if (isActiveElement(el)) {
         out += `${i},`;
       }
@@ -564,6 +567,7 @@ export function createObscuringComposer(opts: {
     }
     const list = frames();
     const sandboxed = sandboxedFrames();
+    anySandboxed = sandboxed.size > 0;
     const hosts = lazyHosts();
     let wholeFrame = attachFailed; // a readable child we could not attach to is an unmasked one
     let wholeFocus = false; // an unplaced child held (or, never read, may have held) the focused field
@@ -1087,6 +1091,7 @@ export function createObscuringComposer(opts: {
     const parts: Array<number | string> = [attachFailed ? 'f' : ''];
     const list = frames();
     const sandboxed = sandboxedFrames();
+    anySandboxed = sandboxed.size > 0;
     if (silent) {
       for (const el of silentEmbeds()) {
         const r = el.getBoundingClientRect();
@@ -1294,8 +1299,8 @@ export function createObscuringComposer(opts: {
           const onFocusMoved = (): void => {
             setTimeout(() => {
               // only a CHANGE of which frame element holds the focus is worth a push (every in-page field focus fires these events too)
-              if (stopped) {
-                return;
+              if (stopped || (!silent && !anySandboxed)) {
+                return; // (a default-mode page with no sandboxed frame pays no query for a focus change)
               }
               let now: string;
               try {
