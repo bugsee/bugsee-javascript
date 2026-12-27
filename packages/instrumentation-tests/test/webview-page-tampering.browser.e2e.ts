@@ -258,7 +258,7 @@ describe.each(ENGINES)('a page that tampers with the platform - real $name', (en
     ],
     [
       'a Set whose `add` returns a new one (Immutable)',
-      'const Set = function () { return { add() { return this; }, has: () => false }; };',
+      'const Set = function () { return { add() { return new Set(); }, has: () => false, [Symbol.iterator]: () => [][Symbol.iterator]() }; };',
     ],
   ];
   it.each(SHADOWING)('%s: the same rects, nothing more masked', async (_name, code) => {
@@ -278,6 +278,32 @@ describe.each(ENGINES)('a page that tampers with the platform - real $name', (en
     ).toBe('0');
     expect(rounded(await pushed(page))).toEqual(before.push);
     expect(rounded(await pulled(page))).toEqual(before.pull);
+    await page.close();
+  });
+
+  // a child realm's shadow tracker is made when the frame is attached to, which is after the page's script ran
+  it.each(
+    SHADOWING,
+  )('%s: a frame added afterwards, then a shadow root in it', async (_name, code) => {
+    const page = await boot();
+    await page.addScriptTag({ content: code });
+    const fields = async (): Promise<number> => (await pushed(page)).length;
+    const before = await fields();
+    await page.evaluate(
+      `document.querySelector('body').insertAdjacentHTML('beforeend', '<iframe srcdoc="<div style=width:200px;height:60px;overflow:hidden></div>"></iframe>')`,
+    );
+    await page.waitForTimeout(500);
+    expect(await fields()).toBe(before);
+    await page.evaluate('window.__posts.length = 0');
+    // (no record in any observed tree: only the tracker's own notice can find this root)
+    await page.evaluate(
+      `(() => { const d = document.querySelectorAll('iframe')[1].contentDocument; d.querySelector('div').attachShadow({ mode: 'open' }).innerHTML = '<input type="password" style="display:block;width:100px;height:20px">'; })()`,
+    );
+    await page.waitForTimeout(400);
+    expect(
+      await read(page, 'window.__posts.filter((p) => p.indexOf(\'"secure"\') >= 0).length > 0'),
+    ).toBe('true');
+    expect(await fields()).toBe(before + 1);
     await page.close();
   });
 

@@ -8,7 +8,7 @@ import {
   ReflectGet,
   ReflectGetOwnPropertyDescriptor,
 } from '@bugsee/util';
-import { deref, isConnected, queryAll } from './dom-reads';
+import { deref, isConnected, queryAll, SetCtor } from './dom-reads';
 
 // Shadow-root tracking for the obscuring source.
 //
@@ -91,7 +91,7 @@ export function createShadowTracker(opts: {
   const { onError } = opts;
   const known = new WeakSet<object>();
   let refs: Ref[] = [];
-  const listeners = new Set<RootListener>();
+  const listeners = new SetCtor<RootListener>();
   let wrapper: unknown;
   let installFailed = false;
   let wraps = 0;
