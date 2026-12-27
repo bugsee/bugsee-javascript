@@ -207,6 +207,14 @@ export interface BugseeWebViewLaunchOptions {
   /** Capture network (fetch/xhr/sendBeacon/websocket/sse/webtransport). Default true. */
   captureNetwork?: boolean;
   /**
+   * Mask every frame whose script has not reported as a whole, until it reports (#856). Native sets it for a copy it EVALUATES into a page whose frames
+   * loaded earlier (they have no frame script); a document-start copy leaves it off. Default false. Masking fails closed: any value that is
+   * not the boolean `false` turns it ON. A same-origin readable frame is masked finer by the parent-side attachment; a cross-origin one without
+   * a script is masked as a whole rect; a frame that navigates is masked again until its new document reports; an iframe inside a CLOSED
+   * shadow root attached before launch cannot be found.
+   */
+  maskSilentFrames?: boolean;
+  /**
    * Capture WebSocket connections: a leaf switch UNDER `captureNetwork` (it has no effect while `captureNetwork` is off). Default true;
    * `false` turns it off (and so does any non-boolean value, reported through `onError`, like every capture switch: fail closed), and then the page's `WebSocket` constructor is never wrapped. A launch option of this SDK, not a
    * native option key: hosts map their per-source setting onto it.
@@ -1388,6 +1396,10 @@ function launchCore(
       document: domDocument as unknown as ComposerDocument,
       ...(win !== undefined ? { window: win as unknown as ComposerWindow } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      // masking fails closed: anything but an explicit `false` (or absent) turns the silent-frame mask on
+      ...(options.maskSilentFrames !== undefined && options.maskSilentFrames !== false
+        ? { maskSilentFrames: true }
+        : {}),
       seq,
     });
   }

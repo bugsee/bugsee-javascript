@@ -144,6 +144,7 @@ const RESET_OPTIONS: readonly string[] = [
   'flushTimeoutMs',
   'gpuInfoType',
   'injectTraceMeta',
+  'maskSilentFrames', // WebView only: a top-launch masking switch of the page copy; a relaunch (node/electron) never carries it
   'instanceIdentity',
   'latePortToken',
   'jsProfilingDocumentPolicy',
