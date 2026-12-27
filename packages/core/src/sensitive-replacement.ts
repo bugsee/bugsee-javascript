@@ -113,6 +113,43 @@ const openShadowRootOf = (el: unknown): unknown => {
 };
 
 /**
+ * The platform's `NodeList.prototype.length` getter, bound at load. The lists of a mutation record and of a query are read by index
+ * and this length, never iterated: a page (or a polyfill) may replace how a list iterates, and a list read as empty hides a field.
+ */
+const nativeListLength: ((this: unknown) => unknown) | undefined = (() => {
+  try {
+    const proto = (globalThis as unknown as { NodeList?: { prototype?: object } }).NodeList
+      ?.prototype;
+    return proto === undefined
+      ? undefined
+      : (ObjectGetOwnPropertyDescriptor(proto, 'length')?.get as (() => unknown) | undefined);
+  } catch {
+    return undefined;
+  }
+})();
+
+/** How many entries a list holds: by the platform's getter, or by the list's own `length` where it is no platform list. */
+export const listLength = (list: ArrayLike<unknown>): number => {
+  if (nativeListLength !== undefined) {
+    try {
+      return nativeListLength.call(list) as number;
+    } catch {
+      // not a NodeList (an array, a fake)
+    }
+  }
+  return list.length;
+};
+
+/** `out` with the entries of `list` after its own. */
+const appendListed = (out: unknown[], list: ArrayLike<unknown>): unknown[] => {
+  const count = listLength(list);
+  for (let i = 0; i < count; i += 1) {
+    out[out.length] = list[i];
+  }
+  return out;
+};
+
+/**
  * The inputs of a node's LIGHT tree: the node itself if it is one, and what it holds. Read the platform's way first (a wrapper
  * whose own `querySelectorAll` was redefined, to return nothing or to throw, cannot hide them), then through the node's own method
  * (a node that is not an Element, a shadow root, a fake). Throws if neither can read it.
@@ -124,13 +161,13 @@ const lightInputsIn = (node: unknown): unknown[] => {
   const found = isInput(node) ? [node] : [];
   if (nativeQuery !== undefined && isElementNode(node)) {
     try {
-      return [...found, ...ArrayFrom(nativeQuery.call(node, 'input'))];
+      return appendListed(found, nativeQuery.call(node, 'input'));
     } catch {
       // not an Element (a text node, a fragment) or revoked: the node's own method, below
     }
   }
   const query = (node as NodeLike).querySelectorAll;
-  return typeof query === 'function' ? [...found, ...ArrayFrom(query.call(node, 'input'))] : found;
+  return typeof query === 'function' ? appendListed(found, query.call(node, 'input')) : found;
 };
 
 /** Most elements INSPECTED for open shadow roots in one `inputsIn` (the `*` query still lists the subtree once): a removed page root costs this many reads and no more. */
@@ -180,7 +217,8 @@ const walkOpenShadowRoots = (node: unknown, onRoot: (root: unknown) => void): vo
     } catch {
       return;
     }
-    for (let i = 0; i < list.length && budget > 0; i += 1) {
+    const count = listLength(list);
+    for (let i = 0; i < count && budget > 0; i += 1) {
       budget -= 1;
       look(list[i], depth);
     }
@@ -875,12 +913,16 @@ export function latchSensitiveReplacements(
   expireAll(mem, now);
   let added = false;
   const batchLoss = new MapCtor<unknown, Loss>(); // this call's own removals, per parent
-  for (const record of ArrayFrom(records)) {
+  for (let r = 0; r < records.length; r += 1) {
+    const record = records[r] as ReplacementRecord;
     if (record.type !== 'childList') {
       continue;
     }
     // 1. what the batch removed: a secret field (or a wrapper holding one) that was shown
-    for (const removed of ArrayFrom(record.removedNodes ?? [])) {
+    const gone = record.removedNodes ?? [];
+    const goneCount = listLength(gone);
+    for (let g = 0; g < goneCount; g += 1) {
+      const removed = gone[g];
       try {
         // a `hidden` field is never shown: nothing of it is to be re-created on screen
         const secrets = inputsIn(removed).filter(
@@ -921,7 +963,10 @@ export function latchSensitiveReplacements(
       }
     }
     // 2. what it added
-    for (const node of ArrayFrom(record.addedNodes ?? [])) {
+    const came = record.addedNodes ?? [];
+    const cameCount = listLength(came);
+    for (let a = 0; a < cameCount; a += 1) {
+      const node = came[a];
       if (!mayHoldInput(node)) {
         continue;
       }

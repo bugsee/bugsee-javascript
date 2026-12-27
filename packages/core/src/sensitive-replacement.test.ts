@@ -3252,3 +3252,109 @@ describe('a page that shadows Map after the SDK loaded', () => {
     expect(isLatchedSensitiveInput(shown)).toBe(true);
   });
 });
+
+// The latch runs on every mutation batch, and a page may replace how a list iterates (#907): the lists are walked by index.
+describe('lists are read by index and platform length, not by their iterator', () => {
+  const uniterable = <T>(...items: T[]): T[] =>
+    Object.assign([...items], {
+      [Symbol.iterator]: () => [][Symbol.iterator]() as ArrayIterator<T>,
+    });
+
+  it('latches a swap though the records and their node lists iterate as empty', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const records = uniterable(
+      { ...removal(parent), removedNodes: uniterable<unknown>(secret()), addedNodes: uniterable() },
+      { ...addition(parent), addedNodes: uniterable<unknown>(next), removedNodes: uniterable() },
+    );
+    latchSensitiveReplacements(records);
+    expect(isSensitiveInput(next)).toBe(true);
+  });
+
+  it('finds the inputs of a wrapper whose listing iterates as empty', () => {
+    const parent = div();
+    const next = input({ type: 'text' });
+    const wrapper = div(next);
+    const listed = wrapper.querySelectorAll;
+    wrapper.querySelectorAll = (selector) => uniterable(...listed.call(wrapper, selector));
+    latchSensitiveReplacements([removal(parent, secret()), addition(parent, wrapper)]);
+    expect(isSensitiveInput(next)).toBe(true);
+  });
+
+  const withNodeList = async (
+    NodeList: unknown,
+  ): Promise<typeof import('./sensitive-replacement')> => {
+    vi.stubGlobal('NodeList', NodeList);
+    vi.resetModules();
+    return import('./sensitive-replacement');
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('counts a platform list by the length getter the platform had at load, whatever it answers now', async () => {
+    class NodeList {
+      readonly [index: number]: unknown;
+      constructor(readonly size: number) {}
+      get length(): number {
+        if (!(this instanceof NodeList)) throw new TypeError('Illegal invocation');
+        return this.size;
+      }
+    }
+    const { listLength } = await withNodeList(NodeList);
+    const list = new NodeList(2);
+    Object.defineProperty(NodeList.prototype, 'length', { get: () => 0 });
+    expect(listLength(list)).toBe(2);
+    expect(listLength(['a'])).toBe(1); // not a platform list: its own
+  });
+
+  it('reads the listed inputs and hosts of a node by the platform length', async () => {
+    const lengths = new WeakMap<object, number>();
+    class NodeList {
+      get length(): number {
+        const n = lengths.get(this);
+        if (n === undefined) throw new TypeError('Illegal invocation');
+        return n;
+      }
+    }
+    const fresh = await withNodeList(NodeList);
+    const sensitive = await import('./sensitive-input');
+    fresh.useReplacementClock(() => 0);
+    /** A platform list whose own `length` says it is empty. */
+    const list = <T>(...items: T[]): T[] => {
+      const out = Object.assign({ length: 0 }, items) as unknown as T[];
+      lengths.set(out, items.length);
+      return out;
+    };
+    const listing = (node: Fake): Fake => {
+      const listed = node.querySelectorAll;
+      node.querySelectorAll = (selector) => list(...listed.call(node, selector));
+      return node;
+    };
+    const parent = div();
+    const next = input({ type: 'text' });
+    fresh.latchSensitiveReplacements([removal(parent, secret()), addition(parent, listing(div(next)))]);
+    expect(sensitive.isSensitiveInput(next)).toBe(true);
+    const root = listing(div());
+    const host = div();
+    host.shadowRoot = root;
+    expect(fresh.openShadowRootsIn(listing(div(host)))).toEqual([root]);
+    fresh.useReplacementClock(undefined);
+  });
+
+  it('counts by the own length where there is no platform list, or reading it fails', async () => {
+    for (const NodeList of [
+      undefined,
+      class {},
+      {
+        get prototype(): never {
+          throw new Error('no');
+        },
+      },
+    ]) {
+      const { listLength } = await withNodeList(NodeList);
+      expect(listLength(['a', 'b'])).toBe(2);
+    }
+  });
+});

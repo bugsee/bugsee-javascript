@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { forgetRecentReplacements } from '@bugsee/core';
+import { forgetRecentReplacements, isSensitiveInput } from '@bugsee/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringSource } from './obscuring-source';
 
@@ -286,5 +286,142 @@ describe('a secure field moved with no DOM record (#913)', () => {
     vi.advanceTimersByTime(300);
     expect(reads).toBe(before);
     expect(posts).toEqual([10]);
+  });
+});
+
+// A page may replace how a list iterates (#907): the callback walks the records and their node lists by index.
+describe('the mutation callback reads lists by index', () => {
+  const uniterable = <T>(...items: T[]): T[] =>
+    Object.assign([...items], {
+      [Symbol.iterator]: () => [][Symbol.iterator]() as ArrayIterator<T>,
+    });
+  const record = (target: unknown, added: unknown[], removed: unknown[] = []) => ({
+    type: 'childList',
+    target,
+    addedNodes: uniterable(...added),
+    removedNodes: uniterable(...removed),
+  });
+  const watched = () => {
+    const made: Array<(records: unknown) => void> = [];
+    class Records {
+      constructor(fire: (records: unknown) => void) {
+        made.push(fire);
+      }
+      observe(): void {}
+      disconnect(): void {}
+    }
+    const posts: Array<readonly { top: number }[]> = [];
+    const source = createObscuringSource({
+      document,
+      window: win,
+      onChange: (areas) => void posts.push(areas),
+      intersectionObserver: Fake as never,
+      resizeObserver: FakeSize as never,
+      mutationObserver: Records as never,
+    });
+    source.start();
+    return { source, posts, deliver: (...records: unknown[]) => made[0]?.(uniterable(...records)) };
+  };
+  const password = (): HTMLInputElement => {
+    const el = document.createElement('input');
+    el.type = 'password';
+    el.getBoundingClientRect = () => rectOf() as DOMRect;
+    return el;
+  };
+
+  it('hands the latch of a removed password field to the field that replaced it', () => {
+    const old = password();
+    document.body.append(old);
+    const { source, deliver } = watched();
+    const next = document.createElement('input');
+    old.replaceWith(next);
+    deliver(record(document.body, [next], [old]));
+    expect(isSensitiveInput(next)).toBe(true);
+    source.stop();
+  });
+
+  it('latches a flip', () => {
+    const el = document.createElement('input');
+    document.body.append(el);
+    const { source, deliver } = watched();
+    deliver({ type: 'attributes', attributeName: 'type', oldValue: 'password', target: el });
+    expect(isSensitiveInput(el)).toBe(true);
+    source.stop();
+  });
+
+  it('posts a field added to <head> at once, not as a head-only batch', () => {
+    const { source, posts, deliver } = watched();
+    const el = password();
+    document.head.append(el);
+    const before = posts.length;
+    deliver(record(document.head, [el]));
+    expect(posts.length).toBe(before + 1);
+    el.remove();
+    source.stop();
+  });
+
+  it('finds the shadow root of an added host', () => {
+    const { source, posts, deliver } = watched();
+    const host = document.createElement('div');
+    host.attachShadow({ mode: 'open' }).append(password());
+    document.body.append(host);
+    deliver(record(document.body, [host]));
+    expect(posts.at(-1)).toHaveLength(1);
+    source.stop();
+  });
+
+  // A platform list: its `length` is a getter on the prototype, which a page can replace as well.
+  const listed = (node: Node): NodeList => {
+    const holder = document.createDocumentFragment();
+    holder.append(node);
+    return holder.querySelectorAll('*'); // static: it stays as it is when the node moves on
+  };
+  const withNoLength = (run: () => void): void => {
+    const own = Object.getOwnPropertyDescriptor(NodeList.prototype, 'length') as PropertyDescriptor;
+    try {
+      Object.defineProperty(NodeList.prototype, 'length', { ...own, get: () => 0 });
+      run();
+    } finally {
+      Object.defineProperty(NodeList.prototype, 'length', own);
+    }
+  };
+  const real = (target: unknown, added: NodeList, removed?: NodeList) => ({
+    type: 'childList',
+    target,
+    addedNodes: added,
+    removedNodes: removed ?? document.createDocumentFragment().childNodes,
+  });
+
+  it('hands the latch on though NodeList.prototype.length now answers 0', () => {
+    const old = password();
+    const next = document.createElement('input');
+    const wrapper = document.createElement('div');
+    wrapper.append(next);
+    const gone = listed(old);
+    const came = listed(wrapper);
+    const { source, deliver } = watched();
+    document.body.append(wrapper);
+    withNoLength(() => deliver(real(document.body, came, gone)));
+    expect(isSensitiveInput(next)).toBe(true);
+    source.stop();
+  });
+
+  it('sees a head field and a shadow host though NodeList.prototype.length now answers 0', () => {
+    const attach = Element.prototype.attachShadow; // past the source's wrapper: only the callback can find the root
+    const { source, posts, deliver } = watched();
+    const el = password();
+    const inHead = listed(el);
+    document.head.append(el);
+    const before = posts.length;
+    withNoLength(() => deliver(real(document.head, inHead)));
+    expect(posts.length).toBe(before + 1);
+    el.remove();
+    const host = document.createElement('div');
+    attach.call(host, { mode: 'open' }).append(password());
+    const added = listed(host);
+    document.body.append(host);
+    withNoLength(() => deliver(real(document.body, added)));
+    expect(posts.at(-1)).toHaveLength(1);
+    source.stop();
   });
 });
