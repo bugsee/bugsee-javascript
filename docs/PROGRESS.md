@@ -6,6 +6,14 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-27 — replay: a quote in a `data:` test and in an unquoted `url(` inside `image-set(` (#869; part of #870)
+
+- **#869.** `DATA_OR_BLOB` allowed a quote before `data:` / `blob:`, but it is only asked of bodies whose quote is already removed, so an over-long `'"data:...?key=S'` was kept as an inline image. The quote is gone from the pattern, and `scrubUrl` now uses the same one.
+- **#870, outside strings and comments.** The text-search `image-set(` scan paired the quote of `url(a"b)` with a later one: the text after the image-set was deleted (#919 had already redacted the secret), and `url(a/*b)` hid the secret altogether. Where the tokenizer reads the `url(` outside every string and comment, and its body is a PLAIN file name (escapes decoded: no blank before its end, no `(`, `;`, brace or `@`), the scan now takes it as one url.
+- **Left as before, on purpose.** A `url(` in a comment or a string: their quotes are free text (`isn't`), and every attempt to pair them another way deleted rules of valid CSS that were kept before. So the #870 witness in a comment still loses the text after it (its secret is redacted). Any other body too: the mispaired quote is what covers userinfo in the middle of one.
+- **The trade.** The mispaired quote also covered things by accident, by replacing everything after it. Keeping the tail keeps what only that covered, where the reading of the later text does not redact it by itself, for example a string reached through `var()`, a second `@import` string, or userinfo after a backslash-newline in a quoted `url(` (witnesses on #868). A textual `image-set(` in a later string can now be reached and damage from there, as it already does on its own.
+- **Differential against the previous code** (seeded, broken CSS): secret markers newly kept are almost all ones the previous code keeps too once those quotes are letters. 119 real stylesheets (1.75 MB) come out identical. Linear; the worst ratio to the previous code in 75 shapes up to 800 KB is 2.1x.
+
 ## 2026-12-27 — webview: a frame still loading is not read (#921)
 
 An `http(s)` iframe added after start is masked whole, unread, until its report or `load`. Design: `docs/design/webview-bridge.md`, "A frame still loading its first document".
