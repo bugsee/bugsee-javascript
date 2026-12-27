@@ -390,7 +390,7 @@ export function createHostBridge(opts?: {
       }
     };
     const finish = (): void => {
-      borrowed = true; // never cleared: after this, the flush has nothing left to send
+      borrowed = true; // never cleared: whatever this flush still sends after this, it reports at its end
       sendBatches();
       sendInFlight();
     };
