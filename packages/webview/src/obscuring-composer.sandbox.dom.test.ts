@@ -703,7 +703,9 @@ describe('review round 3 (#879)', () => {
       expect(uncaught).toEqual([]);
       expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'hostile window' }));
       bad.remove();
-      expect(c.snapshot()).toEqual([{ type: 'hidden', top: 500, left: 40, bottom: 800, right: 340 }]);
+      expect(c.snapshot()).toEqual([
+        { type: 'hidden', top: 500, left: 40, bottom: 800, right: 340 },
+      ]);
     } finally {
       window.removeEventListener('error', listen);
     }
