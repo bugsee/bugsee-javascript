@@ -1827,55 +1827,69 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
       );
     });
 
-    it('a long run of blanks inside one token takes linear time (a comment, a string)', () => {
-      const cpu = (): number => {
-        const usage = (process.threadCpuUsage ?? process.cpuUsage)();
-        return usage.user + usage.system;
-      };
-      const measure = (style: string): number => {
-        let best = Number.POSITIVE_INFINITY;
-        for (let run = 0; run < 3; run += 1) {
-          const start = cpu();
-          scrubbed(style);
-          best = Math.min(best, cpu() - start);
-        }
-        return best;
-      };
-      const shapes: Array<(blanks: number) => string> = [
-        (n) => `a:url(/a(1 ${X(8150)} /*${' '.repeat(n)}x*/)`,
-        (n) => `a:url(/a(1 ${X(8150)} url("${' '.repeat(n)}x") c:d`,
-        (n) => `a:url(/a(1 ${X(8150)} '${' '.repeat(n)}x' c:d`,
-        (n) => `a:url(/a(1 ${X(8150)} image-set(${' '.repeat(n)}"/q" 1x) c:d`,
-        (n) => `a:url(/a(1 ${X(8150)} url(${' '.repeat(n)}x) c:d`,
-        (n) => `a:url(/a'(1 ${'/*)'.repeat(Math.ceil(n / 3))}`,
-        (n) => `a:url(/a'(1 ${('/*)' + X(8200)).repeat(Math.ceil(n / 8203))}*/`,
-        // the opener finder is one cursor over the text: none of these reads a character twice (#845; the first three used to be counted by indexOf/exec)
-        (n) => 'url("'.repeat(Math.ceil(n / 5)),
-        (n) => `a:url("${X(n)}`,
-        (n) => 'image-set("'.repeat(Math.ceil(n / 11)),
-        (n) => '"image-set(x/*'.repeat(Math.ceil(n / 14)),
-        (n) => 'image-set(/*'.repeat(Math.ceil(n / 12)),
-        (n) => '\\69\r\nmage-set(/*'.repeat(Math.ceil(n / 17)),
-        (n) => `'${'url('.repeat(Math.ceil(n / 4))}\n"${'image-set('.repeat(Math.ceil(n / 10))}`,
-        // #836: text glued to the ) of an unquoted url is read once, whatever it holds
-        (n) => 'url(/a)b('.repeat(Math.ceil(n / 9)),
-        (n) => 'url(/a)burl('.repeat(Math.ceil(n / 11)),
-        (n) => 'url(/a))'.repeat(Math.ceil(n / 8)),
-        (n) => `url(/a)${'('.repeat(n)}`,
-        (n) => `url(/a)${'u('.repeat(Math.ceil(n / 2))}`,
-        (n) => `url(/a)${'ur('.repeat(Math.ceil(n / 3))}`,
-        (n) => `url(/a)${'\\'.repeat(n)}`,
-        (n) => `url(/a)${'x'.repeat(n)}`,
-        (n) => 'url(/a)b\\75rl('.repeat(Math.ceil(n / 14)),
-      ];
-      for (const shape of shapes) {
-        const small = measure(shape(10_000));
-        const large = measure(shape(100_000));
-        // linear is about 10x; a backtracking trim is about 100x
-        expect(large / Math.max(small, 1000)).toBeLessThan(40);
-        expect(large).toBeLessThan(3_000_000); // CPU microseconds (about 50 ms here, up to ~1 s on a slow runner): a backtracking trim takes tens of seconds
+    // One test per shape, each with its own timeout: all shapes in one `it` passed the 30 s test timeout under coverage on a loaded
+    // runner (#892). Add a shape as a row of a table, not as a loop inside a test.
+    type Shape = (blanks: number) => string;
+    const cpu = (): number => {
+      const usage = (process.threadCpuUsage ?? process.cpuUsage)();
+      return usage.user + usage.system;
+    };
+    const measure = (style: string): number => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let run = 0; run < 3; run += 1) {
+        const start = cpu();
+        scrubbed(style);
+        best = Math.min(best, cpu() - start);
       }
-    });
+      return best;
+    };
+    const expectLinear = (shape: Shape): void => {
+      const small = measure(shape(10_000));
+      const large = measure(shape(100_000));
+      // linear is about 10x; a backtracking trim is about 100x
+      expect(large / Math.max(small, 1000)).toBeLessThan(40);
+      expect(large).toBeLessThan(3_000_000); // CPU microseconds (about 50 ms here, up to ~1 s on a slow runner): a backtracking trim takes tens of seconds
+    };
+
+    it.each<Shape>([
+      (n) => `a:url(/a(1 ${X(8150)} /*${' '.repeat(n)}x*/)`,
+      (n) => `a:url(/a(1 ${X(8150)} url("${' '.repeat(n)}x") c:d`,
+      (n) => `a:url(/a(1 ${X(8150)} '${' '.repeat(n)}x' c:d`,
+      (n) => `a:url(/a(1 ${X(8150)} image-set(${' '.repeat(n)}"/q" 1x) c:d`,
+      (n) => `a:url(/a(1 ${X(8150)} url(${' '.repeat(n)}x) c:d`,
+      (n) => `a:url(/a'(1 ${'/*)'.repeat(Math.ceil(n / 3))}`,
+      (n) => `a:url(/a'(1 ${('/*)' + X(8200)).repeat(Math.ceil(n / 8203))}*/`,
+    ])(
+      'a long run of blanks inside one token takes linear time (a comment, a string): %s',
+      expectLinear,
+    );
+
+    it.each<Shape>([
+      // the opener finder is one cursor over the text: none of these reads a character twice (#845; the first three used to be counted by indexOf/exec)
+      (n) => 'url("'.repeat(Math.ceil(n / 5)),
+      (n) => `a:url("${X(n)}`,
+      (n) => 'image-set("'.repeat(Math.ceil(n / 11)),
+      (n) => '"image-set(x/*'.repeat(Math.ceil(n / 14)),
+      (n) => 'image-set(/*'.repeat(Math.ceil(n / 12)),
+      (n) => '\\69\r\nmage-set(/*'.repeat(Math.ceil(n / 17)),
+      (n) => `'${'url('.repeat(Math.ceil(n / 4))}\n"${'image-set('.repeat(Math.ceil(n / 10))}`,
+    ])(
+      'the opener finder reads a text once (unclosed openers, strings, comments): %s',
+      expectLinear,
+    );
+
+    it.each<Shape>([
+      // #836: text glued to the ) of an unquoted url is read once, whatever it holds
+      (n) => 'url(/a)b('.repeat(Math.ceil(n / 9)),
+      (n) => 'url(/a)burl('.repeat(Math.ceil(n / 11)),
+      (n) => 'url(/a))'.repeat(Math.ceil(n / 8)),
+      (n) => `url(/a)${'('.repeat(n)}`,
+      (n) => `url(/a)${'u('.repeat(Math.ceil(n / 2))}`,
+      (n) => `url(/a)${'ur('.repeat(Math.ceil(n / 3))}`,
+      (n) => `url(/a)${'\\'.repeat(n)}`,
+      (n) => `url(/a)${'x'.repeat(n)}`,
+      (n) => 'url(/a)b\\75rl('.repeat(Math.ceil(n / 14)),
+    ])('text glued to the ) of an unquoted url takes linear time (#836): %s', expectLinear);
 
     it('image-set( honours a backslash outside a string: an escaped quote or paren is not one', () => {
       expect(noRequestedSecret('a:image-set(\\""/q?key=S1" 1x)')).toBe(
