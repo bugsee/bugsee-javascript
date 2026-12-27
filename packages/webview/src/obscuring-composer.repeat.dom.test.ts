@@ -300,6 +300,41 @@ describe('it is never held where the delay cannot be trusted (#911)', () => {
       expect(from).toBeGreaterThan(0);
     });
   }
+  it('a scroll inside a shadow tree, which never reaches the window, counts as motion too', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const scroller = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+    const { pushed, report } = settled();
+    scroller.dispatchEvent(new Event('scroll'));
+    vi.advanceTimersByTime(1);
+    const before = pushed.length;
+    report();
+    expect(pushed.length).toBe(before + 1);
+  });
+  for (const name of ['setTimeout', 'clearTimeout'] as const) {
+    it(`a page with no ${name} at all still starts, and masks`, () => {
+      const real = globalThis[name];
+      let pushed: unknown[][] = [];
+      try {
+        Object.defineProperty(globalThis, name, {
+          configurable: true,
+          get: () => {
+            throw new Error('removed');
+          },
+        });
+        const report = child();
+        ({ pushed } = compose({ onError: () => {} }));
+        report();
+        report();
+      } finally {
+        Object.defineProperty(globalThis, name, {
+          configurable: true,
+          writable: true,
+          value: real,
+        });
+      }
+      expect(pushed.at(-1)).toEqual([PLACED]);
+    });
+  }
   it('while scrolling with nothing to mask, repeats are held', () => {
     const report = child();
     const { pushed } = compose();
@@ -379,6 +414,26 @@ describe('what native last got is the baseline (#911)', () => {
     expect(pushed.length).toBe(from);
     vi.advanceTimersByTime(250);
     expect(pushed.slice(from)).toEqual([[F(60), PLACED]]);
+  });
+  it('a failed pull keeps the repeat that was waiting: the next pull gets the right set', () => {
+    const { c, pushed, report, from } = settled({ onError: () => {} });
+    report();
+    const el = document.querySelector('iframe') as HTMLIFrameElement;
+    const rect = el.getBoundingClientRect;
+    el.getBoundingClientRect = () => {
+      throw new Error('no');
+    };
+    c.snapshot();
+    el.getBoundingClientRect = rect;
+    vi.advanceTimersByTime(250);
+    expect(pushed.slice(from)).toEqual([[PLACED]]);
+  });
+  it('a restore from the back-forward cache keeps a waiting repeat', () => {
+    const { pushed, report, from } = settled();
+    report();
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    vi.advanceTimersByTime(250);
+    expect(pushed.length).toBe(from + 1);
   });
   it('a failed pull leaves no baseline', () => {
     const { c, pushed, report } = settled({ onError: () => {} });

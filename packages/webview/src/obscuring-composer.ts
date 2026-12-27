@@ -992,15 +992,13 @@ export function createObscuringComposer(opts: {
   let repeatTimer: unknown;
   /** False where the page takes no listener for what flushes a waiting repeat or marks motion: nothing is ever held there. */
   let mayHold = false;
-  const setTimer = setTimeout;
-  const clearTimer = clearTimeout;
   const dropRepeat = (): void => {
     const timer = repeatTimer;
     repeatTimer = undefined;
     heldRepeats = 0;
     if (timer !== undefined) {
       try {
-        clearTimer(timer as number);
+        clearTimeout(timer as number); // (read here, inside the guard: a page may have removed it)
       } catch {
         // a page-patched timer API: a repeat that still fires only posts the current set
       }
@@ -1056,7 +1054,7 @@ export function createObscuringComposer(opts: {
   const holdRepeat = (): boolean => {
     if (repeatTimer === undefined) {
       try {
-        const timer: unknown = setTimer(
+        const timer: unknown = setTimeout(
           () => {
             repeatTimer = undefined;
             sent = undefined; // the trailing post goes out whatever the clock says
@@ -1083,6 +1081,13 @@ export function createObscuringComposer(opts: {
     }
   };
   /** The listeners that make holding safe: motion, and everything that flushes or voids a waiting repeat. Without all of them nothing is held. */
+  const markMoved = (): void => {
+    try {
+      movedAt = DateNow();
+    } catch {
+      mayHold = false;
+    }
+  };
   const repeatDetach: Array<() => void> = [];
   const unwatchRepeats = (): void => {
     mayHold = false;
@@ -1096,13 +1101,6 @@ export function createObscuringComposer(opts: {
   };
   const watchRepeats = (win: ComposerWindow): void => {
     unwatchRepeats(); // a restart: never two sets
-    const onMoved = (): void => {
-      try {
-        movedAt = DateNow();
-      } catch {
-        mayHold = false;
-      }
-    };
     const onHidden = (): void => {
       if (!isVisible()) {
         flushRepeat();
@@ -1110,7 +1108,7 @@ export function createObscuringComposer(opts: {
     };
     const onShown = (event: unknown): void => {
       if ((event as { persisted?: unknown } | undefined)?.persisted === true) {
-        forgetSent(); // restored from the back-forward cache: what native holds is unknown
+        sent = undefined; // restored from the back-forward cache: what native holds is unknown (a waiting repeat stays)
       }
     };
     const doc = document as unknown as {
@@ -1118,8 +1116,8 @@ export function createObscuringComposer(opts: {
       removeEventListener(type: string, listener: (e: unknown) => void, options?: unknown): void;
     };
     const listeners = [
-      [win, 'scroll', onMoved],
-      [win, 'resize', onMoved],
+      [win, 'scroll', markMoved],
+      [win, 'resize', markMoved],
       [win, 'pagehide', flushRepeat],
       [win, 'pageshow', onShown],
       [doc, 'visibilitychange', onHidden],
@@ -1616,6 +1614,7 @@ export function createObscuringComposer(opts: {
 
   const source = createObscuringSource({
     signature: layoutSignature,
+    onScroll: () => markMoved(), // a scroller inside a shadow tree never reaches the window listener
     onDomChange: (records) => {
       framesDirty = true; // a frame may have been added or removed
       holdFromRecords(records); // before anything reads or attaches to the frames
@@ -1719,7 +1718,7 @@ export function createObscuringComposer(opts: {
         }
         return out;
       } catch (error) {
-        forgetSent();
+        sent = undefined; // a waiting repeat stays: it posts, and native pulls again
         reportCompose(error);
         return [failClosedArea()];
       }

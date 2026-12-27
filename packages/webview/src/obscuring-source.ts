@@ -242,6 +242,8 @@ export function createObscuringSource(opts: {
   resizeObserver?: ResizeObserverCtor;
   /** Extra state folded into the change gate: what the composer adds to this frame's own rects (sub-frame offsets). */
   signature?: () => string;
+  /** Told before the recompute of a scroll heard by a root's own listener (a shadow tree's scroller never reaches the window). */
+  onScroll?: () => void;
   /** Told first on every DOM mutation batch, with its records (and on every backstop poll, where no ResizeObserver exists, without): what the composer caches about frames is stale. */
   onDomChange?: (records?: ArrayLike<unknown>) => void;
   /** Shadow-root tracker; injectable for tests. Default the per-realm one over `Element.prototype`. */
@@ -365,6 +367,7 @@ export function createObscuringSource(opts: {
   };
   const onScroll = (): void => {
     if (started) {
+      opts.onScroll?.();
       recompute();
     }
   };
