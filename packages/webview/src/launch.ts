@@ -58,7 +58,6 @@ import {
   getCarrierClient,
   getCarrierStatus,
   getOrCreateInterceptor,
-  getServiceManifests,
   type LifecycleEventsListener,
   type LogEventFilter,
   type NetworkEventFilter,
@@ -115,6 +114,7 @@ import { createPendingRing, type PendingRing } from './pending-ring';
 import { blackoutMessage, byeMessage, encode, helloMessage } from './protocol';
 import { createRedactionProvenance } from './redaction-provenance';
 import { clearShadowErrorSink, getShadowTracker, setShadowErrorSink } from './shadow-roots';
+import { createToldHandlers, droppedNow, unnestedSink } from './unnested-sink';
 import { createWebViewReportPipeline } from './webview-report-pipeline';
 
 // @bugsee/webview launch — the WebView composition root. A WebView is a
@@ -227,7 +227,7 @@ export interface BugseeWebViewLaunchOptions {
    * loaded earlier (they have no frame script); a document-start copy leaves it off. Default false. Masking fails closed: any value that is
    * not the boolean `false` turns it ON. The parent attaches to no frame then (#893), so a frame with no script of its own, same-origin or
    * cross-origin, stays masked as a whole rect; a frame that navigates is masked again until its new document reports; an iframe inside a CLOSED
-   * shadow root attached before launch cannot be found.
+   * shadow root attached before launch cannot be found. Once a launch has asked for it, later launches in the same document keep it (#878).
    */
   maskSilentFrames?: boolean;
   /**
@@ -523,6 +523,22 @@ interface BridgeSlot {
    * stopped session's leftovers) and a later launch (a page's) cannot replace it; no non-empty controlNonce at all disables the pull.
    */
   drainSecret?: string;
+  /** Set for as long as a launch is running: a `launch()` from code it runs (a provider it starts, a listener, a getter) is a repeat (#878). */
+  launching: boolean;
+  /**
+   * Some launch of this document asked for `maskSilentFrames`. It holds for the later ones, so that a page's `launch()` (after a launch that
+   * threw, or after `stop()`) cannot start a session that masks less (#878).
+   */
+  maskSilent: boolean;
+  /**
+   * A launch of this document has thrown. From then on `stop()` leaves `snapshot()` at `null` (native masks the whole view), not `[]`: what
+   * made it throw may be page code, and the launch that stops next may be the page's own (#878).
+   */
+  launchFailed: boolean;
+  /** The `onError` handlers already told, this session, of an ignored `launch()`. */
+  told: ReturnType<typeof createToldHandlers>;
+  /** In a module copy that did not launch: the carrier's client when `told` was last started, its only sign of a new session. */
+  toldFor?: unknown;
 }
 
 /** What native passes when it does not say: the whole queue it can decode in one read. */
@@ -541,7 +557,7 @@ function drainSlot(slot: BridgeSlot, secret: unknown, maxChars: unknown): string
   try {
     if (slot.drainSecret === undefined || !sameToken(secret, slot.drainSecret)) {
       // Nothing is removed and nothing is returned. Told once per launch: the page picks how often it calls.
-      if (!slot.reported.rejected) {
+      if (!slot.reported.rejected && !droppedNow(slot.report)) {
         slot.reported.rejected = true;
         reportGuarded(slot.report, { kind: 'drain_rejected' });
       }
@@ -590,14 +606,13 @@ const BRIDGE_SLOTS = new WeakMap<object, BridgeSlot>();
  *
  * The cost is that teardown can no longer delete the property, so the object is permanent and the SESSION
  * behind it is what changes — inert after `stop()`, live again after a later `launch()`.
+ *
+ * With the slot comes, when this call found the name taken, what `defineProperty` threw: the caller reports it.
  */
-function bridgeSlotFor(
-  global: object,
-  onError: ((error: unknown) => void) | undefined,
-): BridgeSlot {
+function bridgeSlotFor(global: object): { slot: BridgeSlot; failed: boolean; failure: unknown } {
   const existing = weakGet(BRIDGE_SLOTS, global);
   if (existing !== undefined) {
-    return existing; // a previous launch already closed the binding on this global
+    return { slot: existing, failed: false, failure: undefined }; // a previous launch already closed the binding on this global
   }
   // A NULL-PROTOTYPE object: the slot holds the ring (every held, nonce-stamped row) and the drain secret, and several members are optional
   // (`drainSecret`, `report`...). On an ordinary literal a read of an absent member walks into `Object.prototype`, where a page getter runs with
@@ -611,6 +626,10 @@ function bridgeSlotFor(
       late: ObjectSetPrototypeOf({ adopted: false }, null), // `late.port = ...` writes a member that is not there yet
       clock: createGuardedClock(),
       reported: { stale: false, oversize: false, rejected: false },
+      launching: false,
+      maskSilent: false,
+      launchFailed: false,
+      told: createToldHandlers(),
     },
     null,
   ) as BridgeSlot;
@@ -629,6 +648,8 @@ function bridgeSlotFor(
     },
     drain: (secret?: string, maxChars?: number): string | null => drainSlot(slot, secret, maxChars),
   });
+  let failed = false;
+  let failure: unknown;
   try {
     ObjectDefineProperty(global, '__bugsee_bridge', {
       value: api,
@@ -639,16 +660,17 @@ function bridgeSlotFor(
     slot.installed = true;
   } catch (error) {
     // Something already owns the name on a non-configurable binding — a hostile page that ran first, or a
-    // host that pre-defined it. Nothing can be reclaimed here, so report and let the session run WITHOUT a
-    // control entry rather than throwing out of launch(). `installed` stays false, and the caller uses it
-    // to fail CLOSED — see the `obscuring` capability. `onError` is contained: it belongs to the host app
-    // and must not take launch() down (capture may never alter app behaviour).
-    neverThrow(() => onError?.(error), undefined);
+    // host that pre-defined it. Nothing can be reclaimed here, so let the session run WITHOUT a control entry
+    // rather than throwing out of launch(). `installed` stays false, and the caller uses it to fail CLOSED (see
+    // the `obscuring` capability). It is not reported from here: the host's `onError` can reach page code, and a
+    // `launch()` from there must find the caller's hold already taken (#878).
+    failed = true;
+    failure = error;
   }
   // Cached either way, so a repeat launch does not retry a defineProperty that is guaranteed to throw and
   // re-report the same failure once per launch.
   weakSet(BRIDGE_SLOTS, global, slot);
-  return slot;
+  return { slot, failed, failure };
 }
 
 const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
@@ -732,6 +754,8 @@ function producerOwnedNames(withUrl: boolean): ReadonlySet<string> {
 interface LaunchProgress {
   slot?: BridgeSlot;
   mine?: BridgeSession;
+  /** This launch set `slot.launching`, so it is the one that clears it. */
+  holds?: true;
 }
 
 export function launchWithSeams(
@@ -746,13 +770,20 @@ export function launchWithSeams(
   } catch (error) {
     // A launch that dies after the binding was published must not leave a bridge saying "nothing to mask": whatever session it had installed (or the
     // stopped one it found) goes back to NOT_LAUNCHED, whose snapshot is `null` (native masks the whole view). Only the session THIS launch installed, or
-    // the stopped one, is taken back: a LIVE session that was already there (a repeat launch that threw on its way out), or one a re-entrant launch
-    // finished meanwhile, is left alone.
+    // the stopped one, is taken back: a LIVE session that was already there (a repeat launch that threw on its way out) is left alone.
     const slot = progress.slot;
-    if (slot !== undefined && (slot.session === progress.mine || slot.session === INERT_SESSION)) {
-      slot.session = NOT_LAUNCHED;
+    if (slot !== undefined) {
+      slot.launchFailed = true;
+      slot.told.reset();
+      if (slot.session === progress.mine || slot.session === INERT_SESSION) {
+        slot.session = NOT_LAUNCHED;
+      }
     }
     throw error;
+  } finally {
+    if (progress.holds === true) {
+      (progress.slot as BridgeSlot).launching = false;
+    }
   }
 }
 
@@ -764,18 +795,36 @@ function launchCore(
   // Idempotent. The IIFE entry already did this at evaluation; this is for every other way in (the npm entry, a test).
   getShadowTracker();
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
-  // contained, never a raw one.
-  const options = withGuardedOnError(rawOptions);
+  // contained and never re-entered (see unnested-sink.ts), never a raw one.
+  const options = withGuardedOnError(rawOptions, unnestedSink);
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const carrier = options.carrier;
   const global = (options.global ?? PinnedGlobalThis) as { __bugsee_bridge?: unknown };
 
+  const binding = bridgeSlotFor(global);
+  const bridgeSlot = binding.slot;
+  progress.slot = bridgeSlot;
+
+  // Held from BEFORE the first read of the page-writable carrier until this launch has published its client or thrown. Nothing says
+  // "launched" before that, so a `launch()` from page code run in between would be a second whole launch inside this one, with options of
+  // its own: it would take over the session and the mask pull (#878).
+  const reentrant = bridgeSlot.launching;
+  if (!reentrant) {
+    bridgeSlot.launching = true;
+    progress.holds = true;
+  }
+  // `onError` is contained: it belongs to the host app and must not take launch() down.
+  if (binding.failed) {
+    neverThrow(() => options.onError?.(binding.failure), undefined);
+  }
+  // Recorded before anything here can throw, so that the launch after one that did cannot mask less. Anything but `false` or absent asks.
+  if (options.maskSilentFrames !== undefined && options.maskSilentFrames !== false) {
+    bridgeSlot.maskSilent = true;
+  }
+
   // The lifecycle listener must not live on the page-reachable carrier: move it module-private BEFORE
   // anything installs one (the `lifecycleEventsListener` option is installed during client creation below).
   sealCarrierLifecycleSlot(carrier);
-
-  const bridgeSlot = bridgeSlotFor(global, options.onError);
-  progress.slot = bridgeSlot;
 
   // The carrier holds the FACADE, so its presence is the "already launched" signal; the client to hand
   // back comes from module scope — RESTRICTED, because `launch` is a page global and a repeat call is
@@ -785,12 +834,29 @@ function launchCore(
   // otherwise look like a first launch), but the page cannot make the native bridge global a different object.
   const launchedClient =
     weakGet(launchedClients, carrierKey(carrier)) ?? weakGet(launchedClients, global as object);
-  if (getCarrierClient<unknown>(carrier) !== undefined || launchedClient !== undefined) {
-    options.onError?.(
-      new Error(
-        'Bugsee.launch() called more than once in this WebView; the repeat call is ignored',
-      ),
-    );
+  if (
+    reentrant ||
+    getCarrierClient<unknown>(carrier) !== undefined ||
+    launchedClient !== undefined
+  ) {
+    // Told once per session through each handler, however many repeats there are: a handler that launches again (after an `await`, out of
+    // reach of the sink's own guard) on every error would otherwise never end. `stop()` and a launch that throws end the session (#878).
+    // A second copy of the module hears of no stop() of a session it did not launch: another client on the carrier is a new one.
+    if (launchedClient === undefined && !reentrant) {
+      const current = getCarrierClient<unknown>(carrier);
+      if (current !== bridgeSlot.toldFor) {
+        bridgeSlot.toldFor = current;
+        bridgeSlot.told.reset();
+      }
+    }
+    const tell = bridgeSlot.told.tell(rawOptions.onError);
+    if (tell) {
+      options.onError?.(
+        new Error(
+          'Bugsee.launch() called more than once in this WebView; the repeat call is ignored',
+        ),
+      );
+    }
     // A second evaluation of the bundle (WebKit re-runs a document-start script after `document.open()`) lands here: the running copy's
     // window/document listeners may be gone, so it is told to re-attach them. Nothing else of a repeat launch changes.
     neverThrow(
@@ -802,8 +868,12 @@ function launchCore(
     // a value whose first method call is a TypeError. An inert client is diagnosable; a crash is not.
     return launchedClient !== undefined
       ? restrictedClientFor(launchedClient, options.onError)
-      : inertClient(options.onError, carrier);
+      : inertClient(options.onError, carrier, tell && !reentrant);
   }
+
+  // An accepted launch is a new session: every handler is told of its ignored launches again. `stop()` does this too, but a second module
+  // copy that takes over heard of none.
+  bridgeSlot.told.reset();
 
   // A page's repeat launch() returned above, so it never redirects the tracker's reports.
   // Every accepted launch names the sink (none clears the previous client's); stop() releases it.
@@ -1035,9 +1105,8 @@ function launchCore(
     client.setReportHandler(options.reportHandler);
   }
 
-  for (const manifest of getServiceManifests(carrier)) {
-    manifest(client);
-  }
+  // Service manifests on the carrier are NOT read here (#878): the host is native and its script launches before any page code, so whatever a
+  // late copy would find there is the page's. They are how an application registers services on the other platforms.
 
   // Capture providers: console→log; network umbrella (fetch/xhr/ws/sse); system traces (performance.memory);
   // system events (process_started + pagehide); user input (clicks/keys → the SDK-captured `input` stream,
@@ -1099,9 +1168,7 @@ function launchCore(
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
         isTopFrame: false,
         // masking fails closed: anything but an explicit `false` (or absent) turns the silent-frame mask on (#879)
-        ...(options.maskSilentFrames !== undefined && options.maskSilentFrames !== false
-          ? { maskSilentFrames: true }
-          : {}),
+        ...(bridgeSlot.maskSilent ? { maskSilentFrames: true } : {}),
       });
       // The composer is called directly here, so its failures would escape launch() — and `window.parent`
       // is [Replaceable], so one line of page script is enough to make it throw.
@@ -1118,6 +1185,7 @@ function launchCore(
         clearShadowErrorSink(shadowSink);
         guard.dispose();
         retireGuard(guard);
+        bridgeSlot.told.reset();
         if (bridgeSlot.report === options.onError) {
           bridgeSlot.report = undefined; // as the top frame's stop: a stopped launch hears no more of what a page-driven pull reports
         }
@@ -1317,7 +1385,12 @@ function launchCore(
     judgementPending = false;
     clearJudgementTimer();
     const delivered = bridge.available;
-    if (warnedNativeBlackout || (delivered && control.config.nativeBlackout)) {
+    // A warning that would be dropped (`onError` is running) does not use up the one of the client.
+    if (
+      warnedNativeBlackout ||
+      droppedNow(options.onError) ||
+      (delivered && control.config.nativeBlackout)
+    ) {
       return;
     }
     warnedNativeBlackout = true;
@@ -1441,9 +1514,7 @@ function launchCore(
       ...(win !== undefined ? { window: win as unknown as ComposerWindow } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
       // masking fails closed: anything but an explicit `false` (or absent) turns the silent-frame mask on
-      ...(options.maskSilentFrames !== undefined && options.maskSilentFrames !== false
-        ? { maskSilentFrames: true }
-        : {}),
+      ...(bridgeSlot.maskSilent ? { maskSilentFrames: true } : {}),
       seq,
     });
   }
@@ -1633,7 +1704,8 @@ function launchCore(
       // global, so a late/duplicate stop() from a stale handle would otherwise make a NEWER live session
       // inert — control and the frame-time snapshot dead while capture keeps flowing.
       if (bridgeSlot.session === mySession) {
-        bridgeSlot.session = INERT_SESSION;
+        bridgeSlot.told.reset();
+        bridgeSlot.session = bridgeSlot.launchFailed ? NOT_LAUNCHED : INERT_SESSION;
       }
       return stopCore(timeout);
     },
@@ -1695,15 +1767,11 @@ const PAGE_SAFE_CLIENT_METHODS = [
 
 function restrictedClientFor(client: Bugsee, onError?: (error: unknown) => void): Bugsee {
   const refuse = (method: string): void => {
-    neverThrow(
-      () =>
-        onError?.(
-          new Error(
-            `Bugsee: \`${method}\` is not available on a repeat launch() in a WebView; the original ` +
-              'client holds it. This call was ignored.',
-          ),
-        ),
-      undefined,
+    onError?.(
+      new Error(
+        `Bugsee: \`${method}\` is not available on a repeat launch() in a WebView; the original ` +
+          'client holds it. This call was ignored.',
+      ),
     );
   };
   const blocked = {
@@ -1748,24 +1816,34 @@ function restrictedClientFor(client: Bugsee, onError?: (error: unknown) => void)
   // that forge `trigger`, and `emitLifecycleEvent` that fakes SDK events) and any method added later would be
   // live by default.
   const target = client as unknown as Record<string, (...args: unknown[]) => unknown>;
-  const live: Record<string, (...args: unknown[]) => unknown> = {};
-  for (const name of PAGE_SAFE_CLIENT_METHODS) {
-    live[name] = (...args: unknown[]): unknown => target[name]?.(...args);
+  // A counted loop over the fixed list (#878): `for...of` runs the page-owned array iterator, which can add a name that is not a client method, and `target[name]` for
+  // such a name would walk into `Object.prototype` and run a page getter with the live client as `this`. `ReflectApply`, not a spread, forwards the arguments.
+  // Null-prototype: assigning a member to `{}` runs a setter a page planted under that name on `Object.prototype`.
+  const live = ObjectCreate(null) as Record<string, (...args: unknown[]) => unknown>;
+  for (let i = 0; i < PAGE_SAFE_CLIENT_METHODS.length; i += 1) {
+    const name = PAGE_SAFE_CLIENT_METHODS[i] as (typeof PAGE_SAFE_CLIENT_METHODS)[number];
+    live[name] = (...args: unknown[]): unknown =>
+      ReflectApply(target[name] as (...args: unknown[]) => unknown, target, args);
   }
   return { ...live, ...blocked } as unknown as Bugsee;
 }
 
-/** A repeat launch from a module copy that did not perform it: inert, but never `undefined`. */
-function inertClient(onError?: (error: unknown) => void, carrier?: object): Bugsee {
-  neverThrow(
-    () =>
-      onError?.(
-        new Error(
-          'Bugsee: launch() was already called from another module copy; this call returns an inert client.',
-        ),
+/**
+ * A repeat launch from a module copy that did not perform it: inert, but never `undefined`. `announce` is off when this session has been
+ * told of an ignored launch already, and for a call made from inside a launch (which is told as a repeat).
+ */
+function inertClient(
+  onError: ((error: unknown) => void) | undefined,
+  carrier: object | undefined,
+  announce: boolean,
+): Bugsee {
+  if (announce) {
+    onError?.(
+      new Error(
+        'Bugsee: launch() was already called from another module copy; this call returns an inert client.',
       ),
-    undefined,
-  );
+    );
+  }
   const noop = (): void => {};
   // Every other call is a no-op that SAYS so, once per method: a page can call these at will, so the
   // report is rate-limited the way every other once-only diagnostic here is.
@@ -1775,14 +1853,10 @@ function inertClient(onError?: (error: unknown) => void, carrier?: object): Bugs
       return;
     }
     told.add(method);
-    neverThrow(
-      () =>
-        onError?.(
-          new Error(
-            `Bugsee: \`${method}\` is a no-op on this client: the session belongs to another module copy of the SDK.`,
-          ),
-        ),
-      undefined,
+    onError?.(
+      new Error(
+        `Bugsee: \`${method}\` is a no-op on this client: the session belongs to another module copy of the SDK.`,
+      ),
     );
   };
   const ignored =
@@ -1885,9 +1959,9 @@ function carrierFacadeFor(client: Bugsee): { getService: unknown; getServiceProv
   // and land on the very same FilterStore object `setNetworkEventFilter` mutates — the capture tap and
   // the redaction bypass, straight back through the facade that was supposed to remove them. Resolving
   // only token objects this module holds closes it: a page can forge the shape but not the identity.
-  const allowed: readonly unknown[] = [FiltersToken];
+  // One identity, compared with `===`: `Array.prototype.includes` is page-patchable, and a patched one that answers true would resolve a forged token (#878).
   const resolve = (forward: (token: unknown) => unknown, token: unknown): unknown =>
-    allowed.includes(token) ? forward(token) : undefined;
+    token === FiltersToken ? forward(token) : undefined;
   return {
     getService: (token: unknown): unknown => resolve((t) => resolver.getService(t), token),
     getServiceProvider: (token: unknown): unknown =>

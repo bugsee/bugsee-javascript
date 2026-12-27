@@ -1,4 +1,4 @@
-import { JSONStringify } from '@bugsee/util';
+import { JSONStringify, ObjectSetPrototypeOf } from '@bugsee/util';
 import type { HostBridge } from './host-bridge';
 import {
   type ComposerDocument,
@@ -72,6 +72,19 @@ export interface ObscuringChannelOptions {
   onError?: (error: unknown) => void;
 }
 
+/**
+ * The rects as JSON, one prototype-less object at a time: `JSON.stringify(areas)` asks `Array.prototype` and `Object.prototype` for a
+ * `toJSON`, and one the page (or an old library) put there would decide what native masks (#878).
+ */
+const serializeAreas = (areas: readonly SecureArea[]): string => {
+  let out = '[';
+  for (let i = 0; i < areas.length; i += 1) {
+    const area = ObjectSetPrototypeOf({ ...areas[i] }, null) as SecureArea;
+    out += `${i === 0 ? '' : ','}${JSONStringify(area)}`;
+  }
+  return `${out}]`;
+};
+
 /** Build the obscuring channel that streams secure-area rects to native. */
 export function createObscuringChannel(opts: ObscuringChannelOptions): ObscuringChannel {
   // A null-prototype copy: this object holds the host bridge, and a read of a member it lacks would walk into `Object.prototype`, whose page-planted getter would run with `this` = it, and with it
@@ -109,7 +122,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
           timestamp: wallNow(),
           mono: now(),
           timeOrigin,
-          payload: JSONStringify(areas),
+          payload: serializeAreas(areas),
         }),
       ),
     );
@@ -139,7 +152,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
   // start/stop/emit lifecycle — so an obscuring fault can never become an application-visible exception.
   //
   // The `snapshot` guard is deliberate defense-in-depth and is NOT observable from a test: the composer
-  // beneath it already answers a failure with the fail-closed rect, and `JSON.stringify` of a rect array
+  // beneath it already answers a failure with the fail-closed rect, and serializing a rect array
   // cannot throw. It stays because this is the one function whose exception would land inside native's
   // `evaluateJavascript` at frame-capture time — a mutation removing it surviving is expected, not a gap.
   const guard = <T>(fn: () => T, fallback: T): T => {
@@ -156,7 +169,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     stop: () => guard(() => composer.stop(), undefined),
     emit: () => guard(() => composer.refresh(), undefined), // the native `snapshot` command re-posts rects
     snapshot: () =>
-      guard(() => JSONStringify(composer.snapshot()), JSONStringify([FAIL_CLOSED_FOCUSED_AREA])),
+      guard(() => serializeAreas(composer.snapshot()), serializeAreas([FAIL_CLOSED_FOCUSED_AREA])),
     probe: () =>
       guard(() => {
         collectSecureAreas(

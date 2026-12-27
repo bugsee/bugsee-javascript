@@ -1,5 +1,11 @@
 import type { FileType } from '@bugsee/protocol';
-import { JSONParse, JSONStringify, ObjectSetPrototypeOf } from '@bugsee/util';
+import {
+  JSONParse,
+  JSONStringify,
+  ObjectSetPrototypeOf,
+  ReflectApply,
+  StringPrototypeSlice,
+} from '@bugsee/util';
 
 // The JSON intrinsics, captured at MODULE LOAD.
 //
@@ -410,6 +416,8 @@ export function encode(
     | BlackoutMessage
     | ByeMessage,
 ): string {
+  // The envelope is stringified without a prototype: a `toJSON` the page puts on `Object.prototype` after load would otherwise replace
+  // it, and turn a row, the blackout flag or `bye` into a message of another kind, stamped with the capture nonce (#878).
   switch (message.k) {
     case 'entry':
     case 'report':
@@ -419,8 +427,13 @@ export function encode(
     case 'batch':
       return `{"b":${message.b},"k":"batch","e":[${message.e.map(spliceRawPayload).join(',')}]}`;
     default:
-      return jsonStringify(message);
+      return jsonStringify(bare(message));
   }
+}
+
+/** A prototype-less copy of the message's own members (a spread defines them: no setter or `toJSON` of the page's is consulted). */
+function bare(message: object): object {
+  return ObjectSetPrototypeOf({ ...message }, null) as object;
 }
 
 /**
@@ -432,8 +445,8 @@ function spliceRawPayload(
   message: EntryMessage | ReportMessage | SecureMessage | FrameMessage,
 ): string {
   const { p, ...envelope } = message;
-  const head = jsonStringify(envelope);
-  return `${head.slice(0, -1)},"p":${p}}`;
+  const head = jsonStringify(bare(envelope));
+  return `${ReflectApply(StringPrototypeSlice, head, [0, -1]) as string},"p":${p}}`;
 }
 
 /** Defensively parse a native→JS `control` message; returns `undefined` for non-JSON, a non-object, a message

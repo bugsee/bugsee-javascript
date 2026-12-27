@@ -10,7 +10,6 @@ import {
   type CaptureStore,
   type Clock,
   clearCarrierClient,
-  contributeServiceManifest,
   FiltersToken,
   getCarrier,
   getCarrierBlackout,
@@ -327,10 +326,10 @@ describe('a bridge that outlives a launch that never finished fails CLOSED (snap
     expect(diedAfterSlot).toBeGreaterThan(0); // the loop really did cut the second launch short somewhere
   });
 
-  it('an outer launch that throws takes back only ITS OWN session: a session a re-entrant launch finished meanwhile stays', () => {
+  it('a launch() re-entered from onError mid-launch is a repeat: it installs no session, so an outer launch that then dies leaves the pull at null (#878)', () => {
     const { global } = fakeGlobal();
     let inner: ReturnType<typeof launch> | undefined;
-    // the outer launch reads its carrier again at the very end: once the re-entrant launch finished, that read dies
+    // the outer launch reads its carrier again at the very end: once the re-entrant call returned, that read dies
     const carrier = new Proxy(
       {},
       {
@@ -350,9 +349,8 @@ describe('a bridge that outlives a launch that never finished fails CLOSED (snap
       },
     } as BugseeWebViewLaunchOptions;
     expect(() => launch('outer', options)).toThrow('outer dies late');
-    expect(inner).toBeDefined();
-    expect(api(global).snapshot()).toBe('[]'); // the inner launch's live session, not null
-    void inner?.stop();
+    expect(inner?.isLaunched()).toBe(false);
+    expect(api(global).snapshot()).toBeNull(); // nothing is live: native masks the whole view
   });
 
   it('while a launch is still in flight (its onError runs before the session is installed) a pull is already null', () => {
@@ -4578,7 +4576,8 @@ describe('launch (webview)', () => {
         const carrier: Record<string, unknown> = {};
         setCarrierClient({ isLaunched: () => true } as never, carrier);
         setCarrierStatus(BugseeStatus.Launched, carrier);
-        expect(() => launch('tok', baseOptions({ carrier, onError }))).not.toThrow();
+        // A WebView of its own each: a session is told of one ignored launch.
+        expect(() => launch('tok', baseOptions({ carrier, onError, global: {} }))).not.toThrow();
       }
       await new Promise((r) => setTimeout(r, 20));
       expect(told.filter((m) => m.includes('more than once'))).toHaveLength(2);
@@ -4741,14 +4740,6 @@ describe('launch (webview)', () => {
     const inert = launch('tok', baseOptions({ carrier }));
     await expect(inert.stop()).resolves.toBe(false);
     await expect(inert.flush()).resolves.toBe(false);
-  });
-
-  it('runs contributed service manifests (extension wiring) at launch', () => {
-    const carrier = {}; // fresh carrier so the manifest is isolated to this launch
-    const ran = vi.fn();
-    contributeServiceManifest(() => ran(), carrier);
-    track('tok', baseOptions({ carrier }));
-    expect(ran).toHaveBeenCalledTimes(1);
   });
 
   it('honors an injected captureStore override + clock (no bridge store; bridge still gets the hello)', () => {
@@ -5750,6 +5741,42 @@ describe('a sub-frame contributes obscuring only (document-start step 1)', () =>
     expect(areas).toEqual(
       masks ? [{ type: 'hidden', top: 100, left: 200, bottom: 300, right: 400 }] : [],
     );
+  });
+
+  // #878: the request is sticky for a sub-frame client too.
+  it('a sub-frame launch after one that asked for maskSilentFrames and threw still masks (#878)', () => {
+    const fake = fakeGlobal();
+    const { win, posted } = subFrameWindow();
+    const nested = {
+      contentWindow: { parent: win.target, closed: false },
+      contentDocument: null,
+      getBoundingClientRect: () => ({ top: 100, left: 200, bottom: 300, right: 400 }),
+    };
+    const dom = fakeDomDocument({
+      iframe: [nested as unknown as { getBoundingClientRect(): object }],
+    });
+    const given = baseOptions({
+      global: fake.global,
+      window: win.target as unknown as WindowEvents,
+      document: dom.document as unknown as Document,
+    });
+    const carrier: Record<string, unknown> = {};
+    let thrown = false;
+    Object.defineProperty(getCarrier(carrier), 'client', {
+      configurable: true,
+      get() {
+        if (thrown) return undefined;
+        thrown = true;
+        throw new Error('broken launch');
+      },
+      set() {},
+    });
+    expect(() => track('tok', { ...given, carrier, maskSilentFrames: true })).toThrow(
+      'broken launch',
+    );
+    track('tok', given);
+    const areas = (posted.at(-1) as { areas?: unknown[] } | undefined)?.areas ?? [];
+    expect(areas).toEqual([{ type: 'hidden', top: 100, left: 200, bottom: 300, right: 400 }]);
   });
 
   // #740: the top frame's stop() releases the shadow tracker's error sink; a sub-frame's stop() must too, or a stopped sub-frame client keeps
