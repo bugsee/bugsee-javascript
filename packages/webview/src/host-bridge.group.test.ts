@@ -246,6 +246,26 @@ describe('createHostBridge group (#915)', () => {
     expect(after).toEqual([MAX_BATCH_ENTRIES, 9999]);
   });
 
+  it('counts the comma after the row that closed a full batch', () => {
+    const t = make();
+    const big = (seq: number, units: number): string => row(seq, `"${'x'.repeat(units)}"`);
+    const overhead = big(1, 0).length;
+    const half = 100_000 - overhead;
+    // the envelope of a marked batch with its nonce, measured
+    t.bridge.group(() => {
+      t.bridge.postEntry(row(1));
+      t.bridge.postEntry(row(2));
+    });
+    const envelope = (t.posted[0] as string).length - row(1).length - row(2).length - 1;
+    t.posted.length = 0;
+    t.bridge.group(() => {
+      t.bridge.postEntry(big(1, 150_000));
+      t.bridge.postEntry(big(2, half)); // closes the first, starts the next
+      t.bridge.postEntry(big(3, MAX_BATCH_UNITS - envelope - half - 2 * overhead)); // one unit too many, with the comma
+    });
+    for (const message of t.posted) expect(message.length).toBeLessThanOrEqual(MAX_BATCH_UNITS);
+  });
+
   it('counts the row that closed a full batch toward the size of the next one', () => {
     const t = make();
     const big = (seq: number, units: number): string => row(seq, `"${'x'.repeat(units)}"`);
@@ -256,6 +276,31 @@ describe('createHostBridge group (#915)', () => {
     });
     expect(t.posted).toHaveLength(3);
     for (const message of t.posted) expect(message.length).toBeLessThanOrEqual(MAX_BATCH_UNITS);
+  });
+
+  // A full batch fails in the MIDDLE of a group, and each row the sink then gets makes it post again: nothing may be lost or overtaken.
+  it.each([
+    'post',
+    'postEntry',
+  ] as const)('rows posted from inside the resend of a batch closed mid-group keep their place (second one by %s)', (second) => {
+    let bridge!: ReturnType<typeof make>['bridge'];
+    const t = make();
+    bridge = t.bridge;
+    const big = (seq: number, units: number): string => row(seq, `"${'x'.repeat(units)}"`);
+    const seqs: number[] = [];
+    t.setSink((raw) => {
+      const message = parsed(raw) as { k: string; s?: number };
+      if (message.k === 'batch') throw new Error('x');
+      seqs.push(message.s as number);
+      if (message.s === 1) bridge.postEntry(big(4, 1_000));
+      if (message.s === 2) bridge[second](row(5));
+    });
+    bridge.group(() => {
+      bridge.postEntry(row(1));
+      bridge.postEntry(row(2));
+      bridge.postEntry(big(3, 199_700)); // does not fit: closes the first two
+    });
+    expect(seqs).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('a sink that posts while a row is being resent gets each row once', () => {

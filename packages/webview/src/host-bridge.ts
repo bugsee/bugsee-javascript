@@ -525,29 +525,22 @@ export function createHostBridge(opts?: {
     batchHead = undefined;
   }
 
-  /** Send what was collected; `following` starts the next group BEFORE anything is sent, so what the send re-enters queues behind it. */
-  const sendGroup = (following?: string): void => {
-    while (resend !== undefined) {
-      const list = resend;
-      if (next >= list.length) {
-        resend = undefined;
-        break;
-      }
-      const row = list.get(next);
-      next += 1;
-      sendNew(pinned as (raw: string) => void, row);
-    }
+  // Batches closed and not yet sent, oldest first. EVERYTHING waiting is in `resend`, `closed` or `collected` before the sink is called,
+  // so whatever a send re-enters finds it there and queues behind it.
+  let closed = createSlotList<SlotList<string>>();
+  let closedSent = 0;
+
+  /** End the collected batch: the next row starts another. */
+  const closeGroup = (): void => {
     if (collected.length === 0) {
       return;
     }
-    // Taken before anything is sent: whatever the send re-enters starts from an empty group.
-    const rows = collected;
+    closed.push(collected);
     collected = createSlotList<string>();
     collectedUnits = 0;
-    if (following !== undefined) {
-      collected.push(following);
-      collectedUnits = following.length + 1;
-    }
+  };
+
+  const sendBatch = (rows: SlotList<string>): void => {
     // A row is only collected once the sink is pinned.
     const sink = pinned as (raw: string) => void;
     if (rows.length === 1) {
@@ -573,8 +566,38 @@ export function createHostBridge(opts?: {
       resend = rows;
       next = 0;
       onError(error);
-      sendGroup();
     }
+  };
+
+  /** Send what is waiting, oldest first. A send may re-enter this: it takes up where the outer call is. */
+  const drainGroups = (): void => {
+    for (;;) {
+      if (resend !== undefined) {
+        const list = resend;
+        if (next >= list.length) {
+          resend = undefined;
+        } else {
+          const row = list.get(next);
+          next += 1;
+          sendNew(pinned as (raw: string) => void, row);
+        }
+      } else if (closedSent < closed.length) {
+        const rows = closed.get(closedSent);
+        closedSent += 1;
+        sendBatch(rows);
+      } else {
+        break;
+      }
+    }
+    if (closedSent > 0) {
+      closed = createSlotList<SlotList<string>>(); // nothing left in it: release the rows
+      closedSent = 0;
+    }
+  };
+
+  const sendGroup = (): void => {
+    closeGroup();
+    drainGroups();
   };
 
   // Rows held before the sink exists are delivered when it appears even if the page never posts again. Bounded for the LIFE of this
@@ -687,7 +710,11 @@ export function createHostBridge(opts?: {
       collected.length === MAX_BATCH_ENTRIES ||
       (collected.length > 0 && alone + collectedUnits > MAX_BATCH_UNITS)
     ) {
-      sendGroup(raw);
+      // This row is waiting before anything is sent, so what the send re-enters cannot overtake it.
+      closeGroup();
+      collected.push(raw);
+      collectedUnits = raw.length + 1;
+      drainGroups();
       return;
     }
     collected.push(raw);
