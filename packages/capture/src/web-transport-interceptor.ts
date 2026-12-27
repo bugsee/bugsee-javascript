@@ -71,11 +71,9 @@ class WebTransportInterceptor extends InterceptorBase<Record<NetworkStage, Netwo
       return;
     }
     // The constructor's `super(...)` (a URL the browser refuses): the SDK's frame, never the grouping location.
-    const quiet = (run: () => void): void => this.silently(run); // for a probe taken later, too (#922)
-    quiet(() =>
+    this.silently(() =>
       markSdkWrapper(
         (thrower) => new (this.#subclass(throwingBase<WTConstructor>(thrower)))('about:blank'),
-        quiet,
       ),
     );
   }
