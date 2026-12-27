@@ -1,4 +1,5 @@
 import inspector from 'node:inspector';
+import { ArrayIsArray } from '@bugsee/util';
 
 // The CPU profiler controller (node diagnostics). Wraps an in-process node:inspector `Session` driving the
 // V8 sampling profiler (Profiler.enable/setSamplingInterval/start/stop). It is ASYNC on purpose: Node
@@ -127,8 +128,7 @@ const latestSampleTime = (profile: CpuProfile): number | undefined => {
  */
 function withoutOverlap(profile: CpuProfile, after: number): CpuProfile {
   const { samples, timeDeltas } = profile;
-  // Shape check by length, not `ArrayIsArray`: this module imports nothing from the workspace (the real-inspector tests run it in a bare child process that cannot resolve it). Follow-up: #876.
-  if (samples === undefined || timeDeltas === undefined || timeDeltas.length !== samples.length)
+  if (!ArrayIsArray(samples) || !ArrayIsArray(timeDeltas) || timeDeltas.length !== samples.length)
     return profile;
   let t = profile.startTime;
   const keptSamples: number[] = [];
