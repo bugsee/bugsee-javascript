@@ -14,6 +14,10 @@ Each value is still a measured rate: frames are timed first to last, a gap over 
 
 Viewer (read 2026-12-27): `rendering_fps` is an `areas` chart, not `sparse`, so points 5 s apart are joined; it already drops consecutive equal values; nothing counts points or assumes one a second. The worker does not read the trace.
 
+## 2026-12-27 — webview: a frame still loading is not read (#921)
+
+An `http(s)` iframe added after start is masked whole, unread, until its report or `load`. Design: `docs/design/webview-bridge.md`, "A frame still loading its first document".
+
 ## 2026-12-27 — webview: fewer repeated empty `secure` messages (#911)
 
 Only a repeat of an EMPTY set is held (up to 250 ms, then posted). Holding any non-empty one left fields bare longer under a CSS transition, so those post as before: the saving exists only on pages with nothing to mask.
