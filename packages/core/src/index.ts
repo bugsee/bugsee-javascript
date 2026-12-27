@@ -459,9 +459,11 @@ export {
 } from './sensitive-input';
 export {
   forgetRecentReplacements,
+  LATCH_LEASE_MS,
   latchSensitiveReplacements,
   openShadowRootsIn,
   type ReplacementRecord,
+  useReplacementClock,
 } from './sensitive-replacement';
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {

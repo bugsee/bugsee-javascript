@@ -287,7 +287,7 @@ const clockNow = (): number => clockOverride?.() ?? hostNow?.() ?? Date.now();
  * Within the window it is masked like the secret; after it, released unless it turned out to be one (a secret `type`, which
  * latches for good) or its keys match a loss that is still live. A repeated toggle is a new swap, so a new window.
  */
-const LATCH_LEASE_MS = 2000;
+export const LATCH_LEASE_MS = 2000;
 /** Bound on the lost fields remembered for the value comparison (oldest out). */
 const MAX_LOST_FIELDS = 64;
 
@@ -346,7 +346,13 @@ interface Memory {
   /** Per lost parent: was EVERYTHING its latest removing call took from it a lone secret field (see isLoneField)? A later call that removes from it decides afresh: the history of the window does not downgrade a toggle. */
   loneLoss: Map<unknown, Loss>;
   lostKeys: Map<string, number>;
-  /** The removed secret fields themselves, to compare a replacement's value with (never copied: the value is read at the match and dropped). */
+  /**
+   * The lost keys / fields that were removed while masked only by a LEASE (a page rewrite handed them the latch by position): they are
+   * not known to be secrets, so they cannot latch a replacement FOR GOOD (a lease only), or every rewrite of a page would renew the latch
+   * of its own plain text field for ever (#884). A strong loss of the same key / field takes the mark off.
+   */
+  weak: Set<unknown>;
+  /** The removed secret fields themselves, to compare a replacement's value with (held until it expires; a lease holds only the secret values as plain strings, read when the swap is matched). */
   lostFields: Map<unknown, number>;
   /**
    * By node, in order of first sight, renewed when seen again (so the oldest are first and expiry stops at the first live one). The
@@ -382,7 +388,8 @@ export function rememberedReplacementCount(): number {
         memory.evicted.size +
         memory.evictedUnder.size +
         memory.lostKeys.size +
-        memory.lostFields.size;
+        memory.lostFields.size +
+        memory.weak.size;
 }
 
 /** Can this added node hold an input? Text nodes and primitives cannot: they are not remembered. An unreadable node might. */
@@ -647,6 +654,11 @@ const expireAll = (mem: Memory, now: number): void => {
   }
   expireMap(mem.lostKeys, now);
   expireMap(mem.lostFields, now);
+  for (const mark of mem.weak) {
+    if (!mem.lostKeys.has(mark as string) && !mem.lostFields.has(mark)) {
+      mem.weak.delete(mark);
+    }
+  }
   for (const [node, entry] of mem.adds) {
     if (now - entry.at <= SWAP_WINDOW_MS) {
       break;
@@ -718,7 +730,7 @@ const matchesLostKey = (mem: Memory, input: unknown): boolean => {
     const at = clockNow();
     return keysOf(input).some((key) => {
       const lost = mem.lostKeys.get(key);
-      return lost !== undefined && at - lost <= SWAP_WINDOW_MS; // live: a map expires only when the next call comes
+      return lost !== undefined && at - lost <= SWAP_WINDOW_MS && !mem.weak.has(key); // live: a map expires only when the next call comes
     });
   } catch {
     return true;
@@ -733,7 +745,7 @@ const carriesLostValue = (mem: Memory, input: unknown): boolean => {
       return false;
     }
     for (const field of mem.lostFields.keys()) {
-      if ((field as { value?: unknown }).value === value) {
+      if (!mem.weak.has(field) && (field as { value?: unknown }).value === value) {
         return true;
       }
     }
@@ -743,8 +755,67 @@ const carriesLostValue = (mem: Memory, input: unknown): boolean => {
   }
 };
 
+/** The non-empty values of the real (not weak) lost fields, as plain strings: nothing of a node is held by a lease. Unreadable: skipped (the match at take time already failed closed). */
+const realValues = (mem: Memory): string[] => {
+  const values: string[] = [];
+  for (const field of mem.lostFields.keys()) {
+    try {
+      const value = mem.weak.has(field) ? undefined : (field as { value?: unknown }).value;
+      if (typeof value === 'string' && value !== '') {
+        values.push(value);
+      }
+    } catch {
+      // unreadable: not a value to compare with
+    }
+  }
+  return values;
+};
+
+/** Per leased input: does a real lost key or value (not the clock) hold its lease right now? Weak: nothing of a page is retained. */
+const leaseHeldByLoss = new WeakMap<object, () => boolean>();
+
+/** Is the leased field the secret itself (its lease is held by a real loss), as against a bystander the clock alone masks? Throws as its reads do: the removal loop's own catch reads an unreadable field as a secret (fail closed). */
+const isHeldByLoss = (field: unknown): boolean => leaseHeldByLoss.get(field as object)?.() === true;
+
+/** Does the input carry one of these values? Unreadable: it may. */
+const carriesValueOf = (values: readonly string[], input: unknown): boolean => {
+  try {
+    const value = (input as { value?: unknown }).value;
+    return typeof value === 'string' && values.includes(value); // (`values` holds no empty string)
+  } catch {
+    return true;
+  }
+};
+
 /** The keys of the losses that are live now (plain strings: nothing of a node is held). */
-const liveLostKeys = (mem: Memory): string[] => ArrayFrom(mem.lostKeys.keys()); // (just expired by the call that gets here)
+const liveLostKeys = (mem: Memory): string[] =>
+  ArrayFrom(mem.lostKeys.keys()).filter((key) => !mem.weak.has(key)); // (just expired by the call that gets here)
+
+/**
+ * Mark a loss (BEFORE it is recorded) as weak or strong. A loss is weak only while every removal of it was: a strong one takes the mark
+ * off, and a weak one never weakens a loss that is already live and strong (another removed node of the same batch, or an earlier call).
+ */
+const markLoss = (mem: Memory, mark: unknown, weak: boolean): void => {
+  if (!weak) {
+    mem.weak.delete(mark);
+    return;
+  }
+  const live = typeof mark === 'string' ? mem.lostKeys.has(mark) : mem.lostFields.has(mark);
+  if (!live || mem.weak.has(mark)) {
+    mem.weak.add(mark);
+  }
+};
+
+/** Remember a removed field for the value comparison, the oldest out past the bound. */
+const rememberLostField = (mem: Memory, field: unknown, now: number): void => {
+  mem.lostFields.set(field, now);
+  if (mem.lostFields.size > MAX_LOST_FIELDS) {
+    for (const oldest of mem.lostFields.keys()) {
+      mem.lostFields.delete(oldest);
+      break;
+    }
+  }
+};
 
 /**
  * Latch an input that replaces a secret one. FOR GOOD when it is the same field (it shares a key or the value with the lost one),
@@ -766,11 +837,14 @@ const take = (mem: Memory, input: unknown, now: number, forGood = false): void =
       return;
     }
     const lostKeys = liveLostKeys(mem); // taken now: the keys are gone from `mem` when the lease runs out
-    latchSensitiveInputWhile(
-      input,
-      () =>
-        clockNow() - now <= LATCH_LEASE_MS || keysOf(input).some((key) => lostKeys.includes(key)),
-    );
+    // the secrets themselves (not the weak losses): a value set on the input AFTER the swap was matched (a framework writes it a task
+    // later) is the secret's, and keeps it latched past the lease
+    const lostValues = realValues(mem);
+    // what holds the lease besides the clock: a real lost key, or the secret's own value
+    const heldByLoss = (): boolean =>
+      keysOf(input).some((key) => lostKeys.includes(key)) || carriesValueOf(lostValues, input);
+    leaseHeldByLoss.set(input as object, heldByLoss);
+    latchSensitiveInputWhile(input, () => clockNow() - now <= LATCH_LEASE_MS || heldByLoss());
   } catch {
     latchSensitiveInput(input); // unreadable: latch it regardless
   }
@@ -860,6 +934,7 @@ export function latchSensitiveReplacements(
       evictedUnder: new Map(),
       loneLoss: new Map(),
       lostKeys: new Map(),
+      weak: new Set(),
       lostFields: new Map(),
       adds: new Map(),
       returned: new Map(),
@@ -880,10 +955,17 @@ export function latchSensitiveReplacements(
     for (const removed of ArrayFrom(record.removedNodes ?? [])) {
       try {
         // a `hidden` field is never shown: nothing of it is to be re-created on screen
-        const secrets = inputsIn(removed).filter(
+        const masked = inputsIn(removed).filter(
           (field) =>
             String((field as NodeLike).type).toLowerCase() !== 'hidden' && isSensitiveInput(field),
         );
+        // Masked only by a LEASE (a page rewrite handed it the latch by position) is not known to be a secret. Next to a real secret in the
+        // same removed node it is a bystander (the page's own text field): counting it would make the page read as a lone field to
+        // toggle, and remembering its keys / value would latch the next page's field FOR GOOD, renewed by every rewrite (#884). So it is
+        // only a WEAK loss (it still hands a lease on). With no real secret beside it, it may BE the revealed one and counts in full.
+        const real = masked.filter((field) => !isLatchLeased(field) || isHeldByLoss(field));
+        const secrets = real.length > 0 ? real : masked;
+        const bystanders = real.length > 0 ? masked.filter((field) => !real.includes(field)) : [];
         if (secrets.length === 0) {
           continue;
         }
@@ -895,16 +977,17 @@ export function latchSensitiveReplacements(
           lone: (before?.lone ?? true) && lone,
           controls: (before?.controls ?? 0) + secrets.length,
         });
-        for (const field of secrets) {
-          for (const key of keysOf(field)) {
-            mem.lostKeys.set(key, now);
-          }
-          mem.lostFields.set(field, now);
-          if (mem.lostFields.size > MAX_LOST_FIELDS) {
-            for (const oldest of mem.lostFields.keys()) {
-              mem.lostFields.delete(oldest);
-              break;
+        for (const [fields, weak] of [
+          [bystanders, true],
+          [secrets, false],
+        ] as const) {
+          for (const field of fields) {
+            for (const key of keysOf(field)) {
+              markLoss(mem, key, weak);
+              mem.lostKeys.set(key, now);
             }
+            markLoss(mem, field, weak);
+            rememberLostField(mem, field, now);
           }
         }
       } catch {

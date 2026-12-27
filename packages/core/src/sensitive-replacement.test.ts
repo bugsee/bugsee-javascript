@@ -4,6 +4,7 @@ import {
   isLatchLeased,
   isSensitiveInput,
   latchSensitiveInput,
+  latchSensitiveInputWhile,
 } from './sensitive-input';
 import {
   forgetRecentReplacements,
@@ -207,6 +208,282 @@ describe('what is NOT a replacement (no over-masking)', () => {
     const next = input({ type: 'text', name: 'city' });
     latchSensitiveReplacements([removal(div(), secret()), addition(div(), next)]);
     expect(isLatchedSensitiveInput(next)).toBe(false);
+  });
+
+  // #884: `document.open()` removes the old root from the DOCUMENT and adds a new one there. Main masks what reappears for the lease (fail
+  // closed: a revealed password may come back as any text field), but a field that was only masked by that LEASE is not a secret: removing it
+  // again must not turn its key into a "lost secret" that latches the next page's field FOR GOOD (the lease renewed itself at every rewrite).
+  describe('a document rewrite masks for the lease only, at any rewrite count (#884)', () => {
+    const documentNode = () => ({ ...div(), nodeType: 9 }) as Fake;
+    const rewrite = (doc: Fake, previous: Fake, next: Fake) =>
+      latchSensitiveReplacements([removal(doc, previous), addition(doc, next)]);
+
+    it('the text field next to a password is masked in the window, and free once it has passed, after 20 rewrites', () => {
+      const doc = documentNode();
+      let previous = div(input({ type: 'password', id: 'p' }), input({ type: 'text', id: 't' }));
+      let nextText = input({ type: 'text', id: 't' });
+      for (let i = 0; i < 20; i += 1) {
+        nextText = input({ type: 'text', id: 't' });
+        const next = div(input({ type: 'password', id: 'p' }), nextText);
+        rewrite(doc, previous, next);
+        previous = next;
+        advance(60);
+      }
+      expect(isLatchedSensitiveInput(nextText)).toBe(true); // fail closed inside the window, as before
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(nextText)).toBe(false);
+    });
+
+    it('a reappearing control whose value a script sets AFTER the observer ran is still masked inside the window', () => {
+      const doc = documentNode();
+      const revealed = input({ type: 'text' }); // no id, name or autocomplete
+      rewrite(
+        doc,
+        div(input({ type: 'password' }), input({ type: 'text', id: 'x' })),
+        div(revealed, input({ type: 'text', id: 'x' })),
+      );
+      (revealed as unknown as { value: string }).value = 'hunter2'; // set later
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+    });
+
+    it('a lease-masked BYSTANDER next to a password never latches its successor for good, by key or by value, at any rewrite count', () => {
+      const doc = documentNode();
+      const text = (id: string | undefined) => {
+        const t = input(id === undefined ? { type: 'text' } : { type: 'text', id });
+        (t as unknown as { value: string }).value = 'alice'; // prefilled, like a username
+        return t;
+      };
+      for (const id of ['t', undefined]) {
+        let previous = div(input({ type: 'password', id: 'p' }), text(id), div());
+        let last = text(id);
+        for (let i = 0; i < 6; i += 1) {
+          last = text(id);
+          const next = div(input({ type: 'password', id: 'p' }), last, div());
+          rewrite(doc, previous, next);
+          previous = next;
+          advance(60);
+        }
+        advance(3000);
+        latchSensitiveReplacements([]);
+        expect(isLatchedSensitiveInput(last)).toBe(false);
+      }
+    });
+
+    it('a value written to the revealed field AFTER the swap was matched keeps it latched past the lease (the secret is the old password)', () => {
+      const doc = documentNode();
+      const old = input({ type: 'password' });
+      (old as unknown as { value: string }).value = 'hunter2';
+      const revealed = input({ type: 'text' });
+      const bystander = input({ type: 'text' });
+      rewrite(doc, div(old, input({ type: 'text', id: 'x' })), div(revealed, bystander));
+      advance(100);
+      (revealed as unknown as { value: string }).value = 'hunter2'; // an async framework write
+      (bystander as unknown as { value: string }).value = 'not it';
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+      expect(isLatchedSensitiveInput(bystander)).toBe(false);
+    });
+
+    it('a REAL secret and a lease-masked bystander sharing a key in one removal: the key is a real loss (the next field of that name is latched for good)', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'k' });
+      latchSensitiveInputWhile(bystander, () => true); // masked by a lease only
+      const next = input({ type: 'text', id: 'k' });
+      rewrite(doc, div(bystander, input({ type: 'password', id: 'k' }), div()), div(next));
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    });
+
+    it('a key first lost WEAKLY and then lost by a real secret within the window is a real loss', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'q' });
+      latchSensitiveInputWhile(bystander, () => true);
+      rewrite(doc, div(bystander, input({ type: 'password', id: 'other' }), div()), div());
+      advance(100);
+      const next = input({ type: 'text', id: 'q' });
+      rewrite(doc, div(input({ type: 'password', id: 'q' })), div(next));
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    });
+
+    it('a revealed field whose value cannot be read past the lease stays latched (fail closed)', () => {
+      const doc = documentNode();
+      const revealed = input({ type: 'text' });
+      rewrite(
+        doc,
+        div(input({ type: 'password' }), input({ type: 'text', id: 'x' })),
+        div(revealed, input({ type: 'text', id: 'x' })),
+      );
+      Object.defineProperty(revealed, 'value', {
+        get: () => {
+          throw new Error('hostile');
+        },
+      });
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+    });
+
+    it('a bystander in ANOTHER removed node of the same batch never weakens a key a real secret lost', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'k' });
+      latchSensitiveInputWhile(bystander, () => true);
+      const next = input({ type: 'text', id: 'k' });
+      latchSensitiveReplacements([
+        removal(doc, div(input({ type: 'password', id: 'k' }))),
+        removal(doc, div(input({ type: 'password', id: 'other' }), bystander, div())),
+        addition(doc, div(next)),
+      ]);
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(next)).toBe(true);
+    });
+
+    it('the lease compares with the secret value read when the swap was matched: a later change to the old field does not matter', () => {
+      const doc = documentNode();
+      const old = input({ type: 'password' });
+      (old as unknown as { value: string }).value = 'hunter2';
+      const revealed = input({ type: 'text' });
+      rewrite(
+        doc,
+        div(old, input({ type: 'text', id: 'x' })),
+        div(revealed, input({ type: 'text', id: 'x' })),
+      );
+      (old as unknown as { value: string }).value = 'changed'; // the removed field is gone: nothing reads it again
+      (revealed as unknown as { value: string }).value = 'hunter2';
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+    });
+
+    it('empty values never match: a bystander next to a password whose value is empty is released after the lease', () => {
+      const doc = documentNode();
+      const mk = (type: string, id: string) => {
+        const f = input({ type, id });
+        (f as unknown as { value: string }).value = '';
+        return f;
+      };
+      let previous = div(mk('password', 'p'), mk('text', 't'), div());
+      let last = mk('text', 't');
+      for (let i = 0; i < 4; i += 1) {
+        last = mk('text', 't');
+        const next = div(mk('password', 'p'), last, div());
+        rewrite(doc, previous, next);
+        previous = next;
+        advance(60);
+      }
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(last)).toBe(false);
+    });
+
+    it('a bystander is a WEAK loss, not no loss: its key hands a lease (never a latch for good) to a same-key field added elsewhere', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'b' });
+      latchSensitiveInputWhile(bystander, () => true); // masked by a lease only
+      const elsewhere = div();
+      const later = input({ type: 'text', id: 'b' });
+      latchSensitiveReplacements([
+        removal(doc, div(input({ type: 'password', id: 'p' }), bystander, div())),
+        addition(elsewhere, later),
+      ]);
+      advance(100);
+      expect(isLatchedSensitiveInput(later)).toBe(true); // fail closed inside the window
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(later)).toBe(false); // but never for good
+    });
+
+    // Round 3: a signup form (password + confirm) re-rendered whole TWICE. The revealed field is only leased after the first re-render, but
+    // that lease is HELD by the secret's value (not by the clock), so the second re-render must still read it as the secret, not as a
+    // bystander: main latched what carried its value for good, and the branch must never release what main kept masked.
+    describe('a lease held by a real lost value is the secret, not a bystander (signup form re-rendered twice)', () => {
+      const signup = (gap: number, confirmValue: string) => {
+        const doc = documentNode();
+        const withValue = (f: Fake, value: string) => {
+          (f as unknown as { value: string }).value = value;
+          return f;
+        };
+        const old = make('form', {}, [
+          withValue(input({ type: 'password' }), 'hunter2'),
+          withValue(input({ type: 'password' }), confirmValue),
+        ]);
+        const revealed = input({ type: 'text' }); // keyless; the framework writes its value a task later
+        const first = make('form', {}, [
+          revealed,
+          withValue(input({ type: 'password' }), confirmValue),
+        ]);
+        rewrite(doc, old, first);
+        withValue(revealed, 'hunter2');
+        advance(gap);
+        const revealed2 = withValue(input({ type: 'text' }), 'hunter2'); // carries the value when it is inserted
+        const second = make('form', {}, [
+          revealed2,
+          withValue(input({ type: 'password' }), confirmValue),
+        ]);
+        rewrite(doc, first, second);
+        return revealed2;
+      };
+
+      it.each([
+        400, 1300, 1800,
+      ])('re-rendered again after %i ms (confirm empty or filled): latched for good', (gap) => {
+        for (const confirm of ['', 'x']) {
+          const revealed2 = signup(gap, confirm);
+          advance(3000);
+          latchSensitiveReplacements([]);
+          expect(isLatchedSensitiveInput(revealed2)).toBe(true);
+          advance(3000);
+          latchSensitiveReplacements([]);
+          expect(isLatchedSensitiveInput(revealed2)).toBe(true);
+          forgetRecentReplacements();
+        }
+      });
+    });
+
+    it('the weak marks are forgotten with the losses they belong to (nothing of a page is kept past the window)', () => {
+      const doc = documentNode();
+      const bystander = input({ type: 'text', id: 'b' });
+      latchSensitiveInputWhile(bystander, () => true);
+      latchSensitiveReplacements([
+        removal(doc, div(input({ type: 'password', id: 'p' }), bystander, div())),
+      ]);
+      expect(rememberedReplacementCount()).toBeGreaterThan(0);
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(rememberedReplacementCount()).toBe(0);
+    });
+
+    it('a lease-masked field with NO password beside it is taken for the revealed secret, as before: re-rendered, it is latched for good', () => {
+      const doc = documentNode();
+      const old = input({ type: 'password' });
+      const other = input({ type: 'text', id: 'x' });
+      const revealed = input({ type: 'text' }); // keyless; its value is set AFTER the observer ran, so it is only leased by position
+      rewrite(doc, div(old, other), div(revealed, input({ type: 'text', id: 'x' })));
+      (revealed as unknown as { value: string }).value = 'hunter2';
+      advance(1200);
+      const again = input({ type: 'text' });
+      rewrite(doc, div(revealed), div(again)); // alone: a lone field for a lone field
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(again)).toBe(true);
+    });
+
+    it('a field that is latched FOR GOOD (the same field revealed) is still remembered by key when its page is removed again', () => {
+      const doc = documentNode();
+      const revealed = input({ type: 'text', id: 'p' }); // same id as the password it replaced: latched for good
+      rewrite(doc, div(input({ type: 'password', id: 'p' })), div(revealed));
+      advance(3000);
+      latchSensitiveReplacements([]);
+      expect(isLatchedSensitiveInput(revealed)).toBe(true);
+      const again = input({ type: 'text', id: 'p' });
+      rewrite(doc, div(revealed), div(again));
+      expect(isLatchedSensitiveInput(again)).toBe(true);
+    });
   });
 
   it('nothing removed: an addition alone latches nothing', () => {

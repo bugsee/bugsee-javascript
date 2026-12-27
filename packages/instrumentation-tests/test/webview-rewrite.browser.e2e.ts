@@ -194,6 +194,112 @@ describe.each(ENGINES)('document rewrite - real $name', (engine) => {
       }
     }, 90_000);
 
+    // #884: after the SECOND rewrite a plain text field written next to the password was masked as secure (the swap latch took the new
+    // document's inputs for the replacement of the old password, because they were added to the same Document node it was removed from).
+    it(`top frame, ${mode.name}: 20 rewrites of a page with a password and a plain text field leave the text field unmasked once the swap latch has expired (#884)`, async () => {
+      const { page, context, top } = await boot();
+      const PAGE = `<!doctype html><html><head></head><body><input id="p" type="password" style="position:absolute;top:240px;left:20px;width:120px;height:24px"><input id="t" type="text" style="position:absolute;top:320px;left:20px;width:120px;height:24px"></body></html>`;
+      try {
+        for (let i = 0; i < 20; i += 1) {
+          await page.evaluate((html) => {
+            document.open();
+            document.write(html);
+            document.close();
+          }, PAGE);
+          if (mode.rerun) {
+            await page.evaluate(
+              ([control, capture, code]) => {
+                const w = window as unknown as {
+                  BugseeWebView: { launch(t: string, o: Record<string, unknown>): unknown };
+                };
+                const el = document.createElement('script');
+                el.textContent = code;
+                document.head.appendChild(el);
+                w.BugseeWebView.launch('app-token', {
+                  transport: 'android',
+                  controlNonce: control,
+                  captureNonce: capture,
+                  captureNetwork: false,
+                });
+              },
+              [CONTROL, CAPTURE, full.code] as [string, string, string],
+            );
+          }
+          await page.waitForTimeout(60);
+        }
+        // right after a rewrite the field may be masked (the timed latch, fail closed); it must not stay so, at any rewrite count
+        await page.focus('#t');
+        await page.waitForTimeout(3500); // past the 2 s lease
+        const snapshot = await page.evaluate(() =>
+          (
+            window as unknown as { __bugsee_bridge: { snapshot(): string } }
+          ).__bugsee_bridge.snapshot(),
+        );
+        expect((JSON.parse(snapshot) as Array<{ top: number }>).map((a) => a.top)).toEqual([240]);
+        // and the last set the page posted is the password only, the focused text field not in it
+        const last = secureSets(top).at(-1) ?? [];
+        expect(last.map((a) => a.top)).toEqual([240]);
+        expect(last.some((a) => a.focused === true)).toBe(false);
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+
+    // Round 3 of #884: a signup form (password + confirm) re-rendered whole twice after the user revealed the password. Whatever the gap
+    // between the renders, the field that shows the secret must stay masked (main kept it masked for good; the fix must never release it).
+    for (const gap of [400, 1300, 1800, 2500]) {
+      it(`top frame, ${mode.name}: a signup form re-rendered twice ${gap} ms apart keeps the revealed password masked (#884)`, async () => {
+        const { page, context } = await boot();
+        try {
+          const area = (id: string, top: number, type: string, value: string) =>
+            `<input id="${id}" type="${type}" value="${value}" style="position:absolute;top:${top}px;left:20px;width:120px;height:24px">`;
+          await page.evaluate(() => {
+            document.body.innerHTML =
+              '<div id="app"><form><input id="pw" type="password" style="position:absolute;top:240px;left:20px;width:120px;height:24px"><input id="cf" type="password" style="position:absolute;top:300px;left:20px;width:120px;height:24px"></form></div>';
+            (document.getElementById('pw') as HTMLInputElement).value = 'hunter2';
+          });
+          await page.waitForTimeout(300);
+          // first re-render: the revealed field is a new, keyless text input; its value is written a task later
+          await page.evaluate(
+            ([revealed, confirm]) => {
+              (document.getElementById('app') as HTMLElement).innerHTML =
+                `<form>${revealed}${confirm}</form>`;
+              setTimeout(() => {
+                (document.querySelector('form input[type=text]') as HTMLInputElement).value =
+                  'hunter2';
+              }, 20);
+            },
+            [
+              '<input type="text" style="position:absolute;top:240px;left:20px;width:120px;height:24px">',
+              area('cf', 300, 'password', ''),
+            ] as [string, string],
+          );
+          await page.waitForTimeout(gap);
+          // second re-render: the new revealed input carries the value in its markup
+          await page.evaluate(
+            ([revealed, confirm]) => {
+              (document.getElementById('app') as HTMLElement).innerHTML =
+                `<form>${revealed}${confirm}</form>`;
+            },
+            [
+              area('r2', 240, 'text', 'hunter2').replace(' id="r2"', ''),
+              area('cf', 300, 'password', ''),
+            ] as [string, string],
+          );
+          await page.waitForTimeout(3500); // past the lease
+          const snapshot = await page.evaluate(() =>
+            (
+              window as unknown as { __bugsee_bridge: { snapshot(): string } }
+            ).__bugsee_bridge.snapshot(),
+          );
+          const tops = (JSON.parse(snapshot) as Array<{ top: number }>).map((a) => a.top);
+          expect(tops).toContain(240); // the revealed password is still masked
+        } finally {
+          await context.close();
+        }
+      }, 60_000);
+    }
+
     it(`srcdoc frame, ${mode.name}: one fetch is reported once under one frame id, and the new field is masked and focus-marked in the top`, async () => {
       const { page, context, top, frames } = await boot();
       try {
