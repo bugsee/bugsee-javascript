@@ -179,8 +179,8 @@ export function createObscuringComposer(opts: {
   shadow?: ShadowTracker;
   /**
    * Treat every frame element whose window has not REPORTED as fully secure (its whole rect, mapped through the frame element), until it
-   * reports: for a copy evaluated into a page whose frames loaded before it, where native injected no frame script (#856). Default off. A
-   * same-origin readable frame is handled finer by the attachment; a frame that navigates (a `load`) is masked again until its new
+   * reports: for a copy evaluated into a page whose frames loaded before it, where native injected no frame script (#856). Default off. The
+   * parent attaches to no frame then (an attachment is no report, #893). A frame that navigates (a `load`) is masked again until its new
    * document reports. An iframe inside a CLOSED shadow root attached before launch cannot be found (a documented limit).
    */
   maskSilentFrames?: boolean;
@@ -434,15 +434,15 @@ export function createObscuringComposer(opts: {
   const reportedSeq = new WeakMap<object, number>();
   const staleWins = new WeakSet<object>();
   const loadMark = new WeakMap<object, { n: string | undefined; q: number }>();
-  /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). An attached frame follows its documents itself. */
+  /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only under `maskSilentFrames`, where the parent attaches to nothing. */
   const noteLoad = (event: unknown): void => {
     try {
       const target = (event as { target?: unknown } | undefined)?.target as
         | ComposerElement
         | undefined;
       const win = target?.contentWindow as object | null | undefined;
-      if (win == null || attachments.has(win) || !childAreas.has(win)) {
-        return; // not a frame, one the parent attached to, or one that never reported (silent already)
+      if (win == null || !childAreas.has(win)) {
+        return; // not a frame, or one that never reported (silent already)
       }
       staleWins.add(win);
       loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
@@ -858,6 +858,11 @@ export function createObscuringComposer(opts: {
     }
     // a script of the child's own is running IN ITS CURRENT DOCUMENT: the parent-side attachment (#856) steps aside. A script belongs to a
     // document, a window outlives it (a navigation keeps the window), so the document is remembered with the bubble
+    const doc = documentOf(e.source);
+    const alive = hasFrameScript(doc); // asked ONCE: a probe is a call into the page
+    if (!alive && attachments.isCurrent(e.source, doc)) {
+      return; // the attachment is the authority on THIS document: a bubble from a script of an older one (or a forged one) changes nothing
+    }
     const reported = typeof data.n === 'string' ? data.n : undefined;
     const seq = typeof data.q === 'number' && NumberIsFinite(data.q) ? data.q : undefined;
     const win = e.source as object;
@@ -874,20 +879,11 @@ export function createObscuringComposer(opts: {
     if (seq !== undefined) {
       reportedSeq.set(win, seq);
     }
-    const doc = documentOf(e.source);
-    const alive = hasFrameScript(doc); // asked ONCE: a probe is a call into the page
-    if (attachments.has(e.source) && !alive) {
-      if (attachments.isCurrent(e.source, doc)) {
-        return; // the attachment is the authority on THIS document: a bubble from a script of an older one (or a forged one) must not overwrite it
-      }
-      // the window now shows ANOTHER document (a cross-origin one committed: its document is unreadable, so it carries no stamp we can see; or a new
-      // same-origin one): the attachment is stale, and this report, from the current document's script, must not be dropped (#893)
-      attachments.release(e.source);
-    }
     scriptedDocs.set(e.source as object, doc);
-    if (alive) {
-      attachments.release(e.source); // (a bubble from a script of an OLDER document of the reused window carries no stamp on the new one: `alive` is false for it)
-    }
+    // Any attachment left on this window steps aside: a live script is on the current document; and without one, the window now shows ANOTHER
+    // document than the attachment's (a cross-origin one committed: unreadable, so it carries no stamp we can see; or a new same-origin one),
+    // so this report, from the current document's script, must not be dropped (#893)
+    attachments.release(e.source);
     acceptBubble(e.source, data.areas, doc);
   };
   /** Store a child's areas (a bubble from its script, or the feed of an attachment) and re-emit. */

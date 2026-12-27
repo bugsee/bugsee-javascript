@@ -218,6 +218,7 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     expect(attachments.isCurrent(win, doc())).toBe(false);
     expect(attachments.isCurrent(win, undefined)).toBe(false);
     expect(attachments.isCurrent({}, d)).toBe(false);
+    expect(attachments.isCurrent({}, undefined)).toBe(false); // nobody's window with an unreadable document is not ours
   });
 
   it('stale: told when an attached frame is still there but its document turned unreadable, never when the frame is gone or the document only changed', () => {

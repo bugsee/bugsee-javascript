@@ -160,6 +160,14 @@ describe('a stale attachment never drops the new document of its window (default
     expect(c.snapshot()).toEqual([whole]);
   });
 
+  it('a bubble that is IGNORED (the same readable document, no live stamp) does not lift the stale mask either', () => {
+    const { win, fire } = reusedWindowFrame();
+    const { c } = compose();
+    fire('pagehide');
+    bubble(win, [], false, { n: 'forged', q: 1 });
+    expect(c.snapshot()).toEqual([whole]);
+  });
+
   it('a restored page (trusted pageshow, persisted) lifts the pagehide mask: the same document is readable again', () => {
     const { fire } = reusedWindowFrame();
     const { c } = compose();

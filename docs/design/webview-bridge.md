@@ -557,6 +557,12 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   that iframe's offset (read FRESH each compose, so an intermediate scroll never goes stale; a removed iframe is
   GC'd), and ONLY the TOP frame adds the page scroll → document-absolute → posts `secure` + declares the
   `obscuring` capability. So the top frame reports the whole-page UNION, which native adds to its own mask.
+  **Same-origin frames with no script (#856) and their replacement documents (#893).** A readable child document that no script bubbled for is
+  attached to from the parent, and the attachment speaks for THAT document only: a report from the window while it shows another (or an
+  unreadable) document releases the attachment and is accepted, and a report for the same readable document is ignored (#881). An
+  attachment whose frame turned unreadable, or whose window fired a trusted `pagehide`, is stale: the frame is masked whole until a report
+  of its current document arrives (or a new same-origin document is attached to); old areas are never kept. With `maskSilentFrames` the
+  parent does not attach at all (an attachment is no report: it cannot see into a closed shadow root or know a text input was a password).
   Composition only ADDS rects → a malicious bubble can only OVER-mask, never leak. Native does **not** drop its
   legacy masking on the strength of that coverage (**D-A7**): the claim arrives from the page, so it cannot be
   allowed to reduce masking. Tested by `obscuring-composer.test.ts` + a real-iframe scenario in the

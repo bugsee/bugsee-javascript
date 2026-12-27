@@ -176,7 +176,8 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
       },
       [STYLE, `${BODY_OPEN}${FIELD(10, 10)}</body>`] as const,
     );
-    await expect.poll(pushed, { timeout: 10_000 }).toEqual(FIELD_AT_10);
+    // masked first: field-level from the attachment, or whole under maskSilentFrames (no attachment there)
+    await expect.poll(pushed, { timeout: 10_000 }).toHaveLength(1);
     await page.evaluate((src) => {
       (document.getElementById('child') as HTMLIFrameElement).src = src;
     }, url);
@@ -206,7 +207,7 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
     }, 60_000);
 
     it('a same-origin frame, attached to, that navigates cross-origin', async () => {
-      await boot('', { silent: false, early: true, frames: true });
+      await boot('', { silent, early: true, frames: true });
       await attachedThenNavigated(`${otherOrigin}/slow`);
       await holds(FIELD_AT_30);
     }, 60_000);
@@ -242,6 +243,26 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
       await holds(WHOLE);
     }, 60_000);
   });
+
+  it('removing an attached frame never pushes a whole-page mask', async () => {
+    await boot('', { silent: false, early: true, frames: false });
+    await attachedThenNavigated('about:blank');
+    await page.waitForTimeout(300);
+    const before = await page.evaluate(
+      () => (window as unknown as { __posts: string[] }).__posts.length,
+    );
+    await page.evaluate(() => document.getElementById('child')?.remove());
+    await expect.poll(pushed, { timeout: 10_000 }).toEqual([]);
+    const after = await page.evaluate(
+      (from) => (window as unknown as { __posts: string[] }).__posts.slice(from),
+      before,
+    );
+    const areas = after
+      .map((m) => JSON.parse(m) as { k: string; p: Area[] })
+      .filter((m) => m.k === 'secure')
+      .flatMap((m) => m.p);
+    expect(areas.filter((a) => a.bottom - a.top > 1000)).toEqual([]);
+  }, 60_000);
 
   // maskSilentFrames: an attachment is no report.
   describe('maskSilentFrames: a same-origin frame loaded before a late launch', () => {

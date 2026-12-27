@@ -135,7 +135,10 @@ export function createFrameAttachments(opts: {
       }
     },
     has: (win) => entries.has(win),
-    isCurrent: (win, doc) => entries.get(win)?.doc === doc,
+    isCurrent: (win, doc) => {
+      const entry = entries.get(win);
+      return entry !== undefined && entry.doc === doc;
+    },
     stopAll() {
       for (const win of ArrayFromKeys(entries)) {
         stopEntry(win);
