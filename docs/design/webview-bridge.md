@@ -589,7 +589,7 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   navigation) counts as a load: a reporting frame stays whole until it next reports. Limit: a restriction widened before the composer started
   observing (before launch) is not known. The frame's own CSP
   (`Content-Security-Policy: sandbox`) is out of scope of the whole-frame rule: on iOS such a document is masked by field from its report, stale after
-  a scroll. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
+  a scroll, and a focused field in it (or in a frame nested in it) does not carry the keyboard-hide flag, since that script hears no focus event. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
   native, any value but `undefined`/`false` is ON) and to full-bundle sub-frames, so a silent frame nested in a scripted cross-origin frame is masked.
   Silent, sandboxed or held, and stale (#893) frames are ONE set masked whole until a report covers them, with one coverage rule for the push, the
   layout check and the focus signal: no report covers a stale frame, and none without the proof covers a sandboxed or held one.

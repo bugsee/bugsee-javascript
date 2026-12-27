@@ -445,7 +445,8 @@ export function createObscuringComposer(opts: {
     return heard;
   };
   const hearing = probeHearing();
-  /** The PROOF every report of a script that was heard carries, between frames only: a parent lifts a sandboxed frame's mask for nothing less. */
+  /** The PROOF a report of the composed areas by a script that was heard carries, between frames only: a parent lifts a sandboxed frame's mask for nothing less.
+   *  The whole-frame answer of a failed post carries none. */
   const proof = hearing === true ? { h: 1 as const } : {};
   const deaf = hearing === false;
   const silent = opts.maskSilentFrames === true || deaf;
@@ -513,12 +514,12 @@ export function createObscuringComposer(opts: {
     }
   };
   /** The `<iframe sandbox>` elements (document and known shadow roots) whose sandbox lacks the `allow-scripts` token (#879): such a frame can never run a
-   *  frame script wherever nothing is injected (Android / Chromium), so it never reports; where native injects one anyway (iOS) it does. Masked whole until its
-   *  current window reports, in EVERY mode (whatever `maskSilentFrames` says). Split on ASCII whitespace, case-insensitive; an attribute that cannot be read
+   *  frame script wherever nothing is injected (Android / Chromium), so it never reports; where native injects one anyway (iOS) it does, without the proof.
+   *  Masked whole until its current window sends a report WITH the proof (#895), in EVERY mode (whatever `maskSilentFrames` says). Split on ASCII whitespace, case-insensitive; an attribute that cannot be read
    *  (or is null) fails closed.
    *  A frame once seen like that is HELD under the same rule for as long as it keeps that browsing context, whatever its attribute says later: the browser applies
    *  a widened attribute only at the next navigation, so the script-less document stays. A `load` is no proof the new flags apply (Chromium commits an already
-   *  started navigation with the old ones), so only a report unmasks it, by field; a new browsing context (an element re-inserted in a later task) is judged afresh.
+   *  started navigation with the old ones), so only a proven report unmasks it, by field; a new browsing context (an element re-inserted in a later task) is judged afresh.
    *  One attribute-selector query per root, plus one for all iframes once a frame has been held. */
   /** The window each held frame element had when it was last seen restrictive (weakly: a removed frame is not kept alive). */
   const held = new WeakMap<ComposerElement, unknown>();
@@ -592,15 +593,20 @@ export function createObscuringComposer(opts: {
       !(sandboxed.has(el) && !proven.has(win as object))
     );
   };
-  /** Is the frame holding this window one that is masked until it reports without `maskSilentFrames`: a sandboxed (or held) one. */
+  /** Is the frame holding this window one that is masked until it reports without `maskSilentFrames`: a sandboxed (or held) one. Unreadable counts as yes:
+   *  it is asked from the `message` listener, where a throw would reach the page and lose the farewell. */
   const maskedUntilReport = (win: unknown): boolean => {
-    const sandboxed = sandboxedFrames();
-    for (const el of sandboxed) {
-      if (el.contentWindow === win) {
-        return true;
+    try {
+      for (const el of sandboxedFrames()) {
+        if (el.contentWindow === win) {
+          return true;
+        }
       }
+      return false;
+    } catch (error) {
+      reportCompose(error);
+      return true;
     }
-    return false;
   };
   /** The ONE set of frame elements that are masked whole until a report covers them ({@link reportCovers}): every one under `maskSilentFrames`; in every mode
    *  a sandboxed or held one (#879) and one whose attachment went stale (#893). */

@@ -4,7 +4,8 @@ import { createObscuringComposer } from './obscuring-composer';
 import { getShadowTracker } from './shadow-roots';
 
 // #879: a frame whose `sandbox` attribute lacks `allow-scripts` runs no frame script where nothing is injected (Android), so it never reports: it is masked
-// whole UNTIL ITS WINDOW REPORTS (iOS injects, so there it reports), in every mode, whatever `maskSilentFrames` says.
+// whole UNTIL ITS WINDOW SENDS A REPORT THAT PROVES ITS SCRIPT RECEIVES EVENTS (#895; iOS injects a script that does not), in every mode, whatever
+// `maskSilentFrames` says.
 getShadowTracker();
 
 const made: Array<{ stop(): void }> = [];
@@ -1104,6 +1105,35 @@ describe('a child composer proves it receives events only when it heard its own 
     expect(posted(undefined)).not.toHaveProperty('h');
   });
 
+  it('the whole-frame answer of a failed post carries no proof: the parent keeps the frame whole', () => {
+    const posts: Array<Record<string, unknown>> = [];
+    let calls = 0;
+    const c = createObscuringComposer({
+      document: document as never,
+      window: {
+        addEventListener: window.addEventListener.bind(window),
+        removeEventListener: window.removeEventListener.bind(window),
+        getComputedStyle: window.getComputedStyle.bind(window),
+        dispatchEvent: window.dispatchEvent.bind(window),
+        parent: {
+          postMessage: (m: Record<string, unknown>) => {
+            calls += 1;
+            if (calls === 1) {
+              throw new Error('refused');
+            }
+            posts.push(m);
+          },
+        },
+      } as never,
+      isTopFrame: false,
+      onError: () => {},
+    });
+    made.push(c);
+    c.start();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).not.toHaveProperty('h');
+  });
+
   it.each([
     ['receives events: released to its field', true, false],
     ['receives none: its frame stays whole', false, true],
@@ -1147,5 +1177,41 @@ describe('a child composer proves it receives events only when it heard its own 
     expect(top.snapshot()).toEqual(
       whole ? WHOLE : [expect.objectContaining({ type: 'text', top: 53, left: 44 })],
     );
+  });
+});
+
+describe('a farewell whose sandbox read fails still masks the frame, and never throws into the page (#879)', () => {
+  it('reports the failure and keeps the frame whole until its next report', () => {
+    const root = document.body
+      .appendChild(document.createElement('div'))
+      .attachShadow({ mode: 'open' });
+    const el = frame('allow-forms');
+    const errors: unknown[] = [];
+    const { c, pushed } = compose({ onError: (e: unknown) => errors.push(e) });
+    const report = new MessageEvent('message', {
+      data: { __bugsee_secure_bubble: 1, areas: [], n: 'a', q: 1, h: 1 },
+    });
+    Object.defineProperty(report, 'source', {
+      value: (el as HTMLIFrameElement).contentWindow,
+    });
+    window.dispatchEvent(report);
+    expect(c.snapshot()).toEqual([]);
+    const original = root.querySelectorAll.bind(root);
+    let failures = 1;
+    root.querySelectorAll = ((selector: string) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('root gone');
+      }
+      return original(selector);
+    }) as never;
+    const before = pushed.length;
+    window.dispatchEvent(
+      new MessageEvent('message', { data: { __bugsee_secure_bubble_bye: 1, n: 'a' } }),
+    );
+    expect(errors).toEqual([new Error('root gone')]);
+    expect(pushed.length).toBeGreaterThan(before);
+    expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+    expect(c.snapshot()).toEqual(WHOLE);
   });
 });
