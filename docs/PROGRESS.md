@@ -6,6 +6,14 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-27 — trackers: `fps` no longer runs a permanent frame loop (#914)
+
+The `requestAnimationFrame` loop ran for as long as the page was visible, 60 wake-ups a second on a static page. `UiTracker` now counts in a 500 ms burst every 5 s, and continuously (one value a second) from a pointer, touch, wheel, scroll, key, `change` or `drop` event until about 1 s after the last one. The WebView bundle runs `fps` by default too (`captureSystemTraces`).
+
+Each value is still a measured rate: frames are timed first to last, a gap over 100 ms at either end of a window stays in it, and an input delivered late (blocked main thread) opens its window at the event's own `timeStamp` (trusted events only: a script can dispatch one holding any time). A run's first window starts at its first frame unless such an input proves a block, because a late first frame also means rendering had not begun (a blocking stylesheet, a tab just shown). Before that first frame only a press or a key counts as proof: Chromium holds `pointermove` and `wheel` for the next frame, so their lateness there says nothing about the thread. A window on a throttled page waits for four frames, up to 2 s. A script that scrolls the page (a ticker, a carousel) counts as the user acting: its `scroll` events cannot be told apart, so such a page is still counted continuously. What is lost: a stall with no input shows only if it overlaps a burst.
+
+Viewer (read 2026-12-27): `rendering_fps` is an `areas` chart, not `sparse`, so points 5 s apart are joined; it already drops consecutive equal values; nothing counts points or assumes one a second. The worker does not read the trace.
+
 ## 2026-12-27 — webview: fewer repeated empty `secure` messages (#911)
 
 Only a repeat of an EMPTY set is held (up to 250 ms, then posted). Holding any non-empty one left fields bare longer under a CSS transition, so those post as before: the saving exists only on pages with nothing to mask.
