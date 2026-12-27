@@ -237,6 +237,14 @@ const RAW_STRICT: Record<string, RawEntry> = {
     why: 'default ON applied only for `undefined`, AFTER the spread; invalid values reach the edge read',
     check: ['cloudflare', /options\.partitionCaptureByTenant === undefined\s*\?\s*true/],
   },
+  'webview:maskSilentFrames': {
+    safe: 'on',
+    why: 'PROTECTS (masks frames that have not reported): off only for undefined or boolean false, ANY other value turns it ON',
+    check: [
+      'webview',
+      /options\.maskSilentFrames !== undefined && options\.maskSilentFrames !== false/,
+    ],
+  },
   'webview:reportTrigger': { safe: 'n/a', why: 'enables native report gestures (a UI trigger)' },
   'bugsee:recover': { safe: 'n/a', why: 'durability behaviour' },
   'bugsee:holdBlackout': { safe: 'on', why: 'INTERNAL hold, forwarded to the browser read' },
@@ -533,6 +541,7 @@ describe('every boolean launch option has an explicit, tested fail direction', {
         'bugsee:holdBlackout',
         'cloudflare:partitionCaptureByTenant',
         'electron:holdBlackout',
+        'webview:maskSilentFrames',
         'nuxt:holdBlackout',
         'nuxt:partitionCaptureByTenant',
         'vercel-edge:partitionCaptureByTenant',
