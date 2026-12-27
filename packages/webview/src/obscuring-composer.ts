@@ -517,7 +517,11 @@ export function createObscuringComposer(opts: {
         target?: ComposerElement;
       };
       if (attributeName === 'sandbox' && oldValue != null && !allowsScripts(oldValue)) {
-        hold(target as ComposerElement);
+        try {
+          hold(target as ComposerElement); // reads a page-reachable property: never throws into the page or skips the rest of the batch
+        } catch (error) {
+          reportCompose(error);
+        }
       }
     }
   };
@@ -808,6 +812,9 @@ export function createObscuringComposer(opts: {
     const composed = composeOrFailClosed();
     if (stopped) {
       return; // an onError reached from the compose failure stopped the composer: publish nothing after stop() returns
+    }
+    if (!composed.some((a) => a.focused === true)) {
+      lastFocused = ''; // what was published claims no keyboard: the next frame to take focus is a change (the signature is positional, a replaced frame reads the same)
     }
     try {
       if (isTopFrame) {

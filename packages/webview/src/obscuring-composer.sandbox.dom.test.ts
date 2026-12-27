@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
 import { getShadowTracker } from './shadow-roots';
 
@@ -643,5 +643,69 @@ describe('shadow-root load listeners in default mode act only on frames (#879)',
     expect(await countQueries(false, 'iframe')).toBeGreaterThan(0);
     document.body.innerHTML = '';
     expect(await countQueries(true, 'img')).toBeGreaterThan(0);
+  });
+});
+
+describe('review round 3 (#879)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+
+  it('a focused sandboxed frame REPLACED by another pushes the keyboard flag when the new one takes focus', async () => {
+    const first = frame('');
+    let active: Element | null = first;
+    Object.defineProperty(document, 'activeElement', { get: () => active, configurable: true });
+    try {
+      const { pushed } = compose();
+      window.dispatchEvent(new Event('blur'));
+      await tick();
+      first.remove();
+      active = document.body;
+      const second = frame('');
+      await tick();
+      expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+      active = second;
+      window.dispatchEvent(new Event('blur'));
+      await tick();
+      expect(pushed[pushed.length - 1]).toEqual([{ type: 'text', ...rect, focused: true }]);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).activeElement;
+    }
+  });
+
+  it('a frame whose window cannot be read while its record is handled is reported; the other records still hold', async () => {
+    const onError = vi.fn();
+    const uncaught: unknown[] = [];
+    const listen = (event: Event) => {
+      uncaught.push(event);
+      event.preventDefault();
+    };
+    window.addEventListener('error', listen);
+    try {
+      const bad = frame(null);
+      const good = frame(null);
+      box(good, 500, 40);
+      const { c } = compose({ onError });
+      let reads = 0;
+      Object.defineProperty(bad, 'contentWindow', {
+        get: () => {
+          // only the FIRST read (the record's) throws, so the report below is that path's, not a later compose's
+          if (reads++ === 0) {
+            throw new Error('hostile window');
+          }
+          return null;
+        },
+        configurable: true,
+      });
+      for (const el of [bad, good]) {
+        el.setAttribute('sandbox', '');
+        el.removeAttribute('sandbox');
+      }
+      await tick();
+      expect(uncaught).toEqual([]);
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'hostile window' }));
+      bad.remove();
+      expect(c.snapshot()).toEqual([{ type: 'hidden', top: 500, left: 40, bottom: 800, right: 340 }]);
+    } finally {
+      window.removeEventListener('error', listen);
+    }
   });
 });

@@ -558,7 +558,8 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   (case-insensitive, split on ASCII whitespace only as browsers do, an unreadable attribute fails closed) is masked whole UNTIL ITS CURRENT WINDOW
   REPORTS, in EVERY mode (the `maskSilentFrames` release rule, applied to these frames whatever the option says: a load or a farewell re-masks, a
   report of a newer document lifts). iOS WKWebView runs injected user scripts even in a script-disabled frame, so there such a frame reports and is
-  masked by field; where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole (the known limit of
+  masked by field. KNOWN LIMIT: WebKit delivers such a script no events or timers (no `scroll`, focus, `setTimeout`, `requestAnimationFrame`; only
+  promises and observers, checked in Playwright WebKit), so its rects can go stale when the frame scrolls (#895); where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole (the known limit of
   document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
   sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
   a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a
