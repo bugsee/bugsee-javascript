@@ -1,29 +1,33 @@
 // REAL-BROWSER e2e for #893: the parent-side attachment (#856) must never drop or outlive the document that replaced the one it attached to.
 // Every case holds the new document's `load` back with a subresource that never answers (a slow third-party image), because the stale attachment's
-// areas used to stay until `load`: a payment iframe was unmasked for as long as it took. Chromium and WebKit (Firefox is covered by CI).
-//  - a cross-origin iframe added after launch (maskSilentFrames off AND on): its document-start frame script's report is accepted at once
-//  - a same-origin frame, attached to, that navigates cross-origin: the new document's report replaces the attachment's areas
-//  - maskSilentFrames: an attachment is no report. A pending cross-origin frame at late launch, and a same-origin frame whose password sits in a
-//    CLOSED shadow root, are masked whole.
+// areas used to stay until `load`: a payment iframe was unmasked for as long as it took. Chromium and WebKit (headless).
+//
+// Every case is asserted on what native was PUSHED (the last `secure` message), during that window, and only then on a pull: a pull re-syncs the
+// attachments itself and would hide a missing push. The frame script is kept out of `about:` documents, as on the hosts that reported this: the
+// parent attaches to a new iframe's initial about:blank.
 
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
-  { name: 'WebKit', launch: () => webkit.launch() },
+  { name: 'WebKit', launch: () => webkit.launch({ headless: true }) },
 ] as const;
 
-const FIELD = (left: number, top: number) =>
-  `<input type="password" style="position:absolute;left:${left}px;top:${top}px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">`;
-/** A cross-origin document with a password field at (30, 30) and a subresource that never answers: its `load` never fires. */
-const SLOW = `<!doctype html><body style="margin:0">${FIELD(30, 30)}<img src="/hang"></body>`;
+const FIELD = (left: number, top: number, type = 'password') =>
+  `<input type="${type}" style="position:absolute;left:${left}px;top:${top}px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">`;
+const BODY_OPEN = '<!doctype html><body style="margin:0">';
+/** A document with a password field at (30, 30) and a subresource that never answers: its `load` never fires. */
+const SLOW = `${BODY_OPEN}${FIELD(30, 30)}<img src="/hang"></body>`;
+const STYLE = 'position:absolute;left:50px;top:80px;width:300px;height:300px;border:0';
+/** How long `/delayed` withholds the response: the frame is still on its initial about:blank while the SDK launches. */
+const DELAY_MS = 1500;
 
 interface Area {
   type: string;
@@ -33,17 +37,70 @@ interface Area {
   right: number;
 }
 
+/** The iframe sits at (50, 80), border-free: a field at (30, 30) in it is placed at (80, 110). */
+const FIELD_AT_30 = [expect.objectContaining({ type: 'text', top: 110, left: 80 })];
+const FIELD_AT_10 = [expect.objectContaining({ type: 'text', top: 90, left: 60 })];
+const WHOLE = [
+  expect.objectContaining({ type: 'hidden', top: 80, left: 50, bottom: 380, right: 350 }),
+];
+
 describe.each(ENGINES)('stale attachments - real $name', (engine) => {
   let outDir = '';
   let full: Shipped;
   let frameCode: Shipped;
   let browser: Browser;
   let page: Page;
-  let other: Server;
+  let server: Server;
+  let origin = '';
   let otherOrigin = '';
-  const hung: Array<{ destroy(): void }> = [];
+  const hung: ServerResponse[] = [];
+  let html = '';
 
-  const snapshot = async (): Promise<Area[]> =>
+  beforeAll(async () => {
+    outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-stale-'));
+    full = await buildShipped(outDir);
+    frameCode = await buildShipped(outDir, FRAME_NAME);
+    server = createServer((req, res) => {
+      if (req.url === '/hang') {
+        hung.push(res); // never answers: the document that asks for it never finishes loading
+        return;
+      }
+      res.setHeader('content-type', 'text/html');
+      // fixed documents only (never reflect the request)
+      if (req.url === '/delayed') {
+        setTimeout(() => res.end(SLOW), DELAY_MS);
+      } else {
+        res.end(req.url === '/slow' ? SLOW : html);
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    origin = `http://127.0.0.1:${port}`;
+    otherOrigin = `http://localhost:${port}`; // another SITE: out of process in Chromium, as a payment frame is
+    browser = await engine.launch();
+  }, 180_000);
+  afterEach(async () => {
+    await page?.close();
+    for (const r of hung.splice(0)) r.destroy();
+  });
+  afterAll(async () => {
+    await browser?.close();
+    server?.closeAllConnections();
+    await new Promise((r) => server?.close(r));
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  });
+
+  /** What native was last told (the areas of the newest `secure` push). */
+  const pushed = async (): Promise<Area[] | undefined> =>
+    page.evaluate(() => {
+      const posts = (window as unknown as { __posts: string[] }).__posts;
+      for (let i = posts.length - 1; i >= 0; i--) {
+        const m = JSON.parse(posts[i] as string) as { k: string; p: unknown };
+        if (m.k === 'secure') return m.p as Area[];
+      }
+      return undefined;
+    });
+  const pulled = async (): Promise<Area[]> =>
     JSON.parse(
       await page.evaluate(() =>
         (
@@ -51,201 +108,161 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
         ).__bugsee_bridge.snapshot(),
       ),
     ) as Area[];
-  /** The iframe sits at (50, 80), border-free: a field at (30, 30) in it is placed at (80, 110). */
-  const FIELD_AT_30 = expect.objectContaining({
-    type: 'text',
-    top: 110,
-    left: 80,
-    bottom: 140,
-    right: 180,
-  });
-  const FIELD_AT_10 = expect.objectContaining({
-    type: 'text',
-    top: 90,
-    left: 60,
-    bottom: 120,
-    right: 160,
-  });
-  const WHOLE = expect.objectContaining({
-    type: 'hidden',
-    top: 80,
-    left: 50,
-    bottom: 380,
-    right: 350,
-  });
+  /** The mask reaches `expected` without any pull, and STAYS there for a second while the load is held back; then a pull agrees. */
+  const holds = async (expected: unknown[]): Promise<void> => {
+    await expect.poll(pushed, { timeout: 10_000 }).toEqual(expected);
+    for (let i = 0; i < 10; i++) {
+      await page.waitForTimeout(100);
+      expect(await pushed()).toEqual(expected);
+    }
+    expect(await pulled()).toEqual(expected);
+  };
 
-  beforeAll(async () => {
-    outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-stale-'));
-    full = await buildShipped(outDir);
-    frameCode = await buildShipped(outDir, FRAME_NAME);
-    other = createServer((req, res) => {
-      if (req.url === '/hang') {
-        hung.push(res); // never answers: the page that asks for it never finishes loading
-        return;
-      }
-      res.setHeader('content-type', 'text/html');
-      res.end(SLOW); // a fixed document (never reflect the request)
-    });
-    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
-    otherOrigin = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
-    browser = await engine.launch();
-  }, 180_000);
-  afterAll(async () => {
-    await browser?.close();
-    for (const r of hung) r.destroy();
-    await new Promise((r) => other?.close(r));
-    if (outDir) rmSync(outDir, { recursive: true, force: true });
-  });
+  const launchSource = (silent: boolean) =>
+    `BugseeWebView.launch('app-token', ${JSON.stringify({
+      transport: 'android',
+      controlNonce: 'stale-control-nonce',
+      captureNonce: 'stale-capture-nonce',
+      captureNetwork: false,
+      ...(silent ? { maskSilentFrames: true } : {}),
+    })});`;
 
-  /** A page whose frames carry the frame script from DOCUMENT START (what native injects), and whose top frame runs the full bundle (late: evaluated after `html` loaded). */
+  /**
+   * Open `body`. `early`: the full bundle runs at DOCUMENT START (what native does); else it is evaluated afterwards, into the already
+   * running page (late launch / adoption). `frames`: native injects the frame script into child documents at their start.
+   */
   async function boot(
-    html: string,
-    maskSilentFrames: boolean,
-    frameScript: boolean,
+    body: string,
+    opts: { silent: boolean; early: boolean; frames: boolean },
   ): Promise<void> {
     page = await browser.newPage();
-    if (frameScript) {
-      await page.addInitScript({
-        content: `if (window !== window.top) { ${frameCode.code}\n;window.BugseeWebViewFrame.launch(); }`,
-      });
-    }
-    await page.addInitScript(() => {
-      (window as unknown as { BugseeBridge: { post(s: string): void } }).BugseeBridge = {
-        post: () => undefined,
-      };
+    html = `${BODY_OPEN}${body}</body>`;
+    await page.addInitScript({
+      content: `if (window === window.top) {
+  window.__posts = [];
+  window.BugseeBridge = { post: function (s) { window.__posts.push(s); } };
+  ${opts.early ? `${full.code}\n;${launchSource(opts.silent)}` : ''}
+} else if (location.protocol !== 'about:' && ${opts.frames}) {
+  ${frameCode.code}\n;BugseeWebViewFrame.launch();
+}`,
     });
-    await page.setContent(html, { waitUntil: 'commit' });
-    await page.waitForSelector('body');
-    await page.addScriptTag({ content: full.code });
-    await page.evaluate(
-      ([silent]) => {
-        (
-          window as unknown as {
-            BugseeWebView: { launch(token: string, options: Record<string, unknown>): unknown };
-          }
-        ).BugseeWebView.launch('app-token', {
-          transport: 'android',
-          controlNonce: 'stale-control-nonce',
-          captureNonce: 'stale-capture-nonce',
-          captureNetwork: false,
-          ...(silent ? { maskSilentFrames: true } : {}),
-        });
+    await page.goto(origin, { waitUntil: 'domcontentloaded' });
+    if (!opts.early) {
+      await page.addScriptTag({ content: `${full.code}\n;${launchSource(opts.silent)}` });
+    }
+  }
+  const addFrame = (url: string) =>
+    page.evaluate(
+      ([src, style]) => {
+        const f = document.createElement('iframe');
+        f.style.cssText = style as string;
+        f.src = src as string;
+        document.body.appendChild(f);
       },
-      [maskSilentFrames] as const,
+      [url, STYLE] as const,
     );
-  }
-  const BODY = '<!doctype html><body style="margin:0"></body>';
-  const STYLE = 'position:absolute;left:50px;top:80px;width:300px;height:300px;border:0';
-
-  for (const silent of [false, true]) {
-    it(`a cross-origin iframe added after launch is masked from its document-start script's report while its load is held back (maskSilentFrames=${silent})`, async () => {
-      await boot(BODY, silent, true);
-      try {
-        await page.evaluate(
-          ([url, style]) => {
-            const f = document.createElement('iframe');
-            f.style.cssText = style as string;
-            f.src = url as string;
-            document.body.appendChild(f);
-          },
-          [`${otherOrigin}/slow`, STYLE],
-        );
-        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD_AT_30]);
-        // and it STAYS field-level for as long as the load is held back (never an empty set, never the old attachment's areas)
-        for (let i = 0; i < 10; i++) {
-          await page.waitForTimeout(100);
-          expect(await snapshot()).toEqual([FIELD_AT_30]);
-        }
-      } finally {
-        await page.close();
-      }
-    }, 90_000);
-  }
-
-  for (const silent of [false]) {
-    it(`a same-origin frame, attached to, that navigates cross-origin: the new document's report replaces the attachment's areas while its load is held back (maskSilentFrames=${silent})`, async () => {
-      await boot(BODY, silent, true);
-      try {
-        await page.evaluate(
-          ([style, field]) => {
-            const f = document.createElement('iframe');
-            f.id = 'child';
-            f.style.cssText = style as string;
-            document.body.appendChild(f);
-            const d = f.contentDocument as Document;
-            d.open();
-            d.write(`<!doctype html><body style="margin:0">${field}</body>`);
-            d.close();
-          },
-          [STYLE, FIELD(10, 10)],
-        );
-        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD_AT_10]); // attached to the same-origin document
-        await page.evaluate((url) => {
-          (document.getElementById('child') as HTMLIFrameElement).src = url;
-        }, `${otherOrigin}/slow`);
-        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD_AT_30]);
-        for (let i = 0; i < 10; i++) {
-          await page.waitForTimeout(100);
-          expect(await snapshot()).toEqual([FIELD_AT_30]);
-        }
-      } finally {
-        await page.close();
-      }
-    }, 90_000);
-  }
-
-  it('maskSilentFrames: a pending cross-origin iframe at late launch is masked whole, and stays so while its load is held back', async () => {
-    await boot(
-      `<!doctype html><body style="margin:0"><iframe style="${STYLE}" src="${otherOrigin}/slow"></iframe></body>`,
-      true,
-      false,
+  /** A same-origin frame the parent has attached to (its field is pushed), then navigated to `url`. */
+  const attachedThenNavigated = async (url: string): Promise<void> => {
+    await page.evaluate(
+      ([style, content]) => {
+        const f = document.createElement('iframe');
+        f.id = 'child';
+        f.style.cssText = style as string;
+        document.body.appendChild(f);
+        const d = f.contentDocument as Document;
+        d.open();
+        d.write(content as string);
+        d.close();
+      },
+      [STYLE, `${BODY_OPEN}${FIELD(10, 10)}</body>`] as const,
     );
-    try {
-      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([WHOLE]);
-      for (let i = 0; i < 10; i++) {
-        await page.waitForTimeout(100);
-        expect(await snapshot()).toEqual([WHOLE]);
-      }
-    } finally {
-      await page.close();
-    }
-  }, 90_000);
+    await expect.poll(pushed, { timeout: 10_000 }).toEqual(FIELD_AT_10);
+    await page.evaluate((src) => {
+      (document.getElementById('child') as HTMLIFrameElement).src = src;
+    }, url);
+  };
 
-  it('maskSilentFrames: a same-origin frame loaded before launch with its password in a CLOSED shadow root is masked whole', async () => {
-    const inner =
-      '<!doctype html><body style="margin:0"><div id="h"></div><script>' +
-      "var r=document.getElementById('h').attachShadow({mode:'closed'});" +
-      `r.innerHTML=${JSON.stringify(FIELD(10, 10))};` +
-      '</script></body>';
-    await boot(
-      `<!doctype html><body style="margin:0"><iframe style="${STYLE}" srcdoc="${inner.replace(/"/g, '&quot;')}"></iframe></body>`,
-      true,
-      false,
-    );
-    try {
-      await page.frames()[1]?.waitForLoadState('load');
-      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([WHOLE]);
-      for (let i = 0; i < 5; i++) {
-        await page.waitForTimeout(100);
-        expect(await snapshot()).toEqual([WHOLE]);
-      }
-    } finally {
-      await page.close();
-    }
-  }, 90_000);
+  // A cross-origin document whose frame script reports: field-level from that report, while its load is held back.
+  describe.each([false, true])('the frame script reports (maskSilentFrames=%s)', (silent) => {
+    it('a script-added cross-origin iframe on a document-start page', async () => {
+      await boot('', { silent, early: true, frames: true });
+      await addFrame(`${otherOrigin}/slow`);
+      await holds(FIELD_AT_30);
+    }, 60_000);
 
-  it('maskSilentFrames: a password already switched to type=text in a same-origin frame loaded before launch is masked whole', async () => {
-    const inner = `<!doctype html><body style="margin:0">${FIELD(10, 10).replace('type="password"', 'type="text"')}</body>`;
-    await boot(
-      `<!doctype html><body style="margin:0"><iframe style="${STYLE}" srcdoc="${inner.replace(/"/g, '&quot;')}"></iframe></body>`,
-      true,
-      false,
-    );
-    try {
-      await page.frames()[1]?.waitForLoadState('load');
-      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([WHOLE]);
-    } finally {
-      await page.close();
-    }
-  }, 60_000);
+    it('a script-added cross-origin iframe after a late launch', async () => {
+      await boot('', { silent, early: false, frames: true });
+      await addFrame(`${otherOrigin}/slow`);
+      await holds(FIELD_AT_30);
+    }, 60_000);
+
+    it('a cross-origin iframe still pending at a late launch', async () => {
+      await boot(`<iframe style="${STYLE}" src="${otherOrigin}/delayed"></iframe>`, {
+        silent,
+        early: false,
+        frames: true,
+      });
+      await holds(FIELD_AT_30);
+    }, 60_000);
+
+    it('a same-origin frame, attached to, that navigates cross-origin', async () => {
+      await boot('', { silent: false, early: true, frames: true });
+      await attachedThenNavigated(`${otherOrigin}/slow`);
+      await holds(FIELD_AT_30);
+    }, 60_000);
+  });
+
+  // No script reports for the new document: the frame is masked whole, from the moment the attachment is stale.
+  describe('no frame script in the new document (default mode)', () => {
+    const opts = { silent: false, frames: false };
+
+    it('a script-added cross-origin iframe on a document-start page', async () => {
+      await boot('', { ...opts, early: true });
+      await addFrame(`${otherOrigin}/slow`);
+      await holds(WHOLE);
+    }, 60_000);
+
+    it('a script-added cross-origin iframe after a late launch', async () => {
+      await boot('', { ...opts, early: false });
+      await addFrame(`${otherOrigin}/slow`);
+      await holds(WHOLE);
+    }, 60_000);
+
+    it('a cross-origin iframe still pending at a late launch', async () => {
+      await boot(`<iframe style="${STYLE}" src="${otherOrigin}/delayed"></iframe>`, {
+        ...opts,
+        early: false,
+      });
+      await holds(WHOLE);
+    }, 60_000);
+
+    it('a same-origin frame, attached to, that navigates cross-origin', async () => {
+      await boot('', { ...opts, early: true });
+      await attachedThenNavigated(`${otherOrigin}/slow`);
+      await holds(WHOLE);
+    }, 60_000);
+  });
+
+  // maskSilentFrames: an attachment is no report.
+  describe('maskSilentFrames: a same-origin frame loaded before a late launch', () => {
+    const loaded = async (content: string): Promise<void> => {
+      await boot(`<iframe style="${STYLE}" srcdoc="${content.replace(/"/g, '&quot;')}"></iframe>`, {
+        silent: true,
+        early: false,
+        frames: false,
+      });
+    };
+
+    it('with its password in a CLOSED shadow root is masked whole', async () => {
+      await loaded(
+        `${BODY_OPEN}<div id="h"></div><script>var r=document.getElementById('h').attachShadow({mode:'closed'});r.innerHTML=${JSON.stringify(FIELD(10, 10))};</script></body>`,
+      );
+      await holds(WHOLE);
+    }, 60_000);
+
+    it('with a password already switched to type=text is masked whole', async () => {
+      await loaded(`${BODY_OPEN}${FIELD(10, 10, 'text')}</body>`);
+      await holds(WHOLE);
+    }, 60_000);
+  });
 });
