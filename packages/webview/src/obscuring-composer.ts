@@ -446,6 +446,9 @@ export function createObscuringComposer(opts: {
       if (win == null || attachments.has(win) || !childAreas.has(win)) {
         return; // not a frame, one the parent attached to, or one that never reported (silent already)
       }
+      if (!silent && !sandboxedFrames().has(target as ComposerElement)) {
+        return; // only a frame that is masked until it reports can go stale (every frame under maskSilentFrames, a sandboxed one always)
+      }
       staleWins.add(win);
       loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
       source.invalidate();
@@ -458,7 +461,7 @@ export function createObscuringComposer(opts: {
   /** The shadow roots whose `load` events this frame hears (a load does not cross a shadow boundary). */
   const hookedRoots = new WeakMap<object, (e: unknown) => void>();
   const hookShadowLoads = (): void => {
-    if (!silent || loadHandler === undefined) {
+    if (loadHandler === undefined) {
       return;
     }
     for (const root of shadow.roots() as unknown as Array<{
@@ -486,7 +489,7 @@ export function createObscuringComposer(opts: {
         try {
           scripts = (el.getAttribute?.('sandbox') ?? '')
             .toLowerCase()
-            .split(/\s+/)
+            .split(/[\t\n\f\r ]+/) // ASCII whitespace ONLY, as the browser tokenizes: a NBSP / vertical tab joins tokens into one unknown token (no scripts)
             .includes('allow-scripts');
         } catch {
           scripts = false;
@@ -497,6 +500,16 @@ export function createObscuringComposer(opts: {
       }
     }
     return out;
+  };
+  /** Is the frame holding this window one that is masked until it reports without `maskSilentFrames`: a sandboxed one without allow-scripts. */
+  const maskedUntilReport = (win: unknown): boolean => {
+    const sandboxed = sandboxedFrames();
+    for (const el of sandboxed) {
+      if (el.contentWindow === win) {
+        return true;
+      }
+    }
+    return false;
   };
   /** The `<embed>` elements of the document and the known shadow roots (silent mode only): one query per root. */
   const silentEmbeds = (): ComposerElement[] => {
@@ -565,9 +578,6 @@ export function createObscuringComposer(opts: {
     }> = [];
     for (const [win, areas] of childAreas) {
       const frame = frameIn(list, win);
-      if (frame !== undefined && sandboxed.has(frame)) {
-        continue; // masked whole below, whatever this window says
-      }
       if (frame === undefined) {
         if (isOpenDirectChild(win)) {
           wholeFrame = true; // a frame we cannot place may hold secure fields: mask this frame whole
@@ -577,7 +587,7 @@ export function createObscuringComposer(opts: {
         }
         continue;
       }
-      if (silent && staleWins.has(win as object)) {
+      if ((silent || sandboxed.has(frame)) && staleWins.has(win as object)) {
         continue; // a NEW document in this frame: the old one's rects are stale, the whole-frame rect below covers it
       }
       // An over-cap child was never read, so whether it holds the focused field is UNKNOWN: claim it does (the
@@ -593,15 +603,6 @@ export function createObscuringComposer(opts: {
         inset: contentInset(frame),
       });
     }
-    for (const el of sandboxed) {
-      kids.push({
-        areas: [],
-        rect: el.getBoundingClientRect(),
-        collapsed: true,
-        focus: isActiveElement(el),
-        inset: [0, 0],
-      });
-    }
     if (silent) {
       // an <embed type="text/html"> hosts a document but has no window to report from: always masked whole
       for (const el of silentEmbeds()) {
@@ -613,21 +614,22 @@ export function createObscuringComposer(opts: {
           inset: [0, 0],
         });
       }
-      // every frame element whose current window has not reported (or has loaded again since it did) is secure as a whole: its own bounding
-      // rect covers it however it is placed (a transform only grows the box)
-      for (const el of list) {
-        const win = el.contentWindow;
-        if ((win != null && childAreas.has(win) && !staleWins.has(win)) || sandboxed.has(el)) {
-          continue;
-        }
-        kids.push({
-          areas: [],
-          rect: el.getBoundingClientRect(),
-          collapsed: true,
-          focus: isActiveElement(el),
-          inset: [0, 0],
-        });
+    }
+    // every frame element that is masked until it reports (all of them under `maskSilentFrames`; a sandboxed one without allow-scripts in EVERY mode, #879)
+    // and whose current window has not reported (or has loaded again since it did) is secure as a whole: its own bounding rect covers it however it
+    // is placed (a transform only grows the box)
+    for (const el of silent ? list : sandboxed) {
+      const win = el.contentWindow;
+      if (win != null && childAreas.has(win) && !staleWins.has(win)) {
+        continue;
       }
+      kids.push({
+        areas: [],
+        rect: el.getBoundingClientRect(),
+        collapsed: true,
+        focus: isActiveElement(el),
+        inset: [0, 0],
+      });
     }
     let total = ownAreas.length + (wholeFrame ? 1 : 0); // the whole-frame rect below is one more area
     for (const k of kids) {
@@ -864,9 +866,12 @@ export function createObscuringComposer(opts: {
       // A farewell: the frame's document is going away, whatever comes next is unknown until it reports. Its `source` is the window of a document
       // that is being unloaded (cross-process in Chromium it fails the admission below), so it is matched by the instance id it carries
       // instead. That can only mask MORE (a forged farewell makes a frame stale, which its own next report lifts), never less.
-      if (silent && typeof data.n === 'string') {
+      if (typeof data.n === 'string') {
         for (const win of childAreas.keys()) {
           if (reportedInstance.get(win as object) === data.n) {
+            if (!silent && !maskedUntilReport(win)) {
+              break; // a frame that is not masked until it reports has nothing to go stale for
+            }
             staleWins.add(win as object);
             // the sender's own counter is never trusted (a forged one could pin the mask): only a report newer than the last one HEARD lifts
             loadMark.set(win as object, { n: data.n, q: reportedSeq.get(win as object) ?? -1 });
@@ -1082,21 +1087,17 @@ export function createObscuringComposer(opts: {
     const parts: Array<number | string> = [attachFailed ? 'f' : ''];
     const list = frames();
     const sandboxed = sandboxedFrames();
-    for (const el of sandboxed) {
-      const r = el.getBoundingClientRect();
-      parts.push('b', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
-    }
     if (silent) {
       for (const el of silentEmbeds()) {
         const r = el.getBoundingClientRect();
         parts.push('e', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
       }
-      for (const el of list) {
-        const win = el.contentWindow;
-        if (!sandboxed.has(el) && (win == null || !childAreas.has(win) || staleWins.has(win))) {
-          const r = el.getBoundingClientRect();
-          parts.push('s', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
-        }
+    }
+    for (const el of silent ? list : sandboxed) {
+      const win = el.contentWindow;
+      if (win == null || !childAreas.has(win) || staleWins.has(win)) {
+        const r = el.getBoundingClientRect();
+        parts.push('s', r.left, r.top, r.right, r.bottom, isActiveElement(el) ? 'a' : '');
       }
     }
     const hosts = lazyHosts();
@@ -1239,9 +1240,7 @@ export function createObscuringComposer(opts: {
         // An `<object>`'s window can change when it loads, with no mutation (an iframe keeps its window across navigation). `load` does not bubble: capture phase.
         const onLoad = (event?: unknown): void => {
           framesDirty = true;
-          if (silent) {
-            noteLoad(event);
-          }
+          noteLoad(event);
           syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
         };
         loadHandler = onLoad;
@@ -1337,13 +1336,11 @@ export function createObscuringComposer(opts: {
       }
       startFailed = false;
       syncAttachments(); // the child frames already in the page
-      if (silent) {
-        try {
-          lastFocused = focusedFrames(); // the baseline is what the first compose below publishes: a blur out of a frame focused at launch must push
-        } catch (error) {
-          reportCompose(error);
-          lastFocused = `!${focusFailures++}`; // unknown: the first focus event pushes
-        }
+      try {
+        lastFocused = focusedFrames(); // the baseline is what the first compose below publishes: a blur out of a frame focused at launch must push
+      } catch (error) {
+        reportCompose(error);
+        lastFocused = `!${focusFailures++}`; // unknown: the first focus event pushes
       }
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected

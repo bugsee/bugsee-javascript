@@ -60,6 +60,21 @@ describe('a sandboxed frame without allow-scripts is always masked whole (#879)'
     });
   }
 
+  // the browser splits on ASCII whitespace only: NBSP / vertical tab / U+2028 / U+3000 join the tokens into ONE unknown token (no scripts)
+  for (const sandbox of [
+    'allow-scripts\u00a0allow-forms',
+    'allow-scripts\u000ballow-forms',
+    'allow-scripts\u2028allow-forms',
+    'allow-scripts\u3000allow-forms',
+    'allow-forms\ufeffallow-scripts',
+  ]) {
+    it(`sandbox with a NON-ASCII separator (${JSON.stringify(sandbox)}) has no allow-scripts token: masked whole`, () => {
+      frame(sandbox);
+      const { c } = compose();
+      expect(c.snapshot()).toEqual(WHOLE);
+    });
+  }
+
   for (const sandbox of [
     'allow-scripts',
     'ALLOW-SCRIPTS',
@@ -96,17 +111,89 @@ describe('a sandboxed frame without allow-scripts is always masked whole (#879)'
     expect(c.snapshot()).toEqual(WHOLE);
   });
 
-  it('covers the whole rect of a frame that DID bubble (a forged report cannot lift it)', () => {
+  const bubble = (source: unknown, areas: unknown[], n?: string, q?: number, bye = false) => {
+    const event = new MessageEvent('message', {
+      data: bye
+        ? { __bugsee_secure_bubble_bye: 1, ...(n !== undefined ? { n } : {}) }
+        : {
+            __bugsee_secure_bubble: 1,
+            areas,
+            ...(n !== undefined ? { n } : {}),
+            ...(q !== undefined ? { q } : {}),
+          },
+    });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+  };
+  const win = (el: Element) => (el as HTMLIFrameElement).contentWindow;
+  const inner = { type: 'text', top: 1, left: 2, bottom: 3, right: 4 };
+
+  // iOS (WKWebView) injects its user scripts even into a frame sandboxed without allow-scripts, so such a frame REPORTS there and is masked by field;
+  // where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole. The release rule is maskSilentFrames's.
+  it('is released by a report of its CURRENT window (iOS: the injected script reports), in default mode', () => {
     const el = frame('allow-forms');
     const { c } = compose();
-    const event = new MessageEvent('message', {
-      data: {
-        __bugsee_secure_bubble: 1,
-        areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
-      },
-    });
-    Object.defineProperty(event, 'source', { value: (el as HTMLIFrameElement).contentWindow });
-    window.dispatchEvent(event);
+    expect(c.snapshot()).toEqual(WHOLE);
+    bubble(win(el), [inner], 'doc-1', 1);
+    expect(c.snapshot()).toEqual([
+      { type: 'text', top: 53, left: 44, bottom: 55, right: 46 }, // offset by the iframe (and its inset)
+    ]);
+  });
+
+  it('a load after a report masks it whole again until a NEWER report (a navigation re-masks)', () => {
+    const el = frame('');
+    const { c } = compose();
+    bubble(win(el), [inner], 'doc-1', 1);
+    expect(c.snapshot()).toHaveLength(1);
+    expect(c.snapshot()).not.toEqual(WHOLE);
+    el.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual(WHOLE);
+    bubble(win(el), [inner], 'doc-1', 1); // in flight, not newer
+    expect(c.snapshot()).toEqual(WHOLE);
+    bubble(win(el), [inner], 'doc-2', 1); // a new document's script
+    expect(c.snapshot()).not.toEqual(WHOLE);
+  });
+
+  it('a farewell (pagehide) of the reporting document masks it whole at once', () => {
+    const el = frame('');
+    const { c } = compose();
+    bubble(win(el), [inner], 'doc-1', 3);
+    expect(c.snapshot()).not.toEqual(WHOLE);
+    bubble(win(el), [], 'doc-1', undefined, true);
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('a frame that is NOT sandboxed keeps the default behaviour: a load or a farewell never masks it', () => {
+    const el = frame(null);
+    const { c, pushed } = compose();
+    bubble(win(el), [inner], 'doc-1', 1);
+    const after = pushed.length;
+    const fine = c.snapshot();
+    expect(fine).toHaveLength(1);
+    el.dispatchEvent(new Event('load'));
+    bubble(win(el), [], 'doc-1', undefined, true);
+    expect(c.snapshot()).toEqual(fine);
+    expect(pushed.length).toBe(after);
+  });
+
+  it('a stale sandboxed frame is one whole area, not its old fine areas as well', () => {
+    const el = frame('');
+    const { c } = compose();
+    bubble(win(el), [inner], 'doc-1', 1);
+    el.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('a sandboxed frame inside an open shadow root is released and re-masked like the others', () => {
+    const root = document.body
+      .appendChild(document.createElement('div'))
+      .attachShadow({ mode: 'open' });
+    const el = frame('', root);
+    const { c } = compose();
+    expect(c.snapshot()).toEqual(WHOLE);
+    bubble(win(el), [], 'doc-1', 1);
+    expect(c.snapshot()).toEqual([]);
+    el.dispatchEvent(new Event('load'));
     expect(c.snapshot()).toEqual(WHOLE);
   });
 
@@ -207,5 +294,26 @@ describe('the layout gate sees a sandboxed frame (#879)', () => {
     };
     compose();
     expect(reads).toBe(0);
+  });
+});
+
+describe('a tap out of a sandboxed frame (only window blur fires) drops the keyboard flag (#879)', () => {
+  it.each([
+    false,
+    true,
+  ])('maskSilentFrames=%s: focused at launch, then focus leaves with no document event', async (silent) => {
+    const el = frame('') as HTMLElement;
+    let active: Element | null = el;
+    Object.defineProperty(document, 'activeElement', { get: () => active, configurable: true });
+    try {
+      const { c, pushed } = compose({ maskSilentFrames: silent });
+      expect(c.snapshot()).toEqual([{ type: 'text', ...rect, focused: true }]);
+      active = document.body;
+      window.dispatchEvent(new Event('blur'));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).activeElement;
+    }
   });
 });

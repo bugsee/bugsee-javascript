@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -30,6 +30,7 @@ interface Area {
 describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (engine) => {
   let outDir = '';
   let full: Shipped;
+  let frameShipped: Shipped;
   let browser: Browser;
   let page: Page;
 
@@ -56,6 +57,7 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-sandbox-'));
     full = await buildShipped(outDir);
+    frameShipped = await buildShipped(outDir, FRAME_NAME);
     browser = await engine.launch();
   }, 180_000);
   afterAll(async () => {
@@ -166,4 +168,28 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
       await page.close();
     }
   }, 60_000);
+
+  // iOS (WKWebView) injects its user scripts even into a frame sandboxed without allow-scripts: that frame REPORTS and is released to field-level masking,
+  // and a navigation masks it whole again. The injection is simulated by evaluating the frame script from the driver (like a user script, it is not
+  // subject to the frame's own sandbox). Where such injection happens nothing masks whole, where it does not (Android) the tests above hold.
+  it('a sandboxed frame whose injected frame script reports is released to field-level masking', async () => {
+    await boot('allow-forms');
+    try {
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([expect.objectContaining(WHOLE)]);
+      const child = page.frames().find((f) => f !== page.mainFrame());
+      await child?.evaluate(frameShipped.code);
+      await child?.evaluate(() =>
+        (
+          window as unknown as { BugseeWebViewFrame: { launch(): { active: boolean } } }
+        ).BugseeWebViewFrame.launch(),
+      );
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD]);
+      await page.evaluate(() => {
+        (document.getElementById('child') as HTMLIFrameElement).srcdoc = '<body>next</body>';
+      });
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([expect.objectContaining(WHOLE)]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
 });

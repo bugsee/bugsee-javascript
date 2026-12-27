@@ -535,13 +535,17 @@ has not seen the injected options cannot read or consume held rows, except a pag
   allowed to reduce masking. Tested by `obscuring-composer.test.ts` + a real-iframe scenario in the
   conformance harness.
 - **Sandboxed frames and nested silent frames (#879) — DONE.** An `<iframe sandbox>` whose sandbox attribute lacks the `allow-scripts` token
-  (case-insensitive, whitespace-split; an unreadable attribute fails closed) can never run a frame script, so it can never report: the composer
-  ALWAYS masks its whole rect (collapsed kid, focus flag when it holds the focus), whatever `maskSilentFrames` says, and the parent-side attachment never
-  reads it. Re-evaluated on every compose and layout check (the attribute selector is one query per root; a change is a DOM mutation, a navigation a
-  load). Known edge: the browser applies a changed `sandbox` attribute at the NEXT navigation, the composer follows the attribute at once, so a page
-  that edits its own frame's sandbox can unmask the not-yet-navigated document; the host page is not the masking adversary. The frame's own CSP
+  (case-insensitive, split on ASCII whitespace only as browsers do, an unreadable attribute fails closed) is masked whole UNTIL ITS CURRENT WINDOW
+  REPORTS, in EVERY mode (the `maskSilentFrames` release rule, applied to these frames whatever the option says: a load or a farewell re-masks, a
+  report of a newer document lifts). iOS WKWebView runs injected user scripts even in a script-disabled frame, so there such a frame reports and is
+  masked by field; where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole (the known limit of
+  document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
+  sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). Known edge: the browser
+  applies a changed `sandbox` attribute at the NEXT navigation, the composer follows the attribute at once. The frame's own CSP
   (`Content-Security-Policy: sandbox`) is out of scope. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
   native, any value but `undefined`/`false` is ON) and to full-bundle sub-frames, so a silent frame nested in a scripted cross-origin frame is masked.
+  Non-document `<object>`/`<embed>` (an image, a PDF) are masked whole too and never report (over-masking, accepted; exempting a known non-HTML
+  `type` is a possible follow-up).
 - **Entry/origin attribution for sub-frame capture (logs/network) — DECIDED 2026-08-20: NOT NEEDED, because
   sub-frames do not capture. SUPERSEDED for `network` by `webview-subframe-capture.md` (#828): opt-in sub-frame network capture on its own sink, native-authenticated by frame info.** The question was posed before the sub-frame branch landed and is moot against
   the architecture that shipped: `launch()` returns early in any frame that is not the top one
