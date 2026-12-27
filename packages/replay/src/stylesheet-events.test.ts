@@ -184,11 +184,11 @@ describe('<style> text in a FullSnapshot', () => {
     expect(scrub(event)).toBe(event);
   });
 
-  it('keeps a comment node', () => {
+  it('keeps a comment node, emptied', () => {
     const event = snapshot(
       element('style', [{ type: 5, textContent: 'url(/p?key=SECRET)', id: 3 }]),
     );
-    expect(scrub(event)).toBe(event);
+    expect(scrub(event).data.node.childNodes).toEqual([{ type: 5, textContent: '', id: 3 }]);
   });
 
   it('scrubs each text node of one <style> on its own: a url( split over two is a documented limit', () => {

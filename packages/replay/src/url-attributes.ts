@@ -21,10 +21,22 @@
 // Whole rules and `<style>` text are read by CSS tokens only (`RULE_READINGS`), so no rule is lost: a secret in a comment, a
 // string or a bad url there, which no browser requests, stays.
 //
-// NOT COVERED: a `url(` split over two text nodes of one `<style>`, or over two events (the first piece's unclosed `url(`
-// is redacted, the continuation is not); canvas `filter` / `font` values; fonts (`collectFonts` is not set); `srcdoc`
-// documents, `data:` and `blob:` values (kept: inline images are what the replay shows, and neither carries a query key),
-// and URLs in `data-*` attributes other than the listed ones.
+// Any other attribute (`data-*`, a custom element's, `title`, `value`) is scrubbed when its value is wholly an absolute,
+// protocol-relative or root-relative URL. Not the `value` of a `<select>` or `<option>`: it is what the recorded choice says. Not `name` or `slot`: they identify.
+// A CSS selector on a redacted value (`[data-r="/q?token=1"]`) is left as written, so it no longer matches in replay.
+//
+// An HTML comment is recorded with no text, whatever it holds: the node stays, because later changes are placed against it
+// (leaving comments out, rrweb's `slimDOMOptions`, lost elements inserted around one).
+//
+// NOT COVERED: a URL that is only PART of an attribute value (JSON in `data-*`, an inline `on*` handler, a sentence in
+// `<meta content>` or `<object><param value>`) or relative without a leading `/`; a string URL in a CSS custom property;
+// `<noscript>` text. Visible text and form texts are the app's masking to decide. Also: a `url(` split over two text nodes
+// of one `<style>`, or over two events (the first piece's unclosed `url(` is redacted, the continuation is not); canvas
+// `filter` / `font` values; fonts (`collectFonts` is not set); `data:` and `blob:` values (kept: inline images are what the
+// replay shows, and neither carries a query key). The `srcdoc` attribute itself is not recorded; a recorded iframe's
+// document is read like any other. A comment a script puts INSIDE a `<textarea>` is part of the value the recorder reads for
+// that field, so an unmasked field shows it. A URL that holds a blank, or is written `https:/h` or with backslashes, is not
+// seen as a whole URL.
 import { sanitizeUrl } from '@bugsee/protocol';
 import type { eventWithTime } from '@bugsee/rrweb';
 import {
@@ -70,9 +82,9 @@ const CSS_ATTRIBUTES: ReadonlySet<string> = new Set([
   'marker-mid',
   'marker-end',
 ]);
+/** A value that is ONE absolute / protocol-relative / root-relative URL (`og:image`, a `data-original`, `<x-card url>`). */
+const WHOLE_URL = /^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|\/)\S*\s*$/;
 /** The start of a `<meta http-equiv=refresh content="5; url=...">` value: the delay, a separator, an optional `url=`. */
-/** A `content` that is ONE absolute / protocol-relative / root-relative URL (`og:image`, `twitter:image`, `og:url`). */
-const URL_SHAPED_CONTENT = /^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|\/)\S*\s*$/;
 const REFRESH_PREFIX = /^\s*\d+(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?['"]?/i;
 
 /** What an over-long body that may carry a secret is replaced with (the scan is bounded; it fails CLOSED, never open). */
@@ -1178,6 +1190,22 @@ function scrubStyleItem(item: unknown): unknown {
   return item;
 }
 
+/** A value that is wholly a URL, scrubbed as one (the blanks around it kept); any other value as it is. */
+function scrubWholeUrl(value: string): string {
+  // the cheap test first: every attribute of every node comes here, and both URL shapes have a `/`
+  if (!value.includes('/') || !WHOLE_URL.test(value)) return value;
+  const lead = value.length - value.trimStart().length;
+  const trail = value.length - value.trimEnd().length;
+  return (
+    value.slice(0, lead) +
+    scrubUrl(value.slice(lead, value.length - trail)) +
+    value.slice(value.length - trail)
+  );
+}
+
+/** Radios and `<details>` group by `name`, a shadow tree places children by `slot`: two values must stay two. */
+const IDENTIFIER_ATTRIBUTES: ReadonlySet<string> = new Set(['name', 'slot']);
+
 function scrubValue(name: string, value: unknown): unknown {
   if (typeof value === 'string') {
     // `ping` is a space-separated LIST of URLs: each on its own (each `?` would spend one of the two nested-URL levels)
@@ -1187,23 +1215,15 @@ function scrubValue(name: string, value: unknown): unknown {
     if (CSS_ATTRIBUTES.has(name)) return scrubCss(value);
     if (name === 'content') {
       const prefix = REFRESH_PREFIX.exec(value)?.[0];
-      if (prefix === undefined) {
-        if (!URL_SHAPED_CONTENT.test(value)) return value;
-        const lead = value.length - value.trimStart().length;
-        const trail = value.length - value.trimEnd().length;
-        return (
-          value.slice(0, lead) +
-          scrubUrl(value.slice(lead, value.length - trail)) +
-          value.slice(value.length - trail)
-        );
-      }
+      if (prefix === undefined) return scrubWholeUrl(value);
       // the matching closing quote of `url="..."` is not part of the URL (it would be swallowed by the last value)
       const quote = prefix.endsWith('"') || prefix.endsWith("'") ? (prefix.at(-1) as string) : '';
       const rest = value.slice(prefix.length);
       const closed = quote !== '' && rest.endsWith(quote);
       return prefix + scrubUrl(closed ? rest.slice(0, -1) : rest) + (closed ? quote : '');
     }
-    return value;
+    // any other attribute: only a value that is wholly a URL
+    return IDENTIFIER_ATTRIBUTES.has(name) ? value : scrubWholeUrl(value);
   }
   // rrweb's attribute MUTATION carries a style change as an object (`{ background: 'url(…)' }`).
   if (name === 'style' && typeof value === 'object' && value !== null) {
@@ -1221,9 +1241,17 @@ function scrubValue(name: string, value: unknown): unknown {
 
 type Attributes = Record<string, unknown>;
 
-function scrubAttributes(attributes: Attributes): Attributes {
+/**
+ * A `<select>` and its `<option>`s keep `value` as recorded: the choice (an input event) carries it as it is, and replay
+ * selects the option that matches, so redacting one side only blanks the field.
+ */
+const CHOICE_NAME = /^(?:select|option)$/i;
+const isChoiceName = (name: string | undefined): boolean => CHOICE_NAME.test(name ?? '');
+
+function scrubAttributes(attributes: Attributes, choice: boolean): Attributes {
   let out: Attributes | undefined;
   for (const [name, value] of ObjectEntries(attributes)) {
+    if (choice && name === 'value') continue;
     const next = scrubValue(name.toLowerCase(), value);
     if (next !== value) {
       out ??= { ...attributes };
@@ -1298,12 +1326,23 @@ function withChanges(data: Record<string, unknown>, changes: Record<string, unkn
   return data;
 }
 
+/** A comment keeps its place, which later changes are placed against, and none of its text. */
+function emptyText<T extends object>(holder: T, key: string): T {
+  return (holder as Record<string, unknown>)[key] ? { ...holder, [key]: '' } : holder;
+}
+
 /** `inStyle`: the parent is a `<style>`, so a text node here is CSS. The text of any other element is left alone. */
 function scrubNode(node: SerializedNode, inStyle = false): SerializedNode {
+  if (node.type === COMMENT_NODE) {
+    return emptyText(node, 'textContent');
+  }
   if (node.type === TEXT_NODE) {
     return inStyle || node.isStyle === true ? scrubKey(node, 'textContent', scrubRuleText) : node;
   }
-  const attributes = node.attributes === undefined ? undefined : scrubAttributes(node.attributes);
+  const attributes =
+    node.attributes === undefined
+      ? undefined
+      : scrubAttributes(node.attributes, isChoiceName(node.tagName));
   let childNodes = node.childNodes;
   if (childNodes !== undefined) {
     const style = isStyleName(node.tagName);
@@ -1327,6 +1366,7 @@ const STYLE_SHEET_RULE = 8;
 const STYLE_DECLARATION = 13;
 const ADOPTED_STYLE_SHEET = 15;
 const TEXT_NODE = 3;
+const COMMENT_NODE = 5;
 
 function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | undefined) {
   // an added node's parent is in the mirror by the time the mutation is emitted, a `<style>` that arrives in it included
@@ -1339,16 +1379,21 @@ function scrubMutation(data: Record<string, unknown>, getNode: NodeLookup | unde
     return node === add.node ? add : { ...add, node };
   });
   const attributes = mapList(data.attributes, (item) => {
-    const entry = item as { attributes?: Attributes };
+    const entry = item as { id?: number; attributes?: Attributes };
     if (entry.attributes === undefined) return entry;
-    const next = scrubAttributes(entry.attributes);
+    const next = scrubAttributes(
+      entry.attributes,
+      isChoiceName(getNode?.(entry.id as number)?.nodeName),
+    );
     return next === entry.attributes ? entry : { ...entry, attributes: next };
   });
   // a changed text comes with an id only: the live node says whether it is a `<style>`'s. One already detached when the
   // event is emitted has no parent to ask, so it is read when it holds a `url(` with a query
   const texts = mapList(data.texts, (item) => {
     const change = item as { id?: number; value?: unknown };
-    const parent = getNode?.(change.id as number)?.parentNode;
+    const live = getNode?.(change.id as number);
+    if (live?.nodeName === '#comment') return emptyText(change, 'value');
+    const parent = live?.parentNode;
     const css = parent ? isStyleName(parent.nodeName) : holdsUrlQuery(change.value);
     return css ? scrubKey(change, 'value', scrubRuleText) : change;
   });

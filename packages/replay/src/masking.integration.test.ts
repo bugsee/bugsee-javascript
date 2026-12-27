@@ -960,3 +960,86 @@ describe('the real recorder (#929)', () => {
     );
   });
 });
+
+// The SDK's own provider over the real recorder: an HTML comment is recorded with no text (#941).
+describe('HTML comments (#941)', () => {
+  interface Node {
+    id: number;
+    type: number;
+    tagName?: string;
+    childNodes?: Node[];
+  }
+  const flat = (node: Node): Node[] => [node, ...(node.childNodes ?? []).flatMap(flat)];
+
+  async function recordWith(html: string, act: () => void) {
+    document.body.innerHTML = html;
+    const events: Array<{ type: number; data: never }> = [];
+    const provider = createReplayCaptureProvider({
+      record: record as never,
+      masking: resolveReplayMaskingOptions({ maskAllText: false }),
+    });
+    provider.init({
+      captureAggregator: {
+        addEntry: (entry: { data: { type: number; data: never } }) => events.push(entry.data),
+      },
+    } as unknown as CaptureProviderInit);
+    provider.start({} as never);
+    act();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    provider.stop();
+    const snapshot = events.find((event) => event.type === SNAPSHOT_EVENT) as unknown as {
+      data: { node: Node };
+    };
+    return { events, nodes: flat(snapshot.data.node), json: JSON.stringify(events) };
+  }
+
+  it('records each comment with no text, whether there at the start, added later or changed', async () => {
+    const { json, nodes } = await recordWith(
+      '<div id="d"><!--SECRET-start--><p>a</p><style></style></div>',
+      () => {
+        const div = document.getElementById('d') as HTMLElement;
+        const comment = document.createComment('SECRET-added');
+        div.append(comment);
+        comment.data = 'SECRET-changed';
+        (div.firstChild as Comment).data = 'SECRET-start-changed';
+        (div.querySelector('style') as HTMLElement).append(document.createComment('SECRET-style'));
+      },
+    );
+    expect(json.match(/.{120}SECRET-[a-z-]+.{40}/g)).toBeNull();
+    expect(nodes.filter((node) => node.type === 5)).toEqual([
+      expect.objectContaining({ textContent: '' }),
+    ]);
+  });
+
+  // Leaving comments out (rrweb's `slimDOMOptions`) lost the first of these from the recording.
+  it('records every element inserted around comments in one task', async () => {
+    const { events } = await recordWith('<div id="d"><!--v1--><!--v2--><b>x</b></div>', () => {
+      const div = document.getElementById('d') as HTMLElement;
+      const [first, second] = [...div.childNodes] as [ChildNode, ChildNode];
+      div.insertBefore(document.createElement('i'), first);
+      div.insertBefore(document.createElement('u'), second);
+    });
+    const added = events.flatMap(
+      (event) => (event.data as { adds?: Array<{ node: Node }> }).adds ?? [],
+    );
+    expect(added.map((add) => add.node.tagName).sort()).toEqual(['i', 'u']);
+  });
+
+  it('places a node added before a comment against that comment, which is still recorded', async () => {
+    const { events, nodes } = await recordWith(
+      '<div id="d"><i></i><!--anchor--><b></b></div>',
+      () => {
+        const div = document.getElementById('d') as HTMLElement;
+        div.insertBefore(document.createElement('u'), div.childNodes[1] as Comment);
+      },
+    );
+    const anchor = nodes.find((node) => node.type === 5) as Node;
+    const added = events
+      .flatMap(
+        (event) =>
+          (event.data as { adds?: Array<{ nextId: number | null; node: Node }> }).adds ?? [],
+      )
+      .find((add) => add.node.tagName === 'u');
+    expect(added?.nextId).toBe(anchor.id);
+  });
+});
