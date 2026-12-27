@@ -254,42 +254,31 @@ describe('a child frame holds its empty first report while its document is parse
     expect(t.listeners.DOMContentLoaded).toHaveLength(1);
   });
 
-  /** The paint clock: `frame()` runs what asked for the next paint. */
-  const paints = () => {
-    let asked: Array<() => void> = [];
-    return {
-      win: { requestAnimationFrame: (cb: () => void) => asked.push(cb) },
-      asked: () => asked.length,
-      frame: () => {
-        const run = asked;
-        asked = [];
-        for (const cb of run) cb();
+  // #937: a request for an animation frame that stays pending keeps an off-screen frame rendering in WebKit
+  it.each([
+    [
+      'ends with DOMContentLoaded',
+      (t: ReturnType<typeof child>) => {
+        t.set('interactive');
+        t.fire('DOMContentLoaded');
       },
-    };
-  };
-
-  it('with no timer, the paint clock ends the wait at the bound, and stops asking', () => {
-    deadTimers();
-    const paint = paints();
-    const t = child({ win: paint.win });
-    vi.setSystemTime(12_999);
-    paint.frame();
-    expect(t.posts).toEqual([]);
-    expect(paint.asked()).toBe(1);
-    vi.setSystemTime(13_000);
-    paint.frame();
-    expect(t.posts.map((p) => p.areas)).toEqual([[]]);
-    expect(paint.asked()).toBe(0);
+    ],
+    ['ends at the bound', () => void vi.advanceTimersByTime(3_000)],
+    ['is stopped', (t: ReturnType<typeof child>) => t.c.stop()],
+  ])('the hold asks for no animation frame, and none is left when it %s', (_name, finish) => {
+    const asked = vi.fn(() => 1);
+    const t = child({ win: { requestAnimationFrame: asked } });
+    finish(t);
+    expect(asked).not.toHaveBeenCalled();
   });
 
-  it('the paint clock stops asking once the wait is over some other way', () => {
-    const paint = paints();
-    const t = child({ win: paint.win });
+  it('with its timer gone the parser getting to the end still sends it', () => {
+    deadTimers();
+    const t = child();
+    expect(t.posts).toEqual([]);
     t.set('interactive');
     t.fire('DOMContentLoaded');
-    paint.frame();
-    expect(paint.asked()).toBe(0);
-    expect(t.posts).toHaveLength(1);
+    expect(t.posts.map((p) => p.areas)).toEqual([[]]);
   });
 
   it('a setTimeout that throws: nothing is held, and nothing stays registered', () => {
@@ -313,7 +302,7 @@ describe('a child frame holds its empty first report while its document is parse
     const real = globalThis.setTimeout;
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(((done: () => void, ms?: number) =>
       ms === 3_000 ? 7 : real(done, ms)) as never);
-    const t = child({ win: { requestAnimationFrame: undefined } }); // no paint clock either
+    const t = child();
     await vi.advanceTimersByTimeAsync(2_900);
     expect(t.posts).toEqual([]);
     await vi.advanceTimersByTimeAsync(1_100);
@@ -328,19 +317,6 @@ describe('a child frame holds its empty first report while its document is parse
     expect(t.posts).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(t.posts.map((p) => p.areas)).toEqual([[]]);
-  });
-
-  it('a paint clock that throws: nothing is held, and no timer is left', () => {
-    const t = child({
-      win: {
-        requestAnimationFrame: () => {
-          throw new Error('no paint');
-        },
-      },
-    });
-    expect(t.posts).toHaveLength(1);
-    expect(t.listeners.DOMContentLoaded).toEqual([]);
-    expect(t.errors.map(String)).toContain('Error: no paint');
   });
 
   it.each([
@@ -404,24 +380,6 @@ describe('a child frame holds its empty first report while its document is parse
     const control = child({ state: 'interactive' });
     vi.advanceTimersByTime(3_000);
     expect(t.posts).toHaveLength(control.posts.length);
-  });
-
-  it('a paint clock that starts throwing later is told, and the timer still ends the wait', () => {
-    let asked = 0;
-    let paint: (() => void) | undefined;
-    const t = child({
-      win: {
-        requestAnimationFrame: (cb: () => void) => {
-          if (asked++ > 0) throw new Error('replaced later');
-          paint = cb;
-          return 1;
-        },
-      },
-    });
-    expect(() => paint?.()).not.toThrow();
-    expect(t.errors.map(String)).toContain('Error: replaced later');
-    vi.advanceTimersByTime(3_000);
-    expect(t.posts.map((p) => p.areas)).toEqual([[]]);
   });
 
   it('a clearTimeout that throws is told, and the report still leaves', () => {

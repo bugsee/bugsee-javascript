@@ -338,7 +338,7 @@ same-origin srcdoc frame):
    mobile page wider than the screen or a quirks page whose `body` scrolls. A change of viewport size rebuilds all of them; a partly
    clipped field gets its visible share as a threshold and a second, unshrunk observer for sliding further into view (corrected at most 4
    times per collected rect). A signal waits one animation frame (a timer behind it,
-   at once without either) and is dropped if a collection happened meanwhile, so a script's scroll adds no post. Constructors are pinned at load; 64 fields of a frame are watched, those with a box first (the rest behave as before); move observers are rebuilt
+   at once without either; the request is cancelled when the timer wins) and is dropped if a collection happened meanwhile, so a script's scroll adds no post. Constructors are pinned at load; 64 fields of a frame are watched, those with a box first (the rest behave as before); move observers are rebuilt
    at most every 100 ms; a signal arriving while the sampler is pending is dropped before anything is read. A pull (`snapshot()`) does not
    re-arm: it tells the pushed side nothing. Open: a rule that moves an `<iframe>` holding secure fields, which only the composer can see; in Chromium mobile, a page made wider
    only by a stylesheet rule keeps observers for the old root size; a field moved away and back within about 50 ms is bare at its old
@@ -602,9 +602,10 @@ A `launch()` is a repeat, ignored, in two cases: (1) while another `launch()` of
   whole-frame cover, and the fields put it back a moment later. Such a report is not sent: the first one leaves with a field, at
   `DOMContentLoaded` (heard on the window, capture phase, ahead of the page's listeners), at `load` (the browser's own events only, and the
   document is read again at that moment), or after 3 s. The bound keeps a parser stalled on a script, or a `document.open` never closed,
-  from leaving the frame masked for good. A page can clear the timer (in every engine `clearTimeout` over every id), or may have replaced
-  `setTimeout` before this script ran again after `document.open`, so the paint clock (`requestAnimationFrame`) watches the same deadline,
-  and any check of the page past the bound sends the report. Not held: a parsed document, a script that receives no events (it must say
+  from leaving the frame masked for good. A timer watches it, and any check of the page past the bound sends the report too. A page that
+  cleared the timer (`clearTimeout` over every id), or replaced `setTimeout` before this script ran again after `document.open`, keeps a
+  stalled frame covered until the parser gets on or something on the page changes. No animation frame is asked for: a pending request keeps
+  an off-screen frame rendering in WebKit (#937). Not held: a parsed document, a script that receives no events (it must say
   `h: 0` at once), a parent-side attachment, and any report after the first.
   Where the wait cannot be set up, the report leaves at once.
 
