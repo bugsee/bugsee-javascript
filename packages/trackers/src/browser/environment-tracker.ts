@@ -323,12 +323,19 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
     };
     if (this.#zonePending && this.#running) {
       // Read only for a caller that reads it: asking for another stage must not pay for the zone id.
+      const mine = this.#epoch;
+      const held = this.#timeZone;
+      let answered: TimeZoneInfo | undefined;
       Object.defineProperty(snapshot, 'timeZone', {
         enumerable: true,
         get: () => {
-          // Not after a stop: a reading stored then would become the baseline a restart compares with.
-          if (this.#zonePending && this.#running) this.#publishTimeZone();
-          return this.#timeZone;
+          if (answered !== undefined) return answered;
+          // Not after a stop, a reset or a re-attach: a reading stored then would become the baseline a restart compares
+          // with, or fill in a later attachment. Each of them releases, which moves the epoch.
+          if (this.#epoch !== mine) return held;
+          if (this.#zonePending) this.#publishTimeZone();
+          answered = this.#timeZone;
+          return answered;
         },
       });
     } else if (this.#timeZone !== undefined) {
@@ -423,9 +430,11 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
 
   #deferZone(): void {
     if (!this.#running) return; // a listener of the reading above unsubscribed
+    const mine = this.#epoch;
     const task = (): void => {
       try {
-        if (this.#zonePending) this.#publishTimeZone();
+        // the epoch: a task whose cancel failed, run after a stop, a reset or a re-attach, reads nothing
+        if (this.#epoch === mine && this.#zonePending) this.#publishTimeZone();
       } catch (error) /* v8 ignore next 3 -- defense in depth: the read and the emitter are already guarded */ {
         this.#onError(error);
       }

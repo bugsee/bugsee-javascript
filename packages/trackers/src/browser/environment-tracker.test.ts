@@ -2235,6 +2235,57 @@ describe('EnvironmentTracker: the zone id waits (#942)', () => {
     expect(d.tasks[0]?.cancelled).toBe(true);
   });
 
+  it('a task that could not be cancelled reads nothing after a stop, so a restart still reports the change', () => {
+    let task: (() => void) | undefined;
+    const d = deferred({
+      whenIdle: (run) => {
+        task = run;
+        return () => {
+          throw new Error('cannot cancel');
+        };
+      },
+    });
+    d.tracker.on('timezone', () => {})();
+    d.zone.offset = 180;
+    task?.();
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    d.listen();
+    expect(evs(d.seen, 'timezone')).toHaveLength(1);
+  });
+
+  it('a task or a snapshot from before a reset leaves the new attachment’s read alone', () => {
+    const d = deferred();
+    d.listen();
+    const old = d.tracker.current();
+    d.tracker.reset();
+    d.listen();
+    d.tasks[0]?.run();
+    expect(old.timeZone).toEqual({ utcOffsetMinutes: 120 });
+    expect(d.timeZoneId).not.toHaveBeenCalled();
+    d.tasks[1]?.run();
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+  });
+
+  it('a snapshot taken while pending reads nothing more once the task has read', () => {
+    const d = deferred();
+    d.listen();
+    const snapshot = d.tracker.current();
+    d.tasks[0]?.run();
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+    expect(d.timeZoneId).toHaveBeenCalledTimes(1);
+  });
+
+  it('a snapshot keeps the zone it first answered with', () => {
+    const d = deferred();
+    d.listen();
+    const snapshot = d.tracker.current();
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+    d.zone.id = 'Europe/Paris';
+    d.scheduler.tick();
+    expect(d.tracker.current().timeZone?.timeZone).toBe('Europe/Paris');
+    expect(snapshot.timeZone?.timeZone).toBe('Europe/Kyiv');
+  });
+
   it('a stop cancels the task, and current() then answers with what was read', () => {
     const d = deferred();
     const off = d.tracker.on('timezone', () => {});
@@ -2329,7 +2380,7 @@ describe('EnvironmentTracker: the zone id waits (#942)', () => {
     const before = d.tracker.current();
     d.tracker.reset();
     expect(d.tracker.current()).toEqual({});
-    expect(before.timeZone).toBeUndefined();
+    expect(before.timeZone).toEqual({ utcOffsetMinutes: 120 }); // what was known when it was taken
     expect(d.timeZoneId).not.toHaveBeenCalled();
   });
 
