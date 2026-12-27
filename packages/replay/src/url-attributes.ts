@@ -14,7 +14,7 @@
 // Copy-on-write: an event nothing changed in is returned as the SAME object, and a changed one shares every untouched
 // node with the original (rrweb keeps its serialized nodes in its own mirror, so nothing is mutated in place).
 //
-// `image-set("...")` quoted strings are scrubbed like `url()`.
+// `image-set(...)` quoted strings and unquoted arguments are scrubbed like `url()`.
 //
 // NOT COVERED: CSS rule text of stylesheets (`StyleSheetRule` / `AdoptedStyleSheet` events), text nodes, `<style>`
 // contents (a `url()` in them), `srcdoc` documents, `data:` and `blob:` values (kept: inline images are what the replay shows, and neither
@@ -102,6 +102,7 @@ const OPENER_END = new RegExp(`(?:${URL_OPENER.source}|${IMAGE_SET_OPENER.source
 const OPENER_WINDOW = 8 * 9 + 2 + 1;
 const URL_OPENER_IN = escapedOpener(URL_LETTERS, 'i'); // a plain search inside a text (not global: no cursor)
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
+const ABSOLUTE_URL = /^(?:[a-z][a-z0-9+.-]*:)+\/\//i; // (`https://`, `filesystem:https://`)
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
 const MAX_CSS_URL_CHARS = 8192;
@@ -705,7 +706,7 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
 }
 
 /**
- * A CSS text with every `url(...)` and every quoted string of an `image-set(...)` scrubbed, in TWO passes. The first reads the
+ * A CSS text with every `url(...)` and every string or unquoted argument of an `image-set(...)` scrubbed, in three passes: two that scrub, then one for unquoted words only. The first reads the
  * openers a browser sees: function TOKENS (CSS Syntax tokenization, one cursor over the text: a quote opens a string only where the
  * tokenizer opens one, so a stray quote neither hides a real request nor is read as one), with the `image-set(` strings first (that
  * rewrites only string bodies, and a marker holds no quote, newline or backslash, so the text tokenizes the same) and the `url(` pass second (a span that drops a `)` would otherwise
@@ -715,24 +716,32 @@ function extendSpan(value: string, start: number, end: number, firstClose: numbe
  * secrets they replaced, so a body (or an `image-set(` string) whose text grew past `MAX_CSS_URL_CHARS` is over the bound the
  * second time and is replaced whole (the band is a few characters per redacted value wide); (2) a first pass that rewrites a bad or
  * closed string removes the textual `url(` the second would have matched (about 0.02% of fuzzed inputs, none of them a request).
+ * Last, the unquoted `image-set(` arguments of the openers a browser sees (`words`): the second pass misses them when a textual
+ * `image-set(` before (in a comment, a string) leaves the real one at a nested level. Nothing reads its output.
  */
 function scrubCss(value: string): string {
   try {
     const requested = MAY_HOLD_OPENER.test(value)
-      ? scrubCssUrls(scrubImageSets(value, false), false)
+      ? scrubCssUrls(scrubImageSets(value, 'strings'), false)
       : value;
-    return scrubImageSets(scrubCssUrls(requested, true), true);
+    const scrubbed = scrubImageSets(scrubCssUrls(requested, true), 'search');
+    return MAY_HOLD_OPENER.test(scrubbed) ? scrubImageSets(scrubbed, 'words') : scrubbed;
   } finally {
     resetCommentMemo();
   }
 }
 
 /**
- * `image-set("/p?key=S" 1x, "/q?key=S" 2x)` (and `-webkit-image-set`) takes bare quoted strings, not only `url()`. One
- * forward pass: from each `image-set(` the strings up to its matching `)` are scrubbed, bounded by `MAX_CSS_URL_CHARS`
+ * `image-set("/p?key=S" 1x, "/q?key=S" 2x)` (and `-webkit-image-set`) takes bare quoted strings, not only `url()`; an unquoted argument
+ * (`image-set(/p?key=S 1x)`: a browser drops it, the recording carries it) is scrubbed as a path too, at the top level of the body (#875). One
+ * forward pass: from each `image-set(` the strings and words up to its matching `)` are scrubbed, bounded by `MAX_CSS_URL_CHARS`
  * characters, and the search for the next opener resumes where this scan stopped.
+ *
+ * `strings` finds the openers and reads the body the way the tokenizer does; `search` (fail closed) finds them by plain search and
+ * reads strings and unquoted words; `words` reads as `strings` does, and rewrites the unquoted words only.
  */
-function scrubImageSets(value: string, search: boolean): string {
+function scrubImageSets(value: string, mode: 'strings' | 'search' | 'words'): string {
+  const search = mode === 'search';
   resetCommentMemo();
   let out = '';
   let copied = 0;
@@ -743,13 +752,33 @@ function scrubImageSets(value: string, search: boolean): string {
     let at = next.end;
     while (at < value.length) {
       const char = value[at] as string;
+      // an UNQUOTED argument (`image-set(/p?key=S 1x)`: a browser drops it, the recording carries it) is scrubbed as a path of its own
+      const wordEnd = mode !== 'strings' && depth === 0 ? bareWordEnd(value, at) : at;
+      // a word that ends in a `url(` / `image-set(` opener (`x?key=Surl(`) is scrubbed up to the opener, which stays (`url(` is read by the url passes)
+      const lookBack = MathMax(at, wordEnd + 1 - OPENER_WINDOW);
+      const opener =
+        value[wordEnd] === '(' ? OPENER_END.exec(value.slice(lookBack, wordEnd + 1)) : null;
+      const textEnd = opener === null ? wordEnd : lookBack + opener.index;
+      // (both passes go on AT the opener: the tokenizer reads a `url(` and its body as one token, and no word is read twice)
+      if (textEnd > at) {
+        const word = value.slice(at, textEnd);
+        const scrubbedWord =
+          word.length > MAX_CSS_URL_CHARS ? OVERSIZE_REPLACEMENT : scrubWord(word);
+        if (scrubbedWord !== word) {
+          out += `${value.slice(copied, at)}${scrubbedWord}`;
+          copied = textEnd;
+        }
+        at = textEnd;
+        continue;
+      }
       if (char === '"' || char === "'") {
         const end = closingQuote(value, at);
         const bodyEnd = end < 0 ? value.length : end; // unclosed: a string token at the end of the text is still a request
         const body = value.slice(at + 1, bodyEnd);
         // over the bound: not read, so not trusted (replaced whole; a `data:` / `blob:` image is kept)
         const closed = end >= 0 && value[end] === char; // a string that never closes or that a newline ends is replaced whole, as for a url()
-        const next = scrubStringBody(body, closed);
+        // the `words` pass only steps over a string (read again, what was redacted in it can grow into a whole replacement)
+        const next = mode === 'words' ? body : scrubStringBody(body, closed);
         if (next !== body) {
           out += `${value.slice(copied, at + 1)}${next}`;
           copied = bodyEnd;
@@ -788,6 +817,44 @@ function scrubImageSets(value: string, search: boolean): string {
     resume = at;
   }
   return copied === 0 ? value : out + value.slice(copied);
+}
+
+/**
+ * An unquoted `image-set(` argument, scrubbed. One that starts with a `/` (escapes decoded) is read as it is. Any other is read as a path,
+ * never an inline image (a leading `/`, taken away again when the word is kept: a replaced word starts with the marker's own `%`); an
+ * absolute one is then read as a url too, so its userinfo is found. Only after the path read: read as a url alone, `data://` / `blob://` is
+ * kept as an image, and a `key=value` in the authority is not looked at.
+ */
+function scrubWord(word: string): string {
+  if (decodeCssEscapes(word).startsWith('/')) return scrubCssUrl(word);
+  const prefixed = scrubCssUrl(`/${word}`);
+  const asPath = prefixed.startsWith('/') ? prefixed.slice(1) : prefixed;
+  return ABSOLUTE_URL.test(decodeCssEscapes(asPath)) ? scrubCssUrl(asPath) : asPath;
+}
+
+/** A blank, a `,` or the start of a comment: what separates one unquoted argument from the next. */
+function isSeparator(value: string, at: number): boolean {
+  const char = value[at] as string;
+  return isCssBlank(char) || char === ',' || (char === '/' && value[at + 1] === '*');
+}
+
+/**
+ * Where the unquoted word that starts at `at` ends (`at` itself when none starts there): up to a blank, a `,`, a quote, a paren, or a
+ * comment. An escape is one unit.
+ */
+function bareWordEnd(value: string, at: number): number {
+  let end = at;
+  while (end < value.length) {
+    const char = value[end] as string;
+    if (char === '\\') {
+      // before a newline it is no escape, and it stays: redacted with the word, it would leave a bare newline that ends the string or
+      // the glued text it continued, which the later passes would then not cover
+      if (isCssNewline(value[end + 1])) break;
+      end = escapeEnd(value, end);
+    } else if (isSeparator(value, end) || '"\'()'.includes(char)) break;
+    else end += 1;
+  }
+  return end;
 }
 
 /**
