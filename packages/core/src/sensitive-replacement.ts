@@ -754,15 +754,27 @@ const carriesLostValue = (mem: Memory, input: unknown): boolean => {
   }
 };
 
-/** Does the input carry the (non-empty) value of one of these fields? Unreadable: it may. */
-const carriesValueOf = (fields: readonly unknown[], input: unknown): boolean => {
+/** The non-empty values of the real (not weak) lost fields, as plain strings: nothing of a node is held by a lease. Unreadable: skipped (the match at take time already failed closed). */
+const realValues = (mem: Memory): string[] => {
+  const values: string[] = [];
+  for (const field of mem.lostFields.keys()) {
+    try {
+      const value = mem.weak.has(field) ? undefined : (field as { value?: unknown }).value;
+      if (typeof value === 'string' && value !== '') {
+        values.push(value);
+      }
+    } catch {
+      // unreadable: not a value to compare with
+    }
+  }
+  return values;
+};
+
+/** Does the input carry one of these values? Unreadable: it may. */
+const carriesValueOf = (values: readonly string[], input: unknown): boolean => {
   try {
     const value = (input as { value?: unknown }).value;
-    return (
-      typeof value === 'string' &&
-      value !== '' &&
-      fields.some((field) => (field as { value?: unknown }).value === value)
-    );
+    return typeof value === 'string' && values.includes(value); // (`values` holds no empty string)
   } catch {
     return true;
   }
@@ -772,12 +784,18 @@ const carriesValueOf = (fields: readonly unknown[], input: unknown): boolean => 
 const liveLostKeys = (mem: Memory): string[] =>
   ArrayFrom(mem.lostKeys.keys()).filter((key) => !mem.weak.has(key)); // (just expired by the call that gets here)
 
-/** A loss is weak only while every removal of it was; a strong one takes the mark off. */
+/**
+ * Mark a loss (BEFORE it is recorded) as weak or strong. A loss is weak only while every removal of it was: a strong one takes the mark
+ * off, and a weak one never weakens a loss that is already live and strong (another removed node of the same batch, or an earlier call).
+ */
 const markLoss = (mem: Memory, mark: unknown, weak: boolean): void => {
-  if (weak) {
-    mem.weak.add(mark);
-  } else {
+  if (!weak) {
     mem.weak.delete(mark);
+    return;
+  }
+  const live = typeof mark === 'string' ? mem.lostKeys.has(mark) : mem.lostFields.has(mark);
+  if (!live || mem.weak.has(mark)) {
+    mem.weak.add(mark);
   }
 };
 
@@ -814,13 +832,13 @@ const take = (mem: Memory, input: unknown, now: number, forGood = false): void =
     const lostKeys = liveLostKeys(mem); // taken now: the keys are gone from `mem` when the lease runs out
     // the secrets themselves (not the weak losses): a value set on the input AFTER the swap was matched (a framework writes it a task
     // later) is the secret's, and keeps it latched past the lease
-    const lostFields = ArrayFrom(mem.lostFields.keys()).filter((field) => !mem.weak.has(field));
+    const lostValues = realValues(mem);
     latchSensitiveInputWhile(
       input,
       () =>
         clockNow() - now <= LATCH_LEASE_MS ||
         keysOf(input).some((key) => lostKeys.includes(key)) ||
-        carriesValueOf(lostFields, input),
+        carriesValueOf(lostValues, input),
     );
   } catch {
     latchSensitiveInput(input); // unreadable: latch it regardless
@@ -960,11 +978,11 @@ export function latchSensitiveReplacements(
         ] as const) {
           for (const field of fields) {
             for (const key of keysOf(field)) {
-              mem.lostKeys.set(key, now);
               markLoss(mem, key, weak);
+              mem.lostKeys.set(key, now);
             }
-            rememberLostField(mem, field, now);
             markLoss(mem, field, weak);
+            rememberLostField(mem, field, now);
           }
         }
       } catch {
