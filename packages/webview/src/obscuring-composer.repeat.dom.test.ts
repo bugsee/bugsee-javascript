@@ -169,6 +169,14 @@ describe('a repeat of an empty set is posted later, not dropped (#911)', () => {
     expect(pushed.slice(from).map((a) => a.length)).toEqual([1, 0, 0]);
   });
 
+  it('a child field clipped out of its frame leaves the set empty, and it is not held: the frame may be opening', () => {
+    const { pushed, report, from } = settled();
+    const clipped = { type: 'text', top: 900, left: 10, bottom: 930, right: 100 };
+    report([clipped]);
+    report([clipped]);
+    expect(pushed.slice(from)).toEqual([[], []]);
+  });
+
   it('empty to non-empty and back go out at once', () => {
     const { pushed, report, from } = settled();
     report([A]);

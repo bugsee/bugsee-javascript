@@ -985,7 +985,12 @@ export function createObscuringComposer(opts: {
   /** Is this an empty set that native already has? (NaN, or a clock that jumped either way, answers no, and so does a set whose time is up.) */
   const repeatsEmpty = (composed: readonly SecureArea[]): boolean => {
     try {
-      if (emptySentAt === undefined || composed.length !== 0) {
+      if (
+        emptySentAt === undefined ||
+        composed.length !== 0 ||
+        // a child's field clipped out of its frame is a set that can move
+        ArrayFrom(childAreas.values()).some((areas) => areas.length !== 0)
+      ) {
         return false;
       }
       const wait = emptySentAt + REPEAT_MS - DateNow();
