@@ -798,3 +798,164 @@ describe('the record hold runs before the attachments are reconciled (#879)', ()
     expect(pushed[pushed.length - 1]).toEqual(WHOLE);
   });
 });
+
+describe('a deaf child composer attaches to nothing (#879)', () => {
+  it('a readable nested frame stays masked whole: it would be read once (its about:blank) and never heard again', async () => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    box(el);
+    const posts: Array<{ areas?: unknown[] }> = [];
+    const childWindow = {
+      addEventListener: window.addEventListener.bind(window),
+      removeEventListener: window.removeEventListener.bind(window),
+      getComputedStyle: window.getComputedStyle.bind(window),
+      dispatchEvent: () => true,
+      parent: { postMessage: (m: { areas?: unknown[] }) => posts.push(m) },
+    };
+    const c = createObscuringComposer({
+      document: document as never,
+      window: childWindow as never,
+      isTopFrame: false,
+    });
+    made.push(c);
+    c.start();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts[posts.length - 1]?.areas).toEqual(WHOLE);
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+});
+
+// WebKit delivers no window `load` to a script-disabled document, so the usual "post once more when loaded" never runs and the parent's `load` re-mask of
+// the frame would stick. An IntersectionObserver callback does arrive there: it watches readyState until the document is complete.
+describe('a deaf frame script posts once more when its document has loaded (#879)', () => {
+  let state = 'loading';
+  afterEach(() => {
+    delete (document as unknown as Record<string, unknown>).readyState;
+  });
+  const start = (opts: { hears?: boolean; observer?: unknown; onError?: () => void } = {}) => {
+    state = 'loading';
+    Object.defineProperty(document, 'readyState', { get: () => state, configurable: true });
+    const field = document.body.appendChild(document.createElement('input'));
+    field.type = 'password';
+    let top = 10;
+    field.getBoundingClientRect = () =>
+      ({ top, left: 20, bottom: top + 30, right: 120, width: 100, height: 30 }) as DOMRect;
+    const observers: Array<{
+      fire(): void;
+      observed: unknown[];
+      disconnect(): void;
+      disconnected: number;
+    }> = [];
+    class Observer {
+      observed: unknown[] = [];
+      disconnected = 0;
+      constructor(private cb: () => void) {
+        observers.push(this as never);
+      }
+      observe(t: unknown) {
+        this.observed.push(t);
+      }
+      disconnect() {
+        this.disconnected++;
+      }
+      fire() {
+        this.cb();
+      }
+    }
+    const posts: Array<{ areas: Array<{ top: number }> }> = [];
+    const childWindow = {
+      addEventListener: window.addEventListener.bind(window),
+      removeEventListener: window.removeEventListener.bind(window),
+      getComputedStyle: window.getComputedStyle.bind(window),
+      dispatchEvent: (e: Event) => (opts.hears === true ? window.dispatchEvent(e) : true),
+      IntersectionObserver: 'observer' in opts ? opts.observer : Observer,
+      parent: { postMessage: (m: never) => posts.push(m) },
+    };
+    const c = createObscuringComposer({
+      document: document as never,
+      window: childWindow as never,
+      isTopFrame: false,
+      ...(opts.onError !== undefined ? { onError: opts.onError } : {}),
+    });
+    made.push(c);
+    c.start();
+    return {
+      c,
+      posts,
+      observers,
+      move: (to: number) => {
+        top = to;
+      },
+    };
+  };
+
+  it('watches until complete, then posts the areas as they are NOW, once, and stops watching', () => {
+    const { posts, observers, move } = start();
+    const io = observers[0] as (typeof observers)[number];
+    // its OWN detached element: nothing of the page is needed (at document start there may be no <html> yet), and nothing is added to it
+    expect(io.observed).toHaveLength(1);
+    expect(io.observed[0]).toBeInstanceOf(Element);
+    expect((io.observed[0] as Element).isConnected).toBe(false);
+    const before = posts.length;
+    io.fire(); // still loading: watch again, post nothing
+    expect(posts.length).toBe(before);
+    expect(io.observed).toHaveLength(2);
+    move(70); // late layout nothing else would tell a deaf script about
+    state = 'complete';
+    io.fire();
+    expect(posts.length).toBe(before + 1);
+    expect(posts[posts.length - 1]?.areas[0]?.top).toBe(70);
+    expect(io.observed).toHaveLength(2);
+    expect(io.disconnected).toBe(2);
+  });
+
+  it('gives up after a bounded number of checks (the frame then stays masked whole)', () => {
+    const { observers } = start();
+    const io = observers[0] as (typeof observers)[number];
+    for (let i = 0; i < 4000; i++) io.fire();
+    expect(io.observed).toHaveLength(3600);
+  });
+
+  it('stop() disconnects the watch and a late callback does nothing', () => {
+    const { c, posts, observers } = start();
+    const io = observers[0] as (typeof observers)[number];
+    c.stop();
+    expect(io.disconnected).toBe(1);
+    const count = posts.length;
+    io.fire(); // still loading: a stopped composer must not start watching again
+    expect(io.observed).toHaveLength(1);
+    state = 'complete';
+    io.fire();
+    expect(posts.length).toBe(count);
+  });
+
+  it('is not used by a script that hears events', () => {
+    expect(start({ hears: true }).observers).toHaveLength(0);
+  });
+
+  it('a missing observer changes nothing; one that throws is reported', () => {
+    expect(() => start({ observer: undefined })).not.toThrow();
+    document.body.innerHTML = '';
+    const onError = vi.fn();
+    start({
+      onError,
+      observer: class {
+        constructor() {
+          throw new Error('no observer');
+        }
+      },
+    });
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'no observer' }));
+  });
+
+  it('a callback that fails is reported, never thrown into the frame', () => {
+    const onError = vi.fn();
+    const { observers } = start({ onError });
+    const io = observers[0] as (typeof observers)[number];
+    io.disconnect = () => {
+      throw new Error('disconnect');
+    };
+    expect(() => io.fire()).not.toThrow();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'disconnect' }));
+    io.disconnect = () => {};
+  });
+});

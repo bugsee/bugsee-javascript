@@ -216,6 +216,107 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
     }
   }, 90_000);
 
+  // The two cases below need the frame script injected at document start, as iOS does it. WebKit only: it runs such a script and delivers it no events.
+  describe.runIf(engine.name === 'WebKit')('a frame script injected at document start', () => {
+    /** Both bundles at document start, as native injects them: the full one in the top frame, the frame script in every other. */
+    async function bootInjected(sandbox: string, inner: string): Promise<void> {
+      page = await browser.newPage();
+      await page.route('http://slow.test/**', async (route) => {
+        await new Promise((r) => setTimeout(r, 700));
+        await route.fulfill({ status: 404, body: '' });
+      });
+      await page.addInitScript({
+        content: `if (window === window.top) {
+          window.__posts = [];
+          window.BugseeBridge = { post: (s) => window.__posts.push(s) };
+          ${full.code};
+          BugseeWebView.launch('app-token', { transport: 'android', controlNonce: 'sandbox-control-nonce', captureNonce: 'sandbox-capture-nonce', captureNetwork: false });
+        } else {
+          ${frameShipped.code};
+          BugseeWebViewFrame.launch();
+        }`,
+      });
+      const src = inner.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+      // (a navigation, not setContent: init scripts run in the documents of one)
+      await page.route('http://top.test/', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><body style="margin:0"><iframe id="child" sandbox="${sandbox}" srcdoc="${src}" style="position:absolute;left:50px;top:80px;width:300px;height:300px;border:0"></iframe></body>`,
+        }),
+      );
+      await page.goto('http://top.test/');
+    }
+
+    it.each([
+      'allow-forms',
+      'allow-same-origin allow-forms',
+    ])('sandbox="%s": a page still loading after its script reported ends masked by field, not whole', async (sandbox) => {
+      await bootInjected(sandbox, `${FORM}<img src="http://slow.test/x.png">`);
+      try {
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD]);
+      } finally {
+        await page.close();
+      }
+    }, 60_000);
+
+    it('a nested frame inserted later into a same-origin sandboxed frame is masked whole, never read as blank', async () => {
+      await bootInjected('allow-same-origin allow-forms', '<body style="margin:0"><p>x</p></body>');
+      try {
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([]);
+        await page.evaluate((form) => {
+          const doc = (document.getElementById('child') as HTMLIFrameElement)
+            .contentDocument as Document;
+          const f = doc.createElement('iframe');
+          f.srcdoc = form;
+          f.style.cssText =
+            'position:absolute;left:20px;top:30px;width:200px;height:100px;border:0';
+          doc.body.appendChild(f);
+        }, FORM);
+        await expect
+          .poll(snapshot, { timeout: 15_000 })
+          .toEqual([{ type: 'hidden', top: 110, left: 70, bottom: 210, right: 270 }]);
+        await page.waitForTimeout(1000);
+        expect(await snapshot()).toEqual([
+          { type: 'hidden', top: 110, left: 70, bottom: 210, right: 270 },
+        ]);
+      } finally {
+        await page.close();
+      }
+    }, 60_000);
+  });
+
+  // #896 leaves a plain frame's old areas standing when it navigates to a document with no script; a sandboxed one must not.
+  it('a frame that reported, then became sandboxed and navigated to a document with no script, is masked whole (done or still loading)', async () => {
+    for (const slow of ['', '<img src="http://never.test/x.png">']) {
+      await boot('allow-scripts');
+      try {
+        await page.route('http://never.test/**', () => {}); // never answers: the next document's `load` never fires
+        const child = page.frames()[1];
+        await child?.evaluate(frameShipped.code);
+        await child?.evaluate(() =>
+          (
+            window as unknown as { BugseeWebViewFrame: { launch(): { active: boolean } } }
+          ).BugseeWebViewFrame.launch(),
+        );
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD]);
+        await page.evaluate(
+          (next) => {
+            const f = document.getElementById('child') as HTMLIFrameElement;
+            f.setAttribute('sandbox', 'allow-forms');
+            f.srcdoc = next;
+          },
+          `${FORM.replace('top:10px', 'top:100px')}${slow}`,
+        );
+        await expect.poll(snapshot, { timeout: 15_000 }).toEqual([expect.objectContaining(WHOLE)]);
+        await expect
+          .poll(async () => (await secures()).at(-1), { timeout: 15_000 })
+          .toEqual([expect.objectContaining(WHOLE)]);
+      } finally {
+        await page.close();
+      }
+    }
+  }, 120_000);
+
   // Restricted, navigated and widened again in ONE task: the composer never sees the restrictive attribute, only the records' old values.
   it('a restriction widened again in the same task still masks the document loaded under it', async () => {
     await boot('allow-scripts');

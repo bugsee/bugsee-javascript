@@ -561,7 +561,10 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   masked by field. KNOWN LIMIT: WebKit delivers such a script no events or timers (no `scroll`, focus, `setTimeout`, `requestAnimationFrame`; only
   promises and observers, checked in Playwright WebKit), so its rects are refreshed only by a DOM change outside `<head>`, not by a scroll, focus move, resize or `<head>` style change (#895).
   It receives no `message` events either, so it cannot hear its sub-frames' reports: a child composer that does not hear its own probe event masks its
-  nested frames whole (the `maskSilentFrames` rule), since its report lifts its parent's mask; where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole (the known limit of
+  nested frames whole (the `maskSilentFrames` rule), since its report lifts its parent's mask; it also attaches to none of them (it would read one
+  once, often its `about:blank`, and never hear it change). No window `load` reaches it either, so a script started while loading watches
+  `readyState` from `IntersectionObserver` callbacks on a detached element of its own and posts once more at `complete` (bounded), which lifts the
+  mask its parent put back at the frame's `load`; where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole (the known limit of
   document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
   sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
   a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a

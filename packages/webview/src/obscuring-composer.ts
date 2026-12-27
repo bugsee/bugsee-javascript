@@ -60,6 +60,8 @@ const FRAME_SCRIPT_STAMP = Symbol.for('__bugsee_frame_script');
 const FRAME_PING = '__bugsee_frame_ping';
 /** The private event a child composer fires at its own window to learn whether it is heard at all, see `hearsNothing`. */
 const HEARING_PROBE = '__bugsee_hearing_probe';
+/** How many rendering steps a deaf frame script watches for its document to finish loading (about a minute), see `postWhenLoaded`. */
+const MAX_LOAD_CHECKS = 3600;
 /**
  * Is a frame script alive on this document? The stamp is the script's probe: it fires {@link FRAME_PING} at the script's own window and
  * answers whether the listener heard it. `document.open()` keeps the Document object (and its stamp) but ERASES the window's listeners, so
@@ -442,7 +444,8 @@ export function createObscuringComposer(opts: {
     }
     return !heard;
   };
-  const silent = opts.maskSilentFrames === true || hearsNothing();
+  const deaf = hearsNothing();
+  const silent = opts.maskSilentFrames === true || deaf;
   /** This document's instance id and a post counter, sent with every bubble: a parent tells a NEW document's report from the old one's by the id, and a report sent after a given load by the counter. */
   instanceCounter += 1;
   const instance = `${DateNow().toString(36)}.${instanceCounter.toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
@@ -1108,6 +1111,9 @@ export function createObscuringComposer(opts: {
   /** Every frame element this frame holds (document and known shadow roots), by ONE combined query per root: it leaves the admission cache's own scan, and its dirty flag, alone. */
   const attachCandidates = (): ComposerElement[] => {
     const out: ComposerElement[] = [];
+    if (deaf) {
+      return out; // an attachment made from a deaf script reads a child once (often its about:blank) and never hears it change: its frames stay masked whole
+    }
     const sandboxed = sandboxedFrames(); // masked whole already (#879): never read
     for (const root of [document as unknown as QueryRoot, ...(shadow.roots() as QueryRoot[])]) {
       for (const el of ArrayFrom(
@@ -1221,6 +1227,53 @@ export function createObscuringComposer(opts: {
   });
 
   let detachMessage: (() => void) | undefined;
+  /** For a deaf frame script only: an IntersectionObserver callback does reach it, one per rendering step for each `observe`. Watch until the document is
+   *  complete, then post the areas as they are now: that report is newer than the frame's `load` in the parent, which masked it whole. */
+  const postWhenLoaded = (): void => {
+    try {
+      const Observer = (
+        window as unknown as {
+          IntersectionObserver?: new (
+            callback: () => void,
+          ) => { observe(target: unknown): void; disconnect(): void };
+        }
+      ).IntersectionObserver;
+      if (Observer === undefined) {
+        return; // it stays masked whole until something in it changes
+      }
+      // observe an element of our own that is never inserted: nothing of the page is needed (at document start there may be no <html> yet)
+      const target = (document as unknown as { createElement(tag: string): unknown }).createElement(
+        'div',
+      );
+      let checks = 1;
+      let watching = true;
+      const observer = new Observer(() => {
+        if (!watching) {
+          return;
+        }
+        try {
+          observer.disconnect();
+          if ((document as unknown as { readyState?: unknown }).readyState === 'complete') {
+            ownAreas = source.snapshot();
+            source.invalidate();
+            emit();
+          } else if (checks < MAX_LOAD_CHECKS) {
+            checks += 1;
+            observer.observe(target);
+          }
+        } catch (error) {
+          reportCompose(error);
+        }
+      });
+      observer.observe(target);
+      extraDetach.push(() => {
+        watching = false;
+        observer.disconnect();
+      });
+    } catch (error) {
+      reportCompose(error);
+    }
+  };
   /** Listeners of the extra triggers (the frame script's window `load` post, the silent-frame focus push), each undone on stop (and on a restart). */
   const extraDetach: Array<() => void> = [];
   const undoExtras = (): void => {
@@ -1335,6 +1388,9 @@ export function createObscuringComposer(opts: {
             state = 'complete'; // unreadable: the extra post is only a convenience for a parent that masked at the frame load
           }
           if (state !== 'complete') {
+            if (deaf) {
+              postWhenLoaded(); // the window `load` below never reaches a deaf script
+            }
             const onWindowLoad = (): void => emit();
             window.addEventListener('load', onWindowLoad);
             extraDetach.push(() => window.removeEventListener('load', onWindowLoad));
