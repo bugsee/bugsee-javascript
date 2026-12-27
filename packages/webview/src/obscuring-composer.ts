@@ -280,20 +280,32 @@ export function createObscuringComposer(opts: {
   // `about:blank`, where an injected frame script then runs for nothing. So an `http(s)` iframe added after start is masked whole and
   // nothing is read from it, until a report from its window or its own `load`. Once ended (or seen as anything else) it stays ended.
   const settled = new WeakSet<object>();
+  /** Every frame that was ever pending: whatever its attributes say later, only a report or its `load` ends that. */
+  const awaited = new WeakSet<object>();
   /** The pending frames, as of the last reconciliation. */
   const pending = new Set<ComposerElement>();
   let pendingOff = false;
   const isPending = (el: ComposerElement): boolean => {
     try {
+      if (settled.has(el)) {
+        return false;
+      }
+      if (awaited.has(el)) {
+        return true;
+      }
       const frame = el as ComposerElement & { localName?: unknown; src?: unknown };
-      return (
-        !pendingOff &&
-        !settled.has(el) &&
-        frame.localName === 'iframe' &&
-        el.getAttribute?.('srcdoc') == null &&
-        el.getAttribute?.('sandbox') == null &&
-        /^https?:/i.test(String(frame.src))
-      );
+      if (
+        pendingOff ||
+        frame.localName !== 'iframe' ||
+        el.getAttribute?.('srcdoc') != null ||
+        el.getAttribute?.('sandbox') != null ||
+        !el.getAttribute?.('src') || // an empty one resolves to this page's own URL and loads nothing
+        !/^https?:/i.test(String(frame.src))
+      ) {
+        return false;
+      }
+      awaited.add(el);
+      return true;
     } catch {
       return false; // unreadable: handled as any other frame
     }
@@ -844,6 +856,9 @@ export function createObscuringComposer(opts: {
     for (const [win, areas] of childAreas) {
       const frame = frameIn(list, win);
       if (frame === undefined) {
+        if (pendingHolding(win) !== undefined) {
+          continue; // reported before its shadow root was known: masked whole as a pending frame
+        }
         if (isOpenDirectChild(win)) {
           wholeFrame = true; // a frame we cannot place may hold secure fields: mask this frame whole
           wholeFocus ||= areas === COLLAPSED || areas.some((a) => a.focused === true);
@@ -1258,8 +1273,8 @@ export function createObscuringComposer(opts: {
     if (pending.size !== 0 && !isFrameWindow(e.source)) {
       const el = pendingHolding(e.source);
       if (el !== undefined) {
-        if (data.b === 1) {
-          return; // the initial `about:blank`, not the document that was asked for (it may have committed since)
+        if (data.b === 1 && data.areas.length === 0) {
+          return; // the empty initial `about:blank`, not the document that was asked for (which may have committed since)
         }
         settled.add(el);
         arrived = framesDirty = true;
@@ -1738,7 +1753,9 @@ export function createObscuringComposer(opts: {
         try {
           // the frames already there may have loaded before we could hear it: they are not pending
           for (const el of inRoots('iframe')) {
-            settled.add(el);
+            if (!awaited.has(el)) {
+              settled.add(el); // (on a restart: one already pending stays so)
+            }
           }
         } catch (error) {
           pendingOff = true;
@@ -1754,16 +1771,20 @@ export function createObscuringComposer(opts: {
         // An `<object>`'s window can change when it loads, with no mutation (an iframe keeps its window across navigation). `load` does not bubble: capture phase.
         const onLoad = (event?: unknown): void => {
           framesDirty = true;
-          const { target, isTrusted } = (event ?? {}) as {
-            target?: ComposerElement;
-            isTrusted?: unknown;
-          };
           let arrived: ComposerElement | undefined;
-          if (target === undefined || !isPending(target)) {
-            noteLoad(event);
-          } else if (isTrusted !== false) {
-            settled.add(target); // (a `load` the page dispatched itself ends nothing)
-            arrived = target;
+          try {
+            const { target, isTrusted } = (event ?? {}) as {
+              target?: ComposerElement;
+              isTrusted?: unknown;
+            };
+            if (target === undefined || !isPending(target)) {
+              noteLoad(event);
+            } else if (isTrusted !== false) {
+              settled.add(target); // (a `load` the page dispatched itself ends nothing)
+              arrived = target;
+            }
+          } catch (error) {
+            reportCompose(error);
           }
           syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
           if (arrived !== undefined) {
@@ -1896,6 +1917,7 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
+      pending.clear(); // a strong set: a stopped composer keeps no frame alive
       cancelRepeat();
       try {
         unstamp?.();

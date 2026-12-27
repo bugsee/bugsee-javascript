@@ -89,7 +89,10 @@ const compose = (extra: Record<string, unknown> = {}) => {
   const load = (target: unknown, isTrusted = true) => {
     for (const l of loads) l({ target, isTrusted });
   };
-  return { c, pushed, load };
+  const hear = (event: unknown) => {
+    for (const l of loads) l(event);
+  };
+  return { c, pushed, load, hear };
 };
 
 const INSIDE = { type: 'text', top: 10, left: 20, bottom: 40, right: 120 };
@@ -197,7 +200,7 @@ describe('what ends it (#921)', () => {
     document.body.prepend(early.el);
     c.snapshot();
     loaded.report([INSIDE]);
-    c.snapshot();
+    expect(c.snapshot()).toContainEqual(PLACED);
     expect(early.state.reads).toBe(0);
     expect(f.state.reads).toBe(0);
   });
@@ -216,6 +219,12 @@ describe('what ends it (#921)', () => {
     expect(pushed.length).toBe(before);
     expect(c.snapshot()).toEqual([WHOLE]);
     f.report([INSIDE]);
+    expect(c.snapshot()).toEqual([PLACED]);
+  });
+
+  it('an about:blank that the page has written fields into is placed by field, as today', () => {
+    const { c, f } = pendingOne();
+    f.report([INSIDE], { b: 1 });
     expect(c.snapshot()).toEqual([PLACED]);
   });
 
@@ -305,6 +314,20 @@ describe('what ends it (#921)', () => {
     expect(f.state.reads).toBe(0);
   });
 
+  it('its trusted load heard at a shadow root ends it', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    const heard = vi.spyOn(root, 'addEventListener');
+    const { c } = compose();
+    const f = frame();
+    root.appendChild(f.el);
+    c.snapshot();
+    const handler = heard.mock.calls.find(([t]) => t === 'load')?.[1] as (e: unknown) => void;
+    f.state.doc = document.implementation.createHTMLDocument('');
+    handler({ target: f.el, isTrusted: true });
+    expect(f.state.reads).toBeGreaterThan(0);
+  });
+
   it('under maskSilentFrames too: not read, masked whole, and its report places it', () => {
     const { c } = compose({ maskSilentFrames: true });
     const f = frame();
@@ -313,6 +336,95 @@ describe('what ends it (#921)', () => {
     expect(f.state.reads).toBe(0);
     f.report([INSIDE]);
     expect(c.snapshot()).toEqual([PLACED]);
+  });
+});
+
+describe('leaving the pending state by any other way does not uncover it (#921)', () => {
+  const pendingOne = () => {
+    const r = compose();
+    const f = frame();
+    f.add();
+    r.c.snapshot();
+    return { ...r, f };
+  };
+
+  for (const [name, change] of [
+    [
+      'is sandboxed',
+      (el: HTMLElement) => el.setAttribute('sandbox', 'allow-scripts allow-same-origin'),
+    ],
+    ['gets a srcdoc', (el: HTMLElement) => el.setAttribute('srcdoc', '<p></p>')],
+    ['is pointed at about:blank', (el: HTMLElement) => el.setAttribute('src', 'about:blank')],
+    ['loses its src', (el: HTMLElement) => el.removeAttribute('src')],
+    ['is moved', (el: HTMLElement) => void document.body.prepend(el)],
+  ] as const) {
+    it(`a frame that ${name} stays masked whole and unread until it loads or reports`, () => {
+      const { c, f } = pendingOne();
+      change(f.el);
+      expect(c.snapshot()).toContainEqual(WHOLE);
+      expect(c.snapshot()).toContainEqual(WHOLE);
+    });
+  }
+
+  it('a second start does not take it for a frame that was there before', () => {
+    const { c, f } = pendingOne();
+    c.start();
+    expect(c.snapshot()).toEqual([WHOLE]);
+    expect(f.state.reads).toBe(0);
+  });
+
+  it('an empty src is not a frame that is loading', () => {
+    const { c } = compose();
+    const f = frame({ src: '' });
+    Object.defineProperty(f.el, 'src', { value: window.location.href }); // as browsers resolve it
+    // in a shadow root not hooked yet, its own `load` (fired at insertion) is not heard
+    const host = document.body.appendChild(document.createElement('div'));
+    host.attachShadow({ mode: 'open' }).appendChild(f.el);
+    c.snapshot();
+    expect(f.state.reads).toBeGreaterThan(0);
+  });
+
+  it('a report that came before its shadow root was known masks the frame, not the whole page', () => {
+    const roots: ShadowRoot[] = [];
+    const { c } = compose({
+      shadow: {
+        roots: () => roots,
+        all: () => roots,
+        discover: () => {},
+        ensure: () => {},
+        subscribe: () => () => {},
+      },
+    });
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    const f = frame();
+    root.appendChild(f.el);
+    const other = frame();
+    other.add();
+    c.snapshot();
+    f.report([INSIDE]);
+    roots.push(root);
+    expect(c.snapshot()).toEqual([WHOLE, WHOLE]);
+    f.report([INSIDE]);
+    expect(c.snapshot()).toContainEqual(PLACED);
+  });
+
+  it('a load event whose target cannot be read throws nothing into the page', () => {
+    const onError = vi.fn();
+    const { hear } = compose({ onError });
+    const event = {
+      get target(): unknown {
+        throw new Error('no');
+      },
+    };
+    expect(() => hear(event)).not.toThrow();
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it('a stopped composer keeps no pending frame', () => {
+    const { c } = pendingOne();
+    c.stop();
+    expect(c.snapshot()).toEqual([]);
   });
 });
 
