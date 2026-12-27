@@ -200,7 +200,9 @@ describe('launch: the rows of one observer callback cross as one batch (#915)', 
     client = t.client;
     load('a.png', 'b.png');
     const nonces = t.messages().map((m) => `${m.n} ${m.k}`);
-    expect(nonces.indexOf('xn entry')).toBeLessThan(nonces.findIndex((x) => x.startsWith('new ')));
+    // the old session's rows left before anything of the new one
+    expect(nonces).toContain('xn batch');
+    expect(nonces.lastIndexOf('xn batch')).toBeLessThan(nonces.findIndex((x) => x.startsWith('new ')));
     expect(t.rows().slice(0, 2)).toEqual(PAIRS('a.png'));
     await again?.stop();
   });

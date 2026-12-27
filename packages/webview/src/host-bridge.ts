@@ -525,7 +525,8 @@ export function createHostBridge(opts?: {
     batchHead = undefined;
   }
 
-  const sendGroup = (): void => {
+  /** Send what was collected; `following` starts the next group BEFORE anything is sent, so what the send re-enters queues behind it. */
+  const sendGroup = (following?: string): void => {
     while (resend !== undefined) {
       const list = resend;
       if (next >= list.length) {
@@ -543,6 +544,10 @@ export function createHostBridge(opts?: {
     const rows = collected;
     collected = createSlotList<string>();
     collectedUnits = 0;
+    if (following !== undefined) {
+      collected.push(following);
+      collectedUnits = following.length + 1;
+    }
     // A row is only collected once the sink is pinned.
     const sink = pinned as (raw: string) => void;
     if (rows.length === 1) {
@@ -682,7 +687,8 @@ export function createHostBridge(opts?: {
       collected.length === MAX_BATCH_ENTRIES ||
       (collected.length > 0 && alone + collectedUnits > MAX_BATCH_UNITS)
     ) {
-      sendGroup();
+      sendGroup(raw);
+      return;
     }
     collected.push(raw);
     collectedUnits += raw.length + 1;

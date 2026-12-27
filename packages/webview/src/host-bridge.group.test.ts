@@ -227,6 +227,45 @@ describe('createHostBridge group (#915)', () => {
     expect(tried).toHaveLength(4); // nothing was held or queued again
   });
 
+  it('a row posted from inside the send of a full batch queues behind the row that closed it', () => {
+    let bridge!: ReturnType<typeof make>['bridge'];
+    const t = make();
+    bridge = t.bridge;
+    let posted = false;
+    t.setSink((raw) => {
+      t.posted.push(raw);
+      if (!posted) {
+        posted = true;
+        bridge.postEntry(row(9999)); // the sink, or what it calls, logs
+      }
+    });
+    bridge.group(() => {
+      for (let i = 0; i < MAX_BATCH_ENTRIES + 1; i++) bridge.postEntry(row(i));
+    });
+    const after = (parsed(t.posted[1] as string).e as { s: number }[]).map((e) => e.s);
+    expect(after).toEqual([MAX_BATCH_ENTRIES, 9999]);
+  });
+
+  it('a sink that posts while a row is being resent gets each row once', () => {
+    let bridge!: ReturnType<typeof make>['bridge'];
+    const t = make();
+    bridge = t.bridge;
+    let posted = false;
+    t.setSink((raw) => {
+      if (parsed(raw).k === 'batch') throw new Error('x');
+      t.posted.push(raw);
+      if (!posted) {
+        posted = true;
+        bridge.postEntry(row(9));
+      }
+    });
+    bridge.group(() => {
+      bridge.postEntry(row(1));
+      bridge.postEntry(row(2));
+    });
+    expect(t.posted).toEqual([stamped(row(1)), stamped(row(2)), stamped(row(9))]);
+  });
+
   it('an onError that logs while rows are being resent does not overtake them', () => {
     let bridge!: ReturnType<typeof make>['bridge'];
     let logged = false;
