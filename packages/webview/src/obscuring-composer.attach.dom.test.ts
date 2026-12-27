@@ -614,6 +614,27 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
       expect(c.snapshot()).toEqual([whole(frame)]);
     });
 
+    it('after a script replaced the attachment, the parent load masks the frame whole until a newer report from the script lifts it', () => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frameBox(frame);
+      const { c } = silentCompose();
+      const send = (areas: unknown[], n: string, q: number) => {
+        const event = new MessageEvent('message', {
+          data: { __bugsee_secure_bubble: 1, areas, n, q },
+        });
+        Object.defineProperty(event, 'source', { value: frame.contentWindow });
+        window.dispatchEvent(event);
+      };
+      bubbleFromWin(frame.contentWindow, []); // stamps the document and releases the attachment
+      send([A], 'd2', 1);
+      expect(areasOf(c)).toHaveLength(1);
+      frame.dispatchEvent(new Event('load')); // the parent's load: the old report is not proof for this document
+      expect(c.snapshot()).toEqual([whole(frame)]);
+      send([A], 'd2', 2); // the script's own re-post after its load
+      expect(c.snapshot().some((x) => x.type === 'hidden')).toBe(false);
+      expect(areasOf(c)).toHaveLength(1);
+    });
+
     it('a scripted frame that turns cross-origin loses its old areas: masked whole, not left with the stale ones', () => {
       const { frame } = frameWithField();
       const { c, pushed } = silentCompose();
