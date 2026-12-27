@@ -246,6 +246,18 @@ describe('createHostBridge group (#915)', () => {
     expect(after).toEqual([MAX_BATCH_ENTRIES, 9999]);
   });
 
+  it('counts the row that closed a full batch toward the size of the next one', () => {
+    const t = make();
+    const big = (seq: number, units: number): string => row(seq, `"${'x'.repeat(units)}"`);
+    t.bridge.group(() => {
+      t.bridge.postEntry(big(1, 150_000));
+      t.bridge.postEntry(big(2, 150_000)); // closes the first, starts the second
+      t.bridge.postEntry(big(3, 60_000)); // does not fit beside it
+    });
+    expect(t.posted).toHaveLength(3);
+    for (const message of t.posted) expect(message.length).toBeLessThanOrEqual(MAX_BATCH_UNITS);
+  });
+
   it('a sink that posts while a row is being resent gets each row once', () => {
     let bridge!: ReturnType<typeof make>['bridge'];
     const t = make();
