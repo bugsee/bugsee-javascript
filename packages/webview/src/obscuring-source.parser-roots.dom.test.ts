@@ -50,7 +50,14 @@ describe('createObscuringSource: a root the parser attaches', () => {
       const host = document.getElementById('h') as HTMLElement;
       host.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
     };
-    return { listeners, source, posts, changes, attachField, batch: () => batch?.([]) };
+    return {
+      listeners,
+      source,
+      posts,
+      changes,
+      attachField,
+      batch: (records: unknown[] = []) => batch?.(records),
+    };
   };
 
   it('masks its field within a tick, with no mutation, and says the DOM changed', () => {
@@ -80,8 +87,10 @@ describe('createObscuringSource: a root the parser attaches', () => {
     early.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
     vi.advanceTimersByTime(PARSE_MS * 3);
     expect(s.posts.at(-1) ?? []).toHaveLength(0);
+    const changed = s.changes.length;
     s.listeners.get('DOMContentLoaded')?.();
     expect(s.posts.at(-1)).toHaveLength(1);
+    expect(s.changes).toHaveLength(changed + 1);
     s.source.stop();
   });
 
@@ -91,5 +100,25 @@ describe('createObscuringSource: a root the parser attaches', () => {
     expect(s.listeners.has('DOMContentLoaded')).toBe(false);
     vi.advanceTimersByTime(PARSE_MS * 3);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('remembers the host that was open at start, whatever is appended behind it', () => {
+    const s = setup();
+    document.body.append(document.createElement('aside'));
+    s.attachField();
+    vi.advanceTimersByTime(PARSE_MS);
+    expect(s.posts.at(-1)).toHaveLength(1);
+    s.source.stop();
+  });
+
+  it('remembers an added custom element that is not on the path', () => {
+    const s = setup();
+    const host = document.createElement('x-field');
+    document.body.append(host, document.createElement('aside'));
+    s.batch([{ addedNodes: [host] }]);
+    host.attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
+    vi.advanceTimersByTime(PARSE_MS);
+    expect(s.posts.at(-1)).toHaveLength(1);
+    s.source.stop();
   });
 });

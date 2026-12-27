@@ -164,4 +164,24 @@ describe('watchParserRoots (#920)', () => {
     vi.advanceTimersByTime(PARSE_MS);
     expect(s.errors).toEqual([failure]);
   });
+
+  it('looks every 100 ms, the longest a field stays bare', () => {
+    const s = setup('<body><div id="h"></div></body>');
+    s.attach(s.at('h'));
+    vi.advanceTimersByTime(100);
+    expect(s.discovered).toEqual(['h']);
+  });
+
+  it('remembers nothing once the document is parsed', () => {
+    const s = setup('<body></body>');
+    s.watch?.stop();
+    let reads = 0;
+    s.watch?.added({
+      get localName() {
+        reads += 1;
+        return 'x-a';
+      },
+    });
+    expect(reads).toBe(0);
+  });
 });

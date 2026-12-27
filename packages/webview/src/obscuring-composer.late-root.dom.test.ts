@@ -85,4 +85,23 @@ describe('a frame in a root found late', () => {
     await s.find();
     expect(s.composer.snapshot()).toEqual([]);
   });
+
+  it('that can be read is not masked whole', async () => {
+    const s = setup();
+    s.composer.start();
+    const el = s.host.attachShadow({ mode: 'open' }).appendChild(document.createElement('iframe'));
+    const child = document.implementation.createHTMLDocument();
+    const win = {
+      parent: window,
+      document: child,
+      Element,
+      addEventListener() {},
+      removeEventListener() {},
+      getComputedStyle: () => ({}),
+    };
+    Object.defineProperty(el, 'contentWindow', { value: win });
+    el.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;
+    await s.find();
+    expect(s.composer.snapshot()).toEqual([]);
+  });
 });
