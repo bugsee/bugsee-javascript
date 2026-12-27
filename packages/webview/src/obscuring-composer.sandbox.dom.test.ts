@@ -908,6 +908,23 @@ describe('a deaf frame script posts once more when its document has loaded (#879
     expect(io.disconnected).toBe(2);
   });
 
+  it('the late post is the new baseline: a layout that then returns to where it was is posted again', async () => {
+    const { posts, observers, move } = start();
+    const io = observers[0] as (typeof observers)[number];
+    const change = async () => {
+      document.body.appendChild(document.createElement('div')); // a DOM change: the only thing a deaf script hears
+      await new Promise((r) => setTimeout(r, 30));
+    };
+    await change(); // takes the baseline at the first position
+    move(70);
+    state = 'complete';
+    io.fire();
+    expect(posts[posts.length - 1]?.areas[0]?.top).toBe(70);
+    move(10);
+    await change();
+    expect(posts[posts.length - 1]?.areas[0]?.top).toBe(10);
+  });
+
   it('gives up after a bounded number of checks (the frame then stays masked whole)', () => {
     const { observers } = start();
     const io = observers[0] as (typeof observers)[number];

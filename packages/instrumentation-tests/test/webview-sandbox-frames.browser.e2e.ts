@@ -1,7 +1,7 @@
 // REAL-BROWSER e2e for the always-masked sandboxed frame (#879): an `<iframe sandbox>` whose sandbox lacks `allow-scripts` can never run a frame script,
 // so (where nothing is injected into it) it never reports, and at document start it would stay legible (a password form inside it included). The composer masks it WHOLE until its window reports (iOS-style injection, last test), whatever
 // `maskSilentFrames` says (it is left OFF here). A sandboxed srcdoc frame without `allow-same-origin` is an opaque origin: genuinely cross-origin.
-// Chromium and WebKit (Firefox is covered by the shared silent-frame suite and CI).
+// Chromium and WebKit only.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
