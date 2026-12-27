@@ -115,6 +115,30 @@ describe('a repeat of an empty set is posted later, not dropped (#911)', () => {
     expect(pushed.length).toBe(from + 1);
   });
 
+  it('a waiting timer the page cancelled: the next repeat arms another, for what is left of the 250 ms', () => {
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const { pushed, report, from } = settled();
+    report();
+    // the "clear every timer" snippet
+    for (const armed of set.mock.results) clearTimeout(armed.value as number);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(100);
+    report();
+    vi.advanceTimersByTime(148);
+    expect(pushed.length).toBe(from);
+    vi.advanceTimersByTime(1);
+    expect(pushed.slice(from)).toEqual([[]]);
+  });
+
+  it('a set that is posted meanwhile drops the waiting post: no extra message after it', () => {
+    const { pushed, report, from } = settled();
+    report();
+    report([A]);
+    vi.advanceTimersByTime(300);
+    expect(pushed.slice(from).map((a) => a.length)).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('empty to non-empty and back go out at once', () => {
     const { pushed, report, from } = settled();
     report([A]);

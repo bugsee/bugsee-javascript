@@ -993,20 +993,25 @@ export function createObscuringComposer(opts: {
       return false;
     }
   };
+  const cancelRepeat = (): void => {
+    try {
+      clearTimeout(repeatTimer as number);
+    } catch {
+      // a throwing page timer: what is left posts the current set once more
+    }
+  };
   /** Delay such a repeat until the last post is REPEAT_MS old; false where no timer takes it. */
   const holdRepeat = (): boolean => {
     try {
-      if (repeatTimer === undefined) {
-        const timer: unknown = setTimeout(
-          () => {
-            repeatTimer = undefined;
-            emptySentAt = undefined; // the delayed post goes out whatever the clock says
-            emit();
-          },
-          (emptySentAt as number) + REPEAT_MS - DateNow(),
-        );
-        repeatTimer = timer ?? undefined;
-      }
+      cancelRepeat(); // armed anew on each repeat: the page may have cleared the waiting timer
+      const timer: unknown = setTimeout(
+        () => {
+          emptySentAt = undefined; // the delayed post goes out whatever the clock says
+          emit();
+        },
+        (emptySentAt as number) + REPEAT_MS - DateNow(),
+      );
+      repeatTimer = timer ?? undefined;
       return repeatTimer !== undefined;
     } catch {
       return false; // a page with no (or a throwing) timer: post now
@@ -1038,6 +1043,7 @@ export function createObscuringComposer(opts: {
     try {
       if (isTopFrame) {
         if (!(repeatsEmpty(composed) && holdRepeat())) {
+          cancelRepeat(); // this post carries what a waiting one would have
           const out = bound(documentAbsolute(composed));
           onCompose?.(out);
           noteSent(out);
@@ -1787,11 +1793,7 @@ export function createObscuringComposer(opts: {
     },
     stop(): void {
       stopped = true;
-      try {
-        clearTimeout(repeatTimer as number);
-      } catch {
-        // a page-patched timer API: a stopped composer publishes nothing anyway
-      }
+      cancelRepeat();
       try {
         unstamp?.();
       } catch {
