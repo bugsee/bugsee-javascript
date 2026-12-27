@@ -24,12 +24,14 @@ const make = (
       return { stop };
     },
   });
-  return { attachments, started };
+  const attached = (win: object): boolean =>
+    started.some((s) => s.win === win && attachments.isCurrent(win, s.doc));
+  return { attached, attachments, started };
 };
 
 describe('createFrameAttachments (a same-origin frame no script bubbled for)', () => {
   it('attaches to a readable same-origin frame document, once, however often it is synced', () => {
-    const { attachments, started } = make();
+    const { attached, attachments, started } = make();
     const win = {};
     const d = doc();
     attachments.sync([frame(win, d)]);
@@ -37,7 +39,7 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     expect(started).toHaveLength(1);
     expect(started[0]?.win).toBe(win);
     expect(started[0]?.doc).toBe(d);
-    expect(attachments.has(win)).toBe(true);
+    expect(attached(win)).toBe(true);
   });
 
   it('skips a frame with no readable document (cross-origin answers null), or no window yet', () => {
@@ -86,12 +88,12 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
   });
 
   it('stops the attachment of a frame that is gone', () => {
-    const { attachments, started } = make();
+    const { attached, attachments, started } = make();
     const win = {};
     attachments.sync([frame(win, doc())]);
     attachments.sync([]);
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
-    expect(attachments.has(win)).toBe(false);
+    expect(attached(win)).toBe(false);
   });
 
   it('stops the attachment of a frame that turned cross-origin (no readable document)', () => {
@@ -105,24 +107,24 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
   it('release: a live script of its own bubbled, so ours stops and is not started again', () => {
     const win = {};
     let scripted = false;
-    const { attachments, started } = make(() => scripted);
+    const { attached, attachments, started } = make(() => scripted);
     const d = doc();
     attachments.sync([frame(win, d)]);
     scripted = true;
     attachments.release(win);
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
-    expect(attachments.has(win)).toBe(false);
+    expect(attached(win)).toBe(false);
     attachments.sync([frame(win, d)]);
     expect(started).toHaveLength(1);
   });
 
   it('release stops an attachment on ANY document of the window: a live script is on the current one, so ours is for an older one', () => {
-    const { attachments, started } = make();
+    const { attached, attachments, started } = make();
     const win = {};
     attachments.sync([frame(win, doc())]);
     attachments.release(win);
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
-    expect(attachments.has(win)).toBe(false);
+    expect(attached(win)).toBe(false);
   });
 
   it('a window whose script bubbled from an OLD document is attached to when it holds a new one', () => {
@@ -169,7 +171,7 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     expect(attachments.sync([frame(win, d)])).toBe(true); // an unattached frame counts as unmasked: the caller fails closed
     ok = true;
     expect(attachments.sync([frame(win, d)])).toBe(false);
-    expect(attachments.has(win)).toBe(true);
+    expect(attachments.isCurrent(win, d)).toBe(true);
   });
 
   it('stopAll stops every attachment', () => {
@@ -199,14 +201,16 @@ describe('createFrameAttachments (a same-origin frame no script bubbled for)', (
     const oldDoc = doc();
     const newDoc = doc();
     let scripted = false;
-    const { attachments, started } = make((w, d) => scripted && w === win && d === newDoc);
+    const { attached, attachments, started } = make(
+      (w, d) => scripted && w === win && d === newDoc,
+    );
     attachments.sync([frame(win, oldDoc)]);
     expect(started).toHaveLength(1);
     scripted = true;
     attachments.sync([frame(win, newDoc)]);
     expect(started).toHaveLength(1);
     expect(started[0]?.stop).toHaveBeenCalledTimes(1);
-    expect(attachments.has(win)).toBe(false);
+    expect(attached(win)).toBe(false);
   });
 
   it('isCurrent: true only for the document the attachment holds; another document, an unreadable one (undefined) and a window of nobody answer false', () => {

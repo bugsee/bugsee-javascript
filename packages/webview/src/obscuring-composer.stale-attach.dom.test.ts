@@ -160,18 +160,95 @@ describe('a stale attachment never drops the new document of its window (default
     expect(c.snapshot()).toEqual([whole]);
   });
 
-  it('focus moving into a stale frame is pushed at the next freshness check (the soft keyboard may be up for a field of the new document)', async () => {
-    const { frame, fire } = reusedWindowFrame();
+  it('after a pagehide the LEAVING document feeds nothing: its own late posts neither lift the mask nor republish its areas', () => {
+    const { fire, state } = reusedWindowFrame();
+    const { c, pushed } = compose();
+    fire('pagehide');
+    const from = pushed.length;
+    state.doc.querySelector('input')?.remove(); // the leaving page tears its form down
+    fire('resize'); // and its composer composes and posts again
+    expect(c.snapshot()).toEqual([whole]);
+    for (const areas of pushed.slice(from)) expect(areas).toEqual([whole]);
+  });
+
+  it('a document that replaced the hidden one is attached to from a late post of the old composer too', () => {
+    const { fire, state } = reusedWindowFrame();
     const { pushed } = compose();
     fire('pagehide');
-    frame.setAttribute('data-moved', '0'); // the first check after a post records the baseline
-    await new Promise((r) => setTimeout(r, 30));
-    // (no focus event: focus moving into a cross-origin frame fires none on this document)
-    Object.defineProperty(document, 'activeElement', { get: () => frame, configurable: true });
-    frame.setAttribute('data-moved', '1'); // any DOM change runs the freshness check
-    await new Promise((r) => setTimeout(r, 30));
+    state.doc = document.implementation.createHTMLDocument('d2');
+    fire('resize'); // the old composer's post: it only makes the parent reconcile
+    expect(pushed[pushed.length - 1]).toEqual([]); // no pull: the push alone
+  });
+
+  it('a restored page feeds again, with its CURRENT fields, pushed at once', () => {
+    const { fire, state } = reusedWindowFrame();
+    const { pushed } = compose();
+    fire('pagehide');
+    state.doc.querySelector('input')?.remove();
+    fire('pageshow', { persisted: true });
+    expect(pushed[pushed.length - 1]).toEqual([]);
+    fire('pagehide');
+    expect(pushed[pushed.length - 1]).toEqual([whole]);
+  });
+
+  it('default mode: focus moving into or out of a stale frame pushes at once (a blur / focus on the window is all there is)', async () => {
+    const { frame, fire } = reusedWindowFrame();
+    const { pushed } = compose();
+    const focusOn = async (el: Element, type: 'blur' | 'focus') => {
+      Object.defineProperty(document, 'activeElement', { get: () => el, configurable: true });
+      window.dispatchEvent(new Event(type));
+      await new Promise((r) => setTimeout(r, 10));
+    };
+    const before = pushed.length;
+    await focusOn(frame, 'blur'); // nothing stale: a focus change is not this mode's concern
+    expect(pushed.length).toBe(before);
+    await focusOn(document.body, 'focus');
+    fire('pagehide');
+    await focusOn(frame, 'blur');
     expect(pushed[pushed.length - 1]).toEqual([{ ...whole, type: 'text', focused: true }]);
+    await focusOn(document.body, 'focus');
+    expect(pushed[pushed.length - 1]).toEqual([whole]);
     delete (document as unknown as { activeElement?: unknown }).activeElement;
+  });
+
+  it('default mode: a frame already focused when it goes stale pushes when the focus leaves it', async () => {
+    const { frame, fire } = reusedWindowFrame();
+    const { pushed } = compose();
+    Object.defineProperty(document, 'activeElement', { get: () => frame, configurable: true });
+    fire('pagehide');
+    Object.defineProperty(document, 'activeElement', {
+      get: () => document.body,
+      configurable: true,
+    });
+    window.dispatchEvent(new Event('focus'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pushed[pushed.length - 1]).toEqual([whole]);
+    delete (document as unknown as { activeElement?: unknown }).activeElement;
+  });
+
+  it('a late report of a script that had spoken before the frame was attached to does not lift the stale mask', () => {
+    const { frame, win, state } = reusedWindowFrame();
+    const { c } = compose();
+    bubble(win, [], true, { n: 'old', q: 5 });
+    delete (state.doc as unknown as Record<symbol, unknown>)[STAMP]; // the script died (document.open): attached to again
+    state.doc.replaceChild(state.doc.createElement('html'), state.doc.documentElement);
+    frame.dispatchEvent(new Event('load'));
+    state.readable = false;
+    frame.dispatchEvent(new Event('load'));
+    bubble(win, [], false, { n: 'old', q: 4 });
+    expect(c.snapshot()).toEqual([whole]);
+  });
+
+  it('a window that refuses the pagehide listener is reported', () => {
+    const { win } = reusedWindowFrame();
+    const real = win.addEventListener;
+    win.addEventListener = (t: string, l: (e: unknown) => void) => {
+      if (t === 'pagehide') throw new Error('patched');
+      real(t, l);
+    };
+    const errors: unknown[] = [];
+    compose({ onError: (e: unknown) => errors.push(e) });
+    expect(errors).toHaveLength(1);
   });
 
   it('a bubble that is IGNORED (the same readable document, no live stamp) does not lift the stale mask either', () => {

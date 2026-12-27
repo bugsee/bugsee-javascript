@@ -39,7 +39,6 @@ export interface FrameAttachments {
   sync(frames: readonly AttachableFrame[]): boolean;
   /** A LIVE script of the child's own (stamped on the window's current document) has bubbled: any attachment of ours on this window is for another, older document, so it steps aside (its late feed must never overwrite the script's). */
   release(win: unknown): void;
-  has(win: unknown): boolean;
   /** Does the attachment on this window belong to THIS document? False for another document, and for an unreadable one (`undefined`): that attachment is stale. */
   isCurrent(win: unknown, doc: unknown): boolean;
   stopAll(): void;
@@ -134,7 +133,6 @@ export function createFrameAttachments(opts: {
         stopEntry(win);
       }
     },
-    has: (win) => entries.has(win),
     isCurrent: (win, doc) => {
       const entry = entries.get(win);
       return entry !== undefined && entry.doc === doc;

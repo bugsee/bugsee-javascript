@@ -490,13 +490,30 @@ export function createObscuringComposer(opts: {
   const focusedFrames = (): string => {
     let out = '';
     let i = 0;
-    for (const el of [...frames(), ...silentEmbeds()]) {
+    for (const el of [...frames(), ...(silent ? silentEmbeds() : [])]) {
       if (isActiveElement(el)) {
         out += `${i},`;
       }
       i++;
     }
     return out;
+  };
+  /** Record which frame holds the focus, as of the push being made. */
+  const rememberFocus = (): void => {
+    try {
+      lastFocused = focusedFrames();
+    } catch (error) {
+      reportCompose(error);
+      lastFocused = `!${focusFailures++}`; // unknown: the first focus event pushes
+    }
+  };
+  const anyStale = (): boolean => {
+    for (const win of childAreas.keys()) {
+      if (staleWins.has(win as object)) {
+        return true;
+      }
+    }
+    return false;
   };
   /** Is this frame element the focused element of its own tree (the document, or the shadow root it sits in)? Then the soft keyboard may be up for a field inside it. */
   const isActiveElement = (el: ComposerElement): boolean => {
@@ -923,6 +940,7 @@ export function createObscuringComposer(opts: {
     }
     staleWins.add(key);
     loadMark.set(key, { n: reportedInstance.get(key), q: reportedSeq.get(key) ?? -1 });
+    rememberFocus(); // the baseline is what this push publishes: focus leaving the frame must push
     source.invalidate();
     emit();
   };
@@ -941,12 +959,19 @@ export function createObscuringComposer(opts: {
           getComputedStyle?: ComposerWindow['getComputedStyle'];
           Element?: { prototype?: object };
         };
+        // set by the window's `pagehide`: the document is LEAVING, and whatever its composer still posts (its page tearing down, a nested frame's own
+        // `pagehide`) is for a document that is going away, so it feeds nothing
+        let leaving = false;
         const childWindow: ComposerWindow = {
           addEventListener: (t, l, o) => w.addEventListener(t, l, o),
           removeEventListener: (t, l, o) => w.removeEventListener(t, l, o),
           getComputedStyle: (el) => w.getComputedStyle?.(el),
           parent: {
             postMessage: (message) => {
+              if (leaving) {
+                syncAttachments(); // what replaced the document may be attached to by now
+                return;
+              }
               const data = message as { areas?: unknown } | null;
               staleWins.delete(win as object); // the parent reads this document itself: nothing silent about it
               acceptBubble(win, ArrayIsArray(data?.areas) ? data.areas : [], doc);
@@ -987,14 +1012,14 @@ export function createObscuringComposer(opts: {
           if ((event as { isTrusted?: unknown } | undefined)?.isTrusted === false) {
             return;
           }
+          leaving = true;
           markStale(win);
         };
         const onShow = (event?: unknown): void => {
           const e = event as { persisted?: unknown; isTrusted?: unknown } | undefined;
-          if (e?.persisted === true && e.isTrusted !== false && staleWins.has(win as object)) {
-            staleWins.delete(win as object);
-            source.invalidate();
-            emit();
+          if (e?.persisted === true && e.isTrusted !== false) {
+            leaving = false;
+            child.refresh(); // its CURRENT areas: the feed lifts the mask
           }
         };
         try {
@@ -1016,8 +1041,7 @@ export function createObscuringComposer(opts: {
               }
             }
             child.stop();
-            // our own feed is stale now (the frame is gone, turned unreadable, or its own script takes over and posts afresh): drop it, and
-            // tell the next sync to push, so a frame that turned cross-origin is masked at once (not only on a pull)
+            // our own feed is stale now (the frame is gone, turned unreadable, or its own script takes over and posts afresh): drop it
             // only areas OUR document produced go: what another (newer) document's script bubbled is not ours to drop
             if (!areasDoc.has(win as object) || areasDoc.get(win as object) === doc) {
               childAreas.delete(win);
@@ -1284,13 +1308,13 @@ export function createObscuringComposer(opts: {
             window.removeEventListener('pageshow', onShow);
           });
         }
-        // focus moving INTO a silent frame (a tap) fires `blur` on this window and no event on this document: a push, or the keyboard stays up
-        if (silent && window !== undefined) {
+        // focus moving INTO a masked-whole frame (silent, or stale) fires `blur` on this window and no event on this document: a push, or the keyboard stays up
+        if (window !== undefined) {
           const onFocusMoved = (): void => {
             setTimeout(() => {
               // only a CHANGE of which frame element holds the focus is worth a push (every in-page field focus fires these events too)
-              if (stopped) {
-                return;
+              if (stopped || (!silent && !anyStale())) {
+                return; // (a default-mode page with no stale frame pays no query for a focus change)
               }
               let now: string;
               try {
@@ -1332,12 +1356,7 @@ export function createObscuringComposer(opts: {
       startFailed = false;
       syncAttachments(); // the child frames already in the page
       if (silent) {
-        try {
-          lastFocused = focusedFrames(); // the baseline is what the first compose below publishes: a blur out of a frame focused at launch must push
-        } catch (error) {
-          reportCompose(error);
-          lastFocused = `!${focusFailures++}`; // unknown: the first focus event pushes
-        }
+        rememberFocus(); // the baseline is what the first compose below publishes: a blur out of a frame focused at launch must push
       }
       // ALWAYS emit an initial set. A top frame used to push nothing at launch, so between declaring the
       // capability and the first mutation/scroll/focus native masked NOTHING — and a static page injected

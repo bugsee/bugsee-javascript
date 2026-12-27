@@ -117,6 +117,15 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
     expect(await pulled()).toEqual(expected);
   };
 
+  /** The areas of every `secure` push so far. */
+  const history = async (): Promise<Area[][]> =>
+    (await page.evaluate(() => (window as unknown as { __posts: string[] }).__posts))
+      .map((m) => JSON.parse(m) as { k: string; p: Area[] })
+      .filter((m) => m.k === 'secure')
+      .map((m) => m.p);
+  /** How many pushes there were when the frame was navigated. */
+  let navigatedAt = 0;
+
   const launchSource = (silent: boolean) =>
     `BugseeWebView.launch('app-token', ${JSON.stringify({
       transport: 'android',
@@ -161,7 +170,10 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
       [url, STYLE] as const,
     );
   /** A same-origin frame the parent has attached to (its field is pushed), then navigated to `url`. */
-  const attachedThenNavigated = async (url: string): Promise<void> => {
+  const attachedThenNavigated = async (
+    url: string,
+    old = `${BODY_OPEN}${FIELD(10, 10)}</body>`,
+  ): Promise<void> => {
     await page.evaluate(
       ([style, content]) => {
         const f = document.createElement('iframe');
@@ -173,10 +185,12 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
         d.write(content as string);
         d.close();
       },
-      [STYLE, `${BODY_OPEN}${FIELD(10, 10)}</body>`] as const,
+      [STYLE, old] as const,
     );
     // masked first: field-level from the attachment, or whole under maskSilentFrames (no attachment there)
     await expect.poll(pushed, { timeout: 10_000 }).toHaveLength(1);
+    await page.waitForTimeout(300); // let the old document settle (its own load, a nested frame)
+    navigatedAt = (await history()).length;
     await page.evaluate((src) => {
       (document.getElementById('child') as HTMLIFrameElement).src = src;
     }, url);
@@ -262,6 +276,44 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
       .flatMap((m) => m.p);
     expect(areas.filter((a) => a.bottom - a.top > 1000)).toEqual([]);
   }, 60_000);
+
+  // The document being left is still attached to while it unloads: nothing it posts then may lift the mask or bring its areas back. EVERY push
+  // after the first whole-frame one is checked, not only the last.
+  describe('the document being left feeds nothing', () => {
+    const OLD = {
+      'a plain form': `${BODY_OPEN}${FIELD(10, 10)}</body>`,
+      'a form with a nested iframe': `${BODY_OPEN}${FIELD(10, 10)}<iframe style="position:absolute;left:0;top:100px;width:50px;height:50px;border:0"></iframe></body>`,
+      'a page that removes its form on pagehide': `${BODY_OPEN}${FIELD(10, 10)}<script>addEventListener('pagehide',function(){document.querySelector('input').remove()})</script></body>`,
+    };
+    for (const [name, old] of Object.entries(OLD)) {
+      for (const [where, url] of [
+        ['cross-origin', () => `${otherOrigin}/slow`],
+        ['same-origin', () => `${origin}/slow`],
+      ] as const) {
+        it(`${name}, navigating ${where}`, async () => {
+          await boot('', { silent: false, early: true, frames: false });
+          await attachedThenNavigated(url(), old);
+          // cross-origin: nobody reports, whole for good. same-origin: the new document is attached to (its field), or still whole
+          const masked = (areas: Area[]) =>
+            areas.length === 1 &&
+            ((areas[0]?.type === 'hidden' && areas[0].top === 80) ||
+              (where === 'same-origin' && areas[0]?.type === 'text' && areas[0].top === 110));
+          await expect
+            .poll(async () => masked((await pushed()) ?? []), { timeout: 10_000 })
+            .toBe(true);
+          await page.waitForTimeout(1000);
+          const all = (await history()).slice(navigatedAt);
+          const from = all.findIndex((areas) => areas.some((a) => a.type === 'hidden'));
+          expect(from).toBeGreaterThanOrEqual(0); // the leaving document was masked whole
+          for (const areas of all.slice(from)) {
+            // never nothing, never the old field (top 90)
+            expect(areas.some((a) => a.type === 'hidden' || a.top === 110)).toBe(true);
+            expect(areas.some((a) => a.top === 90)).toBe(false);
+          }
+        }, 60_000);
+      }
+    }
+  });
 
   // maskSilentFrames: an attachment is no report.
   describe('maskSilentFrames: a same-origin frame loaded before a late launch', () => {
