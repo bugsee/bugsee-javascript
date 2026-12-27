@@ -556,25 +556,27 @@ native, and designed extension seams reachable from the page (`__BUGSEE__` servi
   conformance harness.
 - **Sandboxed frames and nested silent frames (#879) — DONE.** An `<iframe sandbox>` whose sandbox attribute lacks the `allow-scripts` token
   (case-insensitive, split on ASCII whitespace only as browsers do, an unreadable attribute fails closed) is masked whole UNTIL ITS CURRENT WINDOW
-  REPORTS, in EVERY mode (the `maskSilentFrames` release rule, applied to these frames whatever the option says: a load or a farewell re-masks, a
-  report of a newer document lifts). iOS WKWebView runs injected user scripts even in a script-disabled frame, so there such a frame reports and is
-  masked by field. KNOWN LIMIT: WebKit delivers such a script no events or timers (no `scroll`, focus, `setTimeout`, `requestAnimationFrame`; only
-  promises and observers, checked in Playwright WebKit), so its rects are refreshed only by a DOM change outside `<head>`, not by a scroll, focus move, resize or `<head>` style change (#895).
-  It receives no `message` events either, so it cannot hear its sub-frames' reports: a child composer that does not hear its own probe event masks its
-  nested frames whole (the `maskSilentFrames` rule), since its report lifts its parent's mask; it also attaches to none of them (it would read one
-  once, often its `about:blank`, and never hear it change). No window `load` reaches it either, so a script started while loading watches
-  `readyState` from `IntersectionObserver` callbacks on a detached element of its own and posts once more at `complete` (bounded), which lifts the
-  mask its parent put back at the frame's `load`; where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole (the known limit of
+  REPORT WITH PROOF, in EVERY mode (the `maskSilentFrames` release rule plus the proof: a load or a farewell re-masks, a newer proven report lifts).
+  **The proof (#895, owner decision: option 1).** iOS WKWebView runs injected user scripts even in a script-disabled frame but delivers them no events
+  or timers (no `scroll`, focus, `message`, `setTimeout`; only promises and observers), so field rects reported from there cannot be kept fresh. A
+  child composer fires a private event at its own window; only if it HEARS it does each report carry `h: 1`. A sandboxed or held frame is released
+  only by a report carrying exactly that; a missing or other value (an older frame script included) keeps it whole. No option or platform check: an
+  engine that delivers events gets field-by-field masking by itself. `h` travels between frames only, never to native (no wire change).
+  A script that is NOT heard (reachable through a `Content-Security-Policy: sandbox` document, which shows the parent no attribute) also masks the
+  frames nested in it whole, attaches to none of them (it would read one once, often its `about:blank`, and never hear it change) and, since no
+  window `load` reaches it, watches `readyState` from `IntersectionObserver` callbacks on a detached element and posts once more at `complete`
+  (bounded). Where nothing is injected (Android WebView / Chromium) such a frame never reports and stays masked whole (the known limit of
   document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
   sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
   a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a
   frame it has seen without `allow-scripts` under the rule above for as long as it keeps that browsing context, whatever the attribute says later
-  (a report unmasks it by field; a re-inserted element is judged afresh). A `load` does not release the hold: Chromium commits an already started
+  (a proven report unmasks it by field; a re-inserted element is judged afresh). A `load` does not release the hold: Chromium commits an already started
   navigation with the old flags. Cost: such a frame, widened and then navigated to a document that nothing reports from, stays masked whole.
   A restriction added and widened again within one task is taken from the mutation records' old values. A `load` of the same document (a fragment
   navigation) counts as a load: a reporting frame stays whole until it next reports. Limit: a restriction widened before the composer started
   observing (before launch) is not known. The frame's own CSP
-  (`Content-Security-Policy: sandbox`) is out of scope. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
+  (`Content-Security-Policy: sandbox`) is out of scope of the whole-frame rule: on iOS such a document is masked by field from its report, stale after
+  a scroll. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
   native, any value but `undefined`/`false` is ON) and to full-bundle sub-frames, so a silent frame nested in a scripted cross-origin frame is masked.
   Under `maskSilentFrames`, non-document `<object>`/`<embed>` (an image, a PDF) are masked whole too and never report (over-masking, accepted;
   follow-up #889).

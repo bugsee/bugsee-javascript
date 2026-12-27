@@ -117,6 +117,7 @@ describe('a sandboxed frame without allow-scripts is masked whole until its wind
         ? { __bugsee_secure_bubble_bye: 1, ...(n !== undefined ? { n } : {}) }
         : {
             __bugsee_secure_bubble: 1,
+            h: 1,
             areas,
             ...(n !== undefined ? { n } : {}),
             ...(q !== undefined ? { q } : {}),
@@ -278,6 +279,7 @@ describe('review round 2 (#879)', () => {
           ? { __bugsee_secure_bubble_bye: 1, n: 'doc-p' }
           : {
               __bugsee_secure_bubble: 1,
+              h: 1,
               areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
               n: 'doc-p',
               q: 1,
@@ -306,6 +308,7 @@ describe('review round 2 (#879)', () => {
       const event = new MessageEvent('message', {
         data: {
           __bugsee_secure_bubble: 1,
+          h: 1,
           areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
         },
       });
@@ -436,6 +439,7 @@ describe('a frame once seen sandboxed keeps the rule after the attribute is wide
   const report = (el: Element, n: string, q: number) =>
     send((el as HTMLIFrameElement).contentWindow, {
       __bugsee_secure_bubble: 1,
+      h: 1,
       areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
       n,
       q,
@@ -561,7 +565,7 @@ describe('a restriction widened again before the composer could read it is taken
   const tick = () => new Promise((r) => setTimeout(r, 30));
   const reportEmpty = (el: Element) => {
     const event = new MessageEvent('message', {
-      data: { __bugsee_secure_bubble: 1, areas: [], n: 'doc-1', q: 1 },
+      data: { __bugsee_secure_bubble: 1, h: 1, areas: [], n: 'doc-1', q: 1 },
     });
     Object.defineProperty(event, 'source', { value: (el as HTMLIFrameElement).contentWindow });
     window.dispatchEvent(event);
@@ -781,7 +785,7 @@ describe('a child frame whose script receives no events masks its nested frames 
   });
 });
 
-describe('the record hold runs before the attachments are reconciled (#879)', () => {
+describe('a restriction on an attached frame, widened again at once (#879)', () => {
   it('an attached same-origin frame restricted and widened in one task is masked whole in that very push', async () => {
     const el = document.body.appendChild(document.createElement('iframe'));
     box(el);
@@ -974,5 +978,174 @@ describe('a deaf frame script posts once more when its document has loaded (#879
     expect(() => io.fire()).not.toThrow();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'disconnect' }));
     io.disconnect = () => {};
+  });
+});
+
+// A script that receives no events cannot keep its rects fresh (a scroll is never reported, #895): a sandboxed or held frame is released only by a report
+// that PROVES its script is heard (`h: 1`, the child composer's self-probe). Anything else, an older frame script's report included, keeps it whole.
+describe('a sandboxed frame is released only by a report that proves its script receives events (#895)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+  const send = (el: Element, proof: Record<string, unknown>, q = 1, focused = false) => {
+    const event = new MessageEvent('message', {
+      data: {
+        __bugsee_secure_bubble: 1,
+        areas: [
+          { type: 'text', top: 1, left: 2, bottom: 3, right: 4, ...(focused ? { focused } : {}) },
+        ],
+        n: 'doc-1',
+        q,
+        ...proof,
+      },
+    });
+    Object.defineProperty(event, 'source', { value: (el as HTMLIFrameElement).contentWindow });
+    window.dispatchEvent(event);
+  };
+  const FINE = [{ type: 'text', top: 53, left: 44, bottom: 55, right: 46 }];
+
+  for (const [name, proof] of [
+    ['no proof (an older frame script)', {}],
+    ['h: 0', { h: 0 }],
+    ['h: true', { h: true }],
+    ["h: '1'", { h: '1' }],
+    ['h: 2', { h: 2 }],
+  ] as const) {
+    it(`a report with ${name} does not lift the mask: one whole area, none of the reported ones`, () => {
+      const el = frame('');
+      const { c, pushed } = compose();
+      send(el, proof);
+      expect(c.snapshot()).toEqual(WHOLE);
+      expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+    });
+  }
+
+  it('the proof counts per report: a later report without it masks whole again, one with it releases again', () => {
+    const el = frame('');
+    const { c } = compose();
+    send(el, { h: 1 }, 1);
+    expect(c.snapshot()).toEqual(FINE);
+    send(el, {}, 2);
+    expect(c.snapshot()).toEqual(WHOLE);
+    send(el, { h: 1 }, 3);
+    expect(c.snapshot()).toEqual(FINE);
+  });
+
+  it('a HELD frame (attribute widened) needs the proof too', async () => {
+    const el = frame('');
+    const { c } = compose();
+    el.removeAttribute('sandbox');
+    await tick();
+    send(el, {});
+    expect(c.snapshot()).toEqual(WHOLE);
+    send(el, { h: 1 }, 2);
+    expect(c.snapshot()).toEqual(FINE);
+  });
+
+  for (const silent of [false, true]) {
+    it(`a frame that is not sandboxed needs no proof (maskSilentFrames=${silent})`, () => {
+      const el = frame(null);
+      const { c } = compose({ maskSilentFrames: silent });
+      send(el, {});
+      expect(c.snapshot()).toEqual(FINE);
+    });
+  }
+
+  it('the keyboard flag of a frame kept whole follows the parent focus, not what the unheard script claimed', async () => {
+    const el = frame('');
+    let active: Element | null = el;
+    Object.defineProperty(document, 'activeElement', { get: () => active, configurable: true });
+    try {
+      const { c, pushed } = compose();
+      send(el, {}, 1, true);
+      window.dispatchEvent(new Event('blur'));
+      await tick();
+      const focused = [{ type: 'text', ...rect, focused: true }];
+      expect(c.snapshot()).toEqual(focused);
+      expect(pushed[pushed.length - 1]).toEqual(focused);
+      active = document.body;
+      window.dispatchEvent(new Event('blur'));
+      await tick();
+      expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+      expect(c.snapshot()).toEqual(WHOLE);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).activeElement;
+    }
+  });
+});
+
+describe('a child composer proves it receives events only when it heard its own probe (#895)', () => {
+  const posted = (dispatch: ((e: Event) => unknown) | undefined, isTopFrame = false) => {
+    const posts: Array<Record<string, unknown>> = [];
+    const c = createObscuringComposer({
+      document: document as never,
+      window: {
+        addEventListener: window.addEventListener.bind(window),
+        removeEventListener: window.removeEventListener.bind(window),
+        getComputedStyle: window.getComputedStyle.bind(window),
+        ...(dispatch !== undefined ? { dispatchEvent: dispatch } : {}),
+        parent: { postMessage: (m: Record<string, unknown>) => posts.push(m) },
+      } as never,
+      isTopFrame,
+    });
+    made.push(c);
+    c.start();
+    return posts[posts.length - 1];
+  };
+
+  it('heard: the report carries h: 1', () => {
+    expect(posted((e) => window.dispatchEvent(e))).toMatchObject({ h: 1 });
+  });
+  it('unheard, a throwing probe, or no way to ask: no h at all', () => {
+    expect(posted(() => true)).not.toHaveProperty('h');
+    expect(
+      posted(() => {
+        throw new Error('patched');
+      }),
+    ).not.toHaveProperty('h');
+    expect(posted(undefined)).not.toHaveProperty('h');
+  });
+
+  it.each([
+    ['receives events: released to its field', true, false],
+    ['receives none: its frame stays whole', false, true],
+  ])('end to end, a child composer in a sandboxed frame that %s', (_name, hears, whole) => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    el.setAttribute('sandbox', '');
+    box(el);
+    const childWindow: Record<string, unknown> = {};
+    Object.defineProperty(el, 'contentWindow', { value: childWindow });
+    Object.defineProperty(el, 'contentDocument', { value: null });
+    const { c: top } = compose();
+    const childDocument = document.implementation.createHTMLDocument('child');
+    const field = childDocument.body.appendChild(childDocument.createElement('input'));
+    field.type = 'password';
+    field.getBoundingClientRect = () =>
+      ({ top: 1, left: 2, bottom: 3, right: 4, width: 2, height: 2 }) as DOMRect;
+    const events = new EventTarget();
+    Object.assign(childWindow, {
+      parent: window,
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: hears ? events.dispatchEvent.bind(events) : () => true,
+    });
+    const realPost = window.postMessage;
+    window.postMessage = ((data: unknown) => {
+      const event = new MessageEvent('message', { data });
+      Object.defineProperty(event, 'source', { value: childWindow });
+      window.dispatchEvent(event);
+    }) as never;
+    try {
+      const child = createObscuringComposer({
+        document: childDocument as never,
+        window: childWindow as never,
+        isTopFrame: false,
+      });
+      made.push(child);
+      child.start();
+    } finally {
+      window.postMessage = realPost;
+    }
+    expect(top.snapshot()).toEqual(
+      whole ? WHOLE : [expect.objectContaining({ type: 'text', top: 53, left: 44 })],
+    );
   });
 });
