@@ -136,7 +136,7 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
     }
   }, 60_000);
 
-  it('follows the attribute: a sandbox added later masks, one dropped unmasks', async () => {
+  it('follows the attribute: a sandbox added later masks at once, one dropped keeps the mask until the element gets a new browsing context', async () => {
     await boot(null);
     try {
       await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD]);
@@ -145,11 +145,55 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
       );
       await expect.poll(snapshot, { timeout: 15_000 }).toEqual([expect.objectContaining(WHOLE)]);
       await page.evaluate(() => document.getElementById('child')?.removeAttribute('sandbox'));
+      await page.waitForTimeout(1000);
+      expect(await snapshot()).toEqual([expect.objectContaining(WHOLE)]);
+      await page.evaluate(() => {
+        const f = document.getElementById('child') as HTMLElement;
+        f.remove();
+        document.body.appendChild(f);
+      });
       await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD]);
     } finally {
       await page.close();
     }
   }, 60_000);
+
+  // The browser applies a widened attribute only at the next navigation: the document showing still runs nothing, so it must stay masked.
+  it('adding allow-scripts does not unmask the script-less document still showing; its next document reports and is masked by field', async () => {
+    await boot('allow-forms');
+    try {
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([expect.objectContaining(WHOLE)]);
+      await page.evaluate(() =>
+        document.getElementById('child')?.setAttribute('sandbox', 'allow-forms allow-scripts'),
+      );
+      const before = page.frames()[1];
+      // the premise, checked in the engine itself: an inline handler in the showing document still does not run
+      await before?.evaluate(() =>
+        document.body.setAttribute('onclick', "document.body.dataset.ran = '1'"),
+      );
+      await before?.evaluate(() => document.body.click());
+      expect(await before?.evaluate(() => document.body.dataset.ran)).toBeUndefined();
+      await page.waitForTimeout(1000);
+      expect(await snapshot()).toEqual([expect.objectContaining(WHOLE)]);
+      await page.evaluate((form) => {
+        (document.getElementById('child') as HTMLIFrameElement).srcdoc = `${form}<p>next</p>`;
+      }, FORM);
+      await expect.poll(() => page.frames()[1]?.evaluate(() => !!document.querySelector('p'))).toBe(
+        true,
+      );
+      expect(await snapshot()).toEqual([expect.objectContaining(WHOLE)]); // nothing reported yet
+      const child = page.frames()[1];
+      await child?.evaluate(frameShipped.code);
+      await child?.evaluate(() =>
+        (
+          window as unknown as { BugseeWebViewFrame: { launch(): { active: boolean } } }
+        ).BugseeWebViewFrame.launch(),
+      );
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([FIELD]);
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
 
   it('a sandboxed frame added after launch is masked', async () => {
     await boot('allow-scripts');

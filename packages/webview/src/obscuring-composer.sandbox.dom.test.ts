@@ -197,20 +197,20 @@ describe('a sandboxed frame without allow-scripts is masked whole until its wind
     expect(c.snapshot()).toEqual(WHOLE);
   });
 
-  it('follows the attribute: removing the sandbox unmasks and pushes, adding it masks and pushes', async () => {
-    const el = frame('');
+  it('follows the attribute towards MORE restriction at once: adding sandbox, or dropping allow-scripts, masks and pushes', async () => {
+    const el = frame(null);
     const { c, pushed } = compose();
-    expect(c.snapshot()).toEqual(WHOLE);
-    el.removeAttribute('sandbox');
-    await new Promise((r) => setTimeout(r, 30));
-    expect(pushed[pushed.length - 1]).toEqual([]);
     expect(c.snapshot()).toEqual([]);
     el.setAttribute('sandbox', 'allow-forms');
     await new Promise((r) => setTimeout(r, 30));
     expect(pushed[pushed.length - 1]).toEqual(WHOLE);
-    el.setAttribute('sandbox', 'allow-forms allow-scripts');
+    const other = frame('allow-scripts', document.body);
+    box(other, 500, 40);
     await new Promise((r) => setTimeout(r, 30));
-    expect(pushed[pushed.length - 1]).toEqual([]);
+    expect(c.snapshot()).toEqual(WHOLE);
+    other.setAttribute('sandbox', '');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(c.snapshot()).toHaveLength(2);
   });
 
   it('an attribute that cannot be read fails closed: masked whole', () => {
@@ -416,5 +416,137 @@ describe('a tap out of a sandboxed frame (only window blur fires) drops the keyb
     } finally {
       delete (document as unknown as Record<string, unknown>).activeElement;
     }
+  });
+});
+
+// The browser applies a changed `sandbox` attribute only at the frame's NEXT navigation: the document showing stays script-less. So a frame once seen without
+// allow-scripts keeps the rule (masked whole until it reports, again after a load) for as long as it holds that browsing context.
+describe('a frame once seen sandboxed keeps the rule after the attribute is widened (#879)', () => {
+  const send = (source: unknown, data: Record<string, unknown>) => {
+    const event = new MessageEvent('message', { data });
+    Object.defineProperty(event, 'source', { value: source });
+    window.dispatchEvent(event);
+  };
+  const report = (el: Element, n: string, q: number) =>
+    send((el as HTMLIFrameElement).contentWindow, {
+      __bugsee_secure_bubble: 1,
+      areas: [{ type: 'text', top: 1, left: 2, bottom: 3, right: 4 }],
+      n,
+      q,
+    });
+  const FINE = [{ type: 'text', top: 53, left: 44, bottom: 55, right: 46 }];
+  const widen: Array<[string, (el: Element) => void]> = [
+    ['allow-scripts is added', (el) => el.setAttribute('sandbox', 'allow-forms allow-scripts')],
+    ['the sandbox attribute is removed', (el) => el.removeAttribute('sandbox')],
+  ];
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+
+  for (const [name, change] of widen) {
+    it(`stays masked whole when ${name}, in the push, the pull and after a load`, async () => {
+      const el = frame('allow-forms');
+      const { c, pushed } = compose();
+      change(el);
+      await tick();
+      expect(c.snapshot()).toEqual(WHOLE);
+      expect(pushed[pushed.length - 1]).toEqual(WHOLE);
+      // a load is no proof that the widened flags apply (Chromium commits an already started navigation with the old ones)
+      el.dispatchEvent(new Event('load'));
+      expect(c.snapshot()).toEqual(WHOLE);
+    });
+
+    it(`when ${name}: a report unmasks by field, and a later load or farewell masks whole again`, async () => {
+      const el = frame('');
+      const { c } = compose();
+      change(el);
+      await tick();
+      report(el, 'doc-1', 1);
+      expect(c.snapshot()).toEqual(FINE);
+      el.dispatchEvent(new Event('load'));
+      expect(c.snapshot()).toEqual(WHOLE);
+      report(el, 'doc-2', 1);
+      expect(c.snapshot()).toEqual(FINE);
+      send(null, { __bugsee_secure_bubble_bye: 1, n: 'doc-2' });
+      expect(c.snapshot()).toEqual(WHOLE);
+    });
+  }
+
+  it('an iOS report that came BEFORE the widening keeps field masking, and the next load masks whole', async () => {
+    const el = frame('');
+    const { c } = compose();
+    report(el, 'doc-1', 1);
+    el.removeAttribute('sandbox');
+    await tick();
+    expect(c.snapshot()).toEqual(FINE);
+    el.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('a NEW browsing context (the element was re-inserted) under the widened attribute is not held', async () => {
+    const el = frame('');
+    const { c } = compose();
+    el.removeAttribute('sandbox');
+    await tick();
+    expect(c.snapshot()).toEqual(WHOLE);
+    Object.defineProperty(el, 'contentWindow', {
+      value: { parent: window, stand: 'new' },
+      configurable: true,
+    });
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('a re-inserted frame that is still restrictive is held on its new window', async () => {
+    const el = frame('');
+    const { c } = compose();
+    expect(c.snapshot()).toEqual(WHOLE);
+    Object.defineProperty(el, 'contentWindow', {
+      value: { parent: window, stand: 'new' },
+      configurable: true,
+    });
+    expect(c.snapshot()).toEqual(WHOLE);
+    el.removeAttribute('sandbox');
+    await tick();
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('holds only the frame that was seen: a plain neighbour stays unmasked, a removed held frame leaves nothing', async () => {
+    const held = frame('');
+    const plain = frame(null);
+    box(plain, 500, 40);
+    const { c } = compose();
+    held.removeAttribute('sandbox');
+    await tick();
+    expect(c.snapshot()).toEqual(WHOLE);
+    held.remove();
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('holds a frame in an open shadow root too', async () => {
+    const root = document.body
+      .appendChild(document.createElement('div'))
+      .attachShadow({ mode: 'open' });
+    const el = frame('', root);
+    const { c } = compose();
+    el.removeAttribute('sandbox');
+    await tick();
+    expect(c.snapshot()).toEqual(WHOLE);
+  });
+
+  it('a held same-origin frame is not read by the parent-side attachment (which would lift the mask)', async () => {
+    const el = document.body.appendChild(document.createElement('iframe'));
+    el.setAttribute('sandbox', 'allow-same-origin');
+    box(el);
+    const d = el.contentDocument as Document;
+    const field = d.body.appendChild(d.createElement('input'));
+    field.type = 'password';
+    let reads = 0;
+    field.getBoundingClientRect = () => {
+      reads++;
+      return { top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 } as DOMRect;
+    };
+    const { c } = compose();
+    el.removeAttribute('sandbox');
+    await tick();
+    expect(c.snapshot()).toEqual(WHOLE);
+    expect(reads).toBe(0);
   });
 });

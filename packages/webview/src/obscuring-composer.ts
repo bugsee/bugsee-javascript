@@ -479,7 +479,14 @@ export function createObscuringComposer(opts: {
   /** The `<iframe sandbox>` elements (document and known shadow roots) whose sandbox lacks the `allow-scripts` token (#879): such a frame can never run a
    *  frame script wherever nothing is injected (Android / Chromium), so it never reports; where native injects one anyway (iOS) it does. Masked whole until its
    *  current window reports, in EVERY mode (whatever `maskSilentFrames` says). Split on ASCII whitespace, case-insensitive; an attribute that cannot be read
-   *  (or is null) fails closed. One attribute-selector query per root. */
+   *  (or is null) fails closed.
+   *  A frame once seen like that is HELD under the same rule for as long as it keeps that browsing context, whatever its attribute says later: the browser applies
+   *  a widened attribute only at the next navigation, so the script-less document stays. A `load` is no proof the new flags apply (Chromium commits an already
+   *  started navigation with the old ones), so only a report unmasks it, by field; a new browsing context (a re-inserted element) is judged afresh.
+   *  One attribute-selector query per root, plus one for all iframes once a frame has been held. */
+  /** The window each held frame element had when it was last seen restrictive (weakly: a removed frame is not kept alive). */
+  const held = new WeakMap<ComposerElement, unknown>();
+  let anyHeld = false;
   /** Whether the last compose / layout read saw a sandboxed frame: a default-mode page without one pays no query on a focus change. */
   let anySandboxed = false;
   const sandboxedFrames = (): Set<ComposerElement> => {
@@ -499,12 +506,23 @@ export function createObscuringComposer(opts: {
         }
         if (!scripts) {
           out.add(el);
+          held.set(el, el.contentWindow);
+          anyHeld = true;
+        }
+      }
+      if (anyHeld) {
+        for (const el of ArrayFrom(
+          root.querySelectorAll('iframe'),
+        ) as unknown as ComposerElement[]) {
+          if (held.has(el) && held.get(el) === el.contentWindow) {
+            out.add(el);
+          }
         }
       }
     }
     return out;
   };
-  /** Is the frame holding this window one that is masked until it reports without `maskSilentFrames`: a sandboxed one without allow-scripts. */
+  /** Is the frame holding this window one that is masked until it reports without `maskSilentFrames`: a sandboxed (or held) one. */
   const maskedUntilReport = (win: unknown): boolean => {
     const sandboxed = sandboxedFrames();
     for (const el of sandboxed) {
@@ -619,7 +637,7 @@ export function createObscuringComposer(opts: {
         });
       }
     }
-    // every frame element that is masked until it reports (all of them under `maskSilentFrames`; a sandboxed one without allow-scripts in EVERY mode, #879)
+    // every frame element that is masked until it reports (all of them under `maskSilentFrames`; a sandboxed one without allow-scripts, or one held since it was, in EVERY mode, #879)
     // and whose current window has not reported (or has loaded again since it did) is secure as a whole: its own bounding rect covers it however it
     // is placed (a transform only grows the box)
     for (const el of silent ? list : sandboxed) {

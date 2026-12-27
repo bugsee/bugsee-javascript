@@ -540,8 +540,12 @@ has not seen the injected options cannot read or consume held rows, except a pag
   report of a newer document lifts). iOS WKWebView runs injected user scripts even in a script-disabled frame, so there such a frame reports and is
   masked by field; where nothing is injected (Android WebView / Chromium) it never reports and stays masked whole (the known limit of
   document-start injection applies only to engines that do not inject into script-disabled frames). The parent-side attachment never reads a
-  sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). Known edge: the browser
-  applies a changed `sandbox` attribute at the NEXT navigation, the composer follows the attribute at once. The frame's own CSP
+  sandboxed frame (a same-origin one without scripts would otherwise "report" through the attachment and lift its own mask). The browser applies
+  a changed `sandbox` attribute only at the frame's next navigation, so the composer follows a MORE restrictive attribute at once and holds a
+  frame it has seen without `allow-scripts` under the rule above for as long as it keeps that browsing context, whatever the attribute says later
+  (a report unmasks it by field; a re-inserted element is judged afresh). A `load` does not release the hold: Chromium commits an already started
+  navigation with the old flags. Cost: such a frame, widened and then navigated to a document that nothing reports from, stays masked whole.
+  Limit: a frame whose attribute was widened before the composer ever saw it (before launch, or in the task that inserted it) is not held. The frame's own CSP
   (`Content-Security-Policy: sandbox`) is out of scope. `maskSilentFrames` is forwarded to the frame script (`launch({ maskSilentFrames })`, baked by
   native, any value but `undefined`/`false` is ON) and to full-bundle sub-frames, so a silent frame nested in a scripted cross-origin frame is masked.
   Non-document `<object>`/`<embed>` (an image, a PDF) are masked whole too and never report (over-masking, accepted; exempting a known non-HTML
