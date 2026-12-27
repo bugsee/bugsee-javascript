@@ -215,7 +215,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await page.route('http://**/*', async (route) => {
+    await page.route('https://**/*', async (route) => {
       const url = route.request().url();
       if (url.endsWith('/held.png')) {
         await held; // the child's `load` waits, so it stays pending until its script reports
@@ -229,13 +229,13 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
           : '<!doctype html><body style="margin:0">',
       });
     });
-    await page.goto('http://top.test/');
+    await page.goto('https://top.test/');
     await boot(page);
     await page.evaluate(() => {
       const frame = document.createElement('iframe');
       frame.style.cssText =
         'position:absolute;left:50px;top:80px;width:300px;height:500px;border:0';
-      frame.src = 'http://child.test/';
+      frame.src = 'https://child.test/';
       document.body.append(frame);
     });
     await expect.poll(() => page.frames().length).toBe(2);
