@@ -510,6 +510,8 @@ describe('rule text is read as the browser reads it', () => {
     ['a bad @import url with a blank', '@import url(/a.css?key=SE CRET);.z{color:red}'],
     ['a bad @import url with a quote', "@import url(/a.css?key='SECRET');.z{color:red}"],
     ['a bad url with a double quote', '.y{a:url(/a?key="SECRET")}'],
+    ['a no-break space before a quote', '.y{a:url(\u00a0"/a.png)}.z{color:red}'],
+    ['the same, nested', '@media screen{.y{a:url(\u00a0"/a.png)}.z{color:red}}'],
     ['a bad url with a lone backslash', '.y{a:url(/a?key=SECRET\\\n)}.z{color:red}'],
     ['a parenthesis, no browser requests it', '.y{a:url(/img/a(1).png?key=SECRET)}'],
     ['an over-long bad url', `.y{a:url(/a(?key=SECRET${'x'.repeat(9000)})}.z{color:red}`],
@@ -524,6 +526,8 @@ describe('rule text is read as the browser reads it', () => {
       `.y{a:url(/a\\ \\(b?key=${R})}`,
     ],
     ['blanks around the url', '.y{a:url(  /a?key=SECRET\n)}', `.y{a:url(  /a?key=${R}\n)}`],
+    ['a CRLF after a hex escape', '.y{a:url(/a\\62\r\nc?key=SECRET)}', ''],
+    ['a backslash that ends the text', '.y{a:url(/a?key=SECRET\\', ''],
     ['a no-break space inside the url', '.y{a:url(/a\u00a0b?key=SECRET)}', ''],
     ['an unclosed url at the end', '.y{a:url(/a?key=SECRET', `.y{a:url(/a?key=${R}`],
     [
@@ -535,6 +539,7 @@ describe('rule text is read as the browser reads it', () => {
     const scrubbed = css(rule);
     expect(scrubbed).not.toContain('SECRET');
     if (out !== '') expect(scrubbed).toBe(out);
+    else expect(scrubbed).toContain(`key=${R}`);
   });
 
   it('reads a redacted url once more, for a deeper nested secret', () => {
@@ -560,5 +565,16 @@ describe('an over-long url in rule text ends where the browser ends it', () => {
   ])('%s', (_name, end, rest) => {
     const rule = `.y{a:url(/a${'x'.repeat(9000)}${end})${rest}`;
     expect(css(rule)).toBe(`.y{a:url(${R})${rest}`);
+  });
+});
+
+describe('rule text is read in linear time', () => {
+  it.each([
+    ['blanks inside an unclosed url', (n: number) => `.y{a:url(/a${' '.repeat(n)}x`],
+    ['blanks inside a closed url', (n: number) => `.y{a:url(/a${' '.repeat(n)}x)}`],
+  ])('%s', (_name, make) => {
+    const started = performance.now();
+    css(make(200_000)); // quadratic: tens of seconds
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 });

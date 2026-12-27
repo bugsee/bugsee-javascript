@@ -162,12 +162,11 @@ const ENCODED_BACKSLASH = /%(?:25)*5c/i;
 /** A CSS escape that can spell a part of a URL: any but of a quote, a parenthesis or a blank. */
 const SPELLING_ESCAPE = /\\[^'"() \t\n\r\f]/;
 /** What makes an unquoted url a bad one, which no browser requests: a blank, a quote, a `(` or a lone backslash in it. */
-const BAD_IN_URL = /[ \t\n\r\f"'(\\]/;
-const CSS_ESCAPE = /\\(?:[0-9a-fA-F]{1,6}[ \t\n\r\f]?|[^\n\r\f])/g;
-const CSS_EDGE_BLANKS = /^[ \t\n\r\f]+|[ \t\n\r\f]+$/g;
+// (blanks count only between two other characters: trimming them by regex was quadratic in a long run of blanks)
+const BAD_IN_URL = /["'(\\]|[^ \t\n\r\f][ \t\n\r\f]+[^ \t\n\r\f]/;
+const CSS_ESCAPE = /\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|[^\n\r\f]|$)/g; // (a last `\` is one too)
 
-const isBadUrl = (body: string): boolean =>
-  BAD_IN_URL.test(body.replace(CSS_ESCAPE, '_').replace(CSS_EDGE_BLANKS, ''));
+const isBadUrl = (body: string): boolean => BAD_IN_URL.test(body.replace(CSS_ESCAPE, '_'));
 
 /** {@link scrubUrl} for a URL inside CSS: a secret hidden behind CSS escapes (`?\6b ey=S`) is found by reading the decoded text. */
 function scrubCssUrl(body: string): string {
@@ -273,7 +272,9 @@ function scrubCssUrls(value: string, search: boolean, wider?: Edit[], asBrowser 
   while (from >= 0) {
     const bodyStart = from + openLength;
     let first = bodyStart;
-    while (first < value.length && /\s/.test(value[first] as string)) first += 1;
+    // (in rule text only CSS's blanks: after `url(<no-break space>"` a browser reads an unquoted, bad url, not a string)
+    while (first < value.length && (asBrowser ? isCssBlank(value[first]) : /\s/.test(value[first] as string)))
+      first += 1;
     const quoteChar = value[first];
     if (quoteChar === '"' || quoteChar === "'") {
       // QUOTED: the body ends at the matching unescaped quote, so a `)` inside it (`photo%20(1).jpg`) is not the end
