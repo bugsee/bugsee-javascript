@@ -1532,6 +1532,7 @@ describe('recoverInstances with bundlesOnly', () => {
   it('says so when it finds a crashpad marker it cannot read', async () => {
     const dataDir = mkDir();
     seedCrashpadMarker(dataDir, '2-0-dead', 7, 'sess');
+    writeOwner(dataDir, '2-0-dead', DEAD_PID);
     const incidents = join(dataDir, '2-0-dead', 'incidents');
     for (const name of readdirSync(incidents)) writeFileSync(join(incidents, name), '{torn');
     const onError = vi.fn();
