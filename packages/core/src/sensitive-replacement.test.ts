@@ -3437,7 +3437,7 @@ describe('the evicted books give up their oldest without a new iterator per evic
         k,
         v,
       ) {
-        if (this !== calls.set && this !== calls.delete) second('set', k, entered);
+        second('set', k, entered);
         return Reflect.apply(set, this, [k, v]);
       }),
       vi.spyOn(Map.prototype, 'delete').mockImplementation(function (
@@ -3466,17 +3466,66 @@ describe('the evicted books give up their oldest without a new iterator per evic
   const places = (of: unknown[], keys: unknown[]) => keys.map((key) => of.indexOf(key));
   const upTo = (n: number) => Array.from({ length: n }, (_, i) => i);
 
-  it('one batch takes a fixed few iterators, however many adds it evicts', () => {
-    const entries = vi.spyOn(Map.prototype, 'entries');
+  /** Every way of walking a Map from its start. */
+  const walks = () => {
+    const spies = [
+      vi.spyOn(Map.prototype, 'entries'),
+      vi.spyOn(Map.prototype, 'keys'),
+      vi.spyOn(Map.prototype, 'values'),
+      vi.spyOn(Map.prototype, Symbol.iterator),
+    ];
+    return {
+      count: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
+      stop: () => {
+        for (const spy of spies) spy.mockRestore();
+      },
+    };
+  };
+  const holders = (n: number) => Array.from({ length: n }, () => div(input({ type: 'text' })));
+
+  it.each([
+    ['holding no input', empties, 64],
+    ['holding an input', holders, 256],
+  ])('one batch of adds %s takes a fixed few iterators, however many it evicts', (_name, make, kept) => {
+    const nodes = make(3000); // some 2900 leave `adds`, some 1800 leave `evicted`, hundreds leave the traces
+    const taken = walks();
+    try {
+      addEach(nodes);
+      expect(taken.count()).toBeLessThan(24);
+    } finally {
+      taken.stop();
+    }
+    expect(rememberedReplacementCount()).toBe(kept + 1024 + 1024);
+  });
+
+  it('each trim takes its own iterators: none is held over to the next call', () => {
+    addEach(empties(3000)); // both evicted books are full from here
     const keys = vi.spyOn(Map.prototype, 'keys');
     try {
-      addEach(empties(3000)); // some 2900 leave `adds`, some 1900 leave `evicted`, some 900 leave the traces
-      expect(entries.mock.calls.length + keys.mock.calls.length).toBeLessThan(8);
+      addEach(empties(3000));
+      const ofFullBooks = keys.mock.contexts.filter(
+        (map) => (map as Map<unknown, unknown>).size === 1024,
+      );
+      expect(new Set(ofFullBooks).size).toBe(2);
+      expect(ofFullBooks).toHaveLength(2);
     } finally {
-      entries.mockRestore();
       keys.mockRestore();
     }
-    expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
+  });
+
+  it('empties and input holders pushed out in ONE call each leave oldest first', () => {
+    const plain = empties(1500);
+    const held = holders(1500);
+    const books = watch();
+    try {
+      latchSensitiveReplacements([addition(div(), ...plain, ...held)]);
+    } finally {
+      books.stop();
+    }
+    // the empties pass goes first (1436 leave `adds`, 412 of them `evicted`), then the holders pass (1244 more of each)
+    expect(places([...plain.slice(0, 1436), ...held], books.left)).toEqual(
+      upTo(1436 + 1244 - 1024),
+    );
   });
 
   it('evicted adds and traces leave oldest first, within a batch and across batches', () => {
@@ -3553,7 +3602,7 @@ describe('the evicted books give up their oldest without a new iterator per evic
     expect(books.left.length).toBeGreaterThan(800);
     const left = books.left.map((node) => books.entered.indexOf(node));
     expect(left).toEqual(upTo(left.length));
-    expect(rememberedReplacementCount()).toBeLessThanOrEqual(64 + 1024 + 1024);
+    expect(rememberedReplacementCount()).toBe(2030);
   });
 
   it('the next oldest added again from inside an eviction are passed over, and the order goes on after them', () => {
@@ -3565,7 +3614,7 @@ describe('the evicted books give up their oldest without a new iterator per evic
     trigger.querySelector = () => {
       asked += 1;
       if (asked === 2) {
-        head = books.left.length; // the live iterator stands here: these ten are what it would give next
+        head = books.left.length; // these ten are the next that would leave
         addEach(nodes.slice(head, head + 10));
       }
       return null;
@@ -3579,6 +3628,34 @@ describe('the evicted books give up their oldest without a new iterator per evic
     const left = places(nodes, books.left);
     expect(left.length).toBeGreaterThan(head + 10);
     expect(left).toEqual(upTo(left.length));
-    expect(rememberedReplacementCount()).toBeLessThanOrEqual(64 + 1024 + 1024);
+    expect(rememberedReplacementCount()).toBe(2000);
+  });
+
+  it('an outer trim goes on reading after a call from inside it took from under it', () => {
+    const old = empties(1000);
+    addEach(old); // t = 0
+    advance(500);
+    const nodes = empties(2000);
+    const trigger = nodes[200] as Fake;
+    let asked = 0;
+    trigger.querySelector = () => {
+      asked += 1;
+      if (asked === 2) {
+        advance(501); // t = 1001: what came at t = 0 is due, and a call that adds nothing only expires it
+        latchSensitiveReplacements([]);
+      }
+      return null;
+    };
+    const books = watch();
+    try {
+      addEach(nodes);
+    } finally {
+      books.stop();
+    }
+    expect(asked).toBeGreaterThanOrEqual(2);
+    // the 1000 old ones expired from under the outer trim, which then pushed out the oldest of what was left, in order
+    const pushed = places(nodes, books.left).filter((place) => place >= 0);
+    expect(pushed).toEqual(upTo(2000 - 64 - 1024));
+    expect(rememberedReplacementCount()).toBe(2000);
   });
 });
