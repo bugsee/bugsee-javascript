@@ -10,13 +10,15 @@ const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')) as {
 };
 
 describe('what hosts can import through `exports`', () => {
-  it('exposes the full script, the sub-frame script, their checksums, the manifest and the schema', () => {
+  it('exposes the full script, both sub-frame scripts, their checksums, the manifest and the schema', () => {
     expect(Object.keys(pkg.exports).sort()).toEqual(
       [
         '.',
         './bridge-protocol.schema.json',
         './frame-iife',
         './frame-iife.sha256',
+        './frame-mask-iife',
+        './frame-mask-iife.sha256',
         './iife',
         './iife.sha256',
         './manifest.json',
@@ -30,6 +32,10 @@ describe('what hosts can import through `exports`', () => {
     expect(pkg.exports['./frame-iife']).toBe(`./dist/${SHIPPED_SCRIPTS.frame}`);
     expect(pkg.exports['./iife.sha256']).toBe(`./dist/${SHIPPED_SCRIPTS.iife}.sha256`);
     expect(pkg.exports['./frame-iife.sha256']).toBe(`./dist/${SHIPPED_SCRIPTS.frame}.sha256`);
+    expect(pkg.exports['./frame-mask-iife']).toBe(`./dist/${SHIPPED_SCRIPTS.frameMask}`);
+    expect(pkg.exports['./frame-mask-iife.sha256']).toBe(
+      `./dist/${SHIPPED_SCRIPTS.frameMask}.sha256`,
+    );
     expect(pkg.exports['./manifest.json']).toBe('./dist/manifest.json');
   });
 

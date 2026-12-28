@@ -20,6 +20,8 @@
     "./iife.sha256": "./dist/bugsee-webview.iife.js.sha256",
     "./frame-iife": "./dist/bugsee-webview-frame.iife.js",
     "./frame-iife.sha256": "./dist/bugsee-webview-frame.iife.js.sha256",
+    "./frame-mask-iife": "./dist/bugsee-webview-frame-mask.iife.js",
+    "./frame-mask-iife.sha256": "./dist/bugsee-webview-frame-mask.iife.js.sha256",
     "./manifest.json": "./dist/manifest.json",
     "./bridge-protocol.schema.json": "./bridge-protocol.schema.json",
     "./package.json": "./package.json"
@@ -69,6 +71,8 @@
       "./iife.sha256": "./dist/bugsee-webview.iife.js.sha256",
       "./frame-iife": "./dist/bugsee-webview-frame.iife.js",
       "./frame-iife.sha256": "./dist/bugsee-webview-frame.iife.js.sha256",
+      "./frame-mask-iife": "./dist/bugsee-webview-frame-mask.iife.js",
+      "./frame-mask-iife.sha256": "./dist/bugsee-webview-frame-mask.iife.js.sha256",
       "./manifest.json": "./dist/manifest.json",
       "./bridge-protocol.schema.json": "./bridge-protocol.schema.json",
       "./package.json": "./package.json"

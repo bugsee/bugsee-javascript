@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_MASK_NAME, FRAME_NAME, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -191,4 +191,138 @@ describe.each(ENGINES)('WebView sub-frame composition - real $name', (engine) =>
       await page.close();
     }
   }, 60_000);
+});
+
+// #927: a host picks the sub-frame script by whether it captures in frames. Without capture, what leaves a frame and what native
+// gets are the same with either file. The frame is sandboxed (opaque origin), so the top frame cannot read it itself: every rect
+// of its field comes from the frame script.
+describe.each(
+  ENGINES,
+)('the two sub-frame scripts look the same to native - real $name', (engine) => {
+  const SANDBOXED = PAGE.replace(
+    '<iframe id="child"',
+    '<iframe id="child" sandbox="allow-scripts"',
+  );
+  let outDir = '';
+  let full: Shipped;
+  let scripts: Shipped[];
+  let browser: Browser;
+
+  beforeAll(async () => {
+    outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-subframe-same-'));
+    full = await buildShipped(outDir);
+    scripts = [await buildShipped(outDir, FRAME_NAME), await buildShipped(outDir, FRAME_MASK_NAME)];
+    browser = await engine.launch();
+  }, 180_000);
+  afterAll(async () => {
+    await browser?.close();
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  });
+
+  /**
+   * What of the top frame's messages can come from a frame: the hello (less its clock readings and random session id) and the `secure` sets, a set
+   * posted again (a matter of timing) counted once. The rest are the top page's own rows.
+   */
+  function stable(sent: string[]) {
+    const messages = sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+    const hello = messages
+      .filter((m) => m.k === 'hello')
+      .map(({ ts: _ts, mono: _mono, o: _origin, session: _session, ...rest }) => rest);
+    const secure = messages.filter((m) => m.k === 'secure').map((m) => JSON.stringify(m.p));
+    return { hello, secure: secure.filter((set, i) => set !== secure[i - 1]) };
+  }
+
+  /** One session with `script` in the frame: what native was sent, what the frame sent its parent, what native pulls. */
+  async function session(script: string) {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(SANDBOXED);
+      const child = await (await page.$('#child'))?.contentFrame();
+      if (!child) throw new Error('no child frame');
+      await child.waitForSelector('#pw');
+      await page.evaluate(() => {
+        const sent: string[] = [];
+        const bubbles: unknown[] = [];
+        const w = window as unknown as Record<string, unknown>;
+        w.__sent = sent;
+        w.__bubbles = bubbles;
+        w.BugseeBridge = { post: (s: string) => sent.push(s) };
+        w.BugseeFrame = { post: (s: string) => sent.push(s) };
+        window.addEventListener('message', (e) => bubbles.push(e.data));
+      });
+      await page.addScriptTag({ content: full.code });
+      await page.evaluate(
+        ([control, capture]) => {
+          (
+            window as unknown as {
+              BugseeWebView: { launch(token: string, options: Record<string, unknown>): unknown };
+            }
+          ).BugseeWebView.launch('app-token', {
+            transport: 'android',
+            controlNonce: control,
+            captureNonce: capture,
+            captureNetwork: false,
+          });
+        },
+        [CONTROL_NONCE, CAPTURE_NONCE],
+      );
+      // the frame's own native sinks, so anything a frame sent by itself would be seen (an init script does not reach this frame)
+      await child.evaluate(() => {
+        const sent: string[] = [];
+        const w = window as unknown as Record<string, unknown>;
+        w.__sent = sent;
+        w.BugseeBridge = { post: (s: string) => sent.push(s) };
+        w.BugseeFrame = { postMessage: (s: string) => sent.push(s) };
+      });
+      await child.addScriptTag({ content: script });
+      await child.evaluate(() =>
+        (
+          window as unknown as { BugseeWebViewFrame: { launch(): unknown } }
+        ).BugseeWebViewFrame.launch(),
+      );
+      const pulled = () =>
+        page.evaluate(() =>
+          (
+            window as unknown as { __bugsee_bridge: { snapshot(): string } }
+          ).__bugsee_bridge.snapshot(),
+        );
+      await expect.poll(pulled, { timeout: 15_000 }).toContain('"left":60');
+      await child.evaluate(() => {
+        (document.getElementById('pw') as HTMLElement).style.top = '20px';
+      });
+      await expect.poll(pulled, { timeout: 15_000 }).toContain('"top":100');
+      await page.waitForTimeout(500); // let a trailing message arrive
+      const read = async (realm: Page | typeof child, name: string): Promise<unknown[]> =>
+        JSON.parse(
+          await realm.evaluate(
+            (key) => JSON.stringify((window as unknown as Record<string, unknown>)[key]),
+            name,
+          ),
+        ) as unknown[];
+      // `n` is the frame's random id and `q` counts its posts: how often the same set is posted is a matter of timing
+      const bubbles = (await read(page, '__bubbles')).map((b) =>
+        JSON.stringify({ ...(b as object), n: undefined, q: undefined }),
+      );
+      return {
+        native: stable((await read(page, '__sent')) as string[]),
+        fromFrame: await read(child, '__sent'),
+        bubbles: bubbles.filter((bubble, i) => bubble !== bubbles[i - 1]),
+        pulled: await pulled(),
+      };
+    } finally {
+      await page.close();
+    }
+  }
+
+  it('sends the same hello, the same secure messages and the same frame-to-parent messages', async () => {
+    const [withCapture, maskOnly] = [
+      await session((scripts[0] as Shipped).code),
+      await session((scripts[1] as Shipped).code),
+    ];
+    expect(maskOnly.native.hello).toHaveLength(1);
+    expect(maskOnly.native.secure.at(-1)).toContain('"top":100');
+    expect(maskOnly.bubbles.length).toBeGreaterThan(0);
+    expect(maskOnly.fromFrame).toEqual([]); // a frame that only masks says nothing to native itself
+    expect(maskOnly).toEqual(withCapture);
+  }, 90_000);
 });

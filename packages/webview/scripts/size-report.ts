@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { formatReport } from '../build/size-report';
 
-for (const name of ['bugsee-webview', 'bugsee-webview-frame']) {
+for (const name of ['bugsee-webview', 'bugsee-webview-frame', 'bugsee-webview-frame-mask']) {
   const metafile = JSON.parse(
     readFileSync(fileURLToPath(new URL(`../dist/${name}.metafile.json`, import.meta.url)), 'utf8'),
   );
