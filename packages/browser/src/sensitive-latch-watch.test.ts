@@ -394,19 +394,22 @@ describe('coverSensitiveLatch (#909)', () => {
     matches: (selector: string) => selector.split(',').includes(`[type="${type}" i]`),
   });
   /** A secret field replaced by a text one: what the replacement latch hands on. */
-  const swap = () => {
+  const swap = (root: object | undefined = undefined) => {
     const next = el('input', 'text');
     const records = [
       {
         type: 'childList',
-        target: {},
+        target: { getRootNode: () => root ?? last },
         addedNodes: [next],
         removedNodes: [el('input', 'password')],
       },
     ] as unknown as Rec[];
     return { next, records };
   };
+  /** The target of the watch made last: where `swap` puts its records unless told otherwise. */
+  let last: object = {};
   const watched = (target: object = {}) => {
+    last = target;
     forgetRecentReplacements();
     const { Observer, instances } = fakeObserver();
     const release = watchSensitiveTypeFlips({ target, observer: Observer as never });
@@ -464,7 +467,7 @@ describe('coverSensitiveLatch (#909)', () => {
     w.release();
   });
 
-  it('latches what it kept when the last cover ends, looks for the shadow roots it skipped, and is itself again', () => {
+  it('latches what it kept when the last cover ends, looks for the shadow roots that are there now, and is itself again', () => {
     const root = { querySelectorAll: () => [] };
     const target = { nodeType: 1, shadowRoot: null as unknown, querySelectorAll: () => [] };
     const w = watched(target);
@@ -511,6 +514,116 @@ describe('coverSensitiveLatch (#909)', () => {
     expect(isSensitiveInput(next)).toBe(true);
     cover.latched(); // no watch: nothing to do
     cover.release();
+  });
+
+  it('latches what is queued when a cover begins: the coverer never saw it', () => {
+    const w = watched();
+    const { next, records } = swap();
+    w.observer.pending = records;
+    const cover = coverSensitiveLatch(w.target);
+    expect(isSensitiveInput(next)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
+  it('latches what is queued when the last cover ends', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap();
+    w.observer.pending = records;
+    cover.release();
+    expect(isSensitiveInput(next)).toBe(true);
+    w.release();
+  });
+
+  it.each([
+    'drain',
+    'release',
+    'uncover',
+  ])('latches what it kept though the observer cannot be drained (%s)', (how) => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap();
+    w.observer.deliver(records);
+    (w.observer as unknown as { takeRecords: () => never }).takeRecords = () => {
+      throw new Error('host');
+    };
+    if (how === 'drain') drainSensitiveTypeFlips();
+    if (how === 'release') w.release();
+    if (how === 'uncover') cover.release();
+    expect(isSensitiveInput(next)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
+  it('latches the other kept deliveries when one of them cannot be read', () => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const bad = swap();
+    const good = swap();
+    w.observer.deliver(bad.records);
+    w.observer.deliver(good.records);
+    Object.defineProperty(bad.records, 'length', { value: 1 });
+    Object.defineProperty(bad.records, '0', {
+      get: () => {
+        throw new Error('hostile');
+      },
+    });
+    expect(() => drainSensitiveTypeFlips()).not.toThrow();
+    expect(isSensitiveInput(good.next)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
+  it.each([
+    ['in a shadow root', () => ({ host: true }) as object],
+    ['in a detached tree', () => ({ nodeType: 1 }) as object],
+  ])('latches a delivery from %s at once: the coverer may not see it', (_, root) => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const inside = swap();
+    const outside = swap(root());
+    // one record outside the document is enough for the whole delivery: the pair may straddle the two
+    w.observer.deliver([...inside.records, ...outside.records]);
+    expect(isSensitiveInput(outside.next)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
+  it.each([
+    ['has no root to ask', {}],
+    [
+      'cannot say where it is',
+      {
+        getRootNode: () => {
+          throw new Error('hostile');
+        },
+      },
+    ],
+  ])('latches at once a delivery whose target %s', (_, target) => {
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const { next, records } = swap();
+    (records[0] as { target: unknown }).target = target;
+    w.observer.deliver(records);
+    expect(isSensitiveInput(next)).toBe(true);
+    cover.release();
+    w.release();
+  });
+
+  it('puts the observer on a shadow root that arrives while covered', () => {
+    const root = { querySelectorAll: () => [] };
+    const w = watched();
+    const cover = coverSensitiveLatch(w.target);
+    const host = { nodeType: 1, shadowRoot: root, querySelectorAll: () => [] };
+    const added = [host];
+    listed.set(added, 1);
+    w.observer.deliver([
+      { type: 'childList', target: { getRootNode: () => w.target }, addedNodes: added },
+    ] as unknown as Rec[]);
+    expect(w.observer.observe).toHaveBeenCalledWith(root, expect.anything());
+    cover.release();
+    w.release();
   });
 
   it('is not revived by a cover that ends after the watch was released', () => {

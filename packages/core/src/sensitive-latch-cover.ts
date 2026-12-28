@@ -2,8 +2,10 @@
 // observer that latches every change of its own (the WebView's obscuring source). While the second stands it COVERS the
 // first, which then leaves the replacement latch to it. In core, so that the coverer needs nothing of the watch.
 
-/** What a watch does when its coverer latched, and when the last cover ended. */
+/** What a watch does when a cover begins, when its coverer latched, and when the last cover ended. */
 export interface LatchCoverWatcher {
+  /** A cover begins: what is queued was queued before the coverer observed, so it is the watch's to latch. */
+  covering(): void;
   latched(): void;
   uncovered(): void;
 }
@@ -49,6 +51,7 @@ export const setSensitiveLatchWatcher = (
  */
 export function coverSensitiveLatch(target: object): SensitiveLatchCover {
   const coverage = coverageOf(target);
+  coverage.watcher?.covering();
   coverage.count += 1;
   let released = false;
   return {

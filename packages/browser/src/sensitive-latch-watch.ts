@@ -87,10 +87,13 @@ const observeShadowRoots = (watch: Watch, node: unknown): void => {
   }
 };
 
-const latchAll = (records: readonly WatchRecord[], watch: Watch): void => {
-  // By index, here and below: a page may replace how a list iterates (#907).
+// By index, here and below: a page may replace how a list iterates (#907).
+const latchFlips = (records: readonly WatchRecord[]): void => {
   for (let r = 0; r < records.length; r += 1) latchSensitiveTypeFlip(records[r] as WatchRecord);
-  latchSensitiveReplacements(records);
+};
+
+/** Put the observer on the shadow roots that came with these records. */
+const lookAtAdded = (records: readonly WatchRecord[], watch: Watch): void => {
   let looked = 0;
   for (let r = 0; r < records.length; r += 1) {
     const came = (records[r] as WatchRecord).addedNodes ?? [];
@@ -104,22 +107,58 @@ const latchAll = (records: readonly WatchRecord[], watch: Watch): void => {
   }
 };
 
-/** Latch what was kept while covered, then `records`. */
-const latchNow = (watch: Watch, records: readonly WatchRecord[]): void => {
-  const { kept } = watch;
-  watch.kept = [];
-  for (let i = 0; i < kept.length; i += 1) latchAll(kept[i] as readonly WatchRecord[], watch);
-  latchAll(records, watch);
+const latchAll = (records: readonly WatchRecord[], watch: Watch): void => {
+  latchFlips(records);
+  latchSensitiveReplacements(records);
+  lookAtAdded(records, watch);
 };
 
-/** A delivery. While covered only the type flips are read (cheap, and never the coverer's alone); the rest is kept. */
+/**
+ * Latch what was kept while covered, then what is still queued. Each on its own: a record that cannot be read, or an observer
+ * that cannot be drained, costs no other. Never throws.
+ */
+const latchNow = (watch: Watch): void => {
+  const { kept } = watch;
+  watch.kept = [];
+  for (let i = 0; i < kept.length; i += 1) {
+    try {
+      latchAll(kept[i] as readonly WatchRecord[], watch);
+    } catch {
+      /* observe-only: the read-time latch is left */
+    }
+  }
+  try {
+    latchAll(watch.observer.takeRecords(), watch);
+  } catch {
+    /* a host observer that cannot be drained: the delivered records still latch */
+  }
+};
+
+/** Is every record about the document tree? Not in a shadow root, not detached: what a coverer is sure to see. */
+const allInTree = (target: object, records: readonly WatchRecord[]): boolean => {
+  try {
+    for (let r = 0; r < records.length; r += 1) {
+      const node = (records[r] as { target?: unknown }).target as { getRootNode(): unknown };
+      if (node.getRootNode() !== target) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * A delivery. While covered, one that is wholly about the document tree is kept: only its type flips are read (cheap, and never
+ * the coverer's alone). The shadow roots are followed either way.
+ */
 const deliver = (target: object, watch: Watch, records: readonly WatchRecord[]): void => {
-  if (!isSensitiveLatchCovered(target)) {
+  if (!isSensitiveLatchCovered(target) || !allInTree(target, records)) {
     latchAll(records, watch);
     return;
   }
-  for (let r = 0; r < records.length; r += 1) latchSensitiveTypeFlip(records[r] as WatchRecord);
+  latchFlips(records);
   watch.kept.push(records);
+  lookAtAdded(records, watch);
 };
 
 /**
@@ -146,17 +185,14 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
       watches.set(target, watch);
       const kept = watch;
       setSensitiveLatchWatcher(target, {
+        covering: () => latchNow(kept),
         latched: () => {
           kept.kept = [];
         },
-        // the last cover ended: latch what was kept, and look for the shadow roots that arrived meanwhile
+        // the last cover ended: latch what was kept, and look again for shadow roots
         uncovered: () => {
-          try {
-            latchNow(kept, []);
-            observeShadowRoots(kept, target);
-          } catch {
-            /* observe-only: the read-time latch is left */
-          }
+          latchNow(kept);
+          observeShadowRoots(kept, target);
         },
       });
       observeShadowRoots(watch, target); // the roots already there
@@ -175,11 +211,7 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
       watches.delete(target);
       setSensitiveLatchWatcher(target, undefined);
       // `disconnect()` discards queued records: latch the ones still pending first (a flip in the stop's own task).
-      try {
-        latchNow(joined, joined.observer.takeRecords());
-      } catch {
-        /* a host observer that cannot be drained still gets disconnected */
-      }
+      latchNow(joined);
       joined.observer.disconnect();
     }
   };
@@ -187,11 +219,5 @@ export function watchSensitiveTypeFlips(env: SensitiveLatchWatchEnv = {}): () =>
 
 /** Latch every flip already recorded but not yet delivered. Observe-only: never throws. */
 export function drainSensitiveTypeFlips(): void {
-  for (const watch of watches.values()) {
-    try {
-      latchNow(watch, watch.observer.takeRecords());
-    } catch {
-      /* a host observer that cannot be drained: the delivered records still latch */
-    }
-  }
+  for (const watch of watches.values()) latchNow(watch);
 }
