@@ -61,3 +61,52 @@ describe('the frame script given `capture` in a document with no `BugseeFrame` o
     expect(plain.patched).toBe(false);
   });
 });
+
+describe('the frame script with a `BugseeFrame` that throws, wired as `launch` wires it', () => {
+  it('a report dropped because the handler is running does not use up the one of the sink', async () => {
+    const postMessage = vi.fn(() => {
+      throw new Error('listener gone');
+    });
+    vi.stubGlobal('BugseeFrame', { postMessage });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('ok')),
+    );
+    const w: Record<string, unknown> = {
+      top: { other: true },
+      parent: { postMessage: vi.fn() },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    w.self = w;
+    const told: string[] = [];
+    let inside: Promise<unknown> | undefined;
+    let postedInside = 0;
+    const onError = (error: unknown): void => {
+      told.push((error as Error).message);
+      if (inside === undefined) {
+        inside = globalThis.fetch('https://example.test/inside');
+        postedInside = postMessage.mock.calls.length;
+      }
+    };
+    const launch = () =>
+      launchFrameWithSeams({
+        window: w,
+        document: fakeDoc(),
+        capture: { transport: 'android' },
+        onError,
+      });
+    const frame = launch();
+    launch(); // an unrelated report: the repeat launch is told to the same handler
+    // The row of the request made from inside the handler was posted while the handler ran.
+    expect(postedInside).toBe(1);
+    expect(told).toEqual([expect.stringContaining('called more than once')]);
+    await inside;
+    await vi.advanceTimersByTimeAsync(1000);
+    await (await globalThis.fetch('https://example.test/later')).text();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(postMessage.mock.calls.length).toBeGreaterThan(2);
+    expect(told.slice(1)).toEqual(['listener gone']);
+    frame.stop();
+  });
+});
