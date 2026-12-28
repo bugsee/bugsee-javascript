@@ -301,17 +301,12 @@ function isSensitiveJsonKey(key: string): boolean {
  * unless that is a line break or there is none.
  */
 function afterString(body: string, at: number): number {
-  const quote = body.charCodeAt(at);
   for (let i = at + 1; i < body.length; i += 1) {
-    const code = body.charCodeAt(i);
-    if (code === quote) {
+    if (body[i] === body[at]) {
       return i + 1;
     }
-    if (code === 92) {
-      i += 1;
-      if (!/./.test(body.charAt(i))) {
-        return -1;
-      }
+    if (body[i] === '\\' && !/./.test(body.charAt(++i))) {
+      break;
     }
   }
   return -1;
@@ -319,45 +314,36 @@ function afterString(body: string, at: number): number {
 
 /** The index of the first character from `at` on that is not of the class `one`. */
 function skip(body: string, at: number, one: RegExp): number {
-  let i = at;
-  while (i < body.length && one.test(body.charAt(i))) {
-    i += 1;
+  while (one.test(body.charAt(at))) {
+    at += 1;
   }
-  return i;
+  return at;
 }
 
-/** Whether nothing is left, or a closing bracket, at `at`. */
-const closes = (body: string, at: number): boolean =>
-  at === body.length || body[at] === '}' || body[at] === ']';
+/**
+ * The index after the string at `at`, or after the run of `bare` characters there, and after the blanks that follow; -1 for a string
+ * that never ends.
+ */
+function afterToken(body: string, at: number, bare: RegExp): number {
+  const end = /["']/.test(body.charAt(at)) ? afterString(body, at) : skip(body, at, bare);
+  return end < 0 ? end : skip(body, end, /\s/);
+}
 
 /** Whether the value at `at` is a whole flat one (or none), followed by the end, a closing bracket or the next pair. */
 function endsFlat(body: string, at: number): boolean {
-  const first = body[at];
-  let i = first === '"' || first === "'" ? afterString(body, at) : skip(body, at, /[^,}\]\s{["']/);
+  const closes = /^[}\]]?$/; // (nothing left, or a closing bracket)
+  let i = afterToken(body, at, /[^,}\]\s{["']/);
   if (i < 0) {
     return false;
   }
-  i = skip(body, i, /\s/);
-  if (closes(body, i)) {
-    return true;
+  if (body[i] === ',') {
+    i = skip(body, i + 1, /\s/);
+    if (!closes.test(body.charAt(i))) {
+      // the next pair's key and its colon
+      return /["'A-Za-z_$]/.test(body.charAt(i)) && body[afterToken(body, i, /[\w$]/)] === ':';
+    }
   }
-  if (body[i] !== ',') {
-    return false;
-  }
-  i = skip(body, i + 1, /\s/);
-  if (closes(body, i)) {
-    return true;
-  }
-  // the next pair's key and its colon
-  const key = body.charAt(i);
-  if (key === '"' || key === "'") {
-    i = afterString(body, i);
-  } else if (/[A-Za-z_$]/.test(key)) {
-    i = skip(body, i, /[\w$]/);
-  } else {
-    return false;
-  }
-  return i >= 0 && body[skip(body, i, /\s/)] === ':';
+  return closes.test(body.charAt(i));
 }
 
 /**
