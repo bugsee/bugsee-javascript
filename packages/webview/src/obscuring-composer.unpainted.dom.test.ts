@@ -157,11 +157,55 @@ describe("a parent and a frame script's unpainted document (#965)", () => {
     expect(c.snapshot()).toEqual([PLACED_A]);
   });
 
-  it('holds it although the old document listed nothing', () => {
+  it('holds nothing where the old document listed nothing', () => {
     const { c, report } = scripted();
     report({ n: 'one', q: 1 }, []);
+    report({ n: 'two', q: 1, u: 1 });
+    expect(c.snapshot()).toEqual([PLACED_A]);
+  });
+
+  it('holds nothing once a painted document listed nothing again', () => {
+    const { c, report } = scripted();
+    report({ n: 'one', q: 1 });
+    report({ n: 'one', q: 2 }, []);
+    report({ n: 'two', q: 1, u: 1 });
+    expect(c.snapshot()).toEqual([PLACED_A]);
+  });
+
+  it('holds a second navigation made before the first one painted', () => {
+    const { c, report } = scripted();
+    report({ n: 'one', q: 1 });
+    report({ n: 'two', q: 1, u: 1 }, []);
+    report({ n: 'three', q: 1, u: 1 }, []);
+    expect(c.snapshot()).toEqual([whole]);
+    report({ n: 'three', q: 2 }, []);
+    expect(c.snapshot()).toEqual([]);
+  });
+
+  it('takes the fields of a first document that painted later as on screen all the same', () => {
+    const { c, report } = scripted();
+    report({ n: 'one', q: 1, u: 1 });
     report({ n: 'two', q: 1, u: 1 }, []);
     expect(c.snapshot()).toEqual([whole]);
+  });
+
+  // #921 / #926: a first document is never masked longer for being unpainted, whatever else marked its frame.
+  it('lifts the mask of a first document at its own marked report, after the frame loaded', () => {
+    const f = reusedWindowFrame(false);
+    f.state.readable = false;
+    const { c } = compose({ maskSilentFrames: true });
+    bubble(f.win, [A], false, { n: 'one', q: 1, u: 1 });
+    f.frame.dispatchEvent(new Event('load'));
+    expect(c.snapshot()).toContainEqual(whole);
+    bubble(f.win, [A], false, { n: 'one', q: 2, u: 1 });
+    expect(c.snapshot()).toEqual([PLACED_A]);
+  });
+
+  it('takes the script of a document the parent read first for the same document', () => {
+    const f = reusedWindowFrame();
+    const { c } = compose();
+    bubble(f.win, [A], true, { n: 'script', q: 1, u: 1 });
+    expect(c.snapshot()).toEqual([PLACED_A]);
   });
 
   it('keeps the whole-frame mask of a farewell through an unpainted report', () => {
@@ -224,12 +268,20 @@ describe('a parent reading a frame itself, and its unpainted document (#965)', (
     expect(c.snapshot()).toEqual([]);
   });
 
+  it('holds nothing where the document left had no field', () => {
+    const f = reusedWindowFrame(false);
+    const { c } = compose();
+    navigate(f);
+    expect(c.snapshot()).toEqual([]);
+  });
+
   it('ends the wait of a document that is left behind', () => {
     const f = reusedWindowFrame();
-    paint.unpainted.add(f.win);
     const { c } = compose();
-    c.stop();
-    expect(paint.waits.map((w) => w.stopped)).toEqual([true]);
+    navigate(f);
+    navigate(f);
+    expect(paint.waits.map((w) => w.stopped)).toEqual([true, false]);
+    expect(c.snapshot()).toEqual([whole]);
   });
 });
 
@@ -253,6 +305,15 @@ describe('a frame script and its unpainted document (#965)', () => {
     made.push(c);
     return { c, posts, win };
   };
+
+  it('marks the report a nested frame brings before its own first one', () => {
+    const nested = reusedWindowFrame();
+    const { c, posts } = child();
+    c.start();
+    expect(nested.win).toBeDefined();
+    expect(posts.length).toBeGreaterThan(1);
+    expect(posts.filter((m) => m.u !== 1)).toEqual([]);
+  });
 
   it('marks its reports until it has painted, then reports once more without the mark', () => {
     const { c, posts } = child();
