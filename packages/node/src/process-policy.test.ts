@@ -8,6 +8,9 @@ import {
   nodeTerminatesOnRejection,
   printFatal,
   recordForeignListeners,
+  rejectionAsRaised,
+  rejectionRaisesUncaught,
+  rejectionSetsExitCode,
   releaseSignalToDefault,
   resolveUnhandledRejectionMode,
 } from './process-policy';
@@ -207,10 +210,155 @@ describe('nodeTerminatesOnRejection', () => {
     ).toBe(true);
     expect(
       nodeTerminatesOnRejection({
-        execArgv: ['--unhandled-rejections=throw'],
-        env: { NODE_OPTIONS: '--unhandled-rejections=warn' },
+        execArgv: ['--unhandled-rejections=warn'],
+        env: { NODE_OPTIONS: '--unhandled-rejections=strict' },
+      }),
+    ).toBe(false); // the command line beats NODE_OPTIONS
+  });
+});
+
+// Two runtimes built on Node dispose of a rejection differently (measured on Bun 1.5.0 and Electron 33 / 45).
+describe('the runtime decides what a rejection does', () => {
+  const electron = { electron: '45.0.0' };
+  const warnFlag = '--unhandled-rejections=warn';
+
+  it.each([
+    ['unset', []],
+    ['strict', ['--unhandled-rejections=strict']],
+    ['throw', ['--unhandled-rejections=throw']],
+    ['warn-with-error-code', ['--unhandled-rejections=warn-with-error-code']],
+  ])('an Electron main process never ends on one: %s', (_label, execArgv) => {
+    const source = { type: 'browser', versions: electron, execArgv };
+    expect(nodeTerminatesOnRejection(source)).toBe(false);
+    expect(rejectionSetsExitCode(source)).toBe(true); // but leaves 1 behind, under every flag
+  });
+
+  it('an Electron binary that is not the main process follows Node', () => {
+    expect(nodeTerminatesOnRejection({ versions: electron })).toBe(true);
+    expect(nodeTerminatesOnRejection({ type: 'utility', versions: electron })).toBe(true);
+    expect(nodeTerminatesOnRejection({ type: 'browser', versions: {} })).toBe(true);
+    expect(nodeTerminatesOnRejection({ type: 'browser' })).toBe(true);
+  });
+
+  it('Bun does not read the flag from NODE_OPTIONS, only from its own argv', () => {
+    const versions = { bun: '1.5.0' };
+    expect(nodeTerminatesOnRejection({ versions, env: { NODE_OPTIONS: warnFlag } })).toBe(true);
+    expect(nodeTerminatesOnRejection({ versions, execArgv: [warnFlag] })).toBe(false);
+    expect(
+      rejectionSetsExitCode({
+        versions,
+        env: { NODE_OPTIONS: '--unhandled-rejections=warn-with-error-code' },
       }),
     ).toBe(false);
+  });
+
+  it.each([
+    ['unset', {}, false],
+    ['warn', { execArgv: [warnFlag] }, false],
+    ['throw', { execArgv: ['--unhandled-rejections=throw'] }, false],
+    ['on argv', { execArgv: ['--unhandled-rejections=warn-with-error-code'] }, true],
+    [
+      'in NODE_OPTIONS',
+      { env: { NODE_OPTIONS: '--unhandled-rejections=warn-with-error-code' } },
+      true,
+    ],
+  ])('sets the exit code only under warn-with-error-code: %s', (_label, source, expected) => {
+    expect(rejectionSetsExitCode(source)).toBe(expected);
+  });
+});
+
+describe('the spellings of --unhandled-rejections', () => {
+  const bun = { bun: '1.5.0' };
+
+  it.each([
+    ['two arguments', { execArgv: ['--unhandled-rejections', 'warn'] }],
+    ['two words in NODE_OPTIONS', { env: { NODE_OPTIONS: '--unhandled-rejections warn' } }],
+    ['underscores', { execArgv: ['--unhandled_rejections=warn'] }],
+    ['two arguments on Bun', { versions: bun, execArgv: ['--unhandled-rejections', 'warn'] }],
+  ])('are read: %s', (_label, source) => {
+    expect(nodeTerminatesOnRejection(source)).toBe(false);
+  });
+
+  it('Bun ignores the underscore spelling, so it is ignored there', () => {
+    expect(
+      nodeTerminatesOnRejection({ versions: bun, execArgv: ['--unhandled_rejections=warn'] }),
+    ).toBe(true);
+  });
+
+  it('a flag with no value after it changes nothing', () => {
+    expect(nodeTerminatesOnRejection({ execArgv: ['--unhandled-rejections'] })).toBe(true);
+  });
+});
+
+// With nobody listening for the rejection, the runtime raises it as an uncaughtException, which a host listener survives.
+describe('rejectionRaisesUncaught', () => {
+  const flag = (mode: string) => ({ execArgv: [`--unhandled-rejections=${mode}`] });
+  const bun = { bun: '1.5.0' };
+  it.each([
+    ['node, unset', {}, true],
+    ['node, throw', flag('throw'), true],
+    ['node, strict', flag('strict'), true],
+    ['node, warn', flag('warn'), false],
+    ['node, none', flag('none'), false],
+    ['node, warn-with-error-code', flag('warn-with-error-code'), false],
+    ['bun, unset', { versions: bun }, false],
+    ['bun, throw', { versions: bun, ...flag('throw') }, true],
+    ['bun, strict', { versions: bun, ...flag('strict') }, true],
+    ['bun, warn', { versions: bun, ...flag('warn') }, false],
+    ['an Electron main process', { type: 'browser', versions: { electron: '45' } }, false],
+  ])('%s', (_label, source, expected) => {
+    expect(rejectionRaisesUncaught(source)).toBe(expected);
+  });
+});
+
+describe('the listener node:domain adds itself', () => {
+  it('is not the host’s: it is there whenever anyone listens for uncaughtException', () => {
+    const domainUncaughtExceptionClear = () => {};
+    const host = () => {};
+    expect(
+      foreignListenerCount(
+        procWith({ uncaughtException: [domainUncaughtExceptionClear, host] }),
+        'uncaughtException',
+      ),
+    ).toBe(1);
+  });
+});
+
+describe('rejectionAsRaised', () => {
+  it('keeps the message of an Error that lost its stack', () => {
+    const error = new Error('the cause');
+    delete error.stack;
+    expect((rejectionAsRaised(error) as Error).message).toContain('the reason "Error: the cause".');
+  });
+
+  it('keeps a reason that carries its own stack, as the runtime does', () => {
+    for (const reason of [new Error('real'), { stack: 'its own' }]) {
+      expect(rejectionAsRaised(reason)).toBe(reason);
+    }
+  });
+
+  it.each([
+    ['a string', 'boom', 'boom'],
+    ['null', null, 'null'],
+    ['undefined', undefined, 'undefined'],
+    ['a symbol', Symbol('q'), 'Symbol(q)'],
+    ['an object', { a: 1 }, '#<Object>'],
+    ['an object with an inherited stack only', Object.create({ stack: 's' }), '#<Object>'],
+  ])('wraps %s the way the runtime does', (_label, reason, shown) => {
+    const raised = rejectionAsRaised(reason) as Error & { code: string };
+    expect(raised).toBeInstanceOf(Error);
+    expect([raised.name, raised.code]).toEqual([
+      'UnhandledPromiseRejection',
+      'ERR_UNHANDLED_REJECTION',
+    ]);
+    expect(raised.message.endsWith(`The promise rejected with the reason "${shown}".`)).toBe(true);
+    expect(raised.message.startsWith('This error originated either by')).toBe(true);
+  });
+
+  it('never throws on a reason that refuses to be looked at', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(rejectionAsRaised(proxy)).toBeInstanceOf(Error);
   });
 });
 

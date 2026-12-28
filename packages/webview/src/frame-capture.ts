@@ -23,6 +23,7 @@ import {
   resolveTimeOrigin,
 } from '@bugsee/util';
 import { mintFrameId } from './frame-id';
+import { createFrameList, type FrameList, type ListRow } from './frame-list';
 import { createFrameSink, type FrameSink, type FrameSinkTransport } from './frame-sink';
 import { encode, frameMessage } from './protocol';
 
@@ -50,6 +51,11 @@ export interface FrameCaptureOptions {
    * launch; absent means OFF here (a frame cannot read the top frame's launch), and a non-boolean fails closed and is reported.
    */
   captureResourceTiming?: boolean;
+  /**
+   * Hold rows for up to this many milliseconds (1 to 250) and send them as one `frames` message (#915). Absent or 0: one `frame` message
+   * per row. Pass it only when the native SDK reads `frames`: a receiver that does not drops the whole message.
+   */
+  frameBatchMs?: number;
 }
 
 /** The resolved, validated configuration of a frame's capture. */
@@ -61,6 +67,8 @@ export interface FrameCaptureConfig {
   readonly bodyWithoutType: boolean;
   readonly sanitize: boolean;
   readonly captureResourceTiming: boolean;
+  /** The window of a `frames` list; absent: rows are not held. */
+  readonly batchMs?: number;
 }
 
 /** The ceiling of one message (characters), derived from the body cap native passed: a body byte can take 6 JSON characters. */
@@ -209,6 +217,15 @@ export function parseFrameCapture(
       );
     }
   }
+  const batch = get('frameBatchMs');
+  let batchMs = 0;
+  if (batch !== undefined && batch !== 0) {
+    if (typeof batch === 'number' && batch >= 1 && batch <= 250) {
+      batchMs = batch;
+    } else {
+      report('capture.frameBatchMs: 1 to 250');
+    }
+  }
   const sanitizer = get('captureNetworkDefaultSanitizer');
   return {
     transport,
@@ -219,6 +236,7 @@ export function parseFrameCapture(
     bodyWithoutType: get('captureNetworkBodyWithoutType') === true,
     sanitize: sanitizer !== false,
     captureResourceTiming: flag('captureResourceTiming', false),
+    batchMs: batchMs || undefined,
   };
 }
 
@@ -428,13 +446,17 @@ export function startFrameCapture(
   };
   let heldBefore: { id: string; payload: string; timestamp: number; raw: number } | undefined;
 
+  const list: FrameList | undefined = config.batchMs
+    ? createFrameList(global, config.batchMs, sink, frameId, timeOrigin, now, sinkError)
+    : undefined;
+
   const addEntry = (entry: CaptureDataEntry): void => {
     /* v8 ignore next 3 -- the network provider emits only `network` entries; this guards the contract */
     if (entry.type !== 'network') {
       return;
     }
     const data = entry.data as
-      | { id?: unknown; type?: unknown; mechanism?: unknown }
+      | { id?: unknown; type?: unknown; mechanism?: unknown; status?: unknown }
       | null
       | undefined;
     const id = typeof data?.id === 'string' ? data.id : '';
@@ -448,18 +470,34 @@ export function startFrameCapture(
       at: number = timestamp,
       sequence: number = seq,
       mono: number = now(),
-    ): string =>
-      encode(
-        frameMessage({
-          frameId,
-          seq: sequence,
-          timestamp: at,
-          mono,
-          timeOrigin,
-          payload: body,
-          redacted: config.sanitize,
-        }),
-      );
+    ): ListRow => {
+      const message = frameMessage({
+        frameId,
+        seq: sequence,
+        timestamp: at,
+        mono,
+        timeOrigin,
+        payload: body,
+        redacted: config.sanitize,
+      });
+      return [message, encode(message)];
+    };
+    // Hand the admitted row (or resource pair) to the list, or post it as it is.
+    const send = (first: ListRow, second?: ListRow): void => {
+      if (list !== undefined) {
+        list.add(
+          stage === 'complete' || stage === 'error' || stage === 'abort' || stage === 'close',
+          stage === 'error' || (data?.status as number) >= 400,
+          first,
+          second,
+        );
+        return;
+      }
+      sink.post(first[1]);
+      if (second !== undefined) {
+        sink.post(second[1]);
+      }
+    };
     if (mechanism === 'resource') {
       // A sub-resource PAIR (#831 R5): the provider emits the `before` and its `complete` back to back, so the `before` waits for its
       // `complete` and the two are admitted as a unit (lowest priority) and posted consecutively: nothing of this frame between them,
@@ -487,45 +525,44 @@ export function startFrameCapture(
       const mono = now();
       const first = build(before.payload, before.timestamp, seq, mono);
       const second = build(payload, timestamp, seq + 1, mono);
-      if (first.length > ceiling || second.length > ceiling) {
+      if (first[1].length > ceiling || second[1].length > ceiling) {
         reportOversize();
         return;
       }
-      if (!admission.admitResource(first.length + second.length)) {
+      if (!admission.admitResource(first[1].length + second[1].length)) {
         return;
       }
       seq += 2;
-      sink.post(first);
-      sink.post(second);
+      send(first, second);
       return;
     }
-    let message = build(payload);
+    let row = build(payload);
     // The ceiling bounds the WHOLE message (native limits the message, not the payload). A row over it that carries a body is re-sent
     // WITHOUT the body, marked the way the top frame marks an over-cap body (`body: null`, `no_body_reason: 'size_too_large'`, see
     // `gateNetworkBody` in @bugsee/protocol sanitize.ts): dropping it would leave an admitted request looking stuck.
-    if (message.length > ceiling) {
+    if (row[1].length > ceiling) {
       const stripped = withoutBody(payload);
       if (stripped !== undefined) {
-        message = build(stripped);
+        row = build(stripped);
       }
     }
     // Still over (headers of a response whose request nearly filled the ceiling): a REDUCED completion, never a dropped one.
-    if (message.length > ceiling) {
+    if (row[1].length > ceiling) {
       const reduced = reducedRow(payload);
       if (reduced !== undefined) {
-        message = build(reduced);
+        row = build(reduced);
       }
     }
-    if (message.length > ceiling) {
+    if (row[1].length > ceiling) {
       admission.refuse(id); // an unadmitted request whose first row cannot be sent is refused whole, at no cost to the budget
       reportOversize();
       return;
     }
-    if (!admission.admit(id, stage, message.length, STREAM_MECHANISMS.has(mechanism))) {
+    if (!admission.admit(id, stage, row[1].length, STREAM_MECHANISMS.has(mechanism))) {
       return;
     }
     seq++;
-    sink.post(message);
+    send(row);
   };
   // The network provider only ever calls `addEntry`; the rest of the aggregator contract and the operation dispatcher are
   // interface-completeness stubs it never reaches.
@@ -595,6 +632,7 @@ export function startFrameCapture(
       neverThrow(() => listener.removeEventListener?.('pagehide', flushHeld), sinkError);
       neverThrow(() => resourceTiming?.provider.stop(), sinkError);
       neverThrow(() => network.provider.stop(), sinkError);
+      neverThrow(() => list?.stop(), sinkError); // last: what the providers wrote on the way out leaves with it
     },
   };
 }

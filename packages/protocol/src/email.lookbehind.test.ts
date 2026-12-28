@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMAIL_ADDRESS, ROUTE_EMAIL_ADDRESS, redactEmails, replaceRouteEmails } from './email';
+import { emailAddress, redactEmails, replaceRouteEmails, routeEmailAddress } from './email';
 import { defaultClock } from './linear-time.test-helper';
 
 // The address rules used to look behind (`(?<![^…])`), which WebKit before 16.4 cannot parse. They consume the boundary character now
@@ -104,24 +104,24 @@ describe('the address rules without a lookbehind', () => {
     expect(changed).toBeGreaterThan(3000);
   });
 
-  it('EMAIL_ADDRESS finds the same addresses, at the same places, as the original (group 1 is the boundary, group 2 the address)', () => {
+  it('emailAddress() finds the same addresses, at the same places, as the original (group 1 is the boundary, group 2 the address)', () => {
     const next = rng(13);
     for (let i = 0; i < CASES; i++) {
       const text = generate(next, 14);
       const want = [...text.matchAll(REF_EMAIL)].map((m) => `${m.index}|${m[0]}`);
-      const got = [...text.matchAll(EMAIL_ADDRESS)].map(
+      const got = [...text.matchAll(emailAddress())].map(
         (m) => `${m.index + (m[1] as string).length}|${m[2]}`,
       );
       expect(got, JSON.stringify(text)).toEqual(want);
     }
   });
 
-  it('ROUTE_EMAIL_ADDRESS finds the same addresses, at the same places, as the original', () => {
+  it('routeEmailAddress() finds the same addresses, at the same places, as the original', () => {
     const next = rng(14);
     for (let i = 0; i < CASES; i++) {
       const text = generate(next, 14);
       const want = [...text.matchAll(REF_ROUTE)].map((m) => `${m.index}|${m[0]}`);
-      const got = [...text.matchAll(ROUTE_EMAIL_ADDRESS)].map(
+      const got = [...text.matchAll(routeEmailAddress())].map(
         (m) => `${m.index + (m[1] as string).length}|${m[2]}`,
       );
       expect(got, JSON.stringify(text)).toEqual(want);

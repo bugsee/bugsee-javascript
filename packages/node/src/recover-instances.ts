@@ -72,6 +72,11 @@ export interface RecoverInstancesOptions {
    * Absent → native recovery is skipped.
    */
   nativeCrashSource?: NativeCrashSource;
+  /**
+   * Only send what dead siblings had already staged: for a launch that keeps its capture in memory, or has its own capture store
+   * (#1006). Their raw capture, incidents still to rebuild and native dumps are left for a launch that recovers capture.
+   */
+  bundlesOnly?: boolean;
   /** Now (ms) for the heartbeat-staleness check and the recovered-blob TTL. Default Date.now. */
   now?: () => number;
   /** How long an alive-pid subtree may be heartbeat-stale before reclaim. Default DEFAULT_PATIENT_MS. */
@@ -164,6 +169,9 @@ async function drainBundles(
   }
 }
 
+const hasCrashpadMarker = (sub: string, onError?: (error: unknown) => void): boolean =>
+  createNodeCrashpadSessionMarkerStore(join(sub, 'incidents'), onError).read() !== undefined;
+
 /**
  * Everything after the bundle queues: the injected-queue reconciliation, native crashes, the marker leg,
  * and the remove-if-fully-drained check.
@@ -186,6 +194,20 @@ async function finishSubtree(
   // its markers are still here, and the two legs would otherwise report each of those incidents twice with
   // differing payloads. The callback takes only the blobs this sibling's markers cover.
   const ownQueueSkip = await options.reconcileOwnQueue?.(markers);
+
+  if (options.bundlesOnly === true) {
+    if (ownQueueSkip !== undefined && ownQueueSkip.size > 0 && !isCleanlyStopped(sub)) {
+      signalCrashEvidence(); // an injected queue holds this sibling's incident: taken now
+    }
+    if (
+      bundleStore.list().length === 0 &&
+      markers.list().length === 0 &&
+      !hasCrashpadMarker(sub, onError)
+    ) {
+      remove(sub);
+    }
+    return;
+  }
 
   const backend = createFileChunkBackend(createFsChunkStorage(join(sub, 'capture')), {
     generation: NO_GENERATION,
@@ -266,7 +288,11 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       onError(error);
     }
   };
-  /** The dead siblings this launch owns for the duration of the scan. */
+  /**
+   * The dead siblings this launch owns for the duration of the scan. A bundles-only scan owns those it will take nothing from too,
+   * until its uploads settle: a staged bundle in one subtree can cover a marker in another, so a launch that rebuilds incidents
+   * waits for its next run for them.
+   */
   const claimed: Array<{ sub: string; markers: ReportMarkerStore }> = [];
   for (const id of entries) {
     if (id === options.ownInstanceId || !INSTANCE_DIR.test(id)) {
@@ -316,9 +342,11 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
       const markers = createNodeReportMarkerStore(join(sub, 'incidents'), onError);
       claimed.push({ sub, markers });
       // Taken BEFORE delivery, which retires what it delivers.
+      // A bundles-only launch announces only what it takes: a marker it leaves would be announced again by every launch after it.
       if (
         !isCleanlyStopped(sub) &&
-        (markers.list().length > 0 || createNodeBundleStore(join(sub, 'pending')).list().length > 0)
+        ((options.bundlesOnly !== true && markers.list().length > 0) ||
+          createNodeBundleStore(join(sub, 'pending')).list().length > 0)
       ) {
         signalCrashEvidence();
       }
