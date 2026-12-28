@@ -172,12 +172,18 @@ describe('scripts/ci-local.sh runs what the CI `check` and `e2e` gates run', () 
   });
 
   it('its e2e part runs the command every e2e shard runs, unsharded', () => {
-    const shard = workflowRuns(yaml, 'e2e-suite').find((c) => c.run.includes('test:e2e'));
-    expect(shard?.run).toBe(
-      'pnpm exec turbo run test:e2e --filter=${{ matrix.package }} -- ${{ matrix.args }}',
-    );
+    // A shard builds its package's dependencies first and then runs the suite `--only` (#976, the turbo cache). Unsharded that
+    // is one `turbo run test:e2e`, which builds them itself (`test:e2e` depends on `^build`, held by ci-shards.test.ts).
+    const runs = workflowRuns(yaml, 'e2e-suite').map((c) => c.run);
+    expect(runs.filter((run) => run.includes('turbo run'))).toEqual([
+      'pnpm exec turbo run build --filter=${{ matrix.package }}^...',
+      'pnpm exec turbo run test:e2e --only --filter=${{ matrix.package }} -- ${{ matrix.args }}',
+    ]);
     expect(scriptE2e(script)).toBe(
-      (shard?.run as string).replace(' --filter=${{ matrix.package }} -- ${{ matrix.args }}', ''),
+      (runs.find((run) => run.includes('test:e2e')) as string).replace(
+        ' --only --filter=${{ matrix.package }} -- ${{ matrix.args }}',
+        '',
+      ),
     );
   });
 
