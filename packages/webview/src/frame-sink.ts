@@ -2,6 +2,7 @@ import { neverThrow } from '@bugsee/core';
 import { guardedSink } from '@bugsee/util';
 import { bindSink } from './pinned-bind';
 import { createSlotList } from './slot-list';
+import { droppedNow } from './unnested-sink';
 
 // The JS-to-native channel of a SUB-FRAME's capture rows (#828): the `BugseeFrame` sink, never `BugseeBridge`.
 //
@@ -59,7 +60,15 @@ export function createFrameSink(opts: {
   const clock = opts.now ?? ((): number => Date.now());
   let armed = false;
   let pinned: ((raw: string) => void) | undefined;
-  let reportedProbeError = false;
+  let reported = false;
+  // One report per sink, whether the look-up or the post throws: the page or a removed native listener can make either throw every time.
+  const report = (error: unknown): void => {
+    // A report that would be dropped (`onError` is running) does not use up the one of the sink.
+    if (!reported && !droppedNow(onError)) {
+      reported = true;
+      onError?.(error);
+    }
+  };
 
   const find = (): ((raw: string) => void) | undefined => {
     try {
@@ -74,11 +83,7 @@ export function createFrameSink(opts: {
         ? bindSink(handler.postMessage, handler)
         : undefined;
     } catch (error) {
-      // One report per sink: the page can make this getter throw on every post.
-      if (!reportedProbeError) {
-        reportedProbeError = true;
-        onError?.(error);
-      }
+      report(error);
       return undefined;
     }
   };
@@ -87,7 +92,7 @@ export function createFrameSink(opts: {
     try {
       sink(raw);
     } catch (error) {
-      onError?.(error);
+      report(error);
     }
   };
 
@@ -120,14 +125,21 @@ export function createFrameSink(opts: {
   // Rows buffered before the object exists are delivered when it appears, even if the frame never posts again (a frame that only
   // fetches at load). Bounded and quiet: giving up is not an error (the sink is one-way, silence means nothing).
   const retry = (): void => {
-    armed = false;
     pinned ??= find();
+    armed = false; // only now: a row posted from inside `onError` during the look-up must not start a second chain
     if (pinned !== undefined) {
       drain(pinned);
       return;
     }
-    if (ring.length > 0 && retries++ < RETRY_LIMIT && typeof timer === 'function') {
+    if (retries++ < RETRY_LIMIT && typeof timer === 'function') {
       armed = timer(retry, RETRY_MS) !== false;
+    } else {
+      // The round ended with no object: the held rows go (native may have taken its listener away). A later row starts a new round.
+      // With no timer, or one that throws, no round ends and the rows wait for the next post. A page `setTimeout` that calls at once
+      // ends the round inside that post, which drops the row there and then.
+      while (ring.length > 0) {
+        ring.removeAt(0);
+      }
     }
   };
 

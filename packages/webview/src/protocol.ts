@@ -208,7 +208,7 @@ export interface BlackoutMessage {
   readonly ts: number;
 }
 
-/** JS→native: teardown signal (pagehide / stop) so native can finalize. */
+/** JS→native: teardown signal, posted only by `stop()` (a hidden or unloaded page sends none), so native can finalize. */
 export interface ByeMessage {
   readonly b: number;
   readonly k: 'bye';
