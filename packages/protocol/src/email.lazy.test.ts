@@ -206,6 +206,16 @@ describe('building the address rules', () => {
     expect(route).toBe('/u/:email');
   });
 
+  it('still redacts when `Reflect.construct` was already broken at load', async () => {
+    vi.spyOn(Reflect, 'construct').mockImplementation(() => ({}));
+    const { email } = await load();
+    const redacted = email.redactEmails('ann@example.com');
+    const route = email.replaceRouteEmails('/u/ann%40example.com', ':email');
+    vi.restoreAllMocks();
+    expect(redacted).toBe('<redacted>');
+    expect(route).toBe('/u/:email');
+  });
+
   it('still redacts when the page replaces `String.prototype.includes` afterwards', () => {
     vi.spyOn(String.prototype, 'includes').mockReturnValue(false);
     const redacted = redactEmails('ann@example.com');

@@ -1,4 +1,3 @@
-import { ReflectConstruct } from '@bugsee/util';
 import { REDACTED } from './sensitive';
 
 // The rules are built at their first use, not at load: building their Unicode classes costs milliseconds of every start-up on a phone,
@@ -6,7 +5,7 @@ import { REDACTED } from './sensitive';
 const NativeRegExp = RegExp; // as at load: a replacement the page makes later does not reach the rules
 const lazyRule = (pattern: string): (() => RegExp) => {
   let rule: RegExp | undefined;
-  return () => (rule ??= ReflectConstruct(NativeRegExp, [pattern, 'gu']) as RegExp);
+  return () => (rule ??= new NativeRegExp(pattern, 'gu'));
 };
 // By index, not by a String method: one that a library had broken before this module loaded would let an address through.
 const mayHoldAddress = (text: string): boolean => {
