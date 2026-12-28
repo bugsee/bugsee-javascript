@@ -219,10 +219,11 @@ describe.each(ENGINES)('sandboxed frames without allow-scripts - real $name', (e
       await page.frames()[1]?.evaluate(() => window.scrollTo(0, 60));
       await page.evaluate(() => (document.getElementById('child') as HTMLElement).focus());
       const focused = expect.objectContaining({ ...WHOLE, type: 'text', focused: true });
-      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([focused]);
+      // the push first: a pull that reads the focus before the page has posted it takes over the focus listener's baseline, and no push follows
       await expect
         .poll(async () => (await secures()).at(-1), { timeout: 15_000 })
         .toEqual([focused]);
+      await expect.poll(snapshot, { timeout: 15_000 }).toEqual([focused]);
       await page.evaluate(() => (document.getElementById('child') as HTMLElement).blur());
       await expect
         .poll(async () => (await secures()).at(-1), { timeout: 15_000 })
