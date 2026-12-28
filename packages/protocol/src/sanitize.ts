@@ -179,20 +179,93 @@ export function sanitizeParams(
  * types, never key names) plus a backend contract — not a walk.
  */
 export function sanitizeJson(value: unknown, options?: ShapeRedactionOptions): unknown {
+  return redactValue(value, options, 0, { count: 0 });
+}
+
+/** How many layers of JSON carried as text are opened (a gateway's `body`, a form field); deeper is read as text. */
+const CARRIED_DEPTH = 2;
+
+/** What was changed below a value, so that a carried text is written again only when something in it was. */
+interface Changes {
+  count: number;
+}
+
+/** {@link sanitizeJson} at `level` layers of carried text. */
+function redactValue(
+  value: unknown,
+  options: ShapeRedactionOptions | undefined,
+  level: number,
+  changes: Changes,
+): unknown {
   if (typeof value === 'string') {
-    return redactShapes(value, options);
+    const out = redactString(value, options, level);
+    if (out !== value) {
+      changes.count += 1;
+    }
+    return out;
   }
   if (ArrayIsArray(value)) {
-    return value.map((item) => sanitizeJson(item, options));
+    return value.map((item) => redactValue(item, options, level, changes));
   }
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = ObjectCreate(null);
     for (const [key, val] of ObjectEntries(value)) {
-      out[key] = isSensitiveKey(key) ? REDACTED : sanitizeJson(val, options);
+      if (isSensitiveKey(key)) {
+        out[key] = REDACTED; // whole, and never opened
+        changes.count += 1;
+      } else {
+        out[key] = redactValue(val, options, level, changes);
+      }
     }
     return out;
   }
   return value;
+}
+
+/**
+ * A string value: one that is itself JSON gets what a body gets. It is written again only if something in it was redacted, so that
+ * otherwise its bytes (spacing, long numbers) stay. One that cannot be read, or sits past {@link CARRIED_DEPTH}, and names a sensitive key
+ * is masked as a whole, that value only.
+ */
+function redactString(
+  text: string,
+  options: ShapeRedactionOptions | undefined,
+  level: number,
+): string {
+  const json = text.trimStart(); // (blanks and a byte-order mark)
+  const first = json[0];
+  if (first !== '{' && first !== '[' && first !== '"') {
+    return redactShapes(text, options);
+  }
+  if (level < CARRIED_DEPTH) {
+    let parsed: unknown;
+    let read = true;
+    try {
+      parsed = JSONParse(json);
+    } catch {
+      read = false;
+    }
+    if (read) {
+      const changes: Changes = { count: 0 };
+      const redacted = redactValue(parsed, options, level + 1, changes);
+      return redactShapes(changes.count > 0 ? JSONStringify(redacted) : text, options);
+    }
+  }
+  return namesSensitiveKey(text) ? REDACTED : redactShapes(text, options);
+}
+
+/** Every run of backslashes as one: what follows looks behind no run, so it stays linear. */
+const oneBackslash = (text: string): string => text.replace(/\\+/g, '\\');
+
+/** Whether `text`, escaped any number of times, holds a sensitive key: the escapes are taken off before looking. */
+function namesSensitiveKey(text: string): boolean {
+  const bare = oneBackslash(text)
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_escape, hex: string) =>
+      StringFromCharCode(NumberParseInt(hex, 16)),
+    )
+    .replace(/\\[nrt]/g, '\n')
+    .replace(/\\/g, '');
+  return holdsLongSensitiveKey(bare) || someSensitiveKey(bare, () => true);
 }
 
 /**
@@ -273,7 +346,8 @@ const LONG_KEY_PART = /\\[\s\S]|(["'])(\s*:)?|[\w$-]{129,}(\s*:)?/g;
 /** Whether a key too long for {@link ANY_KEY} is a sensitive one: the text between two quotes of a kind, or one long bare word. */
 function holdsLongSensitiveKey(body: string): boolean {
   const opened: Record<string, number> = ObjectCreate(null);
-  for (const part of body.matchAll(LONG_KEY_PART)) {
+  const parts = new RegExp(LONG_KEY_PART);
+  for (let part = parts.exec(body); part !== null; part = parts.exec(body)) {
     const [text, quote, quoteColon, bareColon] = part;
     let key: string | undefined;
     if (quote !== undefined) {
@@ -310,16 +384,16 @@ function endsFlat(body: string, at: number): boolean {
 }
 
 /**
- * Whether the pair pass cannot be sure of the value of some sensitive key: it does not see the key (no `{` or `,` before it, a dash in a
- * bare one), or the value is not a whole flat one with a next pair or a closing bracket after it (an object, a list, a string that never
- * ends, text left behind).
+ * Whether `matches` holds for some sensitive key of JSON-shaped text: quoted anywhere, or bare after `{` `,`, a comment's end, at the
+ * start of the text or of a line (a word and a colon in running text is no key).
  */
-function holdsUnmaskable(body: string): boolean {
-  if (holdsLongSensitiveKey(body)) {
-    return true;
-  }
-  ANY_KEY.lastIndex = 0;
-  for (let found = ANY_KEY.exec(body); found !== null; found = ANY_KEY.exec(body)) {
+function someSensitiveKey(
+  body: string,
+  matches: (opens: boolean, bare: string | undefined, valueAt: number) => boolean,
+): boolean {
+  // (its own regex state: a match may run while another walk is under way)
+  const keys = new RegExp(ANY_KEY);
+  for (let found = keys.exec(body); found !== null; found = keys.exec(body)) {
     const bare = found[3];
     if (!isSensitiveJsonKey((found[1] ?? found[2] ?? bare) as string)) {
       continue;
@@ -330,16 +404,40 @@ function holdsUnmaskable(body: string): boolean {
     }
     const before = body[at];
     const opens = before === '{' || before === ',';
-    // a word and a colon in running text is no key: a bare one counts after `{` `,`, a comment's end, at the start of the body or a line
     const running = !opens && at >= 0 && before !== '/';
     if (bare !== undefined && running && !body.slice(at + 1, found.index).includes('\n')) {
       continue;
     }
-    if (!opens || bare?.includes('-') === true || !endsFlat(body, ANY_KEY.lastIndex)) {
+    if (matches(opens, bare, keys.lastIndex)) {
       return true;
     }
   }
   return false;
+}
+
+/** A sensitive key inside text carried in the body: its quotes are escaped. Looked for after {@link oneBackslash}. */
+const ESCAPED_KEY = /\\["']((?:[^"'\\\n]|\\u[0-9a-fA-F]{4}){0,128})\\["']\s*:/g;
+
+/**
+ * Whether the pair pass cannot be sure of the value of some sensitive key: it does not see the key (no `{` or `,` before it, a dash in a
+ * bare one, inside a carried text), or the value is not a whole flat one with a next pair or a closing bracket after it (an object, a
+ * list, a string that never ends, text left behind).
+ */
+function holdsUnmaskable(body: string): boolean {
+  const carried = oneBackslash(body);
+  const escaped = new RegExp(ESCAPED_KEY);
+  for (let found = escaped.exec(carried); found !== null; found = escaped.exec(carried)) {
+    if (isSensitiveJsonKey(found[1] as string)) {
+      return true;
+    }
+  }
+  return (
+    holdsLongSensitiveKey(body) ||
+    someSensitiveKey(
+      body,
+      (opens, bare, valueAt) => !opens || bare?.includes('-') === true || !endsFlat(body, valueAt),
+    )
+  );
 }
 
 /** Sanitize an NDJSON body line by line, or undefined when it is not NDJSON. */
@@ -539,7 +637,11 @@ function partName(headers: string): string | undefined {
  * shipped its password verbatim through every textual pass. Split on the boundary rather than matched with
  * a regex, so a large body cannot backtrack.
  */
-function redactMultipart(body: string, contentType: string | undefined): string | undefined {
+function redactMultipart(
+  body: string,
+  contentType: string | undefined,
+  options?: ShapeRedactionOptions,
+): string | undefined {
   const declared = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType ?? '');
   // The Content-Type is the authority, but a captured body sometimes arrives without one; the first line of
   // a multipart body IS the delimiter, so sniff it rather than give up and ship the value. `firstLine` must
@@ -571,14 +673,19 @@ function redactMultipart(body: string, contentType: string | undefined): string 
     }
     const gap = sep === crlf ? 4 : 2;
     const name = partName(part.slice(0, sep));
-    if (name === undefined || !isSensitiveUrlKey(name)) {
-      return part;
-    }
-    changed = true;
     const value = part.slice(sep + gap);
     // Keep the line break that separates the value from the next boundary — framing, not content.
     const trailing = value.endsWith('\r\n') ? '\r\n' : value.endsWith('\n') ? '\n' : '';
-    return `${part.slice(0, sep)}${part.slice(sep, sep + gap)}${REDACTED}${trailing}`;
+    let redacted = REDACTED;
+    if (name === undefined || !isSensitiveUrlKey(name)) {
+      const content = value.slice(0, value.length - trailing.length);
+      redacted = redactString(content, options, 0); // a field that carries JSON
+      if (redacted === redactShapes(content, options)) {
+        return part;
+      }
+    }
+    changed = true;
+    return `${part.slice(0, sep)}${part.slice(sep, sep + gap)}${redacted}${trailing}`;
   });
   return changed ? out.join(delimiter) : undefined;
 }
@@ -643,12 +750,48 @@ export function sanitizeBody(
       return redactShapes(xml, options);
     }
   }
-  const multipart = redactMultipart(body, contentType) ?? body;
+  const multipart = redactMultipart(body, contentType, options) ?? body;
   // `code=` / `key=` are credentials in a declared form body (an OAuth token exchange), but only text elsewhere.
+  const declared = isFormContentType(contentType);
+  const pairs = redactFormBody(multipart, declared);
   return redactShapes(
-    redactSensitiveColonLines(redactFormBody(multipart, isFormContentType(contentType))),
+    redactSensitiveColonLines(declared ? redactCarriedFields(pairs, options) : pairs),
     options,
   );
+}
+
+/** `text` with its percent escapes read, or as it is where they cannot be. */
+function formDecoded(text: string): string {
+  try {
+    return decodeURIComponent(text.replace(/\+/g, ' '));
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * The fields of a declared form that carry JSON, treated as {@link redactString} treats a string; written again (encoded as they came) only
+ * when changed. A piece that is no field but names a sensitive key (raw JSON cut at its `&`) is masked.
+ */
+function redactCarriedFields(body: string, options?: ShapeRedactionOptions): string {
+  return body
+    .split('&')
+    .map((field) => {
+      const equals = field.indexOf('=');
+      const value = field.slice(equals + 1);
+      const decoded = formDecoded(value);
+      if (equals < 0) {
+        return namesSensitiveKey(decoded) ? REDACTED : field;
+      }
+      const redacted = redactString(decoded, options, 0);
+      // (a change the shape pass alone would make is left to that pass, which runs on the body as it came)
+      if (redacted === redactShapes(decoded, options)) {
+        return field;
+      }
+      const encoded = value === decoded ? redacted : encodeURIComponent(redacted);
+      return field.slice(0, equals + 1) + encoded;
+    })
+    .join('&');
 }
 
 /** A declared `application/x-www-form-urlencoded` body (`;`-parameters ignored). */

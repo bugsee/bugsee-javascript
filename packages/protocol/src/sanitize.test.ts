@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   contentTypeOf,
@@ -1366,5 +1367,173 @@ describe('sanitizeBody — unparseable JSON, case by case', () => {
     ],
   ])('%s', (_case, body, out) => {
     expect(sanitizeBody(body, 'application/json')).toBe(out);
+  });
+});
+
+// JSON carried as text: a string value or a form field that is itself JSON gets the same treatment (#960).
+describe('sanitizeBody — JSON carried inside a body', () => {
+  const R = REDACTED;
+  const secret = { password: 'p4ss' };
+  const wrapped = (levels: number): string => {
+    let body = JSON.stringify(secret);
+    for (let i = 0; i < levels; i += 1) body = JSON.stringify({ body });
+    return body;
+  };
+  const json = (body: string): string => sanitizeBody(body, 'application/json');
+  const form = (body: string): string => sanitizeBody(body, 'application/x-www-form-urlencoded');
+
+  it.each([1, 2])('redacts the value precisely %i level(s) down', (levels) => {
+    let expected = JSON.stringify({ password: R });
+    for (let i = 0; i < levels; i += 1) expected = JSON.stringify({ body: expected });
+    expect(json(wrapped(levels))).toBe(expected);
+  });
+
+  it.each([3, 4, 5])('masks the text it does not open, %i levels down', (levels) => {
+    const expected = JSON.stringify({
+      body: JSON.stringify({ body: JSON.stringify({ body: R }) }),
+    });
+    expect(json(wrapped(levels))).toBe(expected);
+  });
+
+  it.each([
+    1, 3, 5,
+  ])('keeps what holds no sensitive key byte for byte, %i level(s) down', (levels) => {
+    let body = '{ "n": 12345678901234567890 , "a": [1.50] }';
+    for (let i = 0; i < levels; i += 1) body = JSON.stringify({ body });
+    expect(json(body)).toBe(body);
+  });
+
+  it.each([
+    ['in an array of strings', JSON.stringify({ l: ['x', JSON.stringify(secret)] })],
+    ['with blanks in front', JSON.stringify({ b: `  \n\t${JSON.stringify(secret)}` })],
+    ['with a byte-order mark in front', JSON.stringify({ b: `\uFEFF${JSON.stringify(secret)}` })],
+    ['as the whole body, encoded once', JSON.stringify(JSON.stringify(secret))],
+    ['as a list', JSON.stringify({ b: JSON.stringify([secret]) })],
+    ['unparseable', JSON.stringify({ b: '{"password":"p4ss",}' })],
+    ['unparseable, under an escaped key', JSON.stringify({ b: '{"pass\\u0077ord":"p4ss",}' })],
+    ['unparseable, a bare key', JSON.stringify({ b: '{password: "p4ss"}' })],
+    ['in an unparseable body', `{"b":${JSON.stringify(JSON.stringify(secret))},}`],
+    ['under a very long key', JSON.stringify({ b: `{"password_${'x'.repeat(130)}":"p4ss",}` })],
+    ['in an unparseable body, escaped twice', `{"b":${JSON.stringify(wrapped(1))},}`],
+  ])('does not send the secret %s', (_case, body) => {
+    const out = json(body);
+    expect(out).not.toContain('p4ss');
+    expect(out).toContain('redacted');
+  });
+
+  it('masks only the value it cannot read', () => {
+    expect(json(JSON.stringify({ a: 1, b: '{"password":"p4ss",}' }))).toBe(
+      JSON.stringify({ a: 1, b: R }),
+    );
+  });
+
+  it('works on every line of NDJSON', () => {
+    const line = JSON.stringify({ b: JSON.stringify(secret) });
+    const clean = JSON.stringify({ b: JSON.stringify({ password: R }) });
+    expect(sanitizeBody(`${line}\n${line}`, 'application/x-ndjson')).toBe(`${clean}\n${clean}`);
+  });
+
+  it('does not open the value of a sensitive key', () => {
+    expect(json(JSON.stringify({ password: JSON.stringify({ a: 1 }) }))).toBe(
+      JSON.stringify({ password: R }),
+    );
+  });
+
+  it('applies the shape options inside as outside', () => {
+    const card = '4111 1111 1111 1111';
+    const body = JSON.stringify({ a: card, b: JSON.stringify({ a: card }) });
+    for (const options of [undefined, { creditCards: true }]) {
+      const out = sanitizeBody(body, 'application/json', options);
+      const outside = JSON.parse(out).a as string;
+      expect(JSON.parse(JSON.parse(out).b).a).toBe(outside);
+    }
+  });
+
+  it('leaves ordinary text that only looks like JSON', () => {
+    const body = JSON.stringify({ a: '[INFO] started', b: '{not json', c: '"quoted" word' });
+    expect(json(body)).toBe(body);
+  });
+
+  it.each([
+    [
+      'encoded',
+      `a=1&payload=${encodeURIComponent(JSON.stringify(secret))}&z=2`,
+      `a=1&payload=${encodeURIComponent(JSON.stringify({ password: R }))}&z=2`,
+    ],
+    [
+      'with plus for blank',
+      `payload=%7B%22password%22%3A+%22p4ss%22%7D`,
+      `payload=${encodeURIComponent(JSON.stringify({ password: R }))}`,
+    ],
+    ['raw', `payload=${JSON.stringify(secret)}`, `payload=${JSON.stringify({ password: R })}`],
+    ['nothing sensitive', 'payload=%7B+%22a%22%3A1+%7D&x=%zz', 'payload=%7B+%22a%22%3A1+%7D&x=%zz'],
+    [
+      'under a sensitive name',
+      `password=${encodeURIComponent('{"a":1}')}`,
+      'password=%3Credacted%3E',
+    ],
+    ['raw, cut by an ampersand inside', 'p={"n":"a&b","password":"p4ss"}', `p={"n":"a&${R}`],
+    ['a name alone', 'payload&a=1', 'payload&a=1'],
+  ])('treats a form field the same: %s', (_case, body, out) => {
+    expect(form(body)).toBe(out);
+  });
+
+  it('treats a multipart part that has no name the same', () => {
+    const body = `--B\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(secret)}\r\n--B--\r\n`;
+    expect(sanitizeBody(body, 'multipart/mixed; boundary=B')).toBe(body.replace('p4ss', R));
+  });
+
+  it('treats a multipart field the same', () => {
+    const body = `--B\r\nContent-Disposition: form-data; name="payload"\r\n\r\n${JSON.stringify(secret)}\r\n--B--\r\n`;
+    expect(sanitizeBody(body, 'multipart/form-data; boundary=B')).toBe(body.replace('p4ss', R));
+  });
+
+  it.each([
+    ['in a carried text', (n: number) => JSON.stringify({ a: `{${'\\'.repeat(n)}` })],
+    ['in an unparseable body', (n: number) => `{"a":"${'\\'.repeat(n)}`],
+    [
+      'many carried texts',
+      (n: number) => JSON.stringify(Array.from({ length: n / 16 }, () => '{"a":1,')),
+    ],
+  ])(
+    'stays linear on long runs of backslashes and many texts: %s',
+    (_what, build) => {
+      expectLinearIn(
+        build,
+        (body) => {
+          json(body);
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+
+  it('leaves a body with nothing to redact as it was, whatever text it carries (property)', () => {
+    const leaf = fc.oneof(
+      fc.integer(),
+      fc.boolean(),
+      fc.constant(null),
+      fc.stringMatching(/^[a-z {}\[\]":,.\\]{0,20}$/),
+    );
+    const key = fc.constantFrom('a', 'b', 'items', 'body');
+    const { doc } = fc.letrec((tie) => ({
+      doc: fc.oneof(
+        { depthSize: 'small' },
+        leaf,
+        fc.array(tie('doc'), { maxLength: 3 }),
+        fc.dictionary(key, tie('doc'), { maxKeys: 3 }),
+        tie('doc').map((inner) => JSON.stringify(inner)),
+        tie('doc').map((inner) => ` ${JSON.stringify(inner, null, 1)}`),
+      ),
+    }));
+    fc.assert(
+      fc.property(doc, (value) => {
+        const body = JSON.stringify({ value });
+        expect(json(body)).toBe(body);
+        expect(form(`f=${encodeURIComponent(body)}`)).toBe(`f=${encodeURIComponent(body)}`);
+      }),
+      { numRuns: 500 },
+    );
   });
 });
