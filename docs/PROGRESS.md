@@ -6,6 +6,30 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-28 — replay: newly masked text stays masked when a library replaces `Array.from` late (#970)
+
+Prototype.js 1.6 / 1.7 loaded after the recorder left a time-sliced snapshot with no changed node to re-mask, so newly masked text was recorded in clear. The recorder (rrweb fork P32) takes `Array.from` at load, checked by behaviour, and uses its own loop when it was already replaced; importing `@rrweb/utils` changes nothing on the page. Vendored in #981 (`record.js` 193,167 B raw / 61,095 gzip, P1-P32). Real-browser test: `replay-late-library.browser.e2e.ts`.
+
+## 2026-12-28 — webview: moved frame elements are watched (#913, second step)
+
+A stylesheet edit by script that moves an `<iframe>` leaves no DOM record, so its secure areas stayed in the old place. The composer runs the secure watch over the frame elements its last composition masked, under the same hold while the document scrolls; a native pull follows the frames too (#964). Not measured on iOS. One WebKit case in `webview-scripted-moves` missed a push once in CI; no repeat in about 1,600 runs, cause open (#979).
+
+## 2026-12-28 — redaction: JSON carried as text inside a body (#960)
+
+A string value, a form name or value, or a multipart part that is itself JSON gets what a body gets: opened at most two layers deep and written again only if something in it was redacted. Unreadable or deeper carried JSON that names a sensitive key is masked (#977). Still sent as before: the cases listed under "Not done" in #977.
+
+## 2026-12-28 — webview: size limits after this round of changes
+
+Checked at 335cd548e: every bundle limit is within about 2 KiB of the measured size (sub-frame masking-only raw about 2.4 KiB), so none was lowered.
+
+## 2026-12-28 — webview: the top frame posts one `secure` message per pull (#962)
+
+While one is unanswered (at most 500 ms) it neither composes nor posts for a change; `snapshot()` does that work. A held-back change with no pull is signalled again 0.5, 1.5 and 3.5 s after the first signal. Fail-closed answers, the `snapshot` command and a persisted `pageshow` are not held, and nothing is held before a page timer has run. Android 14 / WebView 159, 20 iframes: 5.8 filled and 2 empty messages per load instead of 97.7 and 3, load 1657 ms instead of 2186 (#973). The browser suites' fake host now pulls on each `secure` (`NATIVE_PULLS` in `webview-shipped.ts`); a suite that uses `setContent` must evaluate it again.
+
+## 2026-12-28 — a body that cannot be redacted is dropped; old libraries on the page (#912, #935)
+
+A JSON-shaped network body that could not be parsed or walked was sent as it was, secrets included; it is now replaced whole, or only its values are masked where the text rule sees every key (#959). Prototype.js 1.5 / 1.6.0.3 replace `Array.prototype.reduce`, which lost crash reports, and old libraries' `toJSON` on built-in prototypes changed what was sent: the calls are loops, and such a `toJSON` is stood in for while we serialize.
+
 ## 2026-12-28 — webview: a masking-only sub-frame script (#927, option 1)
 
 `bugsee-webview-frame-mask.iife.js` (#966) has the same `BugseeWebViewFrame.launch` global and masking code as the full sub-frame script and no network capture: 49,879 B raw / 18,972 gzip against 106,865 / 39,199. Given `capture`, it reports through `onError` and does not start it. Exported as `./frame-mask-iife` (+ `.sha256`), `files.frameMask` in the release manifest. For hosts that do not capture network traffic in frames.
