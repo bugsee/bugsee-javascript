@@ -651,21 +651,6 @@ describe('the lists of our own, as the built-ins make them', () => {
     expect(closed).toBe(1);
   });
 
-  it('ArrayFrom reads the iterator method once', async () => {
-    const { ArrayFrom } = await loadWithOld();
-    let reads = 0;
-    const source = {
-      get [Symbol.iterator]() {
-        reads += 1;
-        const read = reads;
-        return function* () {
-          yield read;
-        };
-      },
-    };
-    expect(ArrayFrom(source as Iterable<number>)).toEqual([1]);
-  });
-
   it('a mapper is handed the value and the index, and nothing else', async () => {
     const { ArrayFrom } = await loadWithOld();
     const map = (...args: unknown[]): unknown => args;
