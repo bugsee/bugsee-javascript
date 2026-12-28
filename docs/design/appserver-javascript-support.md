@@ -5,7 +5,7 @@ Status: **Design (Draft v1)** — 2026-07-13. Implementation-ready. Grounds the 
 workers, edge) — not just Electron. Companion to `docs/design/javascript-application-type.md` (the umbrella
 model + cross-repo picture) and `docs/design/electron-native-crashes.md` (the native-minidump crash type).
 
-> Provenance: a read-only survey of the appserver (`/Users/alexeykarimov/Projects/Bugsee/appserver`,
+> Provenance: a read-only survey of the appserver (`<bugsee>/appserver`,
 > Node/Fastify/Mongo/S3). File:line refs are as-surveyed 2026-07-13; re-confirm at slice time. The worker
 > side (JS-exception sourcemap symbolication + native minidump processing + the Electron system-symbol
 > ingestion job) is already **built + on worker master** — see `javascript-application-type.md` §5.2 + the

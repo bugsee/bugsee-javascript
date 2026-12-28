@@ -183,7 +183,7 @@ function tripleEnd(sql: string, start: number): number {
   const triple = sql.slice(start, start + 3);
   for (let i = start + 3; i < sql.length; i++) {
     if (sql[i] === '\\') i++;
-    else if (sql.startsWith(triple, i)) return i + 3;
+    else if (sql.slice(i, i + triple.length) === triple) return i + 3;
   }
   return -1;
 }
@@ -277,7 +277,7 @@ function scan(statement: string, dialect: Dialect): Scan {
     } else if (
       dialect.tripleQuotes &&
       (ch === "'" || ch === '"') &&
-      statement.startsWith(ch.repeat(3), i)
+      statement.slice(i, i + 3) === ch.repeat(3)
     ) {
       const end = tripleEnd(statement, i);
       put('?', i);

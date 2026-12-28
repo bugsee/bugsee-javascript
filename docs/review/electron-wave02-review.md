@@ -347,6 +347,6 @@ copies of the same set — which would also close SEV3 #6 by construction.
 ---
 
 *All probes ran under
-`/private/tmp/claude-501/-Users-alexeykarimov-Projects-Bugsee-javascript/c4cf2d48-d332-4f71-bb1b-c03e6e5793ea/scratchpad`.
+`<scratch directory>`.
 No file outside that directory was written; no real home-directory file was touched. Scratch test
 files were deleted and `git status --short` verified empty.*

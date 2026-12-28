@@ -711,7 +711,8 @@ export function createIdbChunkBackend(
             `bugsee: IndexedDB made no progress for ${stallMs} ms; the queued writes are served from memory`,
           );
         }
-        for (const [index, { ref, count, lane }] of frozen.entries()) {
+        for (let index = 0; index < frozen.length; index += 1) {
+          const { ref, count, lane } = frozen[index] as (typeof frozen)[number];
           if (released) {
             return; // the consumer let go between parts: read nothing more
           }
@@ -804,7 +805,8 @@ export function createIdbChunkBackend(
         // What the medium is not needed for: records still queued for it or refused by it (see `unlanded`).
         inMemory(): Map<FileType, StoredEntry[]> {
           const out: StoredEntry[] = [];
-          for (const [index, { count }] of frozen.entries()) {
+          for (let index = 0; index < frozen.length; index += 1) {
+            const { count } = frozen[index] as (typeof frozen)[number];
             for (const { record } of heldFor(index, count)) {
               out.push(record);
             }
