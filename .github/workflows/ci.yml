@@ -514,8 +514,14 @@ jobs:
       - name: Free the harness ports
         run: scripts/free-e2e-ports.sh
 
+      # Built on their own, with no arguments: what follows `--` enters the hash of every turbo task, so the one-command form
+      # missed the cache for every dependency in every shard (30 builds, about 50 s). The restored entries are the `typecheck`
+      # job's, of this commit or of an earlier one.
+      - name: Build the suite's dependencies (turbo)
+        run: pnpm exec turbo run build --filter=${{ matrix.package }}^...
+
       - name: E2E suites (turbo run test:e2e)
-        run: pnpm exec turbo run test:e2e --filter=${{ matrix.package }} -- ${{ matrix.args }}
+        run: pnpm exec turbo run test:e2e --only --filter=${{ matrix.package }} -- ${{ matrix.args }}
 
       # `always()` so a CANCELLED or failed run cleans up after itself instead of leaving
       # the mess for whoever runs next — which is the run that would get blamed for it.
