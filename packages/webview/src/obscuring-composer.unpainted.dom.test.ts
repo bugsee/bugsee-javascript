@@ -452,7 +452,7 @@ describe("a parent and a frame script's unpainted document (#965)", () => {
       const frame = document.createElement('iframe');
       const read = vi.fn(() => null);
       Object.defineProperty(frame, 'contentWindow', { get: read });
-      frame.src = 'http://example.test/x';
+      frame.src = 'https://example.test/x';
       document.body.appendChild(frame);
       frame.dispatchEvent(new Event('error'));
       try {
