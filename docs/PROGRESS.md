@@ -36,9 +36,9 @@ A JSON-shaped network body that could not be parsed or walked was sent as it was
 
 ## 2026-12-28 — webview: cheaper latching of replaced password fields (#955, #968)
 
-The masking path walks record and node lists by index, with the platform's `NodeList` length (#955). While the obscuring source observes, it covers the browser's latch watch (`core/src/sensitive-latch-cover.ts`), so a replaced field is latched once (#968). The source must stay a superset: the watch still latches what is queued when a cover begins or ends, anything outside the document tree, every drain, and everything from an observer that cannot be drained; the source hands it each shadow root. Latch time on an Android phone, ms per load: 57 to 30 (#955) to 20 (#968, measured before its last fixes).
+The masking path walks record and node lists by index, with the platform's `NodeList` length (#955). While the obscuring source observes, it covers the browser's latch watch (`core/src/sensitive-latch-cover.ts`), so a replaced field is latched once (#968). The source must stay a superset: the watch still latches what is queued when a cover begins or ends, anything outside the document tree, every drain, and everything from an observer that cannot be drained; the source hands it each shadow root. Latch time on an Android phone, ms per load: about 57 to 30 (#955) to 20 (#968), measured on stand-in versions of both, not on the merged code.
 
-**Tried and dropped, do not try again without new evidence** (Android, load ms, ordinary page / 80 rows: base 616 / 527, #955+#968 584 / 516, beta.11 554 / 496):
+**Tried and dropped, do not try again without new evidence** (Android, load ms, ordinary page / 80 rows: base 616 / 527, #955+#968 584 / 516, beta.11 554 / 496; the 584 / 516 are stand-in versions of the two built on the #943 branch, not the merged code, so approximate):
 
 - A lazy log of added nodes for the latch: 581 / 514, nothing measurable, and opening it costs its own time.
 - Skipping the frame re-check on `load` of a non-frame element: nothing measurable.

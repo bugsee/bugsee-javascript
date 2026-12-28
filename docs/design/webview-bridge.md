@@ -147,7 +147,8 @@ the wrong `k`.
   high-volume; one bridge hop beats N). **`batch` carries `entry` messages ONLY** — never `report`s (reports are
   rare + gated, so they cross individually).
 - **`report`** (gated by D5) — carries the serialized `ReportingRequest` in `p` so native opens a bug/crash.
-- **`bye`** — JS signals teardown (pagehide/stop) so native can finalize.
+- **`bye`** — JS signals teardown so native can finalize. Posted only by `stop()`; a page that is hidden or unloaded
+  sends none.
 
 **Incident model native MUST implement (entry ↔ report correlation — decide before the slice-8 receiver).**
 A detected incident / `logException` produces, in the SAME session, a `t:"crash"` **`entry`** (ALWAYS — the
@@ -257,7 +258,8 @@ fallback; the 1-entry-at-a-time vs `batch` choice is the SDK's, transparent to n
 
 Inject at document-start → JS `hello` → native `control({config, session, timeBase})`. Re-inject + re-handshake
 on full navigation (the Android bootstrap guards on `'BugseeWebView' in window`; the iOS one evaluates the bundle unguarded, see below); SPA route changes are tracked in-SDK
-(Navigation API). `pagehide` → JS flush + `bye`; native `flush`/`stop` before `WebView.destroy()`. Native app
+(Navigation API). `pagehide` → JS hands over the held sub-resource rows, and sends no `bye`
+(only `stop()` does); native `flush`/`stop` before `WebView.destroy()`. Native app
 background → `pause`; foreground → `resume`; native session rotation → `setSession`.
 
 **A page that rewrites its document** (`document.open()` / `document.write()` on a loaded document / `document.close()`). Measured in
