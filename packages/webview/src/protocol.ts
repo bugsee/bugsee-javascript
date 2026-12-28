@@ -178,6 +178,8 @@ export interface ReportMessage {
 export interface BatchMessage {
   readonly b: number;
   readonly k: 'batch';
+  /** Present only when every element is a network entry. */
+  readonly t?: 'network';
   readonly e: readonly EntryMessage[];
 }
 

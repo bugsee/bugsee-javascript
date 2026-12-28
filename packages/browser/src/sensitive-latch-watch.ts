@@ -1,11 +1,11 @@
 import {
   latchSensitiveReplacements,
   latchSensitiveTypeFlip,
+  listLength,
   openShadowRootsIn,
   type ReplacementRecord,
   type TypeFlipRecord,
 } from '@bugsee/core';
-import { ArrayFrom } from '@bugsee/util';
 import { hostGlobal, hostRead } from './host-global';
 
 // The browser side of the show-password latch (the set itself and its one definition of "sensitive" live in
@@ -84,11 +84,15 @@ const observeShadowRoots = (watch: Watch, node: unknown): void => {
 };
 
 const latchAll = (records: readonly WatchRecord[], watch: Watch): void => {
-  for (const record of ArrayFrom(records)) latchSensitiveTypeFlip(record);
-  latchSensitiveReplacements(ArrayFrom(records));
+  // By index, here and below: a page may replace how a list iterates (#907).
+  for (let r = 0; r < records.length; r += 1) latchSensitiveTypeFlip(records[r] as WatchRecord);
+  latchSensitiveReplacements(records);
   let looked = 0;
-  for (const record of ArrayFrom(records)) {
-    for (const added of ArrayFrom(record.addedNodes ?? [])) {
+  for (let r = 0; r < records.length; r += 1) {
+    const came = (records[r] as WatchRecord).addedNodes ?? [];
+    const count = listLength(came);
+    for (let a = 0; a < count; a += 1) {
+      const added = came[a];
       if (looked >= MAX_ADDED_LOOKED) return; // a bounded cost per delivery: a huge render is left to the read-time latch
       looked += 1;
       observeShadowRoots(watch, added);

@@ -102,7 +102,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     if (outDir) rmSync(outDir, { recursive: true, force: true });
   });
 
-  async function boot(page: Page, html?: string): Promise<void> {
+  async function boot(page: Page, html?: string, frameScript = true): Promise<void> {
     if (html !== undefined) await page.setContent(html);
     await page.evaluate(() => {
       const w = window as unknown as {
@@ -135,7 +135,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         't',
       ),
     );
-    for (const child of page.frames().slice(1)) {
+    for (const child of frameScript ? page.frames().slice(1) : []) {
       await child.addScriptTag({ content: frameShipped.code });
       await child.evaluate(() =>
         (
@@ -271,6 +271,172 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
     follows(await pulled(page), { top: 280, left: 60, right: 160, bottom: 310 });
     release();
     await page.close();
+  });
+
+  // #953: observers rebuilt under a scrolling document delay the mask, and each scroll event collects anyway.
+  describe("while a sub-frame's own document scrolls", () => {
+    const inner = `<body style="margin:0;height:1500px"><style id="s">${BASE}#f{top:150px}</style>${FIELD}`;
+    const HOST = `<!doctype html><body style="margin:0"><iframe sandbox="allow-scripts" srcdoc="${attribute(inner)}" style="position:absolute;left:50px;top:80px;width:300px;height:200px;border:0"></iframe>`;
+    /** The frame script booted with its observers and frame requests counted. */
+    async function open(): Promise<{ page: Page; child: ReturnType<Page['mainFrame']> }> {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await boot(page, HOST, false);
+      const child = page.frames()[1] as ReturnType<Page['mainFrame']>;
+      await child.evaluate(() => {
+        const w = window as unknown as { __live: Set<unknown>; __asked: Set<number> };
+        w.__live = new Set();
+        const Real = window.IntersectionObserver;
+        window.IntersectionObserver = class extends Real {
+          override observe(target: Element): void {
+            w.__live.add(this);
+            super.observe(target);
+          }
+          override disconnect(): void {
+            w.__live.delete(this);
+            super.disconnect();
+          }
+        };
+        w.__asked = new Set();
+        const raf = window.requestAnimationFrame.bind(window);
+        const cancel = window.cancelAnimationFrame.bind(window);
+        window.requestAnimationFrame = (run) => {
+          const id = raf((time) => {
+            w.__asked.delete(id);
+            run(time);
+          });
+          w.__asked.add(id);
+          return id;
+        };
+        window.cancelAnimationFrame = (id) => {
+          w.__asked.delete(id);
+          cancel(id);
+        };
+      });
+      await child.addScriptTag({ content: frameShipped.code });
+      await child.evaluate(() =>
+        (
+          window as unknown as { BugseeWebViewFrame: { launch(): void } }
+        ).BugseeWebViewFrame.launch(),
+      );
+      await page.waitForTimeout(600);
+      return { page, child };
+    }
+    const live = (child: ReturnType<Page['mainFrame']>): Promise<number> =>
+      child.evaluate(() => (window as unknown as { __live: Set<unknown> }).__live.size);
+    const asked = (child: ReturnType<Page['mainFrame']>): Promise<number> =>
+      child.evaluate(() => (window as unknown as { __asked: Set<number> }).__asked.size);
+    /** `steps` scroll events 16 ms apart; answers the observers connected as seen from inside each. */
+    const scroll = (child: ReturnType<Page['mainFrame']>, steps = 15, by = 2): Promise<number[]> =>
+      child.evaluate(
+        ({ count, px }) =>
+          new Promise<number[]>((done) => {
+            const seen: number[] = [];
+            const look = (): void => {
+              seen.push((window as unknown as { __live: Set<unknown> }).__live.size);
+            };
+            window.addEventListener('scroll', look);
+            let n = 0;
+            const step = (): void => {
+              window.scrollBy(0, px);
+              n += 1;
+              if (n < count) {
+                setTimeout(step, 16);
+              } else {
+                setTimeout(() => {
+                  window.removeEventListener('scroll', look);
+                  done(seen);
+                }, 20);
+              }
+            };
+            step();
+          }),
+        { count: steps, px: by },
+      );
+    const move = (child: ReturnType<Page['mainFrame']>): Promise<unknown> =>
+      child.evaluate("document.getElementById('s').sheet.cssRules[0].style.left = '150px'");
+    const covered = async (page: Page, child: ReturnType<Page['mainFrame']>): Promise<void> => {
+      const r = await child.evaluate(() => {
+        const box = (document.getElementById('f') as HTMLElement).getBoundingClientRect();
+        return { top: box.top, left: box.left, right: box.right, bottom: box.bottom };
+      });
+      follows(await pushed(page), {
+        top: r.top + 80,
+        left: r.left + 50,
+        right: r.right + 50,
+        bottom: r.bottom + 80,
+      });
+    };
+
+    it('observes nothing from the first event to the last, and observes again after it', async () => {
+      const { page, child } = await open();
+      const before = await live(child);
+      expect(before).toBeGreaterThanOrEqual(2);
+      const seen = await scroll(child);
+      expect(seen.length).toBeGreaterThan(5);
+      expect(seen.filter((n) => n !== 0).length).toBeLessThan(3); // (a stalled runner may end a hold)
+      await page.waitForTimeout(400);
+      expect(await live(child)).toBe(before);
+      expect(await asked(child)).toBe(0);
+      await move(child); // and it is watching: a later rule move
+      await page.waitForTimeout(400);
+      await covered(page, child);
+      await page.close();
+    });
+
+    it.each([
+      ['during it', 'during', 100],
+      ['right after it', 'after', 300],
+      ['well after it', 'late', 400],
+    ])('follows a rule move made %s', async (_name, when, within) => {
+      const { page, child } = await open();
+      if (when === 'during') {
+        let over = false;
+        const scrolling = scroll(child, 100, 1).then(() => {
+          over = true;
+        });
+        await page.waitForTimeout(200);
+        await move(child);
+        // still scrolling, so only the edge the rule moved is compared: 50 (the frame) + 150
+        await expect
+          .poll(async () => Math.round((await pushed(page))[0]?.left ?? -1), {
+            timeout: within * 10,
+          })
+          .toBe(200);
+        expect(over).toBe(false);
+        await scrolling;
+      } else {
+        await scroll(child);
+        if (when === 'late') {
+          await page.waitForTimeout(600);
+        }
+        await move(child);
+        await page.waitForTimeout(within);
+        await covered(page, child);
+      }
+      await page.close();
+    });
+
+    it('posts at every step of a long scroll, observing nothing', async () => {
+      const { page, child } = await open();
+      const count = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __posts: string[] }).__posts.filter(
+              (raw) => (JSON.parse(raw) as { k?: string }).k === 'secure',
+            ).length,
+        );
+      const before = await count();
+      const seen = await scroll(child, 100, 1); // the field stays inside the frame
+      expect(seen.length).toBeGreaterThan(20);
+      // a runner that stalls past the hold legitimately re-arms: a few such samples, not the run
+      expect(seen.filter((n) => n !== 0).length).toBeLessThan(seen.length / 4);
+      expect((await count()) - before).toBeGreaterThan(20);
+      await page.waitForTimeout(400);
+      await covered(page, child);
+      expect(await live(child)).toBeGreaterThanOrEqual(2);
+      expect(await asked(child)).toBe(0);
+      await page.close();
+    });
   });
 
   it('follows a move in a quirks-mode page', async () => {

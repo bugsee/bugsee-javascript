@@ -86,6 +86,11 @@ export interface ResourceTimingSourceOptions {
   /** Called once when the per-session cap is reached. */
   onLimit?: (message: string) => void;
   onError?: (error: unknown) => void;
+  /**
+   * Runs one SYNCHRONOUS batch of writes (all the entries of one observer callback, or the held ones written together), so a host whose
+   * transport costs per message can send their rows as one (the WebView bridge, #915). It must call `run` once, before returning.
+   */
+  group?: (run: () => void) => void;
 }
 
 /** The wire limit of `initiator` (native truncates or rejects beyond it); real initiator types are a few characters. */
@@ -403,14 +408,22 @@ class ResourceTimingSourceImpl
     this.#pending = [];
   }
 
+  #grouped(run: () => void): void {
+    const group = this.#options.group;
+    if (group === undefined) run();
+    else group(run);
+  }
+
   #onEntries(entries: readonly unknown[]): void {
-    for (const raw of entries) {
-      try {
-        this.#accept(raw as ResourceEntryLike | null);
-      } catch (error) {
-        this.#options.onError?.(error);
+    this.#grouped(() => {
+      for (const raw of entries) {
+        try {
+          this.#accept(raw as ResourceEntryLike | null);
+        } catch (error) {
+          this.#options.onError?.(error);
+        }
       }
-    }
+    });
   }
 
   #accept(entry: ResourceEntryLike | null): void {
@@ -456,7 +469,9 @@ class ResourceTimingSourceImpl
     }
     const held = this.#pending;
     this.#pending = [];
-    for (const { entry } of held) this.#settle(entry);
+    this.#grouped(() => {
+      for (const { entry } of held) this.#settle(entry);
+    });
   }
 
   /** One timer for the EARLIEST deadline among the held entries. */
@@ -472,7 +487,9 @@ class ResourceTimingSourceImpl
     const held = this.#pending.filter((h) => h.due <= now).map((h) => h.entry);
     this.#pending = this.#pending.filter((h) => h.due > now);
     this.#arm();
-    for (const entry of held) this.#settle(entry);
+    this.#grouped(() => {
+      for (const entry of held) this.#settle(entry);
+    });
   }
 
   /** The end of a hold: written unless the failed-resource source (#492) reported this URL meanwhile. */
