@@ -17,16 +17,20 @@ import { fileURLToPath } from 'node:url';
 import { type MockCollector, parseBundles, startMockCollector } from '@bugsee/e2e-kit';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sliceOfFile } from './slice';
 import { bridgeSettled, bundleEntry, startPageServer } from './support/browser-harness';
 
 const app = (name: string): string => fileURLToPath(new URL(`../app/${name}`, import.meta.url));
 const RUNS = Number(process.env.E2E_RUNS ?? '8');
 
-const ENGINES = [
-  { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
-  { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
-  { name: 'WebKit', launch: () => webkit.launch({ headless: true }) },
-].filter((engine) => !process.env.E2E_ENGINE || engine.name === process.env.E2E_ENGINE);
+const ENGINES = sliceOfFile(
+  [
+    { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
+    { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
+    { name: 'WebKit', launch: () => webkit.launch({ headless: true }) },
+  ].filter((engine) => !process.env.E2E_ENGINE || engine.name === process.env.E2E_ENGINE),
+  expect.getState().testPath,
+);
 
 // The marker database's open on the SECOND load (sessionStorage `loads` is 1 there) never answers, or answers 5 s late: after the
 // discovery's deadline and, before round 19, after a dead sibling's own second one. Other databases, and the other loads, are untouched.

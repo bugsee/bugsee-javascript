@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { shardIds } from './e2e-shards';
 
 // The CI gate is split into parallel jobs (.github/workflows/ci.yml): the coverage gate sharded by package, the e2e suites
 // by package and test file, and two aggregator jobs carrying the names branch protection requires. Splitting is where a
@@ -140,6 +141,12 @@ function enginesOf(source: string): string[] {
   return engines;
 }
 
+/** The suites a file imports (a split suite's files hold nothing but that import). */
+const suitesOf = (source: string): string[] =>
+  [...source.matchAll(/import '\.\/([\w.-]+\.suite)';/g)].map((m) => `test/${m[1]}.ts`);
+
+const PLANNED = '@bugsee/instrumentation-tests';
+
 const sorted = (xs: Iterable<string>): string[] => [...xs].sort();
 
 /** Runs an aggregator's step script with `needs` as given, returning the exit status. */
@@ -220,6 +227,20 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const e2ePackages = sorted([...ws].filter(([, p]) => p.scripts['test:e2e']).map(([n]) => n));
     expect(sorted(byPackage.keys())).toEqual(e2ePackages);
 
+    // The instrumentation files are spread by test/e2e-shards.ts from the job's NAME (e2e-shards.test.ts holds that every file is
+    // in exactly one shard): its jobs take no arguments, are named exactly as the plan's shards, and hand the name over.
+    const planned = shards.filter((s) => s.package === PLANNED);
+    expect(planned.map((s) => s.shard)).toEqual(shardIds());
+    for (const s of planned) expect(s.args, `${s.shard} narrows its shard`).toBe('');
+    expect(job.steps.find((s) => s.name?.startsWith('E2E suites'))?.env).toEqual({
+      E2E_SHARD: '${{ matrix.shard }}',
+    });
+    type Task = { passThroughEnv?: string[] };
+    expect((turbo.tasks['test:e2e'] as Task).passThroughEnv, 'turbo drops E2E_SHARD').toContain(
+      'E2E_SHARD',
+    );
+    byPackage.delete(PLANNED);
+
     for (const [name, list] of byPackage) {
       const dir = ws.get(name)?.dir as string;
       const whole = list.filter((a) => a.files.length === 0 && a.excludes.length === 0);
@@ -237,6 +258,22 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     }
   });
 
+  // source-maps is one suite run in parts: a block with no part, or a part with no file, would run nowhere.
+  it('e2e: every block of the split source-maps suite is in a part, and every part has its file', () => {
+    const dir = 'packages/nextjs-e2e/test';
+    const suite = read(`${dir}/source-maps.suite.ts`);
+    expect(suite.match(/^describe\b/gm), 'a block that runs in every part').toBeNull();
+    const used = [...suite.matchAll(/^inPart\((\d+)\)/gm)].map((m) => Number(m[1]));
+    const wrappers = readdirSync(join(root, dir))
+      .map((f) => /^source-maps\.(\d+)\.e2e\.ts$/.exec(f)?.[1])
+      .filter((n): n is string => n !== undefined)
+      .map(Number);
+    expect(used.length).toBeGreaterThanOrEqual(wrappers.length);
+    expect(sorted([...new Set(used)].map(String))).toEqual(sorted(wrappers.map(String)));
+    for (const n of wrappers)
+      expect(read(`${dir}/source-maps.${n}.e2e.ts`)).toContain("import './source-maps.suite';");
+  });
+
   it('e2e: every shard installs each browser engine its files launch', () => {
     const job = workflow().jobs['e2e-suite'] as Job;
     const ws = workspace();
@@ -244,9 +281,14 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     for (const s of job.strategy?.matrix.include ?? []) {
       const dir = ws.get(s.package as string)?.dir as string;
       const { files } = parseArgs(s.args as string);
-      // A package's rest (or whole) shard is where a NEW file lands first, so it installs every engine the package uses.
+      // A package's rest (or whole) shard is where a NEW file lands first, so it installs every engine the package uses; so does
+      // a planned shard, whose files are not listed here.
       const runs = files.length > 0 ? files : e2eFiles(join(root, dir));
-      const needed = new Set(runs.flatMap((f) => enginesOf(read(join(dir, f)))));
+      const needed = new Set(
+        runs
+          .flatMap((f) => [f, ...suitesOf(read(join(dir, f)))])
+          .flatMap((f) => enginesOf(read(join(dir, f)))),
+      );
       if (needed.size > 0) launching += 1;
       const installed = (s.browsers as string).split(' ').filter(Boolean);
       for (const engine of needed) {
@@ -268,8 +310,21 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     // `--concurrency=2` (#814): bounded, not serial (a re-pinned `1` would hide a regression) and not turbo's default of 10 (about 30 CPU-bound vitest
     // workers on a 4-vCPU runner starved the linearity guards 20-45x: stack-reflow.test.ts timed out at 180 s).
     expect(lane.steps.map((step) => step.run).filter(Boolean)).toEqual([
-      'pnpm exec turbo run test --concurrency=2',
+      'pnpm exec turbo run test --concurrency=2 ${{ matrix.filter }}',
     ]);
+    // split by package: `rest` excludes exactly what the named shard takes, and turbo selects each package exactly once
+    expect(lane.strategy?.['fail-fast']).toBe(false);
+    const shards = lane.strategy?.matrix.include ?? [];
+    const parsed = shards.map((s) => parseFilters(s.filter as string));
+    expect(shards.map((s) => s.shard)).toEqual(['a', 'rest']);
+    expect(parsed[0]?.exclude).toEqual([]);
+    expect(parsed[1]?.include).toEqual([]);
+    expect(sorted(parsed[1]?.exclude ?? [])).toEqual(sorted(parsed[0]?.include ?? []));
+    const selected = shards.flatMap((s) => turboSelects('test', s.filter as string));
+    expect(new Set(selected).size, 'turbo runs a package in two shards').toBe(selected.length);
+    const all = turboSelects('test', '');
+    expect(all.length, 'the unfiltered run selects nothing').toBeGreaterThan(40);
+    expect(sorted(selected)).toEqual(sorted(all));
     for (const [id, job] of Object.entries(jobs)) {
       if (id === 'unit-node24') continue;
       for (const step of job.steps) {

@@ -81,7 +81,7 @@ function scriptSteps(script: string): Command[] {
 }
 
 /** The jobs of the `check` gate, in the workflow's order (the aggregator `check` needs exactly these). */
-const CHECK_JOBS = ['lint', 'typecheck', 'coverage', 'harness-unit'] as const;
+const CHECK_JOBS = ['lint', 'typecheck', 'tsc', 'coverage', 'harness-unit'] as const;
 
 /**
  * Jobs of the `check` aggregator that `scripts/ci-local.sh` deliberately does NOT run: a lane on ANOTHER Node major than the runner's 22

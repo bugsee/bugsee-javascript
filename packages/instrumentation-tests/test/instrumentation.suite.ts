@@ -25,6 +25,7 @@ import {
 } from './bundle';
 import { type MockCollector, startMockCollector } from './collector';
 import { type RuntimeTarget, runScenarioProcess, runtimeTargets } from './runtimes';
+import { sliceOfFile } from './slice';
 
 interface ReportEnvelope {
   type: string;
@@ -89,9 +90,10 @@ if (targets.find((t) => t.name === 'node')?.bin === undefined) {
 }
 
 // bun runs only where installed.
-describe.each(
-  targets.filter((t): t is RuntimeTarget & { bin: string } => t.bin !== undefined),
-)('instrumentation e2e — $name', (target) => {
+const mine = sliceOfFile(targets, expect.getState().testPath);
+const installed = mine.filter((t): t is RuntimeTarget & { bin: string } => t.bin !== undefined);
+if (installed.length === 0) it.skip(`${mine[0]?.name} is not installed`, () => {});
+describe.each(installed)('instrumentation e2e — $name', (target) => {
   describe('main scenario: logs · network · error report · CPU profile · ANR', () => {
     let collector: MockCollector;
     let exitCode: number | null;

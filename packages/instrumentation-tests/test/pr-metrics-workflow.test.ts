@@ -128,7 +128,10 @@ describe('CI ↔ pr-metrics artifact contract', () => {
     expect(collect).toBeGreaterThan(
       steps.findIndex((step) => step.run === 'pnpm exec turbo run build'),
     );
-    for (const check of ['pnpm typecheck', 'pnpm check:consumer-types'])
+    for (const check of [
+      'pnpm check:consumer-types',
+      'pnpm check:dist-inlining && pnpm --filter @bugsee/instrumentation-tests test:dist',
+    ])
       expect(collect).toBeGreaterThan(steps.findIndex((step) => step.run === check));
     expect(collect).toBe(steps.length - 2);
     const [upload] = uploads(ci.jobs.typecheck);
@@ -168,6 +171,7 @@ describe('CI ↔ pr-metrics artifact contract', () => {
         'e2e-suite',
         'harness-unit',
         'lint',
+        'tsc',
         'typecheck',
         'unit-node24',
       ].sort(),

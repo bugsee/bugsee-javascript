@@ -106,20 +106,30 @@ self-hosted runner must never run it — see the header of `ci.yml`):
 
 | Required check (aggregator) | Jobs it waits for |
 |---|---|
-| `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, tsc, consumer types, dist source-map check) · `coverage` × 5 package shards · `harness-unit` · `unit-node24` (every package's unit tests on Node 24) |
-| `E2E (node · bun · real frameworks)` | `e2e-suite` × 14 shards (instrumentation a / b / c / rest, split by measured time, nextjs source-maps / clean-install / rest, nuxt, nuxt5, nuxt5-nitro2, nuxt4-legacy, sveltekit, astro, bun) |
+| `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, consumer types, dist checks) · `tsc` · `coverage` × 5 package shards · `harness-unit` · `unit-node24` × 2 (every package's unit tests on Node 24) |
+| `E2E (node · bun · real frameworks)` | `e2e-suite`: instrumentation serial-1…9 and parallel-1…5, nextjs source-maps-1…5 / clean-install / rest-1 / rest-2, nuxt, nuxt5, nuxt5-nitro2, nuxt4-legacy, sveltekit, astro, bun |
+
+**Every job should stay under 5 minutes**, set-up (about 100 s) included.
+
+**The instrumentation e2e shards** are computed by `packages/instrumentation-tests/test/e2e-shards.ts` from
+the job's name (`E2E_SHARD`), balanced by the seconds per file in `test/e2e-times.json` (refresh from the job
+logs). A file that bounds a time, or a count over a window, is listed in `SERIAL` with its reason and shares no
+job's CPU; the others run `WORKERS` (3) at a time. **`WORKERS = 1` puts everything back one after another.** A
+new file is picked up by itself; one that reads a clock or has an upper bound fails `e2e-shards.test.ts` until
+it is listed in `SERIAL` or in `AMPLE`. A suite too long for one job is a `*.suite.ts` with one file per
+engine or runtime (`slice.ts`); `packages/nextjs-e2e`'s source-maps suite is split into five parts likewise.
 
 Branch protection requires only the two aggregator names; each aggregator runs `if: always()` and fails
 unless every job it needs succeeded (failed, cancelled and skipped all fail it). The shard tables are
 pinned by `packages/instrumentation-tests/test/ci-shards.test.ts`: every package with `test:coverage` /
-`test:e2e` is in exactly one shard, and each `rest` shard excludes exactly what its siblings take — so a new
+`test:e2e` is in the tables, and each `rest` shard excludes exactly what its siblings take — so a new
 package or e2e file lands in a `rest` shard, never nowhere. Rebalance by moving entries between shards (the
 test fails until both sides agree). The `typecheck` job saves turbo's BUILD cache right after building
 (nothing else is ever in it) and every job restores it, so an unchanged package is not rebuilt.
 
 What differs from a developer's machine:
 
-- **Node version.** CI pins Node `>=22.23.4 <23` (Astro 7 refuses anything older); the script warns when the local major differs. One extra CI job (`unit-node24`) runs every package's unit tests on Node 24 (native `URLPattern`, #772).
+- **Node version.** CI pins Node `>=22.23.4 <23` (Astro 7 refuses anything older); the script warns when the local major differs. Extra CI jobs (`unit-node24`) run every package's unit tests on Node 24 (native `URLPattern`, #772).
 - **OS.** CI is linux-x64; `pnpm ci:local` usually runs on macOS arm64. An OS-specific difference (paths,
   case sensitivity, a missing binary) can pass on one and fail on the other.
 - **A clean machine.** Every job starts on a fresh VM, so nothing leaks between runs. The nuxt/sveltekit/astro
