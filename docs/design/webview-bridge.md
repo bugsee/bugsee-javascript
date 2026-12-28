@@ -345,6 +345,12 @@ same-origin srcdoc frame):
    only by a stylesheet rule keeps observers for the old root size; a field moved away and back within about 50 ms is bare at its old
    place until the 100 ms sample (83-91 ms measured on the pushed rects, 40-43 ms without the watch). Carrying the left rect in the push
    was tried and dropped: both native hosts discard the pushed payload and pull `snapshot()`.
+   **Held while the document scrolls (#953).** Rebuilding the per-field observers under a scroll, and keeping the plain one,
+   delayed the mask on iOS (mean uncovered per scroll 150 -> 80 ms on 18.5, 201 -> 116 ms on 27.3 with both held). The source's
+   scroll handler calls `hold()` BEFORE it collects: all observers disconnect, the collections arm nothing, and one timer, moved
+   by each event, re-arms them 100 ms after the last (events come 16-20 ms apart; ending early costs one rebuild) with one
+   fresh collection, posted only if something moved. No periodic collection: every scroll event collects, and without events the
+   hold ends.
 5. **Redaction wiring (D3) — DONE.** Webview launch options `networkFilter`/`logFilter`/`breadcrumbFilter`/
    `reportHandler` install into the core `filters` service (via the facade `set*`), so the capture providers +
    the report path run them before crossing. A `redaction-provenance.ts` helper maps each crossing to its `red`

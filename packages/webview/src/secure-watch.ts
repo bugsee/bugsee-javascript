@@ -7,6 +7,8 @@ import { MapCtor, mapHas } from './dom-reads';
 // No frame loop, no standing timer, no patched page API, nothing on a page without secure fields. Pinned at load: what a page replaces
 // afterwards is not used. No ResizeObserver per field: a page that sizes a field from its own would get a "loop completed with
 // undelivered notifications" error on `window` because of ours.
+// Not an intrinsic alias: fake timers and spies must keep working.
+const DateNow = (): number => Date.now();
 type Rect = { top: number; left: number; right: number; bottom: number };
 type El = { getBoundingClientRect(): Rect };
 type Entry = {
@@ -60,6 +62,9 @@ export const MAX_WATCHED = 64;
 const hasBox = ({ top, left, right, bottom }: Rect): boolean => right > left && bottom > top;
 /** Move observers are rebuilt at most once per period, however often the rects change. */
 const ARM_MS = 100;
+/** A scroll's hold ends this long after its LAST event. They come 16-20 ms apart, so a few dropped ones do not end it early; ending
+ *  early costs one rebuild, no more. It is also the longest a field moved after the last event waits for the collection. */
+const HOLD_MS = 100;
 /** Corrections of a clipped field's share, per collected rect. */
 const MAX_TUNES = 4;
 
@@ -69,10 +74,12 @@ export function createSecureWatch(opts: {
   busy: () => boolean;
   /** A watched field is no longer where it was collected. */
   moved: () => void;
+  /** A hold ended: collect afresh, now. */
+  settled?: () => void;
   intersectionObserver?: Ctor | null;
   requestAnimationFrame?: Frame | null;
   cancelAnimationFrame?: Cancel | null;
-}): { sync(seen: ReadonlyMap<El, Rect>): void; stop(): void } {
+}): { sync(seen: ReadonlyMap<El, Rect>): void; hold(): void; stop(): void } {
   const Io =
     opts.intersectionObserver === undefined
       ? PinnedIntersectionObserver
@@ -97,6 +104,13 @@ export function createSecureWatch(opts: {
   let viewport = '';
   /** Collections seen: a signal older than the latest is already answered. */
   let collections = 0;
+  /** The timer that ends a hold: while there is one, nothing is observed. */
+  let held: unknown;
+  /** By when that hold is surely over, whatever became of its timer (a page can clear every id): twice its length, so as never to
+   *  run ahead of a timer that is merely due. */
+  let heldUntil = 0;
+  /** Which timer may end it: one that came late, or that the page would not let be cleared, must not end a later hold. */
+  let holds = 0;
   let waiting: (() => void) | undefined;
   let fallback: unknown;
   // Every entry point is a page-run callback or a teardown: nothing here may throw into the page.
@@ -215,6 +229,9 @@ export function createSecureWatch(opts: {
     quietly(armStale);
   };
   const armStale = (): void => {
+    if (held !== undefined) {
+      return; // an arm that was already pending when the hold began
+    }
     for (const [el, field] of fields) {
       if (!field.stale) {
         continue;
@@ -251,6 +268,24 @@ export function createSecureWatch(opts: {
     quietly(() => field.own?.disconnect());
     quietly(() => field.clipped?.disconnect());
     field.own = field.clipped = undefined;
+  };
+  const look = (el: El): void => {
+    view ??= viewObserver();
+    view.observe(el); // nothing for an element it already observes
+  };
+  // The collection first: the observers are armed on what it read, and its own sync arms nothing while the hold stands.
+  const release = (mine: number): void => {
+    if (mine !== holds || held === undefined) {
+      return; // superseded, or stopped
+    }
+    quietly(() => opts.settled?.());
+    held = undefined;
+    quietly(() => {
+      for (const el of fields.keys()) {
+        look(el);
+      }
+    });
+    quietly(armStale);
   };
   const drop = (el: El): void => {
     const field = fields.get(el);
@@ -310,16 +345,52 @@ export function createSecureWatch(opts: {
           }
           stale = true;
         }
+        if (held !== undefined) {
+          if (DateNow() < heldUntil) {
+            return;
+          }
+          quietly(() => clearTimeout(held as number)); // overdue, or cleared by the page
+          held = undefined;
+          quietly(() => clearTimeout(timer as number)); // a page that cleared it may have cleared this one, which would block the arm
+          timer = undefined;
+          stale = true;
+        }
         for (const el of watched.keys()) {
-          view ??= viewObserver();
-          view.observe(el); // nothing for an element it already observes
+          look(el);
         }
         if (stale) {
           schedule();
         }
       });
     },
+    // The document is scrolling: each event collects anyway, and observers being rebuilt under it delay the mask (#953).
+    hold(): void {
+      quietly(() => {
+        if (!Io || fields.size === 0) {
+          return;
+        }
+        const previous = held;
+        const mine = ++holds;
+        held = setTimeout(() => release(mine), HOLD_MS); // first: with no timer to end it, nothing is held
+        heldUntil = DateNow() + 2 * HOLD_MS;
+        (held as { unref?: () => void }).unref?.();
+        if (previous !== undefined) {
+          clearTimeout(previous as number);
+          return;
+        }
+        waiting = undefined;
+        unrequest();
+        fields.forEach((field) => {
+          disarm(field);
+          restale(field);
+        });
+        view?.disconnect();
+        view = undefined;
+      });
+    },
     stop(): void {
+      quietly(() => clearTimeout(held as number));
+      held = undefined;
       waiting = undefined;
       unrequest();
       viewport = '';

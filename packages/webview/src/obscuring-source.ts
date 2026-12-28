@@ -295,6 +295,8 @@ export function createObscuringSource(opts: {
   };
   // The signature of the last set posted by `refresh`, so a freshness trigger that finds nothing moved is silent.
   let lastSig: string | undefined;
+  /** The areas of this document as last posted, whoever posted them: what the end of a scroll's hold compares with. */
+  let sent: SecureArea[] | undefined;
   let unreadable = 0;
   let netted = false; // a whole-frame post stands, for a push path that threw
   /**
@@ -319,7 +321,8 @@ export function createObscuringSource(opts: {
   const recompute = (): void => {
     lastSig = undefined; // a posted set is no longer the baseline
     try {
-      onChange(collectToPost());
+      sent = collectToPost();
+      onChange(sent);
       netted = false;
     } catch (error) {
       fail(error);
@@ -341,6 +344,7 @@ export function createObscuringSource(opts: {
       const sig = JSONStringify(next) + layout;
       if (sig !== lastSig) {
         lastSig = sig;
+        sent = next;
         onChange(next);
       }
       netted = false;
@@ -400,6 +404,19 @@ export function createObscuringSource(opts: {
         arm(); // the post may have stopped the source
       }
     },
+    // Every scroll event posted: only what moved since the last one is news (a style rule, say).
+    settled: () => {
+      try {
+        const next = collectToPost();
+        if (JSONStringify(next) !== JSONStringify(sent)) {
+          lastSig = undefined; // as after any unconditional post
+          onChange(next);
+          netted = false;
+        }
+      } catch (error) {
+        fail(error);
+      }
+    },
     intersectionObserver: opts.intersectionObserver,
   });
   const pulse = (ms: number): void => {
@@ -441,6 +458,7 @@ export function createObscuringSource(opts: {
   };
   const onScroll = (): void => {
     if (started) {
+      watch.hold(); // before the collection, which would otherwise re-arm what this scroll holds
       recompute();
     }
   };
@@ -479,6 +497,14 @@ export function createObscuringSource(opts: {
   return {
     snapshot(): SecureArea[] {
       const now = areas();
+      try {
+        // Native may now hold another set than the one posted, so the end of a scroll hold must not compare with that one (#953).
+        if (JSONStringify(now) !== JSONStringify(sent)) {
+          sent = undefined;
+        }
+      } catch {
+        sent = undefined; // a page's own `toJSON`
+      }
       netted = false; // native has these rects now: a later failure leaves THEM stale, and is posted again
       return now;
     },
@@ -673,8 +699,9 @@ export function createObscuringSource(opts: {
     const options = { capture: true, passive: true };
     if (window !== undefined) {
       for (const type of WINDOW_EVENTS) {
-        window.addEventListener(type, recompute, options);
-        detach.push(() => window.removeEventListener(type, recompute, options));
+        const listener = type === 'scroll' ? onScroll : recompute;
+        window.addEventListener(type, listener, options);
+        detach.push(() => window.removeEventListener(type, listener, options));
       }
     }
     for (const type of DOCUMENT_EVENTS) {
