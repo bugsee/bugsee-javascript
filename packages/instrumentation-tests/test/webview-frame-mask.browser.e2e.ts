@@ -212,15 +212,19 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
       }
     }, 60_000);
 
-    it('follows a scroll and a move by a stylesheet edit', async () => {
+    it('follows a scroll and a move by a stylesheet rule added from script', async () => {
       const field = PASSWORD.replace(';top:10px', '');
       const { page, child } = await open(`<style id="s">#pw{top:100px}</style>${field}`);
       try {
         await masked(page).toEqual([area(10, 100)]);
         await child.evaluate(() => window.scrollTo(0, 40));
         await masked(page).toEqual([area(10, 60)]);
+        // past the collection that follows a scroll, which would see the next move by itself
+        await page.waitForTimeout(600);
         await child.evaluate(() => {
-          (document.getElementById('s') as HTMLElement).textContent = '#pw{top:200px}';
+          // through the CSSOM: no DOM record, so only the watch on the field itself can see the move
+          const { sheet } = document.getElementById('s') as HTMLStyleElement;
+          sheet?.insertRule('#pw{top:200px}', sheet.cssRules.length);
         });
         await masked(page).toEqual([area(10, 160)]);
       } finally {
