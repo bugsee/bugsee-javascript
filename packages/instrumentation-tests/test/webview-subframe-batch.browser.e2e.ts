@@ -14,9 +14,11 @@ import { buildShipped, FRAME_NAME, WEBVIEW_DIR } from './webview-shipped';
 
 interface Row {
   s: number;
+  ts: number;
+  mono: number;
   p: { data: { type: string; url?: string } };
 }
-type Msg = { k: 'frame'; s: number; p: Row['p'] } | { k: 'frames'; e: Row[]; end?: true };
+type Msg = (Row & { k: 'frame' }) | { k: 'frames'; e: Row[]; end?: true; at: number; o: number };
 
 const validate = new Ajv({ allErrors: true }).compile(
   JSON.parse(readFileSync(join(WEBVIEW_DIR, 'bridge-protocol.schema.json'), 'utf8')),
@@ -132,6 +134,30 @@ describe.each([
     await h.frame.evaluate(`window.setTimeout = () => { throw new Error('broken'); }`);
     await h.frame.evaluate(fetchAll);
     await until(() => completes(h.messages), 4);
+    expect(h.invalid).toEqual([]);
+    await h.context.close();
+  });
+
+  it('a frame blocked past the window: the held row leaves at the first chance after, in order, its times those of its capture', async () => {
+    const h = await open({ frameBatchMs: 50 });
+    // the fetch starts, then the frame's thread is blocked: no timer of this frame can run
+    await h.frame.evaluate(
+      `void fetch('/api?blocked').then((r) => r.text()); const until = performance.now() + 1500; while (performance.now() < until);`,
+    );
+    await until(() => completes(h.messages), 1);
+    await h.frame.evaluate(`new Promise((r) => setTimeout(r, 300))`); // whatever follows the response
+    const rows = rowsOf(h.messages);
+    expect(rows.map((row) => row.s)).toEqual(rows.map((_, i) => i)); // none lost, none doubled
+    expect(rows[0]?.p.data.type).toBe('before');
+    expect(rows.filter((row) => row.p.data.type === 'before')).toHaveLength(1);
+    const first = h.messages[0];
+    if (first?.k !== 'frames') throw new Error('the first message is a list');
+    const before = first.e[0] as Row;
+    const waited = first.at - before.mono;
+    expect(waited).toBeGreaterThanOrEqual(1400);
+    expect(waited).toBeLessThan(2500);
+    // `ts` and `mono` are of the capture, on one time line with `o`
+    expect(Math.abs(before.ts - (first.o + before.mono))).toBeLessThan(100);
     expect(h.invalid).toEqual([]);
     await h.context.close();
   });

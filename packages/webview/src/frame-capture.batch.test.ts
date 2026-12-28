@@ -186,7 +186,8 @@ describe('startFrameCapture with `frameBatchMs`', () => {
           JSON.parse(raw) as {
             k: string;
             end?: boolean;
-            e?: Array<{ s: number; p: { data: { type: string; status?: number } } }>;
+            s?: number;
+            e?: Array<{ s: number; p: { data: { id: string; type: string; status?: number } } }>;
           },
       );
     const emit = (type: string) => {
@@ -268,6 +269,11 @@ describe('startFrameCapture with `frameBatchMs`', () => {
       [2, 'before'],
       [3, 'complete'],
     ]);
+    // each pair is adjacent: a `before`, then ITS `complete`
+    const ids = m?.e?.map((e) => e.p.data.id);
+    expect(ids?.[0]).toBe(ids?.[1]);
+    expect(ids?.[2]).toBe(ids?.[3]);
+    expect(ids?.[0]).not.toBe(ids?.[2]);
     h.capture.stop();
   });
 
@@ -281,6 +287,19 @@ describe('startFrameCapture with `frameBatchMs`', () => {
     expect(() => h.timers[0]?.()).not.toThrow();
     expect(h.parsed().map((m) => [m.k, m.e?.length])).toEqual([['frames', 2]]);
     h.capture.stop();
+  });
+
+  it('`s` rises across `frames` and `frame` together, in the order they are posted', async () => {
+    g.fetch = respond(200);
+    const h = batching({ captureBodies: false });
+    await call();
+    h.emit('pagehide'); // the list leaves; what follows is not held
+    await call();
+    h.emit('pageshow');
+    await call();
+    h.capture.stop();
+    expect(h.parsed().map((m) => m.k)).toEqual(['frames', 'frame', 'frame', 'frames']);
+    expect(h.parsed().flatMap((m) => m.e?.map((e) => e.s) ?? [m.s])).toEqual([0, 1, 2, 3, 4, 5]);
   });
 
   it('stop sends what is held', async () => {
