@@ -1,5 +1,5 @@
 import { REDACTED } from '@bugsee/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { redactSqlLiterals, sanitizeSpan } from './span-sanitizer';
 
 const span = (attributes?: Record<string, unknown>) => ({
@@ -437,6 +437,22 @@ describe('redactSqlLiterals: quotes that are not string delimiters (#109)', () =
     ['SELECT * FROM t WHERE x=1e5AND y=1', '1e5'],
   ])('redacts a number glued to a following keyword: %j', (sql, secret) => {
     expect(clean(sql)).not.toContain(secret);
+  });
+
+  it('reads triple quotes on a page that replaced String.prototype.startsWith (Prototype.js 1.6, #935)', () => {
+    const spy = vi.spyOn(String.prototype, 'startsWith').mockImplementation(function (
+      this: string,
+      search: string,
+    ) {
+      return this.indexOf(search) === 0; // the position is ignored
+    });
+    let out: string;
+    try {
+      out = clean(`SELECT '''it's secret4''' FROM t WHERE a = 'secret4b'`);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(out).toBe('SELECT ??');
   });
 
   it('reads well-formed q-quotes and triple quotes without cutting the statement', () => {

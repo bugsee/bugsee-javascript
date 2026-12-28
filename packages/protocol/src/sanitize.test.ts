@@ -9,6 +9,7 @@ import {
 } from './index';
 import { expectLinearIn, LINEARITY_TEST_TIMEOUT_MS } from './linear-time.test-helper';
 import { XML_ELEMENT } from './sanitize';
+import { REDACTED } from './sensitive';
 
 /** How `redactXml` drives XML_ELEMENT: a match with no `text` (an unterminated tail) is handed back unchanged. */
 const replaceXmlElements = (
@@ -1152,5 +1153,272 @@ describe('sanitizeBody — the gate is not applied to the sensitive key itself',
     for (const body of ['<config auth="basic" retries="3"/>', 'my auth token = abc']) {
       expect(sanitizeBody(body, 'text/plain'), body).toBe(body);
     }
+  });
+});
+
+// A body that cannot be redacted must not go out as it is: it is dropped whole.
+describe('sanitizeBody — fails closed', () => {
+  const nested = (depth: number): string =>
+    `{"a":${'['.repeat(depth)}${']'.repeat(depth)},"password":{"inner":"hunter2"}}`;
+
+  it.each([20_000, 100_000])('drops a document it parses but cannot redact, %i deep', (depth) => {
+    expect(sanitizeBody(nested(depth), 'application/json')).toBe(REDACTED);
+    expect(sanitizeBody(`{"x":1}\n${nested(depth)}`, 'application/x-ndjson')).toBe(REDACTED);
+  });
+
+  it('drops a document whose redacted form cannot be serialized', () => {
+    // a getter is not set aside (`withoutPageToJSON`), so the page's function runs, and throws
+    Object.defineProperty(Array.prototype, 'toJSON', {
+      configurable: true,
+      get: () => () => {
+        throw new Error('no');
+      },
+    });
+    let out: string[];
+    try {
+      const line = '{"list":[1],"password":{"inner":"hunter2"}}';
+      out = [
+        sanitizeBody(line, 'application/json'),
+        sanitizeBody(`${line}\n${line}`, 'application/x-ndjson'),
+      ];
+    } finally {
+      delete (Array.prototype as unknown as { toJSON?: unknown }).toJSON;
+    }
+    expect(out).toEqual([REDACTED, REDACTED]);
+  });
+
+  it.each([
+    ['an object, cut off', '{"password":{"inner":"hunter2"'],
+    ['a list, cut off', '{"password":["hunter2"'],
+    ['a string that never ends', '{"password":"hunter2'],
+    ['a single-quoted string that never ends', "{'password':'hunter2"],
+    ['one that never ends before a later string', '{"password":\'hunter2, "x":"y"}'],
+    ['an object beside NaN', '{"password":{"a":"hunter2"},"n":NaN}'],
+    ['a list beside NaN', '{"password":["x","hunter2"],"n":NaN}'],
+    ['an object, bare key, trailing comma', '{"a":1,password : {"inner":"hunter2"},}'],
+    ['after a sensitive key that could be masked', '{"token":"t","password":{"a":"hunter2"},}'],
+  ])('drops unparseable JSON holding a sensitive value it cannot mask — %s', (_label, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+
+  it.each([
+    ['a container under an ordinary key', '{"city":{"name":"NY"},"list":[1],"n":NaN}'],
+    ['an ordinary string that never ends', '{"city":"NY'],
+  ])('keeps unparseable JSON with nothing to mask — %s', (_label, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(body);
+  });
+
+  it('masks a closed value in place, whatever follows it', () => {
+    expect(sanitizeBody('{"password":"a\\"{[","n":{"x":1},}', 'application/json')).toBe(
+      `{"password":"${REDACTED}","n":{"x":1},}`,
+    );
+  });
+
+  it(
+    'stays linear on key-like text that never closes',
+    () => {
+      expectLinearIn(
+        (n) => `{"password":1,${',"\\":'.repeat(n)}`,
+        (body) => {
+          sanitizeBody(body, 'application/json');
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+
+  it.each([
+    ['many quotes', (n: number) => `{${'"'.repeat(n)}`],
+    ['many apostrophes and colons', (n: number) => `{${"':".repeat(n)}`],
+    ['one long word', (n: number) => `{${'a'.repeat(n)}`],
+    ['much blank space before keys', (n: number) => `{${' '.repeat(n)}password:1,}`],
+  ])(
+    'stays linear looking for keys: %s',
+    (_what, build) => {
+      expectLinearIn(
+        build,
+        (body) => {
+          sanitizeBody(body, 'application/json');
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+});
+
+// What goes out of a JSON-shaped body that is no JSON document: the whole body only where the text pass cannot be sure of the value.
+describe('sanitizeBody — unparseable JSON, very long keys', () => {
+  const long = 'x'.repeat(130);
+  it.each([
+    ['ending in the word', `{"${long}_password":{"a":"p4ss"},"n":NaN}`],
+    ['starting with it', `{"password_${long}":["p4ss"],"n":NaN}`],
+    ['single-quoted, blanks before the colon', `{'password_${long}' : {"a":"p4ss"},}`],
+    ['with an escaped quote inside', `{"password_\\"${long}":{"a":"p4ss"},}`],
+    ['bare', `{password_${long}:{"a":"p4ss"},}`],
+  ])('does not send the secret: %s', (_case, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+
+  it('leaves a key of 128 characters to the usual reading', () => {
+    const key = `password${'x'.repeat(120)}`;
+    expect(sanitizeBody(`{"${key}":"p4ss",}`, 'application/json')).toBe(
+      `{"${key}":"${REDACTED}",}`,
+    );
+  });
+
+  it.each([
+    `{"${long}":{"a":1},"n":NaN}`,
+    `{"password":"p4ss","n":"${long}",}`,
+    `{"a":"password ${long}","n":NaN}`,
+    `{"password":"p4ss","${long}":1,}`,
+    `{"password":"p4ss", ${long}: 1,}`,
+    `{"a":"password","b":"${long}",}`,
+  ])('still reads a body with other long texts: %s', (body) => {
+    const out = sanitizeBody(body, 'application/json');
+    expect(out).not.toBe(REDACTED);
+    expect(out).toContain(long);
+  });
+});
+
+describe('sanitizeBody — unparseable JSON, what follows a value', () => {
+  it.each([
+    '{"password":"p4ss",}',
+    '{"password":"p4ss", }',
+    '{"password":"p4ss",\n]',
+    '{"password":"p4ss", "a" : 1,}',
+    "{'password':'p4ss', 'a':1,}",
+    '{password:"p4ss", a_$1 :1,}',
+  ])('masks the value alone: %s', (body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(body.replace('p4ss', REDACTED));
+  });
+
+  it.each([
+    '{"password":"p4ss" x}',
+    '{"password":"p4ss", x}',
+    '{"password":"p4ss", "a" 1}',
+    '{"password":"p4ss", : 1}',
+    '{"password":"p4ss", "unended:',
+    '{"password":"p4ss", "a\\',
+  ])('redacts the whole body: %s', (body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+});
+
+describe('sanitizeBody — unparseable JSON, where a string ends', () => {
+  it.each([
+    ['an escaped quote', '{"password":"p4\\"ss",}'],
+    ['an escaped backslash before the closing quote', '{"password":"p4ss\\\\",}'],
+    ['a line break as it is', '{"password":"p4\nss",}'],
+    ['an empty one', '{"password":"",}'],
+    ['the other quote inside', `{"password":"p4'ss",}`],
+    ['an escaped quote in the next key', '{"password":"p4ss","a\\"b":1,}'],
+  ])('reads %s', (_case, body) => {
+    expect(sanitizeBody(body, 'application/json')).not.toBe(REDACTED);
+  });
+
+  it.each([
+    ['no closing quote', '{"password":"p4ss'],
+    ['only the other quote', `{"password":"p4ss',}`],
+    ['the closing quote escaped', '{"password":"p4ss\\",}'],
+    ['a lone backslash at the end', '{"password":"p4ss\\'],
+    ['an escaped line feed', '{"password":"p4\\\nss",}'],
+    ['an escaped carriage return', '{"password":"p4\\\rss",}'],
+    ['an escaped line separator', '{"password":"p4\\\u2028ss",}'],
+    ['an escaped paragraph separator', '{"password":"p4\\\u2029ss",}'],
+    ['a next key that never ends', '{"password":"p4ss","a'],
+  ])('gives up on %s', (_case, body) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(REDACTED);
+  });
+});
+
+describe('sanitizeBody — unparseable JSON, linear scans', () => {
+  it.each([
+    ['quotes and colons', (n: number) => `{${'":'.repeat(n / 2)}`],
+    ['long quoted segments', (n: number) => `{"${'x'.repeat(n)}`],
+    ['long words', (n: number) => `{${`${'w'.repeat(200)} `.repeat(n / 200)}`],
+    ['blanks after a quote', (n: number) => `{"a"${' '.repeat(n)}`],
+    ['a long unquoted value', (n: number) => `{,password:${'!'.repeat(n)}`],
+    ['escaped quotes after a comma', (n: number) => `{"password":1,"${'\\"'.repeat(n / 2)}`],
+    ['escaped quotes in an unended value', (n: number) => `{"password":"${'\\"'.repeat(n / 2)}`],
+    ['escaped quotes, single', (n: number) => `{"password":'${"\\'".repeat(n / 2)}`],
+  ])(
+    'stays linear: %s',
+    (_what, build) => {
+      expectLinearIn(
+        build,
+        (body) => {
+          sanitizeBody(body, 'application/json');
+        },
+        32_000,
+      );
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+});
+
+describe('sanitizeBody — unparseable JSON, case by case', () => {
+  const R = REDACTED;
+  it.each([
+    // no sensitive key: the text stays
+    ['trailing comma', '{"city":"NY",}', '{"city":"NY",}'],
+    ['NaN', '{"n":NaN,"list":[1]}', '{"n":NaN,"list":[1]}'],
+    ['cut off inside an ordinary object', '{"a":{"b":"c', '{"a":{"b":"c'],
+    // a flat value: only it is lost
+    ['string, then NaN', '{"password":"p4ss","n":NaN}', `{"password":"${R}","n":NaN}`],
+    ['string, trailing comma', '{"password":"p4ss",}', `{"password":"${R}",}`],
+    ['single quotes', "{'password':'p4ss','a':1}", `{'password':'${R}','a':1}`],
+    ['number', '{"password":1234,"n":NaN}', `{"password":"${R}","n":NaN}`],
+    ['closed string at the cut', '{"a":1,"password":"p4ss"', `{"a":1,"password":"${R}"`],
+    ['escaped key', '{"pass\\u0077ord":"p4ss","n":NaN}', `{"pass\\u0077ord":"${R}","n":NaN}`],
+    ['escaped key, every letter escaped', '{"\\u0074oken":"p4ss",}', `{"\\u0074oken":"${R}",}`],
+    ['key with no value', '{"a":1,"password":', '{"a":1,"password":'],
+    // not sure: the whole body
+    ['object', '{"password":{"a":"p4ss"},"n":NaN}', R],
+    ['list', '{"password":["p4ss"],"n":NaN}', R],
+    ['object under an escaped key', '{"pass\\u0077ord":{"a":"p4ss"},}', R],
+    ['string cut off', '{"password":"p4ss', R],
+    ['string cut off under an escaped key', '{"pass\\u0077ord":"p4ss', R],
+    ['text after the value', '{"password":p4ss word,"n":NaN}', R],
+    ['two strings', '{"password":"a" "p4ss"}', R],
+    ['a bracket inside a bare value', '{"password":a[p4ss],}', R],
+    ['an unescaped quote in the value', '{"password":"p4"ss"}', R],
+    ['a Python bytes literal', "{'password': b'p4ss'}", R],
+    ['a comma inside a broken value', '{"password":"p4","ss","n":1}', R],
+    ['a comma inside a call', '{"password":f(1,"p4ss")}', R],
+    // a key the pair pass does not see
+    ['a missing comma', '{"a":1\n"password":"p4ss"}', R],
+    ['a comment before the key', '{"a":1,/*x*/"password":"p4ss"}', R],
+    ['a body cut at its start', '"password":"p4ss"}', R],
+    ['a bare key with a dash', '{api-key:"p4ss"}', R],
+    ['a bare key at the start of a body', 'password:"p4ss"}', R],
+    ['a bare key opening a line', '{"a":1\n  password:"p4ss"}', R],
+    ['a bare key right after a comment', '{/*x*/password:"p4ss"}', R],
+    ['a missing comma on one line', '{"a":1 "password":"p4ss"}', R],
+    ['a cut right after the comma', '{"password":"p4ss",', `{"password":"${R}",`],
+    ['a single-quoted key next', '{"password":"p4ss", \'b\':1,}', `{"password":"${R}", 'b':1,}`],
+    ['a bare key next', '{"password":"p4ss", c:2,}', `{"password":"${R}", c:2,}`],
+    ['a bare key after a comment', '{\n// login\npassword:"p4ss"}', R],
+    ['a key with other characters, holding an object', '{"user/password":{"a":"p4ss"},}', R],
+    // still only the value, or nothing
+    ['a comma after the last pair', '{"password":"p4ss" , }', `{"password":"${R}" , }`],
+    [
+      'a key after the value',
+      '{"password":"p4ss", \'b\': 1, c: 2,}',
+      `{"password":"${R}", 'b': 1, c: 2,}`,
+    ],
+    [
+      'the word quoted in running text',
+      '{"msg":"the \'password\' field","n":NaN}',
+      '{"msg":"the \'password\' field","n":NaN}',
+    ],
+    [
+      'the word in an ordinary string',
+      '{"msg":"reset password: now","n":NaN}',
+      '{"msg":"reset password: now","n":NaN}',
+    ],
+  ])('%s', (_case, body, out) => {
+    expect(sanitizeBody(body, 'application/json')).toBe(out);
   });
 });

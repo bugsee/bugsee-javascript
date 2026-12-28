@@ -2,8 +2,10 @@ import {
   ArrayIsArray,
   JSONParse,
   JSONStringify,
+  NumberParseInt,
   ObjectCreate,
   ObjectEntries,
+  StringFromCharCode,
   utf8ByteLength,
 } from '@bugsee/util';
 import { redactFormBody } from './pairs';
@@ -243,6 +245,140 @@ function redactSensitiveColonLines(body: string): string {
   return changed ? lines.join('\n') : body;
 }
 
+/**
+ * A JSON document redacted and serialized again. Throws what `JSON.parse` throws, when `text` is not one; answers {@link REDACTED} when it IS
+ * one and cannot be redacted or serialized (too deep, a `toJSON` of the page that throws): the textual passes cannot see into it, so it is
+ * dropped, never sent as it was.
+ */
+function redactDocument(text: string, options?: ShapeRedactionOptions): string {
+  const parsed: unknown = JSONParse(text);
+  try {
+    return JSONStringify(sanitizeJson(parsed, options));
+  } catch {
+    return REDACTED;
+  }
+}
+
+/** A key and its colon wherever they stand, quoted or bare. The lengths are bounded, so the scan is linear (no lookbehind: WebKit 15). */
+const ANY_KEY =
+  /(?:"((?:[^"\\\n]|\\.){0,128})"|'((?:[^'\\\n]|\\.){0,128})'|([A-Za-z_$][\w$-]{0,127}))\s*:\s*/g;
+/** An escape, a quote with the colon behind it if there is one, or a run of key characters longer than {@link ANY_KEY} reads. */
+const LONG_KEY_PART = /\\[\s\S]|(["'])(\s*:)?|[\w$-]{129,}(\s*:)?/g;
+
+/** Whether a key too long for {@link ANY_KEY} is a sensitive one: the text between two quotes of a kind, or one long bare word. */
+function holdsLongSensitiveKey(body: string): boolean {
+  const opened: Record<string, number> = ObjectCreate(null);
+  for (const part of body.matchAll(LONG_KEY_PART)) {
+    const [text, quote, quoteColon, bareColon] = part;
+    let key: string | undefined;
+    if (quote !== undefined) {
+      const from = opened[quote];
+      opened[quote] = part.index + 1;
+      if (quoteColon !== undefined && from !== undefined && part.index - from > 128) {
+        key = body.slice(from, part.index);
+      }
+    } else if (bareColon !== undefined) {
+      key = text;
+    }
+    if (key !== undefined && isSensitiveJsonKey(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A key as JSON reads it: `\u0074oken` is `token`. */
+function isSensitiveJsonKey(key: string): boolean {
+  return isSensitiveKey(
+    key.replace(/\\u([0-9a-fA-F]{4})/g, (_escape, hex: string) =>
+      StringFromCharCode(NumberParseInt(hex, 16)),
+    ),
+  );
+}
+
+/**
+ * The index after the string whose opening quote is at `at`, or -1 when it never ends. A backslash takes the next character with it,
+ * unless that is a line break or there is none.
+ */
+function afterString(body: string, at: number): number {
+  for (let i = at + 1; i < body.length; i += 1) {
+    if (body[i] === body[at]) {
+      return i + 1;
+    }
+    if (body[i] === '\\' && !/./.test(body.charAt(++i))) {
+      break;
+    }
+  }
+  return -1;
+}
+
+/** The index of the first character from `at` on that is not of the class `one`. */
+function skip(body: string, at: number, one: RegExp): number {
+  while (one.test(body.charAt(at))) {
+    at += 1;
+  }
+  return at;
+}
+
+/**
+ * The index after the string at `at`, or after the run of `bare` characters there, and after the blanks that follow; -1 for a string
+ * that never ends.
+ */
+function afterToken(body: string, at: number, bare: RegExp): number {
+  const end = /["']/.test(body.charAt(at)) ? afterString(body, at) : skip(body, at, bare);
+  return end < 0 ? end : skip(body, end, /\s/);
+}
+
+/** Whether the value at `at` is a whole flat one (or none), followed by the end, a closing bracket or the next pair. */
+function endsFlat(body: string, at: number): boolean {
+  const closes = /^[}\]]?$/; // (nothing left, or a closing bracket)
+  let i = afterToken(body, at, /[^,}\]\s{["']/);
+  if (i < 0) {
+    return false;
+  }
+  if (body[i] === ',') {
+    i = skip(body, i + 1, /\s/);
+    if (!closes.test(body.charAt(i))) {
+      // the next pair's key and its colon
+      return /["'A-Za-z_$]/.test(body.charAt(i)) && body[afterToken(body, i, /[\w$]/)] === ':';
+    }
+  }
+  return closes.test(body.charAt(i));
+}
+
+/**
+ * Whether the pair pass cannot be sure of the value of some sensitive key: it does not see the key (no `{` or `,` before it, a dash in a
+ * bare one), or the value is not a whole flat one with a next pair or a closing bracket after it (an object, a list, a string that never
+ * ends, text left behind).
+ */
+function holdsUnmaskable(body: string): boolean {
+  if (holdsLongSensitiveKey(body)) {
+    return true;
+  }
+  ANY_KEY.lastIndex = 0;
+  for (let found = ANY_KEY.exec(body); found !== null; found = ANY_KEY.exec(body)) {
+    const bare = found[3];
+    if (!isSensitiveJsonKey((found[1] ?? found[2] ?? bare) as string)) {
+      continue;
+    }
+    let at = found.index - 1;
+    while (at >= 0 && isBlank(body[at])) {
+      at -= 1;
+    }
+    const before = body[at];
+    const opens = before === '{' || before === ',';
+    // a word and a colon in running text is no key: a bare one counts after `{` `,`, a comment's end, at the start of the body or a line
+    const running = !opens && at >= 0 && before !== '/';
+    if (bare !== undefined && running && !body.slice(at + 1, found.index).includes('\n')) {
+      continue;
+    }
+    if (!opens || bare?.includes('-') === true || !endsFlat(body, ANY_KEY.lastIndex)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Sanitize an NDJSON body line by line, or undefined when it is not NDJSON. */
 function sanitizeNdjson(body: string, options?: ShapeRedactionOptions): string | undefined {
   if (!body.includes('\n')) {
@@ -260,7 +396,11 @@ function sanitizeNdjson(body: string, options?: ShapeRedactionOptions): string |
       // JSON.stringify discards it, so every `\r` in the body was silently deleted — the re-serialized
       // report then differed from the bytes on the wire. Strip it for parsing, put it back after.
       const cr = line.endsWith('\r') ? '\r' : '';
-      out.push(JSONStringify(sanitizeJson(JSONParse(line), options)) + cr);
+      const redacted = redactDocument(line, options);
+      if (redacted === REDACTED) {
+        return REDACTED; // a line that cannot be redacted: none of the body goes out
+      }
+      out.push(redacted + cr);
     } catch {
       return undefined; // one unparseable line → not NDJSON; leave the body to the textual passes
     }
@@ -311,7 +451,7 @@ function redactJsonPairs(body: string): string {
       separator: string,
     ) => {
       const key = dq ?? sq ?? bare ?? '';
-      if (!isSensitiveKey(key)) {
+      if (!isSensitiveJsonKey(key)) {
         return match;
       }
       // Re-emit the key in the quoting style it arrived in, so only the VALUE's bytes change.
@@ -502,7 +642,7 @@ export function sanitizeBody(
   // STS, and `application/x-ndjson`. A label must never buy a body LESS redaction than its content earns.
   if (isJsonContentType(contentType) || looksLikeJson(body)) {
     try {
-      return JSONStringify(sanitizeJson(JSONParse(body), options));
+      return redactDocument(body, options);
     } catch {
       // Not one JSON document. NDJSON is the common case — `{"a":1}\n{"b":2}` never parses whole, and the
       // textual passes below cannot read JSON at all, so it used to ship verbatim despite the commit that
@@ -516,6 +656,9 @@ export function sanitizeBody(
       // textually rather than hand the body to passes that cannot see JSON keys at all — then still run
       // the form and colon passes, because a body can arrive under a JSON Content-Type and be neither
       // (`password=hunter2` sent as `application/json` is real, and only the form pass reads it).
+      if (holdsUnmaskable(body)) {
+        return REDACTED; // fail closed: the pair pass would leave the value, or part of it, as it is
+      }
       return redactShapes(
         redactSensitiveColonLines(
           redactFormBody(redactJsonPairs(body), isFormContentType(contentType)),

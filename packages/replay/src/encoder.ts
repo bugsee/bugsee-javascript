@@ -4,6 +4,7 @@
 // A stateless SYNCHRONOUS function (fflate `gzipSync`) — masking is applied during RECORDING, not encoding,
 // so no options/init are needed, and a one-shot gzip at incident time keeps the bundle assembler pure/sync
 // Registered as the assembler's `fileEncoders.replay` at launch wiring.
+import { JSONStringify } from '@bugsee/util';
 import { gzipSync, strToU8 } from 'fflate';
 
 /**
@@ -12,5 +13,5 @@ import { gzipSync, strToU8 } from 'fflate';
  * `fileEncoders` entry: `(payloads: unknown[]) => Uint8Array`.
  */
 export function encodeReplay(payloads: unknown[]): Uint8Array {
-  return gzipSync(strToU8(JSON.stringify(payloads)), { mtime: 0 }); // MTIME 0: deterministic bytes, no wall-clock stamp (#652);
+  return gzipSync(strToU8(JSONStringify(payloads)), { mtime: 0 }); // MTIME 0: deterministic bytes, no wall-clock stamp (#652);
 }
