@@ -183,9 +183,21 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
   it('e2e: every package with test:e2e is in the table; each rest excludes exactly its siblings` files', () => {
     const job = workflow().jobs['e2e-suite'] as Job;
     expect(job.strategy?.['fail-fast']).toBe(false);
-    expect(job.steps.map((s) => s.run)).toContain(
-      `pnpm exec turbo run test:e2e --filter=\${{ matrix.package }} -- \${{ matrix.args }}`,
+    // Two steps (#976): arguments after `--` enter the hash of EVERY turbo task, dependencies included, so one command built every
+    // dependency from scratch in every shard. The build step has none (it hits the cache the `typecheck` job saves); `--only` then
+    // runs the suite alone, and the order below is what guarantees its dependencies are built.
+    const runs = job.steps.map((s) => s.run);
+    const build = runs.indexOf(`pnpm exec turbo run build --filter=\${{ matrix.package }}^...`);
+    const suite = runs.indexOf(
+      `pnpm exec turbo run test:e2e --only --filter=\${{ matrix.package }} -- \${{ matrix.args }}`,
     );
+    expect(build, 'the dependencies are not built').toBeGreaterThanOrEqual(0);
+    expect(suite, 'the suite is not run after them').toBeGreaterThan(build);
+    // `--only` also drops anything else `test:e2e` depends on: it must depend on the builds alone
+    const turbo = JSON.parse(read('turbo.json')) as {
+      tasks: Record<string, { dependsOn?: string[] }>;
+    };
+    expect(turbo.tasks['test:e2e']?.dependsOn).toEqual(['^build']);
     const ws = workspace();
     const shards = job.strategy?.matrix.include ?? [];
     expect(new Set(shards.map((s) => s.shard)).size).toBe(shards.length);
@@ -261,6 +273,32 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const action = parse(read('.github/actions/setup/action.yml')) as { runs: { steps: Step[] } };
     const node = action.runs.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
     expect(node?.with?.['node-version']).toBe('${{ inputs.node-version }}');
+  });
+
+  // A merged or closed pull request's run is of no use to anyone and holds runners. A second workflow with CI's concurrency group
+  // cancels it, with no token permission at all; the group names the PULL REQUEST's ref, so a run of `main` can never be in it.
+  it('closing a pull request cancels its CI run, and only that', () => {
+    const ci = parse(read('.github/workflows/ci.yml')) as {
+      name: string;
+      concurrency: { group: string };
+    };
+    const cancel = parse(read('.github/workflows/cancel-closed.yml')) as {
+      on: unknown;
+      permissions: unknown;
+      concurrency: { group: string; 'cancel-in-progress': boolean };
+      jobs: Record<string, Job>;
+    };
+    expect(ci.concurrency.group).toBe('ci-${{ github.workflow }}-${{ github.ref }}');
+    expect(cancel.concurrency).toEqual({
+      group: `ci-${ci.name}-refs/pull/\${{ github.event.pull_request.number }}/merge`,
+      'cancel-in-progress': true,
+    });
+    expect(cancel.on).toEqual({ pull_request: { types: ['closed'] } });
+    expect(cancel.permissions).toEqual({});
+    // nothing of the pull request is checked out or run
+    expect(Object.values(cancel.jobs).flatMap((j) => j.steps)).toEqual([
+      expect.not.objectContaining({ uses: expect.anything() }),
+    ]);
   });
 
   it('the aggregators keep the required names and need every other job', () => {
