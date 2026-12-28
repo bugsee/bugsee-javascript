@@ -158,7 +158,118 @@ export const MathLog = Math.log;
 export const MathExp = Math.exp;
 export const MathTan = Math.tan;
 export const JSONParse = JSON.parse;
-export const JSONStringify = JSON.stringify;
+// Prototype.js 1.5 and 1.6 put a `toJSON` on `Object`, `Array`, `String` and `Number.prototype`, and replace `Date`'s with one that quotes its own
+// result. JSON calls it BEFORE any replacer, and it recurses, throws and overflows on a cycle, so it must not be there while we serialize (#912).
+type Holder = Record<string, unknown>;
+// A library's `toJSON` is told by what it answers: the JSON TEXT of the value, where one of the page's own answers something else and stays in
+// effect. Object, Array, String, Number, Date, in this order: the prototype, a value of its kind, and that value's text (a Date's: any quoted).
+// (made by a pure call, so that a bundle that needs none of this drops it: property reads alone would keep it)
+const BUILTINS: readonly object[] = /* @__PURE__ */ (() => [
+  Object.prototype,
+  Array.prototype,
+  String.prototype,
+  Number.prototype,
+  Date.prototype,
+])();
+const PROBES: readonly unknown[] = [{}, [1], 'a', 5, /* @__PURE__ */ new Date(0)];
+const TEXTS: readonly string[] = ['{}', '[1]', '"a"', '5', '"'];
+const asked: unknown[] = [];
+const wrong: boolean[] = [];
+function isLibraryToJSON(kind: number): boolean {
+  let toJSON: unknown;
+  try {
+    toJSON = (BUILTINS[kind] as Holder).toJSON;
+  } catch {
+    return false; // a getter that throws is no library's: native decides
+  }
+  if (toJSON === undefined) return false;
+  if (toJSON !== asked[kind]) {
+    asked[kind] = toJSON; // before asking: it is page code, which may make us serialize again
+    wrong[kind] = false;
+    try {
+      const answer = (toJSON as (this: unknown) => unknown).call(PROBES[kind]);
+      const text = TEXTS[kind] as string;
+      wrong[kind] =
+        text === '"' ? typeof answer === 'string' && answer[0] === text : answer === text;
+    } catch (error) {
+      // no function, or one of the page's that needs its own data: it stays. Out of stack says nothing about it: asked again next time.
+      if (error instanceof RangeError) asked[kind] = undefined;
+    }
+  }
+  return wrong[kind] as boolean;
+}
+const pageHasToJSON = (): boolean => {
+  let found = false;
+  for (let kind = 0; kind < BUILTINS.length; kind += 1) {
+    if (isLibraryToJSON(kind)) found = true;
+  }
+  return found;
+};
+
+// What stands in for a library's `toJSON` while we serialize. JSON calls a `toJSON` with the key, the libraries call their own with no
+// argument (Prototype's `Hash#toJSON` does, on what it holds): the call with a key answers the value itself (a Date: its ISO text), so that JSON
+// reads it; the call without one is the page's, and goes to the library's as before.
+function standIn(kind: number, library: (this: unknown) => unknown): unknown {
+  return function (this: unknown, ...key: unknown[]): unknown {
+    if (key.length === 0) return ReflectApply(library, this, []);
+    if (BUILTINS[kind] !== Date.prototype) return this;
+    return NumberIsFinite((this as Date).valueOf()) ? (this as Date).toISOString() : null;
+  };
+}
+
+/** Set while the stand-ins are in place: a call made from inside finds nothing left to do. */
+let standing = false;
+
+/**
+ * `run` with every library's `toJSON` on the built-in prototypes stood in for, and put back as it was, also when `run` throws. Every other
+ * `toJSON` applies as always (a value's own, a class's, the page's own on a prototype). A getter, or a property that can be neither written
+ * nor redefined, stays.
+ */
+export function withoutPageToJSON<T>(run: () => T): T {
+  if (standing || !pageHasToJSON()) return run();
+  const aside: [object, PropertyDescriptor, unknown][] = [];
+  try {
+    for (let kind = 0; kind < BUILTINS.length; kind += 1) {
+      const proto = BUILTINS[kind] as object;
+      const held = isLibraryToJSON(kind)
+        ? ObjectGetOwnPropertyDescriptor(proto, 'toJSON')
+        : undefined;
+      if (held?.value !== undefined && (held.writable || held.configurable)) {
+        const stand = standIn(kind, held.value as (this: unknown) => unknown);
+        // (no prototype: a `get` or `set` on `Object.prototype` must not be read into the descriptor)
+        ObjectDefineProperty(proto, 'toJSON', {
+          __proto__: null,
+          value: stand,
+        } as PropertyDescriptor);
+        aside[aside.length] = [proto, held, stand];
+      }
+    }
+    standing = true;
+    return run();
+  } finally {
+    standing = false;
+    for (let index = 0; index < aside.length; index += 1) {
+      const [proto, held, stand] = aside[index] as [object, PropertyDescriptor, unknown];
+      // only where our stand-in still is: what the page put there, or took away, meanwhile is the page's
+      if (ObjectGetOwnPropertyDescriptor(proto, 'toJSON')?.value === stand) {
+        ObjectDefineProperty(proto, 'toJSON', {
+          __proto__: null,
+          value: held.value,
+        } as PropertyDescriptor);
+      }
+    }
+  }
+}
+
+const nativeStringify = JSON.stringify;
+export const JSONStringify = ((
+  value: unknown,
+  replacer?: never,
+  space?: string | number,
+): string =>
+  !standing && pageHasToJSON()
+    ? withoutPageToJSON(() => nativeStringify(value, replacer, space))
+    : nativeStringify(value, replacer, space)) as typeof JSON.stringify;
 export const StringFromCharCode = String.fromCharCode;
 export const StringFromCodePoint = String.fromCodePoint;
 

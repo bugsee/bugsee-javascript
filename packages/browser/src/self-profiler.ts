@@ -391,6 +391,11 @@ interface Chunk {
   byReport: boolean;
 }
 
+const sumSamples = (lost: readonly { samples: number }[]): number => {
+  let sum = 0;
+  for (const d of lost) sum += d.samples;
+  return sum;
+};
 const lastTime = (t: ProfilerTrace): number => t.samples[t.samples.length - 1]?.timestamp ?? -1;
 const spanMs = (t: ProfilerTrace): number =>
   t.samples.length === 0 ? 0 : lastTime(t) - (t.samples[0] as { timestamp: number }).timestamp;
@@ -476,8 +481,11 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
     completed = completed.filter((c) => lastTime(c.trace) >= cutoff);
     dropped = dropped.filter((d) => d.end >= cutoff);
     // Backstop: the oldest chunk goes first, the newest (just pushed) never.
-    const total = (pick: (t: ProfilerTrace) => number): number =>
-      completed.reduce((sum, c) => sum + pick(c.trace), 0);
+    const total = (pick: (t: ProfilerTrace) => number): number => {
+      let sum = 0;
+      for (const c of completed) sum += pick(c.trace);
+      return sum;
+    };
     const reason = (): 'samples' | 'stacks' | undefined =>
       total((t) => t.samples.length) > MAX_RETAINED_SAMPLES
         ? 'samples'
@@ -617,7 +625,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
                   truncated: true as const,
                   reason: (lost[lost.length - 1] as { reason: 'samples' | 'stacks' }).reason,
                   droppedChunks: lost.length,
-                  droppedSamples: lost.reduce((sum, d) => sum + d.samples, 0),
+                  droppedSamples: sumSamples(lost),
                 }
               : {}),
           };

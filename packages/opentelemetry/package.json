@@ -30,7 +30,8 @@
   "dependencies": {
     "@bugsee/capture": "workspace:*",
     "@bugsee/core": "workspace:*",
-    "@bugsee/performance": "workspace:*"
+    "@bugsee/performance": "workspace:*",
+    "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
     "@opentelemetry/api": "^1.10.0",
