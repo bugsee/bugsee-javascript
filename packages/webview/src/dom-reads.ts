@@ -71,6 +71,7 @@ export const frameDocument = pin('contentDocument', IFRAME);
 export const isConnected = pin('isConnected', 'Node');
 export const deref = pin('deref', 'WeakRef');
 export const setHas = pin('has', 'Set');
+export const readyState = pin('readyState', 'Document');
 export const mapHas = pin('has', 'Map');
 
 /** Pinned on its own: a callback that throws must not be run again for another holder. */
