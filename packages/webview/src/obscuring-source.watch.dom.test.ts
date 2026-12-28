@@ -289,6 +289,9 @@ describe('a secure field moved with no DOM record (#913)', () => {
   });
 });
 
+// The platform's, taken before any source wraps it: a root attached with it is found only by the callback.
+const attach = Element.prototype.attachShadow;
+
 // A page may replace how a list iterates (#907): the callback walks the records and their node lists by index.
 describe('the mutation callback reads lists by index', () => {
   const uniterable = <T>(...items: T[]): T[] =>
@@ -407,7 +410,6 @@ describe('the mutation callback reads lists by index', () => {
   });
 
   it('sees a head field and a shadow host though NodeList.prototype.length now answers 0', () => {
-    const attach = Element.prototype.attachShadow; // past the source's wrapper: only the callback can find the root
     const { source, posts, deliver } = watched();
     const el = password();
     const inHead = listed(el);
@@ -420,8 +422,9 @@ describe('the mutation callback reads lists by index', () => {
     attach.call(host, { mode: 'open' }).append(password());
     const added = listed(host);
     document.body.append(host);
+    top = 70; // a set that differs from the head field's, so that it is posted
     withNoLength(() => deliver(real(document.body, added)));
-    expect(posts.at(-1)).toHaveLength(1);
+    expect(posts.at(-1)?.map((area) => area.top)).toEqual([70]);
     source.stop();
   });
 });
