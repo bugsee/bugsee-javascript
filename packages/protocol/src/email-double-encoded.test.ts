@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMAIL_ADDRESS, ROUTE_EMAIL_ADDRESS, redactEmails, replaceRouteEmails } from './email';
+import { emailAddress, redactEmails, replaceRouteEmails, routeEmailAddress } from './email';
 
 describe('double-percent-encoded address (#381)', () => {
   it.each([
@@ -39,13 +39,13 @@ describe('double-percent-encoded address (#381)', () => {
     'alice%252Eexample%252Ecom',
   ])('a near miss, or a third level, is not taken for an address: %j', (t) => {
     expect(redactEmails(t)).toBe(t);
-    expect([...t.matchAll(EMAIL_ADDRESS)]).toHaveLength(0);
-    expect([...t.matchAll(ROUTE_EMAIL_ADDRESS)]).toHaveLength(0);
+    expect([...t.matchAll(emailAddress())]).toHaveLength(0);
+    expect([...t.matchAll(routeEmailAddress())]).toHaveLength(0);
   });
 
   it('matches exactly one address in a run of repeated %25 sequences ending in the encoded form', () => {
     const text = `${'%25'.repeat(50)}x%2540example.com`;
-    expect([...text.matchAll(EMAIL_ADDRESS)]).toHaveLength(1);
+    expect([...text.matchAll(emailAddress())]).toHaveLength(1);
   });
 
   it('a delimiter-less key before the address is redacted with it (fails closed)', () => {

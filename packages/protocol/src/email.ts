@@ -1,5 +1,20 @@
 import { REDACTED } from './sensitive';
 
+// The rules are built at their first use, not at load: building their Unicode classes costs milliseconds of every start-up on a phone,
+// and only a text holding `@` or `%` can hold an address (`ADDRESS_REST` requires `@`, `%40` or `%2540`, and no flag folds case).
+const NativeRegExp = RegExp; // as at load: a replacement the page makes later does not reach the rules
+const lazyRule = (pattern: string): (() => RegExp) => {
+  let rule: RegExp | undefined;
+  return () => (rule ??= new NativeRegExp(pattern, 'gu'));
+};
+// By index, not by a String method: one that a library had broken before this module loaded would let an address through.
+const mayHoldAddress = (text: string): boolean => {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '@' || text[i] === '%') return true;
+  }
+  return false;
+};
+
 // The characters an address's local part can neither contain nor start after, as the inside of a character class.
 const EMAIL_BOUNDARY = String.raw`\s/@:?#,;<>()[\]"'`;
 const ROUTE_BOUNDARY = String.raw`\s/@:?#`;
@@ -18,41 +33,41 @@ const ADDRESS_REST = String.raw`(?:@|%40|%2540)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+
  * characters) and lets `a@b.com,c@d.org` match both (the boundary character is never part of the address before it, which ends on a letter). Known limit: `logo@2x.png` has an alphabetic extension and is redacted. `/@handle`
  * and `/:name@:domain` have none. GLOBAL: use it with `replace` (give the boundary back: group 1), never with `test` (its `lastIndex` is state).
  */
-export const EMAIL_ADDRESS = new RegExp(
+export const emailAddress = lazyRule(
   `(^|[${EMAIL_BOUNDARY}])([^${EMAIL_BOUNDARY}]+${ADDRESS_REST})`,
-  'gu',
 );
 
 /**
  * The e-mail rule for a ROUTE (`screen-names.ts`): the same address, but a local part runs from the previous whitespace, `/`, `@`, `:`,
  * `?` or `#` and takes any other character, `(`, `[`, `'` and `,` included (`/u/john(work)@example.com`, `/u/o'brien@example.com`),
- * so the whole segment goes, not the tail after a punctuation mark. GLOBAL, like {@link EMAIL_ADDRESS}.
+ * so the whole segment goes, not the tail after a punctuation mark. GLOBAL, like {@link emailAddress}.
  */
-export const ROUTE_EMAIL_ADDRESS = new RegExp(
+export const routeEmailAddress = lazyRule(
   `(^|[${ROUTE_BOUNDARY}])([^${ROUTE_BOUNDARY}]+${ADDRESS_REST})`,
-  'gu',
 );
 
-/** `text` with every address {@link ROUTE_EMAIL_ADDRESS} finds replaced by `replacement`; the boundary character stays. */
+/** `text` with every address {@link routeEmailAddress} finds replaced by `replacement`; the boundary character stays. */
 export const replaceRouteEmails = (text: string, replacement: string): string =>
-  text.replace(ROUTE_EMAIL_ADDRESS, (_match, before: string) => before + replacement);
+  mayHoldAddress(text)
+    ? text.replace(routeEmailAddress(), (_match, before: string) => before + replacement)
+    : text;
 
 /**
  * What `sanitizeUrl` leaves where a URL's password was (`https://alice:%3Credacted%3E@host.example.com`) followed by the host: it reads as
  * an address (`%3Credacted%3E@host.example.com`), and redacting it would eat the host. Only THAT: a user name that is an address
  * (`ftp://bob@corp.io:%3Credacted%3E@files.corp.io`) is still redacted, as is one glued to or inside a URL.
  */
-const PASSWORD_MARKER_AND_HOST = /%3Credacted%3E@[\p{L}\p{N}.-]+/u;
+const PASSWORD_MARKER_AND_HOST = String.raw`%3Credacted%3E@[\p{L}\p{N}.-]+`;
 // The marker wins at its own position, as it did when the address rule looked behind instead of consuming the boundary character: so the
 // address alternative may not START (after its boundary character) where a marker starts.
-const PROTECTED_OR_ADDRESS = new RegExp(
-  `(${PASSWORD_MARKER_AND_HOST.source})|(^|[${EMAIL_BOUNDARY}])(?!${PASSWORD_MARKER_AND_HOST.source})([^${EMAIL_BOUNDARY}]+${ADDRESS_REST})`,
-  'gu',
+const protectedOrAddress = lazyRule(
+  `(${PASSWORD_MARKER_AND_HOST})|(^|[${EMAIL_BOUNDARY}])(?!${PASSWORD_MARKER_AND_HOST})([^${EMAIL_BOUNDARY}]+${ADDRESS_REST})`,
 );
 
 /** `text` with every e-mail address replaced by `replacement` (the SDK's redaction marker by default), a redacted password's host left alone. */
 export function redactEmails(text: string, replacement: string = REDACTED): string {
-  return text.replace(PROTECTED_OR_ADDRESS, (match, kept?: string, before?: string) =>
+  if (!mayHoldAddress(text)) return text;
+  return text.replace(protectedOrAddress(), (match, kept?: string, before?: string) =>
     kept === undefined ? (before as string) + replacement : match,
   );
 }

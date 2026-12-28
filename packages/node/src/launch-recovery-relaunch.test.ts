@@ -1,8 +1,17 @@
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { HttpRequestOptions, HttpResponse, HttpTransport } from '@bugsee/core';
-import { strFromU8, unzipSync } from '@bugsee/util';
+import {
+  type Bundle,
+  createMemoryCaptureStore,
+  createReportingRequest,
+  type HttpRequestOptions,
+  type HttpResponse,
+  type HttpTransport,
+  serializeBundle,
+} from '@bugsee/core';
+import { createNodeBundleStore, createNodeReportMarkerStore } from '@bugsee/node-utils';
+import { strFromU8, strToU8, unzipSync, zipSync } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SystemProbe } from './environment';
 import { launch, type NodeRuntime } from './launch';
@@ -94,7 +103,13 @@ afterEach(() => {
 const stagedBlobs = (dataDir: string): number =>
   readdirSync(dataDir)
     .filter((name) => /^\d+-\d+-/.test(name) && existsSync(join(dataDir, name, 'pending')))
-    .reduce((sum, name) => sum + readdirSync(join(dataDir, name, 'pending')).length, 0);
+    .reduce(
+      (sum, name) =>
+        // published blobs only: a `.tmp` sibling is a write still in progress
+        sum +
+        readdirSync(join(dataDir, name, 'pending')).filter((f) => f.endsWith('.bundle')).length,
+      0,
+    );
 
 /** A pid no process holds right now (`kill(pid, 0)` answers ESRCH), at or above `from`. */
 const deadPid = (from: number): number => {
@@ -140,6 +155,8 @@ describe('launch — dead-sibling recovery across offline relaunches', () => {
     const seed = start();
     void seed.logException(new Error('the one incident'));
     await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0), WAIT);
+    // the upload does not wait for the write, so wait for the blob itself before the process "dies"
+    await vi.waitFor(() => expect(stagedBlobs(dataDir)).toBe(1), WAIT);
     await die(seed);
     const staged = [stagedBlobs(dataDir)];
 
@@ -160,5 +177,132 @@ describe('launch — dead-sibling recovery across offline relaunches', () => {
     await online.stop(); // the drain and the recovery scan both finish; nothing else is delivered
     expect(state.delivered).toEqual(['the one incident']);
     expect(stagedBlobs(dataDir)).toBe(0);
+  });
+});
+
+describe('launch — staged bundles without capture recovery (#1006)', () => {
+  it.each([
+    ["capturedDataStore: 'memory'", () => ({ capturedDataStore: 'memory' as const })],
+    [
+      'an injected captureStore',
+      () => ({
+        captureStore: createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY }),
+      }),
+    ],
+  ])('a later launch with %s sends what the dead one had staged', async (_label, mode) => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'bugsee-memory-'));
+    const { state, transport } = switchableCollector();
+    let launches = 0;
+    let lastPid = 999_900;
+    const start = () => {
+      launches += 1;
+      lastPid = deadPid(lastPid + 1);
+      return launch('tok', {
+        process: fakeProcess(),
+        transport,
+        systemProbe: probe,
+        systemMetricsSampler: () => [],
+        captureNetwork: false,
+        captureRejectionOrigins: false,
+        dataDir,
+        ...mode(),
+        instanceIdentity: { pid: lastPid, threadId: 0, nonce: () => `n${launches}` },
+      });
+    };
+
+    const seed = start();
+    void seed.logException(new Error('staged by the dead one'));
+    await vi.waitFor(() => expect(stagedBlobs(dataDir)).toBe(1), WAIT);
+    await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0), WAIT);
+    await seed.stop(0);
+    delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+
+    state.online = true;
+    const next = start();
+    await vi.waitFor(() => expect(state.delivered).toEqual(['staged by the dead one']), WAIT);
+    await next.stop();
+    expect(state.delivered).toEqual(['staged by the dead one']);
+    expect(stagedBlobs(dataDir)).toBe(0);
+  });
+
+  /** A dead instance that left one incident to rebuild (a marker, nothing staged) and one staged bundle. */
+  const seedDeadInstance = (dataDir: string): string => {
+    const sub = join(dataDir, `${deadPid(999_950)}-0-dead`);
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(
+      join(sub, 'owner.json'),
+      JSON.stringify({
+        instanceId: 'dead',
+        pid: deadPid(999_950),
+        threadId: 0,
+        startedAt: Date.now(),
+      }),
+    );
+    createNodeReportMarkerStore(join(sub, 'incidents')).put({
+      generation: 7,
+      request: createReportingRequest({
+        source: { type: 'error' },
+        id: 'inc-1',
+        summary: 'to rebuild',
+      }),
+      attributes: {},
+      userIdentifier: null,
+    });
+    createNodeBundleStore(join(sub, 'pending')).put(
+      'b1',
+      serializeBundle({
+        request: {
+          type: 'error',
+          summary: 'staged',
+          severity: 3,
+          source: { type: 'error', mechanism: 'programmatic' },
+          created_on: '2026-01-01T00:00:00Z',
+        } as unknown as Bundle['request'],
+        body: new Uint8Array(zipSync({ 'request.json': strToU8('{"summary":"staged"}') })),
+        fileName: 'b.zip',
+      }),
+    );
+    return sub;
+  };
+  const launchOver = (
+    dataDir: string,
+    transport: HttpTransport,
+    over: Parameters<typeof launch>[1],
+  ) =>
+    launch('tok', {
+      process: fakeProcess(),
+      transport,
+      systemProbe: probe,
+      systemMetricsSampler: () => [],
+      captureNetwork: false,
+      captureRejectionOrigins: false,
+      dataDir,
+      ...over,
+    });
+
+  it('a memory-mode launch sends the staged bundle and does not rebuild the incident from raw capture', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'bugsee-memory-'));
+    const sub = seedDeadInstance(dataDir);
+    const { state, transport } = switchableCollector();
+    state.online = true;
+    const client = launchOver(dataDir, transport, { capturedDataStore: 'memory' });
+    await vi.waitFor(() => expect(state.delivered).toEqual(['staged']), WAIT);
+    await client.stop(); // waits for the recovery scan to finish
+    expect(state.delivered).toEqual(['staged']);
+    expect(createNodeReportMarkerStore(join(sub, 'incidents')).list()).toHaveLength(1);
+  });
+
+  it('a launch with recover: false sends neither', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'bugsee-memory-'));
+    const sub = seedDeadInstance(dataDir);
+    const { state, transport } = switchableCollector();
+    state.online = true;
+    const client = launchOver(dataDir, transport, {
+      capturedDataStore: 'memory',
+      recover: false,
+    });
+    await client.stop();
+    expect(state.delivered).toEqual([]);
+    expect(createNodeBundleStore(join(sub, 'pending')).list()).toEqual(['b1']);
   });
 });

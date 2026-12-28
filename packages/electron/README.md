@@ -67,6 +67,8 @@ Notes for Electron 45 and later:
 
   Not run: Windows crash capture with the `<app>_wer.dll` WER helper; a real `crashReporter` crash and minidump (only `start()` was exercised); the opt-in pixel-video path (`capturePage` / `MediaRecorder`) on real Electron 45; the ASAR `fs.open` change against a packaged `app.asar`.
 
+An unhandled rejection does not end an Electron main process, and the SDK does not change that: it reports the rejection and the app keeps running. When the app has no `unhandledRejection` listener of its own, `process.exitCode` is set to 1, as Electron does without the SDK.
+
 ## Native crashes: where the dumps are read from
 
 The SDK starts `crashReporter` with `uploadToServer: false` and reads the minidumps on the next launch. The dump directory is `crashReporter.getCrashesDirectory()` when it exists, otherwise `app.getPath('crashDumps')`, so pass `app` to `launchMain` (Electron 45 has no `getCrashesDirectory`). Finalized dumps are read from `pending/` (where Crashpad leaves them when it does not upload; measured on Electron 45.x, macOS), `completed/` and `reports/` (Windows); `new/` (still being written) is skipped. On Windows Crashpad writes `reports/` dumps in place, so a `reports/` dump is only read once its size and modification time have stopped changing for 200 ms, or, when first met (the next launch finding a finished dump), once it is at least a second old. An empty file (Crashpad creates it before writing the minidump) waits 30 seconds. A renderer's own dump that is still that fresh when the crash is handled is left for the next launch rather than attached to the live incident.

@@ -290,16 +290,17 @@ async function runMultiInstanceScenario(launch: LaunchFn, collectorUrl: string):
   }
   if (process.env.BUGSEE_E2E_PHASE === 'offline') {
     // A relaunch that is STILL offline: its scan finds the dead sibling(s) and tries to deliver, and the
-    // process ends with that upload still retrying. The incident must keep exactly ONE owner on disk.
+    // process ends with that upload still in flight. The incident must keep exactly ONE owner on disk.
+    // The endpoint is the test's: it takes the request and never answers (a refused port fails at once).
     const client = await launch('e2e-app-token', {
-      endpoint: 'http://127.0.0.1:1',
+      endpoint: process.env.BUGSEE_E2E_OFFLINE_ENDPOINT ?? '',
       dataDir,
       detectHangs: false,
       profiling: false,
       recover: true,
       onError: noteOnError,
     });
-    await client.stop(5000); // bounded: the scan's upload is still retrying, so this times out
+    await client.stop(5000); // bounded: the scan's upload is still in flight, so this times out
     process.exit(1); // die like the seed did: this subtree is a dead sibling for the next launch
   }
   const client = await launch('e2e-app-token', {

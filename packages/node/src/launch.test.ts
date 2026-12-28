@@ -94,6 +94,7 @@ function fakeProcess(onExit?: (code?: number) => void) {
   const exit = vi.fn(onExit);
   const kill = vi.fn();
   const written: string[] = [];
+  const deferred: Array<() => void> = [];
   const proc: NodeRuntime = {
     on(event: string, listener: (...args: unknown[]) => void) {
       const list = listeners.get(event) ?? [];
@@ -116,9 +117,15 @@ function fakeProcess(onExit?: (code?: number) => void) {
     exit,
     kill,
     pid: process.pid,
+    emit: (event: string, ...args: unknown[]) => {
+      for (const l of [...(listeners.get(event) ?? [])]) l(...args);
+    },
+    nextTick: (callback: () => void) => deferred.push(callback),
   } as unknown as NodeRuntime;
   return {
     proc,
+    /** What the SDK scheduled with `nextTick`. */
+    deferred,
     exit,
     kill,
     stderr: written,
@@ -253,6 +260,15 @@ const drain = async (store: ReturnType<typeof createMemoryCaptureStore>, type: F
   (await createCaptureExporter(store).drain()).get(type);
 
 const memStore = () => createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY });
+
+/** `type/mechanism` of every report created through `transport`. */
+const issueTypes = (transport: ReturnType<typeof uploadTransport>): unknown[] =>
+  transport.mock.calls
+    .filter(([url]) => String(url).endsWith('/v2/issues'))
+    .map(([, options]) => {
+      const body = JSON.parse((options as HttpRequestOptions).body as string);
+      return `${body.type}/${body.source.mechanism}`;
+    });
 
 // In-memory durable BundleStore + live map/put-log for assertions.
 function bundleMemStore() {
@@ -1103,13 +1119,6 @@ describe('launch', () => {
   // #691: the host's own listener logs and then ends the process. The report started as a surviving error; on a non-zero exit it is the
   // crash it was, if assembly has not read it yet.
   describe('a host uncaughtException listener that then ends the process', () => {
-    const issueTypes = (transport: ReturnType<typeof uploadTransport>): unknown[] =>
-      transport.mock.calls
-        .filter(([url]) => String(url).endsWith('/v2/issues'))
-        .map(([, options]) => {
-          const body = JSON.parse((options as HttpRequestOptions).body as string);
-          return `${body.type}/${body.source.mechanism}`;
-        });
     const setup = () => {
       const fp = fakeProcess();
       fp.addHostListener('uncaughtException');
@@ -1178,6 +1187,8 @@ describe('launch', () => {
     it('the SDK\u2019s own rejection exit (after its flush has read the report) does not upgrade an earlier survived uncaught', async () => {
       const fp: ReturnType<typeof fakeProcess> = fakeProcess((code) => fp.fire('exit', code));
       fp.addHostListener('uncaughtException');
+      // On Bun a rejection is not raised as an uncaughtException, so the host's listener for that does not keep the process alive.
+      Object.assign(fp.proc, { versions: { bun: '1.5.0' } });
       const transport = uploadTransport();
       launchTracked('tok', baseOptions({ process: fp.proc, transport, captureStore: memStore() }));
       fp.fire('uncaughtException', new Error('survived'));
@@ -1192,6 +1203,8 @@ describe('launch', () => {
     it('the SDK’s own exit never upgrades, even for a report its timed-out flush left unread', async () => {
       const fp: ReturnType<typeof fakeProcess> = fakeProcess((code) => fp.fire('exit', code));
       fp.addHostListener('uncaughtException');
+      // On Bun a rejection is not raised as an uncaughtException, so the host's listener for that does not keep the process alive.
+      Object.assign(fp.proc, { versions: { bun: '1.5.0' } });
       // Every upload hangs: the rejection's flush times out, and the survived exception queued behind it is still unread at the exit.
       let release: () => void = () => {};
       const gate = new Promise<HttpResponse>((resolve) => {
@@ -1252,6 +1265,480 @@ describe('launch', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fp.exit).not.toHaveBeenCalled();
     expect(fp.stderr.join('')).toContain('rejected');
+  });
+
+  // The exit code must be what the process would have had without the SDK. It is set as the event is handled, not only by the
+  // `exit()` after the flush: Bun runs the handler once the event loop has drained and ends the process there and then (exit code 0).
+  describe('the exit code of a fatal event', () => {
+    const exitCodeOf = (fp: ReturnType<typeof fakeProcess>): unknown =>
+      (fp.proc as { exitCode?: unknown }).exitCode;
+    const start = (
+      fp: ReturnType<typeof fakeProcess>,
+      overrides: Partial<BugseeLaunchOptions> = {},
+    ) =>
+      launchTracked(
+        'tok',
+        baseOptions({ process: fp.proc, captureStore: memStore(), ...overrides }),
+      );
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const argv = (fp: ReturnType<typeof fakeProcess>, mode: string) => {
+      Object.assign(fp.proc, { execArgv: [`--unhandled-rejections=${mode}`] });
+    };
+
+    it.each([
+      'unhandledRejection',
+      'uncaughtException',
+    ])('is 1 as soon as the %s is handled, over one the application had set', async (event) => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { exitCode: 3 });
+      start(fp);
+      fp.fire(event, new Error('boom'));
+      expect(exitCodeOf(fp)).toBe(1); // before the flush: exit() has not been reached
+      expect(fp.exit).not.toHaveBeenCalled();
+      await waitForExit(fp.exit);
+    });
+
+    it.each([
+      ['unhandledRejection', {}],
+      ['uncaughtException', {}],
+    ])('is left alone when the host handles %s itself', async (event) => {
+      const fp = fakeProcess();
+      fp.addHostListener(event);
+      argv(fp, 'warn-with-error-code');
+      start(fp);
+      fp.fire(event, new Error('boom'));
+      await settle();
+      expect(exitCodeOf(fp)).toBeUndefined();
+    });
+
+    it('is left alone with exitOnUncaught: false', async () => {
+      const fp = fakeProcess();
+      start(fp, { exitOnUncaught: false });
+      fp.fire('uncaughtException', new Error('boom'));
+      await settle();
+      expect(exitCodeOf(fp)).toBeUndefined();
+    });
+
+    it.each([
+      ['under unhandledRejections: warn', 'throw', { unhandledRejections: 'warn' as const }],
+      ['under --unhandled-rejections=warn', 'warn', {}],
+      ['under --unhandled-rejections=none', 'none', {}],
+    ])('is left alone %s', async (_label, mode, overrides) => {
+      const fp = fakeProcess();
+      argv(fp, mode);
+      start(fp, overrides);
+      fp.fire('unhandledRejection', new Error('rejected'));
+      await settle();
+      expect(exitCodeOf(fp)).toBeUndefined();
+      expect(fp.exit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'preserve',
+      'warn',
+    ] as const)('is 1 under --unhandled-rejections=warn-with-error-code, without an exit (%s)', async (unhandledRejections) => {
+      const fp = fakeProcess();
+      argv(fp, 'warn-with-error-code');
+      start(fp, { unhandledRejections });
+      fp.fire('unhandledRejection', new Error('rejected'));
+      await settle();
+      expect(exitCodeOf(fp)).toBe(1);
+      expect(fp.exit).not.toHaveBeenCalled();
+    });
+
+    // Without the SDK the runtime would have raised this rejection as an uncaughtException, which the host's listener survives.
+    describe('a rejection when the host listens for uncaughtException', () => {
+      const hostListens = (
+        fp: ReturnType<typeof fakeProcess>,
+        listener: (...a: unknown[]) => void,
+      ) => {
+        fp.proc.on('uncaughtException', listener);
+      };
+
+      it('is handed to it as the runtime would, and the process is not ended', async () => {
+        const fp = fakeProcess();
+        const seen: unknown[][] = [];
+        start(fp);
+        hostListens(fp, (...args) => seen.push(['listener', ...args]));
+        fp.proc.on('uncaughtExceptionMonitor', (...args) => seen.push(['monitor', ...args]));
+        const reason = new Error('rejected');
+        fp.fire('unhandledRejection', reason);
+        await settle();
+        expect(seen).toEqual([]); // not from inside the rejection listener: the report is filed first
+        expect(fp.deferred).toHaveLength(1);
+        fp.deferred[0]?.();
+        expect(seen).toEqual([
+          ['monitor', reason, 'unhandledRejection'],
+          ['listener', reason, 'unhandledRejection'],
+        ]);
+        expect(exitCodeOf(fp)).toBeUndefined();
+        expect(fp.exit).not.toHaveBeenCalled();
+        expect(fp.stderr.join('')).toBe('');
+      });
+
+      it('ends with code 7, as the runtime does, when the listener throws', async () => {
+        const fp = fakeProcess();
+        start(fp);
+        hostListens(fp, () => {
+          throw new Error('the handler failed');
+        });
+        fp.fire('unhandledRejection', new Error('rejected'));
+        fp.deferred[0]?.();
+        expect(fp.exit.mock.calls).toEqual([[7]]);
+        expect(fp.stderr.join('')).toContain('the handler failed');
+      });
+
+      it.each([
+        ['Node, which runs no exit listeners then', {}, true],
+        ['Bun, which does', { versions: { bun: '1.5.0' } }, false],
+      ])('ends on a throwing listener as the runtime does: %s', async (_label, over, silently) => {
+        const fp = fakeProcess();
+        const order: string[] = [];
+        const dir = mkdtempSync(join(tmpdir(), 'bugsee-rethrow-'));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+        const reallyExit = vi.fn();
+        Object.assign(fp.proc, { reallyExit, ...over });
+        if (!silently) argv(fp, 'throw');
+        const client = launchTracked('tok', baseOptions({ process: fp.proc, dataDir: dir }));
+        hostListens(fp, () => {
+          order.push('handler'); // where the host logs what went wrong
+          throw new Error('the handler failed');
+        });
+        fp.fire('unhandledRejection', new Error('rejected'));
+        const cs = client.getService(ChunkStorageToken) as { flushSync: () => void };
+        cs.flushSync = () => order.push('flushed');
+        reallyExit.mockImplementation(() => order.push('left'));
+        fp.deferred[0]?.();
+        // with no `exit` event on that way out, the SDK writes its buffers itself, after the handler and before leaving
+        expect(order.slice(order.indexOf('handler'))).toEqual(
+          silently ? ['handler', 'flushed', 'left'] : ['handler'],
+        );
+        expect(reallyExit.mock.calls).toEqual(silently ? [[7]] : []);
+        expect(fp.exit.mock.calls).toEqual(silently ? [] : [[7]]);
+      });
+
+      it.each([
+        ['an Error', new Error('rejected once')],
+        ['a primitive', 'rejected once'],
+      ])('is reported once, as a rejection, when it comes back as an exception: %s', async (_l, reason) => {
+        const fp = fakeProcess();
+        const transport = uploadTransport();
+        const client = start(fp, { transport });
+        let raised: unknown;
+        hostListens(fp, (error) => {
+          raised = error;
+        });
+        fp.fire('unhandledRejection', reason);
+        fp.deferred[0]?.();
+        await client.flush();
+        expect(issueTypes(transport)).toEqual(['error/unhandledrejection']);
+        // Only that one delivery is passed over: what the application throws afterwards is an exception of its own. (An Error
+        // object already reported is not reported again, whatever this policy does.)
+        fp.fire('uncaughtException', raised, 'uncaughtException');
+        await client.flush();
+        expect(issueTypes(transport)).toEqual(
+          typeof reason === 'string'
+            ? ['error/unhandledrejection', 'error/uncaught']
+            : ['error/unhandledrejection'],
+        );
+      });
+
+      it('does not pass over another exception when the thrown rejection never came back (a capture callback took it)', async () => {
+        const fp = fakeProcess();
+        const transport = uploadTransport();
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
+        const client = start(fp, { transport });
+        const listener = vi.fn();
+        hostListens(fp, listener);
+        fp.fire('unhandledRejection', 'taken by the callback');
+        // thrown, wrapped, for the runtime to give to the callback: the listeners are not called while there is one
+        expect(() => fp.deferred[0]?.()).toThrow('the reason "taken by the callback"');
+        expect(listener).not.toHaveBeenCalled();
+        fp.fire('uncaughtException', new Error('unrelated'), 'uncaughtException');
+        await client.flush();
+        expect(issueTypes(transport)).toEqual(['error/unhandledrejection', 'error/uncaught']);
+      });
+
+      it('is handed over from the listener itself on Bun, which runs nothing scheduled after its loop has drained', async () => {
+        const fp = fakeProcess();
+        const host = vi.fn();
+        Object.assign(fp.proc, { versions: { bun: '1.5.0' } });
+        argv(fp, 'throw');
+        start(fp);
+        hostListens(fp, host);
+        const reason = new Error('rejected');
+        fp.fire('unhandledRejection', reason);
+        expect(host.mock.calls).toEqual([[reason, 'unhandledRejection']]);
+        expect(fp.deferred).toHaveLength(0);
+      });
+
+      it('is left alone by unhandledRejections: warn, which only prints and keeps running', async () => {
+        const fp = fakeProcess();
+        const host = vi.fn();
+        start(fp, { unhandledRejections: 'warn' });
+        hostListens(fp, host);
+        fp.fire('unhandledRejection', new Error('rejected'));
+        await settle();
+        expect(host).not.toHaveBeenCalled();
+        expect(fp.deferred).toHaveLength(0);
+        expect(fp.stderr.join('')).toContain('rejected');
+      });
+
+      it('does not end the process under strict when the listener was added with once', async () => {
+        const fp = fakeProcess();
+        argv(fp, 'strict');
+        const emitter = new EventEmitter();
+        Object.assign(fp.proc, {
+          on: emitter.on.bind(emitter),
+          off: emitter.off.bind(emitter),
+          prependListener: emitter.prependListener.bind(emitter),
+          listeners: emitter.listeners.bind(emitter),
+          rawListeners: emitter.rawListeners.bind(emitter),
+        });
+        start(fp);
+        emitter.once('uncaughtException', () => {});
+        const reason = new Error('rejected');
+        emitter.emit('uncaughtException', reason, 'unhandledRejection'); // strict raises it first…
+        emitter.emit('unhandledRejection', reason); // …then tells the rejection listeners
+        await settle();
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+
+      it('does not count as the report that ends the process: flood control applies to it', async () => {
+        const fp = fakeProcess();
+        const transport = uploadTransport();
+        const client = start(fp, { transport });
+        hostListens(fp, () => {});
+        const reason = new Error('again and again');
+        const same = () => Object.assign(new Error('again and again'), { stack: reason.stack });
+        for (let i = 0; i < 7; i += 1) fp.fire('unhandledRejection', same());
+        await client.flush();
+        // at most 5 of one signature; a report that ended the process would have been a sixth, exempt one
+        expect(
+          transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')),
+        ).toHaveLength(5);
+      });
+
+      it('is not handed over again under strict, where the runtime already did', async () => {
+        const fp = fakeProcess();
+        const host = vi.fn();
+        argv(fp, 'strict');
+        start(fp);
+        hostListens(fp, host);
+        fp.fire('unhandledRejection', new Error('rejected'));
+        await settle();
+        expect(host).not.toHaveBeenCalled();
+        expect(fp.deferred).toHaveLength(0);
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+
+      it('is none of its business under --unhandled-rejections=warn: not handed over', async () => {
+        const fp = fakeProcess();
+        const host = vi.fn();
+        argv(fp, 'warn');
+        start(fp);
+        hostListens(fp, host);
+        fp.fire('unhandledRejection', new Error('rejected'));
+        await settle();
+        expect(host).not.toHaveBeenCalled();
+        expect(fp.stderr.join('')).toContain('rejected');
+      });
+
+      it('does not end a process with an uncaught exception capture callback', async () => {
+        const fp = fakeProcess();
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
+        start(fp);
+        fp.fire('unhandledRejection', new Error('rejected'));
+        await settle();
+        expect(exitCodeOf(fp)).toBeUndefined();
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each([
+      'unhandledRejection',
+      'uncaughtException',
+    ])('stays 1 when the application exits with 0 while the %s report is flushing', async (event) => {
+      const fp = fakeProcess();
+      start(fp);
+      fp.fire(event, new Error('boom'));
+      Object.assign(fp.proc, { exitCode: 0 }); // what `process.exit(0)` leaves
+      fp.fire('exit', 0);
+      expect(exitCodeOf(fp)).toBe(1);
+      await waitForExit(fp.exit);
+    });
+
+    it.each([
+      ['Node', {}, []],
+      ['Bun', { versions: { bun: '1.5.0' } }, ['--unhandled-rejections=throw']],
+    ])('files the crash when the listener a rejection was handed to ends the process: %s', async (_l, over, execArgv) => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { ...over, execArgv });
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => fp.fire('exit', 1)); // `process.exit(1)` in the handler
+      fp.fire('unhandledRejection', new Error('handed over, then fatal'));
+      fp.deferred[0]?.();
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['crash/unhandledrejection']);
+    });
+
+    it('files the crash too when that listener throws on Node, where no exit event follows', async () => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { reallyExit: vi.fn() });
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => {
+        throw new Error('the handler failed');
+      });
+      fp.fire('unhandledRejection', new Error('handed over'));
+      fp.deferred[0]?.();
+      await client.flush();
+      expect(issueTypes(transport)).toContain('crash/unhandledrejection');
+    });
+
+    it('does not upgrade a survived exception once a handed-over rejection is the newer event', async () => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => {});
+      fp.fire('uncaughtException', new Error('survived'), 'uncaughtException');
+      fp.fire('unhandledRejection', new Error('newer'));
+      fp.deferred[0]?.();
+      fp.fire('exit', 1);
+      await client.flush();
+      expect([...issueTypes(transport)].sort()).toEqual([
+        'crash/unhandledrejection',
+        'error/uncaught',
+      ]);
+    });
+
+    it('files as the crash the rejection whose delivery ended the process, not a later one still waiting', async () => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => fp.fire('exit', 1));
+      fp.fire('unhandledRejection', new TypeError('first, delivered'));
+      fp.fire('unhandledRejection', new RangeError('second, still waiting'));
+      fp.deferred[0]?.();
+      await client.flush();
+      const bodies = transport.mock.calls
+        .filter(([url]) => String(url).endsWith('/v2/issues'))
+        .map(([, options]) => JSON.parse((options as HttpRequestOptions).body as string));
+      expect(bodies.map((b) => `${b.type} ${b.summary}`).sort()).toEqual([
+        expect.stringMatching(/^crash .*first, delivered/),
+        expect.stringMatching(/^error .*second, still waiting/),
+      ]);
+    });
+
+    // Node tells every rejection listener before the first hand-over: equal reasons must each keep their own report.
+    it.each([
+      ['a string', 'the same reason', ['crash/unhandledrejection', 'error/unhandledrejection']],
+      // one object is one report (the second is not reported again), and that one becomes the crash
+      ['one Error object', new Error('shared'), ['crash/unhandledrejection']],
+    ])('still files the crash on the second of two rejections with the same reason: %s', async (_l, reason, expected) => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      let delivered = 0;
+      fp.proc.on('uncaughtException', () => {
+        delivered += 1;
+        if (delivered === 2) fp.fire('exit', 1);
+      });
+      fp.fire('unhandledRejection', reason);
+      fp.fire('unhandledRejection', reason);
+      fp.deferred[0]?.();
+      fp.deferred[1]?.();
+      await client.flush();
+      expect([...issueTypes(transport)].sort()).toEqual(expected);
+    });
+
+    it('upgrades only the newest event: a survived rejection stays an error when a later exception is fatal', async () => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.proc.on('uncaughtException', () => {});
+      fp.fire('unhandledRejection', new Error('survived'));
+      fp.deferred[0]?.();
+      fp.fire('uncaughtException', new Error('then fatal'), 'uncaughtException');
+      fp.fire('exit', 1);
+      await client.flush();
+      expect([...issueTypes(transport)].sort()).toEqual([
+        'crash/uncaught',
+        'error/unhandledrejection',
+      ]);
+    });
+
+    it('leaves a rejection a once listener handled an error, though the listener is gone by the time it is asked', async () => {
+      const fp = fakeProcess();
+      const emitter = new EventEmitter();
+      Object.assign(fp.proc, {
+        on: emitter.on.bind(emitter),
+        off: emitter.off.bind(emitter),
+        prependListener: emitter.prependListener.bind(emitter),
+        listeners: emitter.listeners.bind(emitter),
+        rawListeners: emitter.rawListeners.bind(emitter),
+      });
+      emitter.once('unhandledRejection', () => {}); // before launch: it runs, and leaves, ahead of the SDK's own
+      emitter.on('uncaughtException', () => {});
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      emitter.emit('unhandledRejection', new Error('handled by the app'));
+      fp.deferred[0]?.();
+      emitter.emit('exit', 3);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['error/unhandledrejection']);
+    });
+
+    it('leaves a rejection the application handles itself an error, whatever ends the process', async () => {
+      const fp = fakeProcess();
+      fp.addHostListener('unhandledRejection');
+      fp.addHostListener('uncaughtException');
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.fire('unhandledRejection', new Error('handled by the app'));
+      fp.fire('exit', 1);
+      await client.flush();
+      expect(issueTypes(transport)).toEqual(['error/unhandledrejection']);
+    });
+
+    // A code set on a rejection the process survived is not an exit of the SDK's: what ends the process later is the host's doing.
+    it.each([
+      [
+        'warn-with-error-code',
+        (fp: ReturnType<typeof fakeProcess>) => argv(fp, 'warn-with-error-code'),
+      ],
+      [
+        'an Electron main process',
+        (fp: ReturnType<typeof fakeProcess>) =>
+          Object.assign(fp.proc, { type: 'browser', versions: { electron: '45.0.0' } }),
+      ],
+    ])('still files the crash when the host ends the process after a survived rejection: %s', async (_label, set) => {
+      const fp = fakeProcess();
+      set(fp);
+      const transport = uploadTransport();
+      const client = start(fp, { transport });
+      fp.fire('unhandledRejection', new Error('survived, sets the code'));
+      await client.flush();
+      fp.addHostListener('uncaughtException');
+      fp.fire('uncaughtException', new Error('then the host ends the process'));
+      fp.fire('exit', 1);
+      await client.flush();
+      expect(issueTypes(transport).filter((t) => String(t).endsWith('uncaught'))).toEqual([
+        'crash/uncaught',
+      ]);
+    });
+
+    it('leaves exit code 1 without exiting in an Electron main process, which survives a rejection', async () => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { type: 'browser', versions: { electron: '45.0.0' } });
+      start(fp);
+      fp.fire('unhandledRejection', new Error('rejected'));
+      await settle();
+      expect(exitCodeOf(fp)).toBe(1);
+      expect(fp.exit).not.toHaveBeenCalled();
+      expect(fp.stderr.join('')).toContain('rejected');
+    });
   });
 
   describe('flood control of detected errors (limitDetectedReports)', () => {
@@ -2548,7 +3035,7 @@ describe('launch', () => {
     );
   });
 
-  it('persists a report bundle before upload and removes it on success (durable queue)', async () => {
+  it('persists a report bundle and removes it on success (durable queue)', async () => {
     const { store, map, puts } = bundleMemStore();
     const transport = uploadTransport();
     const client = launchTracked(
@@ -2557,8 +3044,38 @@ describe('launch', () => {
       baseOptions({ transport, captureStore: memStore(), bundleStore: store, onError: vi.fn() }),
     );
     await client.logException(new Error('boom'));
-    expect(puts).toHaveLength(1); // staged durably before the upload
+    await client.flush(); // the upload does not wait for a streamed staging: flush() does
+    expect(puts).toHaveLength(1); // staged durably
     expect(map.size).toBe(0); // confirmed delivered → durable copy removed
+  });
+
+  it('removes a durable copy whose write lands after the upload settled', async () => {
+    const { store, map, puts } = bundleMemStore();
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowStore: BundleStore = {
+      ...store,
+      async putFrame(id, header, body) {
+        await gate;
+        store.put(id, new Uint8Array([...header, ...(await body.bytes())]));
+      },
+    };
+    const client = launchTracked(
+      'tok',
+      baseOptions({
+        transport: uploadTransport(),
+        captureStore: memStore(),
+        bundleStore: slowStore,
+      }),
+    );
+    await expect(client.logException(new Error('boom'))).resolves.toMatchObject({ ok: true });
+    expect(puts).toHaveLength(0); // delivered while the write is still held back
+    release();
+    await client.flush();
+    expect(puts).toHaveLength(1);
+    expect(map.size).toBe(0); // the late blob has nothing left to retry
   });
 
   it('does not re-upload leftovers (or persist) when recover is false', async () => {

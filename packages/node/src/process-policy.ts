@@ -13,6 +13,8 @@
 // what would have happened without it.
 import { describeThrown, isErrorLike, stackOf } from '@bugsee/core';
 
+import { ObjectHasOwn } from '@bugsee/util';
+
 /**
  * The process listeners Bugsee itself installed.
  *
@@ -35,6 +37,11 @@ export function markOwnHandler<T extends (...args: never[]) => unknown>(handler:
   return handler;
 }
 
+/** `node:domain` adds this one of its own whenever anyone listens for `uncaughtException` (so, for Bugsee's listener too). */
+function isRuntimes(listener: object): boolean {
+  return (listener as { name?: unknown }).name === 'domainUncaughtExceptionClear';
+}
+
 /**
  * How many listeners for `event` belong to the HOST rather than to Bugsee.
  *
@@ -49,7 +56,7 @@ export function foreignListenerCount(proc: ListenerSource, event: string): numbe
   }
   let foreign = 0;
   for (const listener of listeners.call(proc, event)) {
-    if (typeof listener === 'function' && !OWN_HANDLERS.has(listener)) {
+    if (typeof listener === 'function' && !OWN_HANDLERS.has(listener) && !isRuntimes(listener)) {
       foreign += 1;
     }
   }
@@ -267,36 +274,107 @@ export function resolveUnhandledRejectionMode(
   return 'preserve';
 }
 
-/**
- * Would Node ITSELF have terminated this process on an unhandled rejection?
- *
- * `preserve` means "reproduce Node's own outcome", so it has to ask what that outcome actually is rather
- * than assume the default. A host can set `--unhandled-rejections=warn|none|warn-with-error-code` and keep
- * its process alive; under those flags `preserve` was calling `process.exit(1)` and killing a process Node
- * would have kept running — the exact inversion of the bug `preserve` exists to prevent, and the option
- * that used to work around it (`exitOnUncaught:false`) no longer gates this path.
- *
- * The flag arrives two ways and BOTH must be read: `execArgv` when passed on the command line, and
- * `NODE_OPTIONS` when set in the environment (it is not reflected into `execArgv`). `throw` and `strict`
- * both terminate; an unset/unknown value is Node's default, which terminates.
- */
-export function nodeTerminatesOnRejection(source: {
+/** The parts of a process that decide what the runtime does with an unhandled rejection. */
+export interface RejectionRuntime {
   execArgv?: readonly string[];
   env?: Record<string, string | undefined>;
-}): boolean {
-  const flags = [...(source.execArgv ?? []), ...(source.env?.NODE_OPTIONS ?? '').split(/\s+/)];
+  versions?: Record<string, string | undefined>;
+  /** Electron's process kind: `browser` is the main process. */
+  type?: string;
+}
+
+/** An Electron main process survives a rejection whatever the flag says (measured on Electron 33 and 45). */
+const isElectronMain = (source: RejectionRuntime): boolean =>
+  source.type === 'browser' && source.versions?.electron !== undefined;
+
+/**
+ * The host's `--unhandled-rejections` value. The flag arrives two ways and Node reads BOTH: `execArgv` when passed on the command
+ * line, and `NODE_OPTIONS` when set in the environment (not reflected into `execArgv`); the command line wins. Bun reads only its
+ * argv. Either takes `=value` or the value as the next argument, and Node also takes underscores in the name (Bun does not).
+ */
+function rejectionFlag(source: RejectionRuntime): string | undefined {
+  const bun = source.versions?.bun !== undefined;
+  const fromEnv = bun ? [] : (source.env?.NODE_OPTIONS ?? '').split(/\s+/);
+  const flags = [...fromEnv, ...(source.execArgv ?? [])];
+  const name = bun ? /^--unhandled-rejections(?:=(.*))?$/ : /^--unhandled[-_]rejections(?:=(.*))?$/;
   // The LAST occurrence wins, matching Node's own precedence for a repeated flag.
   let mode: string | undefined;
-  for (const flag of flags) {
-    if (flag.startsWith('--unhandled-rejections=')) {
-      mode = flag.slice('--unhandled-rejections='.length);
+  for (let i = 0; i < flags.length; i += 1) {
+    const match = name.exec(flags[i] as string);
+    if (match !== null) {
+      mode = match[1] ?? flags[i + 1] ?? mode;
     }
   }
+  return mode;
+}
+
+/**
+ * Would the runtime ITSELF have terminated this process on an unhandled rejection?
+ *
+ * `preserve` means "reproduce the runtime's own outcome", so it has to ask what that outcome actually is rather
+ * than assume the default. A host can set `--unhandled-rejections=warn|none|warn-with-error-code` and keep
+ * its process alive; under those flags `preserve` was calling `process.exit(1)` and killing a process Node
+ * would have kept running — the exact inversion of the bug `preserve` exists to prevent. An Electron main process
+ * keeps running by default.
+ */
+export function nodeTerminatesOnRejection(source: RejectionRuntime): boolean {
+  if (isElectronMain(source)) {
+    return false;
+  }
+  const mode = rejectionFlag(source);
   // Only the three modes that keep the process alive suppress the exit. Anything else — unset, `throw`,
   // `strict`, or a value we do not recognise — falls back to Node's default, which terminates. Node itself
   // refuses to boot on an unrecognised value, so that branch is unreachable in practice; defaulting it to
   // "terminates" keeps a future Node mode from silently turning `preserve` into `warn`.
   return mode !== 'warn' && mode !== 'none' && mode !== 'warn-with-error-code';
+}
+
+/**
+ * Does the runtime raise a rejection nobody listens for as an `uncaughtException`, so that a host's listener for THAT handles it?
+ * Node does by default (and under `throw` / `strict`); Bun only when the flag says so.
+ */
+export function rejectionRaisesUncaught(source: RejectionRuntime): boolean {
+  if (source.versions?.bun === undefined) {
+    return nodeTerminatesOnRejection(source);
+  }
+  const mode = rejectionFlag(source);
+  return mode === 'throw' || mode === 'strict';
+}
+
+/** Under `strict` the runtime raises the rejection as an uncaughtException itself, even with a rejection listener installed. */
+export function rejectionIsStrict(source: RejectionRuntime): boolean {
+  return rejectionFlag(source) === 'strict';
+}
+
+/**
+ * `reason` as the runtime raises an unhandled rejection to `uncaughtException`: itself when it carries its own stack, else wrapped
+ * in an `ERR_UNHANDLED_REJECTION` error. Never throws.
+ */
+export function rejectionAsRaised(reason: unknown): unknown {
+  let shown: string;
+  try {
+    const isObject = typeof reason === 'object' && reason !== null;
+    if (isObject && ObjectHasOwn(reason, 'stack')) return reason;
+    shown = isObject && !(reason instanceof Error) ? '#<Object>' : String(reason);
+  } catch {
+    shown = '#<Object>';
+  }
+  const error = new Error(
+    'This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise ' +
+      `which was not handled with .catch(). The promise rejected with the reason "${shown}".`,
+  );
+  return Object.assign(error, {
+    name: 'UnhandledPromiseRejection',
+    code: 'ERR_UNHANDLED_REJECTION',
+  });
+}
+
+/**
+ * Does the runtime set exit code 1 on a rejection it survives? `warn-with-error-code` does, and an Electron main process under every
+ * flag, but only while the event has no listener — so with ours installed the SDK has to set it.
+ */
+export function rejectionSetsExitCode(source: RejectionRuntime): boolean {
+  return isElectronMain(source) || rejectionFlag(source) === 'warn-with-error-code';
 }
 
 function stringOf(value: unknown): string {

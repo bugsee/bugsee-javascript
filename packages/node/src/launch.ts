@@ -100,6 +100,7 @@ import { BugseeOption, DEFAULT_FILENAMES, type EnvironmentEnvelope } from '@bugs
 import { processTrackerFor } from '@bugsee/trackers/node';
 import {
   normalizeTimeout,
+  ObjectIs,
   readCallerOptions,
   reportGuarded,
   reportOncePerMessage,
@@ -111,6 +112,7 @@ import { type CpuProfiler, createCpuProfiler } from './cpu-profiler';
 import { type CapturedDataStore, ensureSecureDataRoot, resolveDataLocation } from './data-location';
 import { createStampedBundleVerifier, createStampedDebugIdReader } from './debug-id-verifier';
 import {
+  createExitSlot,
   createFatalLatch,
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
@@ -155,11 +157,17 @@ import {
   ProfilingOption,
 } from './options';
 import {
+  foreignListenerCount,
   foreignListenersBeforeEmit,
   markOwnHandler,
   nodeTerminatesOnRejection,
   printFatal,
+  type RejectionRuntime,
   recordForeignListeners,
+  rejectionAsRaised,
+  rejectionIsStrict,
+  rejectionRaisesUncaught,
+  rejectionSetsExitCode,
   releaseSignalToDefault,
   resolveUnhandledRejectionMode,
   type UnhandledRejectionMode,
@@ -231,6 +239,11 @@ const FLUSH_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
 /** The Node runtime surface launch needs: process lifecycle events + a way to exit on crash. */
 export interface NodeRuntime extends ProcessEvents {
   exit(code?: number): void;
+  exitCode?: number | string | null | undefined;
+  prependListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+  nextTick?(callback: () => void): void;
+  emit?(event: string, ...args: unknown[]): unknown;
+  reallyExit?(code: number): void;
 }
 
 export interface BugseeLaunchOptions {
@@ -273,8 +286,12 @@ export interface BugseeLaunchOptions {
   captureNetwork?: boolean;
   /**
    * How an unhandled promise rejection is disposed of. Default `'preserve'`: capture it, then
-   * reproduce Node's own outcome (print + exit 1). `'warn'` captures and prints but stays alive (Sentry's
-   * default); `'none'` installs no listener, leaving Node's behaviour completely untouched.
+   * reproduce the runtime's own outcome (Node and Bun: print + exit 1; an Electron main process: it keeps
+   * running). `'warn'` captures and prints but stays alive (Sentry's default); `'none'` installs no
+   * listener, leaving the runtime's behaviour completely untouched.
+   *
+   * On Bun a rejection handled after the event loop has drained ends the process at once (exit code 1), before
+   * the report can be uploaded: it is sent by the next launch, which needs disk capture (the default).
    */
   unhandledRejections?: UnhandledRejectionMode;
   /**
@@ -474,8 +491,9 @@ export interface BugseeLaunchOptions {
   /**
    * Where the rolling capture buffer lives: `'disk'` (the default on node/bun — durable capture out of
    * the box, so a crash/OOM that beats bundle assembly still delivers the recording on the next launch) or
-   * `'memory'` (the legacy in-RAM path, no disk/recovery). On disk with no `dataDir`, data lives under
-   * `os.tmpdir()/bugsee`.
+   * `'memory'` (the legacy in-RAM path, no capture on disk and none recovered). On disk with no `dataDir`, data lives under
+   * `os.tmpdir()/bugsee`. With `'memory'` and a `dataDir`, report bundles are still staged there, and a later launch sends what a
+   * dead one left (unless `recover` is off).
    */
   capturedDataStore?: CapturedDataStore;
   /** Persist on-disk data (capture chunks + durable bundles) to this directory. Default `os.tmpdir()/bugsee`. */
@@ -511,7 +529,7 @@ export interface BugseeLaunchOptions {
    */
   exitOnUncaught?: boolean;
   /**
-   * Durably persist each bundle before upload and re-upload any left behind by a crashed/killed run
+   * Durably persist each bundle as it is submitted for upload (the upload does not wait for the write) and re-upload any left behind by a crashed/killed run
    * on the next launch (guaranteed crash delivery). Requires a persistent location (dataDir or an
    * injected bundleStore); a no-op for an in-memory store. Default true.
    */
@@ -911,7 +929,7 @@ function buildLaunch(
     }
   }
 
-  // Durable bundle queue (guaranteed crash delivery): persist each bundle before upload and re-upload
+  // Durable bundle queue (guaranteed crash delivery): persist each bundle alongside its upload and re-upload
   // any left behind by a crashed/killed run. Needs a stable on-disk location — the bundleStore
   // override, else <subtree>/pending; with neither (in-memory store) there's nothing durable to do.
   const bundleStore =
@@ -1365,28 +1383,62 @@ function buildLaunch(
     const exitsOnUncaught = (): boolean =>
       (options.exitOnUncaught ?? true) &&
       foreignListenersBeforeEmit(proc, 'uncaughtException') === 0;
+    // The rejection being thrown again for the runtime to hand to the host's uncaughtException handling: not a second report. One
+    // slot, set right before the throw, so nothing piles up when no listener gets it (a capture callback, `detectCrash: false`).
+    let handedOver: { readonly reason: unknown } | undefined;
+    const isHandedOver = (thrown: unknown): boolean => {
+      if (handedOver === undefined || !ObjectIs(handedOver.reason, thrown)) return false;
+      handedOver = undefined;
+      return true;
+    };
+    /** Without the SDK the runtime would have handed a rejection to the host's `uncaughtException` handling. */
+    const hasCaptureCallback = (): boolean =>
+      (
+        proc as { hasUncaughtExceptionCaptureCallback?: () => boolean }
+      ).hasUncaughtExceptionCaptureCallback?.() === true;
+    const hostCatchesRejection = (): boolean =>
+      rejectionRaisesUncaught(proc as RejectionRuntime) &&
+      // Under `strict` the runtime has raised it already, so a `once` listener is gone by now: count what was there before.
+      ((rejectionIsStrict(proc as RejectionRuntime)
+        ? foreignListenersBeforeEmit(proc, 'uncaughtException')
+        : foreignListenerCount(proc, 'uncaughtException')) > 0 ||
+        hasCaptureCallback());
     const exitsOnRejection = (): boolean =>
       rejectionMode === 'preserve' &&
       foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
-      nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] });
+      nodeTerminatesOnRejection(proc as RejectionRuntime) &&
+      !hostCatchesRejection();
+    // Both detectors file reports an exit may turn into the crash; only the newest.
+    const exitSlot = createExitSlot();
     const uncaughtDetection = createUncaughtExceptionProvider(
       proc,
       enrichFrames,
       firstFatal(exitsOnUncaught),
       () => clock.monotonicNow(),
+      isHandedOver,
+      exitSlot,
     );
     client.addDetectionProvider(uncaughtDetection);
+    const handsRejectionToHost = (): boolean =>
+      rejectionMode === 'preserve' &&
+      // (under `strict` the runtime raised it first, and the exception's own report is the one upgraded)
+      !rejectionIsStrict(proc as RejectionRuntime) &&
+      foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
+      hostCatchesRejection();
+    let rejectionDetection: ReturnType<typeof createUnhandledRejectionProvider> | undefined;
     // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
     if (rejectionMode !== 'none') {
-      client.addDetectionProvider(
-        createUnhandledRejectionProvider(
-          proc,
-          enrichFrames,
-          originReporting,
-          firstFatal(exitsOnRejection),
-        ),
+      rejectionDetection = createUnhandledRejectionProvider(
+        proc,
+        enrichFrames,
+        originReporting,
+        firstFatal(exitsOnRejection),
+        () => clock.monotonicNow(),
+        handsRejectionToHost,
+        exitSlot,
       );
+      client.addDetectionProvider(rejectionDetection);
     }
     client.addDetectionProvider(
       createHangDetectionProvider({
@@ -1508,11 +1560,14 @@ function buildLaunch(
     // the durable queue staged a fresh copy here BEFORE the upload while the original stayed behind on a
     // retryable failure or on a process that ended mid-upload, so every offline relaunch added one more
     // copy and the collector got the incident once per copy.
+    // Staged bundles are sent by any launch that recovers (`recover`); raw capture, markers and dumps only by one that records its
+    // capture to disk itself (`recoverEnabled`): a memory-mode launch must still send what a dead instance staged (#1006).
     const scan =
-      recoverEnabled && instanceLayout !== undefined && effectiveDataDir !== undefined
+      (options.recover ?? true) && instanceLayout !== undefined && effectiveDataDir !== undefined
         ? (reconcileOwnQueue?: ReconcileOwnQueue): Promise<void> =>
             recoverInstances({
               dataDir: effectiveDataDir,
+              ...(recoverEnabled ? {} : { bundlesOnly: true }),
               ownInstanceId: instanceLayout.instanceId,
               uploadPipeline: baseUploadPipeline,
               // a recovered incident belongs to a PRIOR process: this launch's uptime would be wrong for it, so it is omitted
@@ -1557,7 +1612,7 @@ function buildLaunch(
     // Crash flush-then-exit: on uncaughtException the detection provider (its listener
     // was registered during launch, so BEFORE this one) submits the crash report; flush() now awaits
     // that in-flight report, so the bundle is delivered before we exit. With the durable queue the
-    // bundle is also persisted pre-upload, so even a hard exit before the upload lands is recovered.
+    // bundle is also staged alongside its upload (the flush waits for that write), and until it lands the report marker covers the incident (with disk capture only: in-memory capture writes no marker).
     // Installed only when crash detection is enabled.
     const detectCrash = resolved.isEnabled(BugseeOption.DetectCrash);
     const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
@@ -1576,9 +1631,22 @@ function buildLaunch(
     const bugseeIsSoleHandler = (event: string): boolean =>
       foreignListenersBeforeEmit(proc, event) === 0;
 
-    // Set just before the SDK's own `proc.exit(1)` (a rejection under `preserve`; an uncaught crash clears the pending report itself): that exit is not a host listener's
-    // doing, and its flush window may have timed out with an earlier surviving report still unread.
-    let sdkExiting = false;
+    // Set when the SDK ends the process with 1 itself (a fatal event it flushes before exiting): an exit with 1 is then not a host
+    // listener's doing, and its flush window may have timed out with an earlier surviving report still unread.
+    let sdkSetExitCode = false;
+    const restoreExitCode = markOwnHandler((): void => {
+      proc.exitCode = 1;
+    });
+    // The process is ending with 1 as it would have without the SDK, which only delays it to flush the report. The code is set NOW:
+    // Bun may run the handler once its loop has drained and end the process there. And it is restored on the way out: an application
+    // that exits during the flush, with whatever code, would already have been dead. Prepended: a host `exit` listener added later still
+    // has the last word.
+    const holdFatalExitCode = (): void => {
+      proc.exitCode = 1;
+      sdkSetExitCode = true;
+      proc.off('exit', restoreExitCode);
+      (proc.prependListener ?? proc.on).call(proc, 'exit', restoreExitCode);
+    };
     const onUncaughtException = markOwnHandler((error: unknown): void => {
       // Synchronously flush the batched capture writer FIRST, so the crash report (assembled from capture)
       // and the rolling buffer are durable before we exit — a catchable crash loses nothing.
@@ -1601,6 +1669,7 @@ function buildLaunch(
       // with no durable copy (an in-memory launch, recover:false, a failed staging write) its own upload holds the process until it
       // settles, or it would be lost (round 25, core's upload pipeline).
       if (exitsOnUncaught()) {
+        holdFatalExitCode();
         drainServerInstrumentation(true); // a held server report must be in the flush that precedes the exit
         void client.flush(shutdownTimeoutMs).finally(() => {
           proc.exit(1);
@@ -1621,15 +1690,49 @@ function buildLaunch(
       if (!bugseeIsSoleHandler('unhandledRejection')) {
         return; // the host already handles rejections — Node's default was never in play
       }
+      // `warn` is the caller's choice to print and keep running: the host's uncaughtException handling stays out of it.
+      if (rejectionMode === 'preserve' && hostCatchesRejection()) {
+        // Our listener stopped the runtime from handing it over, so hand it over. Under `strict` the runtime already has.
+        if (!rejectionIsStrict(proc as RejectionRuntime)) {
+          const isBun = (proc as RejectionRuntime).versions?.bun !== undefined;
+          // Handed over as the runtime would: the wrapped reason, the origin, the monitor first. A capture callback cannot be
+          // called from here, so that one is thrown for the runtime to give it.
+          const deliver = (): void => {
+            const raised = rejectionAsRaised(reason);
+            handedOver = { reason: raised };
+            rejectionDetection?.delivered(reason);
+            if (hasCaptureCallback()) throw raised;
+            try {
+              proc.emit?.('uncaughtExceptionMonitor', raised, 'unhandledRejection');
+              proc.emit?.('uncaughtException', raised, 'unhandledRejection');
+            } catch (error) {
+              // A handler that throws is fatal to the runtime, with exit code 7.
+              printFatal('[bugsee] the uncaughtException handler threw:', error, writeStderr);
+              // Node runs no `exit` listener on this way out, so one cannot change the code. Bun does.
+              if (proc.reallyExit !== undefined && !isBun) {
+                upgradeOnExit(7); // the SDK's own `exit` hooks are not run either
+                flushBuffers();
+                proc.reallyExit(7);
+              } else proc.exit(7);
+            }
+          };
+          // Bun runs nothing scheduled here once its loop has drained. Node: on the next tick, after the report is filed.
+          if (isBun) deliver();
+          else (proc.nextTick?.bind(proc) ?? queueMicrotask)(deliver);
+        }
+        return;
+      }
       printFatal('[bugsee] unhandled promise rejection:', reason, writeStderr);
       // Round 24: no exit, no flush (it would only hold a process node keeps alive): `warn`, and `preserve` under a host-set
       // `--unhandled-rejections=warn|none|warn-with-error-code` (see below).
-      if (
-        rejectionMode !== 'preserve' ||
-        !nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] })
-      ) {
+      // The process lives on, so this is not an exit of the SDK's: `sdkSetExitCode` stays off.
+      if (rejectionSetsExitCode(proc as RejectionRuntime)) {
+        proc.exitCode = 1;
+      }
+      if (rejectionMode !== 'preserve' || !nodeTerminatesOnRejection(proc as RejectionRuntime)) {
         return;
       }
+      holdFatalExitCode();
       try {
         chunkStorage?.flushSync?.();
       } catch {
@@ -1650,7 +1753,6 @@ function buildLaunch(
         // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
         // kept — the exact inversion of the bug this mode prevents, with the previous workaround
         // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks (above, before flushing).
-        sdkExiting = true;
         proc.exit(1);
       });
     });
@@ -1664,7 +1766,9 @@ function buildLaunch(
     // exception, core only upgrades a report assembly has not read, and the SDK's own exit is skipped here). Any other exit code (0) changes nothing. The
     // marker rewrite is synchronous, so the order against the buffer flush below does not matter.
     const upgradeOnExit = (code: unknown): void => {
-      if (!sdkExiting) uncaughtDetection.upgradeOnExit(code);
+      // Any other non-zero code is one the host chose.
+      if (sdkSetExitCode && code === 1) return;
+      uncaughtDetection.upgradeOnExit(code); // the slot is shared: a rejection's report too
     };
     if (detectCrash) {
       proc.on('exit', upgradeOnExit);
