@@ -265,7 +265,9 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     expect(suite.match(/^describe\b/gm), 'a block that runs in every part').toBeNull();
     const used = [...suite.matchAll(/^inPart\((\d+)\)/gm)].map((m) => Number(m[1]));
     // a tag anywhere else (indented, or with a computed number) is one this cannot check
-    expect(suite.replace(/^\s*\/\/.*$/gm, '').match(/(?<!const )\binPart\b\s*[(.]/g)).toHaveLength(used.length);
+    expect(suite.replace(/^\s*\/\/.*$/gm, '').match(/(?<!const )\binPart\b\s*[(.]/g)).toHaveLength(
+      used.length,
+    );
     const wrappers = readdirSync(join(root, dir))
       .map((f) => /^source-maps\.(\d+)\.e2e\.ts$/.exec(f)?.[1])
       .filter((n): n is string => n !== undefined)

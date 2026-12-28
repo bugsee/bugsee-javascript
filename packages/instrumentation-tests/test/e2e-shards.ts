@@ -124,7 +124,10 @@ export const AMPLE: Readonly<Record<string, string>> = {
   'test/webview-subframe-capture.browser.e2e.ts': '1 to 1.5 s for work that takes milliseconds',
   'test/webview-subframe.browser.e2e.ts':
     '300 to 500 ms for a trailing message posted in milliseconds',
-  ...engines('marker-journal-recovery', 'its fixed waits are the interval of a poll that ends on a condition'),
+  ...engines(
+    'marker-journal-recovery',
+    'its fixed waits are the interval of a poll that ends on a condition',
+  ),
 };
 
 export interface Shard {
