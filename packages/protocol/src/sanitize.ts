@@ -839,13 +839,17 @@ export function sanitizeBody(
   );
 }
 
+/** One character written as percent escapes (UTF-8); read one at a time, so that a bad byte does not keep its neighbours encoded. */
+const ESCAPED_CHARACTER =
+  /%(?:[0-7][\da-f]|[cd][\da-f]%[89ab][\da-f]|e[\da-f](?:%[89ab][\da-f]){2}|f[0-7](?:%[89ab][\da-f]){3})/gi;
+
 /** `text` with the percent escapes that can be read, read; the others stay as they are. */
 function formDecoded(text: string): string {
-  return text.replace(/\+/g, ' ').replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+  return text.replace(/\+/g, ' ').replace(ESCAPED_CHARACTER, (escaped) => {
     try {
-      return decodeURIComponent(run);
+      return decodeURIComponent(escaped);
     } catch {
-      return run;
+      return escaped; // (an overlong or surrogate form)
     }
   });
 }

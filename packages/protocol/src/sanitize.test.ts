@@ -1618,7 +1618,7 @@ describe('sanitizeBody — JSON carried inside a body', () => {
 describe('sanitizeBody — carried JSON, linear scans', () => {
   it.each([
     ['separators alone', (n: number) => '&'.repeat(n), 'application/x-www-form-urlencoded'],
-    ['cut fields', (n: number) => 'a={&'.repeat(n / 4), 'application/x-www-form-urlencoded'],
+    ['cut fields', (n: number) => 'a={"&'.repeat(n / 5), 'application/x-www-form-urlencoded'],
     ['strings', (n: number) => `{"a":[${'"{",'.repeat(n / 4)}NaN]}`, 'application/json'],
     ['unmatched quotes', (n: number) => `{${'\\"'.repeat(n / 2)}`, 'application/json'],
     [
@@ -1732,6 +1732,37 @@ describe('sanitizeBody — carried JSON, what a review found', () => {
     '[null,{"password":"p4ss",}]',
   ])('still masks an unreadable list: %s', (text) => {
     expect(json(JSON.stringify({ a: 1, b: text }))).toBe(JSON.stringify({ a: 1, b: R }));
+  });
+
+  it('finds a carried key inside single-quoted strings', () => {
+    const body = "{'b':'{\\u0022password\\u0022:1,p4ss}','s':NaN}";
+    expect(json(body)).toBe(R);
+  });
+
+  it('keeps an escape it cannot read where it rewrites a field', () => {
+    const out = form('p=%7B%22password%22%3A%22p4ss%22%2C%22r%22%3A%22%ff%22%7D');
+    expect(decodeURIComponent(out.slice(2))).toBe(`{"password":"${R}","r":"%ff"}`);
+  });
+
+  it.each([
+    '%ff',
+    '%c0%af',
+    '%ed%a0%80',
+    '%80',
+    '%e2%82',
+  ])('reads what is around the bytes it cannot read: %s', (bad) => {
+    const out = form(`p=%7B%22r%22%3A%22${bad}%22%2C%22password%22%3A%22p4ss%22%7D`);
+    expect(decodeURIComponent(out.slice(2))).toBe(`{"r":"${bad}","password":"${R}"}`);
+  });
+
+  it('reads characters of two, three and four bytes', () => {
+    const text = JSON.stringify({ a: 'é€😀', password: 'p4ss' });
+    const out = form(`p=${encodeURIComponent(text)}`);
+    expect(decodeURIComponent(out.slice(2))).toBe(JSON.stringify({ a: 'é€😀', password: R }));
+  });
+
+  it('masks a name it cannot read whole, with what follows it', () => {
+    expect(form('a=1&{"password":"p4ss",}=1&q=2')).toBe(`a=1&${R}`);
   });
 
   const deep = `${'['.repeat(20000)}${']'.repeat(20000)}`;
