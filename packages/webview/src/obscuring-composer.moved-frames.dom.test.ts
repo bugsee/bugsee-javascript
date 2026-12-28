@@ -281,6 +281,27 @@ describe('a frame element moved with no DOM record (#913)', () => {
       expect(c.last()).toEqual([51]);
     });
 
+    it('leaves no sample pending, so a field moved right after it is posted at once', async () => {
+      const input = document.createElement('input');
+      input.type = 'password';
+      const at = { top: 70 };
+      const rect = () => ({ top: at.top, left: 10, bottom: at.top + 20, right: 110 });
+      input.getBoundingClientRect = () => rect() as DOMRect;
+      document.body.appendChild(input);
+      const f = frame();
+      f.add();
+      const c = compose();
+      f.report([AREA]);
+      window.dispatchEvent(new Event('resize')); // the first collection of the source that arms its watch
+      await settle();
+      window.dispatchEvent(new Event('scroll'));
+      await vi.advanceTimersByTimeAsync(110);
+      at.top = 130;
+      moveObserver(input)?.fire([{ target: input, boundingClientRect: rect() }]);
+      await vi.advanceTimersByTimeAsync(20); // one animation frame, well under a sample
+      expect(c.last()?.[0]).toBe(130);
+    });
+
     it.each([
       'the sink',
       'the composition',

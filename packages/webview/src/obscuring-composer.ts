@@ -1260,10 +1260,7 @@ export function createObscuringComposer(opts: {
       moved: () => source.moved(),
       // The end of a scroll's hold: a rule may have moved a frame since its last event, and a pull may have shown that to native
       // only, so it is posted whatever moved.
-      settled: () => {
-        source.invalidate(); // a DOM record during the hold set the change gate again: it must not silence this post
-        source.moved();
-      },
+      settled: () => source.resend(),
       ...(opts.intersectionObserver !== undefined
         ? { intersectionObserver: opts.intersectionObserver }
         : {}),

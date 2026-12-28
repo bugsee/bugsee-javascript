@@ -263,6 +263,8 @@ export interface ObscuringSource {
   /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). With
    *  `undelivered`, the last set never reached the other side, so the end of a scroll hold posts it again (#953). */
   invalidate(undelivered?: boolean): void;
+  /** Post the set as it is now, whatever was posted before. Arms no sample. */
+  resend(): void;
   /** For a second watch (the composer's, over frame elements): not started, or a sample is pending that will post anyway. */
   busy(): boolean;
   /** That watch saw a move: post now, then once more a sample later, as for a watched field. */
@@ -525,6 +527,10 @@ export function createObscuringSource(opts: {
     },
     busy,
     moved,
+    resend(): void {
+      lastSig = undefined; // a DOM record during a scroll hold set the change gate again
+      refresh();
+    },
     invalidate(undelivered = false): void {
       lastSig = undefined;
       if (undelivered) {
