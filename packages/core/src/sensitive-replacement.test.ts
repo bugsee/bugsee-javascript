@@ -13,8 +13,8 @@ import {
   useReplacementClock,
 } from './sensitive-replacement';
 
-// The module under test keeps the Map `keys` and `entries` it finds when it loads, so what counts its calls of them is put there
-// before the import.
+// The module under test keeps the Map `entries` it finds when it loads, so what counts its walks is put there before the import
+// (`keys` too: the module walks with it, and a count must see that).
 const walkCalls = vi.hoisted(() => {
   const log: { books?: unknown[] } = {};
   for (const name of ['keys', 'entries'] as const) {
@@ -3803,6 +3803,27 @@ describe('a page Map that was there before the SDK loaded (#991)', () => {
     }
   };
 
+  /** One shared `next`, passes over what was deleted, but sees nothing added after it was made. */
+  const seesNoneAdded = ((): Walk => {
+    type Held = { map: Map<unknown, unknown>; log: [unknown, unknown][]; at: number };
+    const proto = {
+      next(this: Held) {
+        while (
+          this.at < this.log.length &&
+          !this.map.has((this.log[this.at] as [unknown, unknown])[0])
+        )
+          this.at += 1;
+        const value = this.log[this.at];
+        this.at += 1;
+        return { value, done: value === undefined };
+      },
+    };
+    return function (this: Map<unknown, unknown>) {
+      const log = [...(Reflect.apply(entries, this, []) as Iterable<[unknown, unknown]>)];
+      return Object.assign(Object.create(proto) as object, { map: this, log, at: 0 });
+    };
+  })();
+
   /** One shared `next` that counts its place in the Map as it is now: a delete behind it makes it skip an entry. */
   const countsItsPlace = ((): Walk => {
     const proto = {
@@ -3825,6 +3846,7 @@ describe('a page Map that was there before the SDK loaded (#991)', () => {
     ['entries() handing out an array', { entries: () => [] }],
     ['a walk that hands out deleted entries', { entries: keepsDeleted }],
     ['a walk that counts its place', { entries: countsItsPlace }],
+    ['a walk that sees nothing added', { entries: seesNoneAdded }],
   ])('%s: nothing throws and the oldest are still the ones evicted', async (_name, changes) => {
     const page = await load(pageMap(changes));
     const nodes = Array.from({ length: 3000 }, () => div());
@@ -3877,6 +3899,13 @@ describe('a page Map that was there before the SDK loaded (#991)', () => {
     expect(() => page.latchSensitiveReplacements([addition(div(), ...nodes)])).not.toThrow();
     expect(asked).toBeGreaterThanOrEqual(2);
     expect(page.rememberedReplacementCount()).toBe(64 + 1024 + 1); // as a fresh walk per eviction leaves it
+  });
+
+  it('a bound Map, which has no prototype, loads and latches', async () => {
+    const page = await load(NativeMap.bind(null) as MapConstructor);
+    const nodes = Array.from({ length: 3000 }, () => div());
+    expect(() => page.latchSensitiveReplacements([addition(div(), ...nodes)])).not.toThrow();
+    expect(page.rememberedReplacementCount()).toBeGreaterThanOrEqual(64 + 1024);
   });
 
   // (without keys() no call gets through, before #991 as after it: the latch walks its books with it on every batch)

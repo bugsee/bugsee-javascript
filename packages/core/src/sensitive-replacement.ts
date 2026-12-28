@@ -269,7 +269,7 @@ const inputsIn = (node: unknown): unknown[] => {
 
 /** Taken at load: a page's own `class Map` names it for every script's later `new`, and the latch runs on every batch (#907). */
 const MapCtor = Map;
-const mapEntries = MapCtor.prototype.entries;
+const mapEntries = MapCtor.prototype?.entries; // (a bound `Map` has no prototype)
 /**
  * The `next` of a Map iterator, kept at load for the iterators `trim` holds (see Oldest), or undefined when the Map that was there
  * then does not answer as a held iterator needs: each call the next entry left, past what was deleted, reaching what was added.
