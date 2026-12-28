@@ -6,6 +6,48 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-28 — the WebView switch release is commit `486a48545`
+
+Candidate 4 is built from `486a48545` (main up to #993). **Everything merged after that commit is not part of it**: in the entries below, #1002, #1007, #1008, #1009, #1010, #1012, #1015 and #997. Checked on that commit: the 24 WebView e2e files (805 tests, 13 skipped) and the bundle test. Scripts, raw bytes: full 364,405, frame 115,424, masking-only 53,580. Known limit in it: resource rows stop at a burst of 100 files (#1003); a burst of 250 cost, on 250 small files in desktop Chromium at 6x, load 324 to 341 ms and bridge data 131 to 322 K characters. The decision is pending.
+
+## 2026-12-28 — webview: several sub-frame rows in one message (#997, part of #915) — after the switch release
+
+Opt-in `capture.frameBatchMs` (1 to 250): a sub-frame holds its network rows for that window and sends one `frames` message; without it the messages are byte for byte as before, and the protocol number stays 2. At most 64 rows and 200,000 units; sent early on an error row, on `pagehide`, on hidden and on stop. No native SDK reads `frames` yet; a report does not contain rows still held in a frame; iOS must accept late frame rows before passing the option. The frame script grows by 1,487 B raw (limits 115 KiB raw, 43 KiB gzip); the full script is unchanged.
+
+## 2026-12-28 — redaction: the e-mail rules are built at first use (#1002) — after the switch release
+
+About 5 ms of start-up on desktop at 6x (constructions alone; no phone measurement). Text with neither `@` nor `%` is returned without building a rule. #995 (start-up on small pages) stays open.
+
+## 2026-12-28 — webview: the large-page costs left are accepted (#991, #990 closed)
+
+On a 10,000-element page candidate 4 costs about 260 ms more `DOMContentLoaded` and 65 to 100 ms more load than beta.11 on a phone. It is the sensitive-field latch, accepted as the price of the protection. The one built fix (#1011, one eviction iterator per batch) gained 32 ms and was closed unmerged; other redesigns were rejected (reasons on #991). The second mutation observer (46 ms of script in the phone profile) keeps recording, because a drain needs its own queue (#990).
+
+## 2026-12-28 — webview: a load that cannot change a frame no longer reconciles them (#987, #989)
+
+Every `load`, images included, ran a full frame reconcile with two document-wide queries. An HTML `img` / `script` / `link` / `style` / `input` is now skipped (pinned reads), unless a tracked frame shows another document, an attach had failed, or a known shadow root has no load listener yet. 10,000-element page on an Android phone: load 2603 ms against 2568 for beta.11 (before: about 3134). Parent take-over after a child's own script stops: #1000.
+
+## 2026-12-28 — redaction: the parts of a batch body (#969, #993)
+
+`sanitizeBody` reads the parts of a batch (`multipart/mixed` with `application/http` parts, OData change sets): request lines as addresses, bodies by their own Content-Type, two nesting levels, deeper is dropped. It runs after the existing passes, so it can only mask more. The frame raw limit went from 112 to 114 KiB. Named limits, still in #969: encoded JSON under `text/plain` or no type, Ruby `inspect`, two non-JSON forms, and inside a batch: parts of other types, headers inside a part, interim responses.
+
+## 2026-12-28 — node: exit codes and the host's own handlers behave as without the SDK (#1005, #1009) — after the switch release
+
+On Node, Bun and Electron main: Bun exits 1 after a rejection; a rejection reaches the host's `uncaughtException` handling as the runtime does it (monitor, origin, wrapped reason, capture callback, exit 7 on a throwing handler); `node:domain`'s own listener is not the host's; Electron main keeps exit code 1; a handler that then ends the process files the rejection as the crash. Real-process parity test: `exit-parity.e2e.ts`. Left open: #1013 (Electron utility process), #1014 (four small differences).
+
+## 2026-12-28 — node: staged bundles of a dead instance are sent when capture is in memory (#1006, #1012) — after the switch release
+
+With in-memory capture and a `dataDir`, a later launch sends them: a sibling scan for bundles only (no capture rebuild; marker and crashpad subtrees kept, crash evidence only for what it takes).
+
+## 2026-12-28 — node: the durable queue does not wait for a bundle's write before the upload (#1004, #1008) — after the switch release
+
+By decision. A launch test asserted the write too early and now flushes; the comments say what is true (`flush()` waits for streamed writes only; the report marker, written with disk capture, covers a kill before the write lands). Measured write p50: 5 ms at 8 KB, 12 ms at 340 KB, 98 ms at 3 MB.
+
+## 2026-12-28 — tests and dev tooling
+
+- #1015 (#982), after the switch release: the node / bun e2e "offline relaunches never multiply a recovered incident" passed with the duplication put back. Offline launches now upload to an endpoint that never answers, and the case asserts the one staged blob is still the dead seed's own.
+- #998: a flaky case in `intrinsics.old-libraries.test.ts` (the runner called the stand-in `Array.from` between a test's end and its `afterEach`).
+- #1007, #1010, after the switch release: Dependabot alerts in dev and test tooling only (semver 7.8.6, hono 4.13.28, koa 3.3.1, one `domutils` 4). No published dependency changed. The koa alert closing does not fix it: 3.3.1 still accepts a Host header with URL delimiters in `ctx.hostname`; `@bugsee/koa` does not read it.
+
 ## 2026-12-28 — webview: a frame script with `capture` and no `BugseeFrame` object (#985)
 
 Native may remove its frame listener and still bake `capture` into the script. Masking is unaffected and nothing is reported. A retry round (about 10 s) that ends without the object now clears the held rows (64 at most); a later row starts another round, so a handler added to a live page is found. A throwing look-up or post reaches `onError` once per sink. The network patches stay installed: a host avoids that cost by not passing `capture`. Not measured: what `removeWebMessageListener` does in a live document. Left as is: a throwing page `setTimeout` is reported per row.
