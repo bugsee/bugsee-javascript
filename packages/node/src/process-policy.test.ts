@@ -240,7 +240,8 @@ describe('the runtime decides what a rejection does', () => {
     expect(nodeTerminatesOnRejection({ type: 'browser' })).toBe(true);
   });
 
-  // #1013. A utility process never reads the flag; since Electron 37 its mode is set natively to `warn-with-error-code`.
+  // #1013. A utility process never reads the flag from its argv. Since Electron 37 its mode is set natively to
+  // `warn-with-error-code`; before that, some versions read NODE_OPTIONS (measured on the real binaries).
   describe('an Electron utility process', () => {
     const utility = (version: string | undefined, over: object = {}) => ({
       type: 'utility',
@@ -248,13 +249,16 @@ describe('the runtime decides what a rejection does', () => {
       ...over,
     });
     const modes = ['warn', 'none', 'throw', 'strict', 'warn-with-error-code'];
-    const flagged = modes.flatMap(
-      (mode): Array<[string, object]> => [
-        [`${mode} on the command line`, { execArgv: [`--unhandled-rejections=${mode}`] }],
-        [`${mode} in NODE_OPTIONS`, { env: { NODE_OPTIONS: `--unhandled-rejections=${mode}` } }],
-      ],
-    );
-    const all: Array<[string, object]> = [['no flag', {}], ...flagged];
+    const onArgv = modes.map((mode): [string, object] => [
+      `${mode} on the command line`,
+      { execArgv: [`--unhandled-rejections=${mode}`] },
+    ]);
+    const inEnv = (mode: string) => ({ env: { NODE_OPTIONS: `--unhandled-rejections=${mode}` } });
+    const all: Array<[string, object]> = [
+      ['no flag', {}],
+      ...onArgv,
+      ...modes.map((mode): [string, object] => [`${mode} in NODE_OPTIONS`, inEnv(mode)]),
+    ];
 
     it.each(all)('survives a rejection since Electron 37, leaving exit code 1: %s', (_l, over) => {
       const source = utility('37.0.0', over);
@@ -264,12 +268,33 @@ describe('the runtime decides what a rejection does', () => {
       expect(rejectionIsStrict(source)).toBe(false);
     });
 
-    it.each(all)('ends on one before Electron 37, as Node does by default: %s', (_l, over) => {
-      const source = utility('36.9.5', over);
+    it.each([
+      ['no flag', {}],
+      ...onArgv,
+    ])('ends on one before Electron 37, as Node does by default: %s', (_l, over) => {
+      const source = utility('36.9.5', over as object);
       expect(nodeTerminatesOnRejection(source)).toBe(true);
       expect(rejectionSetsExitCode(source)).toBe(false);
       expect(rejectionRaisesUncaught(source)).toBe(true);
       expect(rejectionIsStrict(source)).toBe(false);
+    });
+
+    it.each([
+      ['36.9.5', true],
+      ['36.0.0', true],
+      ['35.7.5', true],
+      ['35.1.0', true],
+      ['35.0.3', false],
+      ['34.5.8', true],
+      ['34.4.0', true],
+      ['34.3.4', false],
+      ['34.0.0', false],
+      ['33.4.11', false],
+      ['30.5.1', false],
+    ])('reads NODE_OPTIONS only where Electron %s does', (version, reads) => {
+      expect(nodeTerminatesOnRejection(utility(version, inEnv('warn')))).toBe(!reads);
+      expect(rejectionSetsExitCode(utility(version, inEnv('warn-with-error-code')))).toBe(reads);
+      expect(rejectionIsStrict(utility(version, inEnv('strict')))).toBe(reads);
     });
 
     it.each([

@@ -288,23 +288,41 @@ const isElectronMain = (source: RejectionRuntime): boolean =>
   source.type === 'browser' && source.versions?.electron !== undefined;
 
 /**
+ * Does a utility process of Electron `major.minor` (below 37) read NODE_OPTIONS? Measured on the real binaries (2026-12-29,
+ * macOS arm64), with `NODE_OPTIONS=--unhandled-rejections=warn`:
+ *
+ * | Electron | not read         | read                   |
+ * |----------|------------------|------------------------|
+ * | up to 33 | 30.5.1, 33.4.11  |                        |
+ * | 34       | 34.0.0, 34.3.4   | 34.4.0, 34.5.8         |
+ * | 35       | 35.0.0, 35.0.3   | 35.1.0, 35.7.5         |
+ * | 36       |                  | 36.0.0, 36.9.5         |
+ */
+function utilityReadsNodeOptions(major: number, minor: number): boolean {
+  return major === 36 || (major === 35 && minor >= 1) || (major === 34 && minor >= 4);
+}
+
+/**
  * The host's `--unhandled-rejections` value. The flag arrives two ways and Node reads BOTH: `execArgv` when passed on the command
  * line, and `NODE_OPTIONS` when set in the environment (not reflected into `execArgv`); the command line wins. Bun reads only its
  * argv. Either takes `=value` or the value as the next argument, and Node also takes underscores in the name (Bun does not).
  *
- * An Electron utility process reads neither (measured, Electron 30 to 45). Since Electron 37 it sets `warn-with-error-code` itself,
- * natively, after Node has read its flags (electron/electron c0e180758b, `shell/services/node/node_service.cc`). Nothing in
- * JavaScript shows that, so it goes by the version, and a future Electron could change it. A version that cannot be read counts as
- * a new one: better not to end a process we are not sure about.
+ * An Electron utility process never reads its argv for it. Since Electron 37 it sets `warn-with-error-code` itself, natively,
+ * after Node has read its flags (electron/electron c0e180758b, `shell/services/node/node_service.cc`). Before that, some versions
+ * read NODE_OPTIONS ({@link utilityReadsNodeOptions}). Nothing in JavaScript shows any of this,
+ * so it goes by the version, and a future Electron could change it. A version that cannot be read counts as a new one: better not
+ * to end a process we are not sure about.
  */
 function rejectionFlag(source: RejectionRuntime): string | undefined {
-  if (source.type === 'utility') {
-    const major = NumberParseInt(source.versions?.electron ?? '', 10);
-    return major < 37 ? undefined : 'warn-with-error-code';
-  }
+  const utility = source.type === 'utility';
+  const [major = Number.NaN, minor = 0] = (utility ? (source.versions?.electron ?? '') : '')
+    .split('.')
+    .map((part) => NumberParseInt(part, 10));
+  if (utility && !(major < 37)) return 'warn-with-error-code';
   const bun = source.versions?.bun !== undefined;
-  const fromEnv = bun ? [] : (source.env?.NODE_OPTIONS ?? '').split(/\s+/);
-  const flags = [...fromEnv, ...(source.execArgv ?? [])];
+  const envUnread = bun || (utility && !utilityReadsNodeOptions(major, minor));
+  const fromEnv = envUnread ? [] : (source.env?.NODE_OPTIONS ?? '').split(/\s+/);
+  const flags = [...fromEnv, ...(utility ? [] : (source.execArgv ?? []))];
   const name = bun ? /^--unhandled-rejections(?:=(.*))?$/ : /^--unhandled[-_]rejections(?:=(.*))?$/;
   // The LAST occurrence wins, matching Node's own precedence for a repeated flag.
   let mode: string | undefined;
