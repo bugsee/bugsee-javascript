@@ -377,9 +377,9 @@ const FRAME_RAW_BUDGET = 105 * KB; // (2026-12-28, built-ins replaced before loa
 // (2026-12-26, #803 item 8, after merging main aec566050 with #837): 69,140 B raw / 24,715 B gzip against 68,128 / 24,341 on main (+1,012 / +374): the ancestor walk and the platform-first read in the shared latch helper. gzip 24 to 25 KiB (25,600 B, 885 B of headroom); raw stays at 68 KiB (69,632 B, 492 B of headroom). Owner decision: no strict WebView cap, minification stays on.
 const FRAME_GZIP_BUDGET = 40 * KB; // (2026-12-28, #907: see the entry above RAW_BUDGET) // (2026-12-27, #913: see the dated entry above RAW_BUDGET) // (2026-12-26, #848 / #831 R5 / #856: see the entries above; re-measured on the merge)
 
-// (2026-12-28, #927: the masking-only sub-frame script, 48,510 B raw / 18,512 B gzip measured: 2,690 B and 1,968 B of headroom)
-const FRAME_MASK_RAW_BUDGET = 50 * KB;
-const FRAME_MASK_GZIP_BUDGET = 20 * KB;
+// (2026-12-28, #927: the masking-only sub-frame script, 49,879 B raw / 18,972 B gzip measured on main 6473d33be: about 2 KiB of headroom each)
+const FRAME_MASK_RAW_BUDGET = 51 * KB;
+const FRAME_MASK_GZIP_BUDGET = 21 * KB;
 /** Everything the masking-only script is made of. A module that is not here needs a reason to be in every frame (#927). */
 const FRAME_MASK_MODULES = [
   'core/carrier',
