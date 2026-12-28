@@ -27,21 +27,9 @@ function mainProcess(onShow: (proc: EventEmitter) => void = () => {}) {
   return { proc, shown, electrons };
 }
 
-function client() {
-  let release = (): void => {};
-  let fail = (): void => {};
-  const flushed = new Promise<boolean>((resolve, reject) => {
-    release = () => resolve(true);
-    fail = () => reject(new Error('flush failed'));
-  });
-  return { flush: vi.fn(() => flushed), release, fail };
-}
-
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-
 /** Stands for what `@bugsee/node` adds. */
-function sdkListens(proc: EventEmitter): Array<() => void> {
-  const added = [() => {}, () => {}];
+function sdkListens(proc: EventEmitter, filed: unknown[] = []): Array<(error: unknown) => void> {
+  const added = [(error: unknown) => void filed.push(error), () => {}];
   for (const listener of added) proc.on('uncaughtException', listener);
   return added;
 }
@@ -53,18 +41,18 @@ function raise(proc: EventEmitter, error: unknown): void {
 }
 
 function installed(onShow?: (proc: EventEmitter) => void) {
+  const filed: unknown[] = [];
   const main = mainProcess(onShow);
-  const sdk = client();
   const found = findElectronErrorListener(main.proc);
-  const sdkListeners = sdkListens(main.proc);
+  const sdkListeners = sdkListens(main.proc, filed);
+  const onError = vi.fn();
   const uninstall = installMainErrorDialog({
     proc: main.proc,
     listener: found as (error: unknown) => void,
     sdkListeners,
-    client: sdk,
-    timeoutMs: 1234,
+    onError,
   });
-  return { ...main, sdk, uninstall };
+  return { ...main, filed, sdkListeners, uninstall, onError };
 }
 
 describe('findElectronErrorListener', () => {
@@ -108,136 +96,183 @@ describe('findElectronErrorListener', () => {
 });
 
 describe('installMainErrorDialog', () => {
-  it('has Electron show its dialog, once, after the report is flushed', async () => {
-    const { proc, shown, sdk } = installed();
+  it('has Electron show its dialog at once, after the SDK has the exception', () => {
+    let filedByThen: unknown[] = [];
+    const { proc, shown, filed } = installed(() => {
+      filedByThen = [...filed];
+    });
     const error = new Error('boom');
     raise(proc, error);
-    await settle();
-    expect(sdk.flush).toHaveBeenCalledWith(1234);
-    expect(shown).toEqual([]);
-    sdk.release();
-    await settle();
     expect(shown).toEqual([error]);
+    expect(filedByThen).toEqual([error]);
   });
 
-  it('shows it when the flush fails too', async () => {
-    const { proc, shown, sdk } = installed();
-    raise(proc, 'thrown');
-    sdk.fail();
-    await settle();
-    expect(shown).toEqual(['thrown']);
+  it('shows one for each exception', () => {
+    const { proc, shown } = installed();
+    raise(proc, 'a');
+    raise(proc, 'b');
+    raise(proc, 'b');
+    expect(shown).toEqual(['a', 'b', 'b']);
   });
 
-  it('leaves the process counting its listeners as before', async () => {
-    const { proc, sdk } = installed();
-    const count = proc.listenerCount('uncaughtException');
+  // Electron does this when the application's entry fails to load: no monitor event.
+  it('shows it for an exception emitted by hand', () => {
+    const { proc, shown } = installed();
+    proc.emit('uncaughtException', 'by hand');
+    expect(shown).toEqual(['by hand']);
+  });
+
+  it('does not take the listeners of another exception’s monitor event for this one’s', () => {
+    const { proc, shown } = installed();
+    const app = (): void => {};
+    proc.on('uncaughtException', app);
+    proc.emit('uncaughtExceptionMonitor', 'taken by a capture callback');
+    proc.off('uncaughtException', app);
+    proc.emit('uncaughtException', 'by hand');
+    expect(shown).toEqual(['by hand']);
+  });
+
+  it('uses the listeners of a monitor event once', () => {
+    const { proc, shown } = installed();
+    const app = (): void => {};
+    proc.on('uncaughtException', app);
+    raise(proc, 'same');
+    proc.off('uncaughtException', app);
+    proc.emit('uncaughtException', 'same');
+    expect(shown).toEqual(['same']);
+  });
+
+  it('counts a `once` listener that ran before ours', () => {
+    const { proc, shown } = installed();
+    proc.prependOnceListener('uncaughtException', () => {});
     raise(proc, new Error('boom'));
-    sdk.release();
-    await settle();
-    expect(Object.hasOwn(proc, 'listenerCount')).toBe(false);
-    expect(proc.listenerCount('uncaughtException')).toBe(count);
+    expect(shown).toEqual([]);
   });
 
-  it('puts back a listenerCount the app had put on the process', async () => {
-    const { proc, sdk, shown } = installed();
-    const real = proc.listenerCount.bind(proc);
-    const apps = vi.fn(real);
-    proc.listenerCount = apps;
-    raise(proc, new Error('boom'));
-    sdk.release();
-    await settle();
-    expect(shown).toHaveLength(1);
-    expect(proc.listenerCount).toBe(apps);
+  it('adds no dialog where only the monitor fires (a capture callback or a domain has the exception)', () => {
+    const { proc, shown } = installed();
+    proc.emit('uncaughtExceptionMonitor', new Error('handled'));
+    expect(shown).toEqual([]);
   });
 
-  it('answers only for this event while Electron’s listener runs', async () => {
-    let other = 0;
-    const { proc, sdk } = installed((main) => {
-      other = main.listenerCount('other');
+  it('answers one only to the question Electron’s listener asks, and only once', () => {
+    const answers: number[] = [];
+    const { proc } = installed((main) => {
+      answers.push(main.listenerCount('uncaughtException'), main.listenerCount('other'));
     });
     proc.on('other', () => {});
     proc.on('other', () => {});
     raise(proc, new Error('boom'));
-    sdk.release();
-    await settle();
-    expect(other).toBe(2);
+    // asked again after its own question: the true count again (Electron's, two of the SDK's, ours)
+    expect(answers).toEqual([4, 2]);
+    expect(Object.hasOwn(proc, 'listenerCount')).toBe(false);
   });
 
-  it('reports a listener that throws, and restores the process', async () => {
-    const failure = new Error('dialog failed');
-    const { proc } = mainProcess();
-    const flush = client();
+  it.each([
+    ['another event', (main: EventEmitter) => main.listenerCount('other'), 1],
+    [
+      'a question about one listener',
+      (main: EventEmitter) => main.listenerCount('uncaughtException', () => {}),
+      0,
+    ],
+    [
+      'another emitter',
+      (main: EventEmitter) => {
+        const other = new EventEmitter();
+        other.on('uncaughtException', () => {});
+        other.on('uncaughtException', () => {});
+        return main.listenerCount.call(other, 'uncaughtException');
+      },
+      2,
+    ],
+  ])('lets %s through while it waits for that question', (_label, ask, expected) => {
+    const proc = new EventEmitter();
+    let answered: number | undefined;
     const listener = (): void => {
-      // as Electron's: quiet while others listen
-      if (proc.listenerCount('uncaughtException') > 1) return;
-      throw failure;
+      answered ??= ask(proc);
     };
-    proc.removeAllListeners('uncaughtException');
     proc.on('uncaughtException', listener);
-    const sdkListeners = sdkListens(proc);
-    const onError = vi.fn();
-    installMainErrorDialog({ proc, listener, sdkListeners, client: flush, timeoutMs: 1, onError });
+    proc.on('other', () => {});
+    installMainErrorDialog({ proc, listener, sdkListeners: [] });
+    for (const added of proc.listeners('uncaughtException').slice(1)) added(new Error('boom'));
+    expect(answered).toBe(expected);
+    // nobody asked the question, so it is taken back
+    expect(Object.hasOwn(proc, 'listenerCount')).toBe(false);
+  });
+
+  it.each([
+    ['is frozen', (proc: EventEmitter) => void Object.preventExtensions(proc)],
+    [
+      'has a listenerCount of someone’s own',
+      (proc: EventEmitter) => {
+        proc.listenerCount = EventEmitter.prototype.listenerCount;
+      },
+    ],
+  ])('leaves a process that %s alone: no dialog', (_label, change) => {
+    const { proc, shown, onError } = installed();
+    change(proc);
+    const own = Object.getOwnPropertyDescriptor(proc, 'listenerCount');
     raise(proc, new Error('boom'));
-    flush.release();
-    await settle();
+    expect(shown).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(Object.getOwnPropertyDescriptor(proc, 'listenerCount')).toEqual(own);
+  });
+
+  it('reports a listener that throws, and restores the process', () => {
+    const proc = new EventEmitter();
+    const failure = new Error('dialog failed');
+    const listener = (): void => {
+      if (proc.listenerCount('other') === 0) throw failure;
+    };
+    proc.on('uncaughtException', listener);
+    const onError = vi.fn();
+    installMainErrorDialog({ proc, listener, sdkListeners: [], onError });
+    for (const added of proc.listeners('uncaughtException').slice(1)) added(new Error('boom'));
     expect(onError).toHaveBeenCalledWith(failure);
     expect(Object.hasOwn(proc, 'listenerCount')).toBe(false);
   });
 
   it.each([
-    ['the app listens too', (proc: EventEmitter) => proc.on('uncaughtException', () => {})],
-    ['the app listens once', (proc: EventEmitter) => proc.once('uncaughtException', () => {})],
-  ])('shows nothing when %s', async (_label, add) => {
-    const { proc, shown, sdk } = installed();
+    ['the app listens too', (proc: EventEmitter) => void proc.on('uncaughtException', () => {})],
+    ['the app listens once', (proc: EventEmitter) => void proc.once('uncaughtException', () => {})],
+  ])('shows nothing when %s', (_label, add) => {
+    const { proc, shown } = installed();
     add(proc);
     raise(proc, new Error('boom'));
-    sdk.release();
-    await settle();
     expect(shown).toEqual([]);
-    expect(sdk.flush).not.toHaveBeenCalled();
   });
 
-  it('shows nothing when Electron’s listener is gone and the app’s is the only one', async () => {
-    const { proc, shown, sdk, electrons } = installed();
+  it('shows it once when the SDK’s own listeners have gone without a stop', () => {
+    const { proc, shown, sdkListeners } = installed();
+    for (const listener of sdkListeners) proc.off('uncaughtException', listener);
+    raise(proc, 'boom');
+    expect(shown).toEqual(['boom']);
+  });
+
+  it('steps aside once the application has removed Electron’s listener', () => {
+    const { proc, shown, electrons } = installed();
     proc.off('uncaughtException', electrons);
-    proc.on('uncaughtException', () => {});
-    raise(proc, new Error('boom'));
-    await settle();
-    expect(shown).toEqual([]);
-    expect(sdk.flush).not.toHaveBeenCalled();
-  });
-
-  it('shows nothing once the application has removed Electron’s listener', async () => {
-    const { proc, shown, sdk, electrons } = installed();
-    proc.off('uncaughtException', electrons);
-    raise(proc, new Error('boom'));
-    sdk.release();
-    await settle();
-    expect(shown).toEqual([]);
-    expect(sdk.flush).not.toHaveBeenCalled();
-  });
-
-  it('flushes only after the listeners have filed the report', async () => {
-    const { proc, sdk } = installed();
-    const order: string[] = [];
-    sdk.flush.mockImplementation(() => {
-      order.push('flush');
-      return Promise.resolve(true);
-    });
-    proc.on('uncaughtExceptionMonitor', () => order.push('monitor'));
-    proc.emit('uncaughtExceptionMonitor', new Error('boom'));
-    order.push('listeners');
-    await settle();
-    expect(order).toEqual(['monitor', 'listeners', 'flush']);
-  });
-
-  it('adds nothing to what listens for the exception, and is gone after uninstall', async () => {
-    const { proc, sdk, uninstall } = installed();
-    expect(proc.listenerCount('uncaughtException')).toBe(3);
-    uninstall();
+    expect(proc.listenerCount('uncaughtException')).toBe(2);
     expect(proc.listenerCount('uncaughtExceptionMonitor')).toBe(0);
+    expect(proc.listenerCount('removeListener')).toBe(0);
     raise(proc, new Error('boom'));
-    await settle();
-    expect(sdk.flush).not.toHaveBeenCalled();
+    expect(shown).toEqual([]);
+  });
+
+  it('stays when another listener, or another event’s, is removed', () => {
+    const { proc, shown, electrons, sdkListeners } = installed();
+    proc.on('other', electrons);
+    proc.off('other', electrons);
+    proc.off('uncaughtException', sdkListeners[1] as () => void);
+    raise(proc, 'boom');
+    expect(shown).toEqual(['boom']);
+  });
+
+  it('leaves nothing behind after uninstall', () => {
+    const { proc, uninstall } = installed();
+    uninstall();
+    expect(proc.listenerCount('uncaughtException')).toBe(3);
+    expect(proc.listenerCount('uncaughtExceptionMonitor')).toBe(0);
+    expect(proc.listenerCount('removeListener')).toBe(0);
   });
 });

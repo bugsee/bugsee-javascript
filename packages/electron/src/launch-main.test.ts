@@ -2364,8 +2364,6 @@ describe('launchMain — a gone renderer is forgotten by the control channel', (
 });
 
 describe('launchMain — Electron’s error dialog (#1014)', () => {
-  const settle = () => new Promise((resolve) => setImmediate(resolve));
-
   /** An Electron main process with the built-in listener, and a node launch that adds a listener of the SDK's own. */
   function setUp(overrides: { type?: string; catches?: boolean; electrons?: boolean } = {}) {
     const proc = Object.assign(new EventEmitter(), { type: overrides.type ?? 'browser' });
@@ -2398,17 +2396,12 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
     return { proc, shown, fake, start };
   }
 
-  it.each([
-    [{}, 3000],
-    [{ shutdownTimeoutMs: 700 }, 700],
-  ])('shows it once the report is flushed (%o)', async (options, timeout) => {
-    const { proc, shown, fake, start } = setUp();
-    start(options);
+  it('shows it for an exception, at once', () => {
+    const { proc, shown, start } = setUp();
+    start();
     const error = new Error('boom');
     proc.emit('uncaughtExceptionMonitor', error);
     proc.emit('uncaughtException', error);
-    await settle();
-    expect(fake.flush).toHaveBeenCalledWith(timeout);
     expect(shown).toEqual([error]);
   });
 
@@ -2442,8 +2435,9 @@ describe('launchMain — Electron’s error dialog (#1014)', () => {
     const { proc, start } = setUp();
     const client = start();
     expect(monitors(proc)).toBe(1);
-    expect(proc.listenerCount('uncaughtException')).toBe(2); // Electron's and node's: none of ours
+    expect(proc.listenerCount('uncaughtException')).toBe(3); // Electron's, node's and ours
     await client.stop();
     expect(monitors(proc)).toBe(0);
+    expect(proc.listenerCount('uncaughtException')).toBe(2);
   });
 });

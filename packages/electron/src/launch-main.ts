@@ -298,9 +298,6 @@ function usableIpcMain(ipcMain: unknown): (IpcMainLike & IpcMainControlLike) | u
   }
 }
 
-/** How long Electron's error dialog waits for the report when `shutdownTimeoutMs` is not given (node's own default). */
-const DIALOG_FLUSH_TIMEOUT_MS = 3000;
-
 /** Launch Bugsee in the Electron main process: it owns the session and merges all renderers' capture. */
 export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bugsee {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
@@ -864,8 +861,6 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
       proc,
       listener: electronsListener,
       sdkListeners,
-      client,
-      timeoutMs: nodeOptions.shutdownTimeoutMs ?? DIALOG_FLUSH_TIMEOUT_MS,
       ...(nodeOptions.onError !== undefined ? { onError: nodeOptions.onError } : {}),
     });
   }
