@@ -281,7 +281,10 @@ async function runMultiInstanceScenario(launch: LaunchFn, collectorUrl: string):
       recover: true,
       onError: noteOnError,
     });
-    await client.logException(new Error('e2e multi-instance incident'));
+    const reported = client.logException(new Error('e2e multi-instance incident'));
+    // By default the seed waits until the upload has given up (about 75 s of retries): the bundle is kept after that.
+    // `abandon` dies with the upload still retrying, for a case whose subject is what the NEXT launches do.
+    if (process.env.BUGSEE_E2E_SEED !== 'abandon') await reported;
     await client.flush(2000); // assembly+persist complete; the upload fails (unreachable) — bundle kept
     process.exit(1); // die — this instance's pid is now gone (a dead sibling for the recoverer)
   }

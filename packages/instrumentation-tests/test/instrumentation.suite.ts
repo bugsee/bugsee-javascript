@@ -539,6 +539,8 @@ describe.each(installed)('instrumentation e2e — $name', (target) => {
         const r = await runScenarioProcess(target, collector.url, 'multi-instance', {
           BUGSEE_E2E_DATADIR: dataDir,
           BUGSEE_E2E_PHASE: phase,
+          // the seed of this case need not sit out its retries: `dead sibling` above covers a bundle kept after they end
+          BUGSEE_E2E_SEED: 'abandon',
         });
         exits.push({ phase, exitCode: r.exitCode, stderr: r.stderr });
       };
@@ -550,7 +552,7 @@ describe.each(installed)('instrumentation e2e — $name', (target) => {
       }
       uploadsWhileOffline = collector.uploads.length;
       await run('recover');
-    }, 300_000); // the seed alone waits out its upload retries (~75 s), then 4 more processes
+    }, 300_000); // five processes
 
     afterAll(async () => {
       await collector.close();
