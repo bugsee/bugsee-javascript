@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMAIL_ADDRESS, redactEmails, replaceRouteEmails } from './email';
+import { emailAddress, redactEmails, replaceRouteEmails } from './email';
 import { defaultClock } from './linear-time.test-helper';
 import { REDACTED } from './sensitive';
 
@@ -35,7 +35,7 @@ describe('redactEmails', () => {
 
   it('takes the replacement as given and uses a global pattern that is safe to share', () => {
     expect(redactEmails('x a@example.com y', '%3Credacted%3E')).toBe('x %3Credacted%3E y');
-    expect(EMAIL_ADDRESS.flags).toContain('g');
+    expect(emailAddress().flags).toContain('g');
     // `.test` on a global pattern keeps state: a second call must not depend on the first.
     expect(redactEmails('a@example.com')).toBe(redactEmails('a@example.com'));
   });
