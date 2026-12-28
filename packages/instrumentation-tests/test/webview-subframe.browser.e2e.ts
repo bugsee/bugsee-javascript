@@ -299,11 +299,14 @@ describe.each(
             name,
           ),
         ) as unknown[];
+      // `n` is the frame's random id and `q` counts its posts: how often the same set is posted is a matter of timing
+      const bubbles = (await read(page, '__bubbles')).map((b) =>
+        JSON.stringify({ ...(b as object), n: undefined, q: undefined }),
+      );
       return {
         native: stable((await read(page, '__sent')) as string[]),
         fromFrame: await read(child, '__sent'),
-        // `n` is the frame's random id: each session makes its own
-        bubbles: (await read(page, '__bubbles')).map((b) => ({ ...(b as object), n: 'frame-id' })),
+        bubbles: bubbles.filter((bubble, i) => bubble !== bubbles[i - 1]),
         pulled: await pulled(),
       };
     } finally {

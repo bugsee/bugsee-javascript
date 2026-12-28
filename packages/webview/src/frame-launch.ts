@@ -34,7 +34,7 @@ export interface BugseeWebViewFrameOptions {
   maskSilentFrames?: boolean;
 }
 
-/** The injectable seams (tests only; the page-reachable {@link launchFrame} strips them). */
+/** The injectable seams (tests only; the page-reachable launch ({@link pageSeams}) strips them). */
 export interface BugseeWebViewFrameSeams extends BugseeWebViewFrameOptions {
   window?: unknown;
   document?: unknown;
@@ -86,10 +86,10 @@ function hostRead<T>(read: () => T, onError?: (error: unknown) => void): T | und
 }
 
 /**
- * The sub-frame script's launch with the seams honoured. Obscuring ONLY, and nothing else: no handshake, no capture, no
- * control (a sub-frame can never receive control), no client. The frame's secure-area rects go to its PARENT by
- * `postMessage`, composed there into the top frame's `secure` message (see the composer). It is the SAME masking code the
- * full bundle runs in a sub-frame, in a file that carries none of the SDK. NOT for page-reachable surfaces.
+ * The sub-frame script's launch with the seams honoured. Masking, and nothing else of the SDK: no handshake, no control
+ * (a sub-frame can never receive control), no client. The frame's secure-area rects go to its PARENT by `postMessage`,
+ * composed there into the top frame's `secure` message (see the composer). It is the SAME masking code the full bundle runs
+ * in a sub-frame. What the script does with `capture` is the `variant`'s. NOT for page-reachable surfaces.
  */
 export function launchMaskingFrame(
   seams: BugseeWebViewFrameSeams,

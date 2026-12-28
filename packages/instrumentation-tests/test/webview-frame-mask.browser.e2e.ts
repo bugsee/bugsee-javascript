@@ -107,6 +107,7 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
     script: string,
     body: string,
     options: Record<string, unknown> = {},
+    beforeLaunch?: (child: Frame) => Promise<unknown>,
   ): Promise<{ page: Page; child: Frame }> {
     const src = `${other}/?body=${encodeURIComponent(body)}`;
     const iframe = `<iframe id="child" src="${src}" style="position:absolute;left:${AT.left}px;top:${AT.top}px;width:${SIZE}px;height:${SIZE}px;border:0"></iframe>`;
@@ -127,6 +128,7 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
     });
     const child = page.frames().find((f) => f !== page.mainFrame()) as Frame;
     await child.addScriptTag({ content: script });
+    await beforeLaunch?.(child);
     await child.evaluate((launchOptions) => {
       const w = window as unknown as FrameWindow;
       w.__errors = [];
@@ -139,8 +141,11 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
   }
 
   describe.each([FRAME_NAME, FRAME_MASK_NAME])('%s', (name) => {
-    const open = (body: string, options?: Record<string, unknown>) =>
-      boot((scripts[name] as Shipped).code, body, options);
+    const open = (
+      body: string,
+      options?: Record<string, unknown>,
+      beforeLaunch?: (child: Frame) => Promise<unknown>,
+    ) => boot((scripts[name] as Shipped).code, body, options, beforeLaunch);
 
     it('launches, and masks a password field', async () => {
       const { page, child } = await open(PASSWORD);
@@ -191,15 +196,16 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
       }
     }, 60_000);
 
-    it('masks a field in a closed shadow root made after the script was evaluated', async () => {
-      const { page, child } = await open('<div id="host"></div>');
-      try {
-        await child.evaluate((field) => {
+    it('masks a field in a closed shadow root made between the evaluation of the script and launch()', async () => {
+      const { page } = await open('<div id="host"></div>', {}, (child) =>
+        child.evaluate((field) => {
           const root = (document.getElementById('host') as HTMLElement).attachShadow({
             mode: 'closed',
           });
           root.innerHTML = field;
-        }, PASSWORD);
+        }, PASSWORD),
+      );
+      try {
         await masked(page).toEqual([area(10, 10)]);
       } finally {
         await page.close();
@@ -261,11 +267,13 @@ describe.each(ENGINES)('the masking-only sub-frame script - real $name', (engine
       const { page, child } = await open(PASSWORD, { capture: { transport: 'android' } });
       try {
         await masked(page).toEqual([area(10, 10)]);
-        const [capturing, errors] = await child.evaluate(() => {
+        const [capturing, errors, nativeFetch] = await child.evaluate(() => {
           const w = window as unknown as FrameWindow;
-          return [w.__handle.capturing, w.__errors] as const;
+          const native = Function.prototype.toString.call(window.fetch).includes('[native code]');
+          return [w.__handle.capturing, w.__errors, native] as const;
         });
         expect(capturing).toBe(name === FRAME_NAME);
+        expect(nativeFetch).toBe(name === FRAME_MASK_NAME); // only capture wraps fetch
         expect(errors).toEqual(
           name === FRAME_NAME
             ? []

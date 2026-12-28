@@ -13,16 +13,14 @@ const doc = () => ({
 });
 const subWindow = () => {
   const postMessage = vi.fn();
-  const fetch = () => undefined;
   const w: Record<string, unknown> = {
     top: { other: true },
     parent: { postMessage },
-    fetch,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   };
   w.self = w;
-  return { w, postMessage, fetch };
+  return { w, postMessage };
 };
 
 const live: Array<{ stop(): void }> = [];
@@ -30,11 +28,11 @@ afterEach(() => {
   for (const f of live.splice(0)) f.stop();
 });
 const launch = (extra: Record<string, unknown> = {}) => {
-  const { w, postMessage, fetch } = subWindow();
+  const { w, postMessage } = subWindow();
   const onError = vi.fn();
   const frame = launchFrameMaskWithSeams({ window: w, document: doc(), onError, ...extra });
   live.push(frame);
-  return { frame, w, postMessage, fetch, onError };
+  return { frame, w, postMessage, onError };
 };
 const CAPTURE = { transport: 'android' as const, captureNetworkBodies: true };
 
@@ -53,12 +51,13 @@ describe('the masking-only sub-frame script (#927)', () => {
   it('handed `capture`: tells onError, masks as usual, and captures nothing', () => {
     const plain = launch();
     plain.frame.stop();
-    const { frame, w, postMessage, fetch, onError } = launch({ capture: CAPTURE });
+    const native = globalThis.fetch; // capture patches the realm's global, not the `window` seam
+    const { frame, postMessage, onError } = launch({ capture: CAPTURE });
     expect(frame).toMatchObject({ active: true, capturing: false });
     expect(postMessage.mock.calls[0]?.[0]).toMatchObject({
       areas: plain.postMessage.mock.calls[0]?.[0].areas,
     });
-    expect(w.fetch).toBe(fetch); // nothing was patched
+    expect(globalThis.fetch).toBe(native); // nothing was patched
     expect(onError).toHaveBeenCalledTimes(1);
     expect((onError.mock.calls[0]?.[0] as Error).message).toBe(
       'BugseeWebViewFrame.launch: this script only masks, so `capture` is ignored; inject bugsee-webview-frame.iife.js to capture',

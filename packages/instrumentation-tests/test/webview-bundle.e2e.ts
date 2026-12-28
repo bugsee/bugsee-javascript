@@ -492,11 +492,8 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
     input.replace(/^.*?([^/]+)\/src\/(.*)\.ts$/, '$1/$2');
 
   // This is also why the browser e2e runs only a short list against the masking-only script
-  // (`webview-frame-mask.browser.e2e.ts`): the masking modules of the two sub-frame scripts are the SAME modules, so the long
-  // masking suite, which runs against the script with capture, proves them for both.
-  // This is also why the browser e2e runs only a short list against the masking-only script
-  // (`webview-frame-mask.browser.e2e.ts`): the masking modules of the two sub-frame scripts are the SAME modules, so the long
-  // masking suite, which runs against the script with capture, proves them for both.
+  // (`webview-frame-mask.browser.e2e.ts`): both sub-frame scripts are built from the SAME masking modules (what of each the
+  // bundler keeps is not compared here), so the long masking suite runs against the script with capture only.
   it('the masking-only script is made of the masking modules and nothing else, none of them capture (#927)', () => {
     expect(mask.externalImports).toEqual([]);
     expect(mask.inputs.map(moduleName).sort()).toEqual(FRAME_MASK_MODULES);
