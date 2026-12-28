@@ -6,6 +6,18 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-28 — webview: a frame script with `capture` and no `BugseeFrame` object (#985)
+
+Native may remove its frame listener and still bake `capture` into the script. Masking is unaffected and nothing is reported. A retry round (about 10 s) that ends without the object now clears the held rows (64 at most); a later row starts another round, so a handler added to a live page is found. A throwing look-up or post reaches `onError` once per sink. The network patches stay installed: a host avoids that cost by not passing `capture`. Not measured: what `removeWebMessageListener` does in a live document. Left as is: a throwing page `setTimeout` is reported per row.
+
+## 2026-12-28 — util: faster lists of our own when a library replaced a built-in (#970 follow-up, #988)
+
+The definitions `@bugsee/util` `intrinsics.ts` takes over when a library replaced a built-in before the SDK loaded (`ArrayFrom`, `ObjectKeys`, `ObjectValues`, `bindTo`) are much faster: lists of our own are filled without a prototype, then given `Array.prototype` back; `ArrayFrom` converts `length` once and refuses one above 2^32-1. None is on a normal page's path. On-demand benchmark, never in CI: `pnpm --filter @bugsee/instrumentation-tests bench:intrinsics`. WebView scripts raw: full 362,655 B, frame 113,443 B (1,245 B under its limit), masking-only 52,956 B (before #985, which adds 91 B to the frame script). Owner direction for later findings of this kind (rare differences from a built-in that no caller of ours can hit): answer with the reason instead of code, since each costs bytes.
+
+## 2026-12-28 — replay: the rrweb fork's Dependabot alerts (bugsee/rrweb#73)
+
+The fork (`22dc79cd`) cleared its 7 domutils/parse5 alerts: test and build tooling only, nothing shipped. `record.js` built from it is byte-identical to the vendored one (`6e2d3775…27ac`); the provenance note is updated in #996 (open when this was written).
+
 ## 2026-12-28 — replay: newly masked text stays masked when a library replaces `Array.from` late (#970)
 
 Prototype.js 1.6 / 1.7 loaded after the recorder left a time-sliced snapshot with no changed node to re-mask, so newly masked text was recorded in clear. The recorder (rrweb fork P32) takes `Array.from` at load, checked by behaviour, and uses its own loop when it was already replaced; importing `@rrweb/utils` changes nothing on the page. Vendored in #981 (`record.js` 193,167 B raw / 61,095 gzip, P1-P32). Real-browser test: `replay-late-library.browser.e2e.ts`.
