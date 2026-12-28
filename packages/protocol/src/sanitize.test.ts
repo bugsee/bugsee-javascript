@@ -2196,4 +2196,16 @@ describe('sanitizeBody — batch messages as clients write them', () => {
     );
     expect(sanitizeBody(whole, mx)).not.toContain('p4ss');
   });
+
+  it('splits on delimiter lines only, not on the boundary inside a body', () => {
+    const whole = part(`POST /a HTTP/1.1${CR}${CR}{"a":"--B","password":"p4ss"}`);
+    expect(sanitizeBody(whole, mx)).toBe(whole.replace('p4ss', R));
+  });
+
+  it('reads a part whose delimiter opens the body after no preamble, and one after a preamble', () => {
+    const whole = part(`POST /a HTTP/1.1${CR}${CR}{"password":"p4ss"}`);
+    for (const body of [whole, `preamble${CR}${whole}`]) {
+      expect(sanitizeBody(body, mx)).toBe(body.replace('p4ss', R));
+    }
+  });
 });

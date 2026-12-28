@@ -802,8 +802,10 @@ function redactMessages(
   if (!delimiter) {
     return body;
   }
-  return body
-    .split(delimiter)
+  // a delimiter is one only where a line begins: the same text inside a body does not end its part
+  const line = `\n${delimiter}`;
+  return `\n${body}`
+    .split(line)
     .map((part) => {
       const blank = BLANK_LINE.exec(part);
       if (blank === null) {
@@ -811,13 +813,14 @@ function redactMessages(
       }
       const start = blank.index + blank[0].length;
       const value = part.slice(start);
-      // the line break before the next boundary is framing
-      const trailing = /\r?\n$/.exec(value)?.[0] ?? '';
+      // what is left of the line break before the next delimiter is framing
+      const trailing = value.endsWith('\r') ? '\r' : '';
       const content = value.slice(0, value.length - trailing.length);
       const type = typeOfHead(part.slice(0, blank.index));
       return part.slice(0, start) + redactMessagePart(content, type, options, depth) + trailing;
     })
-    .join(delimiter);
+    .join(line)
+    .slice(1);
 }
 
 /**
