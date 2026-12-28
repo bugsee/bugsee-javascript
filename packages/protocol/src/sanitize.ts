@@ -335,11 +335,6 @@ function redactDocument(text: string, options?: ShapeRedactionOptions): string {
 /** A key and its colon wherever they stand, quoted or bare. The lengths are bounded, so the scan is linear (no lookbehind: WebKit 15). */
 const ANY_KEY =
   /(?:"((?:[^"\\\n]|\\.){0,128})"|'((?:[^'\\\n]|\\.){0,128})'|([A-Za-z_$][\w$-]{0,127}))\s*:\s*/g;
-/** A value the pair pass replaces whole (or none) and the blanks after it. It always matches, so nothing is retried. */
-const FLAT_VALUE = /(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,}\]\s{["']+)?\s*/y;
-/** What may follow such a value: the end, a closing bracket or the next pair. */
-const AFTER_VALUE =
-  /$|[}\]]|,\s*(?:$|[}\]]|(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_$][\w$]*)\s*:)/y;
 /** An escape, a quote with the colon behind it if there is one, or a run of key characters longer than {@link ANY_KEY} reads. */
 const LONG_KEY_PART = /\\[\s\S]|(["'])(\s*:)?|[\w$-]{129,}(\s*:)?/g;
 
@@ -375,12 +370,54 @@ function isSensitiveJsonKey(key: string): boolean {
   );
 }
 
-/** Whether the value at `at` is a whole flat one. */
+/**
+ * The index after the string whose opening quote is at `at`, or -1 when it never ends. A backslash takes the next character with it,
+ * unless that is a line break or there is none.
+ */
+function afterString(body: string, at: number): number {
+  for (let i = at + 1; i < body.length; i += 1) {
+    if (body[i] === body[at]) {
+      return i + 1;
+    }
+    if (body[i] === '\\' && !/./.test(body.charAt(++i))) {
+      break;
+    }
+  }
+  return -1;
+}
+
+/** The index of the first character from `at` on that is not of the class `one`. */
+function skip(body: string, at: number, one: RegExp): number {
+  while (one.test(body.charAt(at))) {
+    at += 1;
+  }
+  return at;
+}
+
+/**
+ * The index after the string at `at`, or after the run of `bare` characters there, and after the blanks that follow; -1 for a string
+ * that never ends.
+ */
+function afterToken(body: string, at: number, bare: RegExp): number {
+  const end = /["']/.test(body.charAt(at)) ? afterString(body, at) : skip(body, at, bare);
+  return end < 0 ? end : skip(body, end, /\s/);
+}
+
+/** Whether the value at `at` is a whole flat one (or none), followed by the end, a closing bracket or the next pair. */
 function endsFlat(body: string, at: number): boolean {
-  FLAT_VALUE.lastIndex = at;
-  FLAT_VALUE.test(body);
-  AFTER_VALUE.lastIndex = FLAT_VALUE.lastIndex;
-  return AFTER_VALUE.test(body);
+  const closes = /^[}\]]?$/; // (nothing left, or a closing bracket)
+  let i = afterToken(body, at, /[^,}\]\s{["']/);
+  if (i < 0) {
+    return false;
+  }
+  if (body[i] === ',') {
+    i = skip(body, i + 1, /\s/);
+    if (!closes.test(body.charAt(i))) {
+      // the next pair's key and its colon
+      return /["'A-Za-z_$]/.test(body.charAt(i)) && body[afterToken(body, i, /[\w$]/)] === ':';
+    }
+  }
+  return closes.test(body.charAt(i));
 }
 
 /**

@@ -176,7 +176,12 @@ const TEXTS: readonly string[] = ['{}', '[1]', '"a"', '5', '"'];
 const asked: unknown[] = [];
 const wrong: boolean[] = [];
 function isLibraryToJSON(kind: number): boolean {
-  const toJSON = (BUILTINS[kind] as Holder).toJSON;
+  let toJSON: unknown;
+  try {
+    toJSON = (BUILTINS[kind] as Holder).toJSON;
+  } catch {
+    return false; // a getter that throws is no library's: native decides
+  }
   if (toJSON === undefined) return false;
   if (toJSON !== asked[kind]) {
     asked[kind] = toJSON; // before asking: it is page code, which may make us serialize again
