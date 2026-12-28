@@ -1591,7 +1591,7 @@ describe('sanitizeBody — JSON carried inside a body', () => {
       fc.integer(),
       fc.boolean(),
       fc.constant(null),
-      fc.stringMatching(/^[a-z {}\[\]":,.\\]{0,20}$/),
+      fc.stringMatching(/^[a-z {}[\]":,.\\]{0,20}$/),
     );
     const key = fc.constantFrom('a', 'b', 'items', 'body');
     const { doc } = fc.letrec((tie) => ({
@@ -1844,7 +1844,12 @@ describe('sanitizeBody — batch multipart', () => {
   const mixed = (body: string): string => sanitizeBody(body, 'multipart/mixed; boundary=B');
 
   it.each([
-    ['a JSON request', 'application/json', '{"password":"p4ss","a":1}', `{"password":"${R}","a":1}`],
+    [
+      'a JSON request',
+      'application/json',
+      '{"password":"p4ss","a":1}',
+      `{"password":"${R}","a":1}`,
+    ],
     [
       'a pretty-printed one',
       'application/json; type=entry',
@@ -1852,7 +1857,12 @@ describe('sanitizeBody — batch multipart', () => {
       `{"password":"${R}"}`,
     ],
     ['a nested value', 'application/json', '{"password":{"v":"p4ss"}}', `{"password":"${R}"}`],
-    ['a form with carried JSON', 'application/x-www-form-urlencoded', 'f=%7B%22password%22%3A%22p4ss%22%7D', `f=${encodeURIComponent(`{"password":"${R}"}`)}`],
+    [
+      'a form with carried JSON',
+      'application/x-www-form-urlencoded',
+      'f=%7B%22password%22%3A%22p4ss%22%7D',
+      `f=${encodeURIComponent(`{"password":"${R}"}`)}`,
+    ],
   ])('redacts the body of %s', (_name, type, body, expected) => {
     const whole = batch(part('application/http', request(type, body)));
     expect(mixed(whole)).toBe(batch(part('application/http', request(type, expected))));
@@ -1872,7 +1882,14 @@ describe('sanitizeBody — batch multipart', () => {
 
   it('reads the parts of a change set inside the batch', () => {
     const set = (body: string): string =>
-      ['--C', 'Content-Type: application/http', '', request('application/json', body), '--C--', ''].join(CR);
+      [
+        '--C',
+        'Content-Type: application/http',
+        '',
+        request('application/json', body),
+        '--C--',
+        '',
+      ].join(CR);
     const whole = batch(part('multipart/mixed; boundary=C', set('{"password":{"v":"p4ss"}}')));
     expect(mixed(whole)).toBe(
       batch(part('multipart/mixed; boundary=C', set(`{"password":"${R}"}`))),
@@ -1907,7 +1924,10 @@ describe('sanitizeBody — batch multipart', () => {
   const post = `POST /a HTTP/1.1${CR}Content-Type: application/json${CR}${CR}${nested}`;
   const masked = `{"password":"${R}"}`;
   it.each([
-    ['a blank line written LF CRLF', `POST /a HTTP/1.1\nContent-Type: application/json\n${CR}${nested}`],
+    [
+      'a blank line written LF CRLF',
+      `POST /a HTTP/1.1\nContent-Type: application/json\n${CR}${nested}`,
+    ],
     ['a blank line with a space on it', `POST /a HTTP/1.1${CR} ${CR}${nested}`],
     ['a blank line with a tab on it', `POST /a HTTP/1.1${CR}\t${CR}${nested}`],
     ['blank lines before the request line', `${CR}${CR}${post}`],
@@ -1953,7 +1973,11 @@ describe('sanitizeBody — batch multipart', () => {
     expect(mixed(whole)).toBe(whole.replace('p4ss', encodeURIComponent(R)));
   });
 
-  it.each(['x', 'HTTP/1.1 404 Not Found', 'a b c'])('keeps a first line that is no request line: %s', (line) => {
+  it.each([
+    'x',
+    'HTTP/1.1 404 Not Found',
+    'a b c',
+  ])('keeps a first line that is no request line: %s', (line) => {
     const whole = batch(part('application/http', `${line}${CR}${CR}ok`));
     expect(mixed(whole)).toBe(whole);
   });
@@ -1966,14 +1990,23 @@ describe('sanitizeBody — batch multipart', () => {
   });
 
   it('redacts the address of a request line', () => {
-    const whole = batch(part('application/http', `GET /v1/x?access_token=p4ss&a=1 HTTP/1.1${CR}${CR}`));
+    const whole = batch(
+      part('application/http', `GET /v1/x?access_token=p4ss&a=1 HTTP/1.1${CR}${CR}`),
+    );
     expect(mixed(whole)).toBe(whole.replace('p4ss', encodeURIComponent(R)));
   });
 
   it('counts a request inside a request as a level', () => {
     let body = request('application/json', '{"a":"p4ss"}');
     for (const boundary of ['D', 'C']) {
-      const inner = [`--${boundary}`, 'Content-Type: application/http', '', body, `--${boundary}--`, ''].join(CR);
+      const inner = [
+        `--${boundary}`,
+        'Content-Type: application/http',
+        '',
+        body,
+        `--${boundary}--`,
+        '',
+      ].join(CR);
       body = request(`multipart/mixed; boundary=${boundary}`, inner);
     }
     expect(mixed(batch(part('application/http', body)))).not.toContain('p4ss');
@@ -1988,7 +2021,12 @@ describe('sanitizeBody — batch multipart', () => {
     'takes linear time on many parts and on many header lines',
     () => {
       expectLinearIn(
-        (n) => batch(...Array.from({ length: n / 200 }, () => part('application/http', request('application/json', '{"password":"x"}')))),
+        (n) =>
+          batch(
+            ...Array.from({ length: n / 200 }, () =>
+              part('application/http', request('application/json', '{"password":"x"}')),
+            ),
+          ),
         (body) => {
           mixed(body);
         },
@@ -1996,7 +2034,8 @@ describe('sanitizeBody — batch multipart', () => {
       );
       for (const filler of ['\n \t ', '\nContent-Type:\n ']) {
         expectLinearIn(
-          (n) => batch(part('application/http', `POST /a HTTP/1.1${filler.repeat(n / filler.length)}x`)),
+          (n) =>
+            batch(part('application/http', `POST /a HTTP/1.1${filler.repeat(n / filler.length)}x`)),
           (body) => {
             mixed(body);
           },
@@ -2040,10 +2079,26 @@ describe('sanitizeBody — batch multipart takes nothing away', () => {
   });
 
   it.each([
-    ['a line of spaces before the field headers', `--B${CR} ${CR}${FIELD}${CR}${CR}${S}${CR}--B--`, fd],
-    ['an empty folded line inside the header', `--B${CR}Content-Disposition: form-data;${CR} ${CR} name="password"${CR}${CR}${S}${CR}--B--`, fd],
-    ['an unused boundary with a space before "="', `--B${CR}${FIELD}${CR}${CR}${S}${CR}--B--`, 'multipart/form-data; boundary = Z'],
-    ['an unused boundary with a space after "="', `--B${CR}${FIELD}${CR}${CR}${S}${CR}--B--`, 'multipart/form-data; boundary= Z'],
+    [
+      'a line of spaces before the field headers',
+      `--B${CR} ${CR}${FIELD}${CR}${CR}${S}${CR}--B--`,
+      fd,
+    ],
+    [
+      'an empty folded line inside the header',
+      `--B${CR}Content-Disposition: form-data;${CR} ${CR} name="password"${CR}${CR}${S}${CR}--B--`,
+      fd,
+    ],
+    [
+      'an unused boundary with a space before "="',
+      `--B${CR}${FIELD}${CR}${CR}${S}${CR}--B--`,
+      'multipart/form-data; boundary = Z',
+    ],
+    [
+      'an unused boundary with a space after "="',
+      `--B${CR}${FIELD}${CR}${CR}${S}${CR}--B--`,
+      'multipart/form-data; boundary= Z',
+    ],
   ])('keeps masking a form field behind %s', (_name, body, type) => {
     expect(sanitizeBody(body, type)).not.toContain(S);
   });
