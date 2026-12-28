@@ -6,6 +6,7 @@ import {
   type ListenerSource,
   markOwnHandler,
   nodeTerminatesOnRejection,
+  rejectionSetsExitCode,
   printFatal,
   recordForeignListeners,
   releaseSignalToDefault,
@@ -211,6 +212,56 @@ describe('nodeTerminatesOnRejection', () => {
         env: { NODE_OPTIONS: '--unhandled-rejections=warn' },
       }),
     ).toBe(false);
+  });
+});
+
+// Two runtimes built on Node dispose of a rejection differently (measured on Bun 1.5.0 and Electron 33 / 45).
+describe('the runtime decides what a rejection does', () => {
+  const electron = { electron: '45.0.0' };
+  const warnFlag = '--unhandled-rejections=warn';
+
+  it.each([
+    ['unset', []],
+    ['strict', ['--unhandled-rejections=strict']],
+    ['throw', ['--unhandled-rejections=throw']],
+    ['warn-with-error-code', ['--unhandled-rejections=warn-with-error-code']],
+  ])('an Electron main process never ends on one: %s', (_label, execArgv) => {
+    const source = { type: 'browser', versions: electron, execArgv };
+    expect(nodeTerminatesOnRejection(source)).toBe(false);
+    expect(rejectionSetsExitCode(source)).toBe(false);
+  });
+
+  it('an Electron binary that is not the main process follows Node', () => {
+    expect(nodeTerminatesOnRejection({ versions: electron })).toBe(true);
+    expect(nodeTerminatesOnRejection({ type: 'utility', versions: electron })).toBe(true);
+    expect(nodeTerminatesOnRejection({ type: 'browser', versions: {} })).toBe(true);
+    expect(nodeTerminatesOnRejection({ type: 'browser' })).toBe(true);
+  });
+
+  it('Bun does not read the flag from NODE_OPTIONS, only from its own argv', () => {
+    const versions = { bun: '1.5.0' };
+    expect(nodeTerminatesOnRejection({ versions, env: { NODE_OPTIONS: warnFlag } })).toBe(true);
+    expect(nodeTerminatesOnRejection({ versions, execArgv: [warnFlag] })).toBe(false);
+    expect(
+      rejectionSetsExitCode({
+        versions,
+        env: { NODE_OPTIONS: '--unhandled-rejections=warn-with-error-code' },
+      }),
+    ).toBe(false);
+  });
+
+  it.each([
+    ['unset', {}, false],
+    ['warn', { execArgv: [warnFlag] }, false],
+    ['throw', { execArgv: ['--unhandled-rejections=throw'] }, false],
+    ['on argv', { execArgv: ['--unhandled-rejections=warn-with-error-code'] }, true],
+    [
+      'in NODE_OPTIONS',
+      { env: { NODE_OPTIONS: '--unhandled-rejections=warn-with-error-code' } },
+      true,
+    ],
+  ])('sets the exit code only under warn-with-error-code: %s', (_label, source, expected) => {
+    expect(rejectionSetsExitCode(source)).toBe(expected);
   });
 });
 

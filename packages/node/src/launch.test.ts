@@ -1254,6 +1254,97 @@ describe('launch', () => {
     expect(fp.stderr.join('')).toContain('rejected');
   });
 
+  // The exit code must be what the process would have had without the SDK. It is set as the event is handled, not only by the
+  // `exit()` after the flush: Bun runs the handler once the event loop has drained and ends the process there and then (exit code 0).
+  describe('the exit code of a fatal event', () => {
+    const exitCodeOf = (fp: ReturnType<typeof fakeProcess>): unknown =>
+      (fp.proc as { exitCode?: unknown }).exitCode;
+    const start = (
+      fp: ReturnType<typeof fakeProcess>,
+      overrides: Partial<BugseeLaunchOptions> = {},
+    ) =>
+      launchTracked(
+        'tok',
+        baseOptions({ process: fp.proc, captureStore: memStore(), ...overrides }),
+      );
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const argv = (fp: ReturnType<typeof fakeProcess>, mode: string) => {
+      Object.assign(fp.proc, { execArgv: [`--unhandled-rejections=${mode}`] });
+    };
+
+    it.each([
+      'unhandledRejection',
+      'uncaughtException',
+    ])('is 1 as soon as the %s is handled, over one the application had set', async (event) => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { exitCode: 3 });
+      start(fp);
+      fp.fire(event, new Error('boom'));
+      expect(exitCodeOf(fp)).toBe(1); // before the flush: exit() has not been reached
+      expect(fp.exit).not.toHaveBeenCalled();
+      await waitForExit(fp.exit);
+    });
+
+    it.each([
+      ['unhandledRejection', {}],
+      ['uncaughtException', {}],
+    ])('is left alone when the host handles %s itself', async (event) => {
+      const fp = fakeProcess();
+      fp.addHostListener(event);
+      argv(fp, 'warn-with-error-code');
+      start(fp);
+      fp.fire(event, new Error('boom'));
+      await settle();
+      expect(exitCodeOf(fp)).toBeUndefined();
+    });
+
+    it('is left alone with exitOnUncaught: false', async () => {
+      const fp = fakeProcess();
+      start(fp, { exitOnUncaught: false });
+      fp.fire('uncaughtException', new Error('boom'));
+      await settle();
+      expect(exitCodeOf(fp)).toBeUndefined();
+    });
+
+    it.each([
+      ['under unhandledRejections: warn', 'throw', { unhandledRejections: 'warn' as const }],
+      ['under --unhandled-rejections=warn', 'warn', {}],
+      ['under --unhandled-rejections=none', 'none', {}],
+    ])('is left alone %s', async (_label, mode, overrides) => {
+      const fp = fakeProcess();
+      argv(fp, mode);
+      start(fp, overrides);
+      fp.fire('unhandledRejection', new Error('rejected'));
+      await settle();
+      expect(exitCodeOf(fp)).toBeUndefined();
+      expect(fp.exit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'preserve',
+      'warn',
+    ] as const)('is 1 under --unhandled-rejections=warn-with-error-code, without an exit (%s)', async (unhandledRejections) => {
+      const fp = fakeProcess();
+      argv(fp, 'warn-with-error-code');
+      start(fp, { unhandledRejections });
+      fp.fire('unhandledRejection', new Error('rejected'));
+      await settle();
+      expect(exitCodeOf(fp)).toBe(1);
+      expect(fp.exit).not.toHaveBeenCalled();
+    });
+
+    it('neither exits nor sets a code in an Electron main process, which survives a rejection', async () => {
+      const fp = fakeProcess();
+      Object.assign(fp.proc, { type: 'browser', versions: { electron: '45.0.0' } });
+      start(fp);
+      fp.fire('unhandledRejection', new Error('rejected'));
+      await settle();
+      expect(exitCodeOf(fp)).toBeUndefined();
+      expect(fp.exit).not.toHaveBeenCalled();
+      expect(fp.stderr.join('')).toContain('rejected');
+    });
+  });
+
   describe('flood control of detected errors (limitDetectedReports)', () => {
     const issues = (transport: ReturnType<typeof uploadTransport>) =>
       transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;

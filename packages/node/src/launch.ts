@@ -158,6 +158,8 @@ import {
   foreignListenersBeforeEmit,
   markOwnHandler,
   nodeTerminatesOnRejection,
+  type RejectionRuntime,
+  rejectionSetsExitCode,
   printFatal,
   recordForeignListeners,
   releaseSignalToDefault,
@@ -231,6 +233,7 @@ const FLUSH_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
 /** The Node runtime surface launch needs: process lifecycle events + a way to exit on crash. */
 export interface NodeRuntime extends ProcessEvents {
   exit(code?: number): void;
+  exitCode?: number | string | null | undefined;
 }
 
 export interface BugseeLaunchOptions {
@@ -1368,7 +1371,7 @@ function buildLaunch(
     const exitsOnRejection = (): boolean =>
       rejectionMode === 'preserve' &&
       foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
-      nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] });
+      nodeTerminatesOnRejection(proc as RejectionRuntime);
     const uncaughtDetection = createUncaughtExceptionProvider(
       proc,
       enrichFrames,
@@ -1601,6 +1604,8 @@ function buildLaunch(
       // with no durable copy (an in-memory launch, recover:false, a failed staging write) its own upload holds the process until it
       // settles, or it would be lost (round 25, core's upload pipeline).
       if (exitsOnUncaught()) {
+        // NOW, not only by the exit() after the flush: Bun may run this handler once its loop has drained and end the process there.
+        proc.exitCode = 1;
         drainServerInstrumentation(true); // a held server report must be in the flush that precedes the exit
         void client.flush(shutdownTimeoutMs).finally(() => {
           proc.exit(1);
@@ -1624,12 +1629,14 @@ function buildLaunch(
       printFatal('[bugsee] unhandled promise rejection:', reason, writeStderr);
       // Round 24: no exit, no flush (it would only hold a process node keeps alive): `warn`, and `preserve` under a host-set
       // `--unhandled-rejections=warn|none|warn-with-error-code` (see below).
-      if (
-        rejectionMode !== 'preserve' ||
-        !nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] })
-      ) {
+      if (rejectionSetsExitCode(proc as RejectionRuntime)) {
+        proc.exitCode = 1;
+      }
+      if (rejectionMode !== 'preserve' || !nodeTerminatesOnRejection(proc as RejectionRuntime)) {
         return;
       }
+      // NOW, as for an uncaught exception above: on Bun with a drained loop neither the flush nor the exit() below ever runs.
+      proc.exitCode = 1;
       try {
         chunkStorage?.flushSync?.();
       } catch {

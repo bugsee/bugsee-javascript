@@ -267,36 +267,62 @@ export function resolveUnhandledRejectionMode(
   return 'preserve';
 }
 
-/**
- * Would Node ITSELF have terminated this process on an unhandled rejection?
- *
- * `preserve` means "reproduce Node's own outcome", so it has to ask what that outcome actually is rather
- * than assume the default. A host can set `--unhandled-rejections=warn|none|warn-with-error-code` and keep
- * its process alive; under those flags `preserve` was calling `process.exit(1)` and killing a process Node
- * would have kept running — the exact inversion of the bug `preserve` exists to prevent, and the option
- * that used to work around it (`exitOnUncaught:false`) no longer gates this path.
- *
- * The flag arrives two ways and BOTH must be read: `execArgv` when passed on the command line, and
- * `NODE_OPTIONS` when set in the environment (it is not reflected into `execArgv`). `throw` and `strict`
- * both terminate; an unset/unknown value is Node's default, which terminates.
- */
-export function nodeTerminatesOnRejection(source: {
+/** The parts of a process that decide what the runtime does with an unhandled rejection. */
+export interface RejectionRuntime {
   execArgv?: readonly string[];
   env?: Record<string, string | undefined>;
-}): boolean {
-  const flags = [...(source.execArgv ?? []), ...(source.env?.NODE_OPTIONS ?? '').split(/\s+/)];
+  versions?: Record<string, string | undefined>;
+  /** Electron's process kind: `browser` is the main process. */
+  type?: string;
+}
+
+/** An Electron main process survives a rejection whatever the flag says (measured on Electron 33 and 45). */
+const isElectronMain = (source: RejectionRuntime): boolean =>
+  source.type === 'browser' && source.versions?.electron !== undefined;
+
+/**
+ * The host's `--unhandled-rejections` value. The flag arrives two ways and Node reads BOTH: `execArgv` when passed on the command
+ * line, and `NODE_OPTIONS` when set in the environment (not reflected into `execArgv`). Bun reads only its argv.
+ */
+function rejectionFlag(source: RejectionRuntime): string | undefined {
+  const fromEnv = source.versions?.bun === undefined ? (source.env?.NODE_OPTIONS ?? '') : '';
   // The LAST occurrence wins, matching Node's own precedence for a repeated flag.
   let mode: string | undefined;
-  for (const flag of flags) {
+  for (const flag of [...(source.execArgv ?? []), ...fromEnv.split(/\s+/)]) {
     if (flag.startsWith('--unhandled-rejections=')) {
       mode = flag.slice('--unhandled-rejections='.length);
     }
   }
+  return mode;
+}
+
+/**
+ * Would the runtime ITSELF have terminated this process on an unhandled rejection?
+ *
+ * `preserve` means "reproduce the runtime's own outcome", so it has to ask what that outcome actually is rather
+ * than assume the default. A host can set `--unhandled-rejections=warn|none|warn-with-error-code` and keep
+ * its process alive; under those flags `preserve` was calling `process.exit(1)` and killing a process Node
+ * would have kept running — the exact inversion of the bug `preserve` exists to prevent. An Electron main process
+ * keeps running by default.
+ */
+export function nodeTerminatesOnRejection(source: RejectionRuntime): boolean {
+  if (isElectronMain(source)) {
+    return false;
+  }
+  const mode = rejectionFlag(source);
   // Only the three modes that keep the process alive suppress the exit. Anything else — unset, `throw`,
   // `strict`, or a value we do not recognise — falls back to Node's default, which terminates. Node itself
   // refuses to boot on an unrecognised value, so that branch is unreachable in practice; defaulting it to
   // "terminates" keeps a future Node mode from silently turning `preserve` into `warn`.
   return mode !== 'warn' && mode !== 'none' && mode !== 'warn-with-error-code';
+}
+
+/**
+ * Does the runtime set exit code 1 on a rejection it survives? `warn-with-error-code` does, but only while the event has no
+ * listener — so with ours installed the SDK has to set it.
+ */
+export function rejectionSetsExitCode(source: RejectionRuntime): boolean {
+  return !isElectronMain(source) && rejectionFlag(source) === 'warn-with-error-code';
 }
 
 function stringOf(value: unknown): string {

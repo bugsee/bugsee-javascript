@@ -1,0 +1,68 @@
+// The exit code a fatal event ends a real process with must be the same with the SDK installed as without it
+// (bugsee-javascript#1005): a supervisor reads it.
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { describe, it } from 'vitest';
+import { runtimeTargets } from './runtimes';
+
+const entry = fileURLToPath(new URL('../app/exit-parity-scenario.ts', import.meta.url));
+const flag = (mode: string): string => `--unhandled-rejections=${mode}`;
+
+const CASES: ReadonlyArray<
+  readonly [scenario: string, flags: readonly string[], env?: Record<string, string>]
+> = [
+  ['reject', []], // nothing else keeps the loop running: Bun handles it after the loop has drained
+  ['reject+alive', []],
+  ['reject+own', []],
+  ['reject+code3', []],
+  ['throw', []],
+  ['throw+alive', []],
+  ['throw+own', []],
+  ['throw+code3', []],
+  ['reject', [flag('warn')]],
+  ['reject+code3', [flag('warn')]],
+  ['reject', [flag('none')]],
+  ['reject', [flag('strict')]],
+  ['reject+code3', [flag('strict')]],
+  ['reject+own', [flag('strict')]], // reaches the uncaughtException path
+  ['reject', [flag('warn-with-error-code')]],
+  ['reject+code3', [flag('warn-with-error-code')]],
+  // Node reads the flag from NODE_OPTIONS, Bun does not.
+  ['reject+alive', [], { NODE_OPTIONS: flag('warn') }],
+];
+
+async function exitCode(
+  bin: string,
+  args: readonly string[],
+  env: Record<string, string> = {},
+): Promise<number | string> {
+  const dataDir = await mkdtemp(join(tmpdir(), 'bugsee-exit-'));
+  try {
+    return await new Promise((resolve) => {
+      const options = { timeout: 20_000, env: { ...process.env, ...env } };
+      execFile(bin, [...args, dataDir], options, (error) => {
+        resolve(error === null ? 0 : (error.code ?? `killed: ${error.signal}`));
+      });
+    });
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}
+
+for (const target of runtimeTargets()) {
+  describe.skipIf(target.bin === undefined)(`exit code parity: ${target.name}`, () => {
+    for (const [scenario, flags, env] of CASES) {
+      const name = [scenario, ...flags, ...(env === undefined ? [] : [JSON.stringify(env)])];
+      it.concurrent(name.join(' '), { timeout: 60_000 }, async ({ expect }) => {
+        const run = (sdk: string) =>
+          exitCode(target.bin as string, [...flags, entry, sdk, scenario], env);
+        const without = await run('none');
+        expect(await run(target.name)).toBe(without);
+      });
+    }
+  });
+}
