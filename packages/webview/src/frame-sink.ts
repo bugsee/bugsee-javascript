@@ -92,12 +92,12 @@ export function createFrameSink(opts: {
   };
 
   const drain = (sink: (raw: string) => void): void => {
-    if (ring.length === 0) return; // the clock is the page's: not read for nothing
-    // A clock that stops working makes the age unknown: the row is sent, and nothing is thrown out of a timer or a page event.
-    const at = neverThrow(clock) as number;
     while (ring.length > 0) {
       const row = ring.removeAt(0);
-      if (!(at - row.at > FRAME_RING_MAX_AGE_MS)) {
+      // A clock the page broke (it throws, or gives what cannot be subtracted) makes the age unknown: the row is sent, and nothing is
+      // thrown out of a timer or a page event.
+      const age = neverThrow(() => clock() - row.at) as number;
+      if (!(age > FRAME_RING_MAX_AGE_MS)) {
         send(sink, row.raw); // an older row is dropped: native would discard it, and a stale row must not look current
       }
     }

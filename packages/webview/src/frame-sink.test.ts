@@ -368,4 +368,35 @@ describe('createFrameSink: a clock the page broke', () => {
     expect(() => sink.post('next')).not.toThrow();
     expect(got).toEqual(['held', 'next']);
   });
+
+  it.each([
+    ['a BigInt', () => 5n],
+    ['a Symbol', () => Symbol('x')],
+    [
+      'an object that will not convert',
+      () => ({
+        valueOf: () => {
+          throw new Error('page value');
+        },
+      }),
+    ],
+    ['NaN', () => Number.NaN],
+  ])('`Date.now` giving %s, when the row is held or when it is sent: the row is sent, nothing thrown', (_name, value) => {
+    for (const bad of ['at push', 'at send']) {
+      const got: string[] = [];
+      const global: Record<string, unknown> = {};
+      let read: () => unknown = bad === 'at push' ? value : () => 0;
+      const sink = createFrameSink({
+        global,
+        transport: 'android',
+        now: () => read() as number,
+        setTimeout: () => 1,
+      });
+      sink.post('held');
+      read = bad === 'at send' ? value : () => 10_000_000;
+      Object.assign(global, android(got));
+      expect(() => sink.post('next')).not.toThrow();
+      expect(got).toEqual(['held', 'next']);
+    }
+  });
 });
