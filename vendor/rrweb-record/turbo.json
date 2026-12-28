@@ -1,0 +1,6 @@
+// The vendored recorder has no build of its own, but its files are in the hash of every package that depends on it: the ones a
+// build reads, not its documentation.
+{
+  "extends": ["//"],
+  "tasks": { "build": { "inputs": ["record.js", "index.d.ts", "package.json"] } }
+}

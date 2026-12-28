@@ -4,7 +4,9 @@
 // outgoing fetch, real console output, the real V8 CPU profiler, and the real worker-thread hang
 // watchdog. The only "mock" is the upload destination (the collector), exactly as a customer's backend
 // would be the destination in production.
+import { readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import process from 'node:process';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
 import { fireBeforeCases } from './before-fail-open';
@@ -259,6 +261,22 @@ async function runServerScenario(launch: LaunchFn, collectorUrl: string): Promis
   await client.stop(20_000);
 }
 
+/** Whether a bundle is on disk within `timeoutMs`; the store renames it into place, so a name seen is a whole file. */
+async function bundleStaged(dataDir: string, timeoutMs: number): Promise<boolean> {
+  const staged = (sub: string): boolean => {
+    try {
+      return readdirSync(join(dataDir, sub, 'pending')).some((f) => f.endsWith('.bundle'));
+    } catch {
+      return false; // no pending/ yet
+    }
+  };
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; ) {
+    if (readdirSync(dataDir).some(staged)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
 /**
  * Multi-instance recovery battery (phases over a SHARED dataDir, one process each):
  *   seed    — a DOOMED instance persists an incident to the shared dataDir, then dies (process.exit) WITHOUT
@@ -281,8 +299,17 @@ async function runMultiInstanceScenario(launch: LaunchFn, collectorUrl: string):
       recover: true,
       onError: noteOnError,
     });
-    await client.logException(new Error('e2e multi-instance incident'));
-    await client.flush(2000); // assembly+persist complete; the upload fails (unreachable) — bundle kept
+    const reported = client.logException(new Error('e2e multi-instance incident'));
+    // By default the seed waits until the upload has given up (about 75 s of retries): the bundle is kept after that.
+    // `abandon` dies with the upload still retrying, for a case whose subject is what the NEXT launches do.
+    if (process.env.BUGSEE_E2E_SEED !== 'abandon') {
+      await reported;
+      await client.flush(2000); // assembly+persist complete; the upload fails (unreachable) — bundle kept
+    } else if (!(await bundleStaged(dataDir, 30_000))) {
+      // flush() cannot tell this: it waits for the upload too. Exit 3, so it does not read as the intended death below.
+      process.stderr.write('seed: no staged bundle within 30 s\n');
+      process.exit(3);
+    }
     process.exit(1); // die — this instance's pid is now gone (a dead sibling for the recoverer)
   }
   if (process.env.BUGSEE_E2E_PHASE === 'offline') {

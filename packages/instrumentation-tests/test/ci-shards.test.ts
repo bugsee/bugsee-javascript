@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { shardIds } from './e2e-shards';
 
 // The CI gate is split into parallel jobs (.github/workflows/ci.yml): the coverage gate sharded by package, the e2e suites
 // by package and test file, and two aggregator jobs carrying the names branch protection requires. Splitting is where a
@@ -140,6 +141,12 @@ function enginesOf(source: string): string[] {
   return engines;
 }
 
+/** The suites a file imports (a split suite's files hold nothing but that import). */
+const suitesOf = (source: string): string[] =>
+  [...source.matchAll(/import '\.\/([\w.-]+\.suite)';/g)].map((m) => `test/${m[1]}.ts`);
+
+const PLANNED = '@bugsee/instrumentation-tests';
+
 const sorted = (xs: Iterable<string>): string[] => [...xs].sort();
 
 /** Runs an aggregator's step script with `needs` as given, returning the exit status. */
@@ -184,7 +191,7 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const job = workflow().jobs['e2e-suite'] as Job;
     expect(job.strategy?.['fail-fast']).toBe(false);
     // Two steps (#976): arguments after `--` enter the hash of EVERY turbo task, dependencies included, so one command built every
-    // dependency from scratch in every shard. The build step has none (it hits the cache the `typecheck` job saves); `--only` then
+    // dependency from scratch in every shard. The build step has none (it hits the cache the `build` job saves); `--only` then
     // runs the suite alone, and the order below is what guarantees its dependencies are built.
     const runs = job.steps.map((s) => s.run);
     const build = runs.indexOf(`pnpm exec turbo run build --filter=\${{ matrix.package }}^...`);
@@ -220,6 +227,20 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const e2ePackages = sorted([...ws].filter(([, p]) => p.scripts['test:e2e']).map(([n]) => n));
     expect(sorted(byPackage.keys())).toEqual(e2ePackages);
 
+    // The instrumentation files are spread by test/e2e-shards.ts from the job's NAME (e2e-shards.test.ts holds that every file is
+    // in exactly one shard): its jobs take no arguments, are named exactly as the plan's shards, and hand the name over.
+    const planned = shards.filter((s) => s.package === PLANNED);
+    expect(planned.map((s) => s.shard)).toEqual(shardIds());
+    for (const s of planned) expect(s.args, `${s.shard} narrows its shard`).toBe('');
+    expect(job.steps.find((s) => s.name?.startsWith('E2E suites'))?.env).toEqual({
+      E2E_SHARD: '${{ matrix.shard }}',
+    });
+    type Task = { passThroughEnv?: string[] };
+    expect((turbo.tasks['test:e2e'] as Task).passThroughEnv, 'turbo drops E2E_SHARD').toContain(
+      'E2E_SHARD',
+    );
+    byPackage.delete(PLANNED);
+
     for (const [name, list] of byPackage) {
       const dir = ws.get(name)?.dir as string;
       const whole = list.filter((a) => a.files.length === 0 && a.excludes.length === 0);
@@ -237,6 +258,26 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     }
   });
 
+  // source-maps is one suite run in parts: a block with no part, or a part with no file, would run nowhere.
+  it('e2e: every block of the split source-maps suite is in a part, and every part has its file', () => {
+    const dir = 'packages/nextjs-e2e/test';
+    const suite = read(`${dir}/source-maps.suite.ts`);
+    expect(suite.match(/^describe\b/gm), 'a block that runs in every part').toBeNull();
+    const used = [...suite.matchAll(/^inPart\((\d+)\)/gm)].map((m) => Number(m[1]));
+    // a tag anywhere else (indented, or with a computed number) is one this cannot check
+    expect(suite.replace(/^\s*\/\/.*$/gm, '').match(/(?<!const )\binPart\b\s*[(.]/g)).toHaveLength(
+      used.length,
+    );
+    const wrappers = readdirSync(join(root, dir))
+      .map((f) => /^source-maps\.(\d+)\.e2e\.ts$/.exec(f)?.[1])
+      .filter((n): n is string => n !== undefined)
+      .map(Number);
+    expect(used.length).toBeGreaterThanOrEqual(wrappers.length);
+    expect(sorted([...new Set(used)].map(String))).toEqual(sorted(wrappers.map(String)));
+    for (const n of wrappers)
+      expect(read(`${dir}/source-maps.${n}.e2e.ts`)).toContain("import './source-maps.suite';");
+  });
+
   it('e2e: every shard installs each browser engine its files launch', () => {
     const job = workflow().jobs['e2e-suite'] as Job;
     const ws = workspace();
@@ -244,9 +285,14 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     for (const s of job.strategy?.matrix.include ?? []) {
       const dir = ws.get(s.package as string)?.dir as string;
       const { files } = parseArgs(s.args as string);
-      // A package's rest (or whole) shard is where a NEW file lands first, so it installs every engine the package uses.
+      // A package's rest (or whole) shard is where a NEW file lands first, so it installs every engine the package uses; so does
+      // a planned shard, whose files are not listed here.
       const runs = files.length > 0 ? files : e2eFiles(join(root, dir));
-      const needed = new Set(runs.flatMap((f) => enginesOf(read(join(dir, f)))));
+      const needed = new Set(
+        runs
+          .flatMap((f) => [f, ...suitesOf(read(join(dir, f)))])
+          .flatMap((f) => enginesOf(read(join(dir, f)))),
+      );
       if (needed.size > 0) launching += 1;
       const installed = (s.browsers as string).split(' ').filter(Boolean);
       for (const engine of needed) {
@@ -256,6 +302,27 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       }
     }
     expect(launching, 'no shard launches a browser: the scan reads nothing').toBeGreaterThan(1);
+  });
+
+  // tsc is split in two by package: a package in neither half would go unchecked with every job green.
+  it('tsc: the two jobs together typecheck every package exactly once', () => {
+    const job = workflow().jobs.tsc as Job;
+    expect(job.strategy?.['fail-fast']).toBe(false);
+    expect(job.steps.map((s) => s.run)).toContain('pnpm typecheck ${{ matrix.filter }}');
+    expect(
+      (JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts.typecheck,
+    ).toBe('turbo run typecheck');
+    const shards = job.strategy?.matrix.include ?? [];
+    expect(shards.map((s) => s.shard)).toEqual(['a', 'rest']);
+    const [a, rest] = shards.map((s) => parseFilters(s.filter as string));
+    expect(a?.exclude).toEqual([]);
+    expect(rest?.include).toEqual([]);
+    expect(sorted(rest?.exclude ?? [])).toEqual(sorted(a?.include ?? []));
+    const selected = shards.flatMap((s) => turboSelects('typecheck', s.filter as string));
+    expect(new Set(selected).size, 'turbo checks a package in both halves').toBe(selected.length);
+    const all = turboSelects('typecheck', '');
+    expect(all.length, 'the unfiltered run selects nothing').toBeGreaterThan(40);
+    expect(sorted(selected)).toEqual(sorted(all));
   });
 
   // #772: the Node 24 lane is only worth anything while it really runs Node 24 and really runs the unit tests: dropping `node-version`
@@ -268,8 +335,22 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     // `--concurrency=2` (#814): bounded, not serial (a re-pinned `1` would hide a regression) and not turbo's default of 10 (about 30 CPU-bound vitest
     // workers on a 4-vCPU runner starved the linearity guards 20-45x: stack-reflow.test.ts timed out at 180 s).
     expect(lane.steps.map((step) => step.run).filter(Boolean)).toEqual([
-      'pnpm exec turbo run test --concurrency=2',
+      'pnpm exec turbo run test --concurrency=2 ${{ matrix.filter }}',
     ]);
+    // split by package: `rest` excludes exactly what the named shard takes, and turbo selects each package exactly once
+    expect(lane.strategy?.['fail-fast']).toBe(false);
+    const shards = lane.strategy?.matrix.include ?? [];
+    const parsed = shards.map((s) => parseFilters(s.filter as string));
+    expect(shards.map((s) => s.shard)).toEqual(['a', 'b', 'rest']);
+    const named = parsed.slice(0, 2);
+    for (const shard of named) expect(shard.exclude).toEqual([]);
+    expect(parsed[2]?.include).toEqual([]);
+    expect(sorted(parsed[2]?.exclude ?? [])).toEqual(sorted(named.flatMap((s) => s.include)));
+    const selected = shards.flatMap((s) => turboSelects('test', s.filter as string));
+    expect(new Set(selected).size, 'turbo runs a package in two shards').toBe(selected.length);
+    const all = turboSelects('test', '');
+    expect(all.length, 'the unfiltered run selects nothing').toBeGreaterThan(40);
+    expect(sorted(selected)).toEqual(sorted(all));
     for (const [id, job] of Object.entries(jobs)) {
       if (id === 'unit-node24') continue;
       for (const step of job.steps) {
@@ -344,9 +425,11 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       expect(job.if).toBe('always()');
       needed.push(...(job.needs ?? []));
     }
-    expect(jobs.e2e?.needs?.every((id) => id.startsWith('e2e-'))).toBe(true);
+    // `build` is both gates': every other job is one gate's alone
+    expect(jobs.e2e?.needs).toEqual(['build', 'e2e-suite']);
+    expect(jobs.check?.needs).toContain('build');
     expect(jobs.check?.needs?.some((id) => id.startsWith('e2e'))).toBe(false);
-    expect(sorted(needed)).toEqual(
+    expect(sorted([...new Set(needed)])).toEqual(
       sorted(Object.keys(jobs).filter((id) => id !== 'check' && id !== 'e2e')),
     );
     // no other job may carry a required name (it would satisfy the requirement on its own)
@@ -546,6 +629,8 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
   const ALLOWED_ACTION_STEP_IFS: Readonly<Record<string, string>> = {
     'setup/Setup Bun': "inputs.bun == 'true'", // a toolchain the job asked for
     'setup/Restore the turbo build cache': "inputs.turbo-cache == 'true'", // a cache, never a check
+    "setup/Restore the base commit's turbo build cache":
+      "inputs.turbo-cache == 'true' && github.event_name == 'pull_request'", // likewise
   };
   const actionsDir = '.github/actions';
 
@@ -578,6 +663,84 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       ),
     );
     expect([...used].sort()).toEqual(names.map((name) => `./${actionsDir}/${name}`).sort());
+  });
+
+  // The first run on a new head finds nothing in the cache: the build runs once, in its own job, and every job that needs the
+  // dists restores it from there. A job that `needs` a failed or cancelled build is SKIPPED, which GitHub lets a required check
+  // pass as: hence both aggregators need `build` itself and the dependants, and count anything but success (the test below).
+  it('one job builds and saves the cache; every job that runs turbo waits for it, and no condition runs one without it', () => {
+    const { jobs } = workflow();
+    const build = jobs.build as Job;
+    expect(build.needs).toBeUndefined();
+    expect(build.if).toBeUndefined();
+    expect(build.steps.map((s) => s.run ?? s.uses)).toEqual([
+      expect.stringMatching(/^actions\/checkout@/),
+      './.github/actions/setup',
+      'pnpm exec turbo run build',
+      './.github/actions/save-turbo-build-cache',
+    ]);
+    const dependants = ['typecheck', 'tsc', 'coverage', 'harness-unit', 'unit-node24', 'e2e-suite'];
+    for (const id of dependants) {
+      expect(jobs[id]?.needs, id).toEqual(['build']);
+      expect(jobs[id]?.if, id).toBeUndefined();
+    }
+    expect(sorted(Object.keys(jobs))).toEqual(
+      sorted([...dependants, 'build', 'lint', 'check', 'e2e']), // `lint` runs nothing of turbo's: it does not wait
+    );
+    // the one save is the build job's, before any task whose result must not be cached
+    const savers = Object.entries(jobs).filter(([, job]) =>
+      job.steps.some((s) => s.uses === './.github/actions/save-turbo-build-cache'),
+    );
+    expect(savers.map(([id]) => id)).toEqual(['build']);
+  });
+
+  // A pull request's own cache scope is searched before `main`'s, so its older entry shadowed `main`'s newer one. `main`'s is
+  // restored by its exact key besides: the base commit's, which no pull request run ever saves under (its `github.sha` is the
+  // merge commit), and a restore writes nothing.
+  it('a pull request also restores the base commit`s build cache, by that exact key alone', () => {
+    const action = parse(read('.github/actions/setup/action.yml')) as { runs: { steps: Step[] } };
+    const restores = action.runs.steps.filter((s) => s.uses?.startsWith('actions/cache/restore@'));
+    expect(restores.map((s) => s.with)).toEqual([
+      expect.objectContaining({ path: '.turbo/cache' }),
+      {
+        path: '.turbo/cache',
+        key: "turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.base.sha }}",
+      },
+    ]);
+    // the same key the build job of the base branch's own run saved under
+    const save = read('.github/actions/save-turbo-build-cache/action.yml');
+    expect(save).toContain(
+      "key: turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}",
+    );
+    expect(read('.github/workflows/ci.yml')).not.toContain('pull_request_target');
+  });
+
+  it('turbo`s global dependencies under vendor/ are the files a build reads, not its documentation', () => {
+    const global = (JSON.parse(read('turbo.json')) as { globalDependencies: string[] })
+      .globalDependencies;
+    expect(sorted(global.filter((g) => g.startsWith('vendor/')))).toEqual([
+      'vendor/rrweb-record/index.d.ts',
+      'vendor/rrweb-record/package.json',
+      'vendor/rrweb-record/record.js',
+    ]);
+    for (const file of global) {
+      expect(existsSync(join(root, file)), file).toBe(true);
+    }
+    // ...and the same for the hash the packages that DEPEND on the recorder get: its own turbo.json limits the files read
+    const own = JSON.parse(read('vendor/rrweb-record/turbo.json').replace(/^\s*\/\/.*$/gm, '')) as {
+      extends: string[];
+      tasks: { build: { inputs: string[] } };
+    };
+    expect(own.extends).toEqual(['//']);
+    expect(sorted(own.tasks.build.inputs)).toEqual(['index.d.ts', 'package.json', 'record.js']);
+    // a file added there is in no build's hash until it is listed above, or here as one no build reads
+    const unread = /^(README\.md|LICENSE|turbo\.json|.*\.patch)$/;
+    const files = readdirSync(join(root, 'vendor/rrweb-record'), { withFileTypes: true })
+      .filter((entry) => entry.name !== 'node_modules' && entry.name !== '.turbo')
+      .map((entry) => entry.name);
+    expect(sorted(files.filter((file) => !unread.test(file)))).toEqual(
+      sorted(own.tasks.build.inputs),
+    );
   });
 
   it('an aggregator passes only when every needed job succeeded', () => {

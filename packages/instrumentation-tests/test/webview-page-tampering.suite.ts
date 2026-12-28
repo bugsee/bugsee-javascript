@@ -8,13 +8,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sliceOfFile } from './slice';
 import { buildShipped, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
-const ENGINES = [
-  { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
-  { name: 'WebKit', launch: () => webkit.launch() },
-  { name: 'Firefox', launch: () => firefox.launch() },
-] as const;
+const ENGINES = sliceOfFile(
+  [
+    { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
+    { name: 'WebKit', launch: () => webkit.launch() },
+    { name: 'Firefox', launch: () => firefox.launch() },
+  ] as const,
+  expect.getState().testPath,
+);
 
 const require = createRequire(import.meta.url);
 const library = (path: string): string => readFileSync(require.resolve(path), 'utf8');
