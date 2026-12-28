@@ -1409,7 +1409,10 @@ describe('sanitizeBody — JSON carried inside a body', () => {
     ['with a byte-order mark in front', JSON.stringify({ b: `\uFEFF${JSON.stringify(secret)}` })],
     ['as the whole body, encoded once', JSON.stringify(JSON.stringify(secret))],
     ['as a list', JSON.stringify({ b: JSON.stringify([secret]) })],
-    ['as a string encoded once more', JSON.stringify({ b: JSON.stringify(JSON.stringify(secret)) })],
+    [
+      'as a string encoded once more',
+      JSON.stringify({ b: JSON.stringify(JSON.stringify(secret)) }),
+    ],
     [
       'unparseable, escaped, under an escaped key',
       JSON.stringify({ b: JSON.stringify('{"pass\\u0077ord":"p4ss",}') }),
@@ -1428,6 +1431,17 @@ describe('sanitizeBody — JSON carried inside a body', () => {
     const out = json(body);
     expect(out).not.toContain('p4ss');
     expect(out).toContain('redacted');
+  });
+
+  it('reads an escaped line break as one: a bare key on its own line is found', () => {
+    const text = '{note here\npassword: "p4ss"}';
+    const body = JSON.stringify({ b: JSON.stringify(JSON.stringify(JSON.stringify(text))) });
+    expect(json(body)).not.toContain('p4ss');
+  });
+
+  it('leaves a form field to the shape pass when only that changes it', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
+    expect(form(`t=a+b%20 ${jwt}`)).toBe(`t=a+b%20 ${R}`);
   });
 
   it('masks only the value it cannot read', () => {

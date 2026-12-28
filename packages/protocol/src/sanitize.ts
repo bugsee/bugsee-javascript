@@ -259,7 +259,7 @@ const oneBackslash = (text: string): string => text.replace(/\\+/g, '\\');
 
 /** Whether `text`, escaped any number of times, holds a sensitive key: the escapes are taken off before looking. */
 function namesSensitiveKey(text: string): boolean {
-  const bare = oneBackslash(text)
+  const bare = text
     .replace(/\\u([0-9a-fA-F]{4})/g, (_escape, hex: string) =>
       StringFromCharCode(NumberParseInt(hex, 16)),
     )
@@ -680,7 +680,7 @@ function redactMultipart(
     if (name === undefined || !isSensitiveUrlKey(name)) {
       const content = value.slice(0, value.length - trailing.length);
       redacted = redactString(content, options, 0); // a field that carries JSON
-      if (redacted === redactShapes(content, options)) {
+      if (redacted === content) {
         return part;
       }
     }
