@@ -4,7 +4,7 @@ import { ENGINE_FLOOR, esbuildTargets } from './build/engine-floor';
 import { leanCorePlugin } from './build/lean-core-plugin';
 import { metafilePlugin } from './build/metafile-plugin';
 
-// Two build targets:
+// Two kinds of build target:
 //  1. the dual ESM+CJS npm/ESM entry (baseConfig) — for web apps that detect-and-adapt + tests; deps externalized.
 // 2. the SELF-CONTAINED injectable IIFE single-string (native resource) — bundles every @bugsee/* dep into
 //     one minified script that defines the `BugseeWebView` global (the native bootstrap calls
@@ -19,6 +19,7 @@ import { metafilePlugin } from './build/metafile-plugin';
 // cleans — so neither target can wipe the other regardless of which finishes first.
 const IIFE_FILE = 'bugsee-webview.iife.js';
 const FRAME_IIFE_FILE = 'bugsee-webview-frame.iife.js';
+const FRAME_MASK_IIFE_FILE = 'bugsee-webview-frame-mask.iife.js';
 
 function iifeConfig(name: string, file: string, globalName: string): Options {
   return {
@@ -61,7 +62,18 @@ function iifeConfig(name: string, file: string, globalName: string): Options {
 }
 
 export default defineConfig([
-  { ...baseConfig, clean: ['**/*', `!${IIFE_FILE}`, `!${FRAME_IIFE_FILE}`, '!*.metafile.json'] },
+  {
+    ...baseConfig,
+    clean: [
+      '**/*',
+      `!${IIFE_FILE}`,
+      `!${FRAME_IIFE_FILE}`,
+      `!${FRAME_MASK_IIFE_FILE}`,
+      '!*.metafile.json',
+    ],
+  },
   iifeConfig('bugsee-webview', 'src/iife.ts', 'BugseeWebView'),
   iifeConfig('bugsee-webview-frame', 'src/iife-frame.ts', 'BugseeWebViewFrame'),
+  // The same global: a host that takes no capture in frames swaps the file and calls the same `launch` (#927).
+  iifeConfig('bugsee-webview-frame-mask', 'src/iife-frame-mask.ts', 'BugseeWebViewFrame'),
 ]);

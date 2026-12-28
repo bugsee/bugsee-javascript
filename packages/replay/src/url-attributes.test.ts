@@ -1,5 +1,5 @@
 import type { eventWithTime } from '@bugsee/rrweb';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { scrubEventUrls } from './url-attributes';
 
 const R = '%3Credacted%3E';
@@ -2845,5 +2845,45 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ],
   ])('%s', (_label, input, expected) => {
     expect(scrubbed(input)).toBe(expected);
+  });
+});
+
+describe('scrubEventUrls on a page that replaced Array.prototype.entries (Prototype.js, #935)', () => {
+  it('masks as on a clean page', () => {
+    const event = () => snapshot(el({ style: 'background:url(/a?key=SECRET1)' }));
+    const clean = attrsOf(scrubEventUrls(event()));
+    const spy = vi.spyOn(Array.prototype, 'entries').mockImplementation(function (this: unknown[]) {
+      return this.slice();
+    } as never);
+    let replaced: unknown;
+    try {
+      replaced = attrsOf(scrubEventUrls(event()));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(replaced).toEqual(clean);
+    expect(JSON.stringify(replaced)).not.toContain('SECRET1');
+  });
+});
+
+describe('scrubEventUrls on a page that replaced String.prototype.startsWith (Prototype.js 1.6, #935)', () => {
+  it('still skips a comment before the string of an @import', () => {
+    const style = () => snapshot(el({ style: '@import /*c*/ "/a.css?key=SECRET1";' }));
+    const clean = attrsOf(scrubEventUrls(style()));
+    // the position is ignored
+    const spy = vi.spyOn(String.prototype, 'startsWith').mockImplementation(function (
+      this: string,
+      search: string,
+    ) {
+      return this.indexOf(search) === 0;
+    });
+    let replaced: unknown;
+    try {
+      replaced = attrsOf(scrubEventUrls(style()));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(replaced).toEqual(clean);
+    expect(JSON.stringify(replaced)).not.toContain('SECRET1');
   });
 });

@@ -5,7 +5,7 @@
 **Prior versions:** v1 (2026-05-11), v2 (2026-05-11) — see §20 (v1→v2) and §21 (v2→v3) changelogs.
 **Reviewers (v1 → v2):** six parallel specialist reviews — architecture, modularity/tree-shaking, multi-runtime, wire-protocol, DX/public API, security/privacy. Review reports at `/tmp/sdk-research/review-{architecture,modularity,multi-runtime,wire-protocol,dx-api,security}.md`.
 **Research baselines:** Sentry JS SDK v10.52 (`/tmp/sdk-research/sentry-report.md`), Firebase JS SDK current `main` (`/tmp/sdk-research/firebase-report.md`), Bugsee Android + iOS SDKs (`/tmp/sdk-research/bugsee-mobile-report.md`).
-**Working repo:** `/Users/alexeykarimov/Projects/Bugsee/javascript` (empty at start; this doc is the first artifact).
+**Working repo:** `<this repository>` (empty at start; this doc is the first artifact).
 
 Citation shorthand: **[S]** Sentry research report, **[F]** Firebase research report, **[M]** Bugsee mobile research report. **[R:X]** = review report X (e.g. **[R:wire]**, **[R:sec]**).
 
@@ -38,7 +38,7 @@ Open questions that must be resolved before code starts are consolidated in §18
 
 ## 0.5 Decisions changed in v3 (2026-05-25)
 
-v3 unifies the public API with the **Bugsee Android SDK** (`/Users/alexeykarimov/Projects/Bugsee/android/sdk/library/Bugsee.java`) and resolves several §18 backend questions. Everything not listed here inherits from v2. Where v2 body text still reflects the old decision, **this section supersedes it** until inlined.
+v3 unifies the public API with the **Bugsee Android SDK** (`<bugsee>/android/sdk/library/Bugsee.java`) and resolves several §18 backend questions. Everything not listed here inherits from v2. Where v2 body text still reflects the old decision, **this section supersedes it** until inlined.
 
 **API unification — Android is canonical; Sentry-isms removed (user review 2026-05-25):**
 
@@ -1768,9 +1768,9 @@ When the extension isn't loaded: zero hub subscribers, zero provider, zero `perf
 - **`/tmp/sdk-research/review-wire-protocol.md`** — Wire-protocol compatibility review
 - **`/tmp/sdk-research/review-dx-api.md`** — DX & public API review
 - **`/tmp/sdk-research/review-security.md`** — Security & privacy review
-- Bugsee mobile SDKs: `/Users/alexeykarimov/Projects/Bugsee/android/sdk`, `/Users/alexeykarimov/Projects/Bugsee/ios/sdk`
-- Closest existing JS reference: `/Users/alexeykarimov/Projects/Bugsee/webview-inject-script`
-- Public Bugsee docs: `/Users/alexeykarimov/Projects/Bugsee/docs` (Docusaurus)
+- Bugsee mobile SDKs: `<bugsee>/android/sdk`, `<bugsee>/ios/sdk`
+- Closest existing JS reference: `<bugsee>/webview-inject-script`
+- Public Bugsee docs: `<bugsee>/docs` (Docusaurus)
 - Sentry repo (cloned): `/tmp/sdk-research/sentry-javascript`
 - Firebase repo (cloned): `/tmp/sdk-research/firebase-js-sdk`
 

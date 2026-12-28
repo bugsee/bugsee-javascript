@@ -4,11 +4,26 @@ import { createObscuringComposer } from './obscuring-composer';
 import { getShadowTracker } from './shadow-roots';
 
 // #856 against a REAL DOM: a same-origin child frame no script bubbled for is attached to by its parent.
+
+/** Set by a case that needs many attachments but none of their content: each then costs nothing, the cap and the bookkeeping stay real. */
+const emptyAttachments = vi.hoisted(() => ({ on: false }));
+vi.mock('./frame-attach', async (load) => {
+  const real = await load<typeof import('./frame-attach')>();
+  return {
+    ...real,
+    createFrameAttachments: (opts: Parameters<typeof real.createFrameAttachments>[0]) =>
+      real.createFrameAttachments({
+        ...opts,
+        start: (win, doc) => (emptyAttachments.on ? { stop() {} } : opts.start(win, doc)),
+      }),
+  };
+});
 getShadowTracker();
 
 const made: Array<{ stop(): void }> = [];
 afterEach(() => {
   for (const c of made.splice(0)) c.stop();
+  emptyAttachments.on = false;
   document.body.innerHTML = '';
 });
 const frameBox = (el: HTMLElement) => {
@@ -287,6 +302,8 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
   });
 
   it('an attach left undone (over the cap) is part of the change gate: the whole-frame answer is PUSHED, not only pulled', async () => {
+    // 64 real attachments (a composer in each) took 16 to 33 s on the CI runner; what is proved here needs only that they count
+    emptyAttachments.on = true;
     const pushed: unknown[][] = [];
     for (let i = 0; i < 64; i += 1) document.body.appendChild(document.createElement('iframe'));
     const { c } = compose({ onCompose: (a: unknown[]) => pushed.push(a) });
@@ -301,6 +318,32 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(pushed.length).toBeGreaterThan(before);
     const last = pushed[pushed.length - 1] as Array<{ right: number; left: number }>;
     expect(last.some((a) => a.right - a.left > 1000)).toBe(true);
+  });
+
+  it('the unattached flag alone changes the gate: a frame past the cap turns readable with no DOM change and no load', async () => {
+    emptyAttachments.on = true;
+    const pushed: unknown[][] = [];
+    for (let i = 0; i < 64; i += 1) document.body.appendChild(document.createElement('iframe'));
+    const last = document.body.appendChild(document.createElement('iframe'));
+    const doc = last.contentDocument;
+    Object.defineProperty(last, 'contentDocument', { value: null, configurable: true });
+    vi.useFakeTimers();
+    try {
+      compose({ onCompose: (a: unknown[]) => pushed.push(a) });
+      // the composer is told nothing from here on: its poll (jsdom has no ResizeObserver) is all there is. The first tick sets what
+      // later ones are compared with
+      await vi.advanceTimersByTimeAsync(2500);
+      const before = pushed.length;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(pushed.length).toBe(before); // nothing changed, nothing is sent
+      Object.defineProperty(last, 'contentDocument', { value: doc, configurable: true });
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(pushed.length).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    const now = pushed[pushed.length - 1] as Array<{ right: number; left: number }>;
+    expect(now.some((a) => a.right - a.left > 1000)).toBe(true);
   });
 
   it('a bubble from a window whose document cannot be read (cross-origin) is still accepted (masked whole until it is placed)', () => {

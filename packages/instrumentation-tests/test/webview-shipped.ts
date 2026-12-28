@@ -13,6 +13,8 @@ export const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', imp
 export const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
 export const SHIPPED_FILE = 'bugsee-webview.iife.js';
 export const FRAME_NAME = 'bugsee-webview-frame';
+/** The sub-frame script without network capture (#927). */
+export const FRAME_MASK_NAME = 'bugsee-webview-frame-mask';
 
 export interface Shipped {
   code: string;

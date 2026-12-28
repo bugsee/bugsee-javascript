@@ -267,7 +267,7 @@ jobs:
   # turbo reported `<NONEXISTENT>` and skipped them silently. An adversarial review
   # identified that as the root cause of most of its ~90 severe findings surviving ~100% unit coverage.
   #
-  # Sharded by package and, for the two long packages, by test FILE (measured 2026-12-06, re-split 2026-12-11): `args` go to the
+  # Sharded by package and, for the two long packages, by test FILE (measured 2026-12-06, re-split 2026-12-28): `args` go to the
   # package's `vitest run` — a list of files, or `--exclude` of the files its sibling shards take (the package's
   # `rest`). ci-shards.test.ts holds every test:e2e package in the table and every rest's exclusions equal to its
   # siblings' files. File paths only: `args` is pasted into the shell command, so a glob would be expanded there.
@@ -284,46 +284,53 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: instrumentation-runtimes
-            package: '@bugsee/instrumentation-tests'
-            args: test/instrumentation.e2e.ts
-            browsers: ''
-          - shard: instrumentation-browsers
+          # packages/instrumentation-tests, split by MEASURED time (medians of 3 green runs, 2026-12-28: ~57 min of files), so that no
+          # E2E job runs much over 15 min. Three named lists of the long files and `rest`, which takes every other file, a NEW one
+          # included (ci-shards.test.ts holds the rest's exclusions equal to the lists). The files of one job run one after another
+          # (vitest.config.ts `fileParallelism: false`). Re-balance from the job logs' per-file times when a shard passes ~18 min.
+          # Every shard installs all three engines, so moving a file between lists needs no other change.
+          - shard: instrumentation-a
             package: '@bugsee/instrumentation-tests'
             args: >-
-              test/replay-masking.browser.e2e.ts test/async-origin.browser.e2e.ts
-              test/async-origin.apis.browser.e2e.ts test/async-origin.adapters.browser.e2e.ts
-              test/async-origin.promise-libs.browser.e2e.ts test/rejection-origin.promise-libs.browser.e2e.ts
-              test/stackless.browser.e2e.ts test/sw-event.browser.e2e.ts test/send-beacon.browser.e2e.ts
-              test/concurrent-launch.browser.e2e.ts
+              test/abnormal-termination.browser.e2e.ts test/self-profiling.browser.e2e.ts
+              test/webview-departed-frames.browser.e2e.ts test/webview-frame-mask.browser.e2e.ts
+              test/webview-scripted-moves.browser.e2e.ts test/webview-stale-attach.browser.e2e.ts
+              test/webview-subframe-capture.browser.e2e.ts test/webview-subframe-resources.browser.e2e.ts
             browsers: chromium firefox webkit
-          # The two longest files of the rest (measured 2026-12-11 on main: 222 s and 125 s of its 647 s, which ran
-          # 12-14 min with the runner setup), each in its own job so the rest is no longer the gate's long pole.
-          - shard: instrumentation-marker-journal
+          - shard: instrumentation-b
             package: '@bugsee/instrumentation-tests'
-            args: test/marker-journal-recovery.browser.e2e.ts
+            args: >-
+              test/host-exit-upgrade.e2e.ts test/instrumentation.e2e.ts test/latch-lifetime.browser.e2e.ts
+              test/replay-canvas-blocked.browser.e2e.ts test/replay-masking.browser.e2e.ts test/trusted-types.browser.e2e.ts
+              test/webview-first-report.browser.e2e.ts test/webview-late-port.browser.e2e.ts
+              test/zone-rejection.browser.e2e.ts
             browsers: chromium firefox webkit
-          - shard: instrumentation-stackless-followup
+          - shard: instrumentation-c
             package: '@bugsee/instrumentation-tests'
-            args: test/stackless-followup.browser.e2e.ts
-            browsers: chromium firefox webkit
-          # Real multi-tab / multi-context scenarios of the opt-in legacy-database cleanup (#595): ~2 min per engine of waits on purpose.
-          - shard: instrumentation-legacy-cleanup
-            package: '@bugsee/instrumentation-tests'
-            args: test/legacy-cleanup.browser.e2e.ts
+            args: >-
+              test/async-origin.adapters.browser.e2e.ts test/catch-log-rethrow.browser.e2e.ts
+              test/legacy-cleanup.browser.e2e.ts test/marker-journal-recovery.browser.e2e.ts
+              test/reload-recovery.browser.e2e.ts test/replay-canvas-trusted-types.browser.e2e.ts
+              test/report-block-webworker.browser.e2e.ts test/webview-page-tampering.browser.e2e.ts
+              test/webview-unheard-top.browser.e2e.ts
             browsers: chromium firefox webkit
           - shard: instrumentation-rest
             package: '@bugsee/instrumentation-tests'
             args: >-
-              --exclude test/instrumentation.e2e.ts
-              --exclude test/replay-masking.browser.e2e.ts --exclude test/async-origin.browser.e2e.ts
-              --exclude test/async-origin.apis.browser.e2e.ts --exclude test/async-origin.adapters.browser.e2e.ts
-              --exclude test/async-origin.promise-libs.browser.e2e.ts --exclude test/rejection-origin.promise-libs.browser.e2e.ts
-              --exclude test/stackless.browser.e2e.ts --exclude test/sw-event.browser.e2e.ts --exclude test/send-beacon.browser.e2e.ts
-              --exclude test/concurrent-launch.browser.e2e.ts
-              --exclude test/marker-journal-recovery.browser.e2e.ts --exclude test/stackless-followup.browser.e2e.ts
-              --exclude test/legacy-cleanup.browser.e2e.ts
-            # all three, not just what its files launch today: a NEW multi-engine file lands here first
+              --exclude test/abnormal-termination.browser.e2e.ts --exclude test/async-origin.adapters.browser.e2e.ts
+              --exclude test/catch-log-rethrow.browser.e2e.ts --exclude test/host-exit-upgrade.e2e.ts
+              --exclude test/instrumentation.e2e.ts --exclude test/latch-lifetime.browser.e2e.ts
+              --exclude test/legacy-cleanup.browser.e2e.ts --exclude test/marker-journal-recovery.browser.e2e.ts
+              --exclude test/reload-recovery.browser.e2e.ts --exclude test/replay-canvas-blocked.browser.e2e.ts
+              --exclude test/replay-canvas-trusted-types.browser.e2e.ts --exclude test/replay-masking.browser.e2e.ts
+              --exclude test/report-block-webworker.browser.e2e.ts --exclude test/self-profiling.browser.e2e.ts
+              --exclude test/trusted-types.browser.e2e.ts --exclude test/webview-departed-frames.browser.e2e.ts
+              --exclude test/webview-first-report.browser.e2e.ts --exclude test/webview-frame-mask.browser.e2e.ts
+              --exclude test/webview-late-port.browser.e2e.ts --exclude test/webview-page-tampering.browser.e2e.ts
+              --exclude test/webview-scripted-moves.browser.e2e.ts --exclude test/webview-stale-attach.browser.e2e.ts
+              --exclude test/webview-subframe-capture.browser.e2e.ts
+              --exclude test/webview-subframe-resources.browser.e2e.ts --exclude test/webview-unheard-top.browser.e2e.ts
+              --exclude test/zone-rejection.browser.e2e.ts
             browsers: chromium firefox webkit
           - shard: nextjs-source-maps
             package: '@bugsee/nextjs-e2e'

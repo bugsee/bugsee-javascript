@@ -705,9 +705,12 @@ describe('startFrameCapture (the real network providers, a fake sink)', () => {
     const capture = startFrameCapture(config({ maxBodyBytes: 0 }), undefined, {
       global: sinkGlobal(rows),
       now: () => 0,
+      // two ceilings of budget, so three refused rows would exhaust it were they charged (24 rows against the real 32 MiB took 22 s
+      // on the CI runner)
+      budgetBytes: frameRowCeiling(0) * 2,
     });
-    const huge = `https://api.test/${'a'.repeat(1_100_000)}`;
-    for (let i = 0; i < 24; i++) {
+    const huge = `https://api.test/${'a'.repeat(frameRowCeiling(0) + 100)}`;
+    for (let i = 0; i < 3; i++) {
       await (g.fetch as (u: string) => Promise<unknown>)(huge);
     }
     await (g.fetch as (u: string) => Promise<unknown>)('https://api.test/small');

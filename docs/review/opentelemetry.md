@@ -187,7 +187,7 @@ Malformed inbound input degrades to a fresh root and never throws or propagates 
 
 ## Profile v1 conformance
 
-The profile **was accessible** and read in full (`~/Projects/Bugsee/dev-docs/bugsee-otlp-profile-v1.md`, 221 lines, read-only, unmodified).
+The profile **was accessible** and read in full (`<bugsee>/dev-docs/bugsee-otlp-profile-v1.md`, 221 lines, read-only, unmodified).
 
 | § | requirement | status |
 |---|---|---|

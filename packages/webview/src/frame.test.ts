@@ -295,7 +295,9 @@ describe('the sub-frame script', () => {
       expect(postMessage.mock.calls.length).toBeGreaterThan(posts); // masking started again: a claim on the window never switches it off
       expect(onError).toHaveBeenCalledWith(
         expect.objectContaining({
-          message: expect.stringContaining('network capture is not started twice'),
+          message: expect.stringContaining(
+            'network capture is not started by a second script in this window',
+          ),
         }),
       );
       second.stop();

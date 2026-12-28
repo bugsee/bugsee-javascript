@@ -184,3 +184,24 @@ describe('createOtlpTraceExporter survives hostile attributes (one attribute nev
     expect(bodies[0]?.length).toBeLessThan(100_000);
   });
 });
+
+describe('createOtlpTraceExporter on a page where a library put a toJSON on Array.prototype (#912)', () => {
+  it('sends its lists as lists', async () => {
+    const bodies: string[] = [];
+    const transport: HttpTransport = async (_url, opts = {}) => {
+      bodies.push(String(opts.body));
+      return ok;
+    };
+    const send = createOtlpTraceExporter({ transport, url: 'https://collector.test/v1/traces' });
+    const proto = Array.prototype as unknown as { toJSON?: unknown };
+    proto.toJSON = function (this: unknown[]) {
+      return `[${this.join(', ')}]`; // what a library's answers
+    };
+    try {
+      await send([txn()]);
+    } finally {
+      delete proto.toJSON;
+    }
+    expect(Array.isArray(JSON.parse(bodies[0] as string).resourceSpans)).toBe(true);
+  });
+});

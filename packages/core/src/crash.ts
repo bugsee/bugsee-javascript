@@ -141,8 +141,11 @@ export function composeFrameEnrichers(
   if (enrichers.length === 0) {
     return undefined;
   }
-  return (error, frames, info) =>
-    enrichers.reduce((current, enrich) => enrich(error, current, info), frames);
+  return (error, frames, info) => {
+    let current = frames; // a loop: old libraries replace `reduce` (#935)
+    for (const enrich of enrichers) current = enrich(error, current, info);
+    return current;
+  };
 }
 
 export interface BuildCrashOptions {
