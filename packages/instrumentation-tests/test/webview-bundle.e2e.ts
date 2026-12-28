@@ -392,6 +392,7 @@ const FRAME_MASK_MODULES = [
   'core/crash',
   'core/never-throw',
   'core/sensitive-input',
+  'core/sensitive-latch-cover',
   'core/sensitive-replacement',
   'core/shared-registry',
   'util/intrinsics',
