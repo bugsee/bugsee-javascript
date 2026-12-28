@@ -86,7 +86,8 @@ describe('awaitPaint (#965)', () => {
         queue.delete(handle);
       });
       const awaitPaint = await load();
-      const f = { win: { performance: new FakePerformance() }, doc: { readyState, body } };
+      const doc = { readyState, body };
+      const f = { win: { performance: new FakePerformance(), document: doc as object }, doc };
       const done = vi.fn();
       const wait = awaitPaint(f.win, f.doc, done);
       const render = () => {
@@ -165,6 +166,32 @@ describe('awaitPaint (#965)', () => {
       expect(f.queue.size).toBe(0);
     });
 
+    // A window outlives its documents, and each numbers its own frame requests: the next one's may carry the same number.
+    it.each([
+      ['has another document now', () => ({})],
+      ['refuses to say which it has', (): object => {
+        throw new Error('cross-origin');
+      }],
+    ])('neither asks for a frame nor cancels one where the window %s', async (_, other) => {
+      const f = await framed();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.queue.size).toBe(1);
+      Object.defineProperty(f.win, 'document', { get: other });
+      f.render(); // the old document's first frame: no second one is asked for in the new document
+      expect(f.queue.size).toBe(0);
+      f.queue.set(1, { win: f.win, callback: () => {} }); // the new document's own request
+      f.wait?.stop();
+      expect(f.queue.size).toBe(1);
+    });
+
+    it('cancels nothing of the next document when it is left with a frame asked for', async () => {
+      const f = await framed();
+      await vi.advanceTimersByTimeAsync(100);
+      Object.defineProperty(f.win, 'document', { value: {} });
+      f.wait?.stop();
+      expect(f.queue.size).toBe(1);
+    });
+
     it('asks the engine, not a method the page put on the window', async () => {
       const f = await framed();
       (f.win as unknown as { requestAnimationFrame: unknown }).requestAnimationFrame = () => {
@@ -187,8 +214,9 @@ describe('awaitPaint (#965)', () => {
       });
       const awaitPaint = await load();
       const done = vi.fn();
-      const f = frame('interactive');
-      const wait = awaitPaint(f.win, { readyState: 'interactive', body: {} }, done);
+      const doc = { readyState: 'interactive', body: {} };
+      const win = { ...frame().win, document: doc };
+      const wait = awaitPaint(win, doc, done);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(done).not.toHaveBeenCalled();
       expect(wait?.pending()).toBe(true);

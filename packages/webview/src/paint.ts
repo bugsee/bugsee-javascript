@@ -51,9 +51,14 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
   let asked = false;
   let drawn = false;
   let drawnPolls = 0;
+  /** A window outlives its documents, and each numbers its own requests: after another has come, ours went with `doc`, and the number
+   *  names someone else's. */
+  const here = (): boolean => (win as { document?: unknown }).document === doc;
   const ask = (next: () => void): void => {
     try {
-      request = ReflectApply(rawFrame as (callback: () => void) => unknown, win, [next]);
+      if (here()) {
+        request = ReflectApply(rawFrame as (callback: () => void) => unknown, win, [next]);
+      }
     } catch {
       // no frames here: the wait ends at a paint entry, or after `load`
     }
@@ -78,7 +83,9 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
     waiting = false;
     if (request !== undefined) {
       try {
-        ReflectApply(rawCancel as (handle: unknown) => void, win, [request]);
+        if (here()) {
+          ReflectApply(rawCancel as (handle: unknown) => void, win, [request]);
+        }
       } catch {
         // it runs once more, and changes nothing
       }

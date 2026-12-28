@@ -177,7 +177,8 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
 
     // every answer native could read while the old document may still be on screen
     const answers: unknown[][] = [];
-    for (let i = 0; i < 15; i++) {
+    // (past the bound of a document that never loads: it must not end one whose rendering is blocked, where no frame runs)
+    for (let i = 0; i < 35; i++) {
       await page.waitForTimeout(100);
       answers.push(await pulled());
     }
@@ -282,8 +283,12 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
             (document.getElementById('f') as HTMLIFrameElement).src = src;
             const timer = setInterval(() => {
               const at = performance.now() - start;
-              out.push([at, bridge.snapshot()]);
-              if (at > 6000) {
+              const answer = bridge.snapshot();
+              out.push([at, answer]);
+              // ends as soon as the frame is narrowed, so the picture is taken then
+              const areas = JSON.parse(answer) as Array<{ top: number; bottom: number }>;
+              const done = areas.length === 1 && areas[0]?.top === 260;
+              if (done || at > 6000) {
                 clearInterval(timer);
                 resolve(out);
               }
