@@ -1,0 +1,164 @@
+// REAL-BROWSER e2e for #965: while an iframe navigates, the engine keeps the OLD document's pixels on screen until the NEW one has painted, so the
+// frame stays masked whole until then. A document existing, parsed or reporting is not enough. Chromium and WebKit (headless).
+//
+// The new document is held unpainted by a render-blocking stylesheet the server answers only when the test says so: what `snapshot()` answers
+// (what native masks) is read all through that time, then the stylesheet is released and the mask must narrow to the new document's field.
+
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type Browser, chromium, type Page, webkit } from 'playwright';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+
+const ENGINES = [
+  { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
+  { name: 'WebKit', launch: () => webkit.launch({ headless: true }) },
+] as const;
+
+const FIELD = (top: number) =>
+  `<input type="password" style="position:absolute;left:20px;top:${top}px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">`;
+const BODY_OPEN = '<!doctype html><body style="margin:0">';
+const OLD = `${BODY_OPEN}${FIELD(20)}`;
+/** The new document: parsed to the end, its field in another place, and nothing painted while `/held.css` is unanswered. */
+const NEW = `<!doctype html><link rel="stylesheet" href="/held.css"><body style="margin:0">${FIELD(180)}`;
+const STYLE = 'position:absolute;left:50px;top:80px;width:300px;height:300px;border:0';
+
+/** The iframe sits at (50, 80), border-free. */
+const WHOLE = expect.objectContaining({ top: 80, left: 50, bottom: 380, right: 350 });
+const OLD_FIELD = expect.objectContaining({ top: 100, left: 70, bottom: 130, right: 170 });
+const NEW_FIELD = expect.objectContaining({ top: 260, left: 70, bottom: 290, right: 170 });
+
+/**
+ * The page is at `127.0.0.1`; "other" is `localhost`, another SITE. `script` says whether the frame runs the sub-frame script (as native injects
+ * it into every frame) or the parent reads it itself, which it can only do for its own origin.
+ */
+const CASES = [
+  { name: 'A: scripted frame, same origin', from: 'own', to: 'own', script: true },
+  { name: 'B: scripted frame, to another site', from: 'own', to: 'other', script: true },
+  { name: 'C: scripted frame, inside another site', from: 'other', to: 'other', script: true },
+  { name: 'a frame the parent reads itself, same origin', from: 'own', to: 'own', script: false },
+] as const;
+
+describe.each(ENGINES)('a navigating frame stays masked until painted - real $name', (engine) => {
+  let outDir = '';
+  let full: Shipped;
+  let frameCode: Shipped;
+  let browser: Browser;
+  let page: Page;
+  let server: Server;
+  const origins = { own: '', other: '' };
+  let held: ServerResponse[] = [];
+
+  beforeAll(async () => {
+    outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-unpainted-'));
+    full = await buildShipped(outDir);
+    frameCode = await buildShipped(outDir, FRAME_NAME);
+    server = createServer((req, res) => {
+      const path = (req.url as string).split('?')[0];
+      if (path === '/held.css') {
+        held.push(res);
+        return;
+      }
+      res.setHeader('content-type', 'text/html');
+      res.setHeader('cache-control', 'no-store');
+      // fixed documents only (never reflect the request)
+      res.end(path === '/old' ? OLD : path === '/new' ? NEW : BODY_OPEN);
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    origins.own = `http://127.0.0.1:${port}`;
+    origins.other = `http://localhost:${port}`;
+    browser = await engine.launch();
+  }, 180_000);
+  afterEach(async () => {
+    await page?.close();
+    for (const r of held.splice(0)) r.destroy();
+  });
+  afterAll(async () => {
+    await browser?.close();
+    server?.closeAllConnections();
+    await new Promise((r) => server?.close(r));
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  });
+
+  const pulled = async (): Promise<unknown[]> =>
+    JSON.parse(
+      await page.evaluate(() =>
+        (
+          window as unknown as { __bugsee_bridge: { snapshot(): string } }
+        ).__bugsee_bridge.snapshot(),
+      ),
+    ) as unknown[];
+
+  /** A page with the bundle launched and one iframe on the old document, its field masked. */
+  const open = async (from: 'own' | 'other', script: boolean): Promise<void> => {
+    held = [];
+    page = await browser.newPage({ viewport: { width: 420, height: 420 } });
+    if (script) {
+      await page.addInitScript(
+        `if (window !== window.top && location.protocol !== 'about:') {\n${frameCode.code}\n;BugseeWebViewFrame.launch();\n}`,
+      );
+    }
+    await page.goto(`${origins.own}/`);
+    await page.evaluate(() => {
+      (window as unknown as { BugseeBridge: unknown }).BugseeBridge = { post: () => {} };
+    });
+    await page.addScriptTag({ content: full.code });
+    await page.evaluate(
+      ([src, style]) => {
+        (
+          window as unknown as { BugseeWebView: { launch(t: string, o: unknown): void } }
+        ).BugseeWebView.launch('app-token', {
+          transport: 'android',
+          controlNonce: 'control-nonce-1234567890',
+          captureNonce: 'capture-nonce-1234567890',
+          captureNetwork: false,
+        });
+        const frame = document.createElement('iframe');
+        frame.id = 'f';
+        frame.style.cssText = style as string;
+        frame.src = src as string;
+        document.body.appendChild(frame);
+      },
+      [`${origins[from]}/old`, STYLE],
+    );
+    await expect.poll(pulled, { timeout: 10_000 }).toEqual([OLD_FIELD]);
+  };
+
+  it.each(CASES)('$name', async ({ from, to, script }) => {
+    await open(from, script);
+    await page.evaluate((src) => {
+      (document.getElementById('f') as HTMLIFrameElement).src = src;
+    }, `${origins[to]}/new`);
+    // the new document has been parsed this far: it asked for its stylesheet, and cannot paint until it gets it
+    await expect.poll(() => held.length, { timeout: 10_000 }).toBeGreaterThan(0);
+
+    // ...and has painted nothing: the precondition of every answer below
+    const paints = async (): Promise<number> =>
+      (await page
+        .frames()
+        .find((frame) => frame.url().endsWith('/new'))
+        ?.evaluate(() => performance.getEntriesByType('paint').length)) ?? -1;
+    await expect.poll(paints, { timeout: 10_000 }).toBe(0); // (Playwright learns the new URL a little later)
+
+    // every answer native could read while the old document may still be on screen
+    const answers: unknown[][] = [];
+    for (let i = 0; i < 15; i++) {
+      await page.waitForTimeout(100);
+      answers.push(await pulled());
+    }
+    expect(await paints()).toBe(0);
+    for (const answer of answers) {
+      expect(answer).toContainEqual(WHOLE);
+    }
+
+    // painted: the mask narrows to the new document's field
+    for (const response of held.splice(0)) {
+      response.writeHead(200, { 'content-type': 'text/css' }).end('html{}');
+    }
+    await expect.poll(pulled, { timeout: 10_000 }).toEqual([NEW_FIELD]);
+  });
+});
