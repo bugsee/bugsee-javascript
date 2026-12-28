@@ -5,10 +5,22 @@ import { ReflectApply } from '@bugsee/util';
 const POLL_MS = 100;
 /** A loaded document that made no paint entry (none drawn yet, nothing to count, an engine without them) is taken as painted after these polls. */
 const LOADED_POLLS = 5;
+/** A document that does not finish loading (a hanging image, a long poll, a stream) is taken as painted this many polls after two animation
+ *  frames ran in it: none runs while rendering is blocked or the frame is not rendered. 2 s is four times the loaded document's wait, and some
+ *  twenty-five times the longest old picture recorded on a phone (79 ms). */
+const DRAWN_POLLS = 20;
 
 // pinned at load: a page's own method on `performance` must not lift a mask
 const rawEntries = (globalThis as { Performance?: { prototype: { getEntriesByType?: unknown } } })
   .Performance?.prototype.getEntriesByType as ((type: string) => unknown[]) | undefined;
+
+// pinned at load, and applied to the frame's window: a page's own must not end a wait sooner
+const realm = globalThis as {
+  requestAnimationFrame?: (callback: () => void) => unknown;
+  cancelAnimationFrame?: (handle: unknown) => void;
+};
+const rawFrame = realm.requestAnimationFrame;
+const rawCancel = realm.cancelAnimationFrame;
 
 export interface PaintWait {
   /** True until the document has painted, as read at this moment. */
@@ -34,6 +46,45 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
       return true;
     }
   };
+  /** The animation frame still asked for. None is left behind: in WebKit it keeps an off-screen frame rendering (#937). */
+  let request: unknown;
+  let asked = false;
+  let drawn = false;
+  let drawnPolls = 0;
+  const ask = (next: () => void): void => {
+    try {
+      request = ReflectApply(rawFrame as (callback: () => void) => unknown, win, [next]);
+    } catch {
+      // no frames here: the wait ends at a paint entry, or after `load`
+    }
+  };
+  /** Two of them, once there is something to draw: the second says the first was drawn. */
+  const askForFrames = (): void => {
+    const { body, readyState } = doc as {
+      body?: { firstChild?: unknown } | null;
+      readyState?: unknown;
+    };
+    if (!asked && body != null && (readyState !== 'loading' || body.firstChild != null)) {
+      asked = true;
+      ask(() => {
+        ask(() => {
+          request = undefined;
+          drawn = true;
+        });
+      });
+    }
+  };
+  const finish = (): void => {
+    waiting = false;
+    if (request !== undefined) {
+      try {
+        ReflectApply(rawCancel as (handle: unknown) => void, win, [request]);
+      } catch {
+        // it runs once more, and changes nothing
+      }
+      request = undefined;
+    }
+  };
   const lookAgain = (): boolean => {
     try {
       setTimeout(poll, POLL_MS);
@@ -53,8 +104,20 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
     } catch {
       // unreadable: taken for loaded
     }
-    if (painted() || (loaded && ++loadedPolls > LOADED_POLLS) || !lookAgain()) {
-      waiting = false;
+    if (!loaded) {
+      try {
+        askForFrames();
+      } catch {
+        // unreadable: nothing to ask for
+      }
+    }
+    if (
+      painted() ||
+      (loaded && ++loadedPolls > LOADED_POLLS) ||
+      (drawn && ++drawnPolls > DRAWN_POLLS) ||
+      !lookAgain()
+    ) {
+      finish();
       done();
     }
   };
@@ -63,11 +126,11 @@ export function awaitPaint(win: unknown, doc: unknown, done: () => void): PaintW
   }
   return {
     pending: () => {
-      waiting = waiting && !painted();
+      if (waiting && painted()) {
+        finish();
+      }
       return waiting;
     },
-    stop: () => {
-      waiting = false;
-    },
+    stop: finish,
   };
 }

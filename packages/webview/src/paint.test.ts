@@ -72,6 +72,129 @@ describe('awaitPaint (#965)', () => {
     expect(done).not.toHaveBeenCalled();
   });
 
+  describe('in a document that never finishes loading', () => {
+    /** A window whose animation frames the test runs, one rendering step at a time. */
+    const framed = async (readyState = 'interactive', body: unknown = { firstChild: null }) => {
+      const queue = new Map<number, { win: unknown; callback: () => void }>();
+      let next = 0;
+      vi.stubGlobal('requestAnimationFrame', function (this: unknown, callback: () => void) {
+        next += 1;
+        queue.set(next, { win: this, callback });
+        return next;
+      });
+      vi.stubGlobal('cancelAnimationFrame', function (this: unknown, handle: number) {
+        queue.delete(handle);
+      });
+      const awaitPaint = await load();
+      const f = { win: { performance: new FakePerformance() }, doc: { readyState, body } };
+      const done = vi.fn();
+      const wait = awaitPaint(f.win, f.doc, done);
+      const render = () => {
+        for (const [handle, { win, callback }] of [...queue]) {
+          expect(win).toBe(f.win); // the frame's own rendering, not this one's
+          queue.delete(handle);
+          callback();
+        }
+      };
+      return { ...f, queue, done, wait, render };
+    };
+
+    it('takes it for painted 2 s after two animation frames', async () => {
+      const f = await framed();
+      await vi.advanceTimersByTimeAsync(100);
+      f.render();
+      f.render();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(f.done).not.toHaveBeenCalled();
+      expect(f.wait?.pending()).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.done).toHaveBeenCalledTimes(1);
+      expect(f.wait?.pending()).toBe(false);
+    });
+
+    it('waits for good where one frame ran, or none', async () => {
+      const f = await framed();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.done).not.toHaveBeenCalled();
+      expect(f.queue.size).toBe(1); // asked once, however long it takes
+      f.render();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.done).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['has no body', 'interactive', null],
+      ['is still parsing and shows nothing', 'loading', { firstChild: null }],
+    ])('asks for no frame while the document %s', async (_, state, body) => {
+      const f = await framed(state, body);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(f.queue.size).toBe(0);
+    });
+
+    it('asks once a streaming document has its first content', async () => {
+      const body: { firstChild: unknown } = { firstChild: null };
+      const f = await framed('loading', body);
+      await vi.advanceTimersByTimeAsync(500);
+      body.firstChild = {};
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.queue.size).toBe(1);
+    });
+
+    it.each([
+      ['stop()', (f: Awaited<ReturnType<typeof framed>>) => f.wait?.stop()],
+      [
+        'a paint entry',
+        (f: Awaited<ReturnType<typeof framed>>) => {
+          f.win.performance.painted.push('first-paint');
+        },
+      ],
+    ])('leaves no frame asked for after %s', async (_, end) => {
+      const f = await framed();
+      await vi.advanceTimersByTimeAsync(100);
+      f.render(); // the second one is pending
+      end(f);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.queue.size).toBe(0);
+    });
+
+    it('leaves no frame asked for once a look at it finds the paint', async () => {
+      const f = await framed();
+      await vi.advanceTimersByTimeAsync(100);
+      f.win.performance.painted.push('first-paint');
+      expect(f.wait?.pending()).toBe(false);
+      expect(f.queue.size).toBe(0);
+    });
+
+    it('asks the engine, not a method the page put on the window', async () => {
+      const f = await framed();
+      (f.win as unknown as { requestAnimationFrame: unknown }).requestAnimationFrame = () => {
+        throw new Error('page');
+      };
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.queue.size).toBe(1);
+    });
+
+    it.each([
+      ['the first', 1],
+      ['the second', 2],
+    ])('waits on where %s frame cannot be asked for', async (_, failing) => {
+      let calls = 0;
+      vi.stubGlobal('requestAnimationFrame', (callback: () => void) => {
+        calls += 1;
+        if (calls === failing) throw new Error('no frames');
+        callback();
+        return calls;
+      });
+      const awaitPaint = await load();
+      const done = vi.fn();
+      const f = frame('interactive');
+      const wait = awaitPaint(f.win, { readyState: 'interactive', body: {} }, done);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(done).not.toHaveBeenCalled();
+      expect(wait?.pending()).toBe(true);
+    });
+  });
+
   it('is not pending from the moment of the entry, and calls nothing after that', async () => {
     const awaitPaint = await load();
     const f = frame();

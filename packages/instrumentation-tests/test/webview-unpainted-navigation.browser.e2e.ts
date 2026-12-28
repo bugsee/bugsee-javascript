@@ -1,5 +1,5 @@
 // REAL-BROWSER e2e for #965: while an iframe navigates, the engine keeps the OLD document's pixels on screen until the NEW one has painted, so the
-// frame stays masked whole until then. A document existing, parsed or reporting is not enough. Chromium and WebKit (headless).
+// frame stays masked whole until then. A document existing, parsed or reporting is not enough. Chromium, Firefox and WebKit (headless).
 //
 // The new document is held unpainted by a render-blocking stylesheet the server answers only when the test says so: what `snapshot()` answers
 // (what native masks) is read all through that time, then the stylesheet is released and the mask must narrow to the new document's field.
@@ -9,19 +9,24 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Browser, chromium, type Page, webkit } from 'playwright';
+import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
+  { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
   { name: 'WebKit', launch: () => webkit.launch({ headless: true }) },
 ] as const;
 
 const FIELD = (top: number) =>
   `<input type="password" style="position:absolute;left:20px;top:${top}px;width:100px;height:30px;box-sizing:border-box;border:0;padding:0">`;
 const BODY_OPEN = '<!doctype html><body style="margin:0">';
-const OLD = `${BODY_OPEN}${FIELD(20)}`;
+/** Red all over: a picture of it left on screen can be told from the new one. */
+const OLD = `<!doctype html><body style="margin:0;background:#f00">${FIELD(20)}`;
+/** A new document that never finishes loading: a field and nothing to count as paint, then an image that never comes, or a response that never ends. */
+const HANGING = `${BODY_OPEN}${FIELD(180)}<img src="/hang" style="display:none">`;
+const STREAM = `${BODY_OPEN}${FIELD(180)}${' '.repeat(4096)}`;
 /** The new document: parsed to the end, its field in another place, and nothing painted while `/held.css` is unanswered. */
 const NEW = `<!doctype html><link rel="stylesheet" href="/held.css"><body style="margin:0">${FIELD(180)}`;
 const STYLE = 'position:absolute;left:50px;top:80px;width:300px;height:300px;border:0';
@@ -58,6 +63,10 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
     frameCode = await buildShipped(outDir, FRAME_NAME);
     server = createServer((req, res) => {
       const path = (req.url as string).split('?')[0];
+      if (path === '/hang') {
+        held.push(res);
+        return;
+      }
       if (path === '/held.css') {
         held.push(res);
         return;
@@ -65,12 +74,19 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
       res.setHeader('content-type', 'text/html');
       res.setHeader('cache-control', 'no-store');
       // fixed documents only (never reflect the request)
+      if (path === '/stream') {
+        res.write(STREAM);
+        held.push(res);
+        return;
+      }
       res.end(
         path === '/old' || path === '/plain'
           ? OLD
           : path === '/new' || path === '/late'
             ? NEW
-            : BODY_OPEN,
+            : path === '/hanging'
+              ? HANGING
+              : BODY_OPEN,
       );
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -228,6 +244,70 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
     const lifted = samples.find(([, raw]) => !covers(raw)) as [number, string];
     expect(lifted[0] - left[0]).toBeGreaterThan(RECORDED_GAP_MS);
     expect(JSON.parse((samples.at(-1) as [number, string])[1])).toEqual([]);
+  });
+
+  /** Whether the picture shows the old, red document inside the frame. */
+  const oldPicture = async (): Promise<boolean> => {
+    const png = (await page.screenshot()).toString('base64');
+    return page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+      context.drawImage(image, 0, 0);
+      const [red, green] = context.getImageData(250, 200, 1, 1).data as unknown as number[];
+      return (red as number) > 200 && (green as number) < 50;
+    }, png);
+  };
+
+  // A hanging image, a long poll, a stream: `load` never comes, and no engine need make a paint entry for a field alone.
+  describe.each(['/hanging', '/stream'])('a new document at %s', (path) => {
+    it.each(CASES)('$name is masked by field again, some 2 s after its frames ran', async ({
+      from,
+      to,
+      script,
+    }) => {
+      await open(from, script);
+      expect(await oldPicture()).toBe(true); // the measure sees the old document
+      const samples = await page.evaluate(
+        (src) =>
+          new Promise<Array<[number, string]>>((resolve) => {
+            const bridge = (window as unknown as { __bugsee_bridge: { snapshot(): string } })
+              .__bugsee_bridge;
+            const out: Array<[number, string]> = [];
+            const start = performance.now();
+            (document.getElementById('f') as HTMLIFrameElement).src = src;
+            const timer = setInterval(() => {
+              const at = performance.now() - start;
+              out.push([at, bridge.snapshot()]);
+              if (at > 6000) {
+                clearInterval(timer);
+                resolve(out);
+              }
+            }, 20);
+          }),
+        `${origins[to]}${path}`,
+      );
+      expect(await oldPicture()).toBe(false);
+      const has = (raw: string, area: unknown): boolean =>
+        (JSON.parse(raw) as unknown[]).some((a) =>
+          (area as { asymmetricMatch(v: unknown): boolean }).asymmetricMatch(a),
+        );
+      // every answer masks the old field's place or the whole frame, until the one that masks the new field
+      const narrowed = samples.findIndex(([, raw]) => has(raw, NEW_FIELD) && !has(raw, WHOLE));
+      expect(narrowed, 'the frame did not stay whole').toBeGreaterThan(-1);
+      for (const [, raw] of samples.slice(0, narrowed)) {
+        expect(has(raw, WHOLE) || has(raw, OLD_FIELD)).toBe(true);
+      }
+      const [at] = samples[narrowed] as [number, string];
+      // Chromium makes a paint entry for a field alone, and is narrowed as soon as it has; the others only through the bound
+      if (engine.name !== 'Chromium') expect(at).toBeGreaterThan(2000);
+      expect(at).toBeLessThan(4500);
+      expect(await pulled()).toEqual([NEW_FIELD]);
+    });
   });
 
   it('a parent that looks before the new script has reported does not lift the cover', async () => {
