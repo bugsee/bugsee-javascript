@@ -213,7 +213,7 @@ export function createObscuringComposer(opts: {
   onCompose?: (areas: SecureArea[]) => void;
   /** MutationObserver constructor; injectable for tests. */
   mutationObserver?: MutationObserverCtor;
-  /** For the watch over frame elements (#913); injectable for tests. Default the ones of the realm at load. */
+  /** For the watches over fields and frame elements (#913); injectable for tests. Default the ones of the realm at load. */
   intersectionObserver?: Parameters<typeof createSecureWatch>[0]['intersectionObserver'];
   requestAnimationFrame?: Parameters<typeof createSecureWatch>[0]['requestAnimationFrame'];
   /** ResizeObserver constructor / shadow tracker; injectable for tests. */
@@ -1260,7 +1260,10 @@ export function createObscuringComposer(opts: {
       moved: () => source.moved(),
       // The end of a scroll's hold: a rule may have moved a frame since its last event, and a pull may have shown that to native
       // only, so it is posted whatever moved.
-      settled: () => source.moved(),
+      settled: () => {
+        source.invalidate(); // a DOM record during the hold set the change gate again: it must not silence this post
+        source.moved();
+      },
       ...(opts.intersectionObserver !== undefined
         ? { intersectionObserver: opts.intersectionObserver }
         : {}),
@@ -1334,7 +1337,7 @@ export function createObscuringComposer(opts: {
     } catch (error) {
       // the scroll read (or the post) failed on a freshness or bubble path: a push that never arrives leaves native's list
       // stale, so answer with the whole-frame rect instead of throwing into the page or the source
-      source.invalidate(); // the real set was not delivered: forget the baseline so the next check pushes it again
+      source.invalidate(true); // the real set was not delivered: forget the baseline so the next check pushes it again
       reportCompose(error); // the original error first (the sink failure of failClosed() is the same episode)
       failClosed();
       return;
@@ -1381,7 +1384,7 @@ export function createObscuringComposer(opts: {
       return composed;
     } catch (error) {
       composeOk = false;
-      source.invalidate(); // the real set was not delivered: the next unchanged check must push it (#789)
+      source.invalidate(true); // the real set was not delivered: the next unchanged check must push it (#789)
       reportCompose(error);
       return [failClosedArea()];
     }
@@ -1801,6 +1804,9 @@ export function createObscuringComposer(opts: {
     },
     document,
     onHold: () => frameWatch?.hold(),
+    ...(opts.intersectionObserver !== undefined
+      ? { intersectionObserver: opts.intersectionObserver }
+      : {}),
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
     onChange: (areas) => {
       ownAreas = areas;

@@ -260,8 +260,9 @@ export interface ObscuringSource {
   start(): void;
   /** Stop tracking + detach all observers/listeners. */
   stop(): void;
-  /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). */
-  invalidate(): void;
+  /** Forget the freshness baseline: what was posted since is not the one to compare against (a sub-frame bubble posted). With
+   *  `undelivered`, the last set never reached the other side, so the end of a scroll hold posts it again (#953). */
+  invalidate(undelivered?: boolean): void;
   /** For a second watch (the composer's, over frame elements): not started, or a sample is pending that will post anyway. */
   busy(): boolean;
   /** That watch saw a move: post now, then once more a sample later, as for a watched field. */
@@ -524,8 +525,11 @@ export function createObscuringSource(opts: {
     },
     busy,
     moved,
-    invalidate(): void {
+    invalidate(undelivered = false): void {
       lastSig = undefined;
+      if (undelivered) {
+        sent = undefined;
+      }
     },
     start(): void {
       if (started) {

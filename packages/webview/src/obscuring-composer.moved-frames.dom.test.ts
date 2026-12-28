@@ -262,6 +262,68 @@ describe('a frame element moved with no DOM record (#913)', () => {
     });
   });
 
+  describe('the end of a hold', () => {
+    it('posts although a DOM record during the hold had posted the same set', async () => {
+      const f = frame();
+      f.add();
+      const c = compose();
+      f.report([AREA]);
+      await settle();
+      window.dispatchEvent(new Event('scroll'));
+      document.body.appendChild(document.createElement('p')); // a record: the change gate posts and remembers this set
+      await vi.advanceTimersByTimeAsync(20);
+      f.at.top = 200;
+      c.composer.snapshot(); // a pull shows the move to native only
+      f.at.top = 50;
+      const posts = c.pushed.length;
+      await vi.advanceTimersByTimeAsync(80);
+      expect(c.pushed).toHaveLength(posts + 1);
+      expect(c.last()).toEqual([51]);
+    });
+
+    it.each([
+      'the sink',
+      'the composition',
+    ])('posts again where %s failed at the last scroll event, with no watched frame and nothing moved', async (what) => {
+      const input = document.createElement('input');
+      input.type = 'password';
+      const state = { fail: false };
+      input.getBoundingClientRect = () =>
+        ({ top: 70, left: 10, bottom: 90, right: 110 }) as DOMRect;
+      document.body.appendChild(input);
+      const got: number[] = [];
+      // a frame still loading is read by the composition and watched by nothing: its rect is what fails
+      const bare = frame({ src: 'https://other.test/a' });
+      const rect = bare.el.getBoundingClientRect;
+      let throws = 0;
+      bare.el.getBoundingClientRect = () => {
+        if (state.fail && what === 'the composition') {
+          state.fail = ++throws < 2; // the pinned read tries the live member too
+          throw new Error('rect read');
+        }
+        return rect.call(bare.el);
+      };
+      compose({
+        onCompose: (areas: Array<{ top: number }>) => {
+          if (state.fail && what === 'the sink') {
+            state.fail = false;
+            throw new Error('sink');
+          }
+          got.push(areas[0]?.top ?? -1);
+        },
+      });
+      bare.add();
+      await settle();
+      window.dispatchEvent(new Event('resize')); // the first collection of the source that arms its watch
+      await settle();
+      state.fail = true;
+      window.dispatchEvent(new Event('scroll'));
+      expect(got.at(-1)).not.toBe(70);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(got.at(-1)).toBe(70);
+    });
+  });
+
   describe("before the page's own load", () => {
     const loading = (state = 'loading') =>
       vi.spyOn(document, 'readyState', 'get').mockReturnValue(state as DocumentReadyState);

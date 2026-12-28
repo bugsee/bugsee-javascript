@@ -383,6 +383,22 @@ describe("the document's own scroll (#953)", () => {
     source.stop();
   });
 
+  it.each([
+    ['a set posted past it (a child bubble) costs no post', false, 0],
+    ['an undelivered set is posted again', true, 1],
+  ])('at the end of a hold, %s', (_name, undelivered, more) => {
+    field();
+    const { source, posts, settle } = make();
+    settle();
+    top = 40;
+    scroll();
+    const count = posts.length;
+    source.invalidate(undelivered);
+    vi.advanceTimersByTime(100);
+    expect(posts).toHaveLength(count + more);
+    source.stop();
+  });
+
   it('posts nothing at the end when nothing moved since the last event', () => {
     field();
     const { source, posts, settle } = make();
