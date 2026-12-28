@@ -246,6 +246,7 @@ export interface NodeRuntime extends ProcessEvents {
   nextTick?(callback: () => void): void;
   emit?(event: string, ...args: unknown[]): unknown;
   reallyExit?(code: number): void;
+  setUncaughtExceptionCaptureCallback?(callback: null): void;
   /** Whether this is the main thread. Default: what `node:worker_threads` says (no process carries it). */
   isMainThread?: boolean;
 }
@@ -1656,17 +1657,14 @@ function buildLaunch(
     // worker as it would have without the SDK.
     const inWorker = !(proc.isMainThread ?? isMainThread);
     let fatalInWorker = false;
-    const throwOutOfWorker = (thrown: unknown, disarm: () => void): void => {
+    const throwOutOfWorker = (thrown: unknown, last: (() => void) | undefined): void => {
       // None of them would have run: ours reported it already, and the app's either did not exist when it happened or are not given
       // this (a rejection in Bun, a throwing listener).
       removeListeners(proc, 'uncaughtException');
-      if (hasCaptureCallback()) {
-        disarm();
-        proc.exit(1); // the throw would be handed to it, and the thread would live
-        return;
-      }
+      // A capture callback would be handed the throw and the thread would live: set during the flush, or one Bun gives no rejection.
+      if (hasCaptureCallback()) proc.setUncaughtExceptionCaptureCallback?.(null);
       (proc.nextTick?.bind(proc) ?? queueMicrotask)(() => {
-        disarm();
+        last?.();
         throw thrown;
       });
     };
@@ -1683,20 +1681,9 @@ function buildLaunch(
       // The thread would end on a drained loop, before the throw and without its `error` event.
       /* v8 ignore next -- the timer only holds the loop: it is cleared by the time it would fire */
       const alive = setInterval(() => undefined, shutdownTimeoutMs);
-      // An application that leaves during the flush would already have been dead, and the parent has to hear why: thrown from
-      // inside that `exit`, the value still reaches it. Added last, so that the listeners there are now all run.
-      const throwOnExit = markOwnHandler((): void => {
-        if (hasCaptureCallback()) return; // it would be handed the throw
-        removeListeners(proc, 'uncaughtException');
-        throw thrown;
-      });
-      proc.on('exit', throwOnExit);
       void client.flush(shutdownTimeoutMs).finally(() => {
         clearInterval(alive);
-        throwOutOfWorker(thrown, () => {
-          proc.off('exit', throwOnExit);
-          last?.();
-        });
+        throwOutOfWorker(thrown, last);
       });
     };
     const onUncaughtException = markOwnHandler((error: unknown): void => {

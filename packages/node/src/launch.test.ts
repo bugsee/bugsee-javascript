@@ -1461,13 +1461,25 @@ describe('launch', () => {
         expect(fp.stderr.join('')).toContain('the uncaughtException handler threw');
       });
 
-      it('exits instead when a capture callback was set during the flush', async () => {
-        const fp = worker();
+      it('takes a capture callback off, which would be handed the throw', async () => {
+        const clear = vi.fn();
+        const fp = worker({ setUncaughtExceptionCaptureCallback: clear });
+        start(fp);
+        const value = new Error('boom');
+        fp.fire('uncaughtException', value);
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
+        expect(await thrownOut(fp)).toBe(value);
+        expect(clear).toHaveBeenCalledWith(null);
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+
+      it('leaves the capture callback alone when there is none', async () => {
+        const clear = vi.fn();
+        const fp = worker({ setUncaughtExceptionCaptureCallback: clear });
         start(fp);
         fp.fire('uncaughtException', new Error('boom'));
-        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
-        await waitForExit(fp.exit);
-        expect(fp.deferred).toHaveLength(0);
+        await thrownOut(fp);
+        expect(clear).not.toHaveBeenCalled();
       });
 
       it('keeps the thread alive, and throws only when the report is sent', async () => {
@@ -1500,43 +1512,6 @@ describe('launch', () => {
         expect(issueTypes(transport)).toEqual(['crash/uncaught']);
         expect(clear).toHaveBeenCalledWith(timer);
       }, 10_000); // well under the flush's own limit: it ends because the report went out
-
-      // Without the SDK the thread is dead by then, and the parent has had its `error`.
-      it('throws the value from an exit the application makes during the flush', () => {
-        const fp = worker();
-        start(fp);
-        const value = new Error('boom');
-        fp.fire('uncaughtException', value);
-        expect(() => fp.fire('exit', 0)).toThrow(value);
-        expect(fp.count('uncaughtException')).toBe(0);
-        expect(exitCodeOf(fp)).toBe(1);
-      });
-
-      it('has taken that off again when it throws itself', async () => {
-        const fp = worker();
-        start(fp);
-        fp.fire('uncaughtException', new Error('boom'));
-        await thrownOut(fp);
-        expect(() => fp.fire('exit', 1)).not.toThrow();
-      });
-
-      it('has taken it off again when it exits instead', async () => {
-        const fp = worker();
-        start(fp);
-        fp.fire('uncaughtException', new Error('boom'));
-        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
-        await waitForExit(fp.exit);
-        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => false });
-        expect(() => fp.fire('exit', 1)).not.toThrow();
-      });
-
-      it('leaves an exit to a capture callback set meanwhile, which would get the throw', () => {
-        const fp = worker();
-        start(fp);
-        fp.fire('uncaughtException', new Error('boom'));
-        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
-        expect(() => fp.fire('exit', 0)).not.toThrow();
-      });
 
       it('wraps a rejection reason in Bun under --unhandled-rejections=throw, as Bun does', async () => {
         const fp = worker({
