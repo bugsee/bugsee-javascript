@@ -1,5 +1,6 @@
 // Benchmark of the definitions `@bugsee/util` `intrinsics.ts` takes over when a library replaced a built-in before the SDK loaded (#970):
-// each against the built-in itself, in ns per item. They run only on such a page (`Object.hasOwn`'s also on Safari before 15.4).
+// each against the built-in, in ns per item. `Array.from` is called detached, as `ArrayFrom` is (Chromium has a faster path for `Array.from(x)`).
+// They run only on such a page (`Object.hasOwn`'s also on Safari before 15.4).
 //
 //   pnpm --filter @bugsee/instrumentation-tests bench:intrinsics [--runs 7] [--engine chromium|firefox|webkit|all]
 //

@@ -86,8 +86,11 @@ const listFrom = (
   };
   const iterator = (source as { [Symbol.iterator]?: unknown })[Symbol.iterator];
   if (iterator !== undefined && iterator !== null) {
-    // (throws, as the built-in does, for one that is no function)
-    for (const value of source as Iterable<unknown>) add(value);
+    // the method as read, not read again (and, as the built-in, a `TypeError` for one that is no function)
+    const iterable = {
+      [Symbol.iterator]: () => nativeReflectApply(iterator as () => Iterator<unknown>, source, []),
+    };
+    for (const value of iterable) add(value);
   } else {
     const list = source as ArrayLike<unknown>;
     const { length } = list;

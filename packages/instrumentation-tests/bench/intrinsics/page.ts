@@ -33,6 +33,8 @@ const cases = (): Case[] => {
     out.push({ name, items, native: a, own: b });
   };
   const plusOne = (x: number): number => x + 1;
+  // called without `Array` as `this`, as the alias `ArrayFrom` calls it
+  const from = native.from;
   for (const size of [10, 1000, 20_000]) {
     const array = native.from({ length: size }, (_x, i) => i);
     const like: Record<number, number> & { length: number } = { length: size };
@@ -45,13 +47,13 @@ const cases = (): Case[] => {
       add(
         `Array.from ${kind} ${size}`,
         size,
-        () => native.from(source as ArrayLike<number>),
+        () => from(source as ArrayLike<number>),
         () => ArrayFrom(source as ArrayLike<number>),
       );
       add(
         `Array.from ${kind} ${size}, mapper`,
         size,
-        () => native.from(source as ArrayLike<number>, plusOne),
+        () => from(source as ArrayLike<number>, plusOne),
         () => ArrayFrom(source as ArrayLike<number>, plusOne),
       );
     }
