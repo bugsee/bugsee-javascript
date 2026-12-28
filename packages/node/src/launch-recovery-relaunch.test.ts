@@ -155,6 +155,8 @@ describe('launch — dead-sibling recovery across offline relaunches', () => {
     const seed = start();
     void seed.logException(new Error('the one incident'));
     await vi.waitFor(() => expect(state.calls).toBeGreaterThan(0), WAIT);
+    // the upload does not wait for the write, so wait for the blob itself before the process "dies"
+    await vi.waitFor(() => expect(stagedBlobs(dataDir)).toBe(1), WAIT);
     await die(seed);
     const staged = [stagedBlobs(dataDir)];
 
@@ -253,7 +255,7 @@ describe('launch — staged bundles without capture recovery (#1006)', () => {
           type: 'error',
           summary: 'staged',
           severity: 3,
-          source: { type: 'error', mechanism: 'generic' },
+          source: { type: 'error', mechanism: 'programmatic' },
           created_on: '2026-01-01T00:00:00Z',
         } as unknown as Bundle['request'],
         body: new Uint8Array(zipSync({ 'request.json': strToU8('{"summary":"staged"}') })),
