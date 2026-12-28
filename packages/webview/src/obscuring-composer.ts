@@ -12,6 +12,9 @@ import {
   ObjectFreeze,
 } from '@bugsee/util';
 import {
+  documentElement,
+  frameDocument,
+  framelessLoad,
   frameWindow,
   MapCtor,
   mapEach,
@@ -1744,6 +1747,27 @@ export function createObscuringComposer(opts: {
     }
     return out;
   };
+  /** The frames the last reconcile could read and the document each showed then: a new one is noticed at any `load`. */
+  let tracked: ComposerElement[] = [];
+  let shown: unknown[] = [];
+  const shownBy = (el: ComposerElement): unknown => {
+    try {
+      const doc = frameDocument(el);
+      // the root, as `attachments` compares: it changes with the document, and also when `document.open` rewrites one
+      return doc == null ? undefined : documentElement(doc);
+    } catch {
+      return undefined; // unreadable, as `attachments` takes it
+    }
+  };
+  /** Is there something a reconcile could catch? Costs one read per tracked frame, and no query. */
+  const frameMoved = (): boolean => {
+    for (let i = 0; i < tracked.length; i += 1) {
+      if (shownBy(tracked[i] as ComposerElement) !== shown[i]) {
+        return true;
+      }
+    }
+    return attachFailed;
+  };
   /** Reconcile the attachments with the frames now in the page. Never throws; a nested call (an attach emits at once) does nothing. */
   const syncAttachments = (): void => {
     if (syncing || stopped || startFailed) {
@@ -1753,7 +1777,12 @@ export function createObscuringComposer(opts: {
     try {
       syncedAt = Date.now();
       hookShadowLoads();
-      attachFailed = attachments.sync(attachCandidates());
+      tracked = attachCandidates();
+      shown = [];
+      for (let i = 0; i < tracked.length; i += 1) {
+        shown[i] = shownBy(tracked[i] as ComposerElement);
+      }
+      attachFailed = attachments.sync(tracked);
     } catch (error) {
       attachFailed = true; // unreadable frames: unmasked ones. Fail closed
       reportCompose(error);
@@ -2048,7 +2077,9 @@ export function createObscuringComposer(opts: {
           } catch (error) {
             reportCompose(error);
           }
-          syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
+          if (!framelessLoad(event) || frameMoved()) {
+            syncAttachments(); // a frame finished loading (or was written and closed): its document may be new
+          }
           if (arrived !== undefined) {
             landed(arrived);
           }
@@ -2193,6 +2224,8 @@ export function createObscuringComposer(opts: {
       stopped = true;
       endHold?.();
       pending.clear(); // a strong set: a stopped composer keeps no frame alive
+      tracked = [];
+      shown = [];
       cancelRepeat();
       try {
         unstamp?.();
