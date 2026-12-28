@@ -475,7 +475,64 @@ describe('createFrameList: a clock that stops giving numbers while rows are stil
     const [message, text] = row(1).pair;
     list.add(false, false, [{ ...message, mono: Number.NaN }, text]);
     h.fire();
-    expect(JSON.parse(h.sent[0] as string).at).toBe(100);
+    expect(h.sent.map(seqs)).toEqual([[0], [1]]);
+    expect(JSON.parse(h.sent[1] as string).at).toBe(100);
+  });
+});
+
+describe('createFrameList: a clock that fails while a row is added', () => {
+  const broken: Array<[string, () => number]> = [
+    [
+      'throws',
+      (): number => {
+        throw new Error('page clock');
+      },
+    ],
+    ['gives no number', (): number => Number.NaN],
+    ['gives a BigInt', (): number => 5n as unknown as number],
+    ['gives nothing', (): number => undefined as unknown as number],
+  ];
+  const listWith = (h: Harness, read: () => number) =>
+    createFrameList(h.global, 50, h.sink, FRAME, 1_700_000_000_000, read);
+
+  it.each(
+    broken,
+  )('one that %s when a list opens: the row is kept and has a timer', (_name, bad) => {
+    const h = harness();
+    const list = listWith(h, bad);
+    expect(() => list.add(false, false, row(0).pair)).not.toThrow();
+    expect(h.timers.length).toBe(1);
+    h.fire();
+    expect(h.sent.map(seqs)).toEqual([[0]]);
+  });
+
+  it.each(
+    broken,
+  )('one that %s when a list opens: with the timer swallowed, the next row sends it', (_name, bad) => {
+    const h = harness();
+    let read = bad;
+    const list = listWith(h, () => read());
+    list.add(false, false, row(0).pair);
+    read = () => h.clock.at;
+    list.add(false, false, row(1).pair);
+    expect(h.sent.map(seqs)).toEqual([[0]]);
+    h.fire();
+    expect(h.sent.map(seqs)).toEqual([[0], [1]]);
+  });
+
+  it.each(
+    broken,
+  )('one that %s when the age of the held rows is asked: they go at once, the new row is kept', (_name, bad) => {
+    const h = harness();
+    let read = (): number => h.clock.at;
+    const list = listWith(h, () => read());
+    list.add(false, false, row(0).pair);
+    read = bad;
+    expect(() => list.add(false, false, row(1).pair)).not.toThrow();
+    expect(h.sent.map(seqs)).toEqual([[0]]);
+    expect(h.timers.length).toBe(2);
+    h.fire();
+    expect(h.sent.map(seqs)).toEqual([[0], [1]]);
   });
 });
 

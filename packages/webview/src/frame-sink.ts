@@ -154,7 +154,7 @@ export function createFrameSink(opts: {
     post(raw: string): void {
       pinned ??= find();
       if (pinned === undefined) {
-        const at = clock();
+        const at = neverThrow(clock) as number; // a throwing clock costs the age, not the row
         ring.push({ raw, at });
         if (ring.length > maxBuffer) {
           ring.removeAt(0);

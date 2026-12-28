@@ -94,8 +94,9 @@ export function createFrameList(
       let rows = encodeFrameRow(first[0]);
       if (second) rows += `,${encodeFrameRow(second[0])}`;
       const more = second ? 2 : 1;
-      // A timer the page swallowed: an overdue list leaves with the next row.
-      if (count > 0 && now() - since >= windowMs) flush();
+      // A timer the page swallowed: an overdue list leaves with the next row, and so does one whose age the clock cannot tell. The page owns
+      // that clock: it may cost a time stamp, never a row.
+      if (count > 0 && !neverThrow(() => now() - since < windowMs)) flush();
       if (!timer || away || rows.length > FRAME_LIST_MAX_UNITS || !sink.attached() || hidden()) {
         flush();
         sink.post(first[1]);
@@ -114,7 +115,7 @@ export function createFrameList(
       if (urgent) {
         flush();
       } else if (opens) {
-        since = now();
+        since = neverThrow(now) as number;
         arm();
       }
     },

@@ -169,6 +169,7 @@ describe.each([
         `fetch('/api?leaving').then((r) => r.text()).then(() => { location.href = '/frame?next'; })`,
       )
       .catch(() => undefined);
+    await h.frame.waitForURL(/\/frame\?next$/); // the context can go before `evaluate` answers: that it did navigate is checked here
     await until(() => completes(h.messages), 1);
     expect(h.invalid).toEqual([]);
     await h.context.close();

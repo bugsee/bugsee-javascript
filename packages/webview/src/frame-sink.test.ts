@@ -370,6 +370,21 @@ describe('createFrameSink: a clock the page broke', () => {
     expect(got).toEqual(['held', 'next']);
   });
 
+  it('a row posted before the object exists is held although the clock throws', () => {
+    const got: string[] = [];
+    const global: Record<string, unknown> = {};
+    const sink = createFrameSink({
+      global,
+      transport: 'android',
+      now: broken,
+      setTimeout: () => 1,
+    });
+    expect(() => sink.post('held')).not.toThrow();
+    Object.assign(global, android(got));
+    sink.post('next');
+    expect(got).toEqual(['held', 'next']);
+  });
+
   it.each([
     ['a BigInt', () => 5n],
     ['a Symbol', () => Symbol('x')],
