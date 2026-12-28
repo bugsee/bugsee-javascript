@@ -27,34 +27,37 @@ const isOwnOnly = (list: (o: object) => unknown[]): boolean =>
   answers(() => list(Object.create({ inherited: 1 }) as object).length === 0);
 const ownNames = Object.getOwnPropertyNames;
 const describeOwn = Object.getOwnPropertyDescriptor;
-const define = Object.defineProperty;
-/** Adds to a list by defining the index: an assignment would hand the value to an index setter the page put on `Array.prototype`. */
-const append = <T>(list: T[], value: T): void => {
-  define(list, list.length, {
-    __proto__: null,
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  } as PropertyDescriptor);
+const setPrototype = Object.setPrototypeOf;
+const arrayPrototype = /* @__PURE__ */ Object.getPrototypeOf([]) as object;
+// Our own definitions fill a list by index while it has no prototype: nothing the page put on `Array.prototype` or `Object.prototype` (an index
+// setter, a read-only index) takes a value. A list gets its prototype back before anyone is handed it.
+const opened = <T>(): T[] => {
+  const list: T[] = [];
+  setPrototype(list, null);
+  return list;
+};
+const closed = <T>(list: T[]): T[] => {
+  setPrototype(list, arrayPrototype);
+  return list;
 };
 const ownKeys = (target: object): string[] => {
   const names = ownNames(target);
-  const keys: string[] = [];
+  const keys = opened<string>();
+  let count = 0;
   for (let i = 0; i < names.length; i += 1) {
     const name = names[i] as string;
     // not `propertyIsEnumerable`: Chromium answers false for the indexes of a NodeList
-    if (describeOwn(target, name)?.enumerable) append(keys, name);
+    if (describeOwn(target, name)?.enumerable) keys[count++] = name;
   }
-  return keys;
+  return closed(keys);
 };
 const ownValues = (target: object): unknown[] => {
   const keys = ownKeys(target);
-  const values: unknown[] = [];
+  const values = opened<unknown>();
   for (let i = 0; i < keys.length; i += 1) {
-    append(values, (target as Record<string, unknown>)[keys[i] as string]);
+    values[i] = (target as Record<string, unknown>)[keys[i] as string];
   }
-  return values;
+  return closed(values);
 };
 
 /** A replaced `Array.from` gives nothing, or the iterable itself, for a `Set` or a `Map`'s keys, and drops the mapper. */
@@ -69,17 +72,29 @@ const listFrom = (
   if (map !== undefined && typeof map !== 'function') {
     throw new TypeError('Array.from: the mapper is not a function');
   }
-  const out: unknown[] = [];
+  const out = opened<unknown>();
+  let count = 0;
   const add = (value: unknown): void => {
-    append(out, map === undefined ? value : nativeReflectApply(map, thisArg, [value, out.length]));
+    // called directly where it may be: much faster in JavaScriptCore than `Reflect.apply` or a bound copy
+    out[count] =
+      map === undefined
+        ? value
+        : thisArg === undefined
+          ? map(value, count)
+          : nativeReflectApply(map, thisArg, [value, count]);
+    count += 1;
   };
-  if (typeof (source as Partial<Iterable<unknown>>)[Symbol.iterator] === 'function') {
+  const iterator = (source as { [Symbol.iterator]?: unknown })[Symbol.iterator];
+  if (iterator !== undefined && iterator !== null) {
+    // (throws, as the built-in does, for one that is no function)
     for (const value of source as Iterable<unknown>) add(value);
   } else {
     const list = source as ArrayLike<unknown>;
-    for (let i = 0; i < list.length; i += 1) add(list[i]);
+    const { length } = list;
+    // not `i < length`: a fraction of an index is none
+    for (let i = 0; i + 1 <= length; i += 1) add(list[i]);
   }
-  return out;
+  return closed(out);
 };
 
 export const ObjectKeys: typeof Object.keys = /* @__PURE__ */ isOwnOnly(Object.keys)
@@ -297,9 +312,13 @@ function bindTo(
   ...first: unknown[]
 ): (...args: unknown[]) => unknown {
   return (...rest: unknown[]) => {
-    const args: unknown[] = [];
-    for (let i = 0; i < first.length; i += 1) append(args, first[i]);
-    for (let i = 0; i < rest.length; i += 1) append(args, rest[i]);
+    // nothing in front: the rest array is the argument list
+    if (first.length === 0) return nativeReflectApply(this, receiver, rest);
+    // never handed out, so it needs no prototype back: `apply` reads its length and its indexes
+    const args = opened<unknown>();
+    let count = 0;
+    for (let i = 0; i < first.length; i += 1) args[count++] = first[i];
+    for (let i = 0; i < rest.length; i += 1) args[count++] = rest[i];
     return nativeReflectApply(this, receiver, args);
   };
 }

@@ -597,3 +597,148 @@ describe('JSONStringify where a built-in toJSON is a getter that throws', () => 
     expect(ours).toBe(theirs);
   });
 });
+
+/** Each definition of our own, loaded with the built-in it stands in for replaced. */
+describe('the lists of our own, as the built-ins make them', () => {
+  const sources: [string, () => unknown][] = [
+    ['holes', () => ({ length: 3, 1: 'b' })],
+    ['a length that is a string', () => ({ length: '2', 0: 'a', 1: 'b' })],
+    ['a fraction of a length', () => ({ length: 1.5, 0: 'a', 1: 'b' })],
+    ['a negative length', () => ({ length: -1, 0: 'a' })],
+    ['no length', () => ({ 0: 'a' })],
+    ['a null iterator', () => ({ [Symbol.iterator]: null, length: 1, 0: 'n' })],
+    ['astral characters', () => 'a\u{1F600}'],
+    ['a number', () => 5],
+  ];
+
+  it.each(sources)('ArrayFrom of %s', async (_name, make) => {
+    const { ArrayFrom } = await loadWithOld();
+    const got = ArrayFrom(make() as ArrayLike<unknown>);
+    expect(got).toStrictEqual(realFrom(make() as ArrayLike<unknown>));
+    expect(Object.getPrototypeOf(got)).toBe(Array.prototype);
+  });
+
+  it('ArrayFrom refuses an iterator that is no function', async () => {
+    const { ArrayFrom } = await loadWithOld();
+    const source = { [Symbol.iterator]: 1, length: 1 } as unknown as Set<number>;
+    expect(() => ArrayFrom(source)).toThrow(TypeError);
+  });
+
+  it('ArrayFrom reads the length once, and closes the iterator when the mapper throws', async () => {
+    const { ArrayFrom } = await loadWithOld();
+    const growing = { length: 1, 0: 'a' };
+    expect(
+      ArrayFrom(growing, (x) => {
+        growing.length = 3;
+        return x;
+      }),
+    ).toEqual(['a']);
+    let closed = 0;
+    const endless = {
+      [Symbol.iterator]: () => ({
+        next: () => ({ done: false, value: 1 }),
+        return: () => {
+          closed += 1;
+          return { done: true, value: undefined };
+        },
+      }),
+    };
+    expect(() =>
+      ArrayFrom(endless, () => {
+        throw new Error('stop');
+      }),
+    ).toThrow('stop');
+    expect(closed).toBe(1);
+  });
+
+  it('a mapper is handed the value and the index, and nothing else', async () => {
+    const { ArrayFrom } = await loadWithOld();
+    const map = (...args: unknown[]): unknown => args;
+    expect(ArrayFrom(new Set(['a', 'b']), map)).toStrictEqual([
+      ['a', 0],
+      ['b', 1],
+    ]);
+    const withThis = function (this: { k: number }, ...args: unknown[]): unknown {
+      return [this.k, ...args];
+    };
+    expect(ArrayFrom(['a', 'b'], withThis, { k: 7 })).toStrictEqual([
+      [7, 'a', 0],
+      [7, 'b', 1],
+    ]);
+  });
+
+  describe.each([
+    ['Array', Array.prototype],
+    ['Object', Object.prototype],
+  ] as const)('with an index taken on %s.prototype', (_name, host) => {
+    const taken: unknown[] = [];
+    const takeIndex = (kind: 'setter' | 'read-only'): void => {
+      Object.defineProperty(
+        host,
+        '1',
+        kind === 'setter'
+          ? { configurable: true, set: (value: unknown) => taken.push(value) }
+          : { configurable: true, writable: false, value: 'theirs' },
+      );
+      restores.push(() => {
+        delete (host as unknown as Holder)['1'];
+      });
+    };
+
+    it.each([
+      'setter',
+      'read-only',
+    ] as const)('a %s does not get or keep any value of ours', async (kind) => {
+      replace(Function.prototype, 'bind', oldBind);
+      const { ArrayFrom, ObjectKeys, ObjectValues, FunctionPrototypeBind } = await loadWithOld();
+      const seen: unknown[] = [];
+      const send = (...args: unknown[]): void => {
+        seen.push(args);
+      };
+      const bound = FunctionPrototypeBind.call(send, null, 'first') as (x: string) => void;
+      const set = new Set(['x', 'y']);
+      const object = { a: 'x', b: 'y' };
+      taken.length = 0;
+      takeIndex(kind);
+      const results = [ArrayFrom(set), ObjectKeys(object), ObjectValues(object)];
+      bound('second');
+      const own = results.map((list) => Object.getOwnPropertyDescriptor(list, 1)?.value);
+      const argument = Object.getOwnPropertyDescriptor(seen[0] as object, 1)?.value;
+      for (const restore of restores.splice(-1)) restore();
+      expect(own).toEqual(['y', 'b', 'y']);
+      expect(argument).toBe('second');
+      expect(taken).toEqual([]);
+    });
+
+    it('also one the mapper installs on the way', async () => {
+      const { ArrayFrom } = await loadWithOld();
+      taken.length = 0;
+      const got = ArrayFrom(new Set(['x', 'y']), (value, index) => {
+        if (index === 0) takeIndex('setter');
+        return value;
+      });
+      const second = Object.getOwnPropertyDescriptor(got, 1)?.value;
+      for (const restore of restores.splice(-1)) restore();
+      expect(second).toBe('y');
+      expect(taken).toEqual([]);
+    });
+  });
+
+  it('keys and values are plain arrays', async () => {
+    const { ObjectKeys, ObjectValues } = await loadWithOld();
+    expect(Object.getPrototypeOf(ObjectKeys({ a: 1 }))).toBe(Array.prototype);
+    expect(Object.getPrototypeOf(ObjectValues({ a: 1 }))).toBe(Array.prototype);
+  });
+
+  it('a bound method with nothing in front gets the arguments of the call', async () => {
+    replace(Function.prototype, 'bind', oldBind);
+    vi.resetModules();
+    const { FunctionPrototypeBind: bind } = await import('./intrinsics');
+    function send(this: { id: number }, ...args: unknown[]): unknown[] {
+      return [this.id, ...args];
+    }
+    const bound = bind.call(send, { id: 3 }) as (...a: unknown[]) => unknown[];
+    expect(bound('b', undefined)).toStrictEqual([3, 'b', undefined]);
+    expect(bound()).toStrictEqual([3]);
+  });
+});
