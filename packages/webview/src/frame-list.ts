@@ -109,7 +109,8 @@ export function createFrameList(
       held += opens ? rows : `,${rows}`;
       count += more;
       ends ||= rowEnds;
-      last = (second ?? first)[0].mono;
+      const { mono } = (second ?? first)[0];
+      if (NumberIsFinite(mono)) last = mono;
       if (urgent) {
         flush();
       } else if (opens) {

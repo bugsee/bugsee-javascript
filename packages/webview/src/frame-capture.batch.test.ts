@@ -271,6 +271,18 @@ describe('startFrameCapture with `frameBatchMs`', () => {
     h.capture.stop();
   });
 
+  it('a `Date.now` the page breaks while rows are held: the list still leaves, nothing thrown', async () => {
+    g.fetch = respond(200);
+    const h = batching({ captureBodies: false });
+    await call();
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      throw new Error('page date');
+    });
+    expect(() => h.timers[0]?.()).not.toThrow();
+    expect(h.parsed().map((m) => [m.k, m.e?.length])).toEqual([['frames', 2]]);
+    h.capture.stop();
+  });
+
   it('stop sends what is held', async () => {
     g.fetch = respond(200);
     const h = batching();

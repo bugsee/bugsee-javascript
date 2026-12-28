@@ -182,7 +182,7 @@ Native may negotiate 1 when it does not know 2; the top-frame kinds are unchange
 
 **Opt-in.** `capture.frameBatchMs`, 1 to 250 (50 suggested). Absent or 0: the `frame` messages of 3.3, byte for byte. Native passes it only when it reads `frames`, so `b` stays 2.
 
-**Wire.** `{"b":2,"k":"frames","f":..,"t":"network","o":..,"at":..,"end":true,"e":[{"s":..,"ts":..,"mono":..,"red":..,"p":{..}},..]}`. The shared members once; 1 to 64 rows, at most 200,000 UTF-16 units, in send order. `at` is `performance.now()` at posting; a `resource` row takes its age from `at`. `end` is true when some row ends a request (`complete`, `error`, `abort`, `close`), absent otherwise, and before `e`. **`f`, `at` and `end` are the frame's own claims and carry no trust**: `end` may choose a priority, never lift a limit.
+**Wire.** `{"b":2,"k":"frames","f":..,"t":"network","o":..,"at":..,"end":true,"e":[{"s":..,"ts":..,"mono":..,"red":..,"p":{..}},..]}`. The shared members once; 1 to 64 rows in send order, the content of `e` at most 200,000 UTF-16 units (the envelope, under 200 units, comes on top: a native cap on the whole message must allow for it). `at` is `performance.now()` at posting; a `resource` row takes its age from `at`. `end` is true when some row ends a request (`complete`, `error`, `abort`, `close`), absent otherwise, and before `e`. **`f`, `at` and `end` are the frame's own claims and carry no trust**: `end` may choose a priority, never lift a limit.
 
 **Flush.** After the window; when the next row would exceed a limit; right after an `error` row or a `status` of 400 or higher (itself included), since native may open a report on it; on `pagehide`; when the document becomes hidden; on `stop`; and, if the timer never fired, with the first row after the window.
 

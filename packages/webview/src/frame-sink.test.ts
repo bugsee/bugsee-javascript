@@ -339,3 +339,33 @@ describe('createFrameSink: a buffered row older than 4 s is dropped, never sent 
     expect(attempts).toBe(2);
   });
 });
+
+describe('createFrameSink: a clock the page broke', () => {
+  const broken = () => {
+    throw new Error('page date');
+  };
+
+  it('with nothing held it is not read: the post goes through', () => {
+    const got: string[] = [];
+    const sink = createFrameSink({ global: android(got), transport: 'android', now: broken });
+    expect(() => sink.post('a')).not.toThrow();
+    expect(got).toEqual(['a']);
+  });
+
+  it('a held row of unknown age is sent, not dropped, and nothing is thrown', () => {
+    const got: string[] = [];
+    const global: Record<string, unknown> = {};
+    let read = () => 0;
+    const sink = createFrameSink({
+      global,
+      transport: 'android',
+      now: () => read(),
+      setTimeout: () => 1,
+    });
+    sink.post('held');
+    read = broken;
+    Object.assign(global, android(got));
+    expect(() => sink.post('next')).not.toThrow();
+    expect(got).toEqual(['held', 'next']);
+  });
+});

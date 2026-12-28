@@ -465,6 +465,20 @@ describe('createFrameList: a clock the page broke after rows were held', () => {
   });
 });
 
+describe('createFrameList: a clock that stops giving numbers while rows are still added', () => {
+  it('`at` stays the newest usable `mono`', () => {
+    const h = harness();
+    let read = (): number => h.clock.at;
+    const list = createFrameList(h.global, 50, h.sink, FRAME, 1_700_000_000_000, () => read());
+    list.add(false, false, row(0).pair);
+    read = () => Number.NaN;
+    const [message, text] = row(1).pair;
+    list.add(false, false, [{ ...message, mono: Number.NaN }, text]);
+    h.fire();
+    expect(JSON.parse(h.sent[0] as string).at).toBe(100);
+  });
+});
+
 describe('createFrameList: page lifecycle', () => {
   it('listens at the capture phase', () => {
     const h = harness();
