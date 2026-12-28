@@ -642,7 +642,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
     mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
     if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
-      mem.evictedUnder.delete(oldestOf(mem, 'evictedUnder', oldest)?.[0]); // (run out only if `delete` does nothing) // bounded: past this the oldest trace is let go
+      mem.evictedUnder.delete(oldestOf(mem, 'evictedUnder', oldest)?.[0]); // bounded: past this the oldest trace is let go (runs out only if `delete` does nothing)
     }
   }
 };
