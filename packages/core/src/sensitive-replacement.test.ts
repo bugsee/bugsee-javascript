@@ -3717,4 +3717,24 @@ describe('the evicted books give up their oldest without a new iterator per evic
     }
     expect(rememberedReplacementCount()).toBe(64 + 1024 + 1024);
   });
+
+  it('a page that later makes a Map iterator step twice at a time gets no throw and no extra growth', () => {
+    const proto = Object.getPrototypeOf(new Map().keys()) as { next: (this: unknown) => unknown };
+    const real = proto.next;
+    const batches = Array.from({ length: 4 }, () => empties(3000));
+    proto.next = function () {
+      Reflect.apply(real, this, []);
+      return Reflect.apply(real, this, []);
+    };
+    try {
+      const counts = batches.map((nodes) => {
+        addEach(nodes);
+        return rememberedReplacementCount();
+      });
+      // what a fresh iterator per eviction gives: the books skip entries (every walk of a Map does), the evictions lose none
+      expect(counts).toEqual([3000, 4298, 4673, 4861]);
+    } finally {
+      proto.next = real;
+    }
+  });
 });
