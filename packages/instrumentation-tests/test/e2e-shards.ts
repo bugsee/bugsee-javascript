@@ -9,7 +9,7 @@ import times from './e2e-times.json' with { type: 'json' };
 export const WORKERS = 3;
 
 /** Jobs per group. */
-export const GROUPS = { serial: 13, parallel: 5 };
+export const GROUPS = { serial: 13, parallel: 6 };
 
 /** Measured seconds per file, from the job logs; it only balances the shards. A file without an entry counts as DEFAULT_S. */
 export const TIMES: Readonly<Record<string, number>> = times;
@@ -150,6 +150,16 @@ function pack(files: string[], count: number, times: Readonly<Record<string, num
     bin.load += seconds(file);
   }
   return bins.map((b) => b.files);
+}
+
+/** A shard's test files in the order they are to start: the longest first, so no long one is left to run alone at the end. */
+export function longestFirst<T extends { moduleId: string }>(
+  specs: readonly T[],
+  times: Readonly<Record<string, number>> = TIMES,
+): T[] {
+  const seconds = (s: T): number =>
+    times[s.moduleId.slice(s.moduleId.lastIndexOf('test/'))] ?? DEFAULT_S;
+  return [...specs].sort((a, b) => seconds(b) - seconds(a));
 }
 
 export function planShards(

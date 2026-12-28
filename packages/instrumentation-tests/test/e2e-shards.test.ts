@@ -6,6 +6,7 @@ import {
   AMPLE,
   DEFAULT_S,
   GROUPS,
+  longestFirst,
   planShards,
   SERIAL,
   shardIds,
@@ -83,6 +84,18 @@ describe('the e2e shard plan', () => {
     expect(bounded.length).toBeGreaterThan(50);
     for (const file of bounded)
       expect(file in SERIAL || file in AMPLE, `${file}: add it to SERIAL or AMPLE`).toBe(true);
+  });
+
+  // Vitest has no timings on a fresh runner: left to itself it may start the longest file of a parallel shard last.
+  it('starts the files of a shard longest first, an untimed one by the default', () => {
+    const times = { 'test/a.e2e.ts': 10, 'test/c.e2e.ts': 100 };
+    const specs = ['a', 'b', 'c'].map((n) => ({ moduleId: `/r/pkg/test/${n}.e2e.ts` }));
+    expect(longestFirst(specs, times).map((s) => s.moduleId.slice(-9))).toEqual([
+      'c.e2e.ts'.padStart(9, '/'),
+      'b.e2e.ts'.padStart(9, '/'),
+      'a.e2e.ts'.padStart(9, '/'),
+    ]);
+    expect(specs.map((s) => s.moduleId.at(-8))).toEqual(['a', 'b', 'c']); // the input is not reordered
   });
 
   it('answers a shard by name, ignores other names, and refuses a wrong instrumentation name', () => {

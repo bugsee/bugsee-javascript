@@ -1,6 +1,7 @@
 import { readdirSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
-import { shardOf } from './test/e2e-shards.ts';
+import { BaseSequencer, type TestSpecification } from 'vitest/node';
+import { longestFirst, shardOf } from './test/e2e-shards.ts';
 
 // In CI each instrumentation job names its shard (test/e2e-shards.ts). Without one, everything runs, one file after another.
 const shard = shardOf(
@@ -16,6 +17,12 @@ const shard = shardOf(
 // `pnpm test:e2e`. Generous timeouts cover process spin-up + the deliberate hang/profile windows; the
 // per-runtime suites spawn their processes sequentially (one beforeAll at a time), and a shard that holds one runs its
 // files one after another, so the spawned runtimes never contend for CPU (which would skew the hang watchdog).
+class LongestFirst extends BaseSequencer {
+  override async sort(specs: TestSpecification[]): Promise<TestSpecification[]> {
+    return longestFirst(specs);
+  }
+}
+
 export default defineConfig({
   test: {
     environment: 'node',
@@ -23,6 +30,6 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 60_000,
     fileParallelism: (shard?.workers ?? 1) > 1,
-    ...(shard ? { maxWorkers: shard.workers } : {}),
+    ...(shard ? { maxWorkers: shard.workers, sequence: { sequencer: LongestFirst } } : {}),
   },
 });

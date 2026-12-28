@@ -414,6 +414,10 @@ jobs:
             package: '@bugsee/instrumentation-tests'
             args: ''
             browsers: chromium firefox webkit
+          - shard: instrumentation-parallel-6
+            package: '@bugsee/instrumentation-tests'
+            args: ''
+            browsers: chromium firefox webkit
           - shard: nextjs-source-maps-1
             package: '@bugsee/nextjs-e2e'
             args: test/source-maps.1.e2e.ts
