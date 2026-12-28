@@ -10,6 +10,9 @@ import { hostRead } from './host-read';
 //   timezone    {timeZone?, utcOffsetMinutes?, previous}  Intl time zone id + UTC offset (minutes, positive east).
 //               No browser event exists, so it is RE-READ on a slow timer (default 60 s; ticks while the page is hidden
 //               are skipped) and on visibility -> visible. CHANGE-ONLY like `language` (a DST shift is an offset change).
+//               The FIRST reading takes the offset only: the zone id is the process's first `Intl` use (about 9 ms on a
+//               slowed CPU, #942), so it is read after `load` when the browser is idle, or as soon as `current()` or a
+//               refresh asks for it. Filling it in is not a change.
 //   hints       (read ONLY when `observeHints` is set: nothing consumes it, so the browser source never sets it)
 //               {cookiesEnabled?, secureContext?, crossOriginIsolated?, serviceWorkerControlled?, automation?,
 //               doNotTrack?, globalPrivacyControl?}   SNAPSHOT: emitted for the first reading of this tracker and on
@@ -95,6 +98,7 @@ export interface EnvironmentTimers {
 }
 interface DocumentLike {
   readonly visibilityState?: string;
+  readonly readyState?: string;
   addEventListener?(type: string, listener: () => void): void;
   removeEventListener?(type: string, listener: () => void): void;
 }
@@ -119,6 +123,11 @@ export interface EnvironmentEnv {
   timeZoneId?: () => unknown;
   /** UTC offset in minutes, positive east; default `-new Date().getTimezoneOffset()`. */
   utcOffsetMinutes?: () => unknown;
+  /**
+   * Run a task that can wait, returning its cancel. Default: after `load` (when `document.readyState` says it is still to
+   * come), then `requestIdleCallback`, or a timer where there is none.
+   */
+  whenIdle?: (task: () => void) => () => void;
   /** Permission names to query (default {@link DEFAULT_PERMISSION_NAMES}). */
   permissionNames?: readonly string[];
   /** Run the private-mode heuristic. Default false at THIS level (the browser launch turns it on, see the header). */
@@ -143,6 +152,9 @@ export const DEFAULT_PERMISSION_NAMES: readonly string[] = [
   'idle-detection',
 ];
 const DEFAULT_INTERVAL_MS = 60_000;
+/** The longest an idle task waits for an idle period, and the delay where the browser has no `requestIdleCallback`. */
+const IDLE_TIMEOUT_MS = 5_000;
+const IDLE_FALLBACK_MS = 1_000;
 /** A storage quota below this suggests a private window (Chromium gives incognito a small fixed quota). */
 export const PRIVATE_QUOTA_BELOW_BYTES = 120 * 1024 * 1024;
 /** A storage quota at or above this suggests a normal window. Between the two the answer is `unknown`. */
@@ -152,6 +164,10 @@ const PRIVATE_MODE_METHOD = 'storage-quota';
 const globalScope = globalThis as unknown as {
   setInterval(callback: () => void, ms: number): unknown;
   clearInterval(handle: unknown): void;
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  requestIdleCallback?(callback: () => void, options: { timeout: number }): unknown;
+  cancelIdleCallback?(handle: unknown): void;
   Intl: { DateTimeFormat(): { resolvedOptions(): { timeZone?: unknown } } };
   Date: new () => { getTimezoneOffset(): number };
 };
@@ -162,6 +178,39 @@ const defaultTimers: EnvironmentTimers = {
 const defaultTimeZoneId = (): unknown =>
   globalScope.Intl.DateTimeFormat().resolvedOptions().timeZone;
 const defaultUtcOffset = (): unknown => -new globalScope.Date().getTimezoneOffset();
+
+const idle = (task: () => void): (() => void) => {
+  if (globalScope.requestIdleCallback !== undefined) {
+    const handle = globalScope.requestIdleCallback(task, { timeout: IDLE_TIMEOUT_MS });
+    return () => globalScope.cancelIdleCallback?.(handle);
+  }
+  const handle = globalScope.setTimeout(task, IDLE_FALLBACK_MS);
+  return () => globalScope.clearTimeout(handle);
+};
+
+// After `load`, so the task is not moved from the launch into the page's own loading.
+const idleAfterLoad = (
+  env: EnvironmentEnv,
+  task: () => void,
+  onError: (error: unknown) => void,
+): (() => void) => {
+  const target = asTarget(env.window);
+  if (env.document?.readyState === undefined || env.document.readyState === 'complete') {
+    return idle(task);
+  }
+  if (typeof target?.addEventListener !== 'function') return idle(task);
+  let cancel = (): void => target.removeEventListener?.('load', onLoad);
+  const onLoad = (): void => {
+    try {
+      cancel();
+      cancel = idle(task);
+    } catch (error) {
+      onError(error); // inside the page's `load` dispatch: never an uncaught error of the page
+    }
+  };
+  target.addEventListener('load', onLoad);
+  return () => cancel();
+};
 
 // Key-order-insensitive structural form (objects with sorted keys, arrays in order): two readings holding the same
 // values are the same reading however their keys were assembled.
@@ -188,6 +237,9 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
   /** Retained across deactivation (see the retention rule). */
   #language: LanguageInfo | undefined;
   #timeZone: TimeZoneInfo | undefined;
+  /** The zone id has not been read yet (the first reading took the offset only). */
+  #zonePending = false;
+  #cancelZone: (() => void) | undefined;
   #hints: EnvironmentHints | undefined;
   #permissions: PermissionStates | undefined;
   #private: PrivateModeResult | undefined;
@@ -263,13 +315,33 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
 
   /** The latest readings (each omitted until read). Retained after the last unsubscribe. */
   current(): EnvironmentSnapshot {
-    return {
+    const snapshot: EnvironmentSnapshot = {
       ...(this.#language !== undefined ? { language: this.#language } : {}),
-      ...(this.#timeZone !== undefined ? { timeZone: this.#timeZone } : {}),
       ...(this.#hints !== undefined ? { hints: this.#hints } : {}),
       ...(this.#permissions !== undefined ? { permissions: this.#permissions } : {}),
       ...(this.#private !== undefined ? { privateMode: this.#private } : {}),
     };
+    if (this.#zonePending && this.#running) {
+      // Read only for a caller that reads it: asking for another stage must not pay for the zone id.
+      const mine = this.#epoch;
+      const held = this.#timeZone;
+      let answered: TimeZoneInfo | undefined;
+      Object.defineProperty(snapshot, 'timeZone', {
+        enumerable: true,
+        get: () => {
+          if (answered !== undefined) return answered;
+          // Not after a stop, a reset or a re-attach: a reading stored then would become the baseline a restart compares
+          // with, or fill in a later attachment. Each of them releases, which moves the epoch.
+          if (this.#epoch !== mine) return held;
+          if (this.#zonePending) this.#publishTimeZone();
+          answered = this.#timeZone;
+          return answered;
+        },
+      });
+    } else if (this.#timeZone !== undefined) {
+      snapshot.timeZone = this.#timeZone;
+    }
+    return snapshot;
   }
 
   /** Test/teardown: forget every reading, release listeners and timer, ignore anything in flight. */
@@ -279,6 +351,7 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
     this.#release();
     this.#language = undefined;
     this.#timeZone = undefined;
+    this.#zonePending = false;
     this.#hints = undefined;
     this.#permissions = undefined;
     this.#private = undefined;
@@ -304,7 +377,15 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
       if (this.#visibility() === 'visible') this.#refresh();
     });
     this.#arm();
-    this.#refresh();
+    // Only a first reading waits. With one retained there is something to compare, so a restart reads the whole zone.
+    if (this.#timeZone === undefined) {
+      this.#publishLanguage();
+      this.#publishTimeZone(false);
+      this.#publishHints();
+      this.#deferZone();
+    } else {
+      this.#refresh();
+    }
     this.#queryPermissions();
     this.#detectPrivateMode();
   }
@@ -345,6 +426,35 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
       report(error);
     });
     return failed ? retained : value;
+  }
+
+  #deferZone(): void {
+    if (!this.#running) return; // a listener of the reading above unsubscribed
+    const mine = this.#epoch;
+    const task = (): void => {
+      try {
+        // the epoch: a task whose cancel failed, run after a stop, a reset or a re-attach, reads nothing
+        if (this.#epoch === mine && this.#zonePending) this.#publishTimeZone();
+      } catch (error) /* v8 ignore next 3 -- defense in depth: the read and the emitter are already guarded */ {
+        this.#onError(error);
+      }
+    };
+    try {
+      this.#cancelZone =
+        this.#env.whenIdle?.(task) ?? idleAfterLoad(this.#env, task, (e) => this.#onError(e));
+    } catch (error) {
+      this.#onError(error); // no way to wait: the next refresh or `current()` reads it
+    }
+  }
+
+  #cancelDeferredZone(): void {
+    const cancel = this.#cancelZone;
+    this.#cancelZone = undefined;
+    try {
+      cancel?.();
+    } catch (error) {
+      this.#onError(error);
+    }
   }
 
   #listen(target: Partial<TargetLike> | undefined, type: string, run: () => void): void {
@@ -402,6 +512,7 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
       }
     }
     this.#releaseStatuses();
+    this.#cancelDeferredZone();
     const timer = this.#timer;
     this.#timer = undefined;
     if (timer !== undefined) {
@@ -463,11 +574,11 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
     }
   }
 
-  #readTimeZone(report: (error: unknown) => void): TimeZoneInfo | undefined {
+  #readTimeZone(report: (error: unknown) => void, withId: boolean): TimeZoneInfo | undefined {
     const kept = this.#timeZone;
-    const timeZone = nonEmpty(
-      this.#field(report, this.#env.timeZoneId ?? defaultTimeZoneId, kept?.timeZone),
-    );
+    const timeZone = withId
+      ? nonEmpty(this.#field(report, this.#env.timeZoneId ?? defaultTimeZoneId, kept?.timeZone))
+      : undefined;
     const offset = this.#field(
       report,
       this.#env.utcOffsetMinutes ?? defaultUtcOffset,
@@ -482,12 +593,18 @@ export class EnvironmentTracker extends InterceptorBase<EnvironmentEvents> {
     return Object.keys(info).length === 0 ? undefined : info;
   }
 
-  #publishTimeZone(): void {
-    const next = this.#streak('timezone', (report) => this.#readTimeZone(report));
+  #publishTimeZone(withId = true): void {
+    const filling = withId && this.#zonePending; // the first read of the id
+    // Cleared before the read: a `current()` from inside it must not read again.
+    this.#zonePending = !withId;
+    if (withId) this.#cancelDeferredZone(); // read now: the task has nothing left to do
+    const next = this.#streak('timezone', (report) => this.#readTimeZone(report, withId));
     if (next === undefined) return;
     const previous = this.#timeZone;
     this.#timeZone = next;
-    if (previous !== undefined && !same(previous, next)) {
+    if (previous === undefined || same(previous, next)) return;
+    // The first read of the id is not a change; only the offset could be compared until then.
+    if (!filling || previous.utcOffsetMinutes !== next.utcOffsetMinutes) {
       this.emit('timezone', { ...next, previous });
     }
   }
@@ -781,6 +898,7 @@ function seamsOf(
     ...pick(env, previous, 'intervalMs', onError),
     ...pick(env, previous, 'timeZoneId', onError),
     ...pick(env, previous, 'utcOffsetMinutes', onError),
+    ...pick(env, previous, 'whenIdle', onError),
     ...pick(env, previous, 'permissionNames', onError),
     ...pick(env, previous, 'detectPrivateMode', onError),
     ...pick(env, previous, 'observeHints', onError),

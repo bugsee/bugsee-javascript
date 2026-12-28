@@ -64,6 +64,7 @@ const json = (value: unknown): Uint8Array => new TextEncoder().encode(JSONString
 
 const clients: Bugsee[] = [];
 afterEach(async () => {
+  delete (globalThis as { requestIdleCallback?: unknown }).requestIdleCallback;
   await Promise.all(clients.splice(0).map((c) => c.stop(0)));
   resetBrowserDeviceIdCache();
   vi.clearAllMocks();
@@ -108,6 +109,8 @@ interface Harness {
 }
 
 async function boot(extra: Partial<BugseeLaunchOptions> = {}): Promise<Harness> {
+  // The environment tracker reads the zone id when idle (#942): run at once, so these tests count only the replay wait's timers.
+  Object.assign(globalThis, { requestIdleCallback: (task: () => void) => void task() });
   const puts: Uint8Array[] = [];
   const transport: NonNullable<BugseeLaunchOptions['transport']> = async (url, options) => {
     if (url.endsWith('/v2/sessions'))

@@ -1417,6 +1417,8 @@ describe('createBrowserSystemEventsSource', () => {
         },
         clearInterval: () => {},
       };
+      // The zone id is read when idle (#942): at once here, as it long has been by the slow tick in a page.
+      vi.stubGlobal('requestIdleCallback', (task: () => void) => void task());
       try {
         // opted out: language/timezone on, private mode off
         const a = activate({
@@ -1457,6 +1459,7 @@ describe('createBrowserSystemEventsSource', () => {
         b.off();
       } finally {
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
         resetEnvironmentTracker({ window: win });
       }
     });
