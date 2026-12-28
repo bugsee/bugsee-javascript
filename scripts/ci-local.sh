@@ -23,6 +23,8 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
+# CI names a shard per job; one left in the environment would run that shard alone and report the whole gate as passed.
+unset E2E_SHARD
 
 RUN_E2E=0
 FORCE=""

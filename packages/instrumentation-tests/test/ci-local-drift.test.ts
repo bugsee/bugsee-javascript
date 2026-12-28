@@ -192,6 +192,11 @@ describe('scripts/ci-local.sh runs what the CI `check` and `e2e` gates run', () 
     );
   });
 
+  it('drops an inherited `E2E_SHARD`, which would narrow its e2e run to one shard and still pass', () => {
+    const run = script.indexOf('pnpm exec turbo run test:e2e');
+    expect(script.slice(0, run)).toMatch(/^unset E2E_SHARD$/m);
+  });
+
   it('its e2e part installs the browsers CI installs: the union of the shards, which is also the installer default', () => {
     const ci = shardBrowsers(yaml);
     const fallback = read('scripts/ci-install-playwright.sh')
