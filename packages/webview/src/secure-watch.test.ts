@@ -925,6 +925,20 @@ describe('a page that broke Map iteration (#913)', () => {
 });
 
 // #953: the observers delay a field's mask while its document scrolls, and every scroll event collects anyway.
+describe('sync() answers whether anything moved', () => {
+  it('for a new element and a changed rect, not for the same one', () => {
+    const { watch } = make();
+    const el = element(rect(20));
+    expect(watch.sync(new Map([[el, el.box]]))).toBe(true);
+    expect(watch.sync(new Map([[el, el.box]]))).toBe(false);
+    el.box = rect(40);
+    expect(watch.sync(new Map([[el, el.box]]))).toBe(true);
+    expect(watch.sync(new Map())).toBe(false);
+    expect(watch.sync(new Map())).toBe(false);
+    watch.stop();
+  });
+});
+
 describe('hold(): a scroll of the document itself', () => {
   const setup = (extra: Record<string, unknown> = {}) => {
     const settled = vi.fn();

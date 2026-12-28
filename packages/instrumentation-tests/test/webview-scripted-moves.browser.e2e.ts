@@ -77,6 +77,10 @@ interface Area {
   bottom: number;
 }
 
+/** How late a moved field's post may be: a collection arms its observers ARM_MS (100) later, a hold lasts HOLD_MS (100) and a frame is
+ *  waited for at most 100 ms. What the page itself stood still is added: nothing was painted then either. */
+const LATE_MS = 300;
+
 /** One area, on the field's rect (WebKit rounds a sub-frame's by a fraction of a pixel). */
 function follows(areas: Area[], expected: Area): void {
   expect(areas).toHaveLength(1);
@@ -109,12 +113,25 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       const w = window as unknown as {
         __posts: string[];
         __observers: number;
+        __observing: Set<unknown>;
+        __trace: [number, string][];
         BugseeBridge: { post(s: string): void };
       };
       w.__posts = [];
-      w.BugseeBridge = { post: (s) => w.__posts.push(s) };
+      // what a failed wait prints: every post and every observer step, on the clock all frames of the page share
+      w.__trace = [];
+      const note = (what: string): void => {
+        w.__trace.push([performance.timeOrigin + performance.now(), what]);
+      };
+      w.BugseeBridge = {
+        post: (s) => {
+          w.__posts.push(s);
+          if (s.includes('"k":"secure"')) note(`post ${s}`);
+        },
+      };
       const Real = window.IntersectionObserver;
       w.__observers = 0;
+      w.__observing = new Set();
       // the layout reads are counted by a wrapper the bundle takes at load (it keeps the method it found, #907)
       const counted = window as unknown as { __reads: number };
       counted.__reads = 0;
@@ -124,9 +141,25 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         return read.call(this);
       };
       window.IntersectionObserver = class extends Real {
-        constructor(...args: ConstructorParameters<typeof Real>) {
-          super(...args);
+        readonly id: number;
+        constructor(...[callback, options]: ConstructorParameters<typeof Real>) {
+          super((entries, observer) => {
+            const tops = entries.map((e) => `${e.boundingClientRect.top}:${e.intersectionRatio}`);
+            note(`observer ${this.id} reports ${tops.join()}`);
+            callback(entries, observer);
+          }, options);
           w.__observers += 1;
+          this.id = w.__observers;
+        }
+        override observe(target: Element): void {
+          w.__observing.add(this);
+          note(`observer ${this.id} observes ${target.id || target.tagName}`);
+          super.observe(target);
+        }
+        override disconnect(): void {
+          if (w.__observing.has(this)) note(`observer ${this.id} off`);
+          w.__observing.delete(this);
+          super.disconnect();
         }
       };
     });
@@ -209,19 +242,96 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       const rect =
         "const r = R.getElementById('f').getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom }";
       const before = (await run(rect)) as Area;
-      await run(test.act);
-      await page.waitForTimeout(600);
-      const now = (await run(rect)) as Area;
-      expect(now).not.toEqual(before); // the act really moves or resizes the field
+      // a timer, not a frame loop: asking for frames would itself make the engine render, and could hide a missed move
+      await page.evaluate(() => {
+        const w = window as unknown as { __stall: number; __ticker: number };
+        let last = performance.now();
+        w.__stall = 0;
+        w.__ticker = window.setInterval(() => {
+          w.__stall = Math.max(w.__stall, performance.now() - last - 10);
+          last = performance.now();
+        }, 10);
+      });
+      const from = await page.evaluate(
+        () => (window as unknown as { __posts: string[] }).__posts.length,
+      );
+      const acted = (await run(
+        `const at = performance.timeOrigin + performance.now(); ${test.act}; return at`,
+      )) as number;
       const [x, y] = framed ? [50, 80] : [0, 0];
-      const expected = {
-        top: now.top + y,
-        left: now.left + x,
-        right: now.right + x,
-        bottom: now.bottom + y,
-      };
-      follows(await pushed(page), expected);
-      follows(await pulled(page), expected);
+      let expected: Area | undefined;
+      try {
+        await page.waitForFunction(
+          (n) => (window as unknown as { __posts: string[] }).__posts.length > n,
+          from,
+          { timeout: 5000 },
+        );
+        const now = (await run(rect)) as Area;
+        expect(now).not.toEqual(before); // the act really moves or resizes the field
+        expected = {
+          top: now.top + y,
+          left: now.left + x,
+          right: now.right + x,
+          bottom: now.bottom + y,
+        };
+        const at = async (): Promise<number> => {
+          const trace = await page.evaluate(
+            () => (window as unknown as { __trace: [number, string][] }).__trace,
+          );
+          for (const [time, what] of trace) {
+            if (time < acted || !what.startsWith('post ')) continue;
+            const message = JSON.parse(what.slice(5)) as { k?: string; p?: unknown };
+            if (message.k !== 'secure') continue;
+            const p = typeof message.p === 'string' ? JSON.parse(message.p) : message.p;
+            const areas = p as Area[];
+            const near = (['top', 'left', 'right', 'bottom'] as const).every(
+              (side) => Math.abs((areas[0]?.[side] ?? Number.NaN) - (expected as Area)[side]) < 1,
+            );
+            if (areas.length === 1 && near) return time - acted;
+          }
+          return Number.POSITIVE_INFINITY;
+        };
+        await expect
+          .poll(at, { timeout: 5000, interval: 25, message: 'the moved field was never posted' })
+          .toBeLessThan(Number.POSITIVE_INFINITY);
+        const stall = await page.evaluate(() => (window as unknown as { __stall: number }).__stall);
+        expect(await at(), 'ms from the move to its post').toBeLessThan(LATE_MS + stall);
+        follows(await pushed(page), expected);
+        follows(await pulled(page), expected);
+      } catch (error) {
+        const state = await page.evaluate(() => {
+          const w = window as unknown as {
+            __trace: [number, string][];
+            __observing: Set<unknown>;
+            __stall: number;
+          };
+          return new Promise<object>((resolve) => {
+            let frames = 0;
+            const count = (): void => {
+              frames += 1;
+              requestAnimationFrame(count);
+            };
+            requestAnimationFrame(count);
+            setTimeout(
+              () =>
+                resolve({
+                  observing: w.__observing.size,
+                  longestStall: w.__stall,
+                  framesIn200ms: frames,
+                  trace: w.__trace,
+                }),
+              200,
+            );
+          });
+        });
+        const trace = (state as { trace: [number, string][] }).trace.map(
+          ([time, what]) => `${Math.round(time - acted)} ${what}`,
+        );
+        throw new Error(
+          `${(error as Error).message}\nexpected ${JSON.stringify(expected)}, pulled ${JSON.stringify(await pulled(page))}\n${JSON.stringify({ ...state, trace: undefined })}\n${trace.join('\n')}`,
+          { cause: error },
+        );
+      }
       await page.close();
     });
   });
@@ -439,6 +549,146 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       await covered(page, child);
       expect(await live(child)).toBeGreaterThanOrEqual(2);
       expect(await asked(child)).toBe(0);
+      await page.close();
+    });
+  });
+
+  // Step 2 (#913): the rule moves the frame element itself. The child's own watch is rooted at its document and sees nothing.
+  describe('a frame element moved by a stylesheet edit', () => {
+    const inner = (body: string) => attribute(`<body style="margin:0">${body}`);
+    const RULE = '#i{position:absolute;left:50px;top:80px;width:300px;height:200px;border:0}';
+    const host = (body: string, sandbox = 'allow-scripts') =>
+      `<!doctype html><body style="margin:0"><style id="s">${RULE}</style><iframe id="i" sandbox="${sandbox}" srcdoc="${inner(body)}"></iframe>`;
+    const move = "document.getElementById('s').sheet.cssRules[0].style.top = '300px'";
+    const secure = (page: Page): Promise<number> =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __posts: string[] }).__posts.filter(
+            (raw) => (JSON.parse(raw) as { k?: string }).k === 'secure',
+          ).length,
+      );
+
+    it('posts its field once, where it went, with nothing from the child', async () => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await boot(page, host(`<style>${BASE}</style>${FIELD}`));
+      await page.waitForTimeout(600);
+      follows(await pushed(page), { top: 90, left: 60, right: 160, bottom: 120 });
+      await page.evaluate(() => {
+        const w = window as unknown as { __bubbles: number };
+        w.__bubbles = 0;
+        window.addEventListener('message', () => {
+          w.__bubbles += 1;
+        });
+      });
+      const before = await secure(page);
+      await page.evaluate(move);
+      await page.waitForTimeout(800);
+      follows(await pushed(page), { top: 310, left: 60, right: 160, bottom: 340 });
+      follows(await pulled(page), { top: 310, left: 60, right: 160, bottom: 340 });
+      expect((await secure(page)) - before).toBe(1);
+      expect(await page.evaluate('window.__bubbles')).toBe(0);
+      await page.close();
+    });
+
+    // #962: while a `secure` is unanswered nothing more is posted; a late pull must still see the frame where it now is.
+    it('answers a late pull with where it went under an unanswered signal, and posts its way back', async () => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await boot(page, host(`<style>${BASE}</style>${FIELD}`));
+      await page.waitForTimeout(600);
+      const before = await secure(page);
+      const to = (top: number) =>
+        `document.getElementById('s').sheet.cssRules[0].style.top = '${top}px'`;
+      await page.evaluate(`window.__noNativePull = true; ${move}`);
+      await page.waitForFunction(
+        (n) =>
+          (window as unknown as { __posts: string[] }).__posts.filter((raw) =>
+            raw.includes('"k":"secure"'),
+          ).length > n,
+        before,
+      );
+      const sentAt = await page.evaluate(() => performance.now());
+      await page.waitForTimeout(150); // the watch arms on the new place
+      await page.evaluate(to(200));
+      await page.waitForTimeout(100);
+      const held = (await secure(page)) - before;
+      const waited = (await page.evaluate(() => performance.now())) - sentAt;
+      // past 500 ms the message is rightly sent again, so only a runner that stood still sees more than one
+      if (waited < 400) expect(held).toBe(1);
+      follows(await pulled(page), { top: 210, left: 60, right: 160, bottom: 240 });
+      await page.evaluate('window.__noNativePull = false');
+      await page.waitForTimeout(200);
+      const answered = await secure(page);
+      await page.evaluate(move); // back to where the last message was sent from, not to what native holds
+      await page.waitForTimeout(600);
+      expect(await secure(page)).toBeGreaterThan(answered);
+      follows(await pushed(page), { top: 310, left: 60, right: 160, bottom: 340 });
+      await page.close();
+    });
+
+    it('follows one masked whole, with no script in it', async () => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await boot(page, host(FIELD, ''), false);
+      await page.waitForTimeout(600);
+      follows(await pushed(page), { top: 80, left: 50, right: 350, bottom: 280 });
+      await page.evaluate(move);
+      await page.waitForTimeout(800);
+      follows(await pushed(page), { top: 300, left: 50, right: 350, bottom: 500 });
+      await page.close();
+    });
+
+    // #953: the frame watch is held while its own document scrolls, like the fields'.
+    it('observes nothing while its document scrolls, and follows a move made after', async () => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await boot(
+        page,
+        `${host(`<style>${BASE}</style>${FIELD}`)}<div style="height:2000px"></div>`,
+      );
+      await page.waitForTimeout(600);
+      const seen = await page.evaluate(
+        () =>
+          new Promise<number[]>((done) => {
+            const w = window as unknown as { __observing: Set<unknown> };
+            const counts: number[] = [];
+            const look = (): void => {
+              counts.push(w.__observing.size);
+            };
+            window.addEventListener('scroll', look);
+            let n = 0;
+            const step = (): void => {
+              window.scrollBy(0, 1);
+              n += 1;
+              if (n < 30) {
+                setTimeout(step, 16);
+              } else {
+                setTimeout(() => done(counts), 20);
+              }
+            };
+            step();
+          }),
+      );
+      expect(seen.length).toBeGreaterThan(10);
+      expect(seen.filter((n) => n !== 0).length).toBeLessThan(3); // (a stalled runner may end a hold)
+      await page.waitForTimeout(400);
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { __observing: Set<unknown> }).__observing.size,
+        ),
+      ).toBeGreaterThanOrEqual(2);
+      await page.evaluate(move);
+      await page.waitForTimeout(800);
+      expect(await page.evaluate(() => window.scrollY)).toBe(30);
+      // document coordinates: the same however far it scrolled
+      follows(await pushed(page), { top: 310, left: 60, right: 160, bottom: 340 });
+      await page.close();
+    });
+
+    it('observes no frame element without secure areas', async () => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await boot(page, host('<p>nothing here</p>'));
+      await page.waitForTimeout(600);
+      expect(
+        await page.evaluate(() => (window as unknown as { __observers: number }).__observers),
+      ).toBe(0);
       await page.close();
     });
   });
