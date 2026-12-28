@@ -12,11 +12,11 @@ import {
   head,
   MapCtor,
   queryAll,
+  readyState,
   rectOf,
   SetCtor,
   setHas,
 } from './dom-reads';
-import { type ParserRoots, watchParserRoots } from './parser-roots';
 import type { SecureArea } from './protocol';
 import { createSecureWatch } from './secure-watch';
 import {
@@ -85,6 +85,9 @@ const MOTION_ENDS = [
  *  `MOTION_CAP_MS` past the last start event, so a lost end event cannot keep a timer alive. */
 const SAMPLE_MS = 100;
 const MOTION_CAP_MS = 5000;
+/** How often a document that is still parsing is swept for new shadow roots: about the longest a field in a root the
+ *  parser attaches stays bare. A sweep of 30,000 elements takes about 5 ms on a slow phone's worth of CPU. */
+const PARSE_MS = 100;
 /** Without ResizeObserver layout-only changes are caught by this poll (idle cost: one full-page shadow-root scan plus one query pair per period). */
 const BACKSTOP_MS = 1000;
 /** Form controls that raise a soft keyboard; a `.bugsee-hide` one is typed `text` (what the legacy script sent). */
@@ -614,7 +617,7 @@ export function createObscuringSource(opts: {
       observer?.observe(root, mutationOptions);
       watchMotion(root as Listenable, true);
     };
-    let parsing: ParserRoots | undefined; // while the document loads (#920)
+    let found = 0; // roots the tracker has handed over, so a look that found none says nothing
     if (Observer !== undefined) {
       observer = new Observer((records) => {
         try {
@@ -628,14 +631,14 @@ export function createObscuringSource(opts: {
           latchSensitiveReplacements(ArrayFrom(records ?? []));
           // (after the latches: a field staged in <head> and flipped there is only known secret by its records, #848)
           // Open roots can arrive without an `attachShadow` call (parsed declarative shadow DOM, a subtree cloned in); also for a head-only batch, since a displayed <head> can hold a host (#848).
+          const before = found;
           for (const record of ArrayFrom(records ?? [])) {
             for (const node of ArrayFrom(record.addedNodes ?? [])) {
               shadow.discover(node);
-              parsing?.added(node);
             }
           }
-          if (parsing?.check()) {
-            opts.onDomChange?.(records); // again: the root just found may hold frames
+          if (found !== before) {
+            opts.onDomChange?.(records); // again: a root just found may hold frames
           }
           if (headOnly(records)) {
             // A style / title / script in <head> can move layout but normally renders no secure field (latching and root discovery above still cover one that does): ride the coalescing sampler (at most one
@@ -672,29 +675,51 @@ export function createObscuringSource(opts: {
     }
     detach.push(
       shadow.subscribe((root) => {
+        found += 1;
         watch(root);
         pulse(0); // a new tree may already hold secure fields
       }),
     );
+    // DECLARATIVE ROOTS ON A LOADING PAGE (#920). `<template shadowrootmode>` attaches a root with no mutation and no
+    // `attachShadow` call, so a host already handled as an added node gains one unseen. Until the document is parsed,
+    // sweep it on a timer, and once more when it is. (A CLOSED declarative root answers `null`: nothing can find it.)
     try {
-      parsing = watchParserRoots({
-        document,
-        shadow,
-        onFound: () => {
-          opts.onDomChange?.();
-          refresh();
-        },
-        onParsed: () => {
-          opts.onDomChange?.();
-          rediscover(); // the net under the path: one whole sweep
-          refresh();
-        },
-        onError: fail,
-      });
-      if (parsing !== undefined) {
-        const { stop } = parsing;
-        detach.push(stop);
-        parsing.check();
+      if (readyState(document) === 'loading') {
+        let parsing = true;
+        const sweep = (): void => {
+          const before = found;
+          rediscover();
+          if (found !== before) {
+            opts.onDomChange?.();
+            refresh();
+          }
+        };
+        const end = (): void => {
+          parsing = false;
+          try {
+            clearInterval(timer); // the page's own function: one that throws must not get out, nor stop the rest
+          } catch (error) {
+            onError?.(error);
+          }
+          document.removeEventListener('DOMContentLoaded', look, true);
+        };
+        const look = (): void => {
+          if (!parsing) {
+            return; // ended, by a timer that could not be cleared or an event already on its way
+          }
+          try {
+            if (readyState(document) !== 'loading') {
+              end();
+            }
+            sweep();
+          } catch (error) {
+            fail(error);
+          }
+        };
+        const timer = setInterval(look, PARSE_MS);
+        (timer as { unref?: () => void }).unref?.();
+        document.addEventListener('DOMContentLoaded', look, true);
+        detach.push(end);
       }
     } catch (error) {
       fail(error); // the triggers below are still attached

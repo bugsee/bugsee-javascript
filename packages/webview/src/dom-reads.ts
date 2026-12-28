@@ -71,12 +71,7 @@ export const frameDocument = pin('contentDocument', IFRAME);
 export const isConnected = pin('isConnected', 'Node');
 export const deref = pin('deref', 'WeakRef');
 export const setHas = pin('has', 'Set');
-/** What the parser's open path is read with (#920). */
 export const readyState = pin('readyState', 'Document');
-export const lastElementChild = pin('lastElementChild', 'Element', 'DocumentFragment');
-export const previousElementSibling = pin('previousElementSibling', 'Element');
-export const localName = pin('localName', 'Element');
-export const shadowRootOf = pin('shadowRoot', 'Element');
 export const mapHas = pin('has', 'Map');
 
 /** Pinned on its own: a callback that throws must not be run again for another holder. */
