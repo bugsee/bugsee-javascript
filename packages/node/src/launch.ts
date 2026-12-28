@@ -1656,20 +1656,22 @@ function buildLaunch(
     // worker as it would have without the SDK.
     const inWorker = !(proc.isMainThread ?? isMainThread);
     let fatalInWorker = false;
-    const throwOutOfWorker = (thrown: unknown): void => {
+    const throwOutOfWorker = (thrown: unknown, disarm: () => void): void => {
       // None of them would have run: ours reported it already, and the app's either did not exist when it happened or are not given
       // this (a rejection in Bun, a throwing listener).
       removeListeners(proc, 'uncaughtException');
       if (hasCaptureCallback()) {
+        disarm();
         proc.exit(1); // the throw would be handed to it, and the thread would live
         return;
       }
       (proc.nextTick?.bind(proc) ?? queueMicrotask)(() => {
+        disarm();
         throw thrown;
       });
     };
-    /** Flush, then end the process (or the worker thread) as the fatal `thrown` would have. */
-    const endOnFatal = (thrown: unknown): void => {
+    /** Flush, then end the process (or the worker thread) as the fatal `thrown` would have; `last` runs right before a worker's throw. */
+    const endOnFatal = (thrown: unknown, last?: () => void): void => {
       if (!inWorker) {
         void client.flush(shutdownTimeoutMs).finally(() => {
           proc.exit(1);
@@ -1681,9 +1683,20 @@ function buildLaunch(
       // The thread would end on a drained loop, before the throw and without its `error` event.
       /* v8 ignore next -- the timer only holds the loop: it is cleared by the time it would fire */
       const alive = setInterval(() => undefined, shutdownTimeoutMs);
+      // An application that leaves during the flush would already have been dead, and the parent has to hear why: thrown from
+      // inside that `exit`, the value still reaches it. Added last, so that the listeners there are now all run.
+      const throwOnExit = markOwnHandler((): void => {
+        if (hasCaptureCallback()) return; // it would be handed the throw
+        removeListeners(proc, 'uncaughtException');
+        throw thrown;
+      });
+      proc.on('exit', throwOnExit);
       void client.flush(shutdownTimeoutMs).finally(() => {
         clearInterval(alive);
-        throwOutOfWorker(thrown);
+        throwOutOfWorker(thrown, () => {
+          proc.off('exit', throwOnExit);
+          last?.();
+        });
       });
     };
     const onUncaughtException = markOwnHandler((error: unknown): void => {
@@ -1748,7 +1761,16 @@ function buildLaunch(
               if (inWorker) {
                 upgradeOnExit(7); // the thread dies of it: the rejection's report is the crash
                 holdFatalExitCode();
-                endOnFatal(error);
+                // Node runs no `exit` listener after a throwing handler, so none may run on the way out. Bun does.
+                endOnFatal(
+                  error,
+                  isBun
+                    ? undefined
+                    : () => {
+                        flushBuffers(); // the SDK's own `exit` hooks go with them
+                        removeListeners(proc, 'exit');
+                      },
+                );
                 return;
               }
               // Node runs no `exit` listener on this way out, so one cannot change the code. Bun does.
@@ -1795,9 +1817,10 @@ function buildLaunch(
       // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
       // kept — the exact inversion of the bug this mode prevents, with the previous workaround
       // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks (above, before flushing).
-      // Node raises a rejection nobody handles with a reason of its own making; Bun with the reason itself.
-      const isBun = (proc as RejectionRuntime).versions?.bun !== undefined;
-      endOnFatal(isBun ? reason : rejectionAsRaised(reason));
+      // Where the runtime raises a rejection as an exception it wraps the reason; Bun by default ends with the reason itself.
+      endOnFatal(
+        rejectionRaisesUncaught(proc as RejectionRuntime) ? rejectionAsRaised(reason) : reason,
+      );
     });
     if (detectCrash && rejectionMode !== 'none') {
       proc.on('unhandledRejection', onUnhandledRejection);

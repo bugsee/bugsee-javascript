@@ -1451,7 +1451,11 @@ describe('launch', () => {
         fp.fire('unhandledRejection', new Error('rejected'));
         fp.deferred.shift()?.(); // the handover
         expect(exitCodeOf(fp)).toBe(1);
+        const onExit = vi.fn();
+        fp.proc.on('exit', onExit);
         expect(await thrownOut(fp)).toBe(failure);
+        fp.fire('exit', 1); // Node runs no `exit` listener after a handler threw
+        expect(onExit).not.toHaveBeenCalled();
         expect(issueTypes(transport)).toEqual(['crash/unhandledrejection']);
         expect(fp.exit).not.toHaveBeenCalled();
         expect(fp.stderr.join('')).toContain('the uncaughtException handler threw');
@@ -1496,6 +1500,53 @@ describe('launch', () => {
         expect(issueTypes(transport)).toEqual(['crash/uncaught']);
         expect(clear).toHaveBeenCalledWith(timer);
       }, 10_000); // well under the flush's own limit: it ends because the report went out
+
+      // Without the SDK the thread is dead by then, and the parent has had its `error`.
+      it('throws the value from an exit the application makes during the flush', () => {
+        const fp = worker();
+        start(fp);
+        const value = new Error('boom');
+        fp.fire('uncaughtException', value);
+        expect(() => fp.fire('exit', 0)).toThrow(value);
+        expect(fp.count('uncaughtException')).toBe(0);
+        expect(exitCodeOf(fp)).toBe(1);
+      });
+
+      it('has taken that off again when it throws itself', async () => {
+        const fp = worker();
+        start(fp);
+        fp.fire('uncaughtException', new Error('boom'));
+        await thrownOut(fp);
+        expect(() => fp.fire('exit', 1)).not.toThrow();
+      });
+
+      it('has taken it off again when it exits instead', async () => {
+        const fp = worker();
+        start(fp);
+        fp.fire('uncaughtException', new Error('boom'));
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
+        await waitForExit(fp.exit);
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => false });
+        expect(() => fp.fire('exit', 1)).not.toThrow();
+      });
+
+      it('leaves an exit to a capture callback set meanwhile, which would get the throw', () => {
+        const fp = worker();
+        start(fp);
+        fp.fire('uncaughtException', new Error('boom'));
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
+        expect(() => fp.fire('exit', 0)).not.toThrow();
+      });
+
+      it('wraps a rejection reason in Bun under --unhandled-rejections=throw, as Bun does', async () => {
+        const fp = worker({
+          versions: { bun: '1.3.0' },
+          execArgv: ['--unhandled-rejections=throw'],
+        });
+        start(fp);
+        fp.fire('unhandledRejection', 'rejected');
+        expect(((await thrownOut(fp)) as { code?: string }).code).toBe('ERR_UNHANDLED_REJECTION');
+      });
 
       it('leaves a worker whose app listens as it is', async () => {
         const fp = worker();

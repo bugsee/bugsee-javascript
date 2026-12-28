@@ -77,6 +77,11 @@ const CASES: ReadonlyArray<
   ['worker+throw+domain+listens', []],
   ['worker+throw+rethrow+listens', []],
   ['worker+reject+rethrow+alive+listens', []],
+  ['worker+reject+rethrow+onexit+alive+listens', []],
+  // The application leaves while the SDK is still flushing: it would already have been dead.
+  ['worker+throw+exit0+listens', []],
+  ['worker+reject+exit0+alive+listens', []],
+  ['worker+reject+string+alive+listens', [flag('throw')]],
   // Node reads the flag from NODE_OPTIONS, Bun does not.
   ['reject+alive', [], { NODE_OPTIONS: flag('warn') }],
 ];
