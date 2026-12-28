@@ -1393,6 +1393,7 @@ describe('launch', () => {
         ['Bun, which does', { versions: { bun: '1.5.0' } }, false],
       ])('ends on a throwing listener as the runtime does: %s', async (_label, over, silently) => {
         const fp = fakeProcess();
+        const order: string[] = [];
         const dir = mkdtempSync(join(tmpdir(), 'bugsee-rethrow-'));
         onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
         const reallyExit = vi.fn();
@@ -1400,17 +1401,18 @@ describe('launch', () => {
         if (!silently) argv(fp, 'throw');
         const client = launchTracked('tok', baseOptions({ process: fp.proc, dataDir: dir }));
         hostListens(fp, () => {
+          order.push('handler'); // where the host logs what went wrong
           throw new Error('the handler failed');
         });
         fp.fire('unhandledRejection', new Error('rejected'));
-        const order: string[] = [];
         const cs = client.getService(ChunkStorageToken) as { flushSync: () => void };
         cs.flushSync = () => order.push('flushed');
         reallyExit.mockImplementation(() => order.push('left'));
-        order.length = 0; // only what happens from the handler on
         fp.deferred[0]?.();
-        // with no `exit` event on that way out, the SDK writes its buffers itself first
-        expect(order).toEqual(silently ? ['flushed', 'left'] : []);
+        // with no `exit` event on that way out, the SDK writes its buffers itself, after the handler and before leaving
+        expect(order.slice(order.indexOf('handler'))).toEqual(
+          silently ? ['handler', 'flushed', 'left'] : ['handler'],
+        );
         expect(reallyExit.mock.calls).toEqual(silently ? [[7]] : []);
         expect(fp.exit.mock.calls).toEqual(silently ? [] : [[7]]);
       });
