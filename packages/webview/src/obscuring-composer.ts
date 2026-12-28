@@ -1248,7 +1248,7 @@ export function createObscuringComposer(opts: {
     }
   };
   const watchFrames = (): void => {
-    if (frameWatch === undefined && seenFrames.size === 0) {
+    if (stopped || (frameWatch === undefined && seenFrames.size === 0)) {
       return;
     }
     if (loading()) {
@@ -1903,6 +1903,7 @@ export function createObscuringComposer(opts: {
         if (isTopFrame) {
           noteSent(out); // native now holds exactly this
         }
+        watchFrames(); // a pull places the frames afresh, and a push may not follow for a while (#962)
         return out;
       } catch (error) {
         emptySentAt = undefined; // a waiting repeat stays: it posts, and native pulls again

@@ -368,6 +368,34 @@ describe('a frame element moved with no DOM record (#913)', () => {
       expect(watched()).toEqual([f.el]);
     });
 
+    // A pull places the frames afresh, and the pushed side may stay silent for a while (#962): the watch follows the pull too.
+    it('watches a frame known only from a pull, and notices a rule that then moves it', async () => {
+      const ready = loading();
+      const f = sandboxed();
+      const c = compose();
+      await settle();
+      ready.mockReturnValue('complete'); // and no event that would recompute
+      expect(watched()).toEqual([]);
+      c.composer.snapshot();
+      expect(watched()).toEqual([f.el]);
+      await settle(); // armed
+      f.at.top = 200;
+      moveObserver(f.el)?.fire([{ target: f.el, boundingClientRect: f.rect() }]);
+      await settle();
+      expect(c.last()).toEqual([200]);
+    });
+
+    it('a pull after stop() creates no observer', async () => {
+      sandboxed();
+      const c = compose();
+      await settle();
+      c.composer.stop();
+      const made = Fake.made.length;
+      c.composer.snapshot();
+      expect(watched()).toEqual([]);
+      expect(Fake.made).toHaveLength(made);
+    });
+
     it('takes an unreadable readyState for a loaded page', async () => {
       vi.spyOn(document, 'readyState', 'get').mockImplementation(() => {
         throw new Error('gone');
