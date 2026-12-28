@@ -82,8 +82,11 @@ interface Area {
 }
 
 /** How late a moved field's post may be: a collection arms its observers ARM_MS (100) later, a hold lasts HOLD_MS (100) and a frame is
- *  waited for at most 100 ms. What the page itself stood still is added: nothing was painted then either. */
+ *  waited for at most 100 ms. What the page itself stood still is added: nothing was painted then either. Counted from the first
+ *  rendering update after the move: an observer, ours too, reports only in one, and a WebKit runner once ran none for a second (#979). */
 const LATE_MS = 300;
+/** A page that renders nothing for this long after the move fails the case: nothing can be judged then. */
+const NO_RENDER_MS = 10_000;
 
 /** One area, on the field's rect (WebKit rounds a sub-frame's by a fraction of a pixel). */
 function follows(areas: Area[], expected: Area): void {
@@ -134,6 +137,8 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         },
       };
       const Real = window.IntersectionObserver;
+      // the harness's own, out of the bundle's reach and of the wrapper below
+      (window as unknown as { __NativeIO: unknown }).__NativeIO = Real;
       w.__observers = 0;
       w.__observing = new Set();
       // the layout reads are counted by a wrapper the bundle takes at load (it keeps the method it found, #907)
@@ -174,6 +179,7 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       ),
     );
     for (const child of frameScript ? page.frames().slice(1) : []) {
+      await child.evaluate('window.__NativeIO = window.IntersectionObserver');
       await child.addScriptTag({ content: frameShipped.code });
       await child.evaluate(() =>
         (
@@ -212,6 +218,149 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         ) as Area[],
     );
 
+  /** Runs `act` in `target` and holds the pushed and pulled masks to the field's new place, and the push to its time. */
+  async function followsMove(
+    page: Page,
+    target: ReturnType<Page['mainFrame']>,
+    run: (code: string) => Promise<unknown>,
+    label: string,
+    act: string,
+    framed: boolean,
+  ): Promise<void> {
+    const rect =
+      "const r = R.getElementById('f').getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom }";
+    const before = (await run(rect)) as Area;
+    // a timer, not a frame loop: asking for frames would itself make the engine render, and could hide a missed move
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __stall: number;
+        __gaps: [number, number][];
+        __ticker: number;
+      };
+      let last = performance.now();
+      w.__stall = 0;
+      w.__gaps = [];
+      window.clearInterval(w.__ticker);
+      w.__ticker = window.setInterval(() => {
+        const gap = performance.now() - last - 10;
+        w.__stall = Math.max(w.__stall, gap);
+        if (gap > 0) w.__gaps.push([performance.timeOrigin + performance.now(), gap]);
+        last = performance.now();
+      }, 10);
+    });
+    const from = await page.evaluate(
+      () => (window as unknown as { __posts: string[] }).__posts.length,
+    );
+    const acted = (await run(
+      `const at = performance.timeOrigin + performance.now(); ${act};
+        window.__firstRender = new Promise((done) => {
+          const sentinel = new window.__NativeIO(() => { sentinel.disconnect(); done(performance.timeOrigin + performance.now()); });
+          sentinel.observe(document.documentElement);
+        });
+        return at`,
+    )) as number;
+    const [x, y] = framed ? [50, 80] : [0, 0]; // where the sub-frame sits
+    let expected: Area | undefined;
+    try {
+      const rendered = (await target.evaluate(`Promise.race([window.__firstRender,
+          new Promise((done) => setTimeout(() => done(null), ${NO_RENDER_MS}))])`)) as
+        | number
+        | null;
+      if (rendered === null) {
+        throw new Error(
+          `no rendering update within ${NO_RENDER_MS} ms of the move: the engine drew nothing, so the case cannot judge`,
+        );
+      }
+      const unrendered = rendered - acted;
+      process.stdout.write(
+        `[scripted-moves] ${engine.name}, ${label}: first rendering update ${Math.round(unrendered)} ms after the move\n`,
+      );
+      await page.waitForFunction(
+        (n) => (window as unknown as { __posts: string[] }).__posts.length > n,
+        from,
+        { timeout: 5000 },
+      );
+      const now = (await run(rect)) as Area;
+      expect(now).not.toEqual(before); // the act really moves or resizes the field
+      expected = {
+        top: now.top + y,
+        left: now.left + x,
+        right: now.right + x,
+        bottom: now.bottom + y,
+      };
+      const at = async (): Promise<number> => {
+        const trace = await page.evaluate(
+          () => (window as unknown as { __trace: [number, string][] }).__trace,
+        );
+        for (const [time, what] of trace) {
+          if (time < acted || !what.startsWith('post ')) continue;
+          const message = JSON.parse(what.slice(5)) as { k?: string; p?: unknown };
+          if (message.k !== 'secure') continue;
+          const p = typeof message.p === 'string' ? JSON.parse(message.p) : message.p;
+          const areas = p as Area[];
+          const near = (['top', 'left', 'right', 'bottom'] as const).every(
+            (side) => Math.abs((areas[0]?.[side] ?? Number.NaN) - (expected as Area)[side]) < 1,
+          );
+          if (areas.length === 1 && near) return time - acted;
+        }
+        return Number.POSITIVE_INFINITY;
+      };
+      await expect
+        .poll(at, { timeout: 5000, interval: 25, message: 'the moved field was never posted' })
+        .toBeLessThan(Number.POSITIVE_INFINITY);
+      // of each stall of the page's thread, what came after that update: what came before is already left out
+      const stall = await page.evaluate(
+        (since) =>
+          Math.max(
+            0,
+            ...(window as unknown as { __gaps: [number, number][] }).__gaps.map(([time, gap]) =>
+              Math.min(gap, time - since),
+            ),
+          ),
+        rendered,
+      );
+      expect(
+        (await at()) - unrendered,
+        'ms from the first rendering update after the move to its post',
+      ).toBeLessThan(LATE_MS + stall);
+      follows(await pushed(page), expected);
+      follows(await pulled(page), expected);
+    } catch (error) {
+      const state = await page.evaluate(() => {
+        const w = window as unknown as {
+          __trace: [number, string][];
+          __observing: Set<unknown>;
+          __stall: number;
+        };
+        return new Promise<object>((resolve) => {
+          let frames = 0;
+          const count = (): void => {
+            frames += 1;
+            requestAnimationFrame(count);
+          };
+          requestAnimationFrame(count);
+          setTimeout(
+            () =>
+              resolve({
+                observing: w.__observing.size,
+                longestStall: w.__stall,
+                framesIn200ms: frames,
+                trace: w.__trace,
+              }),
+            200,
+          );
+        });
+      });
+      const trace = (state as { trace: [number, string][] }).trace.map(
+        ([time, what]) => `${Math.round(time - acted)} ${what}`,
+      );
+      throw new Error(
+        `${(error as Error).message}\nexpected ${JSON.stringify(expected)}, pulled ${JSON.stringify(await pulled(page))}\n${JSON.stringify({ ...state, trace: undefined })}\n${trace.join('\n')}`,
+        { cause: error },
+      );
+    }
+  }
+
   describe.each([
     'the top frame',
     'a shadow root',
@@ -243,98 +392,35 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
         await target.evaluate(() => window.dispatchEvent(new Event('resize')));
         await page.waitForTimeout(400);
       }
-      const rect =
-        "const r = R.getElementById('f').getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom }";
-      const before = (await run(rect)) as Area;
-      // a timer, not a frame loop: asking for frames would itself make the engine render, and could hide a missed move
-      await page.evaluate(() => {
-        const w = window as unknown as { __stall: number; __ticker: number };
-        let last = performance.now();
-        w.__stall = 0;
-        w.__ticker = window.setInterval(() => {
-          w.__stall = Math.max(w.__stall, performance.now() - last - 10);
-          last = performance.now();
-        }, 10);
-      });
-      const from = await page.evaluate(
-        () => (window as unknown as { __posts: string[] }).__posts.length,
+      await followsMove(page, target, run, `${where}, ${test.name}`, test.act, framed);
+      await page.close();
+    });
+
+    // The first move leaves the field outside what its observer was armed on: only observers armed anew see it move on from there.
+    it('a second move: the mask follows it too', async () => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
+      const shadow = where === 'a shadow root';
+      const framed = where === 'a cross-origin sub-frame';
+      const inner = `<body style="margin:0">${markup(CASES[0] as Case, shadow)}`;
+      await boot(
+        page,
+        framed
+          ? `<!doctype html><body style="margin:0"><iframe sandbox="allow-scripts" srcdoc="${attribute(inner)}" style="position:absolute;left:50px;top:80px;width:300px;height:500px;border:0"></iframe>`
+          : `<!doctype html>${inner}`,
       );
-      const acted = (await run(
-        `const at = performance.timeOrigin + performance.now(); ${test.act}; return at`,
-      )) as number;
-      const [x, y] = framed ? [50, 80] : [0, 0];
-      let expected: Area | undefined;
-      try {
-        await page.waitForFunction(
-          (n) => (window as unknown as { __posts: string[] }).__posts.length > n,
-          from,
-          { timeout: 5000 },
+      const target = framed
+        ? (page.frames()[1] as ReturnType<Page['mainFrame']>)
+        : page.mainFrame();
+      const root = shadow ? "document.getElementById('host').shadowRoot" : 'document';
+      const run = (code: string) =>
+        target.evaluate(
+          `(() => { const R = ${root}; const s = R.getElementById('s'); ${code} })()`,
         );
-        const now = (await run(rect)) as Area;
-        expect(now).not.toEqual(before); // the act really moves or resizes the field
-        expected = {
-          top: now.top + y,
-          left: now.left + x,
-          right: now.right + x,
-          bottom: now.bottom + y,
-        };
-        const at = async (): Promise<number> => {
-          const trace = await page.evaluate(
-            () => (window as unknown as { __trace: [number, string][] }).__trace,
-          );
-          for (const [time, what] of trace) {
-            if (time < acted || !what.startsWith('post ')) continue;
-            const message = JSON.parse(what.slice(5)) as { k?: string; p?: unknown };
-            if (message.k !== 'secure') continue;
-            const p = typeof message.p === 'string' ? JSON.parse(message.p) : message.p;
-            const areas = p as Area[];
-            const near = (['top', 'left', 'right', 'bottom'] as const).every(
-              (side) => Math.abs((areas[0]?.[side] ?? Number.NaN) - (expected as Area)[side]) < 1,
-            );
-            if (areas.length === 1 && near) return time - acted;
-          }
-          return Number.POSITIVE_INFINITY;
-        };
-        await expect
-          .poll(at, { timeout: 5000, interval: 25, message: 'the moved field was never posted' })
-          .toBeLessThan(Number.POSITIVE_INFINITY);
-        const stall = await page.evaluate(() => (window as unknown as { __stall: number }).__stall);
-        expect(await at(), 'ms from the move to its post').toBeLessThan(LATE_MS + stall);
-        follows(await pushed(page), expected);
-        follows(await pulled(page), expected);
-      } catch (error) {
-        const state = await page.evaluate(() => {
-          const w = window as unknown as {
-            __trace: [number, string][];
-            __observing: Set<unknown>;
-            __stall: number;
-          };
-          return new Promise<object>((resolve) => {
-            let frames = 0;
-            const count = (): void => {
-              frames += 1;
-              requestAnimationFrame(count);
-            };
-            requestAnimationFrame(count);
-            setTimeout(
-              () =>
-                resolve({
-                  observing: w.__observing.size,
-                  longestStall: w.__stall,
-                  framesIn200ms: frames,
-                  trace: w.__trace,
-                }),
-              200,
-            );
-          });
-        });
-        const trace = (state as { trace: [number, string][] }).trace.map(
-          ([time, what]) => `${Math.round(time - acted)} ${what}`,
-        );
-        throw new Error(
-          `${(error as Error).message}\nexpected ${JSON.stringify(expected)}, pulled ${JSON.stringify(await pulled(page))}\n${JSON.stringify({ ...state, trace: undefined })}\n${trace.join('\n')}`,
-          { cause: error },
-        );
+      for (const top of [200, 320]) {
+        const act = `s.sheet.insertRule('#f{top:${top}px}', s.sheet.cssRules.length)`;
+        await followsMove(page, target, run, `${where}, a move to ${top}`, act, framed);
+        await page.waitForTimeout(400); // the observers are armed on the new place
       }
       await page.close();
     });
