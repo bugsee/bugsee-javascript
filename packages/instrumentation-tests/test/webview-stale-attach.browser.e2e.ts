@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, perFrameScript, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -43,7 +43,7 @@ const WHOLE = [
   expect.objectContaining({ type: 'hidden', top: 80, left: 50, bottom: 380, right: 350 }),
 ];
 
-describe.each(ENGINES)('stale attachments - real $name', (engine) => {
+describe.each(perFrameScript(ENGINES))('stale attachments - real $name, $frameName', (engine) => {
   let outDir = '';
   let full: Shipped;
   let frameCode: Shipped;
@@ -58,7 +58,7 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-stale-'));
     full = await buildShipped(outDir);
-    frameCode = await buildShipped(outDir, FRAME_NAME);
+    frameCode = await buildShipped(outDir, engine.frameName);
     server = createServer((req, res) => {
       if (req.url === '/hang') {
         hung.push(res); // never answers: the document that asks for it never finishes loading

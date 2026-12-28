@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, perFrameScript, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -31,7 +31,9 @@ interface Area {
   right: number;
 }
 
-describe.each(ENGINES)('obscuring observation root - real $name', (engine) => {
+describe.each(
+  perFrameScript(ENGINES),
+)('obscuring observation root - real $name, $frameName', (engine) => {
   let outDir = '';
   let full: Shipped;
   let frame: Shipped;
@@ -53,7 +55,7 @@ describe.each(ENGINES)('obscuring observation root - real $name', (engine) => {
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-obscuring-root-'));
     full = await buildShipped(outDir);
-    frame = await buildShipped(outDir, FRAME_NAME);
+    frame = await buildShipped(outDir, engine.frameName);
     browser = await engine.launch();
   }, 180_000);
   afterAll(async () => {

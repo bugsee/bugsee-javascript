@@ -16,7 +16,13 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import schema from '../../webview/bridge-protocol.schema.json';
 import { scanFloor } from '../../webview/build/scan-floor';
-import { buildShipped, emulateFloor, FRAME_NAME, type Shipped } from './webview-shipped';
+import {
+  buildShipped,
+  emulateFloor,
+  FRAME_MASK_NAME,
+  FRAME_NAME,
+  type Shipped,
+} from './webview-shipped';
 
 const CONTROL_NONCE = 'boot-control-nonce';
 const CAPTURE_NONCE = 'boot-capture-nonce';
@@ -42,10 +48,12 @@ interface BootedWindow {
 let outDir = '';
 let shipped: Shipped;
 let frame: Shipped;
+let mask: Shipped;
 beforeAll(async () => {
   outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-boot-'));
   shipped = await buildShipped(outDir);
   frame = await buildShipped(outDir, FRAME_NAME);
+  mask = await buildShipped(outDir, FRAME_MASK_NAME);
 }, 120_000);
 afterAll(() => {
   if (outDir) rmSync(outDir, { recursive: true, force: true });
@@ -260,10 +268,22 @@ describe.each([
   });
 });
 
-describe.each([
-  ['on this engine', false],
-  ['in a realm without the builtins newer than the engine floor', true],
-])('the shipped SUB-FRAME script, booted in a real sub-frame, %s', (_label, floor) => {
+describe.each(
+  [
+    { variant: 'with capture', script: () => frame },
+    { variant: 'masking only', script: () => mask },
+  ].flatMap((variant) => [
+    { ...variant, label: 'on this engine', floor: false },
+    {
+      ...variant,
+      label: 'in a realm without the builtins newer than the engine floor',
+      floor: true,
+    },
+  ]),
+)('the shipped SUB-FRAME script ($variant), booted in a real sub-frame, $label', ({
+  script,
+  floor,
+}) => {
   it('masks the frame and composes its rects into the top frame secure message, without any SDK in the frame', async () => {
     const top = boot(floor);
     top.launch();
@@ -290,7 +310,7 @@ describe.each([
       );
     };
     if (floor) expect(emulateFloor(sub)).toContain('Object.hasOwn');
-    sub.eval(frame.code);
+    sub.eval(script().code);
     const input = sub.document.createElement('input');
     input.type = 'password';
     // a real box too: a zero-size area in the frame is clipped away by the top composer (#793)
@@ -317,13 +337,15 @@ describe.each([
     const topWin = top.win as unknown as BootedWindow & {
       BugseeWebViewFrame?: unknown;
     };
-    topWin.eval(frame.code);
+    topWin.eval(script().code);
     const api = (topWin as unknown as { BugseeWebViewFrame: { launch(): { active: boolean } } })
       .BugseeWebViewFrame;
     expect(api.launch().active).toBe(false);
     top.close();
   });
+});
 
+describe('the shipped SUB-FRAME script with capture', () => {
   it('is a fraction of the full bundle and carries none of the client, bridge or control', () => {
     expect(frame.externalImports).toEqual([]);
     // Budget guard. Loosened from 1/20 to 1/15 of the full bundle (2026-12-25, #773, measured: 16,446 B / 294,737 B = 1/17.9; 1/20 needed
@@ -358,9 +380,9 @@ describe.each([
       'controlNonce',
       '"hello"',
     ]) {
-      expect(frame.code.includes(forbidden), `the sub-frame script contains ${forbidden}`).toBe(
-        false,
-      );
+      for (const code of [frame.code, mask.code]) {
+        expect(code.includes(forbidden), `a sub-frame script contains ${forbidden}`).toBe(false);
+      }
     }
     // the sink it DOES speak to
     expect(frame.code.includes('BugseeFrame')).toBe(true);
@@ -371,6 +393,7 @@ describe('the shipped scripts and the engine floor (Chromium 91, WebKit 15.0)', 
   it.each([
     ['the full bundle', () => shipped.code],
     ['the sub-frame script', () => frame.code],
+    ['the masking-only sub-frame script', () => mask.code],
   ])('%s holds no syntax or builtin beyond the floor: no lookbehind, no static block, no unguarded post-floor builtin', (_name, code) => {
     expect(scanFloor(code())).toEqual([]);
   });

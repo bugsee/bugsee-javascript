@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, perFrameScript, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -33,7 +33,7 @@ interface Area {
   focused?: boolean;
 }
 
-describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
+describe.each(perFrameScript(ENGINES))('maskSilentFrames - real $name, $frameName', (engine) => {
   let outDir = '';
   let full: Shipped;
   let frame: Shipped;
@@ -67,7 +67,7 @@ describe.each(ENGINES)('maskSilentFrames - real $name', (engine) => {
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-silent-'));
     full = await buildShipped(outDir);
-    frame = await buildShipped(outDir, FRAME_NAME);
+    frame = await buildShipped(outDir, engine.frameName);
     other = createServer((req, res) => {
       if (req.url === '/hang') {
         hung.push(res); // a subresource that never answers: the page that asks for it never finishes loading

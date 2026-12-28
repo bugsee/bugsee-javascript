@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Frame, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, perFrameScript, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -77,7 +77,9 @@ const covers = (areas: Area[], r: Area): boolean =>
       a.bottom >= r.bottom - 1,
   );
 
-describe.each(ENGINES)("#926 a child frame's first report - real $name", (engine) => {
+describe.each(
+  perFrameScript(ENGINES),
+)("#926 a child frame's first report - real $name, $frameName", (engine) => {
   let outDir = '';
   let full: Shipped;
   let frame: Shipped;
@@ -94,7 +96,7 @@ describe.each(ENGINES)("#926 a child frame's first report - real $name", (engine
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-first-report-'));
     full = await buildShipped(outDir);
-    frame = await buildShipped(outDir, FRAME_NAME);
+    frame = await buildShipped(outDir, engine.frameName);
     other = createServer((req, res) => {
       if (req.url === '/stall.js') {
         stalled.push(res);

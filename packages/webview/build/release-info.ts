@@ -15,7 +15,8 @@ export interface ShippedFileInfo {
 
 /**
  * What a host verifies at build time. `sizeRaw` / `sizeGzip` are the full bundle's (the top-frame script); `files` lists every
- * shipped script with its own size and checksum (`frame` is the much smaller sub-frame script).
+ * shipped script with its own size and checksum (`frame` is the much smaller sub-frame script, `frameMask` the
+ * smaller one still that only masks).
  */
 export interface WebViewManifest {
   version: string;
@@ -25,13 +26,14 @@ export interface WebViewManifest {
   sizeGzip: number;
   /** The oldest engines the scripts are proven to parse and run on (`engine-floor.ts`). */
   engineFloor: EngineFloor;
-  files: { iife: ShippedFileInfo; frame: ShippedFileInfo };
+  files: { iife: ShippedFileInfo; frame: ShippedFileInfo; frameMask: ShippedFileInfo };
 }
 
 /** The shipped scripts, by manifest key. */
 export const SHIPPED_SCRIPTS = {
   iife: 'bugsee-webview.iife.js',
   frame: 'bugsee-webview-frame.iife.js',
+  frameMask: 'bugsee-webview-frame-mask.iife.js',
 } as const;
 
 /** Size and checksum of one built script. */
@@ -58,7 +60,7 @@ export function readProtocolVersion(protocolSource: string): number {
   return Number(match[1]);
 }
 
-/** Builds the manifest from the two described scripts. */
+/** Builds the manifest from the described scripts. */
 export function buildManifest(
   version: string,
   protocol: number,

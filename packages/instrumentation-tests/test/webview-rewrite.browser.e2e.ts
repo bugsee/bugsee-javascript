@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, type BrowserContext, chromium, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, perFrameScript, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -46,11 +46,11 @@ let frame: Shipped;
 let outDir = '';
 let browser: Browser;
 
-describe.each(ENGINES)('document rewrite - real $name', (engine) => {
+describe.each(perFrameScript(ENGINES))('document rewrite - real $name, $frameName', (engine) => {
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-rewrite-'));
     full = await buildShipped(outDir);
-    frame = await buildShipped(outDir, FRAME_NAME);
+    frame = await buildShipped(outDir, engine.frameName);
     server = createServer((req, res) => {
       if ((req.url ?? '').startsWith('/api/')) {
         res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
@@ -244,15 +244,19 @@ describe.each(ENGINES)('document rewrite - real $name', (engine) => {
         await page.waitForTimeout(800);
         const reported = (needle: string): Posted[] =>
           frames.filter((m) => JSON.stringify(m).includes(needle));
-        const target = mode.rerun ? 'after-rerun' : 'after-rewrite';
-        await expect.poll(() => reported(target).length, { timeout: 15_000 }).toBeGreaterThan(0);
-        // ONE fetch is reported under ONE frame id (a second copy of the script would wrap fetch twice)
-        const rows = reported(target).filter((m) => m.k === 'frame');
-        const ids = new Set(rows.map((m) => m.f));
-        expect(ids.size).toBe(1);
-        // and wrapped once: one `before` row for the one request (two wraps would report it twice)
-        const started = rows.filter((m) => JSON.stringify(m).includes('"type":"before"'));
-        expect(started).toHaveLength(1);
+        if (engine.frameName === FRAME_NAME) {
+          const target = mode.rerun ? 'after-rerun' : 'after-rewrite';
+          await expect.poll(() => reported(target).length, { timeout: 15_000 }).toBeGreaterThan(0);
+          // ONE fetch is reported under ONE frame id (a second copy of the script would wrap fetch twice)
+          const rows = reported(target).filter((m) => m.k === 'frame');
+          const ids = new Set(rows.map((m) => m.f));
+          expect(ids.size).toBe(1);
+          // and wrapped once: one `before` row for the one request (two wraps would report it twice)
+          const started = rows.filter((m) => JSON.stringify(m).includes('"type":"before"'));
+          expect(started).toHaveLength(1);
+        } else {
+          expect(frames).toEqual([]); // the masking-only script captures nothing (#927)
+        }
         // the field the frame wrote is masked (composed into the top's `secure`) and focusing it marks it focused
         await expect
           .poll(() => secureSets(top).at(-1)?.length, { timeout: 15_000 })

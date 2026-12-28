@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, perFrameScript, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   {
@@ -59,7 +59,9 @@ const BY_FIELD = expect.objectContaining({
   top: NEW_FIELD.top,
 });
 
-describe.each(ENGINES)('a frame leaving for a document with no script - real $name', (engine) => {
+describe.each(
+  perFrameScript(ENGINES),
+)('a frame leaving for a document with no script - real $name, $frameName', (engine) => {
   let outDir = '';
   let full: Shipped;
   let frame: Shipped;
@@ -93,7 +95,7 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
   beforeAll(async () => {
     outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-departed-'));
     full = await buildShipped(outDir);
-    frame = await buildShipped(outDir, FRAME_NAME);
+    frame = await buildShipped(outDir, engine.frameName);
     // two SITES, not only two origins: Chromium then runs them in two processes
     origins.same = await serve('127.0.0.1');
     origins.cross = await serve('localhost');

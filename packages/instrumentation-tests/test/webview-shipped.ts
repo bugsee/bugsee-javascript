@@ -13,6 +13,14 @@ export const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', imp
 export const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
 export const SHIPPED_FILE = 'bugsee-webview.iife.js';
 export const FRAME_NAME = 'bugsee-webview-frame';
+/** The sub-frame script without network capture (#927). */
+export const FRAME_MASK_NAME = 'bugsee-webview-frame-mask';
+
+/** Each engine once per sub-frame script: what a test of the frame script's MASKING runs over. */
+export const perFrameScript = <T extends object>(engines: readonly T[]) =>
+  [FRAME_NAME, FRAME_MASK_NAME].flatMap((frameName) =>
+    engines.map((engine) => ({ ...engine, frameName })),
+  );
 
 export interface Shipped {
   code: string;
