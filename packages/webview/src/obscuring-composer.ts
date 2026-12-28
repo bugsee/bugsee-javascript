@@ -36,6 +36,7 @@ import {
   type SecureWindow,
 } from './obscuring-source';
 import type { SecureArea } from './protocol';
+import type { SecureSignal } from './secure-signal';
 import { createSecureWatch } from './secure-watch';
 import {
   createShadowTracker,
@@ -199,8 +200,11 @@ export interface ObscuringComposer {
   stop(): void;
   /** The current composed secure areas — top frame: document-absolute (the native pull). */
   snapshot(): SecureArea[];
-  /** Recompute + re-emit/re-bubble now (the native `snapshot` control command). */
-  refresh(): void;
+  /**
+   * Recompute + re-emit/re-bubble now (the native `snapshot` control command).
+   * `again`: our own re-signal (#962), which leaves the change gate's baseline alone, or the next poll would post once more.
+   */
+  refresh(again?: boolean): void;
 }
 
 /** Build the per-frame obscuring composer. Top frame → `onCompose(documentAbsoluteAreas)`; child → bubble up. */
@@ -228,10 +232,14 @@ export function createObscuringComposer(opts: {
   maskSilentFrames?: boolean;
   /** The real window of the document (a parent-side attachment runs on a wrapper): what a child's `parent` is compared with. */
   selfWindow?: unknown;
+  /** Top frame: the record of an unanswered `secure` signal (#962). While it says `skip()`, a change composes and posts nothing. */
+  signal?: Pick<SecureSignal, 'skip' | 'clear' | 'pulled'>;
   /** Where a collection/compose failure is reported. */
   onError?: (error: unknown) => void;
 }): ObscuringComposer {
   const { document, window, isTopFrame, onCompose } = opts;
+  // read for the top frame only: a child's options are not prototype-less
+  const signal = isTopFrame ? opts.signal : undefined;
   // The host's sink, made safe ONCE: it is called from event handlers and catch blocks, where a throw would reach the page or
   // stop a fail-closed push.
   const onError = guardedSink(opts.onError);
@@ -1276,6 +1284,9 @@ export function createObscuringComposer(opts: {
     if (stopped) {
       return; // a stopped composer publishes nothing, even if a listener could not be removed (#744)
     }
+    if (signal?.skip() === true) {
+      return; // native has not pulled since the last signal: its pull reads what is there then (#962)
+    }
     let composed = composeOrFailClosed();
     // The wait is over, and this push comes before the change observer's own re-read (a frame attached from its first callback emits at
     // once): read the fields now, or the set that ends the wait may miss them (#926)
@@ -1341,6 +1352,20 @@ export function createObscuringComposer(opts: {
     }
     if (composeOk) {
       composeBroken = false; // the whole push worked (the scroll read and the post too): the next failure is a new episode
+    } else {
+      signal?.clear(); // what was pushed answers for a failed compose: it leaves no mark (#962)
+    }
+  };
+
+  /** With signals skipped, the pull may be what tells native of a focused field: the baseline of the focus listener follows its answer. */
+  const pulledFocus = (areas: readonly SecureArea[]): void => {
+    if (signal === undefined) {
+      return;
+    }
+    if (claimsFocus(areas)) {
+      rememberFocus();
+    } else {
+      lastFocused = '';
     }
   };
 
@@ -1396,6 +1421,7 @@ export function createObscuringComposer(opts: {
     try {
       if (isTopFrame) {
         onCompose?.([failClosedArea()]);
+        signal?.clear(); // a failure never stands for the changes after it
       } else {
         (window && windowParent(window))?.postMessage(
           {
@@ -1807,7 +1833,14 @@ export function createObscuringComposer(opts: {
     ...(window !== undefined ? { window: window as unknown as SecureWindow } : {}),
     onChange: (areas) => {
       ownAreas = areas;
+      const failed = areas[0] === FAIL_CLOSED_FOCUSED_AREA; // the source's own failure goes out whatever is pending
+      if (failed) {
+        signal?.clear();
+      }
       emit();
+      if (failed) {
+        signal?.clear();
+      }
     },
     ...(opts.mutationObserver !== undefined ? { mutationObserver: opts.mutationObserver } : {}),
     ...(opts.resizeObserver !== undefined ? { resizeObserver: opts.resizeObserver } : {}),
@@ -1891,6 +1924,7 @@ export function createObscuringComposer(opts: {
 
   return {
     snapshot(): SecureArea[] {
+      signal?.pulled(); // before anything is read: a change from here on signals again
       // The synchronous native pull, at frame-capture time. `source.snapshot()` already fails closed, but
       // compose() reads every child frame element's live rect and documentAbsolute() reads window scroll — either
       // can throw on a hostile or mid-teardown page, and native has already stood its own masking down.
@@ -1908,14 +1942,17 @@ export function createObscuringComposer(opts: {
         if (watchFrames()) {
           source.invalidate();
         }
+        pulledFocus(out);
         return out;
       } catch (error) {
         emptySentAt = undefined; // a waiting repeat stays: it posts, and native pulls again
         reportCompose(error);
-        return [failClosedArea()];
+        const out = [failClosedArea()];
+        pulledFocus(out);
+        return out;
       }
     },
-    refresh(): void {
+    refresh(again?: boolean): void {
       // The PUSH path. A failure here used to emit NOTHING, so a receiver that masks from the push
       // silently kept its previous rects — exactly the "stale rects report success" state the pull path
       // was hardened against.
@@ -1928,9 +1965,13 @@ export function createObscuringComposer(opts: {
       // Nothing here can throw: the source answers a failed read with the whole-frame rect, and emit() guards every other step.
       ownAreas = source.snapshot();
       syncAttachments();
-      source.invalidate(); // this post is the new baseline for the change gate
+      if (again !== true) {
+        source.invalidate(); // this post is the new baseline for the change gate
+      }
       emptySentAt = undefined; // native asked: always publish
+      signal?.clear();
       emit();
+      signal?.clear();
     },
     start(): void {
       emptySentAt = undefined;

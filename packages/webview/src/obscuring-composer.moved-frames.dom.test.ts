@@ -2,6 +2,7 @@
 import { forgetRecentReplacements } from '@bugsee/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
+import { createSecureSignal } from './secure-signal';
 import { getShadowTracker } from './shadow-roots';
 
 // #913, step 2: a stylesheet edit that moves a FRAME element leaves no record and changes nothing inside its document.
@@ -437,6 +438,42 @@ describe('a frame element moved with no DOM record (#913)', () => {
       moveObserver(f.el)?.fire([{ target: f.el, boundingClientRect: f.rect() }]);
       await vi.advanceTimersByTimeAsync(100);
       expect(c.last()).toEqual([50]);
+    });
+
+    // While a `secure` is out nothing more is pushed (#962): the pull is all that knows where a frame went in the meantime.
+    it('answers a late pull with where the frame went under an unanswered signal, and notices its way back', async () => {
+      const f = sandboxed();
+      const signal = createSecureSignal(
+        () => composer.refresh(true),
+        () => Date.now(),
+      );
+      const pushed: number[][] = [];
+      const c = compose({
+        resizeObserver: Quiet,
+        signal,
+        onCompose: (areas: Array<{ top: number }>) => {
+          pushed.push(areas.map((a) => a.top));
+          signal.sent();
+        },
+      });
+      const { composer } = c;
+      const move = async (top: number): Promise<void> => {
+        f.at.top = top;
+        moveObserver(f.el)?.fire([{ target: f.el, boundingClientRect: f.rect() }]);
+        await vi.advanceTimersByTimeAsync(150);
+      };
+      await settle();
+      composer.snapshot(); // everything so far is answered
+      await settle();
+      const posts = pushed.length;
+      await move(200);
+      expect(pushed.slice(posts)).toEqual([[200]]); // out, and no pull
+      await move(300);
+      expect(pushed).toHaveLength(posts + 1);
+      expect(composer.snapshot().map((a) => a.top)).toEqual([300]);
+      await vi.advanceTimersByTimeAsync(150);
+      await move(200); // the place of the last push, not of what native holds
+      expect(pushed.slice(posts + 1)).toEqual([[200]]);
     });
 
     it('a pull that finds every frame where it was leaves the change gate alone', async () => {

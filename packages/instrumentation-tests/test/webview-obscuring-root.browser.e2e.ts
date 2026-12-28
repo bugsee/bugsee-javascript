@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -63,8 +63,10 @@ describe.each(ENGINES)('obscuring observation root - real $name', (engine) => {
 
   async function boot(): Promise<void> {
     page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.goto('about:blank');
     await page.setContent(PAGE);
+    await page.evaluate(NATIVE_PULLS);
     await page.evaluate(() => {
       const w = window as unknown as {
         capturedPosts: string[];

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -65,6 +65,7 @@ describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
 
   async function open(body: string): Promise<void> {
     page = await browser.newPage({ viewport: { width: 600, height: 500 } });
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.route('http://*.test/**', (route) =>
       route.fulfill({
         contentType: 'text/html',
@@ -97,6 +98,28 @@ describe.each(ENGINES)('repeated secure messages - real $name', (engine) => {
       const after = (await secures()).slice(before);
       expect(after.length).toBeLessThanOrEqual(3);
       expect(after.every((a) => a.length === 0)).toBe(true);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it('posts one signal for a burst native does not answer, re-signals, and goes on once it pulls (#962)', async () => {
+    await open(page1(true));
+    try {
+      const change = (times: number) =>
+        page.evaluate((n) => {
+          for (let i = 0; i < n; i += 1) document.dispatchEvent(new Event('focus'));
+        }, times);
+      await page.evaluate('window.__bugsee_bridge.snapshot(); window.__noNativePull = true');
+      const before = (await secures()).length;
+      await change(5);
+      expect((await secures()).length - before).toBe(1);
+      // re-signalled after 0.5, 1.5 and 3.5 s, then no more
+      await page.waitForTimeout(4_500);
+      expect((await secures()).length - before).toBe(4);
+      await page.evaluate('window.__bugsee_bridge.snapshot()');
+      await change(1);
+      expect((await secures()).length - before).toBe(5);
     } finally {
       await page.close();
     }
