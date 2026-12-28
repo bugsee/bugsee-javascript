@@ -223,7 +223,9 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
     it('a same-origin frame, attached to, that navigates cross-origin', async () => {
       await boot('', { silent, early: true, frames: true });
       await attachedThenNavigated(`${otherOrigin}/slow`);
-      await holds(FIELD_AT_30);
+      // The old document showed a field, so the new one is masked whole until it has painted (#965). WebKit makes no paint entry in a
+      // cross-origin frame, and this document never finishes loading: there it stays whole.
+      await holds(engine.name === 'WebKit' ? WHOLE : FIELD_AT_30);
     }, 60_000);
   });
 

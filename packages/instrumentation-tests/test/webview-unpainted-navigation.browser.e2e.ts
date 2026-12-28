@@ -65,7 +65,13 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
       res.setHeader('content-type', 'text/html');
       res.setHeader('cache-control', 'no-store');
       // fixed documents only (never reflect the request)
-      res.end(path === '/old' ? OLD : path === '/new' || path === '/late' ? NEW : BODY_OPEN);
+      res.end(
+        path === '/old' || path === '/plain'
+          ? OLD
+          : path === '/new' || path === '/late'
+            ? NEW
+            : BODY_OPEN,
+      );
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const { port } = server.address() as AddressInfo;
@@ -99,8 +105,8 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
     page = await browser.newPage({ viewport: { width: 420, height: 420 } });
     if (script) {
       await page.addInitScript(
-        // `/late` gets its script from the test, after the document is there
-        `if (window !== window.top && location.protocol !== 'about:' && location.pathname !== '/late') {\n${frameCode.code}\n;BugseeWebViewFrame.launch();\n}`,
+        // `/late` gets its script from the test, after the document is there; `/plain` never has one
+        `if (window !== window.top && location.protocol !== 'about:' && location.pathname !== '/late' && location.pathname !== '/plain') {\n${frameCode.code}\n;BugseeWebViewFrame.launch();\nwindow.__frameScript = true;\n}`,
       );
     }
     await page.goto(`${origins.own}/`);
@@ -129,6 +135,12 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
     await expect.poll(pulled, { timeout: 10_000 }).toEqual([OLD_FIELD]);
   };
 
+  const newScript = async (): Promise<unknown> =>
+    page
+      .frames()
+      .find((frame) => frame.url().endsWith('/new'))
+      ?.evaluate('window.__frameScript === true');
+
   it.each(CASES)('$name', async ({ from, to, script }) => {
     await open(from, script);
     await page.evaluate((src) => {
@@ -144,6 +156,8 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
         .find((frame) => frame.url().endsWith('/new'))
         ?.evaluate(() => performance.getEntriesByType('paint').length)) ?? -1;
     await expect.poll(paints, { timeout: 10_000 }).toBe(0); // (Playwright learns the new URL a little later)
+    // ...and its script, where it has one, is running: without its report the old mask alone would pass
+    if (script) await expect.poll(newScript, { timeout: 10_000 }).toBe(true);
 
     // every answer native could read while the old document may still be on screen
     const answers: unknown[][] = [];
@@ -202,8 +216,17 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
         areas.some((a) => (area as { asymmetricMatch(v: unknown): boolean }).asymmetricMatch(a)),
       );
     };
-    const lifted = samples.find(([, raw]) => !covers(raw));
-    expect(lifted?.[0]).toBeGreaterThan(RECORDED_GAP_MS);
+    // counted from the first answer that shows the old document leaving, not from the request: a slow navigation must not pass by itself
+    const isOldField = (raw: string): boolean => {
+      const areas = JSON.parse(raw) as unknown[];
+      return (
+        areas.length === 1 &&
+        (OLD_FIELD as unknown as { asymmetricMatch(v: unknown): boolean }).asymmetricMatch(areas[0])
+      );
+    };
+    const left = samples.find(([, raw]) => !isOldField(raw)) as [number, string];
+    const lifted = samples.find(([, raw]) => !covers(raw)) as [number, string];
+    expect(lifted[0] - left[0]).toBeGreaterThan(RECORDED_GAP_MS);
     expect(JSON.parse((samples.at(-1) as [number, string])[1])).toEqual([]);
   });
 
@@ -250,5 +273,83 @@ describe.each(ENGINES)('a navigating frame stays masked until painted - real $na
     }
     await expect.poll(pulled, { timeout: 10_000 }).toContainEqual(NEW_FIELD);
     await expect.poll(async () => (await pulled()).length, { timeout: 10_000 }).toBe(1);
+  });
+
+  // The old document was never heard from (another origin, no script of ours): the frame is masked whole for it, and must stay so.
+  it.each([
+    { name: 'a script-less frame', sandbox: null, silent: false, early: false },
+    { name: 'a sandboxed frame', sandbox: '', silent: false, early: false },
+    {
+      name: 'a frame that was there before the SDK, under maskSilentFrames',
+      sandbox: null,
+      silent: true,
+      early: true,
+    },
+  ])('$name leaving for a document with the script stays masked until that one painted', async ({
+    sandbox,
+    silent,
+    early,
+  }) => {
+    held = [];
+    page = await browser.newPage({ viewport: { width: 420, height: 420 } });
+    await page.addInitScript(
+      `if (window !== window.top && location.protocol !== 'about:' && location.pathname !== '/plain') {\n${frameCode.code}\n;BugseeWebViewFrame.launch();\nwindow.__frameScript = true;\n}`,
+    );
+    await page.goto(`${origins.own}/`);
+    const add = () =>
+      page.evaluate(
+        ([src, style, box]) =>
+          new Promise<void>((resolve) => {
+            const frame = document.createElement('iframe');
+            frame.id = 'f';
+            frame.style.cssText = style as string;
+            if (box !== null) frame.setAttribute('sandbox', box as string);
+            frame.onload = () => resolve();
+            frame.src = src as string;
+            document.body.appendChild(frame);
+          }),
+        [`${origins.other}/plain`, STYLE, sandbox],
+      );
+    if (early) await add();
+    await page.evaluate(() => {
+      (window as unknown as { BugseeBridge: unknown }).BugseeBridge = { post: () => {} };
+    });
+    await page.addScriptTag({ content: full.code });
+    await page.evaluate((maskSilentFrames) => {
+      (
+        window as unknown as { BugseeWebView: { launch(t: string, o: unknown): void } }
+      ).BugseeWebView.launch('app-token', {
+        transport: 'android',
+        controlNonce: 'control-nonce-1234567890',
+        captureNonce: 'capture-nonce-1234567890',
+        captureNetwork: false,
+        maskSilentFrames,
+      });
+    }, silent);
+    if (!early) await add();
+    await expect.poll(pulled, { timeout: 10_000 }).toEqual([WHOLE]);
+
+    await page.evaluate((src) => {
+      const frame = document.getElementById('f') as HTMLIFrameElement;
+      if (frame.hasAttribute('sandbox'))
+        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+      frame.src = src;
+    }, `${origins.other}/new`);
+    await expect.poll(() => held.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(newScript, { timeout: 10_000 }).toBe(true);
+    expect(
+      await page
+        .frames()
+        .find((frame) => frame.url().endsWith('/new'))
+        ?.evaluate(() => performance.getEntriesByType('paint').length),
+    ).toBe(0);
+    for (let i = 0; i < 10; i++) {
+      await page.waitForTimeout(100);
+      expect(await pulled()).toContainEqual(WHOLE);
+    }
+    for (const response of held.splice(0)) {
+      response.writeHead(200, { 'content-type': 'text/css' }).end('html{}');
+    }
+    await expect.poll(pulled, { timeout: 10_000 }).toEqual([NEW_FIELD]);
   });
 });

@@ -236,6 +236,8 @@ export function createObscuringComposer(opts: {
   maskSilentFrames?: boolean;
   /** The real window of the document (a parent-side attachment runs on a wrapper): what a child's `parent` is compared with. */
   selfWindow?: unknown;
+  /** A parent reading a frame where nothing it could hold for is on screen (#965): no wait for that frame's paint, and no post when it comes. */
+  noPaintWait?: boolean;
   /** Top frame: the record of an unanswered `secure` signal (#962). While it says `skip()`, a change composes and posts nothing. */
   signal?: Pick<SecureSignal, 'skip' | 'clear' | 'pulled'>;
   /** Where a collection/compose failure is reported. */
@@ -679,11 +681,63 @@ export function createObscuringComposer(opts: {
     loadMark.set(win, { n: reportedInstance.get(win), q: reportedSeq.get(win) ?? -1 });
     staleWins.add(win);
   };
-  /** Per window, the document whose secure fields may be on screen: the last one that listed any and had painted (the first one, whether or not).
-   *  Named by its script's instance, or by the document itself where this frame reads it: a late report of the old one must not name the new. */
+  // WHEN A FRAME IS HELD (#965). Per child window, kept here; a report's `u: 1` says "I have not painted".
+  //   E  nothing shown yet (new, loading its first document, an empty `about:blank` that is read or waits for its `src`)  a report: never held -> F with fields, else N; a load heard first -> L
+  //   N  the last document heard or read listed NO masked area (its own, or a nested frame's)   a new one's `u: 1`: not held -> F or N; a load heard first -> L
+  //   F  fields, or unknown, may be on screen (listed; loaded silent; there at start  a new one's `u: 1` -> H
+  //      and not read from here)
+  //   L  a load was just heard in E or N, a report sent before it may still be queued  ONE report, or the task: not held -> F or N; after the task (100 ms at the latest) -> F
+  //   H  held: the whole frame                                                        a report without `u` -> F or N (its own post at `load` still has it)
+  // A window already in F or H never goes to L. A document with no script reports nothing: the load and farewell rules mask it as they do.
+  /** Per window, the last document heard: named by its script's instance, or by the document itself where this frame reads it (a late report of the
+   *  old one must not name the new). */
   const shownDocs = new WeakMap<object, unknown>();
-  /** Takes note of a report, and answers whether it is from a NEW document that has not painted (`u: 1`) over one that listed fields (#965): the old
-   *  pixels may still be on screen, so the frame is, or stays, masked whole until a report without the mark. */
+  /** The windows where secure fields may be on screen: the last document heard listed some (and had painted, or was the first), or the window showed
+   *  one nothing was heard from (there at start, loaded silent). */
+  const mayShowFields = new WeakSet<object>();
+  /** The windows whose `load` was taken for a silent one in this task: a message posted before a `load` is handled after it, so a report that is already on
+   *  its way is of the document that loaded, not of a later one. Kept with the time it ends at the latest: a page can clear the timer. */
+  const justLoaded = new WeakMap<object, number>();
+  const ON_ITS_WAY_MS = 100;
+  /** A frame there at start, or one that loaded. Where what it shows now was not heard from, it may show anything; an empty `about:blank` shows nothing. */
+  const noteShown = (el: ComposerElement, onLoad: boolean): void => {
+    try {
+      const win = frameWindow(el) as object | null | undefined;
+      if (win == null) {
+        return;
+      }
+      // there at start, loaded, and read from here: what it shows is what is read. One still loading may be leaving another
+      // never read from here: what is put into it without a `load` is not seen, so an empty one shows nothing only where it is read
+      const read = !silent && el.getAttribute?.('sandbox') == null;
+      const readNow = !onLoad && read && isComplete(documentOf(win));
+      // ...unless it is the empty document before the one the element asks for: nothing was put there to be seen
+      const blank = (): boolean => (read || asksForMore(el)) && isEmptyBlank(win);
+      if (!readNow && (shownDocs.has(win) ? staleWins.has(win) : !blank())) {
+        // never for a window that was to be held before this load: the report behind the load is then the held document's own (its post at `load`)
+        const couldPass = onLoad && !mayShowFields.has(win);
+        mayShowFields.add(win); // before the timer: a page's own that throws must not cost the hold
+        if (couldPass) {
+          setTimeout(() => justLoaded.delete(win), 0); // first: where no timer can be set, the hold has no exception
+          justLoaded.set(win, DateNow() + ON_ITS_WAY_MS);
+        }
+      }
+    } catch (error) {
+      reportCompose(error);
+    }
+  };
+  const isComplete = (doc: unknown): boolean =>
+    (doc as { readyState?: unknown } | undefined)?.readyState === 'complete';
+  const asksForMore = (el: ComposerElement): boolean =>
+    !!el.getAttribute?.('src') &&
+    /^(?:https?|data|blob|file):/i.test(String((el as ComposerElement & { src?: unknown }).src));
+  const isEmptyBlank = (win: unknown): boolean => {
+    const doc = documentOf(win) as
+      | { URL?: unknown; body?: { firstChild?: unknown } | null }
+      | undefined;
+    return doc?.URL === 'about:blank' && doc.body?.firstChild == null;
+  };
+  /** Takes note of a report, and answers whether it is from a NEW document that has not painted (`u: 1`) where fields may be on screen (#965): the old
+   *  pixels may still be there, so the frame is, or stays, masked whole until a report without the mark. */
   const heldUnpainted = (
     u: unknown,
     win: object,
@@ -692,15 +746,29 @@ export function createObscuringComposer(opts: {
     listed: boolean,
   ): boolean => {
     const shown = shownDocs.get(win);
-    const held = u === 1 && shownDocs.has(win) && shown !== n && shown !== doc;
+    const same = shownDocs.has(win) && (shown === n || shown === doc);
+    const until = justLoaded.get(win);
+    let onItsWay = false;
+    if (until !== undefined) {
+      justLoaded.delete(win); // one report, whatever it says
+      try {
+        onItsWay = DateNow() <= until; // the clock is read only here: a page's own may throw, and the report must not be lost
+      } catch (error) {
+        reportCompose(error);
+      }
+    }
+    const held = u === 1 && !same && mayShowFields.has(win) && !onItsWay;
     if (held) {
       holdStale(win);
-    } else if (listed) {
-      shownDocs.set(win, n ?? doc);
-    } else {
-      shownDocs.delete(win);
+      return true;
     }
-    return held;
+    shownDocs.set(win, n ?? doc);
+    if (listed) {
+      mayShowFields.add(win);
+    } else {
+      mayShowFields.delete(win);
+    }
+    return false;
   };
   /** A frame loaded. If it reported before, the document in it may be NEW and silent: its mask is on until a report that is provably not the old document's (a new instance, or one sent after this load). Only for a frame that is masked until it reports: any under `maskSilentFrames`, a sandboxed or held one in every mode. */
   const noteLoad = (event: unknown): void => {
@@ -778,8 +846,11 @@ export function createObscuringComposer(opts: {
       for (let i = 0; i < frames.length; i += 1) {
         try {
           const win = frameWindow(frames[i]);
-          if (win != null && documentOf(win) === undefined && !childAreas.has(win)) {
-            markStale(win);
+          if (win != null && !childAreas.has(win)) {
+            if (documentOf(win) === undefined) {
+              markStale(win);
+            }
+            noteShown(frames[i] as ComposerElement, false); // unless it is read from here, it may show anything (#965)
           }
         } catch (error) {
           reportCompose(error);
@@ -1675,7 +1746,8 @@ export function createObscuringComposer(opts: {
               }
               const data = message as { areas?: unknown; u?: unknown } | null;
               const key = win as object;
-              const listed = ArrayIsArray(data?.areas) && data.areas.length > 0;
+              // any masked area, of any kind; a list that cannot be read is unknown
+              const listed = !ArrayIsArray(data?.areas) || data.areas.length > 0;
               if (!heldUnpainted(data?.u, key, undefined, doc, listed)) {
                 staleWins.delete(key); // the parent reads this document itself: nothing silent about it
               }
@@ -1706,6 +1778,7 @@ export function createObscuringComposer(opts: {
           isTopFrame: false,
           shadow: tracker,
           selfWindow: win,
+          noPaintWait: !mayShowFields.has(win as object),
           ...(opts.mutationObserver !== undefined
             ? { mutationObserver: opts.mutationObserver }
             : {}),
@@ -2058,7 +2131,9 @@ export function createObscuringComposer(opts: {
       // before anything below can post: a nested frame's attachment emits at once
       paint?.stop(); // a restart: never two waits
       paint =
-        isTopFrame || deaf ? undefined : awaitPaint(opts.selfWindow ?? window, document, emit); // then a report without `u`
+        isTopFrame || deaf || opts.noPaintWait === true
+          ? undefined
+          : awaitPaint(opts.selfWindow ?? window, document, emit); // then a report without `u`
       if (!isTopFrame && opts.selfWindow === undefined && window !== undefined) {
         try {
           // a script of the child's own (not a parent-side attachment): the stamp is its liveness probe
@@ -2105,6 +2180,22 @@ export function createObscuringComposer(opts: {
           pendingOff = true;
           reportCompose(error);
         }
+        // every frame element the mask covers, in shadow roots too (the open ones that are older than the tracker are looked for
+        // first): what each shows now was not heard from. A failure here costs only that: what is pending stays so
+        try {
+          shadow.discover(document);
+          for (let t = 0; t < FRAME_TAGS.length; t += 1) {
+            const shown = inRoots(FRAME_TAGS[t] as string);
+            for (let i = 0; i < shown.length; i += 1) {
+              const el = shown[i] as ComposerElement;
+              if (!isPending(el)) {
+                noteShown(el, false);
+              }
+            }
+          }
+        } catch (error) {
+          reportCompose(error);
+        }
         ownAreas = source.snapshot();
         source.start();
         if (window !== undefined) {
@@ -2116,6 +2207,7 @@ export function createObscuringComposer(opts: {
         const onLoad = (event?: unknown): void => {
           framesDirty = true;
           let arrived: ComposerElement | undefined;
+          let loaded: ComposerElement | undefined;
           try {
             const { target, isTrusted } = (event ?? {}) as {
               target?: ComposerElement;
@@ -2123,9 +2215,10 @@ export function createObscuringComposer(opts: {
             };
             if (target === undefined || !isPending(target)) {
               noteLoad(event);
+              loaded = target;
             } else if (isTrusted !== false) {
               settled.add(target); // (a `load` the page dispatched itself ends nothing)
-              arrived = target;
+              arrived = loaded = target;
             }
           } catch (error) {
             reportCompose(error);
@@ -2135,6 +2228,10 @@ export function createObscuringComposer(opts: {
           }
           if (arrived !== undefined) {
             landed(arrived);
+          }
+          if (loaded !== undefined) {
+            // last: what could be read has been, and only what was not heard from is left
+            noteShown(loaded, true);
           }
         };
         loadHandler = onLoad;

@@ -38,7 +38,7 @@ const report = (source: object) => {
   window.dispatchEvent(event);
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
-const setup = () => {
+const setup = (extra: Record<string, unknown> = {}) => {
   const shadow = createShadowTracker({ proto: {} }); // nothing sees `attachShadow`: as with a declared root
   const host = document.body.appendChild(document.createElement('div'));
   const errors: unknown[] = [];
@@ -48,6 +48,7 @@ const setup = () => {
     isTopFrame: true,
     shadow,
     onError: (e) => errors.push(e),
+    ...extra,
   });
   made.push(composer);
   /** The root is found, and the page then changes. */
@@ -69,6 +70,38 @@ describe('a frame in a root found late', () => {
     expect(s.composer.snapshot()).toEqual(whole);
     report(win);
     expect(s.composer.snapshot()).toEqual([expect.objectContaining({ top: 7, left: 8 })]);
+  });
+
+  it('stays masked through the unpainted report of a new document in it (#965)', async () => {
+    const s = setup();
+    s.composer.start();
+    const win = frameIn(s.host.attachShadow({ mode: 'open' }));
+    await s.find();
+    const event = new MessageEvent('message', {
+      data: { __bugsee_secure_bubble: 1, n: 'child', q: 1, u: 1, areas: [] },
+    });
+    Object.defineProperty(event, 'source', { value: win });
+    window.dispatchEvent(event);
+    expect(s.composer.snapshot()).toEqual(whole);
+  });
+
+  it('takes a frame in it that is readable but not read for never heard from (#965)', async () => {
+    const s = setup({ maskSilentFrames: true });
+    s.composer.start();
+    const root = s.host.attachShadow({ mode: 'open' });
+    const el = root.appendChild(document.createElement('iframe'));
+    const win = { parent: window, document: document.implementation.createHTMLDocument('x') };
+    Object.defineProperty(el, 'contentWindow', { value: win });
+    el.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;
+    Object.defineProperty(el, 'offsetWidth', { value: 100 });
+    Object.defineProperty(el, 'offsetHeight', { value: 100 });
+    await s.find();
+    const event = new MessageEvent('message', {
+      data: { __bugsee_secure_bubble: 1, n: 'child', q: 1, u: 1, areas: [] },
+    });
+    Object.defineProperty(event, 'source', { value: win });
+    window.dispatchEvent(event);
+    expect(s.composer.snapshot()).toEqual(whole);
   });
 
   it('that reported before the root was found is placed, not masked whole', async () => {

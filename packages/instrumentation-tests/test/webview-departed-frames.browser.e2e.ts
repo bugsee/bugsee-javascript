@@ -81,7 +81,8 @@ describe.each(ENGINES)('a frame leaving for a document with no script - real $na
       else
         res.end(
           req.url === '/held'
-            ? field(30).replace('</body>', '<img src="/hang"></body>')
+            ? // (text, so that it paints though it never loads: until then it is masked whole, the old one having shown a field, #965)
+              field(30).replace('</body>', '<p>held</p><img src="/hang"></body>')
             : field(30),
         );
     });

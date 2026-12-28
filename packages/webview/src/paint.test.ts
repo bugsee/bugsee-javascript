@@ -63,6 +63,15 @@ describe('awaitPaint (#965)', () => {
     expect(wait?.pending()).toBe(false); // for good, though there is still no entry
   });
 
+  it('counts the 500 ms from `complete`, not from a document parsed and still waiting for what blocks its paint', async () => {
+    const awaitPaint = await load();
+    const f = frame('interactive');
+    const done = vi.fn();
+    awaitPaint(f.win, f.doc, done);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(done).not.toHaveBeenCalled();
+  });
+
   it('is not pending from the moment of the entry, and calls nothing after that', async () => {
     const awaitPaint = await load();
     const f = frame();

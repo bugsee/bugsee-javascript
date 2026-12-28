@@ -151,12 +151,20 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
           w.__observers += 1;
           this.id = w.__observers;
         }
+        readonly targets = new Set<Element>();
         override observe(target: Element): void {
+          this.targets.add(target);
           w.__observing.add(this);
           note(`observer ${this.id} observes ${target.id || target.tagName}`);
           super.observe(target);
         }
+        override unobserve(target: Element): void {
+          this.targets.delete(target);
+          if (this.targets.size === 0) w.__observing.delete(this);
+          super.unobserve(target);
+        }
         override disconnect(): void {
+          this.targets.clear();
           if (w.__observing.has(this)) note(`observer ${this.id} off`);
           w.__observing.delete(this);
           super.disconnect();
@@ -682,13 +690,80 @@ describe.each(ENGINES)('a secure field moved by a stylesheet edit - real $name',
       await page.close();
     });
 
+    // The script is put into a frame that was already there at `launch()`: unreadable, so what it showed is unknown, and it is masked whole until its
+    // document has painted (#965). WebKit makes no paint entry there, so the script gives up waiting about 500 ms after its start.
     it('observes no frame element without secure areas', async () => {
       const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
-      await boot(page, host('<p>nothing here</p>'));
-      await page.waitForTimeout(600);
-      expect(
-        await page.evaluate(() => (window as unknown as { __observers: number }).__observers),
-      ).toBe(0);
+      const observed = (member: '__observers' | '__observing'): Promise<number> =>
+        page.evaluate((name) => {
+          const w = window as unknown as { __observers: number; __observing: Set<unknown> };
+          return name === '__observers' ? w.__observers : w.__observing.size;
+        }, member);
+      if (engine.name !== 'WebKit') {
+        await boot(page, host('<p>nothing here</p>'), false);
+        // the script comes into a frame that has painted: one that had not yet would be held until it did
+        const child = page.frames()[1] as ReturnType<Page['mainFrame']>;
+        await expect
+          .poll(() => child.evaluate(() => performance.getEntriesByType('paint').length))
+          .toBeGreaterThan(0);
+        await child.addScriptTag({ content: frameShipped.code });
+        await child.evaluate('BugseeWebViewFrame.launch()');
+        await page.waitForTimeout(600);
+        expect(await observed('__observers')).toBe(0);
+      } else {
+        await boot(page, host('<p>nothing here</p>'), false);
+        const started = Date.now();
+        for (const child of page.frames().slice(1)) {
+          await child.addScriptTag({ content: frameShipped.code });
+          await child.evaluate('BugseeWebViewFrame.launch()');
+        }
+        await page.waitForTimeout(100);
+        await expect
+          .poll(() => pulled(page), { timeout: 1500 - (Date.now() - started) })
+          .toEqual([]);
+        await page.waitForTimeout(Math.max(0, 1500 - (Date.now() - started)));
+        expect(await pulled(page)).toEqual([]);
+        expect(await observed('__observing')).toBe(0);
+      }
+      await page.close();
+    });
+
+    const FIRST_REPORT_MS = 200;
+
+    // ...which costs nothing where the script is injected at document start: a frame that comes after `launch()` is not held.
+    it('never holds a frame inserted after the launch, its script there from document start', async () => {
+      const page = await browser.newPage({ viewport: { width: 400, height: 600 } });
+      await page.addInitScript({
+        content: `if (window !== window.top) {\n${frameShipped.code}\n;BugseeWebViewFrame.launch();\nwindow.__frameScript = true;\n}`,
+      });
+      await boot(page, '<!doctype html><body style="margin:0">', false);
+      const answers = await page.evaluate(
+        (srcdoc) =>
+          new Promise<Array<[number, string]>>((resolve) => {
+            const bridge = (window as unknown as { __bugsee_bridge: { snapshot(): string } })
+              .__bugsee_bridge;
+            const frame = document.createElement('iframe');
+            frame.setAttribute('sandbox', 'allow-scripts');
+            frame.style.cssText = 'width:300px;height:200px;border:0';
+            frame.srcdoc = srcdoc;
+            document.body.appendChild(frame);
+            const out: Array<[number, string]> = [];
+            const start = performance.now();
+            const timer = setInterval(() => {
+              out.push([performance.now() - start, bridge.snapshot()]);
+              if (performance.now() - start > 1200) {
+                clearInterval(timer);
+                resolve(out);
+              }
+            }, 5);
+          }),
+        '<body style="margin:0"><p>nothing here</p>',
+      );
+      // the script did run in it: without this the case would hold nothing for want of a report
+      expect(await page.frames()[1]?.evaluate('window.__frameScript')).toBe(true);
+      expect(answers.length).toBeGreaterThan(20);
+      // a new frame may be masked until its first report is in, as ever; a wait for its paint would last 500 ms more in WebKit
+      expect(answers.filter(([at, answer]) => at > FIRST_REPORT_MS && answer !== '[]')).toEqual([]);
       await page.close();
     });
   });
