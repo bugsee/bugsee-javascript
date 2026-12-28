@@ -51,8 +51,9 @@ afterEach(() => {
 });
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
-const start = () => {
+const start = (onCompose?: (areas: Array<{ type: string }>) => void) => {
   const c = createObscuringComposer({
+    ...(onCompose === undefined ? {} : { onCompose }),
     document: document as never,
     window: window as never,
     isTopFrame: true,
@@ -120,9 +121,12 @@ describe('a `load` with no frame tracked', () => {
 });
 
 describe('a harmless `load` with a frame tracked', () => {
-  const setup = async () => {
-    start();
+  const setup = async (onCompose?: (areas: Array<{ type: string }>) => void) => {
+    start(onCompose);
     const frame = add('iframe');
+    frame.getBoundingClientRect = () => ({ top: 50, left: 40, bottom: 350, right: 340 }) as DOMRect;
+    Object.defineProperty(frame, 'offsetWidth', { value: 300 });
+    Object.defineProperty(frame, 'offsetHeight', { value: 300 });
     const image = add('img');
     await tick();
     fire(image);
@@ -171,15 +175,21 @@ describe('a harmless `load` with a frame tracked', () => {
   });
 
   it('masks a committed but not yet loaded document at the next image, with no pull', async () => {
-    const { frame, image } = await setup();
+    const pushed = vi.fn<(areas: Array<{ type: string }>) => void>();
+    const { frame, image } = await setup(pushed);
     const next = document.implementation.createHTMLDocument('next');
     const field = next.body.appendChild(next.createElement('input'));
     field.type = 'password';
-    const rects = vi.fn(() => ({ top: 1, left: 2, bottom: 30, right: 90 }) as DOMRect);
-    field.getBoundingClientRect = rects;
+    field.getBoundingClientRect = () =>
+      ({ top: 10, left: 20, bottom: 40, right: 120, width: 100, height: 30 }) as DOMRect;
+    expect(pushed.mock.calls.at(-1)?.[0]).toEqual([]);
     seam.shows.set(frame, () => next);
     fire(image);
-    expect(rects).toHaveBeenCalled();
+    await tick();
+    // the field, placed through the frame element (its box plus jsdom's default 2px border)
+    expect(pushed.mock.calls.at(-1)?.[0]).toEqual([
+      { type: 'text', top: 62, left: 62, bottom: 92, right: 162 },
+    ]);
   });
 
   it('a child composer does the same for its own frames', async () => {
