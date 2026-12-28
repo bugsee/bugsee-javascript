@@ -1,12 +1,12 @@
 import { neverThrow } from '@bugsee/core';
-import { ReflectApply } from '@bugsee/util';
+import { NumberIsFinite, ReflectApply } from '@bugsee/util';
 import type { FrameSink } from './frame-sink';
 import { encodeFrameList, encodeFrameRow, type FrameMessage } from './protocol';
 
 // Several rows of a sub-frame in one message (#915), when native asked for it (`capture.frameBatchMs`). A row waits at most the window.
 // Nothing is held that could not be sent: while the sink is not attached (its own ring keeps rows one by one, each aged by its own
-// time), while the document is hidden or gone (timers slow down or stop), or without a usable timer, a row goes at once as a plain
-// `frame`. What is held is lost with the renderer. The frame has no channel from native, so a native report does not flush it.
+// time), while the document is hidden or gone (timers slow down or stop), or without a `setTimeout`, a row goes at once as a plain
+// `frame` (one that fails when called is found out by the first row listed, which leaves as a list of one). What is held is lost with the renderer. The frame has no channel from native, so a native report does not flush it.
 
 export const FRAME_LIST_MAX_ROWS = 64;
 export const FRAME_LIST_MAX_UNITS = 200_000;
@@ -49,12 +49,15 @@ export function createFrameList(
   let count = 0;
   let ends = false;
   let since = 0;
+  let last = 0; // the newest held row's `mono`
   let list = 0;
   let away = false;
 
   const flush = (): void => {
     if (!count) return;
-    const text = encodeFrameList(frameId, timeOrigin, now(), ends, held);
+    // The page owns the clock: one it broke after the rows were listed must neither throw from a timer nor strand them.
+    const at = neverThrow(now) as number;
+    const text = encodeFrameList(frameId, timeOrigin, NumberIsFinite(at) ? at : last, ends, held);
     held = '';
     count = 0;
     ends = false;
@@ -106,6 +109,7 @@ export function createFrameList(
       held += opens ? rows : `,${rows}`;
       count += more;
       ends ||= rowEnds;
+      last = (second ?? first)[0].mono;
       if (urgent) {
         flush();
       } else if (opens) {

@@ -439,11 +439,6 @@ function bare(message: object): object {
   return ObjectSetPrototypeOf({ ...message }, null) as object;
 }
 
-/**
- * Encode an envelope whose `p` is the already-serialized payload JSON, splicing `p` in verbatim (unescaped) as
- * an inline value. Only the small primitive envelope goes through `JSON.stringify` (escape-safe, cannot throw on
- * the payload); the pre-validated payload bytes are appended raw.
- */
 /** One element of a `frames` list (#915): what a row does not share with the others, its payload last and verbatim. */
 export function encodeFrameRow({ s, ts, mono, red, p }: FrameMessage): string {
   return spliceRawPayload({ s, ts, mono, red, p });
@@ -474,6 +469,11 @@ export function encodeFrameList(
   return `${ReflectApply(StringPrototypeSlice, head, [0, -1]) as string},"e":[${rows}]}`;
 }
 
+/**
+ * Encode an envelope whose `p` is the already-serialized payload JSON, splicing `p` in verbatim (unescaped) as
+ * an inline value. Only the small primitive envelope goes through `JSON.stringify` (escape-safe, cannot throw on
+ * the payload); the pre-validated payload bytes are appended raw.
+ */
 function spliceRawPayload<T extends { readonly p: string }>(message: T): string {
   const { p, ...envelope } = message;
   const head = jsonStringify(bare(envelope));

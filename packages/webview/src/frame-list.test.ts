@@ -342,6 +342,7 @@ describe('createFrameList: rows that are not held', () => {
     expect(h.sent.map(seqs)).toEqual([[0]]);
     list.add(row(1));
     expect(h.sent.map(seqs)).toEqual([[0], [1]]);
+    expect(kinds(h)).toEqual(['frames', 'frame']);
     expect(h.errors).toHaveLength(1);
   });
 
@@ -362,7 +363,11 @@ describe('createFrameList: rows that are not held', () => {
       const list = create(h);
       list.add(row(0));
       expect(h.sent.map(seqs)).toEqual([[0]]);
+      // a failing call is found out by the row already listed; a throwing getter is known from the start
+      const first = broken === 'call' ? 'frames' : 'frame';
+      expect(kinds(h)).toEqual([first]);
       list.add(row(1));
+      expect(kinds(h)).toEqual([first, 'frame']);
       expect(h.sent).toHaveLength(2);
       expect(seqs(h.sent[1] as string)).toEqual([1]);
       expect(h.errors).toHaveLength(1);
@@ -423,6 +428,40 @@ describe('createFrameList: a page that replaces its timers', () => {
     expect(h.sent.map(seqs)).toEqual([[0]]);
     h.fire();
     expect(h.sent.map(seqs)).toEqual([[0], [1]]);
+  });
+});
+
+describe('createFrameList: a clock the page broke after rows were held', () => {
+  it.each([
+    [
+      'throws',
+      (): number => {
+        throw new Error('page clock');
+      },
+    ],
+    ['gives no number', (): number => Number.NaN],
+    ['gives a BigInt', (): number => 5n as unknown as number],
+    ['gives nothing', (): number => undefined as unknown as number],
+  ])('one that %s: the list still leaves, `at` taken from its last row, nothing thrown', (_name, broken) => {
+    const h = harness();
+    let read = (): number => h.clock.at;
+    const list = createFrameList(h.global, 50, h.sink, FRAME, 1_700_000_000_000, () => read());
+    list.add(false, false, row(0).pair);
+    list.add(false, false, row(1).pair, row(2).pair);
+    read = broken;
+    expect(() => h.fire()).not.toThrow();
+    expect(seqs(h.sent[0] as string)).toEqual([0, 1, 2]);
+    expect(JSON.parse(h.sent[0] as string).at).toBe(102);
+  });
+
+  it('a single row: `at` is its own `mono`', () => {
+    const h = harness();
+    let read = (): number => h.clock.at;
+    const list = createFrameList(h.global, 50, h.sink, FRAME, 1_700_000_000_000, () => read());
+    list.add(false, false, row(7).pair);
+    read = () => Number.POSITIVE_INFINITY;
+    h.emit('pagehide');
+    expect(JSON.parse(h.sent[0] as string).at).toBe(107);
   });
 });
 
