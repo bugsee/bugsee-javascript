@@ -3,7 +3,6 @@ import { baseConfig } from '../../tsup.config.base';
 import { ENGINE_FLOOR, esbuildTargets } from './build/engine-floor';
 import { leanCorePlugin } from './build/lean-core-plugin';
 import { metafilePlugin } from './build/metafile-plugin';
-import { unnamedMapPlugin } from './build/unnamed-map-plugin';
 
 // Two kinds of build target:
 //  1. the dual ESM+CJS npm/ESM entry (baseConfig) — for web apps that detect-and-adapt + tests; deps externalized.
@@ -22,7 +21,7 @@ const IIFE_FILE = 'bugsee-webview.iife.js';
 const FRAME_IIFE_FILE = 'bugsee-webview-frame.iife.js';
 const FRAME_MASK_IIFE_FILE = 'bugsee-webview-frame-mask.iife.js';
 
-function iifeConfig(name: string, file: string, globalName: string, mapped = false): Options {
+function iifeConfig(name: string, file: string, globalName: string): Options {
   return {
     entry: { [name]: file },
     format: ['iife'],
@@ -32,9 +31,7 @@ function iifeConfig(name: string, file: string, globalName: string, mapped = fal
     target: esbuildTargets(ENGINE_FLOOR),
     minify: true,
     treeshake: true,
-    // tsup's OWN switch: `treeshake` rewrites esbuild's output through rollup, and only this makes tsup carry the map through
-    // that rewrite. A map set on esbuild alone describes the script before it, and symbolicates to the wrong lines.
-    sourcemap: mapped,
+    sourcemap: false,
     dts: false,
     clean: false, // never wipe — baseConfig owns the clean (and excludes this file)
     // Core modules the WebView never takes a path into are swapped for throwing stubs (build/lean-core-plugin.ts).
@@ -44,7 +41,6 @@ function iifeConfig(name: string, file: string, globalName: string, mapped = fal
       options.metafile = true;
     },
     noExternal: [/.*/], // bundle everything (self-contained injectable)…
-    ...(mapped ? { plugins: [unnamedMapPlugin()] } : {}),
     // …deliberately with NO `external` carve-out for `node:*`: tsup unconditionally skips its own
     // `externalPlugin` — the thing that reads the `external`/`noExternal` config arrays — whenever
     // `format === 'iife'` (node_modules/tsup/dist/index.js: `format !== "iife" && externalPlugin(...)`).
@@ -73,12 +69,11 @@ export default defineConfig([
       `!${IIFE_FILE}`,
       `!${FRAME_IIFE_FILE}`,
       `!${FRAME_MASK_IIFE_FILE}`,
-      `!${FRAME_MASK_IIFE_FILE}.map`,
       '!*.metafile.json',
     ],
   },
   iifeConfig('bugsee-webview', 'src/iife.ts', 'BugseeWebView'),
   iifeConfig('bugsee-webview-frame', 'src/iife-frame.ts', 'BugseeWebViewFrame'),
   // The same global: a host that takes no capture in frames swaps the file and calls the same `launch` (#927).
-  iifeConfig('bugsee-webview-frame-mask', 'src/iife-frame-mask.ts', 'BugseeWebViewFrame', true),
+  iifeConfig('bugsee-webview-frame-mask', 'src/iife-frame-mask.ts', 'BugseeWebViewFrame'),
 ]);

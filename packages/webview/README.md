@@ -20,7 +20,7 @@ Import them through the package `exports`, or read them from `dist/` of the tarb
 |---|---|---|
 | `@bugsee/webview/iife` | `dist/bugsee-webview.iife.js` (global `BugseeWebView`) | the TOP frame, at document start |
 | `@bugsee/webview/frame-iife` | `dist/bugsee-webview-frame.iife.js` (global `BugseeWebViewFrame`) | every OTHER frame, at document start |
-| `@bugsee/webview/frame-mask-iife` | `dist/bugsee-webview-frame-mask.iife.js` (global `BugseeWebViewFrame`, source map beside it) | every OTHER frame, INSTEAD of the one above, when frames never capture |
+| `@bugsee/webview/frame-mask-iife` | `dist/bugsee-webview-frame-mask.iife.js` (global `BugseeWebViewFrame`) | every OTHER frame, INSTEAD of the one above, when frames never capture |
 | `@bugsee/webview/iife.sha256`, `@bugsee/webview/frame-iife.sha256`, `@bugsee/webview/frame-mask-iife.sha256` | `<file>.sha256` (`sha256sum` format: `shasum -a 256 -c` verifies it from `dist/`) | build-time verification |
 | `@bugsee/webview/manifest.json` | `dist/manifest.json`: `{version, protocol, sizeRaw, sizeGzip, engineFloor, files}` | build-time verification and the size per release |
 | `@bugsee/webview/bridge-protocol.schema.json` | the wire schema | native receiver tests |

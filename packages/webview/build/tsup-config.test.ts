@@ -35,24 +35,9 @@ describe('the IIFE targets of tsup.config.ts', () => {
       '!bugsee-webview.iife.js',
       '!bugsee-webview-frame.iife.js',
       '!bugsee-webview-frame-mask.iife.js',
-      '!bugsee-webview-frame-mask.iife.js.map',
       '!*.metafile.json',
     ]);
     for (const c of iife) expect(c.clean).toBe(false);
-  });
-
-  it('writes a source map for the masking-only script alone, with no comment naming it in the script', () => {
-    for (const c of iife) {
-      const [name] = Object.keys(c.entry as Record<string, string>);
-      const options: { sourcemap?: unknown } = {};
-      (c.esbuildOptions as (o: typeof options) => void)(options);
-      const mapped = name === 'bugsee-webview-frame-mask';
-      expect(c.sourcemap).toBe(mapped);
-      const esbuild: { sourcemap?: unknown } = {};
-      (c.esbuildOptions as (o: typeof esbuild) => void)(esbuild);
-      expect(esbuild.sourcemap).toBeUndefined(); // on esbuild alone the map would miss tsup's rewrite
-      expect((c.plugins ?? []).map((p) => p.name)).toEqual(mapped ? ['bugsee-unnamed-map'] : []);
-    }
   });
 
   it('is built for the engine floor, not for a language level', () => {

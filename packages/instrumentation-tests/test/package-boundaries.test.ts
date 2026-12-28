@@ -167,26 +167,6 @@ describe('check-dist-inlining: no built dist carries a copy of another workspace
     );
   });
 
-  it("skips the maps of the WebView's injectable scripts, which carry every package on purpose, and nothing else", () => {
-    dir = mkdtempSync(join(tmpdir(), 'dist-inlining-'));
-    const write = (pkg: string, file: string): void => {
-      mkdirSync(join(dir as string, pkg, 'dist'), { recursive: true });
-      writeFileSync(
-        join(dir as string, pkg, 'dist', file),
-        JSON.stringify({ sources: ['../../core/src/crash.ts'] }),
-      );
-    };
-    write('webview', 'bugsee-webview-frame-mask.iife.js.map'); // injected as one string: no module to share a copy with
-    write('webview', 'index.js.map'); // the importable build of the same package is held to the rule
-    write('react', 'bugsee-react.iife.js.map'); // and so is everybody else's
-    const { errors, scanned } = checkInlining(dir);
-    expect(scanned).toBe(2);
-    expect(errors.map((e) => e.split(': ')[0]?.split(/[\\/]/).pop()).sort()).toEqual([
-      'bugsee-react.iife.js.map',
-      'index.js.map',
-    ]);
-  });
-
   it('skips a `"private": true` package (an e2e app is never published); a public one and one with no manifest are scanned', () => {
     dir = mkdtempSync(join(tmpdir(), 'dist-inlining-'));
     const pkg = (name: string, manifest: object | undefined): void => {

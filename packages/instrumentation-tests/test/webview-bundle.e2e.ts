@@ -28,8 +28,7 @@
 // shipped one was already over it. The self-containment and loadability checks run on the shipped artifact too; the re-bundle is kept
 // only for its source inputs (the Electron exclusion).
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { SourceMap, type SourceMapPayload } from 'node:module';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
@@ -516,30 +515,5 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
     const api = sandbox.BugseeWebViewFrame as { launch?: unknown; VERSION?: unknown };
     expect(typeof api.launch).toBe('function');
     expect(typeof api.VERSION).toBe('string');
-  });
-
-  it('writes a source map beside the masking-only script, which the script itself does not name (#927)', () => {
-    const map = JSON.parse(
-      readFileSync(join(outDir, `${FRAME_MASK_NAME}.iife.js.map`), 'utf8'),
-    ) as {
-      sources: string[];
-      sourcesContent: string[];
-    };
-    // ... and it is the map of THIS file: a place in the script leads to the line of source that says the same
-    const symbolicate = new SourceMap(map as unknown as SourceMapPayload);
-    for (const literal of ['this script only masks', 'sdkFrameLocations', 'attachShadow']) {
-      const at = mask.code.indexOf(literal);
-      expect(at, `${literal} is in the script`).toBeGreaterThan(-1);
-      const before = mask.code.slice(0, at).split('\n');
-      const entry = symbolicate.findEntry(before.length - 1, (before.at(-1) as string).length) as {
-        originalSource: string;
-        originalLine: number;
-      };
-      const source = map.sources.indexOf(entry.originalSource);
-      expect(map.sourcesContent[source]?.split('\n')[entry.originalLine], literal).toContain(
-        literal,
-      );
-    }
-    expect(mask.code).not.toContain('//# sourceMappingURL');
   });
 });
