@@ -569,7 +569,7 @@ index b55e73af..ae782f55 100644
 +  contentWindowOf,
  } from './utils';
 diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
-index 9bdd3a6d..792f434e 100644
+index 9bdd3a6d..98080113 100644
 --- a/packages/rrweb-snapshot/src/snapshot.ts
 +++ b/packages/rrweb-snapshot/src/snapshot.ts
 @@ -3,6 +3,7 @@ import type {
@@ -591,7 +591,7 @@ index 9bdd3a6d..792f434e 100644
    isNativeShadowDom,
    stringifyStylesheet,
    getInputType,
-@@ -31,8 +34,38 @@ import {
+@@ -31,8 +34,39 @@ import {
    extractFileExtension,
    absolutifyURLs,
    markCssSplits,
@@ -604,6 +604,7 @@ index 9bdd3a6d..792f434e 100644
 +  untaintedClearTimeout,
 +  untaintedAddEventListener,
 +  untaintedRemoveEventListener,
++  arrayFrom,
 +} from '@rrweb/utils';
 +import type { ScrollPass } from './scroll-tracker';
 +
@@ -631,7 +632,7 @@ index 9bdd3a6d..792f434e 100644
  
  let _id = 1;
  const tagNameRegex = new RegExp('[^a-z0-9-_:]');
-@@ -43,12 +76,20 @@ export function genId(): number {
+@@ -43,12 +77,20 @@ export function genId(): number {
    return _id++;
  }
  
@@ -658,7 +659,7 @@ index 9bdd3a6d..792f434e 100644
  
    if (tagNameRegex.test(processedTagName)) {
      // if the tag name is odd and we cannot extract
-@@ -176,32 +217,68 @@ export function transformAttribute(
+@@ -176,32 +218,68 @@ export function transformAttribute(
    tagName: Lowercase<string>,
    name: Lowercase<string>,
    value: string | null,
@@ -734,7 +735,7 @@ index 9bdd3a6d..792f434e 100644
  }
  
  export function ignoreAttribute(
-@@ -210,8 +287,11 @@ export function ignoreAttribute(
+@@ -210,8 +288,11 @@ export function ignoreAttribute(
    // eslint-disable-next-line @typescript-eslint/no-unused-vars
    _value: unknown,
  ): boolean {
@@ -747,7 +748,7 @@ index 9bdd3a6d..792f434e 100644
    );
  }
  
-@@ -219,28 +299,102 @@ export function _isBlockedElement(
+@@ -219,28 +300,102 @@ export function _isBlockedElement(
    element: HTMLElement,
    blockClass: string | RegExp,
    blockSelector: string | null,
@@ -864,7 +865,7 @@ index 9bdd3a6d..792f434e 100644
  }
  
  export function classMatchesRegex(
-@@ -251,7 +405,11 @@ export function classMatchesRegex(
+@@ -251,7 +406,11 @@ export function classMatchesRegex(
    if (!node) return false;
    if (node.nodeType !== node.ELEMENT_NODE) {
      if (!checkAncestors) return false;
@@ -877,7 +878,7 @@ index 9bdd3a6d..792f434e 100644
    }
  
    for (let eIndex = (node as HTMLElement).classList.length; eIndex--; ) {
-@@ -261,50 +419,377 @@ export function classMatchesRegex(
+@@ -261,50 +420,377 @@ export function classMatchesRegex(
      }
    }
    if (!checkAncestors) return false;
@@ -1283,7 +1284,7 @@ index 9bdd3a6d..792f434e 100644
  }
  
  // https://stackoverflow.com/a/36155560
-@@ -313,7 +798,7 @@ function onceIframeLoaded(
+@@ -313,7 +799,7 @@ function onceIframeLoaded(
    listener: () => unknown,
    iframeLoadTimeout: number,
  ) {
@@ -1292,7 +1293,7 @@ index 9bdd3a6d..792f434e 100644
    if (!win) {
      return;
    }
-@@ -324,19 +809,26 @@ function onceIframeLoaded(
+@@ -324,19 +810,26 @@ function onceIframeLoaded(
    try {
      readyState = win.document.readyState;
    } catch (error) {
@@ -1323,7 +1324,7 @@ index 9bdd3a6d..792f434e 100644
      });
      return;
    }
-@@ -349,20 +841,31 @@ function onceIframeLoaded(
+@@ -349,20 +842,31 @@ function onceIframeLoaded(
    ) {
      // iframe was already loaded, make sure we wait to trigger the listener
      // till _after_ the mutation that found this iframe has had time to process
@@ -1360,7 +1361,7 @@ index 9bdd3a6d..792f434e 100644
    let styleSheetLoaded: StyleSheet | null;
    try {
      styleSheetLoaded = link.sheet;
-@@ -372,17 +875,21 @@ function onceStylesheetLoaded(
+@@ -372,17 +876,21 @@ function onceStylesheetLoaded(
  
    if (styleSheetLoaded) return;
  
@@ -1392,7 +1393,7 @@ index 9bdd3a6d..792f434e 100644
    });
  }
  
-@@ -393,11 +900,16 @@ function serializeNode(
+@@ -393,11 +901,16 @@ function serializeNode(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -1409,7 +1410,7 @@ index 9bdd3a6d..792f434e 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -406,6 +918,8 @@ function serializeNode(
+@@ -406,6 +919,8 @@ function serializeNode(
       * `newlyAddedElement: true` skips scrollTop and scrollLeft check
       */
      newlyAddedElement?: boolean;
@@ -1418,7 +1419,7 @@ index 9bdd3a6d..792f434e 100644
      cssCaptured?: boolean;
    },
  ): serializedNode | false {
-@@ -414,17 +928,22 @@ function serializeNode(
+@@ -414,17 +929,22 @@ function serializeNode(
      mirror,
      blockClass,
      blockSelector,
@@ -1441,7 +1442,7 @@ index 9bdd3a6d..792f434e 100644
    } = options;
    // Only record root id when document object is not the base document
    const rootId = getRootId(doc, mirror);
-@@ -455,14 +974,19 @@ function serializeNode(
+@@ -455,14 +975,19 @@ function serializeNode(
          doc,
          blockClass,
          blockSelector,
@@ -1461,7 +1462,7 @@ index 9bdd3a6d..792f434e 100644
          rootId,
        });
      case n.TEXT_NODE:
-@@ -496,6 +1020,21 @@ function getRootId(doc: Document, mirror: Mirror): number | undefined {
+@@ -496,6 +1021,21 @@ function getRootId(doc: Document, mirror: Mirror): number | undefined {
    return docId === 1 ? undefined : docId;
  }
  
@@ -1483,7 +1484,7 @@ index 9bdd3a6d..792f434e 100644
  function serializeTextNode(
    n: Text,
    options: {
-@@ -528,7 +1067,7 @@ function serializeTextNode(
+@@ -528,7 +1068,7 @@ function serializeTextNode(
    }
    if (!isStyle && !isScript && textContent && needsMask) {
      textContent = maskTextFn
@@ -1492,7 +1493,7 @@ index 9bdd3a6d..792f434e 100644
        : textContent.replace(/[\S]/g, '*');
    }
  
-@@ -545,9 +1084,14 @@ function serializeElementNode(
+@@ -545,9 +1085,14 @@ function serializeElementNode(
      doc: Document;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -1507,7 +1508,7 @@ index 9bdd3a6d..792f434e 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -556,6 +1100,8 @@ function serializeElementNode(
+@@ -556,6 +1101,8 @@ function serializeElementNode(
       * `newlyAddedElement: true` skips scrollTop and scrollLeft check
       */
      newlyAddedElement?: boolean;
@@ -1516,7 +1517,7 @@ index 9bdd3a6d..792f434e 100644
      rootId: number | undefined;
    },
  ): serializedNode | false {
-@@ -563,17 +1109,27 @@ function serializeElementNode(
+@@ -563,17 +1110,27 @@ function serializeElementNode(
      doc,
      blockClass,
      blockSelector,
@@ -1545,7 +1546,7 @@ index 9bdd3a6d..792f434e 100644
    const tagName = getValidTagName(n);
    let attributes: attributes = {};
    const len = n.attributes.length;
-@@ -585,6 +1141,8 @@ function serializeElementNode(
+@@ -585,13 +1142,15 @@ function serializeElementNode(
          tagName,
          toLowerCase(attr.name),
          attr.value,
@@ -1554,7 +1555,15 @@ index 9bdd3a6d..792f434e 100644
        );
      }
    }
-@@ -619,27 +1177,69 @@ function serializeElementNode(
+   // remote css
+   if (tagName === 'link' && inlineStylesheet) {
+     //TODO: maybe replace this `.styleSheets` with original one
+-    const stylesheet = Array.from(doc.styleSheets).find((s) => {
++    const stylesheet = arrayFrom(doc.styleSheets).find((s) => {
+       return s.href === (n as HTMLLinkElement).href;
+     });
+     let cssText: string | null = null;
+@@ -619,27 +1178,69 @@ function serializeElementNode(
    if (['input', 'textarea', 'select'].includes(tagName)) {
      const value = (n as HTMLInputElement | HTMLTextAreaElement).value;
      const checked = (n as HTMLInputElement).checked;
@@ -1632,7 +1641,7 @@ index 9bdd3a6d..792f434e 100644
        attributes.selected = true;
      } else {
        // ignore the html attribute (which corresponds to DOM (n as HTMLOptionElement).defaultSelected)
-@@ -658,35 +1258,41 @@ function serializeElementNode(
+@@ -658,35 +1259,41 @@ function serializeElementNode(
    }
  
    // canvas image data
@@ -1697,7 +1706,7 @@ index 9bdd3a6d..792f434e 100644
      }
    }
    // save image offline
-@@ -700,7 +1306,7 @@ function serializeElementNode(
+@@ -700,7 +1307,7 @@ function serializeElementNode(
        image.currentSrc || image.getAttribute('src') || '<unknown-src>';
      const priorCrossOrigin = image.crossOrigin;
      const recordInlineImage = () => {
@@ -1706,7 +1715,7 @@ index 9bdd3a6d..792f434e 100644
        try {
          canvasService!.width = image.naturalWidth;
          canvasService!.height = image.naturalHeight;
-@@ -714,7 +1320,7 @@ function serializeElementNode(
+@@ -714,7 +1321,7 @@ function serializeElementNode(
            image.crossOrigin = 'anonymous';
            if (image.complete && image.naturalWidth !== 0)
              recordInlineImage(); // too early due to image reload
@@ -1715,7 +1724,7 @@ index 9bdd3a6d..792f434e 100644
            return;
          } else {
            console.warn(
-@@ -730,7 +1336,7 @@ function serializeElementNode(
+@@ -730,7 +1337,7 @@ function serializeElementNode(
      };
      // The image content may not have finished loading yet.
      if (image.complete && image.naturalWidth !== 0) recordInlineImage();
@@ -1724,7 +1733,7 @@ index 9bdd3a6d..792f434e 100644
    }
    // media elements
    if (['audio', 'video'].includes(tagName)) {
-@@ -745,17 +1351,25 @@ function serializeElementNode(
+@@ -745,17 +1352,25 @@ function serializeElementNode(
      mediaAttributes.rr_mediaVolume = (n as HTMLMediaElement).volume;
    }
    // Scroll
@@ -1759,7 +1768,7 @@ index 9bdd3a6d..792f434e 100644
    }
    // block element
    if (needBlock) {
-@@ -767,8 +1381,16 @@ function serializeElementNode(
+@@ -767,8 +1382,16 @@ function serializeElementNode(
      };
    }
    // iframe
@@ -1778,7 +1787,7 @@ index 9bdd3a6d..792f434e 100644
        // we can't record it directly as we can't see into it
        // preserve the src attribute so a decision can be taken at replay time
        attributes.rr_src = attributes.src;
-@@ -778,7 +1400,9 @@ function serializeElementNode(
+@@ -778,7 +1401,9 @@ function serializeElementNode(
  
    let isCustomElement: true | undefined;
    try {
@@ -1789,7 +1798,7 @@ index 9bdd3a6d..792f434e 100644
    } catch (e) {
      // In case old browsers don't support customElements
    }
-@@ -922,6 +1546,728 @@ function slimDOMExcluded(
+@@ -922,6 +1547,728 @@ function slimDOMExcluded(
    return false;
  }
  
@@ -1874,7 +1883,7 @@ index 9bdd3a6d..792f434e 100644
 +  if (!slice) {
 +    // Not sliced: the child list as it is now, as before slicing existed (a callback that removes a sibling while
 +    // the walk runs must not end it early)
-+    for (const childN of Array.from(dom.childNodes(parent))) {
++    for (const childN of arrayFrom(dom.childNodes(parent))) {
 +      const serializedChildNode = serializeNodeWithId(childN, options);
 +      if (serializedChildNode) {
 +        if (shadow && isNativeShadowDom(parent as ShadowRoot))
@@ -2082,7 +2091,7 @@ index 9bdd3a6d..792f434e 100644
 +    );
 +  const a = tokens(from);
 +  const b = tokens(to);
-+  for (const t of Array.from(a).concat(Array.from(b))) {
++  for (const t of arrayFrom(a).concat(arrayFrom(b))) {
 +    if (a.has(t) && b.has(t)) continue;
 +    if (refs.classes.has(t)) return true;
 +    for (const re of refs.classPatterns) {
@@ -2140,11 +2149,11 @@ index 9bdd3a6d..792f434e 100644
 +  try {
 +    for (const scope of [doc, ...scopes]) {
 +      for (const sel of selectors)
-+        if (sel) out.push(...Array.from(scope.querySelectorAll(sel)));
++        if (sel) out.push(...arrayFrom(scope.querySelectorAll(sel)));
 +      for (const c of classes)
 +        out.push(
 +          // `[class~=...]` is `.class` without needing `CSS.escape`
-+          ...Array.from(
++          ...arrayFrom(
 +            scope.querySelectorAll(`[class~="${c.replace(/["\\]/g, '\\$&')}"]`),
 +          ),
 +        );
@@ -2506,11 +2515,11 @@ index 9bdd3a6d..792f434e 100644
 +    } else if (!serialized && isBlockedEl(n)) {
 +      blocksBelow = true;
 +    }
-+    for (const child of Array.from(dom.childNodes(n)))
++    for (const child of arrayFrom(dom.childNodes(n)))
 +      stack.push([child, blocksBelow]);
 +    const shadowRootEl = isElement(n) ? dom.shadowRoot(n) : null;
 +    if (shadowRootEl)
-+      for (const child of Array.from(dom.childNodes(shadowRootEl)))
++      for (const child of arrayFrom(dom.childNodes(shadowRootEl)))
 +        stack.push([child, blocksBelow]);
 +  }
 +}
@@ -2518,7 +2527,7 @@ index 9bdd3a6d..792f434e 100644
  export function serializeNodeWithId(
    n: Node,
    options: {
-@@ -929,15 +2275,20 @@ export function serializeNodeWithId(
+@@ -929,15 +2276,20 @@ export function serializeNodeWithId(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -2540,7 +2549,7 @@ index 9bdd3a6d..792f434e 100644
      slimDOMOptions: SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      keepIframeSrcFn?: KeepIframeSrcFn;
-@@ -956,6 +2307,12 @@ export function serializeNodeWithId(
+@@ -956,6 +2308,12 @@ export function serializeNodeWithId(
      ) => unknown;
      stylesheetLoadTimeout?: number;
      cssCaptured?: boolean;
@@ -2553,7 +2562,7 @@ index 9bdd3a6d..792f434e 100644
    },
  ): serializedNodeWithId | null {
    const {
-@@ -963,13 +2320,19 @@ export function serializeNodeWithId(
+@@ -963,13 +2321,19 @@ export function serializeNodeWithId(
      mirror,
      blockClass,
      blockSelector,
@@ -2573,7 +2582,7 @@ index 9bdd3a6d..792f434e 100644
      slimDOMOptions,
      dataURLOptions = {},
      inlineImages = false,
-@@ -982,37 +2345,60 @@ export function serializeNodeWithId(
+@@ -982,37 +2346,60 @@ export function serializeNodeWithId(
      keepIframeSrcFn = () => false,
      newlyAddedElement = false,
      cssCaptured = false,
@@ -2642,7 +2651,7 @@ index 9bdd3a6d..792f434e 100644
    });
    if (!_serializedNode) {
      // TODO: dev only
-@@ -1028,7 +2414,8 @@ export function serializeNodeWithId(
+@@ -1028,7 +2415,8 @@ export function serializeNodeWithId(
      slimDOMExcluded(_serializedNode, slimDOMOptions) ||
      (!preserveWhiteSpace &&
        _serializedNode.type === NodeType.Text &&
@@ -2652,7 +2661,7 @@ index 9bdd3a6d..792f434e 100644
    ) {
      id = IGNORED_NODE;
    } else {
-@@ -1042,15 +2429,54 @@ export function serializeNodeWithId(
+@@ -1042,15 +2430,54 @@ export function serializeNodeWithId(
    if (id === IGNORED_NODE) {
      return null; // slimDOM
    }
@@ -2710,7 +2719,7 @@ index 9bdd3a6d..792f434e 100644
      const shadowRootEl = dom.shadowRoot(n);
      if (shadowRootEl && isNativeShadowDom(shadowRootEl))
        serializedNode.isShadowHost = true;
-@@ -1073,14 +2499,19 @@ export function serializeNodeWithId(
+@@ -1073,14 +2500,19 @@ export function serializeNodeWithId(
        mirror,
        blockClass,
        blockSelector,
@@ -2731,7 +2740,7 @@ index 9bdd3a6d..792f434e 100644
        slimDOMOptions,
        dataURLOptions,
        inlineImages,
-@@ -1093,6 +2524,9 @@ export function serializeNodeWithId(
+@@ -1093,6 +2525,9 @@ export function serializeNodeWithId(
        stylesheetLoadTimeout,
        keepIframeSrcFn,
        cssCaptured: false,
@@ -2741,7 +2750,7 @@ index 9bdd3a6d..792f434e 100644
      };
  
      if (
-@@ -1109,24 +2543,16 @@ export function serializeNodeWithId(
+@@ -1109,24 +2544,16 @@ export function serializeNodeWithId(
        ) {
          bypassOptions.cssCaptured = true;
        }
@@ -2774,7 +2783,7 @@ index 9bdd3a6d..792f434e 100644
      }
    }
  
-@@ -1138,32 +2564,49 @@ export function serializeNodeWithId(
+@@ -1138,32 +2565,49 @@ export function serializeNodeWithId(
    if (
      serializedNode.type === NodeType.Element &&
      serializedNode.tagName === 'iframe' &&
@@ -2829,7 +2838,7 @@ index 9bdd3a6d..792f434e 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1175,6 +2618,9 @@ export function serializeNodeWithId(
+@@ -1175,6 +2619,9 @@ export function serializeNodeWithId(
              onStylesheetLoad,
              stylesheetLoadTimeout,
              keepIframeSrcFn,
@@ -2839,7 +2848,7 @@ index 9bdd3a6d..792f434e 100644
            });
  
            if (serializedIframeNode) {
-@@ -1199,35 +2645,50 @@ export function serializeNodeWithId(
+@@ -1199,35 +2646,50 @@ export function serializeNodeWithId(
          typeof serializedNode.attributes.href === 'string' &&
          extractFileExtension(serializedNode.attributes.href) === 'css'))
    ) {
@@ -2915,7 +2924,7 @@ index 9bdd3a6d..792f434e 100644
  
            if (serializedLinkNode) {
              onStylesheetLoad(
-@@ -1238,6 +2699,7 @@ export function serializeNodeWithId(
+@@ -1238,6 +2700,7 @@ export function serializeNodeWithId(
          }
        },
        stylesheetLoadTimeout,
@@ -2923,7 +2932,7 @@ index 9bdd3a6d..792f434e 100644
      );
    }
  
-@@ -1250,12 +2712,18 @@ function snapshot(
+@@ -1250,12 +2713,18 @@ function snapshot(
      mirror?: Mirror;
      blockClass?: string | RegExp;
      blockSelector?: string | null;
@@ -2942,7 +2951,7 @@ index 9bdd3a6d..792f434e 100644
      slimDOM?: 'all' | boolean | SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      inlineImages?: boolean;
-@@ -1273,20 +2741,30 @@ function snapshot(
+@@ -1273,20 +2742,30 @@ function snapshot(
      ) => unknown;
      stylesheetLoadTimeout?: number;
      keepIframeSrcFn?: KeepIframeSrcFn;
@@ -2973,7 +2982,7 @@ index 9bdd3a6d..792f434e 100644
      slimDOM = false,
      dataURLOptions,
      preserveWhiteSpace,
-@@ -1296,27 +2774,12 @@ function snapshot(
+@@ -1296,27 +2775,12 @@ function snapshot(
      onStylesheetLoad,
      stylesheetLoadTimeout,
      keepIframeSrcFn = () => false,
@@ -3004,7 +3013,7 @@ index 9bdd3a6d..792f434e 100644
        : maskAllInputs === false
        ? {
            password: true,
-@@ -1329,13 +2792,19 @@ function snapshot(
+@@ -1329,13 +2793,19 @@ function snapshot(
      mirror,
      blockClass,
      blockSelector,
@@ -3024,7 +3033,7 @@ index 9bdd3a6d..792f434e 100644
      slimDOMOptions,
      dataURLOptions,
      inlineImages,
-@@ -1348,6 +2817,9 @@ function snapshot(
+@@ -1348,6 +2818,9 @@ function snapshot(
      stylesheetLoadTimeout,
      keepIframeSrcFn,
      newlyAddedElement: false,
@@ -3072,7 +3081,7 @@ index 83b50e26..4cd0af7c 100644
  export type KeepIframeSrcFn = (src: string) => boolean;
  
 diff --git a/packages/rrweb-snapshot/src/utils.ts b/packages/rrweb-snapshot/src/utils.ts
-index b886ac01..4683cab1 100644
+index b886ac01..01a442a8 100644
 --- a/packages/rrweb-snapshot/src/utils.ts
 +++ b/packages/rrweb-snapshot/src/utils.ts
 @@ -13,6 +13,7 @@
@@ -3083,6 +3092,24 @@ index b886ac01..4683cab1 100644
    MaskInputOptions,
    nodeMetaMap,
  } from './types';
+@@ -27,7 +28,7 @@ import type {
+   textNode,
+   elementNode,
+ } from '@rrweb/types';
+-import dom from '@rrweb/utils';
++import dom, { arrayFrom } from '@rrweb/utils';
+ 
+ export function isElement(n: Node): n is Element {
+   return n.nodeType === n.ELEMENT_NODE;
+@@ -134,7 +135,7 @@ export function stringifyStylesheet(s: CSSStyleSheet): string | null {
+       // an inline <style> element
+       sheetHref = s.ownerNode.baseURI;
+     }
+-    const stringifiedRules = Array.from(rules, (rule: CSSRule) =>
++    const stringifiedRules = arrayFrom(rules, (rule: CSSRule) =>
+       stringifyRule(rule, sheetHref),
+     ).join('');
+     return fixBrowserCompatibilityIssuesInCSS(stringifiedRules);
 @@ -156,13 +157,24 @@ export function stringifyRule(rule: CSSRule, sheetHref: string | null): string {
      } catch (error) {
        importStringified = rule.cssText;
@@ -3193,6 +3220,15 @@ index b886ac01..4683cab1 100644
  export function fixSafariColons(cssStringified: string): string {
    // Replace e.g. [aa:bb] with [aa\\:bb]
    const regex = /(\[(?:[\w-]+)[^\\])(:(?:[\w-]+)\])/gm;
+@@ -207,7 +295,7 @@ export class Mirror implements IMirror<Node> {
+   }
+ 
+   getIds(): number[] {
+-    return Array.from(this.idNodeMap.keys());
++    return arrayFrom(this.idNodeMap.keys());
+   }
+ 
+   getMeta(n: Node): serializedNodeWithId | null {
 @@ -264,6 +352,72 @@ export function createMirror(): Mirror {
    return new Mirror();
  }
@@ -3609,6 +3645,15 @@ index b886ac01..4683cab1 100644
          } else {
            stack.push(part);
          }
+@@ -517,7 +928,7 @@ export function splitCssText(
+   style: HTMLStyleElement,
+   _testNoPxNorm = false,
+ ): string[] {
+-  const childNodes = Array.from(style.childNodes);
++  const childNodes = arrayFrom(style.childNodes);
+   const splits: string[] = [];
+   let iterCount = 0;
+   if (childNodes.length > 1 && cssText && typeof cssText === 'string') {
 @@ -635,3 +1046,22 @@ export function markCssSplits(
  ): string {
    return splitCssText(cssText, style).join('/* rr_split */');
@@ -4123,7 +4168,7 @@ index edff63d7..ed1474cb 100644
  
    private transformCrossOriginEvent(
 diff --git a/packages/rrweb/src/record/index.ts b/packages/rrweb/src/record/index.ts
-index 2caa88aa..d65d91ef 100644
+index 2caa88aa..52c796f7 100644
 --- a/packages/rrweb/src/record/index.ts
 +++ b/packages/rrweb/src/record/index.ts
 @@ -3,8 +3,29 @@ import {
@@ -4167,7 +4212,7 @@ index 2caa88aa..d65d91ef 100644
  } from '../utils';
  import type { recordOptions } from '../types';
  import {
-@@ -25,26 +48,69 @@ import {
+@@ -25,67 +48,114 @@ import {
    IncrementalSource,
    type listenerHandler,
    type mutationCallbackParam,
@@ -4200,6 +4245,8 @@ index 2caa88aa..d65d91ef 100644
 +  untaintedClearTimeout,
 +  inNonRootZone,
 +  runInRootZone,
++  arrayFrom,
++  repairArrayFrom,
 +} from '@rrweb/utils';
  
  let wrappedEmit!: (e: eventWithoutTime, isCheckout?: boolean) => void;
@@ -4238,7 +4285,23 @@ index 2caa88aa..d65d91ef 100644
  let canvasManager!: CanvasManager;
  let recording = false;
  
-@@ -66,26 +132,39 @@ const mirror = createMirror();
+-// Multiple tools (i.e. MooTools, Prototype.js) override Array.from and drop support for the 2nd parameter
+-// Try to pull a clean implementation from a newly created iframe
+-try {
+-  if (Array.from([1], (x) => x * 2)[0] !== 2) {
+-    const cleanFrame = document.createElement('iframe');
+-    document.body.appendChild(cleanFrame);
+-    // eslint-disable-next-line @typescript-eslint/unbound-method -- Array.from is static and doesn't rely on binding
+-    Array.from = cleanFrame.contentWindow?.Array.from || Array.from;
+-    document.body.removeChild(cleanFrame);
+-  }
+-} catch (err) {
+-  console.debug('Unable to override Array.from', err);
+-}
++// Multiple tools (i.e. MooTools, Prototype.js) override Array.from and drop support for the 2nd parameter (P32)
++repairArrayFrom();
+ 
+ const mirror = createMirror();
  function record<T = eventWithTime>(
    options: recordOptions<T> = {},
  ): listenerHandler | undefined {
@@ -4278,7 +4341,7 @@ index 2caa88aa..d65d91ef 100644
      mousemoveWait,
      recordDOM = true,
      recordCanvas = false,
-@@ -100,6 +179,10 @@ function record<T = eventWithTime>(
+@@ -100,6 +170,10 @@ function record<T = eventWithTime>(
      keepIframeSrcFn = () => false,
      ignoreCSSAttributes = new Set([]),
      errorHandler,
@@ -4289,7 +4352,7 @@ index 2caa88aa..d65d91ef 100644
    } = options;
  
    registerErrorHandler(errorHandler);
-@@ -139,24 +222,7 @@ function record<T = eventWithTime>(
+@@ -139,24 +213,7 @@ function record<T = eventWithTime>(
  
    const maskInputOptions: MaskInputOptions =
      maskAllInputs === true
@@ -4315,7 +4378,7 @@ index 2caa88aa..d65d91ef 100644
        : _maskInputOptions !== undefined
        ? _maskInputOptions
        : { password: true };
-@@ -183,7 +249,50 @@ function record<T = eventWithTime>(
+@@ -183,7 +240,50 @@ function record<T = eventWithTime>(
      }
      return e as unknown as T;
    };
@@ -4366,7 +4429,7 @@ index 2caa88aa..d65d91ef 100644
      const e = r as eventWithTime;
      e.timestamp = nowTimestamp();
      if (
-@@ -234,6 +343,7 @@ function record<T = eventWithTime>(
+@@ -234,6 +334,7 @@ function record<T = eventWithTime>(
          checkoutEveryNth && incrementalSnapshotCount >= checkoutEveryNth;
        const exceedTime =
          checkoutEveryNms &&
@@ -4374,7 +4437,7 @@ index 2caa88aa..d65d91ef 100644
          e.timestamp - lastFullSnapshotEvent.timestamp > checkoutEveryNms;
        if (exceedCount || exceedTime) {
          takeFullSnapshot(true);
-@@ -241,6 +351,77 @@ function record<T = eventWithTime>(
+@@ -241,6 +342,77 @@ function record<T = eventWithTime>(
      }
    };
  
@@ -4452,7 +4515,7 @@ index 2caa88aa..d65d91ef 100644
    const wrappedMutationEmit = (m: mutationCallbackParam) => {
      wrappedEmit({
        type: EventType.IncrementalSnapshot,
-@@ -249,6 +430,7 @@ function record<T = eventWithTime>(
+@@ -249,6 +421,7 @@ function record<T = eventWithTime>(
          ...m,
        },
      });
@@ -4460,7 +4523,7 @@ index 2caa88aa..d65d91ef 100644
    };
    const wrappedScrollEmit: scrollCallback = (p) =>
      wrappedEmit({
-@@ -276,17 +458,26 @@ function record<T = eventWithTime>(
+@@ -276,17 +449,26 @@ function record<T = eventWithTime>(
        },
      });
  
@@ -4490,7 +4553,7 @@ index 2caa88aa..d65d91ef 100644
    });
  
    /**
-@@ -303,6 +494,25 @@ function record<T = eventWithTime>(
+@@ -303,6 +485,25 @@ function record<T = eventWithTime>(
    }
  
    const processedNodeManager = new ProcessedNodeManager();
@@ -4516,7 +4579,7 @@ index 2caa88aa..d65d91ef 100644
  
    canvasManager = new CanvasManager({
      recordCanvas,
-@@ -310,24 +520,33 @@ function record<T = eventWithTime>(
+@@ -310,24 +511,33 @@ function record<T = eventWithTime>(
      win: window,
      blockClass,
      blockSelector,
@@ -4550,7 +4613,7 @@ index 2caa88aa..d65d91ef 100644
        recordCanvas,
        inlineImages,
        sampling,
-@@ -337,48 +556,129 @@ function record<T = eventWithTime>(
+@@ -337,48 +547,129 @@ function record<T = eventWithTime>(
        canvasManager,
        keepIframeSrcFn,
        processedNodeManager,
@@ -4619,9 +4682,7 @@ index 2caa88aa..d65d91ef 100644
 +      metaSize = { width: getWindowWidth(), height: getWindowHeight() };
 +      emitMeta();
 +    }
- 
--    // When we take a full snapshot, old tracked StyleSheets need to be removed.
--    stylesheetManager.reset();
++
 +    // P12: a synchronous checkout covers everything pending, so the buffers are locked and their sliced work dropped
 +    // before the shadow observers are reset: stopping one flushes its buffer, which must not emit (an emit could
 +    // even start a nested checkout, with `checkoutEveryNth`).
@@ -4649,13 +4710,18 @@ index 2caa88aa..d65d91ef 100644
 +          setNewBuffersLocked(false);
 +        }
 +      }
-+
+ 
+-    // When we take a full snapshot, old tracked StyleSheets need to be removed.
+-    stylesheetManager.reset();
 +      // When we take a full snapshot, old tracked StyleSheets need to be removed.
 +      stylesheetManager.reset();
  
 -    shadowDomManager.init();
 +      shadowDomManager.init();
-+
+ 
+-    canvasManager.lock();
+-    mutationBuffers.forEach((buf) => buf.lock()); // don't allow any mirror modifications during snapshotting
+-    const node = snapshot(document, {
 +      canvasManager.lock();
 +      mutationBuffers.forEach((buf) => buf.lock()); // don't allow any mirror modifications during snapshotting
 +      // a batch dropped for a storm (P9) is superseded by this snapshot of the live DOM, whichever checkout it is
@@ -4665,10 +4731,7 @@ index 2caa88aa..d65d91ef 100644
 +      // synchronous snapshot is done
 +      settingUp = false;
 +    }
- 
--    canvasManager.lock();
--    mutationBuffers.forEach((buf) => buf.lock()); // don't allow any mirror modifications during snapshotting
--    const node = snapshot(document, {
++
 +    const snapshotOptions = (
 +      slice?: SerializeSlice,
 +    ): NonNullable<Parameters<typeof snapshot>[1]> => ({
@@ -4696,7 +4759,7 @@ index 2caa88aa..d65d91ef 100644
          if (isSerializedIframe(n, mirror)) {
            iframeManager.addIframe(n as HTMLIFrameElement);
          }
-@@ -391,66 +691,615 @@ function record<T = eventWithTime>(
+@@ -391,66 +682,615 @@ function record<T = eventWithTime>(
          }
        },
        onIframeLoad: (iframe, childSn) => {
@@ -4928,7 +4991,7 @@ index 2caa88aa..d65d91ef 100644
 +          for (const t of buf.changedParents()) parents.add(t);
 +          changed = changed || buf.changedWhileLocked();
 +        }
-+        const roots: Node[] = Array.from(targets);
++        const roots: Node[] = arrayFrom(targets);
 +        // A rule that follows browser state, or DOM elsewhere than the changed nodes, is applied where it matches now
 +        // (not the whole page: see `currentRuleRoots`)
 +        if (stateSelectors || (nonLocalSelectors && changed))
@@ -5061,18 +5124,9 @@ index 2caa88aa..d65d91ef 100644
 +        ownTakeFullSnapshot(true);
 +      }),
 +      delay,
-     );
--    canvasManager.unlock();
--    mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
--
--    // Some old browsers don't support adoptedStyleSheets.
--    if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
--      stylesheetManager.adoptStyleSheets(
--        document.adoptedStyleSheets,
--        mirror.getId(document),
--      );
-   };
- 
++    );
++  };
++
 +  /**
 +   * P11: the owner node of the stylesheet a held edit is about, if the pass had not reached it when the edit was made.
 +   * When the pass then serializes it with its rules (`_cssText`), the edit is in the snapshot, and replaying it too
@@ -5149,9 +5203,18 @@ index 2caa88aa..d65d91ef 100644
 +    return (
 +      !n ||
 +      isBlockedForRecord(n, blockClass, blockSelector, unblockSelector, true)
-+    );
-+  };
-+
+     );
+-    canvasManager.unlock();
+-    mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
+-
+-    // Some old browsers don't support adoptedStyleSheets.
+-    if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
+-      stylesheetManager.adoptStyleSheets(
+-        document.adoptedStyleSheets,
+-        mirror.getId(document),
+-      );
+   };
+ 
 +  /**
 +   * P11: deliver the events held during a pass (`attaches`: only the iframe attaches; else all the others), each
 +   * checked against the page as it is now, as it would have been had it been emitted now: an event of an iframe
@@ -5334,7 +5397,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.ViewportResize,
-@@ -458,7 +1307,7 @@ function record<T = eventWithTime>(
+@@ -458,7 +1298,7 @@ function record<T = eventWithTime>(
                },
              }),
            inputCb: (v) =>
@@ -5343,7 +5406,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Input,
-@@ -466,7 +1315,7 @@ function record<T = eventWithTime>(
+@@ -466,7 +1306,7 @@ function record<T = eventWithTime>(
                },
              }),
            mediaInteractionCb: (p) =>
@@ -5352,7 +5415,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.MediaInteraction,
-@@ -474,7 +1323,7 @@ function record<T = eventWithTime>(
+@@ -474,7 +1314,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleSheetRuleCb: (r) =>
@@ -5361,7 +5424,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleSheetRule,
-@@ -482,7 +1331,7 @@ function record<T = eventWithTime>(
+@@ -482,7 +1322,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleDeclarationCb: (r) =>
@@ -5370,7 +5433,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleDeclaration,
-@@ -491,7 +1340,7 @@ function record<T = eventWithTime>(
+@@ -491,7 +1331,7 @@ function record<T = eventWithTime>(
              }),
            canvasMutationCb: wrappedCanvasMutationEmit,
            fontCb: (p) =>
@@ -5379,7 +5442,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Font,
-@@ -499,7 +1348,7 @@ function record<T = eventWithTime>(
+@@ -499,7 +1339,7 @@ function record<T = eventWithTime>(
                },
              }),
            selectionCb: (p) => {
@@ -5388,7 +5451,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Selection,
-@@ -508,7 +1357,7 @@ function record<T = eventWithTime>(
+@@ -508,7 +1348,7 @@ function record<T = eventWithTime>(
              });
            },
            customElementCb: (c) => {
@@ -5397,7 +5460,7 @@ index 2caa88aa..d65d91ef 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.CustomElement,
-@@ -521,6 +1370,9 @@ function record<T = eventWithTime>(
+@@ -521,6 +1361,9 @@ function record<T = eventWithTime>(
            ignoreSelector,
            maskTextClass,
            maskTextSelector,
@@ -5407,7 +5470,7 @@ index 2caa88aa..d65d91ef 100644
            maskInputOptions,
            inlineStylesheet,
            sampling,
-@@ -531,9 +1383,12 @@ function record<T = eventWithTime>(
+@@ -531,9 +1374,12 @@ function record<T = eventWithTime>(
            collectFonts,
            doc,
            maskInputFn,
@@ -5420,7 +5483,7 @@ index 2caa88aa..d65d91ef 100644
            slimDOMOptions,
            dataURLOptions,
            mirror,
-@@ -541,6 +1396,9 @@ function record<T = eventWithTime>(
+@@ -541,6 +1387,9 @@ function record<T = eventWithTime>(
            stylesheetManager,
            shadowDomManager,
            processedNodeManager,
@@ -5430,7 +5493,7 @@ index 2caa88aa..d65d91ef 100644
            canvasManager,
            ignoreCSSAttributes,
            plugins:
-@@ -550,7 +1408,7 @@ function record<T = eventWithTime>(
+@@ -550,7 +1399,7 @@ function record<T = eventWithTime>(
                  observer: p.observer!,
                  options: p.options,
                  callback: (payload: object) =>
@@ -5439,7 +5502,7 @@ index 2caa88aa..d65d91ef 100644
                      type: EventType.Plugin,
                      data: {
                        plugin: p.name,
-@@ -566,8 +1424,11 @@ function record<T = eventWithTime>(
+@@ -566,8 +1415,11 @@ function record<T = eventWithTime>(
      // Observers of same-origin iframe documents, stopped when the document unloads.
      const iframeObservers = new Map<Document, listenerHandler>();
      iframeManager.addLoadListener((iframeEl) => {
@@ -5452,7 +5515,7 @@ index 2caa88aa..d65d91ef 100644
          // Iframes are attached again on every full snapshot, but each document needs to be observed only once.
          if (iframeObservers.has(doc)) return;
          iframeObservers.set(doc, observe(doc));
-@@ -577,6 +1438,7 @@ function record<T = eventWithTime>(
+@@ -577,6 +1429,7 @@ function record<T = eventWithTime>(
        }
      });
      iframeManager.addUnloadListener((doc) => {
@@ -5460,7 +5523,7 @@ index 2caa88aa..d65d91ef 100644
        const stopObserving = iframeObservers.get(doc);
        if (!stopObserving) return;
        iframeObservers.delete(doc);
-@@ -617,6 +1479,15 @@ function record<T = eventWithTime>(
+@@ -617,6 +1470,15 @@ function record<T = eventWithTime>(
        );
      }
      return () => {
@@ -5476,7 +5539,7 @@ index 2caa88aa..d65d91ef 100644
        [...handlers, ...iframeObservers.values()].forEach((handler) => {
          try {
            handler();
-@@ -637,6 +1508,12 @@ function record<T = eventWithTime>(
+@@ -637,6 +1499,12 @@ function record<T = eventWithTime>(
          }
        });
        iframeObservers.clear();
@@ -5489,7 +5552,7 @@ index 2caa88aa..d65d91ef 100644
        iframeManager.destroy();
        processedNodeManager.destroy();
        shadowDomManager.reset();
-@@ -647,6 +1524,9 @@ function record<T = eventWithTime>(
+@@ -647,6 +1515,9 @@ function record<T = eventWithTime>(
    } catch (error) {
      // TODO: handle internal error
      console.warn(error);
@@ -5499,7 +5562,7 @@ index 2caa88aa..d65d91ef 100644
    }
  }
  
-@@ -672,9 +1552,56 @@ record.addAnnotation = (annotation: annotationData) => {
+@@ -672,9 +1543,56 @@ record.addAnnotation = (annotation: annotationData) => {
  
  record.freezePage = () => {
    canvasManager.freeze();
@@ -5709,7 +5772,7 @@ index 00000000..f9b2d9c3
 +  }
 +}
 diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
-index 1d558315..0857434b 100644
+index 1d558315..f9182534 100644
 --- a/packages/rrweb/src/record/mutation.ts
 +++ b/packages/rrweb/src/record/mutation.ts
 @@ -1,26 +1,41 @@
@@ -5757,12 +5820,16 @@ index 1d558315..0857434b 100644
    isAncestorRemoved,
    isIgnored,
    isSerialized,
-@@ -31,19 +46,96 @@ import {
+@@ -31,19 +46,100 @@ import {
    getShadowHost,
    closestElementOfNode,
  } from '../utils';
 -import dom from '@rrweb/utils';
-+import dom, { untaintedSetTimeout, untaintedClearTimeout } from '@rrweb/utils';
++import dom, {
++  untaintedSetTimeout,
++  untaintedClearTimeout,
++  arrayFrom,
++} from '@rrweb/utils';
 +import { AddRate, MutationStormManager } from './mutation-storm';
 +import { callbackWrapper } from './error-handler';
 +import { yieldToPage, afterFrame } from './yield';
@@ -5855,7 +5922,7 @@ index 1d558315..0857434b 100644
    private attributeMap = new WeakMap<Node, attributeCursor>();
    private removes: removedNodeMutation[] = [];
    private mapRemoves: Node[] = [];
-@@ -73,14 +165,21 @@ export default class MutationBuffer {
+@@ -73,14 +169,21 @@ export default class MutationBuffer {
    private removesSubTreeCache = new Set<Node>();
  
    private mutationCb: observerParam['mutationCb'];
@@ -5877,7 +5944,7 @@ index 1d558315..0857434b 100644
    private keepIframeSrcFn: observerParam['keepIframeSrcFn'];
    private recordCanvas: observerParam['recordCanvas'];
    private inlineImages: observerParam['inlineImages'];
-@@ -94,19 +193,110 @@ export default class MutationBuffer {
+@@ -94,19 +197,110 @@ export default class MutationBuffer {
    private stylesheetManager: observerParam['stylesheetManager'];
    private shadowDomManager: observerParam['shadowDomManager'];
    private processedNodeManager: observerParam['processedNodeManager'];
@@ -5988,7 +6055,7 @@ index 1d558315..0857434b 100644
          'keepIframeSrcFn',
          'recordCanvas',
          'inlineImages',
-@@ -118,15 +308,77 @@ export default class MutationBuffer {
+@@ -118,15 +312,77 @@ export default class MutationBuffer {
          'stylesheetManager',
          'shadowDomManager',
          'processedNodeManager',
@@ -6067,7 +6134,7 @@ index 1d558315..0857434b 100644
    }
  
    public unfreeze() {
-@@ -140,20 +392,502 @@ export default class MutationBuffer {
+@@ -140,20 +396,502 @@ export default class MutationBuffer {
  
    public lock() {
      this.locked = true;
@@ -6076,7 +6143,7 @@ index 1d558315..0857434b 100644
 +    // P16: a snapshot pass serializes everything under the rules of now (changes during it are recorded after this)
 +    this.mutationStormManager.ruleTouched = new WeakSet();
 +    // P16: a snapshot pass (P11) leaves each held move with its subtree to this batch: it must carry the subtree
-+    for (const n of Array.from(this.inPlaceMoves.keys())) this.demoteInPlace(n);
++    for (const n of arrayFrom(this.inPlaceMoves.keys())) this.demoteInPlace(n);
    }
  
 -  public unlock() {
@@ -6309,13 +6376,13 @@ index 1d558315..0857434b 100644
 +   * element, and those are exactly the ones a sliced snapshot must re-apply to what it serialized before.
 +   */
 +  public changedTargets(): Node[] {
-+    return Array.from(this.lockedTargets);
++    return arrayFrom(this.lockedTargets);
 +  }
 +  private lockedTargets = new Set<Node>();
 +
 +  /** P11: the nodes whose child list changed while this buffer was locked (for a re-check of their attributes alone). */
 +  public changedParents(): Node[] {
-+    return Array.from(this.lockedParents);
++    return arrayFrom(this.lockedParents);
 +  }
 +  private lockedParents = new Set<Node>();
 +
@@ -6572,7 +6639,7 @@ index 1d558315..0857434b 100644
        return;
      }
  
-@@ -162,21 +896,37 @@ export default class MutationBuffer {
+@@ -162,21 +900,37 @@ export default class MutationBuffer {
  
      const adds: addedNodeMutation[] = [];
      const addedIds = new Set<number>();
@@ -6611,7 +6678,7 @@ index 1d558315..0857434b 100644
  
      let n: Node | null = null;
      let parentNode: Node | null = null;
-@@ -187,6 +937,13 @@ export default class MutationBuffer {
+@@ -187,6 +941,13 @@ export default class MutationBuffer {
      const iter = this.addedSet.values();
      let curr = iter.next();
      while (this.addedSet.size) {
@@ -6625,7 +6692,7 @@ index 1d558315..0857434b 100644
        if (n !== null && this.addedSet.has(dom.previousSibling(n) as Node)) {
          // reuse parentNode, parentId, ancestorBad
          nextSibling = n; // n is a good next sibling
-@@ -228,6 +985,22 @@ export default class MutationBuffer {
+@@ -228,6 +989,22 @@ export default class MutationBuffer {
                // not bad, just moved
                ancestorBad = false;
              }
@@ -6648,7 +6715,7 @@ index 1d558315..0857434b 100644
            }
  
            if (this.addedSet.has(dom.lastChild(parentNode) as Node)) {
-@@ -263,8 +1036,11 @@ export default class MutationBuffer {
+@@ -263,8 +1040,11 @@ export default class MutationBuffer {
        }
  
        this.addedSet.delete(n); // don't re-iterate
@@ -6660,7 +6727,7 @@ index 1d558315..0857434b 100644
          missingParents.add(n); // ensure any added child nodes can also early-out
          continue;
        } else if (ancestorBad) {
-@@ -302,49 +1078,15 @@ export default class MutationBuffer {
+@@ -302,49 +1082,15 @@ export default class MutationBuffer {
          n = null; // don't iterate to previousSibling as we haven't successful serialized this node
          continue;
        }
@@ -6719,7 +6786,7 @@ index 1d558315..0857434b 100644
        if (sn) {
          adds.push({
            parentId,
-@@ -352,9 +1094,27 @@ export default class MutationBuffer {
+@@ -352,9 +1098,27 @@ export default class MutationBuffer {
            node: sn,
          });
          addedIds.add(sn.id);
@@ -6747,7 +6814,7 @@ index 1d558315..0857434b 100644
      const payload = {
        texts: this.texts
          .map((text) => {
-@@ -381,7 +1141,11 @@ export default class MutationBuffer {
+@@ -381,7 +1145,11 @@ export default class MutationBuffer {
              const unchangedAsStr = JSON.stringify(attribute._unchangedStyles);
              // check if the style diff is actually shorter than the regular string based mutation
              // (which was the whole point of #464 'compact style mutation').
@@ -6760,7 +6827,7 @@ index 1d558315..0857434b 100644
                // also: CSSOM fails badly when var() is present on shorthand properties, so only proceed with
                // the compact style mutation if these have all been accounted for
                if (
-@@ -405,29 +1169,604 @@ export default class MutationBuffer {
+@@ -405,29 +1173,604 @@ export default class MutationBuffer {
        adds,
      };
      // payload may be empty if the mutations happened in some blocked elements
@@ -6784,7 +6851,7 @@ index 1d558315..0857434b 100644
 +      this.attributeMap = new WeakMap<Node, attributeCursor>();
 +      this.removes = [];
 +      // the moves this part took (serialized or dropped) are done; it goes over the pending ones only
-+      for (const m of rescan ? Array.from(this.movesPending) : movesTaken)
++      for (const m of rescan ? arrayFrom(this.movesPending) : movesTaken)
 +        if (this.movesPending.has(m) && !this.addedSet.has(m)) {
 +          this.movesPending.delete(m);
 +          this.movedEmitted.add(m);
@@ -6926,7 +6993,7 @@ index 1d558315..0857434b 100644
 +        // P12: walked later, under the budget (`walkPending`); pushed so they come off in document order
 +        if (hasShadowRoot(n)) {
 +          // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-+          const shadow = Array.from(dom.childNodes(dom.shadowRoot(n)!));
++          const shadow = arrayFrom(dom.childNodes(dom.shadowRoot(n)!));
 +          for (let i = shadow.length - 1; i >= 0; i--) {
 +            this.processedNodeManager.add(shadow[i], this);
 +            this.walkStack.push([shadow[i], n]);
@@ -7264,7 +7331,7 @@ index 1d558315..0857434b 100644
 +    const maskCache = createMaskCache();
 +    const dropped = new Set<removedNodeMutation>();
 +    const syncs: Array<[Node, serializedNodeWithId, serializedNodeWithId]> = [];
-+    for (const [n, move] of Array.from(this.inPlaceMoves)) {
++    for (const [n, move] of arrayFrom(this.inPlaceMoves)) {
 +      let ok =
 +        this.movedSet.has(n) &&
 +        dom.parentNode(n) === move.parent &&
@@ -7335,7 +7402,7 @@ index 1d558315..0857434b 100644
 +    // with its subtree, so this one is an ordinary move too
 +    for (let changed = true; changed; ) {
 +      changed = false;
-+      for (const n of Array.from(kept.keys()))
++      for (const n of arrayFrom(kept.keys()))
 +        for (let a = dom.parentNode(n); a; a = dom.parentNode(a))
 +          if ((this.movedSet.has(a) || this.addedSet.has(a)) && !kept.has(a)) {
 +            kept.delete(n);
@@ -7346,7 +7413,7 @@ index 1d558315..0857434b 100644
 +    }
 +    for (const [n, sent, sn] of syncs)
 +      if (kept.has(n)) this.syncAttributes(n, sent, sn);
-+    for (const n of Array.from(kept.keys())) {
++    for (const n of arrayFrom(kept.keys())) {
 +      const move = this.inPlaceMoves.get(n);
 +      if (move && !move.dropped) {
 +        move.dropped = true;
@@ -7379,7 +7446,12 @@ index 1d558315..0857434b 100644
    private genTextAreaValueMutation = (textarea: HTMLTextAreaElement) => {
      let item = this.attributeMap.get(textarea);
      if (!item) {
-@@ -444,67 +1783,175 @@ export default class MutationBuffer {
+@@ -440,71 +1783,179 @@ export default class MutationBuffer {
+       this.attributes.push(item);
+       this.attributeMap.set(textarea, item);
+     }
+-    const value = Array.from(
++    const value = arrayFrom(
        dom.childNodes(textarea),
        (cn) => dom.textContent(cn) || '',
      ).join('');
@@ -7565,7 +7637,7 @@ index 1d558315..0857434b 100644
            return;
          }
  
-@@ -522,20 +1969,32 @@ export default class MutationBuffer {
+@@ -522,20 +1973,32 @@ export default class MutationBuffer {
            attributeName === 'srcdoc' &&
            value === null &&
            target.hasAttribute('src') &&
@@ -7603,7 +7675,7 @@ index 1d558315..0857434b 100644
              // we can't record it directly as we can't see into it
              // preserve the src attribute so a decision can be taken at replay time
              attributeName = 'rr_src';
-@@ -543,7 +2002,9 @@ export default class MutationBuffer {
+@@ -543,7 +2006,9 @@ export default class MutationBuffer {
              return;
            }
          }
@@ -7614,7 +7686,7 @@ index 1d558315..0857434b 100644
            item = {
              node: m.target,
              attributes: {},
-@@ -564,18 +2025,46 @@ export default class MutationBuffer {
+@@ -564,43 +2029,75 @@ export default class MutationBuffer {
            target.setAttribute('data-rr-is-password', 'true');
          }
  
@@ -7664,9 +7736,11 @@ index 1d558315..0857434b 100644
 +            if (state.base) {
 +              old.style.cssText = state.base;
              }
-             for (const pname of Array.from(target.style)) {
+-            for (const pname of Array.from(target.style)) {
++            for (const pname of arrayFrom(target.style)) {
                const newValue = target.style.getPropertyValue(pname);
-@@ -584,10 +2073,14 @@ export default class MutationBuffer {
+               const newPriority = target.style.getPropertyPriority(pname);
+               if (
                  newValue !== old.style.getPropertyValue(pname) ||
                  newPriority !== old.style.getPropertyPriority(pname)
                ) {
@@ -7683,7 +7757,13 @@ index 1d558315..0857434b 100644
                  }
                } else {
                  // for checking
-@@ -600,7 +2093,7 @@ export default class MutationBuffer {
+                 item._unchangedStyles[pname] = [newValue, newPriority];
+               }
+             }
+-            for (const pname of Array.from(old.style)) {
++            for (const pname of arrayFrom(old.style)) {
+               if (target.style.getPropertyValue(pname) === '') {
+                 // "if not set, returns the empty string"
                  item.styleDiff[pname] = false; // delete
                }
              }
@@ -7692,7 +7772,7 @@ index 1d558315..0857434b 100644
              if (target.matches('dialog:modal')) {
                item.attributes['rr_open_mode'] = 'modal';
              } else {
-@@ -611,10 +2104,22 @@ export default class MutationBuffer {
+@@ -611,10 +2108,22 @@ export default class MutationBuffer {
          break;
        }
        case 'childList': {
@@ -7716,7 +7796,7 @@ index 1d558315..0857434b 100644
            return;
  
          if ((m.target as Element).tagName === 'TEXTAREA') {
-@@ -633,7 +2138,13 @@ export default class MutationBuffer {
+@@ -633,7 +2142,13 @@ export default class MutationBuffer {
              ? this.mirror.getId(dom.host(m.target))
              : this.mirror.getId(m.target);
            if (
@@ -7731,7 +7811,7 @@ index 1d558315..0857434b 100644
              isIgnored(n, this.mirror, this.slimDOMOptions) ||
              !isSerialized(n, this.mirror)
            ) {
-@@ -641,6 +2152,9 @@ export default class MutationBuffer {
+@@ -641,6 +2156,9 @@ export default class MutationBuffer {
            }
            // removed node has not been serialized yet, just remove it from the Set
            if (this.addedSet.has(n)) {
@@ -7741,7 +7821,7 @@ index 1d558315..0857434b 100644
              deepDelete(this.addedSet, n);
              this.droppedSet.add(n);
            } else if (this.addedSet.has(m.target) && nodeId === -1) {
-@@ -660,19 +2174,39 @@ export default class MutationBuffer {
+@@ -660,19 +2178,39 @@ export default class MutationBuffer {
               */
            } else if (
              this.movedSet.has(n) &&
@@ -7785,7 +7865,7 @@ index 1d558315..0857434b 100644
            }
            this.mapRemoves.push(n);
          });
-@@ -687,17 +2221,38 @@ export default class MutationBuffer {
+@@ -687,17 +2225,38 @@ export default class MutationBuffer {
     * Make sure you check if `n`'s parent is blocked before calling this function
     * */
    private genAdds = (n: Node, target?: Node) => {
@@ -7825,7 +7905,7 @@ index 1d558315..0857434b 100644
        let targetId: number | null = null;
        if (target && this.mirror.hasNode(target)) {
          targetId = this.mirror.getId(target);
-@@ -705,23 +2260,47 @@ export default class MutationBuffer {
+@@ -705,23 +2264,47 @@ export default class MutationBuffer {
        if (targetId && targetId !== -1) {
          this.movedMap[moveKey(this.mirror.getId(n), targetId)] = true;
        }
@@ -7885,7 +7965,7 @@ index 1d558315..0857434b 100644
  }
  
 diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
-index 4f8b0e8d..1e0319fa 100644
+index 4f8b0e8d..ba2d325f 100644
 --- a/packages/rrweb/src/record/observer.ts
 +++ b/packages/rrweb/src/record/observer.ts
 @@ -1,9 +1,12 @@
@@ -7925,7 +8005,7 @@ index 4f8b0e8d..1e0319fa 100644
    mousemoveCallBack,
    mousePosition,
    mouseInteractionCallBack,
-@@ -52,7 +55,12 @@ import type {
+@@ -52,7 +55,13 @@ import type {
  } from '@rrweb/types';
  import MutationBuffer from './mutation';
  import { callbackWrapper } from './error-handler';
@@ -7935,11 +8015,12 @@ index 4f8b0e8d..1e0319fa 100644
 +  mutationObserverCtor,
 +  getUntaintedProxy,
 +  untaintedSetTimeout,
++  arrayFrom,
 +} from '@rrweb/utils';
  
  // one principal mutation buffer, but also one per shadowRoot/iframe on the page
  export const mutationBuffers = new Set<MutationBuffer>();
-@@ -79,6 +87,13 @@ function getEventTarget(event: Event | NonStandardEvent): EventTarget | null {
+@@ -79,6 +88,13 @@ function getEventTarget(event: Event | NonStandardEvent): EventTarget | null {
    return event && event.target;
  }
  
@@ -7953,7 +8034,7 @@ index 4f8b0e8d..1e0319fa 100644
  export function initMutationObserver(
    options: MutationBufferParam,
    rootEl: Node,
-@@ -87,6 +102,7 @@ export function initMutationObserver(
+@@ -87,6 +103,7 @@ export function initMutationObserver(
    mutationBuffers.add(mutationBuffer);
    // see mutation.ts for details
    mutationBuffer.init(options);
@@ -7961,7 +8042,7 @@ index 4f8b0e8d..1e0319fa 100644
    const [ObserverCtor, releaseObserverConstructor] = mutationObserverCtor();
    const observer = new (ObserverCtor as new (
      callback: MutationCallback,
-@@ -101,7 +117,18 @@ export function initMutationObserver(
+@@ -101,7 +118,18 @@ export function initMutationObserver(
      childList: true,
      subtree: true,
    });
@@ -7980,7 +8061,7 @@ index 4f8b0e8d..1e0319fa 100644
      observer.disconnect();
      mutationBuffers.delete(mutationBuffer);
      releaseObserverConstructor();
-@@ -197,10 +224,12 @@ function initMoveObserver({
+@@ -197,10 +225,12 @@ function initMoveObserver({
  
  function initMouseInteractionObserver({
    mouseInteractionCb,
@@ -7993,7 +8074,7 @@ index 4f8b0e8d..1e0319fa 100644
    sampling,
  }: observerParam): listenerHandler {
    if (sampling.mouseInteraction === false) {
-@@ -219,7 +248,15 @@ function initMouseInteractionObserver({
+@@ -219,7 +249,15 @@ function initMouseInteractionObserver({
    const getHandler = (eventKey: keyof typeof MouseInteractions) => {
      return (event: MouseEvent | TouchEvent | PointerEvent) => {
        const target = getEventTarget(event) as Node;
@@ -8010,7 +8091,7 @@ index 4f8b0e8d..1e0319fa 100644
          return;
        }
        let pointerType: PointerTypes | null = null;
-@@ -274,15 +311,19 @@ function initMouseInteractionObserver({
+@@ -274,15 +312,19 @@ function initMouseInteractionObserver({
        if (!e) {
          return;
        }
@@ -8038,7 +8119,7 @@ index 4f8b0e8d..1e0319fa 100644
      };
    };
    Object.keys(MouseInteractions)
-@@ -327,41 +368,81 @@ export function initScrollObserver({
+@@ -327,41 +369,81 @@ export function initScrollObserver({
    mirror,
    blockClass,
    blockSelector,
@@ -8150,7 +8231,7 @@ index 4f8b0e8d..1e0319fa 100644
  }
  
  function initViewportResizeObserver(
-@@ -398,30 +479,78 @@ function initInputObserver({
+@@ -398,30 +480,78 @@ function initInputObserver({
    mirror,
    blockClass,
    blockSelector,
@@ -8233,7 +8314,7 @@ index 4f8b0e8d..1e0319fa 100644
      ) {
        return;
      }
-@@ -432,25 +561,14 @@ function initInputObserver({
+@@ -432,25 +562,14 @@ function initInputObserver({
      ) {
        return;
      }
@@ -8261,7 +8342,7 @@ index 4f8b0e8d..1e0319fa 100644
      cbWithDedup(
        target,
        userTriggeredOnInput
-@@ -461,19 +579,43 @@ function initInputObserver({
+@@ -461,19 +580,43 @@ function initInputObserver({
      // the other radios with the same name attribute will be unchecked.
      const name: string | undefined = (target as HTMLInputElement).name;
      if (type === 'radio' && name && isChecked) {
@@ -8318,7 +8399,7 @@ index 4f8b0e8d..1e0319fa 100644
      }
    }
    function cbWithDedup(target: EventTarget, v: inputValue) {
-@@ -483,8 +625,11 @@ function initInputObserver({
+@@ -483,8 +626,11 @@ function initInputObserver({
        lastInputValue.text !== v.text ||
        lastInputValue.isChecked !== v.isChecked
      ) {
@@ -8331,7 +8412,7 @@ index 4f8b0e8d..1e0319fa 100644
        callbackWrapper(inputCb)({
          ...v,
          id,
-@@ -540,6 +685,37 @@ function initInputObserver({
+@@ -540,6 +686,37 @@ function initInputObserver({
    });
  }
  
@@ -8369,7 +8450,24 @@ index 4f8b0e8d..1e0319fa 100644
  type GroupingCSSRule =
    | CSSGroupingRule
    | CSSMediaRule
-@@ -613,6 +789,9 @@ function initStyleSheetObserver(
+@@ -564,14 +741,14 @@ function getNestedCSSRulePositions(rule: CSSRule): number[] {
+       (hasNestedCSSRule('CSSConditionRule') &&
+         childRule.parentRule instanceof CSSConditionRule)
+     ) {
+-      const rules = Array.from(
++      const rules = arrayFrom(
+         (childRule.parentRule as GroupingCSSRule).cssRules,
+       );
+       const index = rules.indexOf(childRule);
+       pos.unshift(index);
+       return recurse(childRule.parentRule, pos);
+     } else if (childRule.parentStyleSheet) {
+-      const rules = Array.from(childRule.parentStyleSheet.cssRules);
++      const rules = arrayFrom(childRule.parentStyleSheet.cssRules);
+       const index = rules.indexOf(childRule);
+       pos.unshift(index);
+     }
+@@ -613,6 +790,9 @@ function initStyleSheetObserver(
      };
    }
  
@@ -8379,7 +8477,7 @@ index 4f8b0e8d..1e0319fa 100644
    // eslint-disable-next-line @typescript-eslint/unbound-method
    const insertRule = win.CSSStyleSheet.prototype.insertRule;
    win.CSSStyleSheet.prototype.insertRule = new Proxy(insertRule, {
-@@ -634,7 +813,7 @@ function initStyleSheetObserver(
+@@ -634,7 +814,7 @@ function initStyleSheetObserver(
            styleSheetRuleCb({
              id,
              styleId,
@@ -8388,7 +8486,7 @@ index 4f8b0e8d..1e0319fa 100644
            });
          }
          return target.apply(thisArg, argumentsList);
-@@ -714,7 +893,7 @@ function initStyleSheetObserver(
+@@ -714,7 +894,7 @@ function initStyleSheetObserver(
              styleSheetRuleCb({
                id,
                styleId,
@@ -8397,7 +8495,7 @@ index 4f8b0e8d..1e0319fa 100644
              });
            }
            return target.apply(thisArg, argumentsList);
-@@ -746,7 +925,7 @@ function initStyleSheetObserver(
+@@ -746,7 +926,7 @@ function initStyleSheetObserver(
              styleSheetRuleCb({
                id,
                styleId,
@@ -8406,7 +8504,7 @@ index 4f8b0e8d..1e0319fa 100644
              });
            }
            return target.apply(thisArg, argumentsList);
-@@ -814,7 +993,11 @@ function initStyleSheetObserver(
+@@ -814,7 +994,11 @@ function initStyleSheetObserver(
                  styleId,
                  adds: [
                    {
@@ -8419,7 +8517,7 @@ index 4f8b0e8d..1e0319fa 100644
                      index: [
                        ...getNestedCSSRulePositions(thisArg),
                        index || 0, // defaults to 0
-@@ -908,34 +1091,47 @@ export function initAdoptedStyleSheetObserver(
+@@ -908,34 +1092,47 @@ export function initAdoptedStyleSheetObserver(
      };
  
    // Patch adoptedStyleSheets by overriding the original one.
@@ -8491,7 +8589,7 @@ index 4f8b0e8d..1e0319fa 100644
    });
  }
  
-@@ -948,6 +1144,8 @@ function initStyleDeclarationObserver(
+@@ -948,6 +1145,8 @@ function initStyleDeclarationObserver(
    }: observerParam,
    { win }: { win: IWindow },
  ): listenerHandler {
@@ -8500,7 +8598,7 @@ index 4f8b0e8d..1e0319fa 100644
    // eslint-disable-next-line @typescript-eslint/unbound-method
    const setProperty = win.CSSStyleDeclaration.prototype.setProperty;
    win.CSSStyleDeclaration.prototype.setProperty = new Proxy(setProperty, {
-@@ -974,7 +1172,11 @@ function initStyleDeclarationObserver(
+@@ -974,7 +1173,11 @@ function initStyleDeclarationObserver(
              styleId,
              set: {
                property,
@@ -8513,7 +8611,7 @@ index 4f8b0e8d..1e0319fa 100644
                priority,
              },
              // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-@@ -1032,6 +1234,7 @@ function initMediaInteractionObserver({
+@@ -1032,6 +1235,7 @@ function initMediaInteractionObserver({
    mediaInteractionCb,
    blockClass,
    blockSelector,
@@ -8521,7 +8619,7 @@ index 4f8b0e8d..1e0319fa 100644
    mirror,
    sampling,
    doc,
-@@ -1042,15 +1245,26 @@ function initMediaInteractionObserver({
+@@ -1042,15 +1246,26 @@ function initMediaInteractionObserver({
          const target = getEventTarget(event);
          if (
            !target ||
@@ -8552,7 +8650,7 @@ index 4f8b0e8d..1e0319fa 100644
            currentTime,
            volume,
            muted,
-@@ -1088,7 +1302,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+@@ -1088,7 +1303,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
    const originalFontFace = win.FontFace;
    win.FontFace = function FontFace(
      family: string,
@@ -8561,7 +8659,16 @@ index 4f8b0e8d..1e0319fa 100644
      descriptors?: FontFaceDescriptors,
    ) {
      const fontFace = new originalFontFace(family, source, descriptors);
-@@ -1109,7 +1323,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+@@ -1099,7 +1314,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+       fontSource:
+         typeof source === 'string'
+           ? source
+-          : JSON.stringify(Array.from(new Uint8Array(source))),
++          : JSON.stringify(arrayFrom(new Uint8Array(source))),
+     });
+     return fontFace;
+   } as unknown as typeof FontFace;
+@@ -1109,7 +1324,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
      'add',
      function (original: (font: FontFace) => void) {
        return function (this: FontFaceSet, fontFace: FontFace) {
@@ -8570,7 +8677,7 @@ index 4f8b0e8d..1e0319fa 100644
            callbackWrapper(() => {
              const p = fontMap.get(fontFace);
              if (p) {
-@@ -1135,7 +1349,15 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+@@ -1135,7 +1350,15 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
  }
  
  function initSelectionObserver(param: observerParam): listenerHandler {
@@ -8587,7 +8694,7 @@ index 4f8b0e8d..1e0319fa 100644
    let collapsed = true;
  
    const updateSelection = callbackWrapper(() => {
-@@ -1145,7 +1367,7 @@ function initSelectionObserver(param: observerParam): listenerHandler {
+@@ -1145,7 +1368,7 @@ function initSelectionObserver(param: observerParam): listenerHandler {
  
      collapsed = selection.isCollapsed || false;
  
@@ -8596,7 +8703,7 @@ index 4f8b0e8d..1e0319fa 100644
      const count = selection.rangeCount || 0;
  
      for (let i = 0; i < count; i++) {
-@@ -1154,25 +1376,50 @@ function initSelectionObserver(param: observerParam): listenerHandler {
+@@ -1154,25 +1377,50 @@ function initSelectionObserver(param: observerParam): listenerHandler {
        const { startContainer, startOffset, endContainer, endOffset } = range;
  
        const blocked =
@@ -9540,15 +9647,23 @@ index 3a2bb362..5ac23ecb 100644
      );
    }
 diff --git a/packages/rrweb/src/record/processed-node-manager.ts b/packages/rrweb/src/record/processed-node-manager.ts
-index c5c3490d..8ea88564 100644
+index c5c3490d..b6f85e24 100644
 --- a/packages/rrweb/src/record/processed-node-manager.ts
 +++ b/packages/rrweb/src/record/processed-node-manager.ts
 @@ -1,3 +1,4 @@
-+import { untaintedRequestAnimationFrame } from '@rrweb/utils';
++import { untaintedRequestAnimationFrame, arrayFrom } from '@rrweb/utils';
  import type MutationBuffer from './mutation';
  
  /**
-@@ -18,7 +19,7 @@ export default class ProcessedNodeManager {
+@@ -11,14 +12,14 @@ export default class ProcessedNodeManager {
+   public inOtherBuffer(node: Node, thisBuffer: MutationBuffer) {
+     const buffers = this.nodeMap.get(node);
+     return (
+-      buffers && Array.from(buffers).some((buffer) => buffer !== thisBuffer)
++      buffers && arrayFrom(buffers).some((buffer) => buffer !== thisBuffer)
+     );
+   }
+ 
    public add(node: Node, buffer: MutationBuffer) {
      if (!this.active) {
        this.active = true;
@@ -9735,10 +9850,15 @@ index 94dd5084..292aa36a 100644
      this.shadowDoms = new Map();
      shadowDoms.forEach((handlers) => handlers.forEach(runHandler));
 diff --git a/packages/rrweb/src/record/stylesheet-manager.ts b/packages/rrweb/src/record/stylesheet-manager.ts
-index 8656c09c..34db59d1 100644
+index 8656c09c..b8235a6c 100644
 --- a/packages/rrweb/src/record/stylesheet-manager.ts
 +++ b/packages/rrweb/src/record/stylesheet-manager.ts
-@@ -14,11 +14,15 @@ export class StylesheetManager {
+@@ -1,3 +1,4 @@
++import { arrayFrom } from '@rrweb/utils';
+ import { stringifyRule } from 'rrweb-snapshot';
+ import type {
+   elementNode,
+@@ -14,11 +15,15 @@ export class StylesheetManager {
    private mutationCb: mutationCallBack;
    private adoptedStyleSheetCb: adoptedStyleSheetCallback;
    public styleMirror = new StyleSheetMirror();
@@ -9754,7 +9874,7 @@ index 8656c09c..34db59d1 100644
      this.mutationCb = options.mutationCb;
      this.adoptedStyleSheetCb = options.adoptedStyleSheetCb;
    }
-@@ -27,6 +31,7 @@ export class StylesheetManager {
+@@ -27,6 +32,7 @@ export class StylesheetManager {
      linkEl: HTMLLinkElement,
      childSn: serializedNodeWithId,
    ) {
@@ -9762,6 +9882,15 @@ index 8656c09c..34db59d1 100644
      if ('_cssText' in (childSn as elementNode).attributes)
        this.mutationCb({
          adds: [],
+@@ -67,7 +73,7 @@ export class StylesheetManager {
+         styleId = this.styleMirror.add(sheet);
+         styles.push({
+           styleId,
+-          rules: Array.from(sheet.rules || CSSRule, (r, index) => ({
++          rules: arrayFrom(sheet.rules || CSSRule, (r, index) => ({
+             rule: stringifyRule(r, sheet.href),
+             index,
+           })),
 diff --git a/packages/rrweb/src/record/workers/image-bitmap-data-url-worker.ts b/packages/rrweb/src/record/workers/image-bitmap-data-url-worker.ts
 index b5aed496..21f81b13 100644
 --- a/packages/rrweb/src/record/workers/image-bitmap-data-url-worker.ts
@@ -10387,10 +10516,101 @@ index 38ce0066..01c48b53 100644
    | {
        id: number;
 diff --git a/packages/utils/src/index.ts b/packages/utils/src/index.ts
-index 615b1385..df5c347c 100644
+index 615b1385..6c134e0a 100644
 --- a/packages/utils/src/index.ts
 +++ b/packages/utils/src/index.ts
-@@ -148,10 +148,11 @@ export function getUntaintedPrototype<T extends keyof BasePrototypeCache>(
+@@ -1,3 +1,90 @@
++/*
++P32 (bugsee-javascript#970): the recorder never reads the page's current `Array.from`; it calls `arrayFrom`, taken at
++load. Libraries replace it (Prototype.js 1.6 / 1.7 answers [] for a Set and drops the mapper), also after the recorder
++loaded, and a sliced snapshot would then find no changed node to re-mask. One that was there first is told apart by
++behaviour: our own loop is used instead, until the recorder takes a new frame's native one (`repairArrayFrom`).
++Importing this changes nothing on the page.
++*/
++const arrayFromAnswers = (from: typeof Array.from): boolean => {
++  try {
++    return from(new Set([1]), (x) => x + 1)[0] === 2;
++  } catch {
++    return false;
++  }
++};
++
++const reflectApply = Reflect.apply;
++const setPrototype = Object.setPrototypeOf;
++const arrayPrototype = Object.getPrototypeOf([]) as object;
++
++// The list has no prototype while it is filled: no setter (or read-only index) the page put on one takes a value. The
++// method of `@bugsee/util`'s `listFrom` in the SDK.
++function listFrom(
++  source: Iterable<unknown> | ArrayLike<unknown>,
++  map?: (value: unknown, index: number) => unknown,
++  thisArg?: unknown,
++): unknown[] {
++  const out: unknown[] = [];
++  setPrototype(out, null);
++  let index = 0;
++  const add = (value: unknown) => {
++    out[index] =
++      map === undefined
++        ? value
++        : thisArg === undefined
++        ? map(value, index)
++        : reflectApply(map, thisArg, [value, index]);
++    index++;
++  };
++  const iterate = (source as { [Symbol.iterator]?: unknown })[Symbol.iterator];
++  if (iterate !== undefined && iterate !== null) {
++    // the method as read, not read again (and a `TypeError` for one that is no function)
++    const iterable = {
++      [Symbol.iterator]: () =>
++        reflectApply(iterate as () => Iterator<unknown>, source, []),
++    };
++    for (const value of iterable) add(value);
++  } else {
++    const list = source as ArrayLike<unknown>;
++    const { length } = list;
++    // not `i < length`: a fraction counts down, as natively
++    for (let i = 0; i + 1 <= length; i++) add(list[i]);
++  }
++  setPrototype(out, arrayPrototype);
++  return out;
++}
++
++/* eslint-disable @typescript-eslint/unbound-method -- Array.from is static and doesn't rely on binding */
++export let arrayFrom: typeof Array.from = arrayFromAnswers(Array.from)
++  ? Array.from
++  : (listFrom as typeof Array.from);
++
++/**
++ * For the recorder, when it loads: where `Array.from` was already replaced, take a new frame's native one, and put it
++ * back on the page too (tools on the page rely on it). Nothing changes where the page's own answers correctly, or no
++ * frame gives one that does.
++ */
++export function repairArrayFrom(): void {
++  if (arrayFrom !== listFrom) return;
++  try {
++    const cleanFrame = document.createElement('iframe');
++    document.body.appendChild(cleanFrame);
++    try {
++      const win = cleanFrame.contentWindow as typeof globalThis | null;
++      const clean = win?.Array.from;
++      if (clean && arrayFromAnswers(clean)) {
++        arrayFrom = clean;
++        Array.from = clean;
++      }
++    } finally {
++      cleanFrame.remove();
++    }
++  } catch (err) {
++    console.debug('Unable to override Array.from', err);
++  }
++}
++/* eslint-enable @typescript-eslint/unbound-method */
++
+ type PrototypeOwner = Node | ShadowRoot | MutationObserver | Element;
+ type TypeofPrototypeOwner =
+   | typeof Node
+@@ -148,10 +235,11 @@ export function getUntaintedPrototype<T extends keyof BasePrototypeCache>(
    }
  }
  
@@ -10405,7 +10625,7 @@ index 615b1385..df5c347c 100644
  
  export function getUntaintedAccessor<
    K extends keyof BasePrototypeCache,
-@@ -161,7 +162,7 @@ export function getUntaintedAccessor<
+@@ -161,7 +249,7 @@ export function getUntaintedAccessor<
    instance: BasePrototypeCache[K],
    accessor: T,
  ): BasePrototypeCache[K][T] {
@@ -10414,7 +10634,7 @@ index 615b1385..df5c347c 100644
    if (cached) return cached.call(instance) as BasePrototypeCache[K][T];
  
    const untaintedPrototype = getUntaintedPrototype(key);
-@@ -173,7 +174,12 @@ export function getUntaintedAccessor<
+@@ -173,7 +261,12 @@ export function getUntaintedAccessor<
  
    if (!untaintedAccessor) return instance[accessor];
  
@@ -10428,7 +10648,7 @@ index 615b1385..df5c347c 100644
  
    return untaintedAccessor.call(instance) as BasePrototypeCache[K][T];
  }
-@@ -184,7 +190,7 @@ type BaseMethod<K extends keyof BasePrototypeCache> = (
+@@ -184,7 +277,7 @@ type BaseMethod<K extends keyof BasePrototypeCache> = (
  ) => unknown;
  
  // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -10437,7 +10657,7 @@ index 615b1385..df5c347c 100644
  export function getUntaintedMethod<
    K extends keyof BasePrototypeCache,
    T extends keyof BasePrototypeCache[K],
-@@ -194,17 +200,15 @@ export function getUntaintedMethod<
+@@ -194,17 +287,15 @@ export function getUntaintedMethod<
    method: T,
  ): BasePrototypeCache[K][T] {
    const cacheKey = `${key}.${String(method)}`;
@@ -10458,7 +10678,7 @@ index 615b1385..df5c347c 100644
  
    return untaintedMethod.bind(instance) as BasePrototypeCache[K][T];
  }
-@@ -249,8 +253,16 @@ export function contains(n: Node, other: Node): boolean {
+@@ -249,8 +340,16 @@ export function contains(n: Node, other: Node): boolean {
    return getUntaintedMethod('Node', n, 'contains')(other);
  }
  
@@ -10476,7 +10696,7 @@ index 615b1385..df5c347c 100644
  }
  
  export function host(n: ShadowRoot): Element | null {
-@@ -303,6 +315,292 @@ export function mutationObserverCtor(): [
+@@ -303,6 +402,292 @@ export function mutationObserverCtor(): [
    ];
  }
  

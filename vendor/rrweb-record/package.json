@@ -1,7 +1,7 @@
 {
   "name": "@bugsee/rrweb-record",
   "version": "2.4.2",
-  "description": "Prebuilt, record-only rrweb bundle (Bugsee hardened) for @bugsee/rrweb. Built from bugsee/rrweb (upstream rrweb 2.4.2 + the Bugsee line, P1-P31; P31 is fork PR #71).",
+  "description": "Prebuilt, record-only rrweb bundle (Bugsee hardened) for @bugsee/rrweb. Built from bugsee/rrweb (upstream rrweb 2.4.2 + the Bugsee line, P1-P32; P32 is fork PR #72).",
   "license": "MIT",
   "type": "module",
   "main": "./record.js",

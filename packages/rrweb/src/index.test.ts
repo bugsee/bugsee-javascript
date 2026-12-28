@@ -40,7 +40,7 @@ describe('@bugsee/rrweb wrapper', () => {
   it('pins the vendored record.js by sha256', () => {
     const file = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');
     const sha = createHash('sha256').update(readFileSync(file)).digest('hex');
-    expect(sha).toBe('e951b80f7ff4838dce2d20b5780444d2b9921f7dd2630eefd482369b53b90743');
+    expect(sha).toBe('6e2d37758685777021e3ab4d02288fefed0175d50ec4346de521ac4ec76427ac');
   });
 
   it('records media interaction for a <video> inside an iframe (cross-realm nodeName check)', async () => {
