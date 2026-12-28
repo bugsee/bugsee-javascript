@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Page, webkit } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -144,6 +144,7 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
     opts: { silent: boolean; early: boolean; frames: boolean },
   ): Promise<void> {
     page = await browser.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     html = `${BODY_OPEN}${body}</body>`;
     await page.addInitScript({
       content: `if (window === window.top) {
@@ -265,7 +266,10 @@ describe.each(ENGINES)('stale attachments - real $name', (engine) => {
       () => (window as unknown as { __posts: string[] }).__posts.length,
     );
     await page.evaluate(() => document.getElementById('child')?.remove());
-    await expect.poll(pushed, { timeout: 10_000 }).toEqual([]);
+    // what native has is its pull's answer: a `secure` message is only the signal for one, and its payload may be a step behind (#962)
+    await expect
+      .poll(() => page.evaluate('window.__bugsee_bridge.snapshot()'), { timeout: 10_000 })
+      .toBe('[]');
     const after = await page.evaluate(
       (from) => (window as unknown as { __posts: string[] }).__posts.slice(from),
       before,

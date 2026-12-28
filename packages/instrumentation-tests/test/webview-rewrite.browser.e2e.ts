@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, type BrowserContext, chromium, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildShipped, FRAME_NAME, type Shipped } from './webview-shipped';
+import { buildShipped, FRAME_NAME, NATIVE_PULLS, type Shipped } from './webview-shipped';
 
 const ENGINES = [
   { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
@@ -91,6 +91,7 @@ describe.each(ENGINES)('document rewrite - real $name', (engine) => {
     // the frame script goes into EVERY frame at document start, as a native host injects it (it is inert in the top frame)
     await context.addInitScript(`${SINK_SHIM}\n${frame.code}\n;${FRAME_LAUNCH}`);
     const page = await context.newPage();
+    await page.addInitScript({ content: NATIVE_PULLS }); // the host answers each `secure` with a pull (#962)
     await page.goto(`${origin}/`);
     await page.evaluate(
       ([control, capture, code]) => {
