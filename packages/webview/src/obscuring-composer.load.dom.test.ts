@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createObscuringComposer } from './obscuring-composer';
-import { getShadowTracker } from './shadow-roots';
+import { createShadowTracker, getShadowTracker } from './shadow-roots';
 
 // #987: which `load` events reconcile the child frames. Counted at `attachments.sync`, one call per reconcile.
 
@@ -10,6 +10,7 @@ const seam = vi.hoisted(() => ({
   refuse: false,
   /** What a frame's `contentDocument` answers instead of the real one. */
   shows: new Map<unknown, () => unknown>(),
+  loading: false,
 }));
 vi.mock('./frame-attach', async (load) => {
   const real = await load<typeof import('./frame-attach')>();
@@ -34,6 +35,7 @@ vi.mock('./dom-reads', async (load) => {
   const real = await load<typeof import('./dom-reads')>();
   return {
     ...real,
+    readyState: (doc: unknown) => (seam.loading ? 'loading' : real.readyState(doc)),
     frameDocument: (frame: unknown) => {
       const instead = seam.shows.get(frame);
       return instead === undefined ? real.frameDocument(frame) : instead();
@@ -46,14 +48,19 @@ const made: Array<{ stop(): void }> = [];
 afterEach(() => {
   for (const c of made.splice(0)) c.stop();
   seam.refuse = false;
+  seam.loading = false;
   seam.shows.clear();
   document.body.innerHTML = '';
 });
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
-const start = (onCompose?: (areas: Array<{ type: string }>) => void) => {
+const start = (
+  onCompose?: (areas: Array<{ type: string }>) => void,
+  shadow?: ReturnType<typeof createShadowTracker>,
+) => {
   const c = createObscuringComposer({
     ...(onCompose === undefined ? {} : { onCompose }),
+    ...(shadow === undefined ? {} : { shadow }),
     document: document as never,
     window: window as never,
     isTopFrame: true,
@@ -205,5 +212,70 @@ describe('a harmless `load` with a frame tracked', () => {
     const next = document.implementation.createHTMLDocument('next');
     seam.shows.set(inner, () => next);
     expect(fire(image)).toBeGreaterThan(0);
+  });
+});
+
+/** A frame whose window is another site's, its box 100 by 100 at the origin. */
+const silentFrame = (root: ShadowRoot) => {
+  const frame = root.appendChild(document.createElement('iframe'));
+  const win = {
+    parent: window,
+    get document(): unknown {
+      throw new Error('cross-origin');
+    },
+  };
+  Object.defineProperty(frame, 'contentWindow', { value: win });
+  frame.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 100, right: 100 }) as DOMRect;
+  Object.defineProperty(frame, 'offsetWidth', { value: 100 });
+  Object.defineProperty(frame, 'offsetHeight', { value: 100 });
+  return frame;
+};
+const whole = [expect.objectContaining({ top: 0, left: 0, bottom: 100, right: 100 })];
+
+// Which trigger puts the `load` listener on a root found after start, with no light-DOM change to follow it.
+describe('a shadow root found after start', () => {
+  it('attached by script: what is put in it reconciles, and its frames are then heard', async () => {
+    start();
+    const host = add('div');
+    await tick();
+    const root = host.attachShadow({ mode: 'open' });
+    const before = seam.syncs;
+    const frame = silentFrame(root); // (jsdom gives an iframe in a shadow tree no window)
+    await tick();
+    expect(seam.syncs).toBeGreaterThan(before);
+    expect(fire(frame)).toBeGreaterThan(0);
+  });
+
+  it('declared while parsing: the sweep masks its silent frame within 100 ms', async () => {
+    seam.loading = true;
+    const pushed = vi.fn<(areas: Array<{ type: string }>) => void>();
+    const host = add('div');
+    start(pushed, createShadowTracker({ proto: {} }));
+    silentFrame(host.attachShadow({ mode: 'open' })); // nothing sees it: as a declared root
+    await new Promise((r) => setTimeout(r, 130));
+    expect(pushed.mock.calls.at(-1)?.[0]).toEqual(whole);
+  });
+
+  it('found with no reconcile of its own (a resize look): the next image load hooks it', async () => {
+    const pushed = vi.fn<(areas: Array<{ type: string }>) => void>();
+    const shadow = createShadowTracker({ proto: {} });
+    start(pushed, shadow);
+    const host = add('div');
+    const image = add('img');
+    await tick(); // the mutation reconciled just now, so the 250 ms sync is not due
+    silentFrame(host.attachShadow({ mode: 'open' }));
+    shadow.discover(host); // what `rediscover()` does on a resize or a font load
+    expect(fire(image)).toBeGreaterThan(0);
+    expect(pushed.mock.calls.at(-1)?.[0]).toEqual(whole);
+    expect(fire(image)).toBe(0); // hooked: nothing left to do
+  });
+
+  it('that can take no listener is not waited for', async () => {
+    const shadow = createShadowTracker({ proto: {} });
+    start(undefined, shadow);
+    const image = add('img');
+    await tick();
+    shadow.discover({ shadowRoot: { querySelectorAll: () => [] } });
+    expect(fire(image)).toBe(0);
   });
 });

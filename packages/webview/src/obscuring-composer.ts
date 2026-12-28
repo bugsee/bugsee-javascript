@@ -1766,6 +1766,14 @@ export function createObscuringComposer(opts: {
         return true;
       }
     }
+    // a root no `load` listener is on yet: a look that found it (a resize, a font) asked for no reconcile (the list, no query)
+    const roots = shadow.roots() as unknown as Array<{ addEventListener?: unknown }>;
+    for (let i = 0; i < roots.length; i += 1) {
+      const root = roots[i] as { addEventListener?: unknown };
+      if (root.addEventListener !== undefined && !hookedRoots.has(root)) {
+        return true;
+      }
+    }
     return attachFailed;
   };
   /** Reconcile the attachments with the frames now in the page. Never throws; a nested call (an attach emits at once) does nothing. */
