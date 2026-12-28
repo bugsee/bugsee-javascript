@@ -79,7 +79,26 @@ jobs:
       - name: Runtime @bugsee imports are declared dependencies
         run: pnpm check:runtime-deps
 
+  # Every package's dist, built once and saved for every job below that runs turbo (`needs: [build]`): with nothing in the cache
+  # each of them built the dists itself, about 40 to 100 s apiece. Both aggregators need this job too, so a build that fails
+  # or is cancelled, which SKIPS all of them, fails both required checks.
+  build:
+    name: Build dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+
+      # Built here and saved with build outputs ONLY, before any check runs (.github/actions/save-turbo-build-cache).
+      - name: Build (turbo)
+        run: pnpm exec turbo run build
+
+      - uses: ./.github/actions/save-turbo-build-cache
+
   typecheck:
+    needs: [build]
     name: Build · Consumer types · Dist
     runs-on: ubuntu-latest
     # The runner is shared. Without a bound, a hung worker holds it against
@@ -90,12 +109,9 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      # Every package's dist, as `turbo run typecheck` (dependsOn ^build) used to produce them as a side effect. Built explicitly
-      # so the cache can be saved with build outputs ONLY, before any check runs (.github/actions/save-turbo-build-cache).
+      # Every package's dist, for the checks below: restored from the `build` job's cache.
       - name: Build (turbo)
         run: pnpm exec turbo run build
-
-      - uses: ./.github/actions/save-turbo-build-cache
 
       # The structural framework types (hapi/elysia/sveltekit/cloudflare under strict tsc via the package
       # typecheck of the `tsc` job; vue/react under exactOptionalPropertyTypes here) must accept the real objects.
@@ -131,11 +147,11 @@ jobs:
           overwrite: true
           retention-days: 90
 
-  # tsc has a job of its own: with the build and the checks of the dists it ran past 5 minutes. It reuses the build cache the
-  # `typecheck` job saves (an earlier commit's at best: the two run side by side, so what changed is built here again).
+  # tsc has a job of its own: with the build and the checks of the dists it ran past 5 minutes.
   # In two halves (one job ran past 5 minutes): `rest` excludes exactly what `a` takes, so a new package lands there
   # (ci-shards.test.ts holds that the two select every package once).
   tsc:
+    needs: [build]
     name: Typecheck (tsc · ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -182,6 +198,7 @@ jobs:
   # named shards. Each package still runs whole, with its own thresholds.
 
   coverage:
+    needs: [build]
     name: Coverage · ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -233,6 +250,7 @@ jobs:
   # package with no test:coverage script, so `turbo run test:coverage` skipped them silently — the same
   # <NONEXISTENT> hole the e2e job exists to close.
   harness-unit:
+    needs: [build]
     name: Harness unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -270,6 +288,7 @@ jobs:
   # Three jobs, split by package like `coverage` (one ran 7 to 8 minutes): `rest` excludes what `a` and `b` take, so a new package
   # lands there.
   unit-node24:
+    needs: [build]
     name: Unit tests · Node 24 (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -301,7 +320,7 @@ jobs:
   check:
     name: Lint · Typecheck · Cycles · Coverage
     if: always()
-    needs: [lint, typecheck, tsc, coverage, harness-unit, unit-node24]
+    needs: [build, lint, typecheck, tsc, coverage, harness-unit, unit-node24]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -331,6 +350,7 @@ jobs:
   # less. `browsers` is what that shard's files launch (empty: none) — scripts/ci-install-playwright.sh installs
   # exactly those. A package's `rest` installs every engine its package uses, because a new file lands there.
   e2e-suite:
+    needs: [build]
     name: E2E · ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
@@ -625,8 +645,8 @@ jobs:
         run: scripts/free-e2e-ports.sh
 
       # Built on their own, with no arguments: what follows `--` enters the hash of every turbo task, so the one-command form
-      # missed the cache for every dependency in every shard (30 builds, about 50 s). The restored entries are the `typecheck`
-      # job's, of this commit or of an earlier one.
+      # missed the cache for every dependency in every shard (30 builds, about 50 s). The restored entries are the `build`
+      # job's, of this commit.
       - name: Build the suite's dependencies (turbo)
         run: pnpm exec turbo run build --filter=${{ matrix.package }}^...
 
@@ -645,7 +665,7 @@ jobs:
   e2e:
     name: E2E (node · bun · real frameworks)
     if: always()
-    needs: [e2e-suite]
+    needs: [build, e2e-suite]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

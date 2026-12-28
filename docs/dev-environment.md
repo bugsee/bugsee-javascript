@@ -124,8 +124,9 @@ unless every job it needs succeeded (failed, cancelled and skipped all fail it).
 pinned by `packages/instrumentation-tests/test/ci-shards.test.ts`: every package with `test:coverage` /
 `test:e2e` is in the tables, and each `rest` shard excludes exactly what its siblings take — so a new
 package or e2e file lands in a `rest` shard, never nowhere. Rebalance by moving entries between shards (the
-test fails until both sides agree). The `typecheck` job saves turbo's BUILD cache right after building
-(nothing else is ever in it) and every job restores it, so an unchanged package is not rebuilt.
+test fails until both sides agree). The `build` job builds every package once and saves turbo's BUILD cache
+(nothing else is ever in it); every job that runs turbo waits for it and restores it, so none builds the dists
+again. A pull request also restores its base commit's cache, so an unchanged package is not rebuilt at all.
 
 What differs from a developer's machine:
 

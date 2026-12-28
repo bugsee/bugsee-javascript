@@ -90,6 +90,9 @@ const CHECK_JOBS = ['lint', 'typecheck', 'tsc', 'coverage', 'harness-unit'] as c
  */
 const OTHER_NODE_LANES = ['unit-node24'] as const;
 
+/** `build` only fills the cache the other jobs restore: its one command is the build step of `typecheck`, compared there. */
+const PRIMING_JOBS = ['build'] as const;
+
 /** A coverage shard's command, unsharded: the matrix's package filter dropped (the script runs every package). */
 const unsharded = (command: Command): Command => ({
   ...command,
@@ -153,8 +156,10 @@ describe('scripts/ci-local.sh runs what the CI `check` and `e2e` gates run', () 
 
   it('the aggregator `check` needs exactly the jobs compared here, in that order', () => {
     expect(/^ {2}check:\n(?: {4}.*\n)*? {4}needs: \[([^\]]*)\]/m.exec(yaml)?.[1]).toBe(
-      [...CHECK_JOBS, ...OTHER_NODE_LANES].join(', '),
+      [...PRIMING_JOBS, ...CHECK_JOBS, ...OTHER_NODE_LANES].join(', '),
     );
+    const builds = workflowRuns(yaml, 'typecheck')[0];
+    expect(PRIMING_JOBS.flatMap((job) => workflowRuns(yaml, job))).toEqual([builds]);
   });
 
   it('the same commands, in the same order, with the same environment (the install first)', () => {

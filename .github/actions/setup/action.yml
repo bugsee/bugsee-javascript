@@ -9,7 +9,7 @@ inputs:
     default: 'false'
   turbo-cache:
     description: >-
-      Restore the turbo cache saved by the `typecheck` job (build outputs ONLY: it is saved right after the build step, so no
+      Restore the turbo cache saved by the `build` job (build outputs ONLY: it is saved right after the build step, so no
       test or typecheck result is ever in it, and every test task still runs).
     default: 'true'
 
@@ -63,3 +63,14 @@ runs:
         restore-keys: |
           turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
           turbo-build-${{ runner.os }}-
+
+    # A pull request searches its OWN cache scope before the default branch's, so from its second push on, the newest entry under
+    # the prefix above is its own older one and `main`'s newer one is never looked at. This asks for `main`'s by the exact key its
+    # build job saved: the base commit's, which no pull request run saves under. The entries are content-addressed, so the two
+    # restores add up. A restore writes nothing, and what a pull request saves stays in its own scope.
+    - name: Restore the base commit's turbo build cache
+      if: inputs.turbo-cache == 'true' && github.event_name == 'pull_request'
+      uses: actions/cache/restore@v6
+      with:
+        path: .turbo/cache
+        key: turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.base.sha }}

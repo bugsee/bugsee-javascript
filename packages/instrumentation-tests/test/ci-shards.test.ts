@@ -191,7 +191,7 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     const job = workflow().jobs['e2e-suite'] as Job;
     expect(job.strategy?.['fail-fast']).toBe(false);
     // Two steps (#976): arguments after `--` enter the hash of EVERY turbo task, dependencies included, so one command built every
-    // dependency from scratch in every shard. The build step has none (it hits the cache the `typecheck` job saves); `--only` then
+    // dependency from scratch in every shard. The build step has none (it hits the cache the `build` job saves); `--only` then
     // runs the suite alone, and the order below is what guarantees its dependencies are built.
     const runs = job.steps.map((s) => s.run);
     const build = runs.indexOf(`pnpm exec turbo run build --filter=\${{ matrix.package }}^...`);
@@ -425,9 +425,11 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       expect(job.if).toBe('always()');
       needed.push(...(job.needs ?? []));
     }
-    expect(jobs.e2e?.needs?.every((id) => id.startsWith('e2e-'))).toBe(true);
+    // `build` is both gates': every other job is one gate's alone
+    expect(jobs.e2e?.needs).toEqual(['build', 'e2e-suite']);
+    expect(jobs.check?.needs).toContain('build');
     expect(jobs.check?.needs?.some((id) => id.startsWith('e2e'))).toBe(false);
-    expect(sorted(needed)).toEqual(
+    expect(sorted([...new Set(needed)])).toEqual(
       sorted(Object.keys(jobs).filter((id) => id !== 'check' && id !== 'e2e')),
     );
     // no other job may carry a required name (it would satisfy the requirement on its own)
@@ -627,6 +629,8 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
   const ALLOWED_ACTION_STEP_IFS: Readonly<Record<string, string>> = {
     'setup/Setup Bun': "inputs.bun == 'true'", // a toolchain the job asked for
     'setup/Restore the turbo build cache': "inputs.turbo-cache == 'true'", // a cache, never a check
+    "setup/Restore the base commit's turbo build cache":
+      "inputs.turbo-cache == 'true' && github.event_name == 'pull_request'", // likewise
   };
   const actionsDir = '.github/actions';
 
@@ -659,6 +663,76 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       ),
     );
     expect([...used].sort()).toEqual(names.map((name) => `./${actionsDir}/${name}`).sort());
+  });
+
+  // The first run on a new head finds nothing in the cache: the build runs once, in its own job, and every job that needs the
+  // dists restores it from there. A job that `needs` a failed or cancelled build is SKIPPED, which GitHub lets a required check
+  // pass as: hence both aggregators need `build` itself and the dependants, and count anything but success (the test below).
+  it('one job builds and saves the cache; every job that runs turbo waits for it, and no condition runs one without it', () => {
+    const { jobs } = workflow();
+    const build = jobs.build as Job;
+    expect(build.needs).toBeUndefined();
+    expect(build.if).toBeUndefined();
+    expect(build.steps.map((s) => s.run ?? s.uses)).toEqual([
+      expect.stringMatching(/^actions\/checkout@/),
+      './.github/actions/setup',
+      'pnpm exec turbo run build',
+      './.github/actions/save-turbo-build-cache',
+    ]);
+    const dependants = ['typecheck', 'tsc', 'coverage', 'harness-unit', 'unit-node24', 'e2e-suite'];
+    for (const id of dependants) {
+      expect(jobs[id]?.needs, id).toEqual(['build']);
+      expect(jobs[id]?.if, id).toBeUndefined();
+    }
+    expect(sorted(Object.keys(jobs))).toEqual(
+      sorted([...dependants, 'build', 'lint', 'check', 'e2e']), // `lint` runs nothing of turbo's: it does not wait
+    );
+    // the one save is the build job's, before any task whose result must not be cached
+    const savers = Object.entries(jobs).filter(([, job]) =>
+      job.steps.some((s) => s.uses === './.github/actions/save-turbo-build-cache'),
+    );
+    expect(savers.map(([id]) => id)).toEqual(['build']);
+  });
+
+  // A pull request's own cache scope is searched before `main`'s, so its older entry shadowed `main`'s newer one. `main`'s is
+  // restored by its exact key besides: the base commit's, which no pull request run ever saves under (its `github.sha` is the
+  // merge commit), and a restore writes nothing.
+  it('a pull request also restores the base commit`s build cache, by that exact key alone', () => {
+    const action = parse(read('.github/actions/setup/action.yml')) as { runs: { steps: Step[] } };
+    const restores = action.runs.steps.filter((s) => s.uses?.startsWith('actions/cache/restore@'));
+    expect(restores.map((s) => s.with)).toEqual([
+      expect.objectContaining({ path: '.turbo/cache' }),
+      {
+        path: '.turbo/cache',
+        key: "turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.base.sha }}",
+      },
+    ]);
+    // the same key the build job of the base branch's own run saved under
+    const save = read('.github/actions/save-turbo-build-cache/action.yml');
+    expect(save).toContain(
+      "key: turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}",
+    );
+    expect(read('.github/workflows/ci.yml')).not.toContain('pull_request_target');
+  });
+
+  it('turbo`s global dependencies under vendor/ are the files a build reads, not its documentation', () => {
+    const global = (JSON.parse(read('turbo.json')) as { globalDependencies: string[] })
+      .globalDependencies;
+    expect(sorted(global.filter((g) => g.startsWith('vendor/')))).toEqual([
+      'vendor/rrweb-record/index.d.ts',
+      'vendor/rrweb-record/package.json',
+      'vendor/rrweb-record/record.js',
+    ]);
+    for (const file of global) {
+      expect(existsSync(join(root, file)), file).toBe(true);
+    }
+    // ...and the same for the hash the packages that DEPEND on the recorder get: its own turbo.json limits the files read
+    const own = JSON.parse(read('vendor/rrweb-record/turbo.json').replace(/^\s*\/\/.*$/gm, '')) as {
+      extends: string[];
+      tasks: { build: { inputs: string[] } };
+    };
+    expect(own.extends).toEqual(['//']);
+    expect(sorted(own.tasks.build.inputs)).toEqual(['index.d.ts', 'package.json', 'record.js']);
   });
 
   it('an aggregator passes only when every needed job succeeded', () => {
