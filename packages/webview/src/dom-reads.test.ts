@@ -255,3 +255,32 @@ describe('dom reads', () => {
     expect(reads.isConnected({ isConnected: false })).toBe(false);
   });
 });
+
+describe('framelessLoad (#987)', () => {
+  it('answers no for an event whose target cannot be read', async () => {
+    const reads = await load({});
+    const hostile = {
+      get target(): never {
+        throw new Error('hostile');
+      },
+    };
+    expect(reads.framelessLoad(hostile)).toBe(false);
+    expect(reads.framelessLoad(undefined)).toBe(false);
+  });
+
+  it('answers yes only for a listed name in the HTML namespace', async () => {
+    const reads = await load({});
+    const xhtml = 'http://www.w3.org/1999/xhtml';
+    const of = (localName: string, namespaceURI = xhtml) =>
+      reads.framelessLoad({ target: { localName, namespaceURI } });
+    expect(['img', 'script', 'link', 'style', 'input'].map((n) => of(n))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(['iframe', 'frame', 'object', 'embed', 'body', 'video'].some((n) => of(n))).toBe(false);
+    expect(of('img', 'http://www.w3.org/2000/svg')).toBe(false);
+  });
+});
