@@ -382,35 +382,33 @@ describe('an unplaced direct child keeps the keyboard signal (#768, over-mask ne
     expect(c.snapshot()).toEqual([placed(10, 20), WHOLE_FOCUSED]);
   });
 
-  // 4096 one-area children cannot collapse (nothing is bigger than one area). They bubble while unplaced (cheap),
-  // and their frame elements appear afterwards, so the one snapshot below composes them all.
-  const swarm = (extra: SecureArea[], count = 4096) => {
-    const els: FakeFrame[] = [];
+  // The cap is on areas, whoever they come from, and what cannot collapse is this frame's own fields and one-area children. So the
+  // bulk here is own fields (`.bugsee-hide` elements), with one one-area child: thousands of children cost a frame lookup each,
+  // which is quadratic in their number (18 s a case on the CI runner).
+  const ownField = (i: number): FakeFrame => frameEl('.bugsee-hide', undefined, i, 0);
+  const full = (extra: SecureArea[], fields = 4095) => {
+    const els = Array.from({ length: fields }, (_, i) => ownField(i));
     const { c, send, win } = setup({ doc: els });
-    const wins = Array.from({ length: count }, () => ({ parent: win }));
-    for (const w of wins) {
-      send(w, [A]);
-    }
+    const child = { parent: win };
+    send(child, [A]);
     send({ parent: win }, extra); // never placed
-    wins.forEach((w, i) => {
-      els.push(frameEl('iframe', w, i, 0));
-    });
+    els.push(frameEl('iframe', child, 0, 0));
     return c;
   };
 
-  it('exactly at the cap (4095 one-area children + the whole-frame rect = 4096) the list is kept, not collapsed to one rect', () => {
-    const out = swarm([A], 4095).snapshot();
+  it('exactly at the cap (4094 own fields, a one-area child and the whole-frame rect = 4096) the list is kept, not collapsed to one rect', () => {
+    const out = full([A], 4094).snapshot();
     expect(out).toHaveLength(4096);
     expect(out.at(-1)).toEqual(FAIL_CLOSED_AREA);
-    expect(out[0]).toEqual(placed(0, 0));
+    expect(out.at(-2)).toEqual(placed(0, 0));
   });
 
-  it('the total-cap fallback keeps it too (4096 one-area placed children + a focused unplaced one)', () => {
-    expect(swarm([FOCUSED]).snapshot()).toEqual([WHOLE_FOCUSED]);
+  it('the total-cap fallback keeps it too (4095 own fields, a one-area placed child + a focused unplaced one)', () => {
+    expect(full([FOCUSED]).snapshot()).toEqual([WHOLE_FOCUSED]);
   });
 
-  it('the whole-frame rect counts toward the cap (4096 one-area children + a plain unplaced one -> one rect)', () => {
-    expect(swarm([A]).snapshot()).toEqual([FAIL_CLOSED_AREA]);
+  it('the whole-frame rect counts toward the cap (4095 own fields, a one-area child + a plain unplaced one -> one rect)', () => {
+    expect(full([A]).snapshot()).toEqual([FAIL_CLOSED_AREA]);
   });
 });
 

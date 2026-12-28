@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { GZIP_WORKER_SOURCE } from './gzip-worker-source';
 
-// vitest runs a package's tests from the package directory
-const read = (name: string): string => readFileSync(join(process.cwd(), name), 'utf8');
+// from this file, not the working directory: `pnpm test` also runs every package's tests from the repository root
+const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (name: string): string => readFileSync(join(PACKAGE, name), 'utf8');
 
 // `compressionWorker.workerUrl` needs the worker's code as a file the application serves: the string is a published subpath.
 describe('@bugsee/replay/gzip-worker-source', () => {

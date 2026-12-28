@@ -320,6 +320,32 @@ describe('attaching to a same-origin child frame no script bubbled for (#856)', 
     expect(last.some((a) => a.right - a.left > 1000)).toBe(true);
   });
 
+  it('the unattached flag alone changes the gate: a frame past the cap turns readable with no DOM change and no load', async () => {
+    emptyAttachments.on = true;
+    const pushed: unknown[][] = [];
+    for (let i = 0; i < 64; i += 1) document.body.appendChild(document.createElement('iframe'));
+    const last = document.body.appendChild(document.createElement('iframe'));
+    const doc = last.contentDocument;
+    Object.defineProperty(last, 'contentDocument', { value: null, configurable: true });
+    vi.useFakeTimers();
+    try {
+      compose({ onCompose: (a: unknown[]) => pushed.push(a) });
+      // the composer is told nothing from here on: its poll (jsdom has no ResizeObserver) is all there is. The first tick sets what
+      // later ones are compared with
+      await vi.advanceTimersByTimeAsync(2500);
+      const before = pushed.length;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(pushed.length).toBe(before); // nothing changed, nothing is sent
+      Object.defineProperty(last, 'contentDocument', { value: doc, configurable: true });
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(pushed.length).toBe(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    const now = pushed[pushed.length - 1] as Array<{ right: number; left: number }>;
+    expect(now.some((a) => a.right - a.left > 1000)).toBe(true);
+  });
+
   it('a bubble from a window whose document cannot be read (cross-origin) is still accepted (masked whole until it is placed)', () => {
     const { c } = compose();
     const foreign = {
