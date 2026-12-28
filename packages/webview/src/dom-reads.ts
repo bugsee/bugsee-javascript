@@ -73,6 +73,27 @@ export const deref = pin('deref', 'WeakRef');
 export const setHas = pin('has', 'Set');
 export const readyState = pin('readyState', 'Document');
 export const mapHas = pin('has', 'Map');
+export const eventTarget = pin('target', 'Event');
+export const localName = pin('localName', 'Element');
+export const namespaceURI = pin('namespaceURI', 'Element');
+
+/** An HTML element whose `load` cannot mean a new or changed frame document. A deny-list: anything else, or unreadable, is not one. */
+export const framelessLoad = (event: unknown): boolean => {
+  try {
+    const target = eventTarget(event);
+    const name = localName(target);
+    return (
+      (name === 'img' ||
+        name === 'script' ||
+        name === 'link' ||
+        name === 'style' ||
+        name === 'input') &&
+      namespaceURI(target) === 'http://www.w3.org/1999/xhtml'
+    );
+  } catch {
+    return false;
+  }
+};
 
 /** Pinned on its own: a callback that throws must not be run again for another holder. */
 const forEach = Map.prototype.forEach;

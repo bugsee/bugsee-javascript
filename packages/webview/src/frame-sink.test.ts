@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFrameSink, FRAME_RING_MAX_AGE_MS, FRAME_SINK_RING } from './frame-sink';
+import { unnestedSink } from './unnested-sink';
 
 const android = (got: string[]) => ({
   BugseeFrame: {
@@ -337,5 +338,158 @@ describe('createFrameSink: a buffered row older than 4 s is dropped, never sent 
     sink.post('1');
     sink.post('2');
     expect(attempts).toBe(2);
+  });
+});
+
+describe('createFrameSink: the object is taken away or never comes', () => {
+  // 41 ticks of 250 ms: the round that the first buffered row starts ends at 10 250 ms.
+  const ROUND_MS = 10_250;
+
+  function setup() {
+    vi.useFakeTimers({ now: 0 });
+    const got: string[] = [];
+    const g: Record<string, unknown> = {
+      setTimeout: (f: () => void, m: number) => setTimeout(f, m),
+    };
+    const sink = createFrameSink({ global: g, transport: 'android' });
+    return { got, g, sink };
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it('clears the held rows when the round ends without the object, young ones too', () => {
+    const { got, g, sink } = setup();
+    sink.post('1');
+    vi.advanceTimersByTime(9000);
+    sink.post('2'); // 1.25 s old at the end of the round: only the clear drops it
+    vi.advanceTimersByTime(ROUND_MS - 9000);
+    Object.assign(g, android(got));
+    sink.post('3');
+    expect(got).toEqual(['3']);
+  });
+
+  it('keeps them until the last tick of the round, which still delivers', () => {
+    const { got, g, sink } = setup();
+    sink.post('1');
+    vi.advanceTimersByTime(9000);
+    sink.post('2');
+    vi.advanceTimersByTime(ROUND_MS - 9000 - 1);
+    Object.assign(g, android(got));
+    vi.advanceTimersByTime(1);
+    expect(got).toEqual(['2']);
+  });
+
+  it('a row after a round that found nothing starts another, which delivers to a late handler', () => {
+    const { got, g, sink } = setup();
+    sink.post('1');
+    vi.advanceTimersByTime(60_000);
+    sink.post('2');
+    Object.assign(g, android(got));
+    vi.advanceTimersByTime(250);
+    expect(got).toEqual(['2']);
+  });
+
+  it('with no timer no round ends: the row waits for the next post', () => {
+    const got: string[] = [];
+    const g: Record<string, unknown> = {};
+    const sink = createFrameSink({ global: g, transport: 'android' });
+    sink.post('1');
+    Object.assign(g, android(got));
+    sink.post('2');
+    expect(got).toEqual(['1', '2']);
+  });
+
+  it('a setTimeout that calls at once ends the round inside the post, which drops that row only', () => {
+    const got: string[] = [];
+    const g: Record<string, unknown> = {
+      setTimeout: (f: () => void) => f(),
+    };
+    const sink = createFrameSink({ global: g, transport: 'android' });
+    sink.post('1');
+    sink.post('2');
+    Object.assign(g, android(got));
+    sink.post('3');
+    expect(got).toEqual(['2', '3']);
+  });
+
+  it('a row posted from inside onError, during a look-up of the round, starts no second chain', () => {
+    vi.useFakeTimers({ now: 0 });
+    const got: string[] = [];
+    let reads = 0;
+    let object: unknown;
+    const g = {
+      setTimeout: (f: () => void, m: number) => setTimeout(f, m),
+      get BugseeFrame() {
+        // The third look-up is the first one a retry tick makes (after construction and the first post).
+        if (++reads === 3) throw new Error('hostile getter');
+        return object;
+      },
+    };
+    const sink = createFrameSink({
+      global: g,
+      transport: 'android',
+      onError: () => sink.post('2'),
+    });
+    sink.post('1');
+    vi.advanceTimersByTime(4500);
+    expect(reads).toBeGreaterThan(3);
+    sink.post('3'); // two chains sharing the counter would end the round, and drop this row, by 5 250 ms
+    vi.advanceTimersByTime(1000);
+    object = android(got).BugseeFrame;
+    vi.advanceTimersByTime(250);
+    expect(got).toEqual(['3']);
+  });
+
+  const throwingPost = () => {
+    const postMessage = vi.fn(() => {
+      throw new Error('gone');
+    });
+    return { global: { BugseeFrame: { postMessage } }, postMessage };
+  };
+
+  it('a sink that keeps throwing is reported once per sink; every row is still tried', () => {
+    const onError = vi.fn();
+    const a = throwingPost();
+    const b = throwingPost();
+    const first = createFrameSink({ global: a.global, transport: 'android', onError });
+    first.post('1');
+    first.post('2');
+    first.post('3');
+    expect(a.postMessage).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenCalledTimes(1);
+    createFrameSink({ global: b.global, transport: 'android', onError }).post('1');
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a report dropped because onError is running does not use up the one of the sink', () => {
+    const told: unknown[] = [];
+    const thrower = throwingPost();
+    let sink: ReturnType<typeof createFrameSink>;
+    const onError = unnestedSink((error: unknown) => {
+      told.push((error as Error).message);
+      if (told.length === 1) {
+        sink.post('posted from inside the handler'); // its report is dropped: the handler is running
+      }
+    });
+    sink = createFrameSink({ global: thrower.global, transport: 'android', onError });
+    onError(new Error('unrelated'));
+    sink.post('later');
+    sink.post('later still');
+    expect(thrower.postMessage).toHaveBeenCalledTimes(3);
+    expect(told).toEqual(['unrelated', 'gone']);
+  });
+
+  it('a throwing look-up and a throwing post of one sink are one report', () => {
+    const onError = vi.fn();
+    const thrower = throwingPost();
+    let reads = 0;
+    const g = {
+      get BugseeFrame() {
+        if (reads++ === 0) throw new Error('hostile getter');
+        return thrower.global.BugseeFrame;
+      },
+    };
+    createFrameSink({ global: g, transport: 'android', onError }).post('1');
+    expect(thrower.postMessage).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });
