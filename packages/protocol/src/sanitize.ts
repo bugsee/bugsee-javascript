@@ -708,6 +708,149 @@ function partName(headers: string): string | undefined {
 }
 
 /**
+ * Where the head of a part or of a message ends, and how long the blank line is (its two line breaks); `[-1, 0]` when there is none. CRLF is
+ * what the RFC says; bare LF, a mix, and a blank line with spaces on it are read too.
+ */
+function headEnd(text: string): [at: number, gap: number] {
+  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) {
+    let next = at + 1;
+    while (text[next] === ' ' || text[next] === '\t' || text[next] === '\r') {
+      next += 1;
+    }
+    if (text[next] === '\n') {
+      return [at, next + 1 - at];
+    }
+  }
+  return [-1, 0];
+}
+
+/** The boundary a multipart Content-Type declares. */
+const BOUNDARY = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i;
+
+/** The value of the `Content-Type` header of a head, with the lines that continue it. */
+function typeOfHead(head: string): string | undefined {
+  let value: string | undefined;
+  for (const line of head.split('\n')) {
+    if (value !== undefined) {
+      if (line[0] !== ' ' && line[0] !== '\t') {
+        break;
+      }
+      value += line;
+    } else {
+      const colon = line.indexOf(':');
+      if (colon > 0 && line.slice(0, colon).trim().toLowerCase() === 'content-type') {
+        value = line.slice(colon + 1);
+      }
+    }
+  }
+  return value?.trim();
+}
+
+/** The address of a request line (`GET /x?token=… HTTP/1.1`) as any URL is sanitized; another first line stays. */
+function redactRequestLine(head: string, options: ShapeRedactionOptions | undefined): string {
+  const end = head.indexOf('\n');
+  const words = head.slice(0, end < 0 ? head.length : end).split(' ');
+  if (words.length !== 3 || !(words[2] as string).startsWith('HTTP/')) {
+    return head;
+  }
+  const target = sanitizeUrl(words[1] as string, options);
+  return `${words[0]} ${target} ${words[2]}${end < 0 ? '' : head.slice(end)}`;
+}
+
+/** A change set in a batch is two messages inside messages; what sits deeper is dropped. */
+const MESSAGE_DEPTH = 2;
+
+/** A message whose lines before the first blank one hold a body (none, or no line between) that names a sensitive key. */
+function holdsStrayBody(head: string): boolean {
+  const brace = head.indexOf('{');
+  return brace >= 0 && namesSensitiveKey(head.slice(brace));
+}
+
+/** An HTTP request or response: its request line sanitized as an address, its body by its own Content-Type. */
+function redactHttpMessage(
+  content: string,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
+  const lead = content.length - content.trimStart().length;
+  const message = content.slice(lead);
+  const [at, gap] = headEnd(message);
+  const head = at < 0 ? message : message.slice(0, at);
+  if (holdsStrayBody(head)) {
+    return REDACTED;
+  }
+  if (at < 0) {
+    return content;
+  }
+  const body = message.slice(at + gap);
+  return (
+    content.slice(0, lead) +
+    redactRequestLine(head, options) +
+    message.slice(at, at + gap) +
+    (body === '' ? body : sanitizeAt(body, typeOfHead(head), options, depth + 1))
+  );
+}
+
+/**
+ * A part that is a message of its own (#969): an HTTP request or response of a batch (`application/http`), or a multipart (an OData change
+ * set). Any other part, and one that is JSON after all (the multipart pass read it), stays.
+ */
+function redactMessagePart(
+  content: string,
+  type: string | undefined,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
+  const media = type?.toLowerCase() ?? '';
+  const http = media.startsWith('application/http');
+  if ((!http && !media.startsWith('multipart/')) || CARRIES_JSON.test(content)) {
+    return content;
+  }
+  if (depth >= MESSAGE_DEPTH) {
+    return REDACTED;
+  }
+  if (http) {
+    return redactHttpMessage(content, options, depth);
+  }
+  const boundary = BOUNDARY.exec(type as string);
+  if (boundary !== null && !content.includes(`--${boundary[1] ?? boundary[2]}`)) {
+    return namesSensitiveKey(content) ? REDACTED : content; // its parts cannot be told apart
+  }
+  return sanitizeAt(content, type, options, depth + 1);
+}
+
+/** The parts of a multipart body that are messages of their own, each sanitized by what it is. */
+function redactMessages(
+  body: string,
+  contentType: string | undefined,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
+  const declared = BOUNDARY.exec(contentType ?? '');
+  const firstLine = body.indexOf('\n');
+  if (declared === null && !(body.startsWith('--') && firstLine > 2)) {
+    return body;
+  }
+  const delimiter =
+    declared === null ? body.slice(0, firstLine).trimEnd() : `--${declared[1] ?? declared[2]}`;
+  return body
+    .split(delimiter)
+    .map((part) => {
+      const [at, gap] = headEnd(part);
+      if (at < 0) {
+        return part; // a preamble, the closing `--`, or a part with no header block
+      }
+      const value = part.slice(at + gap);
+      // the line break before the next boundary is framing
+      const trailing = value.endsWith('\r\n') ? '\r\n' : value.endsWith('\n') ? '\n' : '';
+      const content = value.slice(0, value.length - trailing.length);
+      const type = typeOfHead(part.slice(0, at));
+      return part.slice(0, at + gap) + redactMessagePart(content, type, options, depth) + trailing;
+    })
+    .join(delimiter);
+}
+
+/**
  * Redact sensitive parts of a `multipart/form-data` body, or undefined when it is not multipart.
  *
  * Nothing else could reach these: a part's value sits alone after a blank line carrying no `=` and no `:`,
@@ -784,6 +927,16 @@ export function sanitizeBody(
   contentType: string | undefined,
   options?: ShapeRedactionOptions,
 ): string {
+  return sanitizeAt(body, contentType, options, 0);
+}
+
+/** {@link sanitizeBody} at `depth` messages inside messages. */
+function sanitizeAt(
+  body: string,
+  contentType: string | undefined,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
   // Parse as JSON when the TYPE says so OR the body SHAPE says so. Type alone was not enough: the textual
   // passes below are structurally incapable of reading JSON (the form pass needs `=`, the colon pass rejects
   // `{"password"` as a field name), so a JSON body under any non-canonical JSON media type was returned
@@ -833,10 +986,12 @@ export function sanitizeBody(
   // `code=` / `key=` are credentials in a declared form body (an OAuth token exchange), but only text elsewhere.
   const declared = isFormContentType(contentType);
   const pairs = redactFormBody(multipart, declared);
-  return redactShapes(
+  const out = redactShapes(
     redactSensitiveColonLines(declared ? redactCarriedFields(pairs, options) : pairs),
     options,
   );
+  // last, over what every other pass left: it can only mask more
+  return redactMessages(out, contentType, options, depth);
 }
 
 /** One character written as percent escapes (UTF-8); read one at a time, so that a bad byte does not keep its neighbours encoded. */
