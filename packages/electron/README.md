@@ -67,7 +67,7 @@ Notes for Electron 45 and later:
 
   Not run: Windows crash capture with the `<app>_wer.dll` WER helper; a real `crashReporter` crash and minidump (only `start()` was exercised); the opt-in pixel-video path (`capturePage` / `MediaRecorder`) on real Electron 45; the ASAR `fs.open` change against a packaged `app.asar`.
 
-An unhandled rejection does not end an Electron main process, and the SDK does not change that: it reports the rejection, the app keeps running, and `process.exitCode` is set to 1 as Electron does without the SDK.
+An unhandled rejection does not end an Electron main process, and the SDK does not change that: it reports the rejection and the app keeps running. When the app has no `unhandledRejection` listener of its own, `process.exitCode` is set to 1, as Electron does without the SDK.
 
 ## Native crashes: where the dumps are read from
 
