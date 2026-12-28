@@ -178,7 +178,7 @@ Native may negotiate 1 when it does not know 2; the top-frame kinds are unchange
 
 ### 3.4 Several rows in one message (#915)
 
-**Why.** Each message costs the host about 0.9 ms of main thread on the measured Android phone, nearly all of it platform. A page with 20 iframes making 400 requests posts 1,200 `frame` messages; with a 50 ms window 281, with 100 ms 217 (desktop Chromium, synthetic page). Holding with no delay (same task) gives 880, so the window is what helps.
+**Why.** Every message is work for the host's main thread. A page with 20 iframes making 400 requests posts 1,200 `frame` messages; with a 50 ms window 281, with 100 ms 217 (desktop Chromium, synthetic page). Holding with no delay (same task) gives 880, so the window is what helps. Saving on the phone: to be measured with a native prototype; the clearest benefit expected is shorter bursts.
 
 **Opt-in.** `capture.frameBatchMs`, 1 to 250 (50 suggested). Absent or 0: the `frame` messages of 3.3, byte for byte. Native passes it only when it reads `frames`, so `b` stays 2.
 
