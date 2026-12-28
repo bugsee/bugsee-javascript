@@ -163,13 +163,14 @@ export const JSONParse = JSON.parse;
 type Holder = Record<string, unknown>;
 // A library's `toJSON` is told by what it answers: the JSON TEXT of the value, where one of the page's own answers something else and stays in
 // effect. Object, Array, String, Number, Date, in this order: the prototype, a value of its kind, and that value's text (a Date's: any quoted).
-const BUILTINS: readonly object[] = [
+// (made by a pure call, so that a bundle that needs none of this drops it: property reads alone would keep it)
+const BUILTINS: readonly object[] = /* @__PURE__ */ (() => [
   Object.prototype,
   Array.prototype,
   String.prototype,
   Number.prototype,
   Date.prototype,
-];
+])();
 const PROBES: readonly unknown[] = [{}, [1], 'a', 5, /* @__PURE__ */ new Date(0)];
 const TEXTS: readonly string[] = ['{}', '[1]', '"a"', '5', '"'];
 const asked: unknown[] = [];
