@@ -83,6 +83,11 @@ overrides:
   '@stryker-mutator/instrumenter>semver': ^7.8.6
   # GHSA-wq5f-xc86-pv6w, GHSA-rgj7-g3m4-5g8c (miniflare pins sharp 0.35.2); drop when miniflare ships >=0.35.5.
   sharp@0.35: ^0.35.5
+  # domutils advisories (via renderkid <- html-webpack-plugin, and svgo): domutils 4 is the only patched line. Drop each once
+  # its parent takes css-select >=7 / htmlparser2 >=12.
+  renderkid>css-select: ^7.0.0
+  renderkid>htmlparser2: ^12.0.0
+  svgo>css-select: ^7.0.0
   # GHSA-68fv-2mgg-jv7q (via magicast, @vitest/coverage-v8); drop when magicast requires >=1.2.2.
   source-map-js@1: ^1.2.2
   # GHSA-w27v-7q3p-w38r et al. (via postcss-svgo / cssnano); drop when postcss-svgo requires >=4.1.0.
