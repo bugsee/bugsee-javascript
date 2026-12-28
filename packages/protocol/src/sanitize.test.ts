@@ -2103,3 +2103,67 @@ describe('sanitizeBody — batch multipart takes nothing away', () => {
     expect(sanitizeBody(body, type)).not.toContain(S);
   });
 });
+
+describe('sanitizeBody — batch messages as clients write them', () => {
+  const CR = '\r\n';
+  const R = '<redacted>';
+  const mx = 'multipart/mixed; boundary=B';
+  const open = `--B${CR}Content-Type: application/http${CR}${CR}`;
+  const close = `${CR}--B--`;
+  const part = (message: string): string => open + message + close;
+
+  it.each([
+    ['one empty line after the head', `GET /a?sig=p4ss HTTP/1.1${CR}${CR}`],
+    ['headers and one empty line', `GET /a?sig=p4ss HTTP/1.1${CR}Accept: */*${CR}${CR}`],
+    ['no empty line', 'GET /a?sig=p4ss HTTP/1.1'],
+    ['no version on the request line', `GET /a?key=p4ss${CR}${CR}`],
+    [
+      'two secrets in the address',
+      `GET /a?access_token=p4ss&refresh_token=p4ss HTTP/1.1${CR}Accept: a${CR}${CR}`,
+    ],
+  ])('sanitizes the address of a request with %s', (_name, message) => {
+    const out = sanitizeBody(part(message), mx) as string;
+    expect(out).not.toContain('p4ss');
+    expect(out.startsWith(open + 'GET /a?')).toBe(true);
+    expect(out.endsWith(close)).toBe(true);
+  });
+
+  it('keeps the bytes of a JSON body that has nothing secret', () => {
+    const body = `{${CR}  "id": 9007199254740993, "n": 1.0${CR}}${CR}`;
+    const whole = part(`HTTP/1.1 200 OK${CR}Content-Type: application/json${CR}${CR}${body}`);
+    expect(sanitizeBody(whole, mx)).toBe(whole);
+  });
+
+  it('keeps a message whose header holds a brace beside a credential header', () => {
+    const message = (token: string): string =>
+      [
+        'HTTP/1.1 200 OK',
+        'Report-To: {"group":"a"}',
+        `WWW-Authenticate: ${token}`,
+        'Content-Type: application/json',
+        '',
+        '{"name":"ord"}',
+      ].join(CR);
+    const out = sanitizeBody(part(message('Basic')), mx) as string;
+    expect(out).toContain('Report-To: {"group":"a"}');
+    expect(out).toContain('{"name":"ord"}');
+  });
+
+  it('keeps a head with a brace that names nothing', () => {
+    const whole = part(`GET /a HTTP/1.1${CR}{"a":1}`);
+    expect(sanitizeBody(whole, mx)).toBe(whole);
+  });
+
+  it('finds the parts by the first line when no boundary is declared', () => {
+    const whole = part(`GET /a?sig=p4ss HTTP/1.1${CR}${CR}`);
+    expect(sanitizeBody(whole, 'multipart/mixed')).toBe(
+      whole.replace('p4ss', encodeURIComponent(R)),
+    );
+  });
+
+  it('keeps bare line feeds around a part', () => {
+    const whole =
+      '--B\nContent-Type: application/http\n\nPOST /a HTTP/1.1\n\n{"password":"p4ss"}\n--B--\n';
+    expect(sanitizeBody(whole, mx)).toBe(whole.replace('p4ss', R));
+  });
+});

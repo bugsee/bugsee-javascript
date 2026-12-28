@@ -725,7 +725,7 @@ function typeOfHead(head: string): string | undefined {
 /** The address of a request line (`GET /x?token=… HTTP/1.1`) as any URL is sanitized; another first line stays. */
 function redactRequestLine(head: string, options: ShapeRedactionOptions | undefined): string {
   return head.replace(
-    /^([^ \r\n]+ )([^ \r\n]+)(?= HTTP\/)/,
+    /^([^ \r\n]+ )([^ \r\n]+)/,
     (_line, method: string, target: string) => method + sanitizeUrl(target, options),
   );
 }
@@ -742,20 +742,19 @@ function redactHttpMessage(
   const message = content.trimStart();
   const blank = BLANK_LINE.exec(message);
   const head = blank === null ? message : message.slice(0, blank.index);
-  // no line between the head and the body, or no head: a body that names a sensitive key is in there
-  const brace = head.indexOf('{');
+  // no line between the head and the body, or no head: a body that names a sensitive key is in there, on a line of its own
+  const brace = head.search(/^[ \t]*\{/m);
   if (brace >= 0 && namesSensitiveKey(head.slice(brace))) {
     return REDACTED;
   }
-  if (blank === null) {
-    return content;
-  }
-  const body = message.slice(head.length + blank[0].length);
+  const gap = blank?.[0] ?? '';
+  const body = message.slice(head.length + gap.length);
   return (
     content.slice(0, content.length - message.length) +
     redactRequestLine(head, options) +
-    blank[0] +
-    (body === '' ? body : sanitizeAt(body, typeOfHead(head), options, depth + 1))
+    gap +
+    // JSON is opened as carried text, which keeps the bytes of one with nothing to redact
+    (openCarried(body, options, 0) ?? sanitizeAt(body, typeOfHead(head), options, depth + 1))
   );
 }
 
