@@ -1409,6 +1409,15 @@ describe('sanitizeBody — JSON carried inside a body', () => {
     ['with a byte-order mark in front', JSON.stringify({ b: `\uFEFF${JSON.stringify(secret)}` })],
     ['as the whole body, encoded once', JSON.stringify(JSON.stringify(secret))],
     ['as a list', JSON.stringify({ b: JSON.stringify([secret]) })],
+    ['as a string encoded once more', JSON.stringify({ b: JSON.stringify(JSON.stringify(secret)) })],
+    [
+      'unparseable, escaped, under an escaped key',
+      JSON.stringify({ b: JSON.stringify('{"pass\\u0077ord":"p4ss",}') }),
+    ],
+    [
+      'unparseable, escaped, with line breaks around the key',
+      JSON.stringify({ b: JSON.stringify('{\n"a":1,\npassword\n:"p4ss",}') }),
+    ],
     ['unparseable', JSON.stringify({ b: '{"password":"p4ss",}' })],
     ['unparseable, under an escaped key', JSON.stringify({ b: '{"pass\\u0077ord":"p4ss",}' })],
     ['unparseable, a bare key', JSON.stringify({ b: '{password: "p4ss"}' })],
