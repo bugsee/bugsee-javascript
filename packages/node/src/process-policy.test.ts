@@ -2,13 +2,15 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
   foreignListenerCount,
+  foreignListeners,
   foreignListenersBeforeEmit,
   type ListenerSource,
   markOwnHandler,
   nodeTerminatesOnRejection,
-  rejectionSetsExitCode,
   printFatal,
   recordForeignListeners,
+  rejectionRaisesUncaught,
+  rejectionSetsExitCode,
   releaseSignalToDefault,
   resolveUnhandledRejectionMode,
 } from './process-policy';
@@ -208,10 +210,10 @@ describe('nodeTerminatesOnRejection', () => {
     ).toBe(true);
     expect(
       nodeTerminatesOnRejection({
-        execArgv: ['--unhandled-rejections=throw'],
-        env: { NODE_OPTIONS: '--unhandled-rejections=warn' },
+        execArgv: ['--unhandled-rejections=warn'],
+        env: { NODE_OPTIONS: '--unhandled-rejections=strict' },
       }),
-    ).toBe(false);
+    ).toBe(false); // the command line beats NODE_OPTIONS
   });
 });
 
@@ -262,6 +264,71 @@ describe('the runtime decides what a rejection does', () => {
     ],
   ])('sets the exit code only under warn-with-error-code: %s', (_label, source, expected) => {
     expect(rejectionSetsExitCode(source)).toBe(expected);
+  });
+});
+
+describe('the spellings of --unhandled-rejections', () => {
+  const bun = { bun: '1.5.0' };
+
+  it.each([
+    ['two arguments', { execArgv: ['--unhandled-rejections', 'warn'] }],
+    ['two words in NODE_OPTIONS', { env: { NODE_OPTIONS: '--unhandled-rejections warn' } }],
+    ['underscores', { execArgv: ['--unhandled_rejections=warn'] }],
+    ['two arguments on Bun', { versions: bun, execArgv: ['--unhandled-rejections', 'warn'] }],
+  ])('are read: %s', (_label, source) => {
+    expect(nodeTerminatesOnRejection(source)).toBe(false);
+  });
+
+  it('Bun ignores the underscore spelling, so it is ignored there', () => {
+    expect(
+      nodeTerminatesOnRejection({ versions: bun, execArgv: ['--unhandled_rejections=warn'] }),
+    ).toBe(true);
+  });
+
+  it('a flag with no value after it changes nothing', () => {
+    expect(nodeTerminatesOnRejection({ execArgv: ['--unhandled-rejections'] })).toBe(true);
+  });
+});
+
+// With nobody listening for the rejection, the runtime raises it as an uncaughtException, which a host listener survives.
+describe('rejectionRaisesUncaught', () => {
+  const flag = (mode: string) => ({ execArgv: [`--unhandled-rejections=${mode}`] });
+  const bun = { bun: '1.5.0' };
+  it.each([
+    ['node, unset', {}, true],
+    ['node, throw', flag('throw'), true],
+    ['node, strict', flag('strict'), true],
+    ['node, warn', flag('warn'), false],
+    ['node, none', flag('none'), false],
+    ['node, warn-with-error-code', flag('warn-with-error-code'), false],
+    ['bun, unset', { versions: bun }, false],
+    ['bun, throw', { versions: bun, ...flag('throw') }, true],
+    ['bun, strict', { versions: bun, ...flag('strict') }, true],
+    ['bun, warn', { versions: bun, ...flag('warn') }, false],
+    ['an Electron main process', { type: 'browser', versions: { electron: '45' } }, false],
+  ])('%s', (_label, source, expected) => {
+    expect(rejectionRaisesUncaught(source)).toBe(expected);
+  });
+});
+
+describe('foreignListeners', () => {
+  it('lists the host listeners as they are to be called: a once handler removes itself, ours added with once stay out', () => {
+    const proc = new EventEmitter();
+    const host = vi.fn();
+    proc.once('boom', host);
+    proc.once(
+      'boom',
+      markOwnHandler(() => {}),
+    );
+    const listeners = foreignListeners(proc, 'boom');
+    expect(listeners).toHaveLength(1);
+    listeners[0]?.call(proc, 'reason');
+    expect(host).toHaveBeenCalledWith('reason');
+    expect(foreignListeners(proc, 'boom')).toEqual([]);
+  });
+
+  it('is empty for a process that cannot list its listeners', () => {
+    expect(foreignListeners({}, 'boom')).toEqual([]);
   });
 });
 

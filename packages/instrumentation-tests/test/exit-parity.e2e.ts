@@ -31,6 +31,15 @@ const CASES: ReadonlyArray<
   ['reject+own', [flag('strict')]], // reaches the uncaughtException path
   ['reject', [flag('warn-with-error-code')]],
   ['reject+code3', [flag('warn-with-error-code')]],
+  ['reject+caught', []],
+  ['reject+caught+alive', []],
+  ['reject+caught', [flag('throw')]],
+  ['reject+caught', [flag('strict')]],
+  ['reject+exit0+alive', []],
+  ['throw+exit0+alive', []],
+  ['reject', ['--unhandled-rejections', 'warn']],
+  // The command line beats NODE_OPTIONS.
+  ['reject+alive', [flag('warn')], { NODE_OPTIONS: flag('strict') }],
   // Node reads the flag from NODE_OPTIONS, Bun does not.
   ['reject+alive', [], { NODE_OPTIONS: flag('warn') }],
 ];

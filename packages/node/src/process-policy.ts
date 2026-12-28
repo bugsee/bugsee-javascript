@@ -282,15 +282,20 @@ const isElectronMain = (source: RejectionRuntime): boolean =>
 
 /**
  * The host's `--unhandled-rejections` value. The flag arrives two ways and Node reads BOTH: `execArgv` when passed on the command
- * line, and `NODE_OPTIONS` when set in the environment (not reflected into `execArgv`). Bun reads only its argv.
+ * line, and `NODE_OPTIONS` when set in the environment (not reflected into `execArgv`); the command line wins. Bun reads only its
+ * argv. Either takes `=value` or the value as the next argument, and Node also takes underscores in the name (Bun does not).
  */
 function rejectionFlag(source: RejectionRuntime): string | undefined {
-  const fromEnv = source.versions?.bun === undefined ? (source.env?.NODE_OPTIONS ?? '') : '';
+  const bun = source.versions?.bun !== undefined;
+  const fromEnv = bun ? [] : (source.env?.NODE_OPTIONS ?? '').split(/\s+/);
+  const flags = [...fromEnv, ...(source.execArgv ?? [])];
+  const name = bun ? /^--unhandled-rejections(?:=(.*))?$/ : /^--unhandled[-_]rejections(?:=(.*))?$/;
   // The LAST occurrence wins, matching Node's own precedence for a repeated flag.
   let mode: string | undefined;
-  for (const flag of [...(source.execArgv ?? []), ...fromEnv.split(/\s+/)]) {
-    if (flag.startsWith('--unhandled-rejections=')) {
-      mode = flag.slice('--unhandled-rejections='.length);
+  for (let i = 0; i < flags.length; i += 1) {
+    const match = name.exec(flags[i] as string);
+    if (match !== null) {
+      mode = match[1] ?? flags[i + 1] ?? mode;
     }
   }
   return mode;
@@ -315,6 +320,41 @@ export function nodeTerminatesOnRejection(source: RejectionRuntime): boolean {
   // refuses to boot on an unrecognised value, so that branch is unreachable in practice; defaulting it to
   // "terminates" keeps a future Node mode from silently turning `preserve` into `warn`.
   return mode !== 'warn' && mode !== 'none' && mode !== 'warn-with-error-code';
+}
+
+/**
+ * Does the runtime raise a rejection nobody listens for as an `uncaughtException`, so that a host's listener for THAT handles it?
+ * Node does by default (and under `throw` / `strict`); Bun only when the flag says so.
+ */
+export function rejectionRaisesUncaught(source: RejectionRuntime): boolean {
+  if (source.versions?.bun === undefined) {
+    return nodeTerminatesOnRejection(source);
+  }
+  const mode = rejectionFlag(source);
+  return mode === 'throw' || mode === 'strict';
+}
+
+/** Under `strict` the runtime raises the rejection as an uncaughtException itself, even with a rejection listener installed. */
+export function rejectionIsStrict(source: RejectionRuntime): boolean {
+  return rejectionFlag(source) === 'strict';
+}
+
+/** The HOST's listeners for `event`, as they would be called (a `once` wrapper removes itself). Empty when they cannot be read. */
+export function foreignListeners(proc: ListenerSource, event: string): Listener[] {
+  const source = proc as {
+    listeners?: (event: string) => unknown[];
+    rawListeners?: (event: string) => unknown[];
+  };
+  const read = source.rawListeners ?? source.listeners;
+  if (typeof read !== 'function') {
+    return [];
+  }
+  return read
+    .call(proc, event)
+    .filter(
+      (l): l is Listener =>
+        typeof l === 'function' && !OWN_HANDLERS.has((l as { listener?: object }).listener ?? l),
+    );
 }
 
 /**

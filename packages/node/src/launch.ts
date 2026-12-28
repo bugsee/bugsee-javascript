@@ -155,13 +155,16 @@ import {
   ProfilingOption,
 } from './options';
 import {
+  foreignListeners,
   foreignListenersBeforeEmit,
   markOwnHandler,
   nodeTerminatesOnRejection,
-  type RejectionRuntime,
-  rejectionSetsExitCode,
   printFatal,
+  type RejectionRuntime,
   recordForeignListeners,
+  rejectionIsStrict,
+  rejectionRaisesUncaught,
+  rejectionSetsExitCode,
   releaseSignalToDefault,
   resolveUnhandledRejectionMode,
   type UnhandledRejectionMode,
@@ -234,6 +237,7 @@ const FLUSH_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
 export interface NodeRuntime extends ProcessEvents {
   exit(code?: number): void;
   exitCode?: number | string | null | undefined;
+  prependListener?(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
 export interface BugseeLaunchOptions {
@@ -1372,10 +1376,18 @@ function buildLaunch(
     const exitsOnUncaught = (): boolean =>
       (options.exitOnUncaught ?? true) &&
       foreignListenersBeforeEmit(proc, 'uncaughtException') === 0;
+    /** Without the SDK the runtime would have handed a rejection to the host's `uncaughtException` handling. */
+    const hostCatchesRejection = (): boolean =>
+      rejectionRaisesUncaught(proc as RejectionRuntime) &&
+      (foreignListeners(proc, 'uncaughtException').length > 0 ||
+        (
+          proc as { hasUncaughtExceptionCaptureCallback?: () => boolean }
+        ).hasUncaughtExceptionCaptureCallback?.() === true);
     const exitsOnRejection = (): boolean =>
       rejectionMode === 'preserve' &&
       foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
-      nodeTerminatesOnRejection(proc as RejectionRuntime);
+      nodeTerminatesOnRejection(proc as RejectionRuntime) &&
+      !hostCatchesRejection();
     const uncaughtDetection = createUncaughtExceptionProvider(
       proc,
       enrichFrames,
@@ -1586,6 +1598,18 @@ function buildLaunch(
     // Set just before the SDK's own `proc.exit(1)` (a rejection under `preserve`; an uncaught crash clears the pending report itself): that exit is not a host listener's
     // doing, and its flush window may have timed out with an earlier surviving report still unread.
     let sdkExiting = false;
+    const restoreExitCode = markOwnHandler((): void => {
+      proc.exitCode = 1;
+    });
+    // The process is ending with 1 as it would have without the SDK, which only delays it to flush the report. The code is set NOW:
+    // Bun may run the handler once its loop has drained and end the process there. And it is restored on the way out: an application
+    // that leaves with success during the flush would already have been dead. Prepended, so a host `exit` listener still has the last word.
+    const holdFatalExitCode = (): void => {
+      proc.exitCode = 1;
+      sdkExiting = true; // the code on the way out is the SDK's doing, not a host listener's
+      proc.off('exit', restoreExitCode);
+      (proc.prependListener ?? proc.on).call(proc, 'exit', restoreExitCode);
+    };
     const onUncaughtException = markOwnHandler((error: unknown): void => {
       // Synchronously flush the batched capture writer FIRST, so the crash report (assembled from capture)
       // and the rolling buffer are durable before we exit — a catchable crash loses nothing.
@@ -1608,8 +1632,7 @@ function buildLaunch(
       // with no durable copy (an in-memory launch, recover:false, a failed staging write) its own upload holds the process until it
       // settles, or it would be lost (round 25, core's upload pipeline).
       if (exitsOnUncaught()) {
-        // NOW, not only by the exit() after the flush: Bun may run this handler once its loop has drained and end the process there.
-        proc.exitCode = 1;
+        holdFatalExitCode();
         drainServerInstrumentation(true); // a held server report must be in the flush that precedes the exit
         void client.flush(shutdownTimeoutMs).finally(() => {
           proc.exit(1);
@@ -1630,17 +1653,26 @@ function buildLaunch(
       if (!bugseeIsSoleHandler('unhandledRejection')) {
         return; // the host already handles rejections — Node's default was never in play
       }
+      if (hostCatchesRejection()) {
+        // Our listener stopped the runtime from handing it over, so hand it over. Under `strict` the runtime already has.
+        if (!rejectionIsStrict(proc as RejectionRuntime)) {
+          for (const listener of foreignListeners(proc, 'uncaughtException')) {
+            listener.call(proc, reason, 'unhandledRejection');
+          }
+        }
+        return;
+      }
       printFatal('[bugsee] unhandled promise rejection:', reason, writeStderr);
       // Round 24: no exit, no flush (it would only hold a process node keeps alive): `warn`, and `preserve` under a host-set
       // `--unhandled-rejections=warn|none|warn-with-error-code` (see below).
       if (rejectionSetsExitCode(proc as RejectionRuntime)) {
+        sdkExiting = true;
         proc.exitCode = 1;
       }
       if (rejectionMode !== 'preserve' || !nodeTerminatesOnRejection(proc as RejectionRuntime)) {
         return;
       }
-      // NOW, as for an uncaught exception above: on Bun with a drained loop neither the flush nor the exit() below ever runs.
-      proc.exitCode = 1;
+      holdFatalExitCode();
       try {
         chunkStorage?.flushSync?.();
       } catch {
@@ -1661,7 +1693,6 @@ function buildLaunch(
         // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
         // kept — the exact inversion of the bug this mode prevents, with the previous workaround
         // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks (above, before flushing).
-        sdkExiting = true;
         proc.exit(1);
       });
     });

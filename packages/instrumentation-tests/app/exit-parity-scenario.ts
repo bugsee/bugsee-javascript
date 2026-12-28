@@ -18,6 +18,10 @@ async function main(): Promise<void> {
   const rejects = has('reject');
   if (has('own')) process.on(rejects ? 'unhandledRejection' : 'uncaughtException', () => {});
   if (has('code3')) process.exitCode = 3;
+  // A host that survives through its uncaughtException listener, and says by its exit code that the listener ran.
+  if (has('caught')) process.on('uncaughtException', () => (process.exitCode = 5));
+  // The application leaves with success right after the fatal event, while the SDK is still flushing.
+  if (has('exit0')) setTimeout(() => process.exit(0), 130);
   // `alive`: something else keeps the loop running; it ends the process with 7 if nothing else does.
   if (has('alive')) setTimeout(() => process.exit(7), 2_000);
   setTimeout(() => {
