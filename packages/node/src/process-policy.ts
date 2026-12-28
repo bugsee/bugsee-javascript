@@ -37,6 +37,12 @@ export function markOwnHandler<T extends (...args: never[]) => unknown>(handler:
   return handler;
 }
 
+/** Take every listener for `event` off: for a thread that is about to die of it, where none of them would have run. */
+export function removeListeners(proc: ListenerSource, event: string): void {
+  const api = proc as Partial<ListenerApi>;
+  for (const listener of api.listeners?.(event) ?? []) api.off?.(event, listener as Listener);
+}
+
 /** `node:domain` adds this one of its own whenever anyone listens for `uncaughtException` (so, for Bugsee's listener too). */
 function isRuntimes(listener: object): boolean {
   return (listener as { name?: unknown }).name === 'domainUncaughtExceptionClear';

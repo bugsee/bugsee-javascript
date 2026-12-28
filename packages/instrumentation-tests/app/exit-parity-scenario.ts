@@ -1,12 +1,29 @@
 // One process that ends through a fatal event, with or without the SDK: exit-parity.e2e.ts compares the two exit codes, and what
 // a `see` listener was given.
+// With `worker` all of that happens in a worker thread, and the parent says what it saw of it (`listens`).
 // Arguments: `none` | `node` | `bun` (which SDK to launch), the scenario, and the data directory.
 import { createRequire } from 'node:module';
 import process from 'node:process';
+import { isMainThread, Worker } from 'node:worker_threads';
 
 const [sdk, scenario, dataDir] = process.argv.slice(2) as [string, string, string];
 
+const has = (part: string): boolean => scenario.split('+').includes(part);
+
+/** The thread around the one that dies: with no listener of its own, an `error` from the worker ends the process. */
+function parent(): void {
+  const worker = new Worker(new URL(import.meta.url), { argv: [sdk, scenario, dataDir] });
+  if (!has('listens')) return;
+  worker.on('error', (error: unknown) => {
+    const { name, code, message } = (error ?? {}) as Record<string, unknown>;
+    const what = `${typeof error} ${String(name)} ${String(code)} ${String(message ?? error)}`;
+    process.stdout.write(`seen parent error ${what.split('\n')[0]}\n`);
+  });
+  worker.on('exit', (code) => process.stdout.write(`seen parent exit ${code}\n`));
+}
+
 async function main(): Promise<void> {
+  if (has('worker') && isMainThread) return parent();
   if (sdk !== 'none') {
     const { launch } = sdk === 'bun' ? await import('@bugsee/bun') : await import('@bugsee/node');
     launch('e2e-app-token', {
@@ -16,7 +33,6 @@ async function main(): Promise<void> {
       onError: () => {},
     });
   }
-  const has = (part: string): boolean => scenario.split('+').includes(part);
   const rejects = has('reject');
   if (has('own')) process.on(rejects ? 'unhandledRejection' : 'uncaughtException', () => {});
   if (has('code3')) process.exitCode = 3;
@@ -59,7 +75,7 @@ async function main(): Promise<void> {
   setTimeout(() => {
     const reason = has('null') ? null : has('string') ? 'rejected' : new Error('rejected');
     if (rejects) void Promise.reject(reason);
-    else throw new Error('thrown');
+    else throw has('string') ? 'thrown' : new Error('thrown');
   }, 30);
 }
 

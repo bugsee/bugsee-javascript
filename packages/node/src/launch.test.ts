@@ -1346,6 +1346,168 @@ describe('launch', () => {
       expect(fp.exit).not.toHaveBeenCalled();
     });
 
+    // `process.exit` in a worker ends the thread without an `error` event: the parent would take the crash for a clean exit.
+    describe('in a worker thread', () => {
+      const worker = (runtime: Record<string, unknown> = {}) => {
+        const fp = fakeProcess();
+        Object.assign(fp.proc, { isMainThread: false, ...runtime });
+        return fp;
+      };
+      /** What the SDK throws out of the worker once it has something scheduled. */
+      const thrownOut = async (fp: ReturnType<typeof fakeProcess>): Promise<unknown> => {
+        await vi.waitFor(() => expect(fp.deferred).toHaveLength(1), { timeout: 20_000 });
+        try {
+          fp.deferred[0]?.();
+        } catch (thrown) {
+          return thrown;
+        }
+        throw new Error('nothing was thrown');
+      };
+
+      it.each([
+        ['an Error', new Error('boom')],
+        ['a plain object', { k: 1 }],
+        ['a string', 'boom'],
+        ['undefined', undefined],
+      ])('throws %s out again, the value itself, and does not call exit', async (_label, value) => {
+        const fp = worker();
+        start(fp);
+        fp.fire('uncaughtException', value);
+        expect(exitCodeOf(fp)).toBe(1);
+        expect(fp.deferred).toHaveLength(0); // not before the flush
+        expect(await thrownOut(fp)).toBe(value);
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+
+      it('has no listener of its own left when it throws, so nothing reports it again', async () => {
+        const fp = worker();
+        start(fp);
+        expect(fp.count('uncaughtException')).toBeGreaterThan(0);
+        fp.fire('uncaughtException', new Error('boom'));
+        await thrownOut(fp);
+        expect(fp.count('uncaughtException')).toBe(0);
+      });
+
+      it('throws once, the first fatal value', async () => {
+        const fp = worker();
+        start(fp);
+        const first = new Error('first');
+        fp.fire('uncaughtException', first);
+        fp.fire('uncaughtException', new Error('second'));
+        fp.fire('unhandledRejection', new Error('third'));
+        expect(await thrownOut(fp)).toBe(first);
+        await settle();
+        expect(fp.deferred).toHaveLength(1);
+      });
+
+      it('throws a rejection as Node raises it', async () => {
+        const fp = worker();
+        start(fp);
+        fp.fire('unhandledRejection', 'rejected');
+        const thrown = (await thrownOut(fp)) as Error & { code?: string };
+        expect(thrown.code).toBe('ERR_UNHANDLED_REJECTION');
+        expect(thrown.message).toContain('the reason "rejected"');
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+
+      it('throws a rejection reason as it is in Bun, which wraps none', async () => {
+        const fp = worker({ versions: { bun: '1.3.0' } });
+        start(fp);
+        fp.fire('unhandledRejection', 'rejected');
+        expect(await thrownOut(fp)).toBe('rejected');
+      });
+
+      it('takes off a listener added during the flush, which would never have seen it', async () => {
+        const fp = worker();
+        start(fp);
+        const seen: unknown[] = [];
+        fp.fire('uncaughtException', new Error('boom'));
+        fp.proc.on('uncaughtException', (error: unknown) => seen.push(error));
+        await thrownOut(fp);
+        expect(fp.count('uncaughtException')).toBe(0);
+        expect(seen).toEqual([]);
+      });
+
+      // Bun hands no rejection to `uncaughtException`: the listener is there and the thread still ends.
+      it('throws a rejection past the app’s uncaughtException listener in Bun', async () => {
+        const fp = worker({ versions: { bun: '1.3.0' } });
+        fp.addHostListener('uncaughtException');
+        start(fp);
+        const reason = new Error('rejected');
+        fp.fire('unhandledRejection', reason);
+        expect(await thrownOut(fp)).toBe(reason);
+        expect(fp.count('uncaughtException')).toBe(0);
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+
+      it('throws out what a listener threw on a handed-over rejection, and files that as the crash', async () => {
+        const fp = worker();
+        const transport = uploadTransport();
+        start(fp, { transport });
+        const failure = new Error('the handler failed');
+        fp.proc.on('uncaughtException', () => {
+          throw failure;
+        });
+        fp.fire('unhandledRejection', new Error('rejected'));
+        fp.deferred.shift()?.(); // the handover
+        expect(exitCodeOf(fp)).toBe(1);
+        expect(await thrownOut(fp)).toBe(failure);
+        expect(issueTypes(transport)).toEqual(['crash/unhandledrejection']);
+        expect(fp.exit).not.toHaveBeenCalled();
+        expect(fp.stderr.join('')).toContain('the uncaughtException handler threw');
+      });
+
+      it('exits instead when a capture callback was set during the flush', async () => {
+        const fp = worker();
+        start(fp);
+        fp.fire('uncaughtException', new Error('boom'));
+        Object.assign(fp.proc, { hasUncaughtExceptionCaptureCallback: () => true });
+        await waitForExit(fp.exit);
+        expect(fp.deferred).toHaveLength(0);
+      });
+
+      it('keeps the thread alive, and throws only when the report is sent', async () => {
+        const fp = worker();
+        let release = (): void => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const backend = uploadTransport();
+        const transport = vi.fn<HttpTransport>((url, options) =>
+          gate.then(() => backend(url, options)),
+        );
+        start(fp, { transport, shutdownTimeoutMs: 15_000 });
+        const set = vi.spyOn(globalThis, 'setInterval');
+        const clear = vi.spyOn(globalThis, 'clearInterval');
+        onTestFinished(() => {
+          set.mockRestore();
+          clear.mockRestore();
+        });
+        fp.fire('uncaughtException', new Error('boom'));
+        const held = set.mock.calls.findIndex(([, ms]) => ms === 15_000);
+        const timer = set.mock.results[held]?.value as NodeJS.Timeout;
+        expect(timer.hasRef()).toBe(true);
+        await vi.waitFor(() => expect(transport).toHaveBeenCalled(), { timeout: 5_000 });
+        await settle();
+        expect(clear).not.toHaveBeenCalledWith(timer);
+        expect(fp.deferred).toHaveLength(0);
+        release();
+        await thrownOut(fp);
+        expect(issueTypes(transport)).toEqual(['crash/uncaught']);
+        expect(clear).toHaveBeenCalledWith(timer);
+      }, 10_000); // well under the flush's own limit: it ends because the report went out
+
+      it('leaves a worker whose app listens as it is', async () => {
+        const fp = worker();
+        fp.addHostListener('uncaughtException');
+        start(fp);
+        fp.fire('uncaughtException', new Error('boom'));
+        await settle();
+        expect(fp.deferred).toHaveLength(0);
+        expect(fp.exit).not.toHaveBeenCalled();
+      });
+    });
+
     // Without the SDK the runtime would have raised this rejection as an uncaughtException, which the host's listener survives.
     describe('a rejection when the host listens for uncaughtException', () => {
       const hostListens = (
