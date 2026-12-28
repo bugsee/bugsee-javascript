@@ -585,13 +585,21 @@ const addedWhereLost = (mem: Memory, entry: Added): unknown => {
  * Where the oldest of each evicted book is read, for one `trim` call. A fresh iterator per eviction steps over every entry deleted
  * since the Map last rebuilt its table, which made a large batch slow (#991). Held, an iterator passes each of them once. Every key
  * it yields is deleted at once, so all it has passed is gone and its next one is the oldest left (a key set again goes to the end).
- * It is read only while its book is over the bound, so it never runs out. Not kept after the call: an old iterator keeps a rebuilt
- * Map's old table, and the nodes in it, alive.
+ * Not kept after the call: an old iterator can keep a rebuilt Map's old table, and the nodes in it, alive.
  */
 interface Oldest {
   evicted: Iterator<unknown>;
   under: Iterator<unknown>;
 }
+
+/**
+ * The oldest key of `book`, a book over its bound. A page that made `keys()` hand out a copy leaves `held` run out or behind the
+ * book: then it is read afresh.
+ */
+const oldestOf = (book: Map<unknown, unknown>, held: Iterator<unknown>): unknown => {
+  const key: unknown = held.next().value;
+  return book.has(key) ? key : book.keys().next().value;
+};
 
 /** An add the cap pushed out: keep it for the window; past MAX_EVICTED_ADDS the oldest leaves a coarse trace under its parent. */
 const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): void => {
@@ -600,7 +608,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
   if (mem.evicted.size <= MAX_EVICTED_ADDS) {
     return;
   }
-  const oldNode = oldest.evicted.next().value;
+  const oldNode = oldestOf(mem.evicted, oldest.evicted);
   const old = mem.evicted.get(oldNode) as Added;
   mem.evicted.delete(oldNode);
   const under = old.done === true ? old.lostAt : old.parent;
@@ -609,7 +617,7 @@ const keepEvicted = (mem: Memory, node: unknown, entry: Added, oldest: Oldest): 
     mem.evictedUnder.set(under, MathMax(old.at, mem.evictedUnder.get(under) ?? old.at));
     mem.evictedOldest = MathMin(old.at, mem.evictedOldest ?? old.at);
     if (mem.evictedUnder.size > MAX_EVICTED_ADDS) {
-      mem.evictedUnder.delete(oldest.under.next().value); // bounded: past this the oldest trace is let go
+      mem.evictedUnder.delete(oldestOf(mem.evictedUnder, oldest.under)); // bounded: past this the oldest trace is let go
     }
   }
 };
